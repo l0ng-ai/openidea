@@ -1511,7 +1511,11 @@ impl AgentManager {
             .iter()
             .filter(|p| !provider::is_unlisted(p) || in_use.contains(&p.id))
             .map(|p| {
-                let mut info = provider::describe(p);
+                let mut info = provider::describe_with_login(
+                    p,
+                    &self.shared.paths.project_root,
+                    terminal_auth.get(&p.id).map(Vec::as_slice),
+                );
                 if !info.installed
                     && !info.command_overridden
                     && info.can_check_cli_update
@@ -1519,8 +1523,6 @@ impl AgentManager {
                 {
                     info.cli_install_command = cli_update::install_command(&self.shared.paths.cli_dir.join(&p.id), pkg);
                 }
-                info.can_sign_in =
-                    p.can_sign_in(&self.shared.paths.project_root, terminal_auth.get(&p.id).map(Vec::as_slice));
                 let catalog = self.shared.paths.catalogs.cached(&self.shared, &p.id);
                 info.config = self.shared.config_for_new_task(catalog.config, &p.id);
                 info.thought_levels = self.shared.thought_levels_for_new_task(catalog.thought_levels, &p.id);
@@ -3901,6 +3903,127 @@ impl AgentManager {
         }
         task.persist();
         task.emit_task();
+        Ok(())
+    }
+
+    /// Renames every attempt and judge in comparison batch `batch_id`.
+    ///
+    /// A blank title restores the batch's original automatic title while keeping `title_renamed`
+    /// set (matching [`Self::create_batch`], unlike single-task [`Self::rename`]) so individual
+    /// providers' later `session_info_update` titles do not drift batch members apart.
+    pub fn rename_batch(&self, batch_id: &str, title: &str) -> IdeResult<()> {
+        let title = title.trim();
+        let (attempts, judges) = {
+            let map = self.tasks.read();
+            let mut attempts = Vec::new();
+            let mut judges = Vec::new();
+            for task in map.values() {
+                let role =
+                    task.state.lock().task.batch.as_ref().filter(|b| b.id == batch_id).map(|b| (b.role, b.index));
+                match role {
+                    Some((AgentBatchRole::Attempt, idx)) => attempts.push((idx, task.clone())),
+                    Some((AgentBatchRole::Judge, _)) => judges.push(task.clone()),
+                    None => {}
+                }
+            }
+            attempts.sort_by_key(|(idx, _)| *idx);
+            (attempts, judges)
+        };
+        if attempts.is_empty() && judges.is_empty() {
+            return Err(IdeError::not_found(format!("no comparison batch {batch_id}")));
+        }
+
+        if title.is_empty() {
+            let restored = attempts.iter().find_map(|(_, task)| automatic_title(&task.state.lock())).or_else(|| {
+                judges.iter().find_map(|task| {
+                    let s = task.state.lock();
+                    s.auto_title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(|t| t.strip_prefix("Judge: ").unwrap_or(t).to_owned())
+                })
+            });
+            let Some(restored) = restored else {
+                return Ok(());
+            };
+            for (_, task) in attempts {
+                let changed = {
+                    let mut s = task.state.lock();
+                    let changed = s.task.title != restored || s.auto_title.is_some() || !s.title_renamed;
+                    if changed {
+                        s.task.title = restored.clone();
+                        s.title_renamed = true;
+                        s.auto_title = None;
+                    }
+                    changed
+                };
+                if changed {
+                    task.persist();
+                    task.emit_task();
+                }
+            }
+            let judge_title = format!("Judge: {restored}");
+            for task in judges {
+                let changed = {
+                    let mut s = task.state.lock();
+                    let changed = s.task.title != judge_title || s.auto_title.is_some() || !s.title_renamed;
+                    if changed {
+                        s.task.title = judge_title.clone();
+                        s.title_renamed = true;
+                        s.auto_title = None;
+                    }
+                    changed
+                };
+                if changed {
+                    task.persist();
+                    task.emit_task();
+                }
+            }
+            return Ok(());
+        }
+
+        let title: String = title.chars().take(200).collect();
+        for (_, task) in attempts {
+            let changed = {
+                let mut s = task.state.lock();
+                if s.task.title == title && s.title_renamed {
+                    false
+                } else {
+                    if s.auto_title.is_none() {
+                        s.auto_title = Some(automatic_title(&s).unwrap_or_else(|| s.task.title.clone()));
+                    }
+                    s.task.title = title.clone();
+                    s.title_renamed = true;
+                    true
+                }
+            };
+            if changed {
+                task.persist();
+                task.emit_task();
+            }
+        }
+        let judge_title = format!("Judge: {title}");
+        for task in judges {
+            let changed = {
+                let mut s = task.state.lock();
+                if s.task.title == judge_title && s.title_renamed {
+                    false
+                } else {
+                    if s.auto_title.is_none() {
+                        let base = s.task.title.strip_prefix("Judge: ").unwrap_or(&s.task.title);
+                        s.auto_title = Some(base.to_owned());
+                    }
+                    s.task.title = judge_title.clone();
+                    s.title_renamed = true;
+                    true
+                }
+            };
+            if changed {
+                task.persist();
+                task.emit_task();
+            }
+        }
         Ok(())
     }
 

@@ -376,6 +376,18 @@ pub enum PluginEvent {
     /// it starts the program with `plugin_log_tab_spawn`.
     #[serde(rename_all = "camelCase")]
     OpenLogTab { plugin_id: String, key: String, title: String, log: ide_plugin::ServiceLog },
+    /// Open or focus a plugin web editor tab (`views.open-web-tab`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    OpenWebTab { plugin_id: String, tab: ide_plugin::WebTab },
+    /// Update an open plugin web editor tab (`views.update-web-tab`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    UpdateWebTab { plugin_id: String, tab_id: String, key: String, patch: ide_plugin::WebTabPatch },
+    /// Close an open plugin web editor tab (`views.close-web-tab`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    CloseWebTab { plugin_id: String, tab_id: String, key: String },
+    /// Deliver a message to a specific plugin web editor tab (`views.post-tab-message`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    WebTabMessage { plugin_id: String, tab_id: String, key: String, message: String },
     /// Plugin languages, or the servers they may start, changed: re-fetch
     /// `languages` (the host re-detects open documents: [`crate::Host::plugin_languages_changed`]).
     LanguagesChanged,

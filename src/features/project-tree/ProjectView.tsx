@@ -106,7 +106,16 @@ import {
   targetFolder,
   undoLastFileOperation,
 } from "./operations";
-import { isInside, isJavaIdentifier, nameOf, parentOf, relativeTo, splitExtension, tildify } from "./paths";
+import {
+  isInside,
+  isSameOrInside,
+  isJavaIdentifier,
+  nameOf,
+  parentOf,
+  relativeTo,
+  splitExtension,
+  tildify,
+} from "./paths";
 import {
   VIEW_MODES,
   autoExpand,
@@ -584,8 +593,14 @@ const DRAG_THRESHOLD = 4;
 /** IDEA's "excluded" look: excluded folders and what is under them get a muted band. */
 const EXCLUDED_TINT = "var(--vcs-ignored)";
 
-/** Folder under a viewport point inside `container` (a file row resolves to its folder). */
-function folderAt(container: HTMLElement | null, x: number, y: number): { key: string; path: string } | null {
+interface FolderDropTarget {
+  key: string;
+  path: string;
+  hoverKey: string;
+}
+
+/** The hovered row and the folder it drops into. */
+function folderAt(container: HTMLElement | null, x: number, y: number): FolderDropTarget | null {
   if (!container) return null;
   const el = document.elementFromPoint(x, y);
   if (!el || !container.contains(el)) return null;
@@ -594,11 +609,12 @@ function folderAt(container: HTMLElement | null, x: number, y: number): { key: s
     (row ?? el).querySelector<HTMLElement>("[data-project-path]") ?? el.closest<HTMLElement>("[data-project-path]");
   if (!content) return null;
   const path = content.dataset.projectPath!;
-  if (content.dataset.dir) return { key: content.dataset.projectKey!, path };
+  const hoverKey = content.dataset.projectKey!;
+  if (content.dataset.dir) return { key: hoverKey, path, hoverKey };
   const parent = parentOf(path);
   const model = selectModel(useProjectTree.getState());
   const key = model.keyOfPath.get(parent);
-  return key ? { key, path: model.byKey.get(key)?.path ?? parent } : null;
+  return key ? { key, path: model.byKey.get(key)?.path ?? parent, hoverKey } : null;
 }
 
 /** A point over `container` but on no row (below the last one): OS folders dropped there attach to the workspace. */
@@ -947,6 +963,12 @@ export function ProjectView() {
       else held = scroller.scrollTop;
       if (scroller.scrollLeft !== heldLeft) scroller.scrollLeft = heldLeft;
     };
+    const canDropHere = (target: FolderDropTarget) =>
+      paths.length > 0 &&
+      !nodes.some((node) => node.key === target.hoverKey) &&
+      !isReadOnlyPath(target.path) &&
+      !paths.some((path) => isSameOrInside(target.path, path));
+
     const edgeScroll = () => {
       frame = 0;
       if (!scroller || !pointer || !inside(pointer)) return;
@@ -957,14 +979,7 @@ export function ProjectView() {
       held = scroller.scrollTop;
       if (held !== before) {
         const target = folderAt(containerRef.current, pointer.x, pointer.y);
-        setDropTarget(
-          paths.length &&
-            target &&
-            !isReadOnlyPath(target.path) &&
-            !paths.some((p) => target.path === p || isInside(target.path, p))
-            ? target.key
-            : null,
-        );
+        setDropTarget(target && canDropHere(target) ? target.hoverKey : null);
         frame = requestAnimationFrame(edgeScroll);
       }
     };
@@ -978,7 +993,7 @@ export function ProjectView() {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD) return;
         active = true;
         dragged.current = true;
-        endDrag = beginDrag();
+        endDrag = beginDrag("default");
         const m = selectModel(useProjectTree.getState());
         const keys = before.has(node.key) ? [...before] : [node.key];
         if (before.has(node.key)) setSelection(before, lead);
@@ -1023,12 +1038,7 @@ export function ProjectView() {
       keep();
       if (!frame) frame = requestAnimationFrame(edgeScroll);
       const target = folderAt(containerRef.current, ev.clientX, ev.clientY);
-      const valid =
-        paths.length > 0 &&
-        target &&
-        !isReadOnlyPath(target.path) &&
-        !paths.some((p) => target.path === p || isInside(target.path, p));
-      setDropTarget(valid ? target.key : null);
+      setDropTarget(target && canDropHere(target) ? target.hoverKey : null);
       if (target) files?.cancel();
       else files?.move(ev.clientX, ev.clientY);
       setDrag({
@@ -1041,8 +1051,7 @@ export function ProjectView() {
     };
     const up = (ev: PointerEvent) => {
       const target = active ? folderAt(containerRef.current, ev.clientX, ev.clientY) : null;
-      const valid =
-        target && !isReadOnlyPath(target.path) && !paths.some((p) => target.path === p || isInside(target.path, p));
+      const valid = target && canDropHere(target);
       const session = files;
       files = null;
       cleanup();

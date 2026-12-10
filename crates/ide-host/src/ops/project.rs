@@ -86,17 +86,17 @@ pub fn close_project(host: &Host, window: &str) {
 /// Effective settings for the window's project, or global settings without one.
 #[command(trust = always, desktop_body = sync)]
 pub fn settings_get(host: &Host, window: &str) -> Settings {
-    host.with_proxy_password(match host.project(window) {
+    host.with_settings_sync_password(host.with_proxy_password(match host.project(window) {
         Ok(p) => p.settings.effective(),
         Err(_) => host.global_settings.effective(),
-    })
+    }))
 }
 
 /// Defaults plus the global layer, without any project's values: what new
 /// projects (and projects without their own value) get.
 #[command(trust = always)]
 pub fn settings_get_global(host: &Host) -> Settings {
-    host.with_proxy_password(host.global_settings.effective())
+    host.with_settings_sync_password(host.with_proxy_password(host.global_settings.effective()))
 }
 
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
@@ -412,8 +412,11 @@ pub fn set_settings(
     // A LightEdit window has no project layer: its values are global.
     let project_scope = matches!(scope, SettingsScope::Project) && current.as_ref().is_some_and(|p| !p.light);
     let is_proxy = key == "proxy" || key.starts_with("proxy.");
-    let Some(mut value) = host.take_proxy_password(key, value)? else {
+    let Some(value) = host.take_proxy_password(key, value)? else {
         host.apply_proxy();
+        return Ok(SettingsApplied { settings: settings_get(host, window), project_scope, roots_changed: None });
+    };
+    let Some(mut value) = host.take_settings_sync_password(key, value)? else {
         return Ok(SettingsApplied { settings: settings_get(host, window), project_scope, roots_changed: None });
     };
     // One canonical spelling per linked POM, including a project outside the opened root.
@@ -597,7 +600,11 @@ pub fn set_settings(
         });
     }
     let roots_changed = current.as_ref().filter(|_| roots_changed && project_scope).map(|p| p.root.clone().into());
-    Ok(SettingsApplied { settings: host.with_proxy_password(settings), project_scope, roots_changed })
+    Ok(SettingsApplied {
+        settings: host.with_settings_sync_password(host.with_proxy_password(settings)),
+        project_scope,
+        roots_changed,
+    })
 }
 
 /// Reads the GitHub CLI (`gh`) keyring accounts and which account applies to `window`'s project.
