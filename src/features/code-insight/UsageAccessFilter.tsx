@@ -42,16 +42,17 @@ export function toggleUsageAccess(which: keyof UsageAccessOptions) {
 }
 
 const FILE_SET_KEY = "openidea.usages.fileSet.v1";
-const FILE_SETS: readonly unknown[] = ["all", "production", "test"];
+const FILE_SETS: readonly ProjectFileSet[] = ["all", "production", "test"];
+const isFileSet = (v: unknown): v is ProjectFileSet => FILE_SETS.some((s) => s === v);
 
 export function loadFileSets(): Record<string, ProjectFileSet> {
   try {
     const saved = JSON.parse(localStorage.getItem(FILE_SET_KEY) ?? "null") as Record<string, unknown> | null;
-    if (saved && typeof saved === "object")
-      return Object.fromEntries(Object.entries(saved).filter(([, v]) => FILE_SETS.includes(v))) as Record<
-        string,
-        ProjectFileSet
-      >;
+    if (saved && typeof saved === "object") {
+      const sets: Record<string, ProjectFileSet> = {};
+      for (const [root, v] of Object.entries(saved)) if (isFileSet(v)) sets[root] = v;
+      return sets;
+    }
   } catch {
     /* unavailable or invalid storage: show everything */
   }
