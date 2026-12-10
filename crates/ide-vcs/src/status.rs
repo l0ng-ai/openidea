@@ -40,11 +40,16 @@ pub(crate) fn status(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 /// index untouched, because the clean conversion writes the same text back. The Commit view
 /// would offer a change that commits nothing (#9342).
 ///
-/// One `git diff --numstat` answers for every candidate; without a candidate (the usual case)
-/// no process runs. Restricted Mode skips the check, as the comparison runs the repository's
-/// clean filters.
+/// A candidate is a modified file with a CR in it whose text, with CRLF read as LF, is the
+/// index's blob; only those are put to one `git diff --numstat`, which applies the repository's
+/// attributes and filters to decide. Without a candidate (the usual case, even with many edits)
+/// no process runs. Restricted Mode skips the check, as the comparison runs the clean filters.
 fn drop_line_ending_only(r: &Repo, rows: Vec<FileStatus>) -> Vec<FileStatus> {
-    if !crate::execution_allowed() || !rows.iter().any(|f| f.unstaged == Some(ChangeKind::Modified)) {
+    if !crate::execution_allowed() {
+        return rows;
+    }
+    let candidates = line_ending_candidates(r, &rows);
+    if candidates.is_empty() {
         return rows;
     }
     let mut args = vec![
@@ -62,7 +67,7 @@ fn drop_line_ending_only(r: &Repo, rows: Vec<FileStatus>) -> Vec<FileStatus> {
         "--ignore-submodules=all",
         "--",
     ];
-    args.extend(rows.iter().filter(|f| f.unstaged == Some(ChangeKind::Modified)).map(|f| f.rel_path.as_str()));
+    args.extend(candidates.iter().map(String::as_str));
     let out = match crate::cli::run_raw_env(r.root(), &args, None, &read_only()) {
         Ok(out) if out.code == Some(0) => out,
         _ => return rows,
@@ -80,13 +85,51 @@ fn drop_line_ending_only(r: &Repo, rows: Vec<FileStatus>) -> Vec<FileStatus> {
         .collect();
     rows.into_iter()
         .filter_map(|mut row| {
-            if row.unstaged != Some(ChangeKind::Modified) || differs.contains(&row.rel_path) {
+            if !candidates.contains(&row.rel_path) || differs.contains(&row.rel_path) {
                 return Some(row);
             }
             // A partially staged file keeps its staged side; only the worktree side goes.
             row.unstaged = None;
             row.staged.is_some().then_some(row)
         })
+        .collect()
+}
+
+/// The worktree-modified rows whose file, with CRLF read as LF, hashes to the index entry's blob.
+fn line_ending_candidates(r: &Repo, rows: &[FileStatus]) -> HashSet<String> {
+    let modified: Vec<&FileStatus> = rows.iter().filter(|f| f.unstaged == Some(ChangeKind::Modified)).collect();
+    if modified.is_empty() {
+        return HashSet::new();
+    }
+    let Ok(repo) = r.gix() else { return HashSet::new() };
+    let Ok(index) = repo.index_or_empty() else { return HashSet::new() };
+    modified
+        .into_iter()
+        .filter(|row| {
+            let Some(entry) = index.entry_by_path_and_stage(
+                gix::bstr::BStr::new(row.rel_path.as_bytes()),
+                gix::index::entry::Stage::Unconflicted,
+            ) else {
+                return false;
+            };
+            if !matches!(entry.mode, gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE) {
+                return false;
+            }
+            let Ok(bytes) = std::fs::read(r.root().join(&row.rel_path)) else { return false };
+            if !bytes.contains(&b'\r') {
+                return false;
+            }
+            let mut text = Vec::with_capacity(bytes.len());
+            let mut iter = bytes.iter().peekable();
+            while let Some(&byte) = iter.next() {
+                if byte == b'\r' && iter.peek() == Some(&&b'\n') {
+                    continue;
+                }
+                text.push(byte);
+            }
+            gix::objs::compute_hash(entry.id.kind(), gix::objs::Kind::Blob, &text).is_ok_and(|id| id == entry.id)
+        })
+        .map(|row| row.rel_path.clone())
         .collect()
 }
 
@@ -790,19 +833,23 @@ mod tests {
         git(dir, &["config", "user.name", "Test User"]);
         git(dir, &["config", "user.email", "test@example.com"]);
         git(dir, &["config", "commit.gpgsign", "false"]);
+        git(dir, &["config", "core.autocrlf", "false"]);
         std::fs::write(dir.join(".gitattributes"), "*.js text eol=lf\n").unwrap();
         std::fs::write(dir.join("crlf.js"), "const a = 1;\nexport default a;\n").unwrap();
+        std::fs::write(dir.join("raw.txt"), "one\ntwo\n").unwrap();
         std::fs::write(dir.join("edited.js"), "const b = 1;\nexport default b;\n").unwrap();
         commit_all(dir, "base");
         std::thread::sleep(std::time::Duration::from_millis(1100));
         // Same text, CRLF on disk, next to a real edit under the same attribute.
         std::fs::write(dir.join("crlf.js"), "const a = 1;\r\nexport default a;\r\n").unwrap();
         std::fs::write(dir.join("edited.js"), "const b = 2;\r\nexport default b;\r\n").unwrap();
+        // No `text` attribute: `git add` would store the CRLF, so this is a real change.
+        std::fs::write(dir.join("raw.txt"), "one\r\ntwo\r\n").unwrap();
 
         let repo = Repo::discover(dir).unwrap().expect("repository found");
         repo.set_execution_allowed(true);
         let listed: Vec<String> = repo.status().unwrap().into_iter().map(|f| f.rel_path).collect();
-        assert_eq!(listed, ["edited.js"], "only the real edit is listed");
+        assert_eq!(listed, ["edited.js", "raw.txt"], "the real edits are listed");
         let scoped: Vec<String> =
             repo.status_paths(&[repo.root().join("crlf.js")]).unwrap().into_iter().map(|f| f.rel_path).collect();
         assert!(scoped.is_empty(), "the scoped read agrees");
