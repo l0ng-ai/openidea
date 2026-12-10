@@ -51,6 +51,21 @@ pub struct DocumentInfo {
     pub ui_mode: Option<String>,
 }
 
+/// Compact metadata for one open document tab, without copying buffer text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenDocumentSummary {
+    pub id: DocId,
+    pub path: ide_core::IpcPath,
+    pub version: u32,
+    pub language: LanguageId,
+    pub dirty: bool,
+    pub read_only: bool,
+    pub untitled: bool,
+    #[specta(optional)]
+    pub uri: Option<String>,
+}
+
 /// The language and CodeMirror mode a file is shown with, like `DocumentInfo`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1415,6 +1430,32 @@ impl Documents {
         self.registry.lock().docs.keys().copied().collect()
     }
 
+    /// Summaries of all open documents, sorted deterministically by path then id.
+    pub fn list_open(&self) -> Vec<OpenDocumentSummary> {
+        let slots: Vec<(DocId, Slot)> = self.registry.lock().docs.iter().map(|(id, e)| (*id, e.slot.clone())).collect();
+        let mut out: Vec<OpenDocumentSummary> = slots
+            .into_iter()
+            .filter_map(|(id, slot)| {
+                let st = slot.lock();
+                if st.closed {
+                    return None;
+                }
+                Some(OpenDocumentSummary {
+                    id,
+                    path: st.path.clone().into(),
+                    version: st.doc.version(),
+                    language: st.language.clone(),
+                    dirty: st.dirty,
+                    read_only: st.read_only,
+                    untitled: is_untitled(&st.path),
+                    uri: st.uri.clone(),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.path.0.cmp(&b.path.0).then_with(|| a.id.cmp(&b.id)));
+        out
+    }
+
     /// Detects the language and UI mode of every open file again (file type
     /// associations changed, a framework's root marker appeared or went). A
     /// document whose language or mode changes is reported as
@@ -1826,4 +1867,46 @@ fn first_line_on_disk(path: &Path) -> Option<String> {
     let mut line = String::new();
     std::io::BufReader::new(std::fs::File::open(path).ok()?.take(1024)).read_line(&mut line).ok()?;
     Some(line)
+}
+
+#[cfg(test)]
+mod open_summary_tests {
+    use super::*;
+    use ide_core::TextChange;
+
+    #[test]
+    fn list_open_returns_sorted_summaries_with_dirty_and_untitled_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let b_path = dir.path().join("b.rs");
+        let a_path = dir.path().join("a.rs");
+        std::fs::write(&b_path, "fn b() {}\n").unwrap();
+        std::fs::write(&a_path, "fn a() {}\n").unwrap();
+
+        let docs = Documents::new(Arc::new(ide_core::NullSink), Box::new(|_, _| LanguageId::new("rust")));
+        let b_info = docs.open(&b_path).unwrap();
+        let a_info = docs.open(&a_path).unwrap();
+        let untitled = docs.open_untitled(None).unwrap();
+
+        docs.edit(
+            b_info.id,
+            b_info.version,
+            ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "// dirty\n".into() }] },
+        )
+        .unwrap();
+
+        let list = docs.list_open();
+        assert_eq!(list.len(), 3);
+        let b_summary = list.iter().find(|d| d.id == b_info.id).unwrap();
+        let a_summary = list.iter().find(|d| d.id == a_info.id).unwrap();
+        let u_summary = list.iter().find(|d| d.id == untitled.id).unwrap();
+        assert!(b_summary.dirty);
+        assert!(!a_summary.dirty);
+        assert!(u_summary.untitled);
+        assert!(list.windows(2).all(|w| w[0].path.0 <= w[1].path.0));
+
+        docs.close(a_info.id);
+        let list_after = docs.list_open();
+        assert_eq!(list_after.len(), 2);
+        assert!(list_after.iter().all(|d| d.id != a_info.id));
+    }
 }

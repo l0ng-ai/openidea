@@ -2,7 +2,7 @@ use super::{Channel, Emit};
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcBytes, TerminalId};
-use ide_terminal::{TerminalAttach, TerminalInfo, TerminalOptions, TerminalSessionInfo};
+use ide_terminal::{TerminalAttach, TerminalInfo, TerminalOptions, TerminalPassiveAttach, TerminalSessionInfo};
 
 mod images;
 
@@ -215,6 +215,32 @@ pub async fn term_attach(
     )
 }
 
+/// Attaches a passive companion viewer to `id`: streams buffered scrollback and live
+/// output without displacing desktop's primary output stream or resizing the PTY.
+#[command(trust = always)]
+pub async fn term_attach_passive(
+    host: &Host,
+    window: &str,
+    id: TerminalId,
+    on_output: Channel<String>,
+) -> IdeResult<TerminalPassiveAttach> {
+    let key = host.owner_window(window);
+    host.terminals.attach_passive(
+        id,
+        key,
+        Box::new(move |chunk| {
+            let _ = on_output.send(chunk);
+        }),
+    )
+}
+
+/// Removes a passive companion viewer previously registered by [`term_attach_passive`].
+#[command(trust = always)]
+pub fn term_detach_passive(host: &Host, id: TerminalId, viewer_id: u64) -> IdeResult<()> {
+    host.terminals.detach_passive(id, viewer_id);
+    Ok(())
+}
+
 /// Whether the session is running a command (closing its tab asks first). A
 /// `tcgetpgrp` or one process snapshot: async only to stay off the main thread.
 #[command(trust = always)]
@@ -258,8 +284,10 @@ mod tests {
 ide_command::domain!(
     term:
     term_attach,
+    term_attach_passive,
     term_available_shells,
     term_default_shell,
+    term_detach_passive,
     term_is_busy,
     term_kill,
     term_list,

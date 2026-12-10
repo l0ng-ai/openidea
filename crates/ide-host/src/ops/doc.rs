@@ -147,6 +147,13 @@ pub async fn doc_snapshot(host: &Host, window: &str, doc: DocId) -> IdeResult<Do
     host.blocking(move || project.documents.snapshot(doc)).await
 }
 
+/// Summaries of all currently open editor documents for this project window.
+#[command(trust = always)]
+pub async fn doc_list(host: &Host, window: &str) -> IdeResult<Vec<ide_workspace::OpenDocumentSummary>> {
+    let project = host.project(window)?;
+    host.blocking(move || Ok(project.documents.list_open())).await
+}
+
 pub mod commands;
 pub use commands::*;
 
@@ -158,6 +165,7 @@ ide_command::domain!(
     doc_close,
     doc_copy_as,
     doc_edit,
+    doc_list,
     doc_open,
     doc_open_untitled,
     doc_reload_from_disk,

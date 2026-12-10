@@ -24,7 +24,9 @@ pub mod unreal;
 pub mod window_groups;
 pub mod workspace;
 
-pub use documents::{DetectLanguage, DocumentEncoding, DocumentInfo, DocumentLanguage, Documents, TextSnapshot};
+pub use documents::{
+    DetectLanguage, DocumentEncoding, DocumentInfo, DocumentLanguage, Documents, OpenDocumentSummary, TextSnapshot,
+};
 pub use editorconfig::{EditorConfig, EditorConfigProps};
 pub use file_defaults::FileDefaults;
 pub use file_moves::{FileMove, FileMoves, UndoOutcome};

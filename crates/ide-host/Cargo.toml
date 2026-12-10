@@ -50,6 +50,7 @@ getrandom = "0.3"
 globset.workspace = true
 ide-db.workspace = true
 ide-ssh.workspace = true
+ide-pair.workspace = true
 ide-remote.workspace = true
 ide-web.workspace = true
 ide-jsonrpc.workspace = true

@@ -20,6 +20,7 @@ mod java_runtime;
 mod kotlin_bridge;
 pub mod mcp;
 pub mod menu;
+pub mod mobile_hub;
 pub mod notebook;
 pub mod ops;
 mod phpstan;

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -157,6 +157,18 @@ pub struct TerminalAttach {
     pub buffered: String,
 }
 
+/// Snapshot and passive viewer registration returned when observing an existing session
+/// without taking over primary output or resizing the underlying PTY.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalPassiveAttach {
+    pub session: TerminalSessionInfo,
+    pub buffered: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub viewer_id: u64,
+}
+
 /// A terminal whose shell runs elsewhere (an SSH channel). Its output and exit
 /// arrive through the [`TerminalFeed`] paired with it by [`feed`].
 pub trait TerminalChannel: Send + Sync {
@@ -234,9 +246,14 @@ enum Io {
     },
 }
 
+static NEXT_PASSIVE_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
+
 struct OutputState {
     scrollback: scrollback::Scrollback,
     on_output: Box<dyn Fn(String) + Send>,
+    /// Secondary read-only/companion subscribers that mirror live chunks without replacing
+    /// the primary listener or resizing the PTY.
+    passive: HashMap<u64, Box<dyn Fn(String) + Send>>,
 }
 
 struct Session {
@@ -401,6 +418,7 @@ impl TerminalManager {
         let output = Arc::new(Mutex::new(OutputState {
             scrollback: scrollback::Scrollback::new(cwd.to_string_lossy().into_owned()),
             on_output,
+            passive: HashMap::new(),
         }));
         let sink = Arc::new(Mutex::new(sink));
         let session = Arc::new(Session {
@@ -469,8 +487,11 @@ impl TerminalManager {
         let id = TerminalId::next();
         let info = TerminalInfo { id, title, pid: None };
         let exited = Arc::new(AtomicBool::new(false));
-        let output =
-            Arc::new(Mutex::new(OutputState { scrollback: scrollback::Scrollback::new(String::new()), on_output }));
+        let output = Arc::new(Mutex::new(OutputState {
+            scrollback: scrollback::Scrollback::new(String::new()),
+            on_output,
+            passive: HashMap::new(),
+        }));
         let sink = Arc::new(Mutex::new(sink));
         let session = Arc::new(Session {
             key,
@@ -637,6 +658,54 @@ impl TerminalManager {
             },
             buffered,
         })
+    }
+
+    /// Attaches a passive viewer to `id`: returns its buffered scrollback, current PTY dimensions
+    /// and a `viewer_id`, and streams subsequent output chunks without replacing the primary
+    /// listener, changing the event sink, or resizing the PTY.
+    pub fn attach_passive(
+        &self,
+        id: TerminalId,
+        key: &str,
+        on_output: Box<dyn Fn(String) + Send>,
+    ) -> IdeResult<TerminalPassiveAttach> {
+        let session = self.session(id)?;
+        if session.key != key || session.exited.load(Ordering::Acquire) {
+            return Err(not_found(id));
+        }
+        let viewer_id = NEXT_PASSIVE_VIEWER_ID.fetch_add(1, Ordering::Relaxed);
+        let (buffered, cwd, app_title, osc_running) = {
+            let mut out = session.output.lock();
+            let buffered = out.scrollback.snapshot();
+            let cwd = out.scrollback.cwd.clone();
+            let app_title = out.scrollback.app_title.clone();
+            let osc_running = out.scrollback.command_running;
+            out.passive.insert(viewer_id, on_output);
+            (buffered, cwd, app_title, osc_running)
+        };
+        let (cols, rows) = self.size(id).unwrap_or((80, 24));
+        let busy = busy_sessions(std::slice::from_ref(&session))[0];
+        Ok(TerminalPassiveAttach {
+            session: TerminalSessionInfo {
+                id: session.info.id,
+                title: session.info.title.clone(),
+                pid: session.info.pid,
+                cwd,
+                app_title,
+                command_running: osc_running || busy,
+            },
+            buffered,
+            cols,
+            rows,
+            viewer_id,
+        })
+    }
+
+    /// Removes a passive viewer registered by [`TerminalManager::attach_passive`].
+    pub fn detach_passive(&self, id: TerminalId, viewer_id: u64) {
+        if let Ok(session) = self.session(id) {
+            session.output.lock().passive.remove(&viewer_id);
+        }
     }
 
     /// Drops live client output callbacks when a remote window disconnects, while
@@ -941,6 +1010,11 @@ fn spawn_pump(
             }
             let mut out = output.lock();
             out.scrollback.push(&text);
+            if !out.passive.is_empty() {
+                for listener in out.passive.values() {
+                    listener(text.clone());
+                }
+            }
             (out.on_output)(text);
         };
         let mut decoder = Utf8Decoder::new();
@@ -1684,6 +1758,47 @@ mod tests {
         assert!(!all.contains('\u{FFFD}'));
         assert!(all.contains("01999-─"), "tail missing");
         assert!(chunks.len() < 2000, "output was not batched: {} chunks", chunks.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passive_attach_streams_without_replacing_primary_or_resizing_pty() {
+        let h = harness();
+        let mut opts = sh("exec cat");
+        opts.cols = 142;
+        opts.rows = 40;
+        let (info, primary_rx) = spawn_collect(&h, opts);
+        h.manager.write(info.id, "before-attach\n").unwrap();
+        read_until(&primary_rx, "before-attach");
+
+        let (passive_tx, passive_rx) = mpsc::channel();
+        let attached = h
+            .manager
+            .attach_passive(
+                info.id,
+                "test",
+                Box::new(move |s| {
+                    let _ = passive_tx.send(s);
+                }),
+            )
+            .expect("attach_passive");
+        assert!(attached.buffered.contains("before-attach"), "scrollback missing: {:?}", attached.buffered);
+        assert_eq!((attached.cols, attached.rows), (142, 40));
+
+        // Both primary and passive viewers receive live output and PTY size stays intact.
+        h.manager.write(info.id, "after-attach\n").unwrap();
+        read_until(&primary_rx, "after-attach");
+        read_until(&passive_rx, "after-attach");
+        assert_eq!(h.manager.size(info.id).unwrap(), (142, 40));
+
+        // Detaching passive viewer keeps the primary stream and terminal alive.
+        h.manager.detach_passive(info.id, attached.viewer_id);
+        h.manager.write(info.id, "after-detach\n").unwrap();
+        read_until(&primary_rx, "after-detach");
+        h.manager.write(info.id, "\u{4}").unwrap();
+        assert_eq!(wait_exit(&h, info.id), Some(0));
+        let passive_tail: String = passive_rx.try_iter().collect();
+        assert!(!passive_tail.contains("after-detach"), "detached passive viewer still received output");
     }
 
     #[test]
