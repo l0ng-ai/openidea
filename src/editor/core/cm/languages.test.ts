@@ -2,14 +2,85 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { insertNewlineAndIndent } from "@codemirror/commands";
 import { LanguageDescription, ensureSyntaxTree, foldable, indentUnit, type Language } from "@codemirror/language";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
 import { logWarning } from "./highlight";
-import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
+import {
+  _resetLanguages,
+  commentTokens,
+  fencedCodeMode,
+  findLanguageDescription,
+  loadLanguageInfos,
+  loadSupport,
+} from "./languages";
+import { useProject } from "@/platform/project";
 
 describe("language modes", () => {
+  afterEach(() => {
+    _resetLanguages();
+    useProject.setState({ project: null, settings: null });
+  });
+
+  it("loads custom keyword highlighting and comment tokens from project file types", async () => {
+    const id = "custom-file-type-test";
+    const type = {
+      id,
+      name: "PML2",
+      keywords: [["if"], ["type"], ["class"], ["meta"]],
+      ignoreCase: true,
+      lineComment: "--",
+      blockComment: ["{-", "-}"],
+    };
+    useProject.setState({
+      project: { root: "/p" } as never,
+      settings: {
+        files: {
+          fileTypes: { [id]: { patterns: ["*.pml"], removedPatterns: [], hashbangs: [] } },
+          fileTypeOverrides: {},
+          customFileTypes: [type],
+        },
+      } as never,
+    });
+    await loadLanguageInfos({
+      languages: async () => [
+        {
+          id,
+          name: "PML2",
+          extensions: [],
+          filenames: [],
+          uiMode: "Custom File Type:1234",
+          lineComment: type.lineComment,
+          blockComment: type.blockComment,
+          indent: null,
+        },
+      ],
+    } as never);
+
+    const support = await loadSupport(findLanguageDescription("Custom File Type:1234", "/p/a.pml")!);
+    const source = "IF class = 'value' -- note\n{- block -}";
+    const state = EditorState.create({ doc: source, extensions: [support!.language] });
+    expect(state.languageDataAt<{ line?: string }>("commentTokens", 0)[0]?.line).toBe("--");
+    const found: Array<[string, string]> = [];
+    highlightTree(
+      support!.language.parser.parse(source),
+      tagHighlighter([
+        { tag: t.keyword, class: "keyword" },
+        { tag: t.typeName, class: "type" },
+        { tag: t.lineComment, class: "comment" },
+        { tag: t.blockComment, class: "block-comment" },
+      ]),
+      (from, to, cls) => found.push([source.slice(from, to), cls]),
+    );
+    expect(found).toEqual([
+      ["IF", "keyword"],
+      ["class", "type"],
+      ["-- note", "comment"],
+      ["{- block -}", "block-comment"],
+    ]);
+  });
+
   it("highlights Julia declarations, calls, types, macros and literals without semantic tokens", async () => {
     const description = findLanguageDescription("Julia", "/tmp/palette.jl");
     expect(description?.name).toBe("Julia");

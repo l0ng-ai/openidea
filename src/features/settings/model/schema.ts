@@ -9,7 +9,13 @@ import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
-import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
+import {
+  validateCustomFileTypes,
+  validateFileTypeOverrides,
+  validateFileTypes,
+  type CustomFileType,
+  type FileTypeAssociations,
+} from "@/platform/fileTypes";
 import type { AgentSettings, JsonSchemaMapping, LanguageServerSettings, Settings } from "@/platform/ipc";
 import {
   DEFAULT_LANGUAGES,
@@ -133,6 +139,7 @@ export interface ValidSettings extends WorkflowSettings {
     localHistoryMaxMb: number;
     /** File Types: the user's patterns per language id. */
     fileTypes: FileTypeAssociations;
+    customFileTypes: CustomFileType[];
     /** Override File Type: file → language id (project scope). */
     fileTypeOverrides: Record<string, string>;
     /** Files opened in associated applications: file-name patterns. */
@@ -265,6 +272,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     localHistoryDays: 5,
     localHistoryMaxMb: 512,
     fileTypes: {},
+    customFileTypes: [],
     fileTypeOverrides: {},
     associatedApplications: ["*.xlsx", "*.xls", "*.docx", "*.doc", "*.pptx", "*.ppt", "*.pdf"],
   },
@@ -544,6 +552,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       localHistoryDays: num(f.localHistoryDays, d.files.localHistoryDays, LIMITS.localHistoryDays, true),
       localHistoryMaxMb: num(f.localHistoryMaxMb, d.files.localHistoryMaxMb, LIMITS.localHistoryMaxMb, true),
       fileTypes: validateFileTypes(f.fileTypes),
+      customFileTypes: validateCustomFileTypes(f.customFileTypes),
       fileTypeOverrides: validateFileTypeOverrides(f.fileTypeOverrides),
       associatedApplications: Array.isArray(f.associatedApplications)
         ? stringList(f.associatedApplications)
