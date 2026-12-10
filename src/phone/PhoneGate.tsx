@@ -10,16 +10,20 @@ import { Button, Icon, Input, T } from "@/ui";
 import { Spinner } from "@/ui/Spinner";
 import { phoneConnect, phoneForget, phonePair, phoneStatus, routeToDesktop, type PhoneSession } from "./route";
 import { CameraDenied, cancelScan, scanPairingCode } from "./scan";
+import { createSshCompanionBackend, isDirectSshPairingUri } from "./ssh/sshBackend";
+import { SshCompanionView } from "./ssh/SshCompanionView";
 import styles from "./PhoneGate.module.css";
 
 const REOPEN_KEY = "openidea.phone.project";
+const SSH_HOME_DEFAULT = import.meta.env.VITE_OPENIDEA_SSH_HOME === "1";
 
 type Screen =
   | { kind: "loading" }
   | { kind: "pair"; error?: string }
   | { kind: "connecting"; desktop: string }
   | { kind: "offline"; desktop: string; error: string }
-  | { kind: "projects"; session: PhoneSession };
+  | { kind: "projects"; session: PhoneSession }
+  | { kind: "ssh" };
 
 function message(e: unknown): string {
   if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
@@ -27,7 +31,7 @@ function message(e: unknown): string {
 }
 
 export function PhoneGate({ onOpened }: { onOpened: (project: ProjectInfo) => void }) {
-  const [screen, setScreen] = useState<Screen>({ kind: "loading" });
+  const [screen, setScreen] = useState<Screen>(SSH_HOME_DEFAULT ? { kind: "ssh" } : { kind: "loading" });
 
   const connect = (desktop: string) => {
     setScreen({ kind: "connecting", desktop });
@@ -40,6 +44,7 @@ export function PhoneGate({ onOpened }: { onOpened: (project: ProjectInfo) => vo
   };
 
   useEffect(() => {
+    if (SSH_HOME_DEFAULT) return;
     let live = true;
     void phoneStatus().then((s) => {
       if (!live) return;
@@ -67,8 +72,10 @@ export function PhoneGate({ onOpened }: { onOpened: (project: ProjectInfo) => vo
             routeToDesktop(session);
             setScreen({ kind: "projects", session });
           }}
+          onOpenSsh={() => setScreen({ kind: "ssh" })}
         />
       )}
+      {screen.kind === "ssh" && <SshCompanionView onBackToDesktopPair={() => setScreen({ kind: "pair" })} />}
       {screen.kind === "connecting" && <Waiting>{tx`Connecting to ${screen.desktop}…`}</Waiting>}
       {screen.kind === "offline" && (
         <div className={styles.center}>
@@ -91,7 +98,15 @@ export function PhoneGate({ onOpened }: { onOpened: (project: ProjectInfo) => vo
   );
 }
 
-function PairScreen({ error, onPaired }: { error?: string; onPaired: (s: PhoneSession) => void }) {
+function PairScreen({
+  error,
+  onPaired,
+  onOpenSsh,
+}: {
+  error?: string;
+  onPaired: (s: PhoneSession) => void;
+  onOpenSsh: () => void;
+}) {
   const t = useTx();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -100,6 +115,14 @@ function PairScreen({ error, onPaired }: { error?: string; onPaired: (s: PhoneSe
   const pair = (text = code) => {
     setBusy(true);
     setFailed(undefined);
+    if (isDirectSshPairingUri(text)) {
+      createSshCompanionBackend()
+        .pairQr(text, "OpenIDEA Mobile")
+        .then(() => onOpenSsh())
+        .catch((e: unknown) => setFailed(message(e)))
+        .finally(() => setBusy(false));
+      return;
+    }
     phonePair(text)
       .then(onPaired)
       .catch((e: unknown) => setFailed(message(e)))
@@ -169,6 +192,9 @@ function PairScreen({ error, onPaired }: { error?: string; onPaired: (s: PhoneSe
       </Button>
       <Button disabled={busy} onClick={scan}>
         <T>Scan QR Code</T>
+      </Button>
+      <Button variant="ghost" disabled={busy} onClick={onOpenSsh}>
+        <T>Remotes (Direct SSH / Demo)</T>
       </Button>
     </div>
   );

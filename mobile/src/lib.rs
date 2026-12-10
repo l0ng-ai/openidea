@@ -19,6 +19,8 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
+mod ssh;
+
 /// What the frontend listens to for backend events (`src/platform/ipc.ts`).
 const IDE_EVENT: &str = "ide://event";
 /// Sent to the webview when the connection to the desktop drops.
@@ -394,6 +396,7 @@ pub fn run() {
     builder
         .setup(|app| {
             let data = app.path().app_data_dir()?;
+            app.manage(ssh::SshCompanionState::init(data.clone())?);
             app.manage(Phone {
                 key_file: data.join("phone.key"),
                 desktop_file: data.join("desktop.json"),
@@ -409,7 +412,29 @@ pub fn run() {
             phone_connect,
             phone_forget,
             remote_invoke,
-            phone_system_bars
+            phone_system_bars,
+            ssh::ssh_mobile_state,
+            ssh::ssh_mobile_set_demo_mode,
+            ssh::ssh_mobile_pair_qr,
+            ssh::ssh_mobile_pair_desktop_qr,
+            ssh::ssh_mobile_connect_machine,
+            ssh::ssh_mobile_remove_machine,
+            ssh::ssh_mobile_toggle_pin,
+            ssh::ssh_mobile_mark_read,
+            ssh::ssh_mobile_open_project,
+            ssh::ssh_mobile_list_dir,
+            ssh::ssh_mobile_invoke_project,
+            ssh::ssh_mobile_search,
+            ssh::ssh_mobile_demo_agent_detail,
+            ssh::ssh_mobile_demo_respond_permission,
+            ssh::ssh_mobile_demo_send_agent,
+            ssh::ssh_mobile_demo_terminal_buffer,
+            ssh::ssh_mobile_demo_write_terminal,
+            ssh::ssh_mobile_demo_run_buffer,
+            ssh::ssh_mobile_demo_stop_run,
+            ssh::ssh_mobile_demo_rerun,
+            ssh::ssh_mobile_demo_editor_buffer,
+            ssh::ssh_mobile_demo_save_editor
         ])
         .run(tauri::generate_context!())
         .expect("error while running the OpenIDEA phone app");

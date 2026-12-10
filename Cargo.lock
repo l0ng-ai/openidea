@@ -7572,6 +7572,7 @@ version = "0.1.59"
 dependencies = [
  "futures",
  "ide-jsonrpc",
+ "ide-mobile",
  "ide-pair",
  "iroh",
  "parking_lot 0.12.5",
