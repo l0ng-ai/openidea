@@ -269,6 +269,7 @@ describe(".icls schemes", () => {
     expect(fg("javascript.instanceMethod")).toBe("#e06c75");
     expect(fg("javascript.functionDeclaration")).toBeUndefined();
     expect(fg("javascript.globalVariable")).toBe("#c678dd");
+    expect(fg("javascript.exportedVariable")).toBe("#b07ad8");
     expect(fg("javascript.field")).toBe("#ef8a80");
     expect(fg("javascript.constant")).toBe("#c580ea");
     // JS.INTERFACE has its own entry; Class name falls back to the shared default.
@@ -279,7 +280,7 @@ describe(".icls schemes", () => {
     // Superseded keys and DEFAULT_SEMICOLON are counted as skipped.
     expect(scheme.attributes.operator).toEqual(DARCULA_ATTRIBUTES.operator);
     // The member function key no longer also sets the generic function call.
-    expect([applied, skipped]).toEqual([11, 4]);
+    expect([applied, skipped]).toEqual([12, 3]);
   });
 
   it("imports WebStorm's decorator and global keys into the JavaScript and TypeScript page (#4059)", () => {

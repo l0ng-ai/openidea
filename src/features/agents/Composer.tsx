@@ -36,6 +36,7 @@ import type {
   WhileRunning,
 } from "@/bindings";
 import { openEditorPaths } from "@/editor/api";
+import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
@@ -124,7 +125,7 @@ import {
 import { age, branchLabel } from "./model";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";
@@ -422,6 +423,7 @@ export function Composer(props: ComposerProps) {
         extensions: [
           history(),
           drawSelection(),
+          imeSyllableSpaces,
           EditorView.lineWrapping,
           placeholderSlot.current.of([]),
           readOnlySlot.current.of([]),

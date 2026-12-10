@@ -9,6 +9,7 @@ import { activateSettingsWindow } from "./features/settings/settingsWindow";
 import { SettingsWindow } from "./features/settings/window/SettingsWindow";
 import { activateSettingsPages as templatesPages } from "./features/templates/settingsPages";
 import { activateSettingsPages as todoPages } from "./features/todo/settingsPages";
+import { activateAskpassPrompts } from "./features/ssh/askpassPrompts";
 import { activateSettingsPages as toolsPages } from "./features/tools/settingsPages";
 import { activateSettingsPages as vcsPages } from "./features/vcs/settingsPages";
 import { activateSettingsPages as vimPages } from "./features/vim/settingsPages";
@@ -44,6 +45,8 @@ export function bootSettingsWindow(parent: string): ComponentType {
     ["vcs", vcsPages],
     ["github", githubPages],
     ["database", databasePages],
+    // Test Connection may ask for an SSH key's passphrase here.
+    ["askpass", activateAskpassPrompts],
   ]);
   return SettingsWindow;
 }

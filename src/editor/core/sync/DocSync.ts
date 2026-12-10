@@ -89,7 +89,7 @@ export class DocSync {
   localText: Text;
   inflight: ChangeSet | null = null;
   buffer: ChangeSet | null = null;
-  /** Number of edit requests acked (diagnostics / tests). */
+  /** Number of local edit requests acked; `saveAndHandOff` compares it to find edits made during a save. */
   acked = 0;
 
   private inflightBase = 0;

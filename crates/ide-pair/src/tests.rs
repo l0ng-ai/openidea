@@ -174,3 +174,16 @@ async fn asking_again_while_the_code_works_gives_the_same_code() {
     desktop.listener.cancel_pairing();
     assert_ne!(desktop.listener.ticket(Duration::from_secs(60)).await.0.code, first.code);
 }
+
+#[test]
+fn a_phone_window_belongs_to_its_device_scope() {
+    let scope = scope_for("4f6c2a9b81d3e5f7a0b2c4d6e8f0");
+    assert_eq!(scope, "mobile-4f6c2a9b81d3-");
+    assert_eq!(scope_of(&format!("{scope}1")), Some(scope.as_str()));
+    assert_eq!(scope_of("main"), None);
+    assert_eq!(scope_of("settings-main"), None);
+    assert_eq!(scope_of("mobile-"), None);
+    // Short and multi-byte UTF-8 ids do not panic.
+    assert_eq!(scope_for("abc"), "mobile-abc-");
+    assert_eq!(scope_for("ééééééééééééé"), "mobile-éééééééééééé-");
+}

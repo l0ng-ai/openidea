@@ -4,11 +4,14 @@ use crate::Host;
 use crate::ops::Channel;
 use ide_command::command;
 
-use ide_core::{IdeError, IdeResult, RequestId};
+use ide_core::{IdeError, IdeResult, RequestId, ServerId};
+use ide_lsp::LspManager;
 use ide_sdk::Sdk;
 use ide_tools::jdk::{JdkReleases, JdkVendor};
 use ide_tools::{InstallEvent, ToolInfo, ToolUpdate, Tools};
+use parking_lot::Mutex;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The installer, reporting the executables chosen in the window's settings.
 fn tools(host: &Host, window: &str) -> IdeResult<Tools> {
@@ -71,6 +74,9 @@ pub async fn tools_list(host: &Host, window: &str) -> IdeResult<Vec<ToolInfo>> {
     blocking_value(move || tools.list(&langs)).await
 }
 
+/// A language server stopped for a tool install, in the project manager that runs it.
+type StoppedServer = (Arc<LspManager>, ServerId);
+
 /// Installs (or reinstalls) a tool into `<app-data>/tools`, streaming output through
 /// `on_event`. Cancel with `cancel_request(request)`.
 #[command(trust = outside_restricted)]
@@ -81,7 +87,22 @@ pub async fn tools_install(
     request: RequestId,
     on_event: Channel<InstallEvent>,
 ) -> IdeResult<ToolInfo> {
-    let tools = tools(host, window)?;
+    // The servers running from the tool (or loading its files) stop just before it is replaced
+    // and start again on the new version: Windows keeps a running program's files locked, and
+    // elsewhere the old install is deleted under the server.
+    let stopped: Arc<Mutex<Vec<StoppedServer>>> = Arc::default();
+    let lsps: Vec<Arc<LspManager>> = host.projects().iter().map(|p| p.lsp.clone()).collect();
+    let tools = tools(host, window)?.with_before_replace({
+        let (stopped, runtime) = (stopped.clone(), host.runtime.clone());
+        move |dir| {
+            for lsp in &lsps {
+                // On the install's blocking thread: waiting here is what keeps the files free.
+                for id in runtime.block_on(lsp.stop_using(dir)) {
+                    stopped.lock().push((lsp.clone(), id));
+                }
+            }
+        }
+    });
     let langs = languages(host, window);
     let cancel = host.begin_request(request);
     let result = blocking(move || {
@@ -91,11 +112,17 @@ pub async fn tools_install(
     })
     .await;
     host.end_request(request);
-    let info = result?;
     // Language servers whose launch depends on installed tools (jdtls loads the
     // java-debug bundle) pick the change up.
     reconfigure_servers(host);
-    Ok(info)
+    for (lsp, id) in std::mem::take(&mut *stopped.lock()) {
+        host.runtime.spawn(async move {
+            if let Err(e) = lsp.restart(id).await {
+                tracing::warn!("restarting language server {id} after a tool install: {e}");
+            }
+        });
+    }
+    result
 }
 
 /// Newer versions of the tools the IDE installed (release downloads and npm packages).

@@ -556,3 +556,26 @@ fn xml_comments_between_attributes_are_not_syntax_errors() {
     assert!(!errors("<r a=\"1\" <!-- b=\"2\" />\n").is_empty());
     assert!(!errors("<r>\n  <a x=\"1\" <!-- c -->\n</r>\n").is_empty());
 }
+
+#[test]
+fn scope_declarations_reports_what_is_visible_at_a_position() {
+    let python = lang("python");
+    let src = "a_global = 1\n\ndef f(z_param):\n    m_local = 2\n    later = m_local\n\n    return later\n";
+    let s = snap(&python, src);
+    // Inside the function, after both locals are bound.
+    let at = occ(src, "return", 1).start;
+    let found = service().scope_declarations(&s, at, &none()).expect("scope declarations");
+    let names: Vec<&str> = found.iter().map(|d| d.name.as_str()).collect();
+    assert!(names.contains(&"z_param"), "a parameter is visible: {names:?}");
+    assert!(names.contains(&"m_local"), "a local declared above is visible: {names:?}");
+    assert!(names.contains(&"later"), "a local declared above is visible: {names:?}");
+    // The positions are the declarations', so completion can rank by them.
+    let param = found.iter().find(|d| d.name == "z_param").unwrap();
+    assert_eq!(param.definition.start.line, 2);
+
+    // A name declared below the caret is not in scope there yet.
+    let earlier = occ(src, "m_local = 2", 1).start;
+    let before = service().scope_declarations(&s, earlier, &none()).expect("scope declarations");
+    let earlier_names: Vec<&str> = before.iter().map(|d| d.name.as_str()).collect();
+    assert!(!earlier_names.contains(&"later"), "a later declaration is not visible: {earlier_names:?}");
+}

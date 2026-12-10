@@ -1,3 +1,4 @@
+import { EditorView, tooltips } from "@codemirror/view";
 import { MOVE_TO_FILE_COMMAND, moveToFile } from "./typescriptCommands";
 import { chooseRoslynAction, ROSLYN_NESTED_COMMAND } from "./roslynActions";
 import { serverCodeLenses } from "./serverCodeLens";
@@ -127,6 +128,17 @@ export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
   return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
 }
 
+/** Above the dialog (`--z-dialog`), as a popup opened from it. */
+const findPreviewTooltipLayer = EditorView.theme({ ".cm-tooltip": { zIndex: "var(--z-popup)" } });
+
+/**
+ * The Find in Files dialog's source editor: quick docs on hover and ⌘/Ctrl-click to the
+ * declaration, as in an editor tab. Its tooltips live under the body so the dialog doesn't clip them.
+ */
+function findPreviewLspExtensions(ctx: EditorDocContext): Extension {
+  return [diffLspExtensions(ctx), tooltips({ parent: document.body }), findPreviewTooltipLayer];
+}
+
 /**
  * A window that shows diffs without editor tabs (Show Diff in New Window, comparisons): the
  * diff panes' language features (`diffLspExtensions`) and the popups their quick docs open.
@@ -152,6 +164,7 @@ export function activate(): () => void {
       extensions: lspExtensions,
       cellExtensions: cellLspExtensions,
       diffExtensions: diffLspExtensions,
+      findPreviewExtensions: findPreviewLspExtensions,
     }),
     // After the run icons (order 55), as their own gutter column.
     registerEditorContribution({ id: "lsp.lineMarkers", order: 56, extensions: implementationGutter }),

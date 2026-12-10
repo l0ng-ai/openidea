@@ -1785,6 +1785,150 @@ impl build::Host for StoreData {
             })
             .map_err(to_wit))
     }
+
+    fn maven_projects(&mut self, project: Resource<ProjectRes>) -> Fallible<Vec<build::MavenProjectInfo>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.maven-projects", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_maven_projects(&root)
+            .map(|projects| {
+                projects
+                    .into_iter()
+                    .map(|p| build::MavenProjectInfo {
+                        pom: p.pom,
+                        dir: p.dir,
+                        group_id: p.group_id,
+                        artifact_id: p.artifact_id,
+                        version: p.version,
+                        packaging: p.packaging,
+                        display_name: p.display_name,
+                        parent: p.parent,
+                        modules: p.modules,
+                        aggregated: p.aggregated,
+                        plugins: p
+                            .plugins
+                            .into_iter()
+                            .map(|pl| build::MavenPluginInfo {
+                                group_id: pl.group_id,
+                                artifact_id: pl.artifact_id,
+                                version: pl.version,
+                                prefix: pl.prefix,
+                                goals: pl.goals,
+                            })
+                            .collect(),
+                        profiles: p.profiles,
+                        synced: p.synced,
+                        stale: p.stale,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn maven_dependencies(
+        &mut self,
+        project: Resource<ProjectRes>,
+        pom: String,
+    ) -> Fallible<Vec<build::MavenDependencyNode>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.maven-dependencies", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if pom.trim().is_empty() || pom.len() > 4096 || pom.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid pom path".into())));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_maven_dependencies(&root, &pom)
+            .map(|nodes| {
+                nodes
+                    .into_iter()
+                    .map(|n| build::MavenDependencyNode {
+                        group: n.group,
+                        artifact: n.artifact,
+                        version: n.version,
+                        kind: n.kind,
+                        classifier: n.classifier,
+                        scope: n.scope,
+                        optional: n.optional,
+                        status: match n.status {
+                            crate::DependencyStatus::Resolved => build::DependencyStatus::Resolved,
+                            crate::DependencyStatus::OmittedForConflict => build::DependencyStatus::OmittedForConflict,
+                            crate::DependencyStatus::OmittedForDuplicate => {
+                                build::DependencyStatus::OmittedForDuplicate
+                            }
+                            crate::DependencyStatus::VersionManaged => build::DependencyStatus::VersionManaged,
+                        },
+                        requested_version: n.requested_version,
+                        size_bytes: n.size_bytes,
+                        parent: n.parent,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn reload_maven(&mut self) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::BuildRun) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.reload-maven", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .host
+            .build_reload_maven(self.invocation.client.as_deref().unwrap(), &self.cancel.token(), self.remaining())
+            .map_err(to_wit))
+    }
+
+    fn run_maven(&mut self, request: build::MavenRunRequest) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::BuildRun) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.run-maven", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if request.pom.trim().is_empty() || request.pom.len() > 4096 || request.pom.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid pom path".into())));
+        }
+        if request.goals.is_empty()
+            || request.goals.len() > 128
+            || request.goals.iter().any(|g| g.trim().is_empty() || g.len() > 4096 || g.contains(['\0', '\r', '\n']))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid Maven goals".into())));
+        }
+        if let Some(ref name) = request.name
+            && (name.trim().is_empty() || name.len() > crate::runtime::MAX_TITLE || name.contains(['\0', '\r', '\n']))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid configuration name".into())));
+        }
+        let req = crate::MavenRunRequest {
+            pom: request.pom,
+            goals: request.goals,
+            debug: request.debug,
+            name: request.name,
+            save_configuration: request.save_configuration,
+        };
+        Ok(self
+            .host
+            .build_run_maven(self.invocation.client.as_deref().unwrap(), req, &self.cancel.token(), self.remaining())
+            .map_err(to_wit))
+    }
 }
 
 impl commit::Host for StoreData {
@@ -1862,6 +2006,11 @@ impl events::Host for StoreData {
         }
         if matches!(kind, EventKind::RunStarted | EventKind::RunOutput | EventKind::ProjectTreeExpanded)
             && let Err(e) = self.host.require_api(kind.name(), 21)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if kind == EventKind::BuildSynced
+            && let Err(e) = self.host.require_api(kind.name(), 23)
         {
             return Ok(Err(to_wit(e)));
         }

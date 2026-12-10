@@ -22,7 +22,7 @@ const task: AgentTask = {
   queue: [],
 };
 
-async function openTask(page: Page) {
+async function openTask(page: Page, initialTask = task) {
   await page.evaluate(async (task) => {
     // These modules must load in the browser's Vite realm, not Playwright's Node process.
     const storePath = "/src/features/agents/store.ts";
@@ -43,7 +43,7 @@ async function openTask(page: Page) {
       sessionLocation: "editor",
     });
     store.openTask(task.id);
-  }, task);
+  }, initialTask);
 }
 
 for (const theme of ["light", "dark"] as const) {
@@ -178,3 +178,59 @@ test("composer images stay at the caret, preview inline, and send in label order
       ],
     });
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`${theme}: background commands fold independently and keep their state on updates`, async ({
+    workbench: page,
+  }, info) => {
+    const background = ["pnpm build", "pnpm test", "pnpm lint"].map((description) => ({
+      id: description,
+      kind: "local_bash",
+      description,
+      startedMs: Date.now(),
+    }));
+    await page.setViewportSize({ width: 980, height: 720 });
+    await openTask(page, {
+      ...task,
+      capabilities: { backgroundTasks: true },
+      background: [...background, { id: "child", kind: "local_agent", description: "Child agent", startedMs: null }],
+    });
+    await page.evaluate(async (theme) => {
+      const path = "/src/workbench/theme.ts";
+      await (await import(path)).setTheme(theme);
+    }, theme);
+    const bar = page.getByTestId("activity-bar").filter({ visible: true });
+    const toggle = bar.getByRole("button", { name: /background tasks/i });
+    const stops = bar.getByRole("button", { name: "Stop", exact: true });
+    await expect(bar).toBeVisible();
+    await bar.screenshot({ path: info.outputPath("initial.png"), animations: "disabled" });
+    await expect(toggle).toHaveAccessibleName("Background tasks · 3 running");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(stops).toHaveCount(0);
+    await toggle.press("Enter");
+    await expect(stops).toHaveCount(3);
+    await expect(bar.getByText("pnpm build")).toBeVisible();
+    await bar.screenshot({ path: info.outputPath("expanded.png"), animations: "disabled" });
+    await toggle.press("Space");
+    const update = (count: number) =>
+      page.evaluate(
+        async ({ task, background }) => {
+          const path = "/src/features/agents/store.ts";
+          const { useAgents } = await import(path);
+          useAgents.setState({ tasks: new Map([[task.id, { ...task, background }]]) });
+        },
+        { task, background: background.slice(0, count) },
+      );
+    await update(2);
+    await expect(toggle).toHaveAccessibleName("Background tasks · 2 running");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await update(3);
+    await expect(toggle).toHaveAccessibleName("Background tasks · 3 running");
+    await expect(stops).toHaveCount(0);
+    await update(1);
+    await expect(toggle).toHaveCount(0);
+    await expect(bar.getByText("pnpm build")).toBeVisible();
+    await update(0);
+    await expect(bar).toHaveCount(0);
+  });
+}

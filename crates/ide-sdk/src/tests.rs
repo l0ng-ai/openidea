@@ -2333,6 +2333,59 @@ fn typescript_7_runs_its_own_language_server() {
     assert_eq!(cfg.command, "vtsls");
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn typescript_7_runs_its_own_language_server_from_a_linked_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("workspace");
+    let workspace_modules = workspace.join("node_modules");
+    let store_modules = tmp.path().join("store/node_modules");
+    let package = store_modules.join("typescript");
+    std::fs::create_dir_all(&workspace_modules).unwrap();
+    std::fs::create_dir_all(package.join("lib")).unwrap();
+    std::fs::write(package.join("package.json"), r#"{"name":"typescript","version":"7.0.2"}"#).unwrap();
+    let link = workspace_modules.join("typescript");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&package, &link).unwrap();
+    #[cfg(windows)]
+    {
+        // pnpm uses a junction on Windows, which does not require symlink privileges.
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "New-Item -ItemType Junction -Path $env:OPENIDEA_TEST_JUNCTION -Target $env:OPENIDEA_TEST_TARGET -ErrorAction Stop | Out-Null",
+            ])
+            .env("OPENIDEA_TEST_JUNCTION", &link)
+            .env("OPENIDEA_TEST_TARGET", &package)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        os => os,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        arch => arch,
+    };
+    let native = store_modules.join(format!("@typescript/typescript-{os}-{arch}/lib")).join(exe("tsc"));
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, "").unwrap();
+
+    let mut s = Settings::default();
+    s.languages.typescript.version = "workspace".into();
+    let mut cfg = server("vtsls");
+    configure_server(&mut cfg, &workspace, &workspace, &s);
+    assert_eq!(Path::new(&cfg.command), dunce::canonicalize(&native).unwrap());
+    assert_eq!(cfg.args, ["--lsp", "--stdio"]);
+}
+
 #[test]
 fn the_godot_setting_applies_to_server_debugger_and_run_configurations() {
     let tmp = tempfile::tempdir().unwrap();

@@ -3,7 +3,15 @@ import * as ipc from "@/platform/ipc";
 import { DEFAULT_SSH_CONFIG, type SshConfigValid } from "@/platform/remoteSettings";
 import * as contributions from "@/workbench/contributions";
 import * as messages from "@/workbench/messages";
-import { answerAskpass, askpassAnswer, askpassTitle, dropAskpass, enqueueAskpass, useAskpass } from "./askpass";
+import {
+  answerAskpass,
+  askpassAnswer,
+  askpassTitle,
+  isKeyPassphrase,
+  dropAskpass,
+  enqueueAskpass,
+  useAskpass,
+} from "./askpass";
 import { startPasswordMigrationNotice } from "./passwordMigration";
 import { type ConnectDeps, openSshTerminal, sessionArg, sessionItems, sshRemedy } from "./session";
 
@@ -78,6 +86,14 @@ describe("askpass title", () => {
   it("keeps the SSH titles for ssh prompts", () => {
     expect(askpassTitle({ kind: "secret", prompt: "dev@host's password: " })).toBe("SSH Password");
     expect(askpassTitle({ kind: "text", prompt: "Enter passphrase for key '/home/u/.ssh/id_ed25519': " })).toBe("SSH");
+    // A private key's passphrase, asked again after a wrong one (#8881).
+    const key = "Enter passphrase for key '/home/u/.ssh/id_ed25519':";
+    expect(askpassTitle({ kind: "secret", prompt: key })).toBe("SSH Key Passphrase");
+    expect(askpassTitle({ kind: "secret", prompt: "Bad passphrase, try again for /home/u/.ssh/id_ed25519:" })).toBe(
+      "SSH Key Passphrase",
+    );
+    expect(isKeyPassphrase(key)).toBe(true);
+    expect(isKeyPassphrase("dev@host's password: ")).toBe(false);
     // svn's own prompts share the dialog.
     const realm = "(<svn://host:3690> Project)";
     expect(askpassTitle({ kind: "secret", prompt: `Subversion password for 'ann' ${realm}:` })).toBe("Password");
