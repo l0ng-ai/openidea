@@ -1295,6 +1295,82 @@ mod imp {
             })
             .map_err(error)
     }
+    pub fn build_maven_projects(project: &ProjectRes) -> Result<Vec<MavenProjectInfo>, Error> {
+        wit::build::maven_projects(project)
+            .map(|projects| {
+                projects
+                    .into_iter()
+                    .map(|p| MavenProjectInfo {
+                        pom: p.pom,
+                        dir: p.dir,
+                        group_id: p.group_id,
+                        artifact_id: p.artifact_id,
+                        version: p.version,
+                        packaging: p.packaging,
+                        display_name: p.display_name,
+                        parent: p.parent,
+                        modules: p.modules,
+                        aggregated: p.aggregated,
+                        plugins: p
+                            .plugins
+                            .into_iter()
+                            .map(|pl| MavenPluginInfo {
+                                group_id: pl.group_id,
+                                artifact_id: pl.artifact_id,
+                                version: pl.version,
+                                prefix: pl.prefix,
+                                goals: pl.goals,
+                            })
+                            .collect(),
+                        profiles: p.profiles,
+                        synced: p.synced,
+                        stale: p.stale,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn build_maven_dependencies(project: &ProjectRes, pom: &str) -> Result<Vec<MavenDependencyNode>, Error> {
+        use wit::build::DependencyStatus as S;
+        wit::build::maven_dependencies(project, pom)
+            .map(|nodes| {
+                nodes
+                    .into_iter()
+                    .map(|n| MavenDependencyNode {
+                        group: n.group,
+                        artifact: n.artifact,
+                        version: n.version,
+                        kind: n.kind,
+                        classifier: n.classifier,
+                        scope: n.scope,
+                        optional: n.optional,
+                        status: match n.status {
+                            S::Resolved => DependencyStatus::Resolved,
+                            S::OmittedForConflict => DependencyStatus::OmittedForConflict,
+                            S::OmittedForDuplicate => DependencyStatus::OmittedForDuplicate,
+                            S::VersionManaged => DependencyStatus::VersionManaged,
+                        },
+                        requested_version: n.requested_version,
+                        size_bytes: n.size_bytes,
+                        parent: n.parent,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn reload_maven() -> Result<(), Error> {
+        wit::build::reload_maven().map_err(error)
+    }
+    pub fn run_maven(request: &MavenRunRequest) -> Result<(), Error> {
+        wit::build::run_maven(&wit::build::MavenRunRequest {
+            pom: request.pom.clone(),
+            goals: request.goals.clone(),
+            debug: request.debug,
+            name: request.name.clone(),
+            save_configuration: request.save_configuration,
+        })
+        .map_err(error)
+    }
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
     }
@@ -1755,6 +1831,19 @@ impl Project {
         imp::build_artifacts(&self.inner)
     }
 
+    /// Maven modules of this project, from its POMs and last sync (API 1.23).
+    /// Requires `build.read` and a trusted project.
+    pub fn maven_projects(&self) -> Result<Vec<MavenProjectInfo>, Error> {
+        imp::build_maven_projects(&self.inner)
+    }
+
+    /// Full Maven dependency tree for `pom` (project-relative `pom.xml`), including
+    /// classifier, type, optional flag, and local repository artifact size (API 1.23).
+    /// Requires `build.read` and a trusted project.
+    pub fn maven_dependencies(&self, pom: &str) -> Result<Vec<MavenDependencyNode>, Error> {
+        imp::build_maven_dependencies(&self.inner, pom)
+    }
+
     /// Find in Files with unsaved text, project excludes, cancellation and a 10,000 match cap.
     /// Requires project.read; locations use zero-based lines and UTF-16 columns.
     pub fn search_text(&self, query: &TextQuery, limit: u32) -> Result<TextSearch, Error> {
@@ -2046,6 +2135,18 @@ pub fn post_view_message(view: &str, message: &str) -> Result<(), Error> {
 /// interactive sessions (`kubectl exec -it …`).
 pub fn open_terminal(title: &str, program: &str, args: &[String]) -> Result<(), Error> {
     imp::open_terminal(title, program, args)
+}
+
+/// Triggers a Maven reload/sync in the invoking window (API 1.23).
+/// Requires `build.run` and a trusted project.
+pub fn reload_maven() -> Result<(), Error> {
+    imp::reload_maven()
+}
+
+/// Runs, debugs, or saves a Maven goal configuration in the invoking window (API 1.23).
+/// Requires `build.run` and a trusted project.
+pub fn run_maven(request: &MavenRunRequest) -> Result<(), Error> {
+    imp::run_maven(request)
 }
 
 /// Opens (or focuses) the read-only log tab `key` in the invoking window,
