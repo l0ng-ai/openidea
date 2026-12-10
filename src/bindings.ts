@@ -100,6 +100,8 @@ export const commands = {
 	 *  and serialised.
 	 */
 	agentEntries: (task: string, subagent: string | null) => typedError<AgentEntry[], IdeError>(__TAURI_INVOKE("agent_entries", { task, subagent })),
+	/**  Sends recent conversation text ahead of a losslessly compressed snapshot over a phone link. */
+	agentEntriesMobile: (task: string, subagent: string | null, recent: boolean) => typedError<MobileConversation, IdeError>(__TAURI_INVOKE("agent_entries_mobile", { task, subagent, recent })),
 	/**  Sessions of the project on this machine that no task holds yet, newest first. */
 	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -14641,6 +14643,13 @@ export type MethodStat = {
 	/**  Calls that were not recursive (`pstats`' primitive calls). */
 	primitiveCalls: number | null,
 };
+
+export type MobileChatMessage = {
+	user: boolean,
+	text: string,
+};
+
+export type MobileConversation = { kind: "recent"; data: MobileChatMessage[] } | { kind: "gzip"; data: string };
 
 export type MobileDevice = {
 	id: string,

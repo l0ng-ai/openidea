@@ -33,6 +33,10 @@ function runsOnPhone(cmd: string): boolean {
 
 let served = new Set<string>();
 
+export function phoneServes(command: string): boolean {
+  return served.has(command);
+}
+
 async function desktopInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<unknown> {
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();

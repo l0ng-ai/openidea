@@ -505,6 +505,74 @@ pub async fn agent_entries(
     host.automations.route_entries(host, window, task, subagent).await
 }
 
+#[derive(serde::Serialize, specta::Type)]
+#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
+pub enum MobileConversation {
+    Recent(Vec<MobileChatMessage>),
+    Gzip(String),
+}
+
+#[derive(serde::Serialize, specta::Type)]
+pub struct MobileChatMessage {
+    user: bool,
+    text: String,
+}
+
+/// Sends recent conversation text ahead of a losslessly compressed snapshot over a phone link.
+#[command(trust = always)]
+pub async fn agent_entries_mobile(
+    host: &Host,
+    window: &str,
+    task: String,
+    subagent: Option<String>,
+    recent: bool,
+) -> IdeResult<MobileConversation> {
+    let entries = host.automations.route_entries(host, window, task, subagent).await?;
+    blocking(move || mobile_conversation(&entries, recent)).await
+}
+
+fn mobile_conversation(entries: &[AgentEntry], recent: bool) -> IdeResult<MobileConversation> {
+    use base64::Engine as _;
+    use flate2::{Compression, write::GzEncoder};
+
+    if recent && entries.len() > 32 {
+        let mut preview: Vec<_> = entries
+            .iter()
+            .rev()
+            .filter_map(|entry| {
+                let (user, text) = match entry {
+                    AgentEntry::User { text, .. } => (true, text),
+                    AgentEntry::Agent { text } => (false, text),
+                    _ => return None,
+                };
+                if text.trim().is_empty() {
+                    return None;
+                }
+                let mut chars = text.chars();
+                let mut snippet: String = chars.by_ref().take(2048).collect();
+                if chars.next().is_some() {
+                    snippet.push('…');
+                }
+                Some(MobileChatMessage { user, text: snippet })
+            })
+            .take(3)
+            .collect();
+        preview.reverse();
+        if !preview.is_empty() {
+            return Ok(MobileConversation::Recent(preview));
+        }
+    }
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    {
+        use std::io::Write as _;
+        let mut buffer = std::io::BufWriter::new(&mut encoder);
+        serde_json::to_writer(&mut buffer, entries).map_err(std::io::Error::other)?;
+        buffer.flush()?;
+    }
+    Ok(MobileConversation::Gzip(base64::engine::general_purpose::STANDARD.encode(encoder.finish()?)))
+}
+
 /// Sessions of the project on this machine that no task holds yet, newest first.
 #[command(trust = trusted)]
 pub async fn agent_external_sessions(host: &Host, window: &str) -> IdeResult<Vec<ExternalSession>> {
@@ -2742,6 +2810,31 @@ pub async fn agent_session_schedule_delete(host: &std::sync::Arc<Host>, window: 
 mod tests {
     use super::*;
 
+    #[test]
+    fn mobile_history_previews_recent_messages_and_preserves_the_full_transcript() {
+        use base64::Engine as _;
+        use flate2::read::GzDecoder;
+
+        let mut entries: Vec<_> = (0..40).map(|i| AgentEntry::Agent { text: i.to_string() }).collect();
+        entries.push(AgentEntry::Agent { text: "好".repeat(3000) });
+        entries.push(AgentEntry::Thought { text: "hidden details".into(), started_ms: None });
+        let MobileConversation::Recent(messages) = mobile_conversation(&entries, true).unwrap() else {
+            panic!("a long conversation should return recent messages first")
+        };
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0].text, "38");
+        assert_eq!(messages[1].text, "39");
+        assert_eq!(messages[2].text, format!("{}…", "好".repeat(2048)));
+        for (history, recent) in [(&entries[..], false), (&entries[..1], true), (&entries[..0], true)] {
+            let MobileConversation::Gzip(data) = mobile_conversation(history, recent).unwrap() else {
+                panic!("expected a complete conversation")
+            };
+            let compressed = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+            let full: serde_json::Value = serde_json::from_reader(GzDecoder::new(compressed.as_slice())).unwrap();
+            assert_eq!(full, serde_json::to_value(history).unwrap());
+        }
+    }
+
     #[tokio::test]
     async fn the_mcp_probe_goes_through_the_manual_proxy_and_keeps_its_headers() {
         use std::io::{BufRead, BufReader, Write};
@@ -3121,6 +3214,7 @@ ide_command::domain!(
     agent_delete,
     agent_dismiss_interrupted,
     agent_entries,
+    agent_entries_mobile,
     agent_external_sessions,
     agent_fork,
     agent_fork_session,

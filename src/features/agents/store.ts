@@ -1,4 +1,5 @@
 /** Agent tasks of the open project, mirrored from `ide-agent` through `agentSubscribe`. */
+import { phoneServes } from "@/phone/route";
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type {
@@ -99,7 +100,7 @@ import {
   type SessionLocation,
   type StashedPrompt,
 } from "./storePersistence";
-import { sessionLocation, useAgents, type AgentsState } from "./storeState";
+import { sessionLocation, useAgents, type AgentsState, type ConversationPreview } from "./storeState";
 
 export {
   HOME,
@@ -1009,18 +1010,50 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
   });
 }
 
+async function readConversation(
+  task: string,
+  subagent: string | null,
+  preview: (snippets: ConversationPreview) => boolean,
+) {
+  if (phoneServes("agent_entries_mobile") && typeof DecompressionStream !== "undefined") {
+    try {
+      let history = await call(commands.agentEntriesMobile(task, subagent, true));
+      if (history.kind === "recent") {
+        if (!preview(history.data)) return [];
+        history = await call(commands.agentEntriesMobile(task, subagent, false));
+      }
+      if (history.kind !== "gzip") throw new Error(tx("Unknown error"));
+      const binary = atob(history.data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+      const stream = new Response(bytes).body!.pipeThrough(new DecompressionStream("gzip"));
+      return (await new Response(stream).json()) as AgentEntry[];
+    } catch (error) {
+      // A newer desktop may forward this window to an older SSH backend.
+      if (!(error instanceof Error && error.message.includes("command agent_entries_mobile is not available remotely")))
+        throw error;
+    }
+  }
+  return call(commands.agentEntries(task, subagent));
+}
+
 /** Loads the entries of the task's conversation, or of its subagent `subagent`'s. */
 export async function loadEntries(task: string, subagent: string | null = null): Promise<void> {
   const key = entriesKey(task, subagent);
   if (useAgents.getState().entryLoads.get(key)?.error === null) return;
-  const load = { error: null };
+  let load: { error: null; preview?: ConversationPreview } = { error: null };
   useAgents.setState((s) => ({
     entryLoads: new Map(s.entryLoads).set(key, load),
   }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const entries = await Promise.race([
-      call(commands.agentEntries(task, subagent)),
+      readConversation(task, subagent, (preview) => {
+        if (useAgents.getState().entryLoads.get(key) !== load) return false;
+        load = { error: null, preview };
+        useAgents.setState((s) => ({ entryLoads: new Map(s.entryLoads).set(key, load) }));
+        return true;
+      }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(tx("Loading the conversation timed out. Try again."))), 35_000);
       }),
