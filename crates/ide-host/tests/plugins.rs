@@ -6672,7 +6672,7 @@ fn remote_secret_requests_need_an_enabled_plugin_with_the_secrets_grant() {
     f.host.set_enabled("api14", false).unwrap();
     assert_eq!(f.host.declared_secret("api14", "token"), None);
     assert!(write("other").is_err());
-    let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into() } };
+    let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into(), port: 0 } };
     assert!(f.host.remote_auth("main", begin).is_err());
 
     f.host.set_enabled("api14", true).unwrap();

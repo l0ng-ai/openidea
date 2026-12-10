@@ -3750,20 +3750,32 @@ impl HostApi for PluginApi {
         self.shared.secrets.read().set(self.id(), name, value).map_err(HostError::Failed)
     }
     fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError> {
-        let closed = self.shared.closed_clients.lock();
-        let blocked = self.shared.prompts_blocked.lock();
-        if closed.contains(client) || blocked.contains(self.id()) {
-            return Err(HostError::Cancelled);
+        self.begin_loopback_port(client, path, 0)
+    }
+    fn begin_loopback_port(&self, client: &str, path: &str, port: u16) -> Result<(u64, String), HostError> {
+        {
+            let closed = self.shared.closed_clients.lock();
+            let blocked = self.shared.prompts_blocked.lock();
+            if closed.contains(client) || blocked.contains(self.id()) {
+                return Err(HostError::Cancelled);
+            }
         }
-        self.shared.loopbacks.read().begin(self.id(), client, path)
+        let service = self.shared.loopbacks.read().clone();
+        service.begin_on(self.id(), client, path, port)
     }
     fn wait_loopback(
         &self,
+        client: &str,
         id: u64,
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, HostError> {
-        self.shared.loopbacks.read().clone().wait(self.id(), id, timeout, cancel)
+        let result = self.shared.loopbacks.read().clone().wait(self.id(), id, timeout, cancel)?;
+        if result.is_some() {
+            // Bring the invoking OpenIDEA window back to the front once the browser finishes redirecting.
+            self.shared.sink.emit(Some(client), PluginEvent::PromptWaiting { plugin_id: self.id().to_owned() });
+        }
+        Ok(result)
     }
     fn close_loopback(&self, id: u64) {
         self.shared.loopbacks.read().close(self.id(), id);

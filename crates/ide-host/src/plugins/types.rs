@@ -407,8 +407,8 @@ pub enum PluginEvent {
     /// The call that asked gave up (cancelled, or its plugin stopped): close the prompt.
     #[serde(rename_all = "camelCase")]
     PromptClosed { prompt_id: String },
-    /// A command of this window's prompting plugin was run from another window and refused
-    /// while the plugin waits for the answer here: bring this window to the front.
+    /// Bring the invoking window to the front (either because another window's command hit a
+    /// waiting prompt here, or because an OAuth browser loopback callback arrived for this window).
     #[serde(rename_all = "camelCase")]
     PromptWaiting { plugin_id: String },
     /// Bring the tool window of the plugin's view `view` to the front.

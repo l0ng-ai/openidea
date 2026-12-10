@@ -3074,17 +3074,25 @@ pub mod current {
         }
     }
     pub fn begin_loopback(path: &str) -> Result<LoopbackRes, Error> {
+        begin_loopback_port(path, 0)
+    }
+    pub fn begin_loopback_port(path: &str, port: u16) -> Result<LoopbackRes, Error> {
+        if port != 0 && port < 1024 {
+            return Err(Error::Invalid("loopback port must be 0 or 1024..=65535".into()));
+        }
         with(|s| {
             if s.loopbacks.len() >= 2 {
                 return Err(Error::Invalid("at most two loopbacks".into()));
             }
             s.next_loopback += 1;
             s.loopbacks.insert(s.next_loopback);
-            Ok(LoopbackRes {
-                id: s.next_loopback,
-                owner: CURRENT.with(|c| c.borrow().as_ref().unwrap().clone()),
-                uri: format!("http://127.0.0.1:{}/{}", 49152 + s.next_loopback, path.trim_start_matches('/')),
-            })
+            let clean = path.trim_start_matches('/');
+            let uri = if port == 0 {
+                format!("http://127.0.0.1:{}/{clean}", 49152 + s.next_loopback)
+            } else {
+                format!("http://localhost:{port}/{clean}")
+            };
+            Ok(LoopbackRes { id: s.next_loopback, owner: CURRENT.with(|c| c.borrow().as_ref().unwrap().clone()), uri })
         })
     }
     pub fn loopback_uri(l: &LoopbackRes) -> String {

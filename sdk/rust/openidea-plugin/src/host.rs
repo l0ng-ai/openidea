@@ -940,6 +940,9 @@ mod imp {
     pub fn begin_loopback(path: &str) -> Result<LoopbackRes, Error> {
         wit::auth::begin_loopback(path).map_err(error)
     }
+    pub fn begin_loopback_port(path: &str, port: u16) -> Result<LoopbackRes, Error> {
+        wit::auth::begin_loopback_port(path, port).map_err(error)
+    }
     pub fn loopback_uri(l: &LoopbackRes) -> String {
         l.redirect_uri()
     }
@@ -2925,6 +2928,11 @@ impl Loopback {
 /// Begins an OAuth redirect listener in the invoking window (no capability).
 pub fn begin_loopback(path: &str) -> Result<Loopback, Error> {
     imp::begin_loopback(path).map(|inner| Loopback { inner })
+}
+/// Begins an OAuth redirect listener on an explicit unprivileged loopback port (`1024..=65535`,
+/// returning `http://localhost:<port>/<path>`), or an ephemeral port when `port == 0` (API 1.23).
+pub fn begin_loopback_port(path: &str, port: u16) -> Result<Loopback, Error> {
+    imp::begin_loopback_port(path, port).map(|inner| Loopback { inner })
 }
 
 /// Appends to a plugin-owned Output tab's 1 MiB ring buffer.

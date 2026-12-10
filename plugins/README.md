@@ -462,6 +462,14 @@ matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
   the tab page (`?openidea=web-tab`), `openidea.tab` exposes `get()`,
   `onChange(fn)`, and `close()`, while `ViewEvent::{tab_message, tab_visibility,
   tab_closed}` deliver per-tab events back to `Views::handle`. See _Web tabs_.
+- **Fixed-port OAuth loopback (`auth.begin-loopback-port`).**
+  `host::begin_loopback_port(path, port)` binds an explicit unprivileged loopback
+  port (`1024..=65535`) on `127.0.0.1` and (best-effort) `[::1]` and returns
+  `http://localhost:<port>/<path>`, for OAuth providers whose registered
+  localhost redirect URI requires a fixed port. Passing `port = 0` chooses an
+  ephemeral port on `127.0.0.1` like `begin_loopback`. On callback arrival,
+  OpenIDEA serves an HTML completion page and brings the invoking window back
+  to focus.
 
 ### API 1.22
 
