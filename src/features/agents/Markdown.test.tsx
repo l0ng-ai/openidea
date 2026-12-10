@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { resetMermaidForTests } from "../viewers/markdown/mermaid";
+import { hostedSvg } from "../viewers/markdown/diagramHost";
 import { StrictMode } from "react";
 import { registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
@@ -28,6 +29,10 @@ vi.mock("@/ui", async (importOriginal) => ({
 const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }));
 vi.mock("mermaid", () => ({
   default: { initialize: mermaid.initialize, render: mermaid.render },
+}));
+// jsdom runs no module scripts in frames: Mermaid draws in this document.
+vi.mock("@/features/viewers/markdown/mermaidRealm", () => ({
+  loadMermaidRealm: async () => ({ mermaid: (await import("mermaid")).default, document }),
 }));
 
 const DIAGRAM = "flowchart TD\n    A-->B";
@@ -317,7 +322,7 @@ describe("mermaid diagrams in a reply", () => {
     expect(mermaid.render).not.toHaveBeenCalled();
     const closed = `${start}[label]\n> ${fence}${fence[0]}`;
     rerender(reply(closed));
-    await waitFor(() => expect(container.querySelector(".mermaid-output svg")).not.toBeNull());
+    await waitFor(() => expect(hostedSvg(container)).not.toBeNull());
     rerender(reply(closed + "\n\nMore text"));
     await act(async () => {});
     expect(mermaid.render).toHaveBeenCalledTimes(1);
@@ -344,7 +349,7 @@ describe("mermaid diagrams in a reply", () => {
     expect(block.querySelector("code.language-mermaid")!.textContent).toBe(DIAGRAM);
     expect(container.querySelector("code.language-ts")).not.toBeNull();
     await waitFor(() => expect(block).toHaveAttribute("data-mermaid-state", "ok"));
-    expect(block.querySelector(".mermaid-output svg")).not.toBeNull();
+    expect(hostedSvg(block)).not.toBeNull();
     // Temporary nodes mermaid leaves under <body> are removed.
     expect(document.body.querySelector(":scope > [id^='d']")).toBeNull();
   });
@@ -357,8 +362,10 @@ describe("mermaid diagrams in a reply", () => {
     const two = render(<Markdown text={FENCE} cwd="/repo" />);
     await waitFor(() => expect(two.container.querySelector("[data-mermaid-state='ok']")).not.toBeNull());
     expect(mermaid.render).toHaveBeenCalledTimes(1);
-    const idsOf = (root: HTMLElement) =>
-      [...root.querySelectorAll("svg[id], svg [id]")].map((el) => el.getAttribute("id"));
+    const idsOf = (root: HTMLElement) => {
+      const svg = hostedSvg(root)!;
+      return [svg, ...svg.querySelectorAll("[id]")].map((el) => el.getAttribute("id"));
+    };
     const idsOne = idsOf(one.container);
     const idsTwo = idsOf(two.container);
     expect(idsOne).toHaveLength(2);
@@ -366,7 +373,7 @@ describe("mermaid diagrams in a reply", () => {
     expect(idsOne.filter((id) => idsTwo.includes(id))).toEqual([]);
     // Every marker reference and scoped `<style>` selector resolves inside its own copy.
     for (const root of [one.container, two.container]) {
-      const svg = root.querySelector(".mermaid-output svg")!;
+      const svg = hostedSvg(root)!;
       const ref = svg.querySelector("[marker-end]")!.getAttribute("marker-end")!;
       expect(new Set(idsOf(root)).has(/url\(#(.+)\)/.exec(ref)![1]!)).toBe(true);
       expect(svg.querySelector("style")!.textContent).toContain(

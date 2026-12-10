@@ -898,7 +898,7 @@ for (const theme of ["dark", "light"] as const) {
           return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
         };
         return els.map((el) => {
-          const bar = document.getElementById(el.id.replace(/-text$/, ""))!;
+          const bar = (el.getRootNode() as ShadowRoot).getElementById(el.id.replace(/-text$/, ""))!;
           const fg = luminance(getComputedStyle(el).fill);
           const bg = luminance(getComputedStyle(bar).fill);
           return {
@@ -1208,7 +1208,7 @@ test("aligns Mermaid diagrams in replies to their container align attribute", as
   const offsets = await outputs.evaluateAll((els) =>
     els.map((out) => {
       const outRect = out.getBoundingClientRect();
-      const svgRect = out.querySelector("svg")!.getBoundingClientRect();
+      const svgRect = out.querySelector(".mermaid-drawing")!.shadowRoot!.querySelector("svg")!.getBoundingClientRect();
       return {
         leftGap: svgRect.left - outRect.left,
         rightGap: outRect.right - svgRect.right,
