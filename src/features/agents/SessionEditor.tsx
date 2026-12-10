@@ -34,6 +34,8 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
+import { SessionUsageInspector } from "./SessionUsageInspector";
+import { taskInspectorUi, useObservabilityUi } from "./observabilityModel";
 import {
   focusedSession,
   registerReachableSession,
@@ -138,11 +140,25 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
   const seat = task?.swarm ?? null;
   const coordinating = seat?.member === "coordinator";
+  const usageOpen = useObservabilityUi((s) => taskInspectorUi(s, id).open);
+  const openUsage = useObservabilityUi((s) => s.openInspector);
+  const toggleUsage = useObservabilityUi((s) => s.toggleInspector);
+  const handleJumpToEntry = useCallback((entryIndex: number) => {
+    const root = sessionRoot.current;
+    if (!root) return;
+    const target = root.querySelector<HTMLElement>(`[data-entry-index="${entryIndex}"]`);
+    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, []);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
   return (
     <div
       ref={sessionRoot}
-      className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
+      className={clsx(
+        styles.session,
+        docked && styles.docked,
+        fitWindowWidth && styles.fitWidth,
+        usageOpen && !view && styles.sessionWithInspector,
+      )}
       style={zoomStyle}
       onFocusCapture={() => shown && setFocusedSession(session)}
       onBlurCapture={(e) => {
@@ -158,6 +174,8 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             entries={entries ?? null}
             entriesRevision={entriesRevision}
             head={head}
+            usageOpen={usageOpen}
+            onToggleUsage={() => toggleUsage(id)}
             onFocusComposer={() => setInputFocus((n) => n + 1)}
           />
         )}
@@ -174,6 +192,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             subagent={view ? (cards.at(-1) ?? null) : null}
             rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
             onOpenSubagent={openSubagent}
+            onInspectTurn={!view ? (turn) => openUsage(id, { scope: { kind: "turn", turn } }) : undefined}
             finding={finding}
             findFocus={findFocus}
             fontZoom={fontZoom}
@@ -197,10 +216,20 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
               commits={commits}
               onOpenChanges={() => openTaskChanges(id)}
               onOpenSubagent={openSubagent}
+              onOpenUsageFacet={(facet) => openUsage(id, { facet })}
             />
           </>
         )}
       </div>
+      {usageOpen && !view && (
+        <SessionUsageInspector
+          task={task}
+          entries={entries ?? null}
+          entriesRevision={entriesRevision}
+          onJumpToEntry={handleJumpToEntry}
+          onOpenSubagent={openSubagent}
+        />
+      )}
     </div>
   );
 }

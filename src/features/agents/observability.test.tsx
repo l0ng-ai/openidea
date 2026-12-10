@@ -1,0 +1,368 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentEntry, AgentTask, SessionObservabilityReport, WorkspaceObservabilityReport } from "@/bindings";
+import {
+  deriveLocalSessionReport,
+  summarizeEntriesUsage,
+  summarizeProcessEntries,
+  useObservabilityUi,
+  type ObservabilityBackend,
+} from "./observabilityModel";
+import { SessionUsageInspector } from "./SessionUsageInspector";
+import { WorkspaceObservabilityEditor } from "./WorkspaceObservabilityEditor";
+
+vi.mock("./store", () => ({
+  setTaskMcpOverrides: vi.fn().mockResolvedValue(undefined),
+  setTaskSkillOverrides: vi.fn().mockResolvedValue(undefined),
+  useAgents: Object.assign(
+    (sel: (s: { tasks: Map<string, AgentTask>; entries: Map<string, AgentEntry[]> }) => unknown) =>
+      sel({ tasks: new Map(), entries: new Map() }),
+    { getState: () => ({ tasks: new Map(), entries: new Map() }) },
+  ),
+}));
+
+const sampleTask: AgentTask = {
+  id: "obs-task-1",
+  title: "Verify K8s rollout guard",
+  provider: "claude",
+  status: "ready",
+  isolation: "local",
+  model: "claude-sonnet-4.6",
+  cwd: "/repo",
+  branch: "feat/k8s-guard",
+  base: null,
+  baseCommit: null,
+  error: null,
+  createdMs: 1_000,
+  updatedMs: 20_000,
+  config: [],
+  commands: [],
+  usage: { used: 46_800, size: 200_000, cost: { amount: 0.14, currency: "USD" } },
+  queue: [],
+  mcpOverrides: {},
+  skillOverrides: {},
+};
+
+const sampleEntries: AgentEntry[] = [
+  {
+    type: "user",
+    text: "Run /verify and check staging pod logs",
+    attachments: [],
+    images: [],
+    sentMs: 1_000,
+    doneMs: 19_400,
+    steered: false,
+    recovery: null,
+    retryAttempt: null,
+    turnTokens: { input: 3200, cached: 800, output: 1500 },
+  },
+  {
+    type: "tool",
+    id: "c1",
+    title: "openidea: dengliu_kubernetes__inspect_resource",
+    kind: "other",
+    status: "completed",
+    locations: [],
+    images: [],
+    output: "pod healthy",
+    diffs: [],
+    startedMs: 2_000,
+    endedMs: 3_420,
+    command: null,
+    description: null,
+    attribution: {
+      rawName: "mcp__openidea__dengliu_kubernetes__inspect_resource",
+      category: "mcp",
+      mcpServer: "openidea",
+      mcpTool: "dengliu_kubernetes__inspect_resource",
+      skillName: null,
+      memoryEntryId: null,
+      memoryOp: null,
+      plugin: { ecosystem: "ideWasm", id: "dengliu.kubernetes", name: "Kubernetes" },
+      confidence: "observed",
+      permissionWaitMs: 600,
+      resultBytes: 11_400,
+    },
+  },
+  {
+    type: "tool",
+    id: "c2",
+    title: "Load skill: verify",
+    kind: "other",
+    status: "completed",
+    locations: [],
+    images: [],
+    output: "loaded",
+    diffs: [],
+    startedMs: 4_000,
+    endedMs: 4_500,
+    command: null,
+    description: null,
+    attribution: {
+      rawName: "Skill",
+      category: "skill",
+      mcpServer: null,
+      mcpTool: null,
+      skillName: "verify",
+      memoryEntryId: null,
+      memoryOp: null,
+      plugin: null,
+      confidence: "observed",
+      permissionWaitMs: null,
+      resultBytes: 240,
+    },
+  },
+  {
+    type: "tool",
+    id: "c3",
+    title: "Read .claude/rules/rust.md",
+    kind: "read",
+    status: "completed",
+    locations: ["/repo/.claude/rules/rust.md"],
+    images: [],
+    output: "rules",
+    diffs: [],
+    startedMs: 5_000,
+    endedMs: 5_100,
+    command: null,
+    description: null,
+    attribution: {
+      rawName: "Read",
+      category: "builtin",
+      mcpServer: null,
+      mcpTool: null,
+      skillName: null,
+      memoryEntryId: "claudeWorkspace::.claude/rules/rust.md",
+      memoryOp: "read",
+      plugin: null,
+      confidence: "observed",
+      permissionWaitMs: null,
+      resultBytes: 1200,
+    },
+  },
+  {
+    type: "tool",
+    id: "c4",
+    title: "github: get_pr_diff",
+    kind: "other",
+    status: "failed",
+    locations: [],
+    images: [],
+    output: "rate limited",
+    diffs: [],
+    startedMs: 6_000,
+    endedMs: 8_140,
+    command: null,
+    description: null,
+    attribution: {
+      rawName: "mcp__github__get_pr_diff",
+      category: "mcp",
+      mcpServer: "github",
+      mcpTool: "get_pr_diff",
+      skillName: null,
+      memoryEntryId: null,
+      memoryOp: null,
+      plugin: { ecosystem: "agentBundle", id: "gh-tools", name: "GitHub Workflow" },
+      confidence: "observed",
+      permissionWaitMs: null,
+      resultBytes: 400,
+    },
+  },
+];
+
+afterEach(() => {
+  cleanup();
+  useObservabilityUi.setState({ byTask: {} });
+});
+
+describe("observabilityModel", () => {
+  it("computes Level 0 ambient telemetry counters directly from entries", () => {
+    const summary = summarizeEntriesUsage(sampleEntries);
+    expect(summary.totalCalls).toBe(4);
+    expect(summary.mcpCalls).toBe(2);
+    expect(summary.skillUses).toBe(1);
+    expect(summary.memoryOps).toBe(1);
+    expect(summary.failures).toBe(1);
+    expect(summary.mcpByServer.get("openidea")).toEqual({ calls: 1, failures: 0 });
+    expect(summary.mcpByServer.get("github")).toEqual({ calls: 1, failures: 1 });
+    expect(summary.skillsByName.get("verify")).toBe(1);
+
+    const proc = summarizeProcessEntries(sampleEntries.slice(1), 1);
+    expect(proc.mcpCalls).toBe(2);
+    expect(proc.mcpServers).toEqual(["openidea", "github"]);
+    expect(proc.skills).toEqual(["verify"]);
+    expect(proc.memoryOps).toBe(1);
+    expect(proc.failures).toBe(1);
+  });
+
+  it("derives three-state local session reports separating Observed vs LoadedOnly vs Unused", () => {
+    const report = deriveLocalSessionReport(
+      sampleTask,
+      sampleEntries,
+      { kind: "session" },
+      {
+        mcpServers: [
+          {
+            id: "user::linear",
+            name: "linear",
+            scope: "user",
+            transport: "http",
+            enabled: true,
+            command: null,
+            args: [],
+            env: [],
+            url: "https://linear.invalid/mcp",
+            headers: [],
+            agents: [],
+            unapproved: false,
+          },
+        ],
+        memories: {
+          entries: [
+            {
+              id: "workspace::AGENTS.md",
+              title: "AGENTS.md",
+              description: "Workspace instructions",
+              kind: "instruction",
+              source: "workspace",
+              alsoIn: [],
+              path: "/repo/AGENTS.md",
+              paths: [],
+              approxTokens: 1200,
+              lineCount: 150,
+              byteLen: 4800,
+              writable: false,
+              valid: true,
+              warnings: [],
+            },
+            {
+              id: "claudeWorkspace::.claude/rules/rust.md",
+              title: "rust.md",
+              description: "Rust rules",
+              kind: "rule",
+              source: "claudeWorkspace",
+              alsoIn: [],
+              path: "/repo/.claude/rules/rust.md",
+              paths: ["**/*.rs"],
+              approxTokens: 400,
+              lineCount: 50,
+              byteLen: 1600,
+              writable: false,
+              valid: true,
+              warnings: [],
+            },
+          ],
+          providers: [],
+          workspaceTrusted: true,
+        },
+        skills: [],
+      },
+    );
+
+    expect(report.kpis.totalCalls).toBe(4);
+    expect(report.kpis.failures).toBe(1);
+    expect(report.mcpServers.find((s) => s.name === "linear")?.state).toBe("unused");
+    expect(report.memories.find((m) => m.title === "AGENTS.md")?.state).toBe("loadedOnly");
+    expect(report.memories.find((m) => m.title === "rust.md")?.state).toBe("invoked");
+    expect(report.plugins.some((p) => p.id === "dengliu.kubernetes" && p.ecosystem === "ideWasm")).toBe(true);
+    expect(report.plugins.some((p) => p.id === "gh-tools" && p.ecosystem === "agentBundle")).toBe(true);
+  });
+});
+
+describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
+  it("renders all 4 facets, provenance separation, and trace waterfall", async () => {
+    const report: SessionObservabilityReport = deriveLocalSessionReport(sampleTask, sampleEntries, { kind: "session" });
+    const backend: ObservabilityBackend = {
+      sessionReport: vi.fn().mockResolvedValue(report),
+      workspaceReport: vi.fn(),
+      exportOtel: vi.fn().mockResolvedValue({ json: "{}", spanCount: 5, pushedToOtlp: false }),
+    };
+
+    render(<SessionUsageInspector task={sampleTask} entries={sampleEntries} entriesRevision={1} backend={backend} />);
+
+    await waitFor(() => expect(screen.getByTestId("usage-mcp-table")).toBeTruthy());
+    expect(screen.getByTestId("usage-waterfall")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Skills/i }));
+    expect(screen.getByTestId("usage-skills-table")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Memory/i }));
+    expect(screen.getByTestId("usage-memory-table")).toBeTruthy();
+    expect(screen.getByText(/LoadedOnly/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Plugins/i }));
+    expect(screen.getByTestId("usage-plugins-table")).toBeTruthy();
+    expect(screen.getByText("Kubernetes")).toBeTruthy();
+    expect(screen.getByText("GitHub Workflow")).toBeTruthy();
+  });
+
+  it("renders WorkspaceObservabilityEditor with dead-weight report, hotspots, and plugin impact", async () => {
+    const wsReport: WorkspaceObservabilityReport = {
+      range: "days7",
+      kind: "all",
+      totalTasks: 12,
+      interactiveTasks: 8,
+      swarmTasks: 2,
+      automationTasks: 2,
+      totalTurns: 48,
+      totalCalls: 310,
+      ideMcpCalls: 120,
+      extMcpCalls: 45,
+      builtinCalls: 145,
+      totalFailures: 6,
+      errorRate: 1.9,
+      reclaimableSchemaTokens: 2800,
+      deadWeight: [
+        {
+          id: "user::linear",
+          name: "linear",
+          kind: "mcpServer",
+          attachedTasks: 10,
+          estTokensPerTurn: 2800,
+          disableTarget: "user::linear",
+          scope: "user",
+        },
+      ],
+      hotspots: [
+        {
+          key: "github:get_pr_diff",
+          displayName: "github: get_pr_diff",
+          category: "mcp",
+          server: "github",
+          calls: 20,
+          failures: 4,
+          failRate: 20,
+          avgMs: 1200,
+          p95Ms: 2400,
+          avgWaitMs: 0,
+        },
+      ],
+      plugins: [
+        {
+          id: "dengliu.kubernetes",
+          name: "Kubernetes",
+          ecosystem: "ideWasm",
+          tasksUsed: 6,
+          totalTasks: 12,
+          totalCalls: 54,
+          errors: 1,
+          avgLatencyMs: 850,
+          activitySharePct: 17.4,
+        },
+      ],
+      otlpConfigured: false,
+      otlpAutoExport: false,
+    };
+    const backend: ObservabilityBackend = {
+      sessionReport: vi.fn(),
+      workspaceReport: vi.fn().mockResolvedValue(wsReport),
+      exportOtel: vi.fn().mockResolvedValue({ json: "{}", spanCount: 12, pushedToOtlp: false }),
+    };
+
+    render(<WorkspaceObservabilityEditor backend={backend} />);
+    await waitFor(() => expect(screen.getByTestId("dead-weight-panel")).toBeTruthy());
+    expect(screen.getByText("linear")).toBeTruthy();
+    expect(screen.getByText("github: get_pr_diff")).toBeTruthy();
+    expect(screen.getByText("Kubernetes")).toBeTruthy();
+  });
+});

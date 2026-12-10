@@ -15,6 +15,8 @@ export const HOME_KIND = "agent-home";
 export const HOME_KEY = "agent:new";
 export const AUTOMATIONS_KIND = "agent-automations";
 export const AUTOMATIONS_KEY = "agent:automations";
+export const OBSERVABILITY_KIND = "agent-observability";
+export const OBSERVABILITY_KEY = "agent:observability";
 export const TOOL_WINDOW = "agents";
 /** MIME of a dragged agent task (a tree row or the docked conversation bar): the payload is the task id. */
 export const TASK_DRAG = "application/x-openidea-agent-task";
@@ -38,6 +40,8 @@ export const SKILLS_PAGE = "agents.skills";
 export const MEMORY_PAGE = "agents.memory";
 /** Settings › Agents › Automations: background scheduler, OS login service, misfire & worktree GC. */
 export const AUTOMATIONS_PAGE = "agents.automations";
+/** Settings › Agents › Observability: local usage index, dead-weight thresholds, and OTLP export. */
+export const OBSERVABILITY_PAGE = "agents.observability";
 /** Settings › Agents › Command Rules. */
 export const SWARM_PAGE = "agents.swarm";
 

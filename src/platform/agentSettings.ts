@@ -55,6 +55,13 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
     maxDirtyWorktrees: 5,
   },
   swarm: { machines: {}, memberModels: {}, memberEfforts: {} },
+  observability: {
+    enabled: true,
+    deadWeightMinSessions: 3,
+    otlpEndpoint: "",
+    otlpHeaders: {},
+    otlpAutoExport: false,
+  },
 };
 
 function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
@@ -65,6 +72,10 @@ function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgen
     automations: {
       ...DEFAULT_AGENT_SETTINGS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    observability: {
+      ...DEFAULT_AGENT_SETTINGS.observability,
+      ...Object.fromEntries(Object.entries(s?.observability ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };
 }
