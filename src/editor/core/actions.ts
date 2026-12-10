@@ -143,7 +143,13 @@ import {
 } from "./cm/verticalMotion";
 import { pasteAsPlainText, pasteFromHistory, unwrapAtCaret } from "./extras";
 import { cyclicExpandWord } from "./wordCompletion";
-import { copyReferenceToClipboard, declaredName, qualifiedReference, referenceOffset } from "./copyReference";
+import {
+  copyReferenceToClipboard,
+  declaredName,
+  propertiesKey,
+  qualifiedReference,
+  referenceOffset,
+} from "./copyReference";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { declarationChain } from "./view/outline";
 import { recordClipboard } from "./clipboardHistory";
@@ -683,6 +689,9 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
   const selection = state.selection.main;
   const line = state.doc.lineAt(selection.from);
   const meta = slot.model.getMeta();
+  // A `.properties` entry: its key, wherever on the line the caret is (IDEA's Properties plugin).
+  const key = meta.language === "properties" ? propertiesKey(line.text) : null;
+  if (key) return key;
   const root = useProject.getState().project?.root ?? null;
   const fallback = qualifiedReference({
     language: meta.language,
