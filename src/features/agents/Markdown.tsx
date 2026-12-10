@@ -45,6 +45,7 @@ import {
   type RemoteItemMeta,
 } from "./sessionAssetsModel";
 import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
+import { originRemoteUrl } from "./originRemote";
 import styles from "./Session.module.css";
 
 const escapeHtml = (s: string) =>
@@ -311,13 +312,10 @@ function currentGithubRepo(repoRoot: string | null): Promise<string | null> {
   const key = repoRoot ?? "";
   let cached = repoOwnerCache.get(key);
   if (!cached) {
-    cached = call(commands.vcsRemotes(repoRoot))
-      .then((remotes) => {
-        const origin = remotes.find((r) => r.name === "origin");
-        const parsed = parseRemoteCoordinates(origin ? (origin.resolvedUrl ?? origin.url) : null);
-        return parsed?.kind === "github" ? parsed.repo : null;
-      })
-      .catch(() => null);
+    cached = originRemoteUrl(repoRoot).then((url) => {
+      const parsed = parseRemoteCoordinates(url);
+      return parsed?.kind === "github" ? parsed.repo : null;
+    });
     repoOwnerCache.set(key, cached);
   }
   return cached;

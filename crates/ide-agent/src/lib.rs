@@ -342,7 +342,11 @@ struct CopilotBinaryKey {
 
 type TaskRegistry = RwLock<HashMap<String, Arc<Task>>>;
 
+/// A [`AgentManager::providers`] listing in progress, which later callers wait for.
+type ProvidersFlight = Arc<(Mutex<Option<Vec<AgentProvider>>>, parking_lot::Condvar)>;
+
 struct Shared {
+    providers_flight: Mutex<Option<ProvidersFlight>>,
     paths: AgentPaths,
     runtime: tokio::runtime::Handle,
     connector: Connector,
@@ -1257,6 +1261,7 @@ impl AgentManager {
         let known = paths.catalogs.store(&paths.models_file);
         let providers = RwLock::new(paths.provider_specs());
         let shared = Arc::new(Shared {
+            providers_flight: Mutex::new(None),
             paths,
             runtime,
             connector,
@@ -1436,7 +1441,47 @@ impl AgentManager {
     }
 
     /// The agents (custom ones re-read), whether each is installed, and what they offered last time.
+    /// Callers that ask while a listing runs share it: each one resolves every agent's
+    /// programs on `PATH`, and windows ask together (a project opening, a phone joining).
     pub fn providers(&self) -> Vec<AgentProvider> {
+        let (flight, leader) = {
+            let mut running = self.shared.providers_flight.lock();
+            match running.as_ref() {
+                Some(flight) => (flight.clone(), false),
+                None => {
+                    let flight: ProvidersFlight = Arc::default();
+                    *running = Some(flight.clone());
+                    (flight, true)
+                }
+            }
+        };
+        let (result, done) = &*flight;
+        if !leader {
+            let mut result = result.lock();
+            while result.is_none() {
+                done.wait(&mut result);
+            }
+            return result.clone().unwrap_or_default();
+        }
+        struct Finish<'a>(&'a Shared, &'a ProvidersFlight);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                let mut result = self.1.0.lock();
+                // A listing that panicked leaves the waiters an empty list rather than waiting forever.
+                result.get_or_insert_with(Vec::new);
+                self.1.1.notify_all();
+                drop(result);
+                self.0.providers_flight.lock().take();
+            }
+        }
+        let finish = Finish(&self.shared, &flight);
+        let providers = ide_core::process::with_lookup_cache(|| self.list_providers());
+        *result.lock() = Some(providers.clone());
+        drop(finish);
+        providers
+    }
+
+    fn list_providers(&self) -> Vec<AgentProvider> {
         let specs = self.shared.paths.provider_specs();
         {
             let mut prev = self.shared.providers.write();

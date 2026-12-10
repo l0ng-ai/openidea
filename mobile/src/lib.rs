@@ -222,6 +222,40 @@ async fn refresh_desktop_addr(endpoint: &iroh::Endpoint, saved: &iroh::EndpointA
     .unwrap_or_else(|_| saved.clone())
 }
 
+/// Try the saved address immediately while looking up changed relay or direct addresses.
+/// Only the chosen transport sends the pairing hello and takes over the phone's windows.
+async fn dial(
+    endpoint: &iroh::Endpoint,
+    saved: &iroh::EndpointAddr,
+    refresh: bool,
+) -> Reply<(iroh::endpoint::Connection, iroh::EndpointAddr)> {
+    let connect = |addr| endpoint.connect(addr, ide_pair::ALPN);
+    let unavailable = |e| failure("unavailable", e);
+    let cached = connect(saved.clone());
+    tokio::pin!(cached);
+    if !refresh {
+        return Ok((cached.await.map_err(unavailable)?, saved.clone()));
+    }
+    let lookup = refresh_desktop_addr(endpoint, saved);
+    tokio::pin!(lookup);
+    let fresh = tokio::select! {
+        biased;
+        result = &mut cached => match result {
+            Ok(link) => return Ok((link, saved.clone())),
+            Err(e) => {
+                let fresh = lookup.await;
+                if fresh == *saved { return Err(unavailable(e)); }
+                fresh
+            }
+        },
+        fresh = &mut lookup => {
+            if fresh == *saved { return Ok((cached.await.map_err(unavailable)?, fresh)); }
+            fresh
+        }
+    };
+    Ok((connect(fresh.clone()).await.map_err(unavailable)?, fresh))
+}
+
 /// Connects to `desktop` (a host, with `host`), pairing with `code` the first time, and makes it
 /// the current connection.
 async fn connect(
@@ -233,12 +267,11 @@ async fn connect(
 ) -> Reply<PhoneSession> {
     let _one = phone.connecting.lock().await;
     let endpoint = phone.endpoint().await?;
-    let addr = if code.is_none() { refresh_desktop_addr(endpoint, &desktop.addr).await } else { desktop.addr.clone() };
-    let (connection, welcome, send, recv) =
-        ide_pair::connect(endpoint, addr.clone(), &device_name(), code).await.map_err(|e| match e {
-            ide_pair::PairError::Refused(m) => failure("permissionDenied", m),
-            e => failure("unavailable", e),
-        })?;
+    let (link, addr) = dial(endpoint, &desktop.addr, code.is_none()).await?;
+    let (connection, welcome, send, recv) = ide_pair::hello(link, &device_name(), code).await.map_err(|e| match e {
+        ide_pair::PairError::Refused(m) => failure("permissionDenied", m),
+        e => failure("unavailable", e),
+    })?;
     let id = endpoint.id().to_string();
     let scope = ide_pair::scope_for(&id);
     let channels = Channels::default();
@@ -249,9 +282,9 @@ async fn connect(
         os: String,
         home: String,
     }
-    let info: ServerInfo = peer.request("initialize", json!({}), None).await.map_err(|e| failure("unavailable", e))?;
-    let commands: Vec<String> =
-        peer.request("commands", json!({}), None).await.map_err(|e| failure("unavailable", e))?;
+    let (info, commands): (ServerInfo, Vec<String>) =
+        tokio::try_join!(peer.request("initialize", json!({}), None), peer.request("commands", json!({}), None),)
+            .map_err(|e| failure("unavailable", e))?;
     // A host goes by the name the desktop gave it; a desktop by its own.
     let name = if host { desktop.name.clone() } else { welcome.desktop.clone() };
     let session = PhoneSession { desktop: name, host, commands, os: info.os, home: info.home };
