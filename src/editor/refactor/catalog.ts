@@ -175,20 +175,6 @@ export function classifyAction(action: Pick<CodeAction, "kind" | "title">): Refa
   const kind = action.kind ?? "";
   const title = action.title;
   if (!kindIs(kind, "refactor")) return null;
-  // java-analyzer sends a stable `refactor.extract.<id>` kind: prefer it over the
-  // localized title (e.g. 提取为局部变量 / Extract local variable). Only the introduce
-  // refactorings: Extract Interface has its own flow and stays with the title rules.
-  const extractKind: Partial<Record<string, RefactoringId>> = {
-    variable: "extractVariable",
-    constant: "extractConstant",
-    field: "extractField",
-    method: "extractMethod",
-    parameter: "extractParameter",
-  };
-  const byKind = kind.startsWith("refactor.extract.") ? extractKind[kind.slice("refactor.extract.".length)] : undefined;
-  // tsserver uses `refactor.extract.constant` for "Extract to constant in enclosing scope",
-  // which IDEA treats as Introduce Variable. Let the title decide in that one case.
-  if (byKind && !(byKind === "extractConstant" && /enclosing scope/i.test(title))) return byKind;
   const generic = kind === "refactor" || kindIs(kind, "refactor.rewrite");
   if (kindIs(kind, "refactor.extract") || (generic && /^(extract|introduce)\b/i.test(title))) {
     const sub = kind.slice("refactor.extract".length);

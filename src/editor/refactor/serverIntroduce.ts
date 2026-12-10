@@ -216,15 +216,31 @@ function insertedTokens(before: Token[], after: Token[]): Token[] {
 const SERVER_DEFAULT =
   /^(new[A-Z_]\w*|NewType(?:_\d+)?|newLocal\w*|var_name\d*|fun_name\d*|extracted\w*|new_\w+|value\d*)$/;
 
-/** Whether `from` in `text` sits inside `<...>` — a type argument, never an introduced name. */
-function insideTypeArgs(text: string, from: number, floor: number): boolean {
+/** Characters that end a type argument list's search: never inside `<...>`. */
+const OUTSIDE_TYPE_ARGS = /[;=(){}&|\n]/;
+
+/**
+ * Whether `from` in `text` sits inside a `<...>` that closes on the same line — a
+ * type argument, never an introduced name. A comparison's `<` has no matching `>`
+ * before the expression ends, so it does not count.
+ */
+function insideTypeArgs(text: string, from: number): boolean {
   let depth = 0;
-  for (let i = floor; i < from; i++) {
-    const c = text[i];
-    if (c === "<") depth++;
-    else if (c === ">") depth = Math.max(0, depth - 1);
+  let open = false;
+  for (let i = from - 1; i >= 0 && !OUTSIDE_TYPE_ARGS.test(text[i]!); i--) {
+    if (text[i] === ">" && text[i - 1] !== "-") depth++;
+    else if (text[i] === "<" && depth-- === 0) {
+      open = true;
+      break;
+    }
   }
-  return depth > 0;
+  if (!open) return false;
+  depth = 0;
+  for (let i = from; i < text.length && !OUTSIDE_TYPE_ARGS.test(text[i]!); i++) {
+    if (text[i] === "<") depth++;
+    else if (text[i] === ">" && text[i - 1] !== "-" && depth-- === 0) return true;
+  }
+  return false;
 }
 
 /**
@@ -260,21 +276,25 @@ export function introducedName(before: string, after: string): { name: string; s
   for (const t of inserted) {
     if (!WORD.test(t.text[0]!) || !isIdentifier(t.text) || isKeyword(t.text)) continue;
     // A type argument (`<Object, Object>`) is inserted twice but is not the new name.
-    if (insideTypeArgs(after, t.from, start)) continue;
+    if (insideTypeArgs(after, t.from)) continue;
     let list = byName.get(t.text);
     if (!list) byName.set(t.text, (list = []));
     list.push({ from: t.from, to: t.from + t.text.length });
   }
   let best: { name: string; spans: Span[] } | null = null;
-  // A declaration name (right before `=`) counts once but is still the introduced name.
-  const isDeclared = (spans: Span[]) =>
-    spans.some((s) => /^\s*=/.test(after.slice(s.to, afterTo)) && !insideTypeArgs(after, s.from, start));
-  const score = (name: string, spans: Span[]) =>
-    (SERVER_DEFAULT.test(name) ? 1000 : 0) + spans.length + (isDeclared(spans) ? 100 : 0);
+  const score = (name: string, spans: Span[]) => (SERVER_DEFAULT.test(name) ? 1000 : 0) + spans.length;
   for (const [name, spans] of byName) {
-    if (spans.length < 2 && !isDeclared(spans)) continue;
+    if (spans.length < 2) continue;
     if (!best || score(name, spans) > score(best.name, best.spans)) best = { name, spans };
   }
+  // A whole-statement `.var` writes the new name once, in its declaration (`T name = …;`).
+  if (!best)
+    for (const [name, spans] of byName) {
+      if (spans.length === 1 && /^\s*=(?!=)/.test(after.slice(spans[0]!.to, afterTo))) {
+        best = { name, spans };
+        break;
+      }
+    }
   if (!best) return null;
   // The server picked a name free in scope, so every plain (non-member) use in the changed
   // region is the new one; the token alignment alone may pair one with an old member name.
