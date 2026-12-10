@@ -416,7 +416,8 @@ export function ConsoleView({
     const el = scrollRef.current;
     // A live selection owns the viewport: a batch that lands before `selectionchange` reaches
     // `useConsoleSelection` must not scroll the text out from under it (#9343). Turning following
-    // back on is an explicit request to scroll, so it still does.
+    // back on (Scroll to End) is an explicit request to scroll: it drops the selection, as moving
+    // the caret to the end does, so the output after it is followed too.
     const selection = window.getSelection();
     const held =
       !!el &&
@@ -424,6 +425,7 @@ export function ConsoleView({
       !selection.isCollapsed &&
       (el.contains(selection.anchorNode) || el.contains(selection.focusNode));
     if (held && !resumed) return;
+    if (held) selection.removeAllRanges();
     programmatic.current = true;
     if (softWrap) {
       virtualizer.scrollToIndex(count - 1, { align: "end" });

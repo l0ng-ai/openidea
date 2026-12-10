@@ -67,12 +67,16 @@ describe("Following run output around a text selection", () => {
     expect(follow.toIndex).not.toHaveBeenCalled();
   });
 
-  it("scrolls when following is turned back on while the selection stands", () => {
-    const { log, render } = setup();
+  it("scrolls when following is turned back on while the selection stands, and keeps following", () => {
+    const { log, render, append } = setup();
     render(1, false);
     selectFirstRow(log);
     follow.toIndex.mockClear();
     render(1, true);
+    expect(follow.toIndex).toHaveBeenCalled();
+    expect(window.getSelection()?.isCollapsed ?? true).toBe(true);
+    follow.toIndex.mockClear();
+    append("three\n", 2);
     expect(follow.toIndex).toHaveBeenCalled();
   });
 });
