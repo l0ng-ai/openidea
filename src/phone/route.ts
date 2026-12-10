@@ -9,9 +9,11 @@ import type { ChannelFrame } from "@/platform/ipc";
 import { encodeArgs } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 
-/** A connection to the desktop (`PhoneSession` of `mobile/src/lib.rs`). */
+/** A connection to the desktop, or to a host directly (`PhoneSession` of `mobile/src/lib.rs`). */
 export interface PhoneSession {
   desktop: string;
+  /** Connected to a host directly, not to the desktop. */
+  host: boolean;
   commands: string[];
   os: string;
   home: string;
@@ -19,6 +21,8 @@ export interface PhoneSession {
 
 export interface PhoneStatus {
   desktop: string | null;
+  /** The hosts this phone reaches directly, by name. */
+  hosts: string[];
   connected: boolean;
 }
 
@@ -52,7 +56,26 @@ export function routeToDesktop(session: PhoneSession) {
   setMachineRoute(route);
 }
 
+export interface PhoneLink {
+  peer: string;
+  relayed: boolean;
+  rttMs: number;
+}
+
+export const phoneLink = () => invokeRuntime<PhoneLink | null>("phone_link");
 export const phoneStatus = () => invokeRuntime<PhoneStatus>("phone_status");
 export const phonePair = (code: string) => invokeRuntime<PhoneSession>("phone_pair", { code });
 export const phoneConnect = () => invokeRuntime<PhoneSession>("phone_connect");
 export const phoneForget = () => invokeRuntime<null>("phone_forget");
+export const phoneHostConnect = (name: string) => invokeRuntime<PhoneSession>("phone_host_connect", { name });
+export const phoneHostForget = (name: string) => invokeRuntime<null>("phone_host_forget", { name });
+
+/**
+ * Asks the desktop to let this phone reach the host of remote project `location` directly, and
+ * saves the host. Gives the host's name.
+ */
+export async function allowHost(location: string): Promise<string> {
+  const host = (await desktopInvoke("mobile_host_allow", { location })) as { name: string; addr: unknown };
+  await invokeRuntime<null>("phone_host_save", { name: host.name, addr: host.addr });
+  return host.name;
+}

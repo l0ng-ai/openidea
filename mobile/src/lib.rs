@@ -5,6 +5,9 @@
 //! `invoke` (the remote development protocol of `ide_host::rpc`), in the desktop window
 //! `mobile-<device>-<label>`. Events and streamed values for that window come back as
 //! notifications and go to the webview the way the desktop's own reach its windows.
+//!
+//! A remote host the desktop lets the phone reach (`mobile_host_allow`) is saved too: the phone
+//! connects to that host's `openidea-server` the same way, without the desktop.
 
 use futures::StreamExt;
 use ide_jsonrpc::{Handler, Peer};
@@ -37,7 +40,7 @@ fn failure(kind: &'static str, message: impl ToString) -> Failure {
     Failure { kind, message: message.to_string() }
 }
 
-/// The desktop this phone pairs with: how to reach it and its name.
+/// The desktop this phone pairs with, or a host it reaches directly: how to reach it and its name.
 #[derive(Clone, Serialize, Deserialize)]
 struct PairedDesktop {
     name: String,
@@ -49,6 +52,8 @@ struct PairedDesktop {
 struct PhoneStatus {
     /// The paired desktop's name, `None` before pairing.
     desktop: Option<String>,
+    /// The hosts the phone reaches directly, by name.
+    hosts: Vec<String>,
     connected: bool,
     /// How the connection reaches the desktop: each path's address and round trip, `*` = in use.
     paths: Vec<String>,
@@ -59,6 +64,8 @@ struct PhoneStatus {
 #[serde(rename_all = "camelCase")]
 struct PhoneSession {
     desktop: String,
+    /// Connected to a host directly, not to the desktop.
+    host: bool,
     /// The commands the desktop answers for the phone.
     commands: Vec<String>,
     os: String,
@@ -86,6 +93,7 @@ struct Connection {
 struct Phone {
     key_file: PathBuf,
     desktop_file: PathBuf,
+    hosts_file: PathBuf,
     endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
     connection: Mutex<Option<Arc<Connection>>>,
     /// One connection attempt at a time.
@@ -108,6 +116,21 @@ impl Phone {
 
     fn paired(&self) -> Option<PairedDesktop> {
         serde_json::from_slice(&std::fs::read(&self.desktop_file).ok()?).ok()
+    }
+
+    fn hosts(&self) -> Vec<PairedDesktop> {
+        std::fs::read(&self.hosts_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn host(&self, name: &str) -> Option<PairedDesktop> {
+        self.hosts().into_iter().find(|h| h.name == name)
+    }
+
+    fn save_hosts(&self, hosts: &[PairedDesktop]) -> Reply<()> {
+        if let Some(dir) = self.hosts_file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| failure("io", e))?;
+        }
+        std::fs::write(&self.hosts_file, serde_json::to_vec(hosts).unwrap_or_default()).map_err(|e| failure("io", e))
     }
 
     fn current(&self) -> Option<Arc<Connection>> {
@@ -155,6 +178,9 @@ impl Handler for FromDesktop {
                     None => self.app.emit(IDE_EVENT, m.event),
                 };
             }
+            "recentProjectsChanged" => {
+                let _ = self.app.emit("phone://recent-projects-changed", ());
+            }
             "channel" => {
                 let Ok(m) = serde_json::from_value::<ChannelMessage>(params) else { return };
                 if let Some((channel, id)) = self.channels.lock().get(&m.id).cloned() {
@@ -196,8 +222,15 @@ async fn refresh_desktop_addr(endpoint: &iroh::Endpoint, saved: &iroh::EndpointA
     .unwrap_or_else(|_| saved.clone())
 }
 
-/// Connects to `desktop`, pairing with `code` the first time, and makes it the current connection.
-async fn connect(app: &AppHandle, phone: &Phone, desktop: &PairedDesktop, code: Option<&str>) -> Reply<PhoneSession> {
+/// Connects to `desktop` (a host, with `host`), pairing with `code` the first time, and makes it
+/// the current connection.
+async fn connect(
+    app: &AppHandle,
+    phone: &Phone,
+    desktop: &PairedDesktop,
+    code: Option<&str>,
+    host: bool,
+) -> Reply<PhoneSession> {
     let _one = phone.connecting.lock().await;
     let endpoint = phone.endpoint().await?;
     let addr = if code.is_none() { refresh_desktop_addr(endpoint, &desktop.addr).await } else { desktop.addr.clone() };
@@ -219,7 +252,9 @@ async fn connect(app: &AppHandle, phone: &Phone, desktop: &PairedDesktop, code: 
     let info: ServerInfo = peer.request("initialize", json!({}), None).await.map_err(|e| failure("unavailable", e))?;
     let commands: Vec<String> =
         peer.request("commands", json!({}), None).await.map_err(|e| failure("unavailable", e))?;
-    let session = PhoneSession { desktop: welcome.desktop.clone(), commands, os: info.os, home: info.home };
+    // A host goes by the name the desktop gave it; a desktop by its own.
+    let name = if host { desktop.name.clone() } else { welcome.desktop.clone() };
+    let session = PhoneSession { desktop: name, host, commands, os: info.os, home: info.home };
     let current = Arc::new(Connection {
         link: connection,
         peer: peer.clone(),
@@ -244,7 +279,13 @@ async fn connect(app: &AppHandle, phone: &Phone, desktop: &PairedDesktop, code: 
     });
     if code.is_none() && addr != desktop.addr {
         let refreshed = PairedDesktop { name: session.desktop.clone(), addr };
-        if let Ok(bytes) = serde_json::to_vec(&refreshed) {
+        if host {
+            let mut hosts = phone.hosts();
+            if let Some(saved) = hosts.iter_mut().find(|h| h.name == desktop.name) {
+                saved.addr = refreshed.addr;
+                let _ = phone.save_hosts(&hosts);
+            }
+        } else if let Ok(bytes) = serde_json::to_vec(&refreshed) {
             let _ = std::fs::write(&phone.desktop_file, bytes);
         }
     }
@@ -267,7 +308,33 @@ fn phone_status(phone: State<'_, Phone>) -> PhoneStatus {
                 .collect()
         })
         .unwrap_or_default();
-    PhoneStatus { desktop: phone.paired().map(|d| d.name), connected: current.is_some(), paths }
+    PhoneStatus {
+        desktop: phone.paired().map(|d| d.name),
+        hosts: phone.hosts().into_iter().map(|h| h.name).collect(),
+        connected: current.is_some(),
+        paths,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhoneLink {
+    peer: String,
+    relayed: bool,
+    rtt_ms: u64,
+}
+
+/// Reads the selected iroh path without sending a probe.
+#[tauri::command]
+fn phone_link(phone: State<'_, Phone>) -> Option<PhoneLink> {
+    let connection = phone.current()?;
+    let paths = connection.link.paths();
+    let path = paths.iter().find(|p| p.is_selected())?;
+    Some(PhoneLink {
+        peer: connection.session.desktop.clone(),
+        relayed: path.is_relay(),
+        rtt_ms: path.rtt().as_millis() as u64,
+    })
 }
 
 /// Pairs with the desktop whose pairing code (`openidea-pair:…`) the user scanned or pasted.
@@ -276,7 +343,7 @@ async fn phone_pair(app: AppHandle, phone: State<'_, Phone>, code: String) -> Re
     let ticket = ide_pair::Ticket::decode(code.trim())
         .map_err(|_| failure("invalidInput", "this is not an OpenIDEA pairing code"))?;
     let desktop = PairedDesktop { name: ticket.desktop.clone(), addr: ticket.addr.clone() };
-    let session = connect(&app, &phone, &desktop, Some(&ticket.code)).await?;
+    let session = connect(&app, &phone, &desktop, Some(&ticket.code), false).await?;
     if let Some(dir) = phone.desktop_file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| failure("io", e))?;
     }
@@ -289,11 +356,55 @@ async fn phone_pair(app: AppHandle, phone: State<'_, Phone>, code: String) -> Re
 /// Connects to the paired desktop (again).
 #[tauri::command]
 async fn phone_connect(app: AppHandle, phone: State<'_, Phone>) -> Reply<PhoneSession> {
-    if let Some(c) = phone.current() {
+    if let Some(c) = phone.current().filter(|c| !c.session.host) {
         return Ok(c.session.clone());
     }
     let desktop = phone.paired().ok_or_else(|| failure("notFound", "this phone is not paired with a desktop"))?;
-    connect(&app, &phone, &desktop, None).await
+    connect(&app, &phone, &desktop, None, false).await
+}
+
+/// Saves a host the desktop let this phone reach directly (`mobile_host_allow`'s answer).
+#[tauri::command]
+fn phone_host_save(phone: State<'_, Phone>, name: String, addr: Value) -> Reply<()> {
+    let addr: iroh::EndpointAddr = serde_json::from_value(addr).map_err(|e| failure("invalidInput", e))?;
+    let mut hosts = phone.hosts();
+    hosts.retain(|h| h.name != name);
+    hosts.push(PairedDesktop { name, addr });
+    phone.save_hosts(&hosts)
+}
+
+/// Connects to a saved host directly (again).
+#[tauri::command]
+async fn phone_host_connect(app: AppHandle, phone: State<'_, Phone>, name: String) -> Reply<PhoneSession> {
+    if let Some(c) = phone.current().filter(|c| c.session.host && c.session.desktop == name) {
+        return Ok(c.session.clone());
+    }
+    let host = phone.host(&name).ok_or_else(|| failure("notFound", format!("{name} is not saved on this phone")))?;
+    connect(&app, &phone, &host, None, true).await
+}
+
+/// Forgets a saved host, asking it to stop letting this phone in when it can be reached.
+#[tauri::command]
+async fn phone_host_forget(app: AppHandle, phone: State<'_, Phone>, name: String) -> Reply<()> {
+    if let Some(host) = phone.host(&name) {
+        let reached = match phone.current().filter(|c| c.session.host && c.session.desktop == name) {
+            Some(c) => Some(c),
+            None => connect(&app, &phone, &host, None, true).await.ok().and_then(|_| phone.current()),
+        };
+        if let Some(c) = reached {
+            let device = phone.endpoint().await?.id().to_string();
+            let call =
+                json!({ "window": format!("{}main", c.scope), "cmd": "phone_revoke", "args": { "device": device } });
+            let _ =
+                tokio::time::timeout(Duration::from_secs(5), c.peer.request::<_, Value>("invoke", call, None)).await;
+            if let Some(c) = phone.connection.lock().take() {
+                c.link.close(0u32.into(), b"forgotten");
+            }
+        }
+    }
+    let mut hosts = phone.hosts();
+    hosts.retain(|h| h.name != name);
+    phone.save_hosts(&hosts)
 }
 
 /// Disconnects and forgets the paired desktop.
@@ -397,6 +508,7 @@ pub fn run() {
             app.manage(Phone {
                 key_file: data.join("phone.key"),
                 desktop_file: data.join("desktop.json"),
+                hosts_file: data.join("hosts.json"),
                 endpoint: tokio::sync::OnceCell::new(),
                 connection: Mutex::default(),
                 connecting: tokio::sync::Mutex::new(()),
@@ -405,9 +517,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             phone_status,
+            phone_link,
             phone_pair,
             phone_connect,
             phone_forget,
+            phone_host_save,
+            phone_host_connect,
+            phone_host_forget,
             remote_invoke,
             phone_system_bars
         ])

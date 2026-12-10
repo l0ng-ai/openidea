@@ -4688,6 +4688,7 @@ dependencies = [
  "regex-syntax",
  "reqwest",
  "rustix",
+ "rustls",
  "semver",
  "serde",
  "serde_json",
