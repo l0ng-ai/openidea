@@ -13280,5 +13280,17 @@
   "Move Splitter to Far Right": "将分屏移至最右侧",
   "Move Splitter to Top": "将分屏移至最顶部",
   "Move Splitter to Bottom": "将分屏移至最底部",
-  "Run Plugin Maven Goal": "运行插件 Maven 目标"
+  "Run Plugin Maven Goal": "运行插件 Maven 目标",
+  "Cannot perform refactoring. {reason}": "无法执行重构。{reason}",
+  "Caret should be on a symbol": "光标应位于符号上",
+  "Caret should be positioned at the name of the function or method to be refactored": "光标应位于要重构的函数或方法的名称上",
+  "Selected block should represent an expression": "所选代码块应为一个表达式",
+  "Caret should be inside an expression": "光标应位于表达式内",
+  "Caret should be inside an expression in a class": "光标应位于类中的表达式内",
+  "Caret should be inside an expression in a function": "光标应位于函数中的表达式内",
+  "Selected block should represent a set of statements or an expression": "所选代码块应为一组语句或一个表达式",
+  "Select the code to extract": "选择要提取的代码",
+  "No language server for {lang} is running": "{lang} 的语言服务器未运行",
+  "The language server for {lang} doesn't support {label}": "{lang} 的语言服务器不支持{label}",
+  "{reason} (fix the error first: {error})": "{reason}（请先修复错误：{error}）"
 }
