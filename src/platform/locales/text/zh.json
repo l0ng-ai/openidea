@@ -8971,7 +8971,6 @@
   "Read the project's resolved Maven and Gradle dependencies": "读取项目已解析的 Maven 和 Gradle 依赖",
   "Read the clipboard's text and images when you run one of its commands": "在你运行它的命令时读取剪贴板中的文本和图片",
   "Output: {channel}": "输出：{channel}",
-  "You can close this tab.": "你可以关闭此标签页。",
   "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing": "如同您亲自选择一样运行任意 IDE 操作或其他插件的命令，包括运行程序、提交和推送",
   "Run Plugin Configuration": "运行插件配置",
   "Open Plugin Terminal Session": "打开插件终端会话",

@@ -1100,7 +1100,6 @@
   "Read the project's resolved Maven and Gradle dependencies": "Projenin çözümlenmiş Maven ve Gradle bağımlılıklarını oku",
   "Read the clipboard's text and images when you run one of its commands": "Komutlarından biri çalıştırıldığında panodaki metin ve görselleri oku",
   "Output: {channel}": "Çıktı: {channel}",
-  "You can close this tab.": "Bu sekmeyi kapatabilirsiniz.",
   "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing": "Program çalıştırma, commit oluşturma ve push etme dahil tüm IDE eylemlerini veya diğer eklenti komutlarını sizin seçiminizmiş gibi çalıştır",
   "Run Plugin Configuration": "Eklenti Yapılandırmasını Çalıştır",
   "Open Plugin Terminal Session": "Eklenti Terminal Oturumunu Aç",
