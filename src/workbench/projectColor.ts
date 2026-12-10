@@ -16,7 +16,9 @@ export function projectColorIndex(name: string): number {
 /**
  * Project badge text: the first three letters and digits of the name, the first
  * letter uppercase and the rest lowercase ("public" → "Pub", "my-project" → "Myp").
- * The badge is a fixed square, so the text stops at three characters.
+ * Deliberately not IDEA's AvatarUtils.initials ("P", "MP"): the avatars are fixed
+ * 16–26 px squares where three characters fit and tell similar project names
+ * apart, and the same badge appears in the title bar, welcome list and settings.
  */
 export function projectInitials(name: string): string {
   const chars = [...name].filter((char) => /[\p{L}\p{N}]/u.test(char)).slice(0, 3);
