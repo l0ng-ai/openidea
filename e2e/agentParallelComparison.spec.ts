@@ -510,8 +510,14 @@ for (const theme of ["light", "dark"] as const) {
         const store = await import(storePath);
         const { notifyTabTitlesChanged } = await import(editorPath);
         commands.agentRenameBatch = async (id: string, nextTitle: string) => {
+          if (id !== batchId) {
+            return {
+              status: "error" as const,
+              error: { kind: "notFound" as const, message: `no comparison batch ${id}` },
+            };
+          }
           const trimmed = nextTitle.trim();
-          if (id === batchId && trimmed) {
+          if (trimmed) {
             const tasks = new Map<string, AgentTask>(store.useAgents.getState().tasks);
             for (const [k, t] of tasks) {
               if (t.batch?.id !== id) continue;

@@ -604,6 +604,7 @@ export const taskActions: Action[] = [
         title: currentTitle,
       } = collectBatchTasks(useAgents.getState().tasks.values(), batchId, true);
       if (attempts.length === 0 && !judge) return;
+      // Matches `agents.renameTask`: dialog requires a non-blank name, while inline tab rename accepts blank to restore.
       const title = await promptInput({
         title: "Rename Model Comparison",
         label: "Name",
@@ -690,9 +691,8 @@ export function taskMenu(
     !multiple && task.automation
       ? useAutomations.getState().snapshot.automations.find((a) => a.id === task.automation!.automationId)
       : undefined;
-  const batchIds = new Set(tasks.map((t) => t.batch?.id).filter((id): id is string => !!id));
-  const sharedBatchId =
-    batchIds.size === 1 && tasks.every((t) => t.batch?.id === [...batchIds][0]) ? [...batchIds][0] : undefined;
+  const firstBatchId = task.batch?.id;
+  const sharedBatchId = firstBatchId && tasks.every((t) => t.batch?.id === firstBatchId) ? firstBatchId : undefined;
   const comparisonBatchId = options?.comparisonBatchId;
   const renameBatchId = comparisonBatchId ?? (multiple ? sharedBatchId : undefined);
   return [

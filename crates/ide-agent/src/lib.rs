@@ -3906,8 +3906,11 @@ impl AgentManager {
         Ok(())
     }
 
-    /// Renames every attempt and judge in comparison batch `batch_id`. A blank title restores the
-    /// batch's original automatic title while keeping members synchronized against provider updates.
+    /// Renames every attempt and judge in comparison batch `batch_id`.
+    ///
+    /// A blank title restores the batch's original automatic title while keeping `title_renamed`
+    /// set (matching [`Self::create_batch`], unlike single-task [`Self::rename`]) so individual
+    /// providers' later `session_info_update` titles do not drift batch members apart.
     pub fn rename_batch(&self, batch_id: &str, title: &str) -> IdeResult<()> {
         let title = title.trim();
         let (attempts, judges) = {
