@@ -14,9 +14,13 @@ fn host(base: &Path) -> Host {
 
 /// Files containing `needle` that Find in Files reports, by path.
 async fn found(host: &Host) -> Vec<PathBuf> {
+    scoped(host, ide_search::SearchScope::Project, &[]).await
+}
+
+async fn scoped(host: &Host, scope: ide_search::SearchScope, exclude: &[&str]) -> Vec<PathBuf> {
     let hits = Arc::new(Mutex::new(Vec::new()));
     let out = hits.clone();
-    let query = serde_json::from_value(serde_json::json!({"pattern": "needle", "isRegex": false, "caseSensitive": false, "wholeWord": false, "include": [], "exclude": [], "scope": {"kind": "project"}, "maxMatches": 100})).unwrap();
+    let query = serde_json::from_value(serde_json::json!({"pattern": "needle", "isRegex": false, "caseSensitive": false, "wholeWord": false, "include": [], "exclude": exclude, "scope": scope, "maxMatches": 100})).unwrap();
     let channel = ops::Channel::new(move |event| {
         if let ops::search::SearchEvent::File { file } = event {
             out.lock().unwrap().push(file.path.0);
@@ -26,6 +30,60 @@ async fn found(host: &Host) -> Vec<PathBuf> {
     let mut paths = std::mem::take(&mut *hits.lock().unwrap());
     paths.sort();
     paths
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_directory_search_enters_only_the_selected_exclusion() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (app, member) = (base.join("app"), base.join("member"));
+    let nested = app.join("nested");
+    for root in [&app, &member, &nested] {
+        for file in ["src.txt", "gen/sub/keep.txt", "gen/sub/skip.log", "gen/private/hidden.txt", "gen/.git/hidden.txt"]
+        {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "needle").unwrap();
+        }
+        // The external member's display name is also a valid path in the main project.
+        let mut marks = vec!["gen", "gen/private"];
+        if root == &app {
+            marks.push("member/gen");
+        }
+        ide_workspace::SettingsStore::load(&base.join("config"), Some(root))
+            .set(SettingsScope::Project, "projectStructure.excluded", serde_json::json!(marks))
+            .unwrap();
+    }
+    ide_workspace::workspace::Workspace::attach(&app, "app", vec![app.clone(), member.clone(), nested.clone()])
+        .unwrap();
+    let host = host(&base);
+    host.trust.decide(&app, true, false).unwrap();
+    host.open_project("main", &app).unwrap();
+
+    assert_eq!(found(&host).await, [nested.join("src.txt"), app.join("src.txt"), member.join("src.txt")]);
+    for root in [&app, &member, &nested] {
+        let scope = |dir: &str| ide_search::SearchScope::Directory { path: root.join(dir).into() };
+        for selected in ["gen", "gen/sub"] {
+            assert_eq!(scoped(&host, scope(selected), &["*.log"]).await, [root.join("gen/sub/keep.txt")]);
+        }
+        assert!(scoped(&host, scope("gen/.git"), &[]).await.is_empty());
+        // A mask supplied by the user still wins, even if identical to the project mark.
+        let mask = if root == &app {
+            "gen/**"
+        } else if root == &member {
+            "member/gen/**"
+        } else {
+            "nested/gen/**"
+        };
+        assert!(scoped(&host, scope("gen"), &[mask]).await.is_empty());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&app, nested.join("gen/out")).unwrap();
+        let scope = ide_search::SearchScope::Directory { path: "nested/gen/out".into() };
+        assert!(scoped(&host, scope, &[]).await.is_empty());
+    }
+    host.shutdown().await;
 }
 
 /// The folders of `dir` the Project view shows as excluded.
@@ -130,6 +188,8 @@ async fn excluding_a_members_directory_symlink_keeps_its_target_visible() {
     assert_eq!(excluded(&host, &member).await, ["alias"]);
     assert!(excluded(&host, &member.join("src")).await.is_empty(), "src/alias is not the excluded link");
     assert_eq!(excluded(&host, &member.join("alias")).await, ["probe.txt"]);
+    let selected = |dir: &str| ide_search::SearchScope::Directory { path: member.join(dir).into() };
+    assert_eq!(scoped(&host, selected("alias"), &[]).await, [member.join("alias/probe.txt")]);
     let target = [member.join("src/alias/probe.txt")];
     assert_eq!(found(&host).await, target);
     assert_eq!(indexed(&host, "probe.txt"), target);
