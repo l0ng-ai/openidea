@@ -447,3 +447,63 @@
   border-radius: var(--radius-control, 4px);
   padding: var(--space-1);
 }
+
+/* Merge From…: the variant dialog, the revisions to merge and the files of the focused one. */
+.variants {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 14px;
+}
+
+.variant {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.variantText {
+  max-width: 100%;
+  color: var(--fg-muted);
+  font-size: var(--fs-ui);
+  white-space: pre-line;
+}
+
+.eligibleRow[data-focused] {
+  background: var(--bg-selected, var(--bg-hover, var(--bg-button)));
+}
+
+.mergedTag {
+  flex: 0 0 auto;
+  color: var(--fg-muted);
+  font-size: var(--fs-ui);
+}
+
+.mergeFiles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 140px;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 4px);
+}
+
+.mergeFile {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-ui);
+}
+
+.promptText {
+  margin: 0;
+  padding: 14px;
+  white-space: pre-line;
+}
+
+.intersectionFiles {
+  margin: 0 14px 14px;
+}

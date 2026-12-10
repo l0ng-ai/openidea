@@ -26,6 +26,15 @@ pub struct ProjectInfo {
     pub unreal: Option<ide_workspace::unreal::UnrealProjectInfo>,
 }
 
+/// The name File › Rename Project… stored in the settings of the project at `root`, read from its
+/// own settings file alone (no merge or validation: this runs for window titles).
+fn own_name(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(ide_core::project_dir::path(root, "settings.toml")).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    let name = value.get("general")?.get("projectName")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 pub fn info(project: &Project) -> ProjectInfo {
     let settings = project.settings.effective();
     let custom = settings.general.project_name.trim();
@@ -39,7 +48,7 @@ pub fn info(project: &Project) -> ProjectInfo {
         trusted: project.is_trusted(),
         display_name: workspace
             .as_ref()
-            .map(|w| w.display_name(&project.root, &primary))
+            .map(|w| w.display_name(&project.root, &primary, own_name))
             .unwrap_or_else(|| primary.clone()),
         name: workspace.as_ref().filter(|w| w.is_container(&project.root)).map(|w| w.name.clone()).unwrap_or(primary),
         is_git: !project.repos.read().is_empty(),
@@ -171,6 +180,8 @@ pub struct WorkspaceMember {
     pub structure: ide_core::settings::ProjectStructureSettings,
     /// Roots detected from its build files.
     pub detected: Vec<ide_workspace::SourceFolder>,
+    /// The name File › Rename Project… gave it, if any (else its folder name is shown).
+    pub name: Option<String>,
 }
 
 /// The workspace projects outside the window's project folder, for Mark Directory as there.
@@ -183,10 +194,15 @@ pub fn project_workspace_members(host: &Host, window: &str) -> IdeResult<Vec<Wor
     Ok(project
         .attached_roots()
         .into_iter()
-        .map(|root| WorkspaceMember {
-            structure: project.settings.for_project(&root).layer(SettingsScope::Project).project_structure,
-            detected: ide_workspace::roots::detect(&root),
-            root: root.into(),
+        .map(|root| {
+            let settings = project.settings.for_project(&root).layer(SettingsScope::Project);
+            let name = settings.general.project_name.trim();
+            WorkspaceMember {
+                name: (!name.is_empty()).then(|| name.to_owned()),
+                structure: settings.project_structure,
+                detected: ide_workspace::roots::detect(&root),
+                root: root.into(),
+            }
         })
         .collect())
 }
@@ -223,6 +239,7 @@ pub fn project_workspace_member_set(
                 p.settings.reload();
                 p.sink.emit(IdeEvent::SettingsChanged { key: key.clone() });
             }
+            p.invalidate_scans();
             p.refresh_index_scope();
             p.sink.emit(IdeEvent::ProjectRootsChanged { root: p.root.clone().into() });
         }
@@ -240,6 +257,12 @@ pub fn cancel_request(host: &Host, id: RequestId) {
 #[command(trust = always)]
 pub fn cancel_task(id: TaskId) -> bool {
     ide_core::task::cancel(id)
+}
+
+/// Snapshot of running host-level background tasks for newly opened windows.
+#[command(trust = always)]
+pub fn active_tasks(host: &Host) -> Vec<crate::clone::ActiveTask> {
+    host.active_tasks()
 }
 
 #[command(trust = always)]
@@ -279,6 +302,7 @@ pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::pat
         let workspace = ide_workspace::workspace::Workspace::save(&project.root, name, paths, false)?;
         keep_attachment_private(&project.root, &workspace)?;
     }
+    project.invalidate_scans();
     refresh_workspace(&project);
     Ok(info(&project))
 }
@@ -412,7 +436,7 @@ pub fn set_settings(
         None => host.global_settings.set(SettingsScope::Global, key, value)?,
     };
     if let Some(p) = &current {
-        p.documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&p.root)));
+        p.documents.set_settings_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&p.root)));
     }
     // A global value reaches every other open project too.
     if !project_scope {
@@ -423,10 +447,13 @@ pub fn set_settings(
             let effective = project.settings.reload();
             project
                 .documents
-                .set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&project.root)));
+                .set_settings_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&project.root)));
         }
     }
     let affected = || if project_scope { current.iter().cloned().collect() } else { host.projects() };
+    for project in affected() {
+        project.invalidate_scans();
+    }
     if key == "editor" || key == "editor.encodings" || key == "editor.encodings.nativeToAscii" {
         let affected = affected();
         host.runtime.spawn_blocking(move || {
@@ -527,6 +554,8 @@ pub fn set_settings(
     let toolchain = ["languages", "tools", "languageServers", "projectStructure"]
         .iter()
         .any(|k| key == *k || key.starts_with(&format!("{k}.")));
+    // Changing the UI language restarts running language servers so they re-initialize with the new locale.
+    let appearance_locale = key == "appearance" || key == "appearance.locale";
     // A run target chosen as the Python interpreter (or changed) needs a snapshot of its libraries.
     if ["languages", "languages.python", "languages.python.interpreter", "runTargets"].contains(&key) {
         for project in affected() {
@@ -534,9 +563,11 @@ pub fn set_settings(
         }
     }
     // Code style only reaches servers as settings (e.g. jdtls' formatter profile); builds don't depend on it.
-    if code_style || toolchain {
+    if code_style || toolchain || appearance_locale {
         for project in affected() {
-            if toolchain && let Some(bridge) = &project.kotlin_bridge {
+            if (toolchain || appearance_locale)
+                && let Some(bridge) = &project.kotlin_bridge
+            {
                 bridge.schedule();
             }
             let lsp = project.lsp.clone();
@@ -612,8 +643,58 @@ pub async fn gh_set_project_account(
     .await
 }
 
+/// The projects in `folders` (Build tool files, solutions, Cargo / Go / Node manifests…), for the
+/// workspace dialog's Add Projects. On the host the window's commands run on, so a remote window
+/// lists the remote machine's folders. Cancel with `cancel_request(request)`.
+#[command(trust = always)]
+pub async fn workspace_discover_projects(
+    host: &Host,
+    request: RequestId,
+    folders: Vec<PathBuf>,
+) -> IdeResult<ide_workspace::project_discovery::ProjectDiscovery> {
+    let cancel = host.begin_request(request);
+    let result = host.blocking(move || ide_workspace::project_discovery::discover(folders, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
+/// New Workspace…: writes a workspace of `projects` named `name` at `path` and returns its root.
+#[command(trust = always)]
+pub async fn workspace_create(
+    host: &Host,
+    path: PathBuf,
+    name: String,
+    projects: Vec<PathBuf>,
+) -> IdeResult<ide_core::IpcPath> {
+    host.blocking(move || {
+        ide_workspace::workspace::Workspace::save(&path, &name, projects, true)?;
+        Ok(dunce::canonicalize(path)?.into())
+    })
+    .await
+}
+
+/// Manage Workspace: renames the window's workspace and sets its projects.
+#[command(trust = always, desktop_body = async)]
+pub async fn workspace_update(
+    host: &Arc<Host>,
+    window: &str,
+    name: String,
+    projects: Vec<PathBuf>,
+) -> IdeResult<ProjectInfo> {
+    let (h, window) = (host.clone(), window.to_owned());
+    host.blocking(move || save_workspace(&h, &window, &name, projects)).await
+}
+
+/// Attaches the trusted folder `path` to the window's project as a workspace member.
+#[command(trust = always, desktop_body = async)]
+pub async fn workspace_attach(host: &Arc<Host>, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
+    let (h, window) = (host.clone(), window.to_owned());
+    host.blocking(move || attach_workspace(&h, &window, &path)).await
+}
+
 ide_command::domain!(
     project:
+    active_tasks,
     cancel_request,
     cancel_task,
     close_project,
@@ -633,4 +714,8 @@ ide_command::domain!(
     settings_get_global,
     settings_removed_theme,
     settings_set,
+    workspace_attach,
+    workspace_create,
+    workspace_discover_projects,
+    workspace_update,
 );

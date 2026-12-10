@@ -11,6 +11,8 @@ export interface DotnetProject {
   evaluatedFramework?: string;
   configurations: string[];
   references: string[];
+  /** `OutputType` is an application, which can be an EF Core startup project. */
+  executable?: boolean;
   /** `<FrameworkReference Include>` names (Microsoft.AspNetCore.App, …). */
   frameworkReferences?: string[];
   /** Paths of the `Analyzer` items (SDK analyzers; package analyzers appear once restored). */
@@ -56,6 +58,9 @@ export function dotnetConfig(args: string[], cwd: string): RunConfig {
   };
 }
 
+/** How long to wait for the rest of the output after the process has exited. */
+const OUTPUT_GRACE_MS = 2000;
+
 /** Uses the same trusted, remote-aware process host and cancellation as the Run window. */
 export async function dotnet(args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
@@ -68,6 +73,11 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
   const exited = new Promise<number | null>((resolve) => {
     finish = resolve;
   });
+  // `runExited` can overtake the output channel; the exit message is the last chunk it delivers.
+  let drained!: () => void;
+  const delivered = new Promise<void>((resolve) => {
+    drained = resolve;
+  });
   const off = onIdeEvent("runExited", (event) => {
     if (id === undefined) exits.set(event.run, event.code);
     else if (event.run === id) finish(event.code);
@@ -77,6 +87,7 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
   };
   const channel = new Channel<OutputChunk>();
   channel.onmessage = (chunk) => {
+    if (chunk.kind === "system" && /^\s*Process finished/.test(chunk.text)) drained();
     if (output.length + chunk.text.length > 8_000_000) {
       overflow = true;
       stop();
@@ -89,6 +100,11 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
     if (signal?.aborted || overflow) stop();
     if (exits.has(id)) finish(exits.get(id)!);
     const code = await exited;
+    if (!signal?.aborted && !overflow) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([delivered, new Promise((resolve) => (timer = setTimeout(resolve, OUTPUT_GRACE_MS)))]);
+      clearTimeout(timer);
+    }
     signal?.throwIfAborted();
     if (overflow) throw new Error(tx(".NET output exceeded the size limit"));
     if (code !== 0) throw new Error(output.trim() || tx`dotnet exited with code ${code}`);
@@ -116,13 +132,21 @@ export function dotnetAbsolutePath(base: string, relative: string): string {
   return parts.join("/");
 }
 
+/** A project of a .NET language: what MSBuild evaluates for the model, and what runs, tests and restores. */
+const LANGUAGE_PROJECT = /\.(?:cs|fs|vb)proj$/i;
+/**
+ * Any MSBuild project a solution lists: also a JavaScript (`.esproj`), SQL (`.sqlproj`), C++
+ * (`.vcxproj`) or Docker Compose (`.dcproj`) project, which the Solution node shows with its files.
+ */
+const SOLUTION_PROJECT = /\.\w*proj$/i;
+
 export function solutionPaths(text: string, xml: boolean, dir: string): string[] {
   const names = xml
     ? Array.from(new DOMParser().parseFromString(text, "application/xml").getElementsByTagName("Project")).map(
         (p) => p.getAttribute("Path") || "",
       )
     : Array.from(text.matchAll(/^Project\([^\r\n]+?=\s*"[^"]*",\s*"([^"]+)"/gm), (m) => m[1]!);
-  return [...new Set(names.filter((p) => /\.(?:cs|fs|vb)proj$/i.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
+  return [...new Set(names.filter((p) => SOLUTION_PROJECT.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
 }
 
 const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
@@ -133,7 +157,7 @@ const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
  * and projects in each.
  */
 export function solutionFolders(text: string, xml: boolean, dir: string): SolutionFolder[] {
-  const isProject = (p: string) => /\.(?:cs|fs|vb)proj$/i.test(p);
+  const isProject = (p: string) => SOLUTION_PROJECT.test(p);
   if (xml) {
     const out: SolutionFolder[] = [];
     for (const folder of new DOMParser().parseFromString(text, "application/xml").getElementsByTagName("Folder")) {
@@ -248,7 +272,7 @@ export async function evaluateProject(
         "-nologo",
         `-p:Configuration=${configuration}`,
         ...(framework ? [`-p:TargetFramework=${framework}`] : []),
-        "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile",
+        "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile,OutputType",
         "-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer",
       ],
       dirname(path),
@@ -284,6 +308,7 @@ export async function evaluateProject(
     evaluatedFramework: p.TargetFramework || framework || undefined,
     frameworks: (p.TargetFrameworks || p.TargetFramework || "").split(";").filter(Boolean),
     configurations: (p.Configurations || "Debug;Release").split(";"),
+    executable: /^(?:win)?exe$/i.test(p.OutputType ?? ""),
     references: (data.Items?.ProjectReference ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)),
     frameworkReferences: (data.Items?.FrameworkReference ?? []).map((x) => String(x.Identity)),
     analyzers: [...new Set((data.Items?.Analyzer ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)))],
@@ -319,7 +344,7 @@ export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promi
         !/^(?:\.|bin$|obj$|node_modules$|target$|packages$)/.test(entry.name)
       )
         queue.push(entry.path);
-      else if (/\.(?:cs|fs|vb)proj$/i.test(entry.name)) paths.add(entry.path);
+      else if (LANGUAGE_PROJECT.test(entry.name)) paths.add(entry.path);
       else if (/\.slnx?$/i.test(entry.name)) {
         // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
         const text = await call(commands.fsReadText(entry.path));
@@ -327,7 +352,7 @@ export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promi
         const projects = solutionPaths(text, xml, dirname(entry.path));
         const folders = solutionFolders(text, xml, dirname(entry.path));
         solutions.push({ path: entry.path, projects, ...(folders.length && { folders }) });
-        projects.forEach((p) => paths.add(p));
+        projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));
       }
     }
   }
@@ -373,17 +398,24 @@ export function dotnetTestArgs(
 export async function prepareDotnetTest(config: RunConfig): Promise<RunConfig> {
   const root = useProject.getState().project?.root;
   if (!root || !config.params?.project) return config;
-  let project = await evaluateProject(
-    dotnetAbsolutePath(root, config.params.project),
-    config.params.configuration,
-    config.params.framework,
-  );
+  const path = dotnetAbsolutePath(root, config.params.project);
+  if (!LANGUAGE_PROJECT.test(path)) {
+    const runner = await runnerMode(dirname(path));
+    return { ...config, params: { ...config.params, runner } };
+  }
+  let project = await evaluateProject(path, config.params.configuration, config.params.framework);
   if (project.runner !== "vstest" && !project.platformVersion) {
     await dotnet(["restore", project.path], dirname(project.path));
     project = await evaluateProject(project.path, config.params.configuration, config.params.framework);
   }
   return {
     ...config,
-    params: { ...config.params, runner: project.runner, adapter: project.adapter, trx: String(project.trx) },
+    params: {
+      ...config.params,
+      ...(config.params.frameworks || !project.frameworks.length ? {} : { frameworks: project.frameworks.join(";") }),
+      runner: project.runner,
+      adapter: project.adapter,
+      trx: String(project.trx),
+    },
   };
 }

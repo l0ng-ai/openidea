@@ -3,7 +3,7 @@
 use crate::model::{AgentEntry, AgentImage, AgentPlanItem, AgentSubagentStatus, AgentToolDiff, AgentToolStatus};
 use ide_core::IpcPath;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Tool output kept per call; longer output keeps its tail.
 const MAX_OUTPUT: usize = 64 * 1024;
@@ -20,6 +20,8 @@ pub(crate) struct Timeline {
     cards: HashMap<String, usize>,
     /// Session messages, by message id.
     messages: HashMap<String, usize>,
+    /// The next agent text starts an entry of its own (see [`Timeline::seal`]).
+    sealed: bool,
 }
 
 /// What a `session/update` changed in the timeline.
@@ -45,6 +47,14 @@ impl Timeline {
             }
         }
         t
+    }
+
+    /// Agent-local identifiers and plans from earlier providers cannot be updated by this session.
+    pub(crate) fn isolate_session(&mut self, start: usize) {
+        self.tools.retain(|_, index| *index >= start);
+        self.cards.retain(|_, index| *index >= start);
+        self.messages.retain(|_, index| *index >= start);
+        self.plan = self.plan.filter(|index| *index >= start);
     }
 
     pub fn push(&mut self, entry: AgentEntry) -> usize {
@@ -92,6 +102,7 @@ impl Timeline {
                     started_ms: Some(crate::now_ms()),
                     ended_ms: None,
                     command: None,
+                    description: None,
                 };
                 let index = match self.tools.get(&id) {
                     Some(&i) => {
@@ -138,10 +149,17 @@ impl Timeline {
         out
     }
 
+    /// A prompt is being sent: text the agent sent before it (a startup notice) is not the
+    /// start of the reply, so the reply's text gets an entry of its own.
+    pub fn seal(&mut self) {
+        self.sealed = true;
+    }
+
     fn append_text(&mut self, thought: bool, text: &str) -> usize {
+        let sealed = std::mem::take(&mut self.sealed);
         match self.entries.last_mut() {
-            Some(AgentEntry::Agent { text: t }) if !thought => t.push_str(text),
-            Some(AgentEntry::Thought { text: t, .. }) if thought => t.push_str(text),
+            Some(AgentEntry::Agent { text: t }) if !thought && !sealed => t.push_str(text),
+            Some(AgentEntry::Thought { text: t, .. }) if thought && !sealed => t.push_str(text),
             _ => {
                 let text = text.to_owned();
                 return self.push(if thought {
@@ -155,8 +173,19 @@ impl Timeline {
     }
 
     fn merge_tool(&mut self, index: usize, update: &Value) {
-        let AgentEntry::Tool { title, kind, status, locations: locs, output, images, diffs, ended_ms, command, .. } =
-            &mut self.entries[index]
+        let AgentEntry::Tool {
+            title,
+            kind,
+            status,
+            locations: locs,
+            output,
+            images,
+            diffs,
+            ended_ms,
+            command,
+            description,
+            ..
+        } = &mut self.entries[index]
         else {
             return;
         };
@@ -172,6 +201,14 @@ impl Timeline {
                 *ended_ms = Some(crate::now_ms());
             }
         }
+        let purpose = update
+            .pointer("/rawInput/description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|d| kind == "execute" && !d.is_empty());
+        if let Some(purpose) = purpose {
+            *description = Some(purpose.to_owned());
+        }
         if let Some(raw) = update.pointer("/rawInput/command").or_else(|| update.pointer("/rawInput/cmd"))
             && let Some(cmd) = crate::security::command_from_value(raw)
         {
@@ -181,7 +218,12 @@ impl Timeline {
             *locs = locations(update.get("locations"));
         }
         if let Some(content) = update.get("content").and_then(Value::as_array) {
-            merge_content(content, output, images, diffs);
+            // Claude ACP v1 repeats the Bash input description as a pending text result.
+            let echoes_purpose = purpose.is_some()
+                && matches!(status, AgentToolStatus::Pending | AgentToolStatus::Running)
+                && update.pointer("/_meta/claudeCode/toolName").and_then(Value::as_str) == Some("Bash")
+                && matches!(content.as_slice(), [item] if item.pointer("/content/text").and_then(Value::as_str).map(str::trim) == purpose);
+            merge_content(if echoes_purpose { &[] } else { content }, output, images, diffs);
         }
         // Agents that only name the image a read tool opened (Cursor): show the file itself.
         if *status == AgentToolStatus::Completed && kind == "read" && images.is_empty() {
@@ -307,9 +349,9 @@ impl Timeline {
         changed
     }
 
-    /// Settles what an ended turn left open: running tools and pending permissions,
-    /// and records when the turn ended (`done`) on the message that started it.
-    pub fn end_turn(&mut self, done: Option<f64>) -> Vec<usize> {
+    /// Settles what an ended turn left open: running tools and pending permissions (but the
+    /// requests in `open`), and records when the turn ended (`done`) on the message that started it.
+    pub fn end_turn(&mut self, done: Option<f64>, open: &HashSet<u32>) -> Vec<usize> {
         let mut changed = Vec::new();
         // A steered message rides along in a running turn; the one that started it owns its end.
         let started = self.entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. }));
@@ -325,7 +367,7 @@ impl Timeline {
                     *status = AgentToolStatus::Failed;
                     changed.push(i);
                 }
-                AgentEntry::Permission { chosen, .. } if chosen.is_none() => {
+                AgentEntry::Permission { id, chosen, .. } if chosen.is_none() && !open.contains(id) => {
                     *chosen = Some("Cancelled".into());
                     changed.push(i);
                 }
@@ -357,7 +399,8 @@ fn subagent_status(state: &Value) -> Option<(AgentSubagentStatus, Option<String>
     })
 }
 
-/// Folds a tool update's content into its output, diffs and images.
+/// Replaces a tool's output, diffs and images with `content`: an update's `content` replaces the
+/// whole array, so what it leaves out is gone.
 fn merge_content(
     content: &[Value],
     output: &mut Option<String>,
@@ -389,20 +432,14 @@ fn merge_content(
             _ => {}
         }
     }
-    if !text.is_empty() {
-        // The command a call announced (`$ cmd`) stays above the result that replaces it.
-        let command = output.as_deref().and_then(|o| o.lines().next()).filter(|l| l.starts_with("$ "));
-        if let Some(command) = command.filter(|c| !text.starts_with(c)) {
-            text = format!("{command}\n{text}");
-        }
-        *output = Some(tail(text));
+    // The command a call announced (`$ cmd`) stays above the result that replaces it.
+    let command = output.as_deref().and_then(|o| o.lines().next()).filter(|l| l.starts_with("$ "));
+    if let Some(command) = command.filter(|c| !text.starts_with(c)) {
+        text = if text.is_empty() { command.to_owned() } else { format!("{command}\n{text}") };
     }
-    if !new_diffs.is_empty() {
-        *diffs = new_diffs;
-    }
-    if !new_images.is_empty() {
-        *images = new_images;
-    }
+    *output = (!text.is_empty()).then(|| tail(text));
+    *diffs = new_diffs;
+    *images = new_images;
 }
 
 /// The text of a list of content blocks, one per line.
@@ -464,7 +501,7 @@ mod tests {
         let update = json!({"sessionUpdate":"user_question","id":"call-1","title":"Which?",
             "questions":[{"answerKey":"q1","question":"Which?","options":[]}]});
         assert_eq!(t.apply(&update).changed, vec![0]);
-        assert!(t.end_turn(None).is_empty());
+        assert!(t.end_turn(None, &HashSet::new()).is_empty());
         assert!(matches!(&t.entries[0], AgentEntry::Question { chosen: None, .. }));
         let saved = serde_json::to_string(&t.entries).unwrap();
         let mut t = Timeline::from_entries(serde_json::from_str(&saved).unwrap());
@@ -502,7 +539,27 @@ mod tests {
         assert_eq!(command(&t, 2).as_deref(), Some("node hello.js"));
         let mut old = serde_json::to_value(&t.entries[2]).unwrap();
         old.as_object_mut().unwrap().remove("command");
-        assert!(matches!(serde_json::from_value(old).unwrap(), AgentEntry::Tool { command: None, .. }));
+        old.as_object_mut().unwrap().remove("description");
+        assert!(matches!(
+            serde_json::from_value(old).unwrap(),
+            AgentEntry::Tool { command: None, description: None, .. }
+        ));
+    }
+
+    #[test]
+    fn a_late_shell_description_survives_output_updates() {
+        let mut t = Timeline::default();
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "a", "kind": "execute",
+            "rawInput": {"command": "echo hello"}}));
+        t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "a",
+            "_meta": {"claudeCode": {"toolName": "Bash"}}, "rawInput": {"description": "Show greeting"},
+            "content": [{"type": "content", "content": {"type": "text", "text": "Show greeting"}}]}));
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { description: Some(d), output: None, command: Some(c), .. }
+            if d == "Show greeting" && c == "echo hello"));
+        t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "hello"}}]}));
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { description: Some(d), output: Some(o), .. }
+            if d == "Show greeting" && o == "hello"));
     }
 
     #[test]
@@ -613,6 +670,42 @@ mod tests {
     }
 
     #[test]
+    fn an_update_with_content_replaces_all_of_the_calls_content() {
+        let text = |t: &str| json!({"type": "content", "content": {"type": "text", "text": t}});
+        let update = |id: &str, content: Value| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "content": content});
+        let mut t = Timeline::default();
+        // An edit announced with its diff that fails: the error replaces the diff.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "Edit a.txt", "kind": "edit",
+            "status": "pending",
+            "content": [{"type": "diff", "path": "/p/a.txt", "oldText": "one\n", "newText": "two\nthree\n"}]}));
+        t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "failed",
+            "content": [text("old_string not found in a.txt")]}));
+        let AgentEntry::Tool { diffs, output, .. } = &t.entries[0] else { panic!() };
+        assert!(diffs.is_empty(), "{diffs:?}");
+        assert_eq!(output.as_deref(), Some("old_string not found in a.txt"));
+        // Text replaces images, and no content clears the output.
+        let image =
+            json!({"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}});
+        t.apply(&update("e1", json!([image])));
+        t.apply(&update("e1", json!([text("done")])));
+        let AgentEntry::Tool { images, output, .. } = &t.entries[0] else { panic!() };
+        assert!(images.is_empty());
+        assert_eq!(output.as_deref(), Some("done"));
+        t.apply(&update("e1", json!([])));
+        let AgentEntry::Tool { output, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(*output, None);
+        // The command a call announced (`$ cmd`) stays above what replaces its output.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "r1", "title": "Run make", "kind": "execute",
+            "content": [text("$ make")]}));
+        t.apply(&update("r1", json!([text("building")])));
+        let AgentEntry::Tool { output, .. } = &t.entries[1] else { panic!() };
+        assert_eq!(output.as_deref(), Some("$ make\nbuilding"));
+        t.apply(&update("r1", json!([])));
+        let AgentEntry::Tool { output, .. } = &t.entries[1] else { panic!() };
+        assert_eq!(output.as_deref(), Some("$ make"));
+    }
+
+    #[test]
     fn plan_is_one_entry_and_end_turn_settles_open_items() {
         let mut t = Timeline::default();
         let plan =
@@ -621,16 +714,20 @@ mod tests {
         t.push(AgentEntry::Agent { text: "between".into() });
         assert_eq!(t.apply(&plan("completed")).changed, vec![0]);
         t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Run", "status": "in_progress"}));
-        t.push(AgentEntry::Permission {
-            id: 1,
+        let permission = |id| AgentEntry::Permission {
+            id,
             title: "Run?".into(),
             command: None,
             options: vec![],
             questions: vec![],
             form: None,
             chosen: None,
-        });
-        assert_eq!(t.end_turn(None), vec![2, 3]);
+        };
+        t.push(permission(1));
+        // A request that stays open (a subagent's that works on) keeps its card.
+        t.push(permission(2));
+        assert_eq!(t.end_turn(None, &HashSet::from([2])), vec![2, 3]);
+        assert!(matches!(t.entries[4], AgentEntry::Permission { chosen: None, .. }));
         let again = Timeline::from_entries(t.entries.clone());
         assert_eq!(again.plan, Some(0));
         assert_eq!(again.tools.get("c"), Some(&2));
@@ -652,11 +749,11 @@ mod tests {
         t.push(user(1.0));
         t.push(AgentEntry::Agent { text: "a".into() });
         t.push(user(2.0));
-        assert_eq!(t.end_turn(Some(5.0)), vec![2]);
+        assert_eq!(t.end_turn(Some(5.0), &HashSet::new()), vec![2]);
         assert!(matches!(t.entries[0], AgentEntry::User { done_ms: None, .. }));
         assert!(matches!(t.entries[2], AgentEntry::User { done_ms: Some(5.0), .. }));
         // Settled once: a later end (a restart) doesn't move it.
-        assert_eq!(t.end_turn(Some(9.0)), Vec::<usize>::new());
+        assert_eq!(t.end_turn(Some(9.0), &HashSet::new()), Vec::<usize>::new());
     }
 
     #[test]
@@ -677,7 +774,7 @@ mod tests {
         t.push(user(2.0, true));
         // The steered message rides along in the turn: the reply's time belongs to the
         // message that started it.
-        assert_eq!(t.end_turn(Some(5.0)), vec![0]);
+        assert_eq!(t.end_turn(Some(5.0), &HashSet::new()), vec![0]);
         assert!(matches!(t.entries[0], AgentEntry::User { done_ms: Some(5.0), .. }));
         assert!(matches!(t.entries[2], AgentEntry::User { done_ms: None, .. }));
     }

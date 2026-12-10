@@ -133,11 +133,22 @@ fn the_negotiating_request_carries_both_versions() {
     );
     // Forms only: URL mode would open pages the agent names.
     assert_eq!(p["clientCapabilities"]["elicitation"], json!({ "form": {} }));
+    // Boolean `type: "boolean"` config options are only sent to a client that says it renders
+    // them. The spec nests the flag under `configOptions`; agents whose binding names it flat
+    // read `booleanConfig`, so both go out.
+    let session = json!({
+        "promptSuggestions": {},
+        "booleanConfig": true,
+        "configOptions": { "boolean": {} },
+    });
+    assert_eq!(p["clientCapabilities"]["session"], session);
+    assert_eq!(p["capabilities"]["session"], session);
     // What we sent in the capture is what claude-agent-acp negotiated v2 and v1 from.
     let sent = frames(TURN, "out")[0]["params"]["clientCapabilities"].clone();
     let mut expected = sent;
     expected["_meta"] = p["clientCapabilities"]["_meta"].clone();
     expected["elicitation"] = p["clientCapabilities"]["elicitation"].clone();
+    expected["session"] = p["clientCapabilities"]["session"].clone();
     assert_eq!(expected, p["clientCapabilities"]);
 }
 

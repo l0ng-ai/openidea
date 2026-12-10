@@ -7,12 +7,12 @@ use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView,
     AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry,
-    AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryEntryPolicy,
-    AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
-    AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
-    AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode,
-    AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
-    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
+    AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
+    AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
+    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
+    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
+    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
     McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
     RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
@@ -101,8 +101,10 @@ pub async fn agent_hermes_profiles(host: &Host, window: &str) -> IdeResult<Vec<i
 }
 
 /// Refreshes the model catalog; force bypasses freshness, not the cooldown.
+/// Reads provider config and resolves the agent executable on PATH, so it runs on the
+/// blocking pool.
 #[command(trust = trusted)]
-pub fn agent_refresh_models(
+pub async fn agent_refresh_models(
     host: &Host,
     window: &str,
     provider: String,
@@ -111,7 +113,8 @@ pub fn agent_refresh_models(
 ) -> IdeResult<AgentModelCatalog> {
     // Refreshes the selected agent's model catalog without sending a prompt.
     host.require_trust(window)?;
-    host.project(window)?.agents.refresh_models(&provider, force, model.as_deref())
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.refresh_models(&provider, force, model.as_deref())).await
 }
 
 /// Probes Copilot's model catalog for a staged GitHub account without persisting until Apply.
@@ -540,6 +543,19 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
     project.agents.create(request).await
 }
 
+/// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
+#[command(trust = trusted)]
+pub async fn agent_checkout_branch(
+    host: &Host,
+    window: &str,
+    task: String,
+    branch: String,
+    create: bool,
+) -> IdeResult<ide_vcs::CheckoutOutcome> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.checkout_branch(&task, &branch, create).await
+}
+
 /// Sends a message; while the agent works it is queued, or with `now` it interrupts the turn.
 #[command(trust = trusted)]
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
@@ -671,6 +687,24 @@ pub async fn agent_cli_update(
     cli_update(host, window, provider, Some(offer), request).await
 }
 
+/// Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH.
+#[command(trust = trusted)]
+pub async fn agent_cli_remove_managed(host: &Host, window: &str, provider: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let installing = Installing::begin(&provider)?;
+    let projects = host.projects();
+    blocking(move || {
+        let _installing = installing;
+        project.agents.cli_remove_managed(&provider)?;
+        for project in projects {
+            project.agents.reload_providers();
+        }
+        Ok(())
+    })
+    .await
+}
+
 async fn cli_update(
     host: &Host,
     window: &str,
@@ -682,9 +716,16 @@ async fn cli_update(
     let project = host.project(window)?;
     let installing = offer.as_ref().map(|_| Installing::begin(&provider)).transpose()?;
     let cancel = host.begin_project_request(window, request);
+    let projects = host.projects();
     let result = blocking(move || {
         let _installing = installing;
-        project.agents.cli_update(&provider, offer.as_ref(), &cancel)
+        let result = project.agents.cli_update(&provider, offer.as_ref(), &cancel)?;
+        if matches!(result, AgentCliUpdateResult::Updated { .. }) {
+            for project in projects {
+                project.agents.reload_providers();
+            }
+        }
+        Ok(result)
     })
     .await;
     host.end_request(request);
@@ -830,14 +871,22 @@ pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> I
     }
 }
 
+/// `delete_session`: also move the agent CLI's own record of the session to the trash.
 #[command(trust = trusted)]
-pub async fn agent_delete(host: &Host, window: &str, task: String, remove_worktree: bool) -> IdeResult<()> {
+pub async fn agent_delete(
+    host: &Host,
+    window: &str,
+    task: String,
+    remove_worktree: bool,
+    delete_session: Option<bool>,
+) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    let delete_session = delete_session.unwrap_or(false);
     match host.automations.authorized_local_manager(host, window, &task, true)? {
-        Some(mgr) => mgr.delete(&task, remove_worktree).await,
+        Some(mgr) => mgr.delete(&task, remove_worktree, delete_session).await,
         None => {
             host.require_trust(window)?;
-            host.project(window)?.agents.delete(&task, remove_worktree).await
+            host.project(window)?.agents.delete(&task, remove_worktree, delete_session).await
         }
     }
 }
@@ -1790,7 +1839,7 @@ fn memory_settings_layers(
 }
 
 fn is_default_memory_settings(s: &AgentMemorySettings) -> bool {
-    s.auto_memory == AutoMemoryMode::Inherit && s.providers.is_empty() && s.entries.is_empty()
+    s.providers.is_empty()
 }
 
 fn persist_memory_settings(
@@ -1851,81 +1900,53 @@ pub async fn agent_memory_list(host: &Host, window: &str) -> IdeResult<AgentMemo
     current_memory_catalog(host, project.as_deref()).await
 }
 
-/// Sets how memory entry `id` runs in `scope` (`settings.toml` vs `.openidea/settings.toml`),
-/// never modifying the file on disk.
-#[command(trust = always)]
-pub async fn agent_memory_set_mode(
-    host: &Host,
-    window: &str,
-    id: String,
-    scope: McpScope,
-    mode: AgentMemoryMode,
-    agents: Vec<String>,
-) -> IdeResult<AgentMemoryCatalog> {
-    let id = id.trim().to_owned();
-    if id.is_empty() {
-        return Err(IdeError::invalid("a memory entry needs an id"));
-    }
-    let clean_agents: Vec<String> = agents.into_iter().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()).collect();
-    let project = host.project(window).ok().filter(|p| !p.light);
-    let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
-    let apply = |layer: &mut AgentMemorySettings| -> bool {
-        if mode == AgentMemoryMode::Auto && clean_agents.is_empty() {
-            layer.entries.remove(&id).is_some()
-        } else {
-            let next = AgentMemoryEntryPolicy { mode, agents: clean_agents.clone() };
-            layer.entries.insert(id.clone(), next.clone()).as_ref() != Some(&next)
-        }
-    };
-    match scope {
-        McpScope::User => {
-            if apply(&mut user) {
-                persist_memory_settings(host, None, scope, &user)?;
-            }
-        }
-        McpScope::Workspace => {
-            let ws =
-                workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
-            if apply(ws) {
-                let updated = ws.clone();
-                persist_memory_settings(host, project.as_ref(), scope, &updated)?;
-            }
-        }
-    }
-    current_memory_catalog(host, project.as_deref()).await
-}
-
-/// Sets the cross-session auto-memory policy (`Inherit`, `ReadWrite`, `ReadOnly`, `Off`)
-/// globally or for one `provider` in `scope`.
+/// Sets the cross-session auto-memory policy for one `provider` in `scope`.
+/// For native-config providers (Hermes), writes the agent's own config file directly.
 #[command(trust = always)]
 pub async fn agent_memory_set_auto(
     host: &Host,
     window: &str,
     scope: McpScope,
-    provider: Option<String>,
+    provider: String,
     mode: AutoMemoryMode,
 ) -> IdeResult<AgentMemoryCatalog> {
+    let raw_provider = provider.trim();
+    if raw_provider.is_empty() {
+        return Err(IdeError::invalid("a provider id is required to configure auto-memory"));
+    }
     let project = host.project(window).ok().filter(|p| !p.light);
+    let base = project.as_ref().map(|p| p.agents.base_provider_id(raw_provider));
+    let resolved_provider = base.as_deref().unwrap_or(raw_provider);
+    let supported = ide_agent::memory::supported_auto_memory_modes(resolved_provider);
+    if supported.is_empty() {
+        return Err(IdeError::invalid(format!("Auto-memory control is not supported for `{raw_provider}`")));
+    }
+    if !supported.contains(&mode) {
+        return Err(IdeError::invalid(format!("Auto-memory mode `{mode:?}` is not supported for `{raw_provider}`")));
+    }
+
+    if ide_agent::memory::is_native_config_auto_memory(resolved_provider) {
+        let provider_owned = resolved_provider.to_owned();
+        let home = host.home_dir();
+        blocking(move || {
+            ide_agent::memory::set_hermes_auto_memory(&provider_owned, mode, home.as_deref()).map_err(IdeError::invalid)
+        })
+        .await?;
+        let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+        for p in host.projects() {
+            p.sink.emit(event.clone());
+        }
+        return current_memory_catalog(host, project.as_deref()).await;
+    }
+
+    let key = ide_agent::memory::provider_key(resolved_provider).to_owned();
     let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
-    let prov_key = provider.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| {
-        let base = project.as_ref().map(|p| p.agents.base_provider_id(s));
-        ide_agent::memory::normalize_provider_id(base.as_deref().unwrap_or(s)).to_owned()
-    });
     let apply = |layer: &mut AgentMemorySettings| -> bool {
-        match &prov_key {
-            None => {
-                let changed = layer.auto_memory != mode;
-                layer.auto_memory = mode;
-                changed
-            }
-            Some(key) => {
-                if mode == AutoMemoryMode::Inherit {
-                    layer.providers.remove(key).is_some()
-                } else {
-                    let next = AgentProviderMemoryPolicy { auto_memory: mode };
-                    layer.providers.insert(key.clone(), next.clone()).as_ref() != Some(&next)
-                }
-            }
+        if mode == AutoMemoryMode::Inherit {
+            layer.providers.remove(&key).is_some()
+        } else {
+            let next = AgentProviderMemoryPolicy { auto_memory: mode };
+            layer.providers.insert(key.clone(), next.clone()).as_ref() != Some(&next)
         }
     };
     match scope {
@@ -2944,6 +2965,68 @@ mod tests {
     }
 }
 
+/// The project's swarms, newest first.
+#[command(trust = always)]
+pub fn agent_swarm_list(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::swarm::AgentSwarm>> {
+    Ok(host.project(window)?.agents.swarms())
+}
+
+/// A swarm and its board.
+#[command(trust = always)]
+pub fn agent_swarm_get(host: &Host, window: &str, swarm: String) -> IdeResult<ide_agent::swarm::AgentSwarmBoard> {
+    host.project(window)?.agents.swarm(&swarm)
+}
+
+/// Stops every member's turn; nobody is woken until the swarm is resumed.
+#[command(trust = always)]
+pub fn agent_swarm_stop(host: &Host, window: &str, swarm: String) -> IdeResult<()> {
+    host.project(window)?.agents.swarm_stop(&swarm)
+}
+
+#[command(trust = trusted)]
+pub fn agent_swarm_resume(host: &Host, window: &str, swarm: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_resume(&swarm)
+}
+
+/// Takes a member off the swarm. Its task and branch stay.
+#[command(trust = always)]
+pub fn agent_swarm_remove_member(host: &Host, window: &str, swarm: String, member: String) -> IdeResult<()> {
+    host.project(window)?.agents.swarm_remove_member(&swarm, &member)
+}
+
+/// Moves a member to another machine (`machine`: its handle or id, or anywhere with room).
+#[command(trust = trusted)]
+pub async fn agent_swarm_move_member(
+    host: &Host,
+    window: &str,
+    swarm: String,
+    member: String,
+    machine: Option<String>,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_move_member(&swarm, &member, machine.as_deref()).await
+}
+
+/// This computer and the SSH configurations swarm members may run on.
+#[command(trust = always)]
+pub fn agent_swarm_machines(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::swarm::SwarmMachineInfo>> {
+    Ok(host.project(window)?.agents.swarm_machines())
+}
+
+/// The agents installed on a machine (connecting to it over SSH).
+#[command(trust = trusted)]
+pub async fn agent_swarm_machine_agents(host: &Host, window: &str, machine: String) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_machine_agents(&machine).await
+}
+
+/// Whether the project can start a Swarm.
+#[command(trust = always)]
+pub fn agent_swarm_available(host: &Host, window: &str) -> IdeResult<bool> {
+    Ok(host.project(window)?.agents.swarm_available())
+}
+
 ide_command::domain!(
     agent:
     agent_accept_changes,
@@ -2954,6 +3037,7 @@ ide_command::domain!(
     agent_context_usage,
     agent_changes,
     agent_cli_install,
+    agent_cli_remove_managed,
     agent_cli_update,
     agent_automation_delete,
     agent_automation_export_markdown,
@@ -2966,6 +3050,7 @@ ide_command::domain!(
     agent_automation_save,
     agent_automation_set_enabled,
     agent_automation_snapshot,
+    agent_checkout_branch,
     agent_cli_update_check,
     agent_commands,
     agent_copilot_auth_status,
@@ -3001,7 +3086,6 @@ ide_command::domain!(
     agent_memory_promote,
     agent_memory_reset_provider,
     agent_memory_set_auto,
-    agent_memory_set_mode,
     agent_plugins_add_marketplace,
     agent_plugins_browse_marketplace,
     agent_plugins_install,
@@ -3047,6 +3131,15 @@ ide_command::domain!(
     agent_skills_set_mode,
     agent_stop_background,
     agent_subscribe,
+    agent_swarm_available,
+    agent_swarm_get,
+    agent_swarm_list,
+    agent_swarm_machine_agents,
+    agent_swarm_machines,
+    agent_swarm_move_member,
+    agent_swarm_remove_member,
+    agent_swarm_resume,
+    agent_swarm_stop,
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,

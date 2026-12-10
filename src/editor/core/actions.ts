@@ -1,5 +1,6 @@
 /** Editor actions (ids from keymaps/intellij-macos.ts). */
 import { writeClipboardText } from "@/platform/clipboard";
+import type { SyntaxNode } from "@lezer/common";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
@@ -21,7 +22,7 @@ import {
   selectLineBoundaryForward,
   selectLineStart,
 } from "@codemirror/commands";
-import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
+import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
@@ -84,6 +85,7 @@ import {
   expandAll,
   expandRecursively,
   collapseBlock,
+  dispatchFolding,
   expandToLevelEffects,
   foldAtCaret,
   foldRegions,
@@ -189,10 +191,13 @@ import { shortcutLabel } from "@/platform/keymap";
  * Text-editing actions: the editor has focus, or a popup (Find Action) runs them on it. Not a
  * tool window's speed search: it opens a layer too, but the keys belong to its tree (⌘⌫).
  * `suspendEditorKeys` is set only while dispatching a key that belongs to something else
- * (a commit message, the Push dialog), so Find Action can still run these actions.
+ * (a commit message, the Push dialog), so Find Action can still run these actions. Nor a
+ * popup's preview with focus (`embeddedEditorFocus`): its keys are for the preview.
  */
-export const TEXT_WHEN = "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys";
+export const TEXT_WHEN =
+  "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const SOURCE_SEARCH_WHEN = `${EDITOR_WHEN} && !markdownPreviewOnly`;
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
 /** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
 const TAB_CYCLE_WHEN = `(${TABS_WHEN}) || toolWindowFocus`;
@@ -200,16 +205,29 @@ const canCycleTabs = () => {
   const tw = useToolWindowLayout.getState().focused;
   return tw ? canSelectAdjacentContent(tw) : true;
 };
+/** Titles of the "select the tab at position N" actions, spelled out for the text catalog. */
+const GO_TO_TAB_TITLES = [
+  "Select Tab 1",
+  "Select Tab 2",
+  "Select Tab 3",
+  "Select Tab 4",
+  "Select Tab 5",
+  "Select Tab 6",
+  "Select Tab 7",
+  "Select Tab 8",
+  "Select Tab 9",
+] as const;
 
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
   return slot && !slot.disposed ? slot : null;
 }
 
-/** `run` on the focused diff pane while a diff has focus, otherwise on the active editor. */
+/** `run` on the focused pane while a diff or a preview has focus, otherwise on the active editor. */
 function withTextView(run: (view: EditorView) => unknown, editable: boolean) {
   return () => {
-    if (!getContext().diffEditorFocus) return withView(run)();
+    const ctx = getContext();
+    if (!ctx.diffEditorFocus && !ctx.embeddedEditorFocus) return withView(run)();
     const view = focusedDiffPane(editable);
     if (view) run(view);
   };
@@ -299,11 +317,49 @@ function resetAllFontSize(): void {
 /** One stack per selection range (by index): ⌥↑ / ⌥↓ work on every caret. */
 const stacks = new WeakMap<EditorSlot, SelectionStack[]>();
 
+function isGroupMember(state: EditorState, node: SyntaxNode): boolean {
+  return (
+    node.type.is("Statement") ||
+    node.name === "LineComment" ||
+    (node.name === "BlockComment" && state.sliceDoc(node.from, node.from + 3) !== "/**")
+  );
+}
+
+/** Select adjacent sibling statements and comments, leaving switch labels and blank lines as boundaries. */
+function statementGroup(state: EditorState, sel: SimpleRange): SimpleRange | null {
+  const line = state.doc.lineAt(sel.from);
+  const pos = Math.max(sel.from, line.from + line.text.length - line.text.trimStart().length);
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (!node.parent || !["Block", "SwitchBlock", "SwitchBody"].includes(node.parent.name)) continue;
+    if (!isGroupMember(state, node)) continue;
+    let first = node;
+    let last = node;
+    for (let prev = first.prevSibling; prev && isGroupMember(state, prev); prev = first.prevSibling) {
+      if (state.doc.lineAt(first.from).number - state.doc.lineAt(prev.to).number > 1) break;
+      first = prev;
+    }
+    for (let next = last.nextSibling; next && isGroupMember(state, next); next = last.nextSibling) {
+      if (state.doc.lineAt(next.from).number - state.doc.lineAt(last.to).number > 1) break;
+      last = next;
+    }
+    if (first.from === last.from) continue;
+    const start = state.doc.lineAt(first.from);
+    const end = state.doc.lineAt(last.to);
+    if (state.sliceDoc(start.from, first.from).trim() || state.sliceDoc(last.to, end.to).trim()) {
+      return { from: first.from, to: last.to };
+    }
+    return { from: start.from, to: end.to };
+  }
+  return null;
+}
+
 /** Syntax-tree candidates when the backend has nothing (or the language isn't parsed there). */
 export function syntaxCandidates(state: EditorState, sel: SimpleRange): SimpleRange[] {
   const out: SimpleRange[] = [];
   const word = state.wordAt(sel.from);
   if (word) out.push({ from: word.from, to: word.to });
+  const group = statementGroup(state, sel);
+  if (group) out.push(group);
   const tree = syntaxTree(state);
   for (
     let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(sel.from, 1);
@@ -314,7 +370,28 @@ export function syntaxCandidates(state: EditorState, sel: SimpleRange): SimpleRa
     const text =
       state.sliceDoc(node.from, Math.min(node.to, node.from + 1)) +
       state.sliceDoc(Math.max(node.from, node.to - 1), node.to);
-    if (/^[([{"'`][)\]}"'`]$/.test(text) && node.to - node.from > 2) out.push({ from: node.from + 1, to: node.to - 1 });
+    if (!/^[([{"'`][)\]}"'`]$/.test(text) || node.to - node.from <= 2) continue;
+    const inner = { from: node.from + 1, to: node.to - 1 };
+    // Real bracket tokens only (not text that happens to start with "["), like IDEA's
+    // CodeBlockOrInitializerSelectioner: the trimmed content, and its whole lines when it owns them.
+    if (["()", "[]", "{}"].includes(text) && node.firstChild?.to === inner.from && node.lastChild?.from === inner.to) {
+      // Scan only the padding: slicing the whole content of every enclosing block is slow on big files.
+      const trimmed = { ...inner };
+      while (trimmed.from < trimmed.to && !state.sliceDoc(trimmed.from, trimmed.from + 1).trim()) trimmed.from++;
+      while (trimmed.to > trimmed.from && !state.sliceDoc(trimmed.to - 1, trimmed.to).trim()) trimmed.to--;
+      const first = state.doc.lineAt(trimmed.from);
+      const last = state.doc.lineAt(trimmed.to);
+      const lines = { from: first.from, to: last.to };
+      const blank = (from: number, to: number) => {
+        for (let i = from; i < to; i++) if (state.sliceDoc(i, i + 1).trim()) return false;
+        return true;
+      };
+      const ownsLines = blank(first.from, trimmed.from) && blank(trimmed.to, last.to);
+      if (trimmed.from < trimmed.to) out.push(trimmed);
+      if (trimmed.from < trimmed.to && ownsLines) out.push(lines);
+      // A selection inside the padding still gets the raw content, so carets there don't merge.
+      if (trimmed.from >= trimmed.to || sel.to <= trimmed.from || sel.from >= trimmed.to) out.push(inner);
+    } else out.push(inner);
   }
   const line = state.doc.lineAt(sel.from);
   const endLine = state.doc.lineAt(sel.to);
@@ -570,16 +647,8 @@ const LINE_SEPARATORS = [
 ] as const;
 
 function foldLevel(view: EditorView, level: number, all: boolean) {
-  const effects = expandToLevelEffects(view.state, level, all);
-  if (!effects.length) return;
-  // A caret inside a new fold would unfold it again: it moves to the fold's start.
-  const head = view.state.selection.main.head;
-  const hiding = effects
-    .filter((e) => e.is(foldEffect))
-    .map((e) => e.value as { from: number; to: number })
-    .filter((r) => r.from < head && head < r.to)
-    .sort((a, b) => a.from - b.from)[0];
-  view.dispatch({ effects, selection: hiding ? { anchor: hiding.from } : undefined });
+  // A caret inside a new fold moves to its start, and back there on the next expand.
+  dispatchFolding(view, expandToLevelEffects(view.state, level, all));
 }
 
 function foldDocComments(view: EditorView, slot: EditorSlot, collapse: boolean) {
@@ -886,6 +955,19 @@ export function registerEditorActions(): () => void {
     if (tw) selectAdjacentContent(tw, delta);
     else ctrl.cycle(delta);
   };
+  const tabAt = (position: number | "last") => {
+    const s = useTabs.getState();
+    const pane = s.panes[s.activePane];
+    if (!pane?.tabs.length) return null;
+    return pane.tabs[position === "last" ? pane.tabs.length - 1 : position] ?? null;
+  };
+  /** VS Code's Alt+1…9 / Alt+0: the tab at that position in the active group. */
+  const goToTab = (position: number | "last") => {
+    const s = useTabs.getState();
+    const pane = s.panes[s.activePane];
+    const tab = tabAt(position);
+    if (pane && tab) ctrl.activate(pane.id, tab.id);
+  };
   const text = (
     id: string,
     title: string,
@@ -899,12 +981,15 @@ export function registerEditorActions(): () => void {
     run: withView(run),
     ...extra,
   });
-  /** A text action that also runs in a diff: on its editable side (`edit`) or on either side (`caret`). */
+  /**
+   * A text action that also runs in a diff or a preview: on an editable one (`edit`) or on any
+   * (`caret`).
+   */
   const diffText =
     (editable: boolean) =>
     (id: string, title: string, run: (view: EditorView) => unknown, extra: Partial<Action> = {}): Action => ({
       ...text(id, title, run, extra),
-      when: `${TEXT_WHEN} || diffEditorFocus`,
+      when: `${TEXT_WHEN} || diffEditorFocus || embeddedEditorFocus`,
       run: withTextView(run, editable),
     });
   const edit = diffText(true);
@@ -964,7 +1049,7 @@ export function registerEditorActions(): () => void {
     id,
     title,
     category: "Edit",
-    when: `${TEXT_WHEN} || diffEditorFocus || findBarFocus || findBarOpen && popupOpen && !toolWindowFocus`,
+    when: `${TEXT_WHEN} || diffEditorFocus || embeddedEditorFocus || findBarFocus || findBarOpen && popupOpen && !toolWindowFocus`,
     run: ({ arg, ctx }) => {
       const view = typeof arg === "string" || ctx.findBarFocus ? findPanelTarget(arg)?.view() : null;
       if (view) {
@@ -1061,43 +1146,43 @@ export function registerEditorActions(): () => void {
     // Their keys (⌃K, ⇧⌘⌦) also edit a popup's text field, so they run only in a focused editor.
     edit("code.deleteToLineStart", "Delete to Line Start", (v) => deleteToLogicalLineStart(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.deleteToLineEnd", "Delete to Line End", (v) => deleteToLogicalLineEnd(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.cutLineEnd", "Cut up to Line End", (v) => cutToLineEnd(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.cutLineBackward", "Cut Line Backward", (v) => cutLineBackward(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.killToWordStart", "Kill to Word Start", (v) => killToWordStart(editorPrefs().smartKeys.camelHumps)(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.killToWordEnd", "Kill to Word End", (v) => killToWordEnd(editorPrefs().smartKeys.camelHumps)(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.hungryBackspace", "Hungry Backspace", (v) => hungryBackspace(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit(
       "code.deleteToWordStartInDifferentHumpsMode",
       'Delete to Word Start in Different "CamelHumps" Mode',
       (v) => inDifferentHumpsMode("deleteToStart", editorPrefs().smartKeys.camelHumps)(v),
-      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus" },
+      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit(
       "code.deleteToWordEndInDifferentHumpsMode",
       'Delete to Word End in Different "CamelHumps" Mode',
       (v) => inDifferentHumpsMode("deleteToEnd", editorPrefs().smartKeys.camelHumps)(v),
-      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus" },
+      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit("code.moveLineUp", "Move Line Up", (v) => moveLineUp(v)),
     edit("code.moveLineDown", "Move Line Down", (v) => moveLineDown(v)),
@@ -1718,7 +1803,7 @@ export function registerEditorActions(): () => void {
       title: "Find",
       category: "Find",
       icon: "search",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => openFindBar(useTabs.getState().activePane, false),
     },
     {
@@ -1726,7 +1811,7 @@ export function registerEditorActions(): () => void {
       title: "Replace",
       category: "Find",
       icon: "replace",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => openFindBar(useTabs.getState().activePane, true),
     },
     {
@@ -1734,7 +1819,7 @@ export function registerEditorActions(): () => void {
       title: "Find Next Occurrence",
       category: "Find",
       icon: "arrow-down",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => findAgain(useTabs.getState().activePane, true),
     },
     {
@@ -1742,7 +1827,7 @@ export function registerEditorActions(): () => void {
       title: "Find Previous Occurrence",
       category: "Find",
       icon: "arrow-up",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => findAgain(useTabs.getState().activePane, false),
     },
     {
@@ -1779,6 +1864,18 @@ export function registerEditorActions(): () => void {
       category: "Navigate",
       icon: "arrow-right",
       run: () => ctrl.forward(),
+    },
+    {
+      id: "vim.jumpBack",
+      title: "Back",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("back", arg),
+    },
+    {
+      id: "vim.jumpForward",
+      title: "Forward",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("forward", arg),
     },
     {
       id: "navigate.navigationBar",
@@ -1895,6 +1992,22 @@ export function registerEditorActions(): () => void {
       enabled: canCycleTabs,
       run: () => cycleTabs(-1),
     },
+    ...GO_TO_TAB_TITLES.map((title, i): Action => ({
+      id: `editor.goToTab${i + 1}`,
+      title,
+      category: "Window",
+      when: TABS_WHEN,
+      enabled: () => tabAt(i) !== null,
+      run: () => goToTab(i),
+    })),
+    {
+      id: "editor.goToLastTab",
+      title: "Select Last Tab",
+      category: "Window",
+      when: TABS_WHEN,
+      enabled: () => tabAt("last") !== null,
+      run: () => goToTab("last"),
+    },
     {
       id: "editor.splitRight",
       title: "Split Right",
@@ -1919,7 +2032,7 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "editor group", "pane"],
       when: "editorSplit",
-      run: () => ctrl.focusSplitter(1),
+      run: ({ arg }) => ctrl.focusSplitter(1, typeof arg === "number" ? arg : 1),
     },
     {
       id: "editor.prevSplitter",
@@ -1927,7 +2040,197 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "editor group", "pane"],
       when: "editorSplit",
-      run: () => ctrl.focusSplitter(-1),
+      run: ({ arg }) => ctrl.focusSplitter(-1, typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusLeftSplitter",
+      title: "Focus Left Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "left"],
+      when: "editorSplit",
+      // Vim window commands (<C-w>): bindable and reachable by id, kept out of Find Action.
+      hidden: true,
+      keymap: true,
+      run: ({ arg }) => ctrl.focusAdjacentSplitter("left", typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusRightSplitter",
+      title: "Focus Right Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "right"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: ({ arg }) => ctrl.focusAdjacentSplitter("right", typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusUpperSplitter",
+      title: "Focus Upper Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "up"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: ({ arg }) => ctrl.focusAdjacentSplitter("top", typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusLowerSplitter",
+      title: "Focus Lower Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "down"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: ({ arg }) => ctrl.focusAdjacentSplitter("bottom", typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusPreviousSplitter",
+      title: "Focus Last Active Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "previous"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.focusPreviousSplitter(),
+    },
+    {
+      id: "editor.focusFirstSplitter",
+      title: "Focus First Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "top"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.focusEdgeSplitter("first"),
+    },
+    {
+      id: "editor.focusLastSplitter",
+      title: "Focus Last Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "bottom"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.focusEdgeSplitter("last"),
+    },
+    {
+      id: "editor.equalizeSplits",
+      title: "Normalize Splits",
+      category: "Window",
+      keywords: ["split", "equal", "balance", "resize", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.equalizeSplits(),
+    },
+    {
+      id: "editor.resizeSplit",
+      title: "Resize Split",
+      category: "Window",
+      when: "editorSplit",
+      hidden: true,
+      run: ({ arg }) => {
+        if (
+          arg &&
+          typeof arg === "object" &&
+          "axis" in arg &&
+          "delta" in arg &&
+          (arg.axis === "row" || arg.axis === "column") &&
+          typeof arg.delta === "number"
+        ) {
+          ctrl.resizeSplit(arg.axis, arg.delta);
+        }
+      },
+    },
+    {
+      id: "editor.maximizeSplitHeight",
+      title: "Maximize Split Height",
+      category: "Window",
+      keywords: ["split", "resize", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.maximizeSplitAxis("column"),
+    },
+    {
+      id: "editor.maximizeSplitWidth",
+      title: "Maximize Split Width",
+      category: "Window",
+      keywords: ["split", "resize", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.maximizeSplitAxis("row"),
+    },
+    {
+      id: "editor.swapSplitter",
+      title: "Swap Splitters",
+      category: "Window",
+      keywords: ["split", "exchange", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.swapSplit(useTabs.getState().activePane),
+    },
+    {
+      id: "editor.rotateSplitsForward",
+      title: "Rotate Splits Forward",
+      category: "Window",
+      keywords: ["split", "rotate", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.rotateSplit(useTabs.getState().activePane, 1),
+    },
+    {
+      id: "editor.rotateSplitsBackward",
+      title: "Rotate Splits Backward",
+      category: "Window",
+      keywords: ["split", "rotate", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.rotateSplit(useTabs.getState().activePane, -1),
+    },
+    {
+      id: "editor.moveSplitterLeft",
+      title: "Move Splitter to Far Left",
+      category: "Window",
+      keywords: ["split", "move", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "left"),
+    },
+    {
+      id: "editor.moveSplitterRight",
+      title: "Move Splitter to Far Right",
+      category: "Window",
+      keywords: ["split", "move", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "right"),
+    },
+    {
+      id: "editor.moveSplitterTop",
+      title: "Move Splitter to Top",
+      category: "Window",
+      keywords: ["split", "move", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "top"),
+    },
+    {
+      id: "editor.moveSplitterBottom",
+      title: "Move Splitter to Bottom",
+      category: "Window",
+      keywords: ["split", "move", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "bottom"),
     },
     {
       id: "editor.moveToOppositeGroup",

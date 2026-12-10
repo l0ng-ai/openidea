@@ -1,0 +1,261 @@
+/**
+ * A multi-line text field built on the code editor: Vim and every other `embedded`
+ * editor contribution apply through the shared embedded-editor mechanism
+ * (`embeddedEditorExtensions`) and are reconfigured live, so with Vim mode on
+ * `Esc` goes to Vim first and only moves the focus when Vim does not use it.
+ * The commit message field is the first user (#7024).
+ */
+import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
+import { Annotation, Compartment, EditorState, Prec } from "@codemirror/state";
+import { EditorView, keymap, placeholder as cmPlaceholder, type ViewUpdate } from "@codemirror/view";
+import { defaultKeymap, history, redo, undo } from "@codemirror/commands";
+import { embeddedEditorExtensions } from "./api";
+import { editorHistoryKeymap } from "./core/cm/baseKeymap";
+import { caretStyles } from "./core/cm/theme";
+import { imeSyllableSpaces } from "./core/cm/imeCommit";
+
+/** Marks a transaction the field itself made (an external value or a host echo): no `onChange`. */
+export const fieldEcho = Annotation.define<boolean>();
+
+/** Created once: every `EditorView.theme` call mounts new CSS rules into the document. */
+const FIELD_THEME = EditorView.theme({
+  "&": { height: "100%", backgroundColor: "transparent" },
+  ".cm-scroller": {
+    backgroundColor: "transparent",
+    fontFamily: "inherit",
+    fontWeight: "inherit",
+    lineHeight: "inherit",
+  },
+  // The editor's caret colour: CodeMirror's default is black unless the view is marked dark, so on a
+  // dark theme the caret (native, or drawn with Vim) did not show (#7433).
+  ".cm-content": { padding: "6px var(--pad, 10px)", caretColor: "var(--caret, var(--fg-strong))" },
+  ...caretStyles,
+  ".cm-line": { padding: "0" },
+  ".cm-placeholder": {
+    color: "var(--fg-subtle)",
+    fontFamily: "var(--font-ui)",
+    fontSize: "var(--fs-ui)",
+  },
+});
+
+const readOnlyExtension = (readOnly: boolean) =>
+  readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [];
+
+export interface TextFieldHandle {
+  focus(): void;
+  /** The live editor view, null before mount and after unmount. */
+  view(): EditorView | null;
+}
+
+export interface TextFieldProps {
+  value: string;
+  /** Text typed or deleted in the field; not called for the field's own echo transactions. */
+  onChange: (text: string, view: EditorView, update: ViewUpdate) => void;
+  /** A stable pseudo document path; embedded editor contributions and their events use it. */
+  path: string;
+  placeholder?: string;
+  ariaLabel?: string;
+  spellCheck?: boolean;
+  /** Marks the editor as its tool window's late-focus target (`data-autofocus`). */
+  autoFocus?: boolean;
+  /** Whether long lines wrap (a textarea-like field always does). */
+  wrap?: boolean;
+  /** Reported on the editor as `aria-invalid` (a failed check at the field). */
+  invalid?: boolean;
+  /** Listbox controlled while a completion popup is open. */
+  ariaControls?: string;
+  /** Active option in the controlled listbox. */
+  ariaActiveDescendant?: string;
+  /** The editor's content gained the focus. */
+  onFocus?: () => void;
+  /** The editor's content lost the focus. */
+  onBlur?: () => void;
+  /** Runs after Vim has had the key; return true when the key was handled. */
+  onKeyDown?: (event: KeyboardEvent, view: EditorView) => boolean | void;
+  /** Runs before Vim and the editor's keys (a completion list open at the field); true when handled. */
+  onKeyDownFirst?: (event: KeyboardEvent, view: EditorView) => boolean | void;
+  /** The caret moved without the text changing. */
+  onSelectionChange?: (head: number, view: EditorView) => void;
+  /** No editing (a request in flight); the text stays selectable. */
+  readOnly?: boolean;
+  className?: string;
+  style?: CSSProperties;
+  /** Receives the host element, to anchor popups at the field. */
+  hostRef?: RefObject<HTMLDivElement | null>;
+}
+
+/** A controlled editor field; see the module comment. */
+export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function TextField(
+  {
+    value,
+    onChange,
+    path,
+    placeholder,
+    ariaLabel,
+    ariaControls,
+    ariaActiveDescendant,
+    spellCheck,
+    autoFocus,
+    wrap = true,
+    invalid,
+    onFocus,
+    onBlur,
+    onKeyDown,
+    onKeyDownFirst,
+    onSelectionChange,
+    readOnly = false,
+    className,
+    style,
+    hostRef,
+  },
+  ref,
+) {
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const wrapCompartment = useRef(new Compartment());
+  const readOnlyCompartment = useRef(new Compartment());
+  // The handlers change every render; the view is built once and reads them through refs.
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onKeyDownRef = useRef(onKeyDown);
+  onKeyDownRef.current = onKeyDown;
+  const onKeyDownFirstRef = useRef(onKeyDownFirst);
+  onKeyDownFirstRef.current = onKeyDownFirst;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
+  const onFocusRef = useRef(onFocus);
+  onFocusRef.current = onFocus;
+  const onBlurRef = useRef(onBlur);
+  onBlurRef.current = onBlur;
+  const valueRef = useRef(value);
+  valueRef.current = value;
+
+  useLayoutEffect(() => {
+    if (!host.current) return;
+    const editor = new EditorView({
+      parent: host.current,
+      state: EditorState.create({
+        doc: valueRef.current,
+        extensions: [
+          FIELD_THEME,
+          history(),
+          imeSyllableSpaces,
+          keymap.of([...defaultKeymap, ...editorHistoryKeymap]),
+          wrapCompartment.current.of(wrap ? EditorView.lineWrapping : []),
+          readOnlyCompartment.current.of(readOnlyExtension(readOnly)),
+          Prec.highest(
+            EditorView.domEventHandlers({
+              keydown: (event, current) => onKeyDownFirstRef.current?.(event, current) === true,
+            }),
+          ),
+          ...(placeholder ? [cmPlaceholder(placeholder)] : []),
+          embeddedEditorExtensions(path),
+          EditorView.updateListener.of((update) => {
+            if (!update.docChanged) {
+              if (update.selectionSet) onSelectionChangeRef.current?.(update.state.selection.main.head, update.view);
+              return;
+            }
+            if (update.transactions.some((tr) => tr.annotation(fieldEcho))) return;
+            onChangeRef.current?.(update.state.doc.toString(), update.view, update);
+          }),
+          EditorView.domEventHandlers({
+            keydown(event, current) {
+              if (onKeyDownRef.current && onKeyDownRef.current(event, current) === true) return true;
+              // Vim had the key first (its handlers run at highest precedence);
+              // only an Escape Vim does not use moves the focus, as the textarea's did.
+              if (event.key === "Escape" && !event.defaultPrevented && !current.composing) {
+                current.contentDOM.blur();
+                return true;
+              }
+              return false;
+            },
+            beforeinput(event, current) {
+              if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return false;
+              event.preventDefault();
+              (event.inputType === "historyUndo" ? undo : redo)(current);
+              return true;
+            },
+            focus(_event, current) {
+              if (view.current === current) onFocusRef.current?.();
+              return false;
+            },
+            blur(_event, current) {
+              // A view being destroyed (unmount, or React re-running the effect) blurs on removal:
+              // only the live field's blur counts.
+              if (view.current === current) onBlurRef.current?.();
+              return false;
+            },
+          }),
+          EditorView.contentAttributes.of({
+            "aria-label": ariaLabel ?? "",
+            "aria-multiline": "true",
+            role: "textbox",
+            spellcheck: spellCheck ? "true" : "false",
+          }),
+        ],
+      }),
+    });
+    view.current = editor;
+    return () => {
+      view.current = null;
+      editor.destroy();
+    };
+    // The field is created once; `path` identifies it for its lifetime.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- placeholder/aria are stable per field
+  }, []);
+
+  useLayoutEffect(() => {
+    view.current?.dispatch({ effects: wrapCompartment.current.reconfigure(wrap ? EditorView.lineWrapping : []) });
+  }, [wrap]);
+
+  useLayoutEffect(() => {
+    view.current?.dispatch({ effects: readOnlyCompartment.current.reconfigure(readOnlyExtension(readOnly)) });
+  }, [readOnly]);
+
+  useLayoutEffect(() => {
+    const editor = view.current;
+    if (!editor || editor.state.doc.toString() === value) return;
+    editor.dispatch({
+      changes: { from: 0, to: editor.state.doc.length, insert: value },
+      selection: { anchor: value.length },
+      annotations: fieldEcho.of(true),
+    });
+  }, [value]);
+
+  // `data-autofocus` moves at runtime (the Commit window takes the activation focus
+  // only when Commit… asked for the message), like the textarea attribute did. Set before
+  // paint: the tool window looks for it in the next animation frame.
+  useLayoutEffect(() => {
+    const el = view.current?.contentDOM;
+    if (!el) return;
+    if (invalid) el.setAttribute("aria-invalid", "true");
+    else el.removeAttribute("aria-invalid");
+    if (autoFocus) el.setAttribute("data-autofocus", "true");
+    else el.removeAttribute("data-autofocus");
+  }, [invalid, autoFocus]);
+
+  useLayoutEffect(() => {
+    const el = view.current?.contentDOM;
+    if (!el) return;
+    if (ariaControls) el.setAttribute("aria-controls", ariaControls);
+    else el.removeAttribute("aria-controls");
+    if (ariaActiveDescendant) el.setAttribute("aria-activedescendant", ariaActiveDescendant);
+    else el.removeAttribute("aria-activedescendant");
+  }, [ariaControls, ariaActiveDescendant]);
+
+  useImperativeHandle(ref, () => ({
+    focus: () => view.current?.focus(),
+    view: () => view.current,
+  }));
+
+  return (
+    <div
+      ref={(el) => {
+        host.current = el;
+        if (hostRef) hostRef.current = el;
+      }}
+      className={className}
+      style={style}
+    />
+  );
+});

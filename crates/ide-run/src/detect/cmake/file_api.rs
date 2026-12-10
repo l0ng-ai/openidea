@@ -80,6 +80,10 @@ pub struct Target {
     pub compile_groups: Vec<CompileGroup>,
     /// Targets CMake adds by itself, such as `ZERO_CHECK` and `ALL_BUILD` with Visual Studio.
     pub generator_provided: bool,
+    /// Utility declared with add_custom_target, rather than a generator helper.
+    pub custom_target: bool,
+    /// Also identifies GoogleTest executables that include the framework through project headers.
+    pub links_gtest: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -167,10 +171,28 @@ impl Reply {
     fn target(&self, file: &str) -> Option<Target> {
         let target = self.file(file)?;
         let sources = target["sources"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let kind = TargetKind::parse(target["type"].as_str()?)?;
+        let custom_target = kind == TargetKind::Utility
+            && target["backtrace"].as_u64().is_some_and(|index| {
+                let graph = &target["backtraceGraph"];
+                graph["nodes"][index as usize]["command"]
+                    .as_u64()
+                    .is_some_and(|command| graph["commands"][command as usize].as_str() == Some("add_custom_target"))
+            });
+        let links_gtest = kind == TargetKind::Executable
+            && target["link"]["commandFragments"].as_array().into_iter().flatten().any(|fragment| {
+                if fragment["role"].as_str() != Some("libraries") {
+                    return false;
+                }
+                let path = fragment["fragment"].as_str().unwrap_or_default().trim_matches(['"', '\'']);
+                let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                let library = file.trim_start_matches("-l").trim_start_matches("lib").split('.').next();
+                matches!(library, Some("gtest" | "gtest_main" | "gmock" | "gmock_main"))
+            });
         Some(Target {
             id: target["id"].as_str().unwrap_or_default().into(),
             name: target["name"].as_str()?.into(),
-            kind: TargetKind::parse(target["type"].as_str()?)?,
+            kind,
             artifacts: strings(&target["artifacts"], "path"),
             sources: sources.iter().filter_map(|s| s["path"].as_str().map(String::from)).collect(),
             dependencies: strings(&target["dependencies"], "id"),
@@ -185,6 +207,8 @@ impl Reply {
                 })
                 .collect(),
             generator_provided: target["isGeneratorProvided"].as_bool().unwrap_or(false),
+            custom_target,
+            links_gtest,
         })
     }
 

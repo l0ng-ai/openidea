@@ -8,7 +8,7 @@ import { StateEffect, StateField, type EditorState, type Extension } from "@code
 import { ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { whenSynced, type EditorDocContext } from "@/editor/api";
 import { STYLESHEETS, swatchColor } from "@/editor/lsp/cssVariables";
-import { call, commands, isTauri, type CssVariable } from "@/platform/ipc";
+import { call, commands, isTauri, type CssVariable, type Location } from "@/platform/ipc";
 
 export const setVars = StateEffect.define<CssVariable[]>();
 
@@ -78,6 +78,23 @@ export function varsOf(state: EditorState): Map<string, string> | undefined {
   return map;
 }
 
+/** `--name` → the declaration `varsByName` takes its value from: where a swatch's click leads. */
+export function varLocations(vars: readonly CssVariable[]): Map<string, Location> {
+  const map = new Map<string, Location>();
+  for (const v of vars) if (v.value && !map.has(v.name)) map.set(v.name, v.location);
+  return map;
+}
+
+const locationsByName = new WeakMap<readonly CssVariable[], Map<string, Location>>();
+/** The declarations of the field's array, rebuilt once per fetch like `varsOf`. */
+export function varLocationsOf(state: EditorState): Map<string, Location> | undefined {
+  const vars = state.field(cssVars, false);
+  if (!vars?.length) return undefined;
+  let map = locationsByName.get(vars);
+  if (!map) locationsByName.set(vars, (map = varLocations(vars)));
+  return map;
+}
+
 /** A chain longer than this is treated as unresolvable (a cycle reaches it quickly). */
 const MAX_DEPTH = 8;
 
@@ -130,14 +147,23 @@ export interface VarSwatch {
   to: number;
   title: string;
   fill: string;
+  /** The declaration of the variable written at the usage, not the end of its chain. */
+  target?: Location;
 }
 
 /** One swatch per `var(--name)` on `line` that resolves to a color, in source order. */
-export function varSwatches(line: string, byName: ReadonlyMap<string, string>): VarSwatch[] {
+export function varSwatches(
+  line: string,
+  byName: ReadonlyMap<string, string>,
+  locations?: ReadonlyMap<string, Location>,
+): VarSwatch[] {
   const out: VarSwatch[] = [];
   for (const m of line.matchAll(/\bvar\(\s*(--[\w-]+)\)?/g)) {
     const fill = swatchColor(resolveVarColor(m[1]!, byName));
-    if (fill) out.push({ from: m.index, to: m.index + m[0].length, title: `var(${m[1]}) = ${fill}`, fill });
+    if (!fill) continue;
+    const target = locations?.get(m[1]!);
+    const title = `var(${m[1]}) = ${fill}`;
+    out.push({ from: m.index, to: m.index + m[0].length, title, fill, ...(target ? { target } : {}) });
   }
   return out;
 }

@@ -157,6 +157,8 @@ pub struct Server {
     pub config: LanguageServerConfig,
     /// `config` with the settings hook applied, as the current instance was launched.
     effective: Mutex<Option<LanguageServerConfig>>,
+    /// BCP 47 locale sent in `initialize` for the current (or last) instance.
+    effective_locale: Mutex<Option<String>>,
     pub resolved_binary: RwLock<Option<PathBuf>>,
     languages: Mutex<Vec<LanguageId>>,
     state: Mutex<State>,
@@ -205,6 +207,7 @@ pub struct Server {
     /// JDT retirement waits for launch and initialization cleanup, even before `Ready`.
     pub startup_lock: Arc<tokio::sync::Mutex<()>>,
     pub java_autobuild_suspended: std::sync::atomic::AtomicBool,
+    pub java_coordinated_autobuild_suspended: std::sync::atomic::AtomicBool,
     pub external_project: tokio::sync::Mutex<crate::external_project::State>,
     pub external_diagnostics: std::sync::atomic::AtomicBool,
     pub external_refresh_queued: std::sync::atomic::AtomicBool,
@@ -225,6 +228,7 @@ impl Server {
             root,
             config,
             effective: Mutex::new(None),
+            effective_locale: Mutex::new(None),
             resolved_binary: RwLock::new(None),
             languages: Mutex::new(vec![language]),
             state: Mutex::new(State {
@@ -259,6 +263,7 @@ impl Server {
             java_absent_outputs: Mutex::new(Default::default()),
             startup_lock: Arc::new(tokio::sync::Mutex::new(())),
             java_autobuild_suspended: std::sync::atomic::AtomicBool::new(false),
+            java_coordinated_autobuild_suspended: std::sync::atomic::AtomicBool::new(false),
             external_project: tokio::sync::Mutex::new(Default::default()),
             external_diagnostics: std::sync::atomic::AtomicBool::new(false),
             external_refresh_queued: std::sync::atomic::AtomicBool::new(false),
@@ -270,13 +275,20 @@ impl Server {
 
     /// Configuration of the current (or last) instance; the base config before the first launch.
     pub fn effective_config(&self) -> LanguageServerConfig {
-        let mut config = self.effective.lock().clone().unwrap_or_else(|| self.config.clone());
-        if self.java_autobuild_suspended.load(std::sync::atomic::Ordering::SeqCst) {
+        let mut config = self.instance_config();
+        if self.java_autobuild_suspended.load(std::sync::atomic::Ordering::SeqCst)
+            || self.java_coordinated_autobuild_suspended.load(std::sync::atomic::Ordering::SeqCst)
+        {
             let mut settings = crate::handler::all_settings(&config);
             settings["java"]["autobuild"]["enabled"] = serde_json::json!(false);
             config.settings = Some(settings);
         }
         config
+    }
+
+    /// Settings used to launch the instance, before temporary builder suspension.
+    pub fn instance_config(&self) -> LanguageServerConfig {
+        self.effective.lock().clone().unwrap_or_else(|| self.config.clone())
     }
 
     /// The configured server's display name for the current (or last) instance.
@@ -288,6 +300,17 @@ impl Server {
         let st = self.state.lock();
         if st.generation == generation && matches!(st.conn, Conn::Starting | Conn::Ready(_)) {
             *self.effective.lock() = Some(config);
+        }
+    }
+
+    pub fn effective_locale(&self) -> Option<String> {
+        self.effective_locale.lock().clone()
+    }
+
+    pub fn set_effective_locale(&self, generation: u64, locale: String) {
+        let st = self.state.lock();
+        if st.generation == generation && matches!(st.conn, Conn::Starting | Conn::Ready(_)) {
+            *self.effective_locale.lock() = Some(locale);
         }
     }
 
@@ -935,6 +958,11 @@ impl Server {
         }
         t.holders += 1;
         false
+    }
+
+    /// Whether a request holds `path` open on some instance.
+    pub fn holds_transient(&self, path: &Path) -> bool {
+        self.transient.lock().get(path).is_some_and(|t| t.holders > 0)
     }
 
     /// Drops a holder of `path`; true when the caller must send `didClose`

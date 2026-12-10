@@ -3,11 +3,24 @@
  * header, filter and footer, and the rows each picker fills it with.
  */
 import clsx from "clsx";
-import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { executeAction } from "@/platform/actions";
 import { formatMessage } from "@/platform/i18n";
 import { Icon, IconButton, Popup, SearchField, T, Toggle, type IconName } from "@/ui";
 import styles from "./SessionPicker.module.css";
+
+export interface PickerAnchor {
+  button: RefObject<HTMLButtonElement | null>;
+  placement: "top-start" | "top-end";
+}
 
 export interface PickerCounts {
   active: number;
@@ -36,11 +49,13 @@ interface SessionPickerProps {
   disabled: boolean;
   busy: boolean;
   openRequest: number;
-  hideTrigger: boolean;
+  externalAnchor?: PickerAnchor;
   /** Reloads the catalog whenever the popup opens; omit when the data is supplied. */
   refresh?: () => void;
   onReset: () => void;
-  /** Extra footer lines below the "applies to this session" note. */
+  /** Replaces the default "Toggles here apply to this session only." line when provided. */
+  footerLead?: ReactNode;
+  /** Extra footer lines below the lead note. */
   footerNote?: ReactNode;
   /** Receives the popup's filter query and controls. */
   children: (query: string, controls: SessionPickerControls) => ReactNode;
@@ -58,9 +73,10 @@ export function SessionPicker({
   disabled,
   busy,
   openRequest,
-  hideTrigger,
+  externalAnchor,
   refresh,
   onReset,
+  footerLead,
   footerNote,
   children,
   settingsPage,
@@ -68,10 +84,7 @@ export function SessionPicker({
   const [open, setOpen] = useState(false);
   const [seenOpenRequest, setSeenOpenRequest] = useState(openRequest);
   const [query, setQuery] = useState("");
-  const anchor = useRef<HTMLElement | null>(null);
-  const setAnchor = (el: HTMLElement | null) => {
-    anchor.current = el;
-  };
+  const trigger = useRef<HTMLButtonElement>(null);
 
   if (openRequest !== seenOpenRequest) {
     setSeenOpenRequest(openRequest);
@@ -84,10 +97,18 @@ export function SessionPicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest, disabled]);
 
-  const close = () => {
+  const close = useCallback(() => {
     setOpen(false);
     setQuery("");
-  };
+  }, []);
+  const externalButton = externalAnchor?.button;
+  useEffect(() => {
+    const button = externalButton?.current;
+    if (!open || !button) return;
+    // The shared button reopens its own menu while this picker is showing.
+    button.addEventListener("click", close);
+    return () => button.removeEventListener("click", close);
+  }, [open, externalButton, close]);
   const toggleOpen = () => {
     if (open) close();
     else {
@@ -112,12 +133,9 @@ export function SessionPicker({
 
   return (
     <>
-      {hideTrigger ? (
-        // Pinned to the composer's bottom-right corner: the popover opens under the box, like its other pickers.
-        <span ref={setAnchor} className={styles.hiddenAnchor} aria-hidden />
-      ) : (
+      {!externalAnchor && (
         <button
-          ref={setAnchor}
+          ref={trigger}
           type="button"
           disabled={disabled}
           className={styles.trigger}
@@ -140,10 +158,18 @@ export function SessionPicker({
 
       <Popup
         open={open}
-        anchor={anchor}
-        placement={hideTrigger ? "bottom-end" : "top-start"}
+        anchor={externalAnchor?.button ?? trigger}
+        placement={externalAnchor?.placement ?? "top-start"}
         offset={6}
-        onClose={close}
+        onClose={(reason) => {
+          close();
+          if (reason === "escape" && externalButton) {
+            // The menu row that opened the picker may already have unmounted.
+            queueMicrotask(() => {
+              if (document.activeElement === document.body) externalButton.current?.focus({ preventScroll: true });
+            });
+          }
+        }}
         aria-label={popupTitle}
         className={styles.popup}
       >
@@ -180,7 +206,8 @@ export function SessionPicker({
 
         <div className={styles.footer}>
           <span>
-            {busy ? <T>Changes apply on the next message.</T> : <T>Toggles here apply to this session only.</T>}
+            {footerLead ??
+              (busy ? <T>Changes apply on the next message.</T> : <T>Toggles here apply to this session only.</T>)}
           </span>
           {footerNote}
         </div>

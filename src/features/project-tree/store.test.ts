@@ -9,6 +9,7 @@ import {
   collapseAll,
   expandAll,
   expandSelected,
+  expandedFolderPaths,
   explainHiddenPath,
   hidingOption,
   initProjectTree,
@@ -51,6 +52,14 @@ afterEach(() => {
 
 const childLabels = (key: string) => (currentModel().children.get(key) ?? []).map((n) => n.label);
 
+it("labels a renamed workspace member with its name, the others with their folder", () => {
+  initProjectTree("/workspace", "Workspace", ["/go", "/web"]);
+  const labels = () => currentModel().roots.map((r) => r.label);
+  expect(labels()).toEqual(["go", "web"]);
+  useProjectTree.setState({ memberNames: { "/web": "Storefront" } });
+  expect(labels()).toEqual(["go", "Storefront"]);
+});
+
 it("retains cached types only for members that remain in the same workspace", () => {
   initProjectTree("/workspace", "Workspace", ["/go", "/web"]);
   useProjectTree.setState({
@@ -65,6 +74,25 @@ it("retains cached types only for members that remain in the same workspace", ()
 
   initProjectTree("/other-workspace", "Other workspace", ["/go"]);
   expect(useProjectTree.getState().projectTypes.size).toBe(0);
+});
+
+describe("expanded folders for plugins", () => {
+  it("lists the folders expanded since an earlier state, with the expanded ones they show again", async () => {
+    await loadDir(ROOT);
+    await loadDir("/p/docs");
+    setExpanded(new Set([ROOT]));
+    const before = useProjectTree.getState().expanded;
+    setExpanded(new Set([ROOT, "/p/docs"]));
+    expect(expandedFolderPaths(useProjectTree.getState(), before)).toEqual(["/p/docs"]);
+    expect(expandedFolderPaths(useProjectTree.getState()).sort()).toEqual([ROOT, "/p/docs"]);
+
+    const open = useProjectTree.getState().expanded;
+    setExpanded(new Set(["/p/docs"]));
+    const collapsed = useProjectTree.getState().expanded;
+    setExpanded(open);
+    expect(expandedFolderPaths(useProjectTree.getState(), collapsed).sort()).toEqual([ROOT, "/p/docs"]);
+    expect(expandedFolderPaths(useProjectTree.getState(), open)).toEqual([]);
+  });
 });
 
 describe("lazy loading", () => {

@@ -43,6 +43,7 @@ import { useFileDecoration } from "@/workbench/contributions";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
 import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir } from "../common/open";
 import { parseLocationQuery } from "../common/query";
+import { useFormFactor } from "@/platform/formFactor";
 import { setTextSearchOption, useFindPopup } from "../find/store";
 import { CodePreview, type PreviewHighlight } from "../find/parts";
 import { SeController, type SeSnapshot } from "./controller";
@@ -84,6 +85,13 @@ import {
 import styles from "./SearchEverywhere.module.css";
 import { isImeKey } from "@/platform/ime";
 import { nativePath } from "@/platform/paths";
+import {
+  materializedLibraryContainer,
+  sourceOriginArchiveName,
+  sourceOriginContainer,
+  useLibrarySourceOrigin,
+  useLibrarySourceOrigins,
+} from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 
 type SeScope = "allPlaces" | ProjectFileSet;
@@ -149,7 +157,9 @@ function SearchEverywhereDialog() {
   const fileSet = useSearchEverywhere((s) => s.fileSet);
   const session = useSearchEverywhere((s) => s.session);
   const ctx = useSearchEverywhere((s) => s.ctx);
-  const preview = useSearchEverywhere((s) => s.preview);
+  // A phone has no room for the preview, the scope options or the footer: just the query and its results.
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const preview = useSearchEverywhere((s) => s.preview) && !phone;
   const filters = useSearchEverywhere((s) => s.filters);
   const caseSensitive = useFindPopup((s) => s.caseSensitive);
   const wholeWord = useFindPopup((s) => s.wholeWord);
@@ -592,7 +602,9 @@ function SearchEverywhereDialog() {
     <div
       ref={listRef}
       className={styles.results}
-      style={rows.length && !preview ? ({ "--se-list-height": `${listHeight + 8}px` } as CSSProperties) : undefined}
+      style={
+        rows.length && !preview && !phone ? ({ "--se-list-height": `${listHeight + 8}px` } as CSSProperties) : undefined
+      }
     >
       {rows.length > 0 && (
         <List<SeRow>
@@ -677,7 +689,7 @@ function SearchEverywhereDialog() {
           ))}
         </div>
         <div className={styles.tools}>
-          {tab === "all" || tab === "actions" ? (
+          {phone ? null : tab === "all" || tab === "actions" ? (
             <Checkbox
               className={styles.include}
               checked={includeNonProject}
@@ -704,15 +716,17 @@ function SearchEverywhereDialog() {
               />
             )
           )}
-          <IconButton
-            icon="list"
-            size="small"
-            className={styles.headerButton}
-            title={tx("Preview")}
-            pressed={preview}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setSearchEverywherePreview(!preview)}
-          />
+          {!phone && (
+            <IconButton
+              icon="list"
+              size="small"
+              className={styles.headerButton}
+              title={tx("Preview")}
+              pressed={preview}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setSearchEverywherePreview(!preview)}
+            />
+          )}
           {isFilterTab(tab) && (
             <IconButton
               icon="filter"
@@ -726,14 +740,16 @@ function SearchEverywhereDialog() {
               onClick={(e) => setFilterAnchor(filterAnchor ? null : e.currentTarget)}
             />
           )}
-          <IconButton
-            icon="open-in-tool-window"
-            size="small"
-            className={styles.headerButton}
-            title={tx("Open in Find Tool Window")}
-            shortcut={tab === "text" ? formatBinding(hostBinding("Meta+Enter")) : undefined}
-            onClick={() => closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }))}
-          />
+          {!phone && (
+            <IconButton
+              icon="open-in-tool-window"
+              size="small"
+              className={styles.headerButton}
+              title={tx("Open in Find Tool Window")}
+              shortcut={tab === "text" ? formatBinding(hostBinding("Meta+Enter")) : undefined}
+              onClick={() => closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }))}
+            />
+          )}
         </div>
       </div>
       <div className={styles.queryRow}>
@@ -837,9 +853,9 @@ function SearchEverywhereDialog() {
         ) : null}
         {!rows.length && <div id="se-results" hidden />}
       </div>
-      {rows.length > 0 && (
+      {rows.length > 0 && !phone && (
         <footer className={styles.footer}>
-          <span className={styles.footerInfo}>{describe(activeRow)}</span>
+          <FooterDescription row={activeRow} />
           {canSplit && (
             <button type="button" className={styles.footerLink} onClick={() => activate(activeRow, true)}>
               <T>Open In Right Split</T>
@@ -872,6 +888,11 @@ function SearchEverywhereDialog() {
   );
 }
 
+function FooterDescription({ row }: { row: SeRow | undefined }) {
+  useLibrarySourceOrigins((s) => s.version);
+  return <span className={styles.footerInfo}>{describe(row)}</span>;
+}
+
 function describe(row: SeRow | undefined): string {
   if (!row) return "";
   switch (row.kind) {
@@ -888,10 +909,12 @@ function describe(row: SeRow | undefined): string {
     case "setting":
       return [...row.path, row.title].map((p) => translate(p)).join(" | ");
     case "file":
-      return row.rel;
-    case "symbol":
-      // A library class: its archive and package, not the server's document URI.
-      return isVirtualUri(row.path) ? virtualContainer(row.path) : `${row.rel}:${row.line + 1}`;
+      return materializedLibraryContainer(row.path) ?? row.rel;
+    case "symbol": {
+      // A library class: its archive and package, not the server's document URI or cache path.
+      const container = isVirtualUri(row.path) ? virtualContainer(row.path) : materializedLibraryContainer(row.path);
+      return container ?? `${row.rel}:${row.line + 1}`;
+    }
     case "text":
       return `${row.rel}:${row.line + 1}`;
   }
@@ -984,20 +1007,7 @@ function ResultRow({
         />
       );
     case "symbol":
-      return (
-        <>
-          <SymbolBadge kind={badgeKind(row.symbolKind)} className={styles.icon} />
-          <span className={styles.main}>
-            <HighlightedText className={styles.name} text={row.display} indices={row.indices} tone={tone} />
-            {row.container && <span className={styles.location}>{row.container}</span>}
-          </span>
-          {row.section === "classes" ? (
-            <ResultPath path={relDir(row.rel) || basename(row.rel)} className={styles.right} />
-          ) : (
-            <span className={styles.right}>{basename(row.rel)}</span>
-          )}
-        </>
-      );
+      return <SymbolRow row={row} tone={tone} />;
     case "action": {
       const shortcut = row.run ? "" : shortcutLabel(row.id);
       const toggled = row.run ? undefined : actionToggled(getAction(row.id));
@@ -1131,6 +1141,25 @@ function ResultPath({ path, className }: { path: string; className?: string }) {
   );
 }
 
+function SymbolRow({ row, tone }: { row: Extract<SeRow, { kind: "symbol" }>; tone: "strong" }) {
+  const origin = useLibrarySourceOrigin(row.path, !!row.lsp);
+  const rel = origin ? sourceOriginArchiveName(origin) : row.rel;
+  return (
+    <>
+      <SymbolBadge kind={badgeKind(row.symbolKind)} className={styles.icon} />
+      <span className={styles.main}>
+        <HighlightedText className={styles.name} text={row.display} indices={row.indices} tone={tone} />
+        {row.container && <span className={styles.location}>{row.container}</span>}
+      </span>
+      {row.section === "classes" ? (
+        <ResultPath path={relDir(rel) || basename(rel)} className={styles.right} />
+      ) : (
+        <span className={styles.right}>{basename(rel)}</span>
+      )}
+    </>
+  );
+}
+
 function FileRow({
   path,
   name,
@@ -1148,6 +1177,8 @@ function FileRow({
 }) {
   const deco = useFileDecoration(path);
   const { icon } = useFilePresentation(path);
+  const origin = useLibrarySourceOrigin(path, !folder);
+  const displayDir = origin ? sourceOriginContainer(origin) : dir;
   return (
     <>
       <Icon name={folder ? "folder" : icon} size={16} className={styles.icon} />
@@ -1156,7 +1187,7 @@ function FileRow({
           <HighlightedText text={name} indices={indices} tone="strong" />
           {line !== null && <span className={styles.lineSuffix}>:{line + 1}</span>}
         </span>
-        {dir && <ResultPath path={dir} className={styles.location} />}
+        {displayDir && <ResultPath path={displayDir} className={styles.location} />}
       </span>
     </>
   );

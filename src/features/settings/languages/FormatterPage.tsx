@@ -90,7 +90,7 @@ function FormatterPage({
             ) : (
               <T>
                 Ruff is selected here and Black is selected on its page too. When both are selected, Black formats
-                Python; switch this page's formatting provider back to Automatic to format with Ruff.
+                Python; switch Black's formatting provider back to Automatic to format with Ruff.
               </T>
             )}
           </div>

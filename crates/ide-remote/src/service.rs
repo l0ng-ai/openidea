@@ -341,6 +341,14 @@ impl RemoteService {
         r
     }
 
+    /// Resolves `path` (`~`, `~/…`, or absolute) on `connection` to an absolute remote path.
+    pub async fn resolve_path(&self, connection: &FsConnection, path: &str) -> IdeResult<String> {
+        let fs = self.fs(connection).await?;
+        let r = fs.resolve(path).await;
+        fs.close().await;
+        r
+    }
+
     /// Remote Host › Download to…: `remotes` (folders recursively) into the local folder `dir`,
     /// each under its own name, without the server path above it. Existing files are replaced.
     pub async fn download_into(
@@ -353,6 +361,22 @@ impl RemoteService {
     ) -> IdeResult<TransferReport> {
         let fs = self.fs(connection).await?;
         let r = download_into(&fs, remotes, dir, cancel, progress).await;
+        fs.close().await;
+        r
+    }
+
+    /// Downloads one remote file or folder directly to the exact local destination `dest`
+    /// (for OS file-promise drags where Finder picks the final path, including collision renames).
+    pub async fn download_entry_to(
+        &self,
+        connection: &FsConnection,
+        remote: &str,
+        dest: &Path,
+        cancel: &CancellationToken,
+        progress: &mut (dyn FnMut(&str, usize, usize) + Send),
+    ) -> IdeResult<TransferReport> {
+        let fs = self.fs(connection).await?;
+        let r = download_entry_to(&fs, remote, dest, cancel, progress).await;
         fs.close().await;
         r
     }
@@ -842,6 +866,79 @@ pub async fn download_into(
     Ok(report)
 }
 
+/// Downloads a single remote file or directory directly to the exact local path `dest`.
+/// Unlike [`download_into`], `dest` is the item's own path (including any collision rename chosen
+/// by Finder for an `NSFilePromiseProvider` drop), not the parent folder.
+pub async fn download_entry_to(
+    fs: &RemoteFs,
+    remote: &str,
+    dest: &Path,
+    cancel: &CancellationToken,
+    progress: &mut (dyn FnMut(&str, usize, usize) + Send),
+) -> IdeResult<TransferReport> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let parent = dest.parent().ok_or_else(|| IdeError::invalid(format!("invalid destination: {}", dest.display())))?;
+    let parent_root = tokio::fs::canonicalize(parent).await?;
+    if !stays_inside(&parent_root, dest).await {
+        return Err(outside(dest));
+    }
+    let entry = fs.stat(remote).await?.ok_or_else(|| IdeError::not_found(format!("{remote} does not exist")))?;
+    let mut report = TransferReport::default();
+    if !entry.is_dir {
+        progress(remote, 0, 1);
+        fs.download_cancellable(remote, dest, cancel).await?;
+        report.files = 1;
+        return Ok(report);
+    }
+    tokio::fs::create_dir_all(dest).await?;
+    let root = tokio::fs::canonicalize(dest).await?;
+    let mut entries = Vec::new();
+    remote_tree(fs, remote, cancel, &mut entries).await?;
+    let mut folders = Vec::new();
+    let mut jobs = Vec::new();
+    for child in entries {
+        match relative_download_target(dest, remote, &child.path) {
+            Some(local) if child.is_dir => folders.push(local),
+            Some(local) => jobs.push((child.path, local)),
+            None => report.skipped += 1,
+        }
+    }
+    for folder in &folders {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !stays_inside(&root, folder).await {
+            report.fail(folder.display().to_string(), outside(folder));
+        } else if let Err(e) = tokio::fs::create_dir_all(folder).await {
+            report.fail(folder.display().to_string(), e.into());
+        }
+    }
+    for (i, (remote_file, local)) in jobs.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        progress(remote_file, i, jobs.len());
+        if !stays_inside(&root, local).await {
+            report.fail(remote_file.clone(), outside(local));
+            continue;
+        }
+        if let Some(dir) = local.parent()
+            && let Err(e) = tokio::fs::create_dir_all(dir).await
+        {
+            report.fail(remote_file.clone(), e.into());
+            continue;
+        }
+        match fs.download_cancellable(remote_file, local, cancel).await {
+            Ok(()) => report.files += 1,
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => return Err(e),
+            Err(e) => report.fail(remote_file.clone(), e),
+        }
+    }
+    Ok(report)
+}
+
 async fn remote_tree(
     fs: &RemoteFs,
     dir: &str,
@@ -904,6 +1001,29 @@ fn download_target(dir: &Path, selected: &str, path: &str) -> Option<PathBuf> {
     Some(local)
 }
 
+/// Where remote `path` below `selected` lands directly inside `dest` (`dest/<rest>`).
+fn relative_download_target(dest: &Path, selected: &str, path: &str) -> Option<PathBuf> {
+    let selected = selected.trim_end_matches('/');
+    let trimmed = path.trim_end_matches('/');
+    let rest = if selected.is_empty() {
+        trimmed.strip_prefix('/')?
+    } else {
+        let rest = trimmed.strip_prefix(selected)?;
+        if !rest.is_empty() && !rest.starts_with('/') {
+            return None;
+        }
+        rest
+    };
+    let mut local = dest.to_path_buf();
+    for part in rest.split('/').filter(|p| !p.is_empty()) {
+        if matches!(part, "" | "." | "..") || part.contains('\\') || (cfg!(windows) && part.contains(':')) {
+            return None;
+        }
+        local.push(part);
+    }
+    Some(local)
+}
+
 #[cfg(test)]
 mod download_into_tests {
     use super::*;
@@ -928,6 +1048,18 @@ mod download_into_tests {
         assert_eq!(download_target(dir, "/srv/a", "/srv/ab/x"), None, "a sibling with the same prefix");
         assert_eq!(download_target(dir, "/", "/etc"), None, "the root has no name");
         assert_eq!(download_target(dir, "/srv/..", "/srv/.."), None);
+    }
+
+    #[test]
+    fn relative_targets_map_directly_under_renamed_destinations() {
+        let dest = Path::new("/Users/dev/Desktop/logs 2");
+        assert_eq!(
+            relative_download_target(dest, "/srv/app/logs", "/srv/app/logs/sub/out.txt"),
+            Some(dest.join("sub").join("out.txt"))
+        );
+        assert_eq!(relative_download_target(dest, "/srv/app/logs/", "/srv/app/logs/a.txt"), Some(dest.join("a.txt")));
+        assert_eq!(relative_download_target(dest, "/srv/app/logs", "/srv/app/logs/../escape"), None);
+        assert_eq!(relative_download_target(dest, "/srv/app/logs", "/srv/app/logs2/x"), None);
     }
 }
 

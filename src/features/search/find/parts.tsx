@@ -1,12 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
-import { EditorState, Prec, StateEffect, StateField, type Range, type Text } from "@codemirror/state";
+import { Compartment, EditorState, Prec, StateEffect, StateField, type Range, type Text } from "@codemirror/state";
 import { Decoration, EditorView, keymap, drawSelection, type DecorationSet } from "@codemirror/view";
-import { defaultKeymap } from "@codemirror/commands";
-import { attachDocument, codePreviewExtensions, type DocumentAttachment } from "@/editor/api";
+import { attachDocument, codePreviewExtensions, editorContributions, type DocumentAttachment } from "@/editor/api";
+import { editorBaseKeymap } from "@/editor/core/cm/baseKeymap";
+import { findExtension } from "@/editor/core/cm/find";
+import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
+import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { tokenSpans, useLineTokens, type LineSource } from "@/editor/lineTokens";
-import { executeAction, getAction } from "@/platform/actions";
-import { effectiveBindings, registerKeyClaim } from "@/platform/keymap";
+import { executeAction } from "@/platform/actions";
 import type { SearchQuery } from "@/platform/ipc";
 import { previewReplacement } from "./session";
 import { releasePreview, takePreview } from "./preview";
@@ -66,6 +68,7 @@ export function MatchText({
 }
 
 const WINDOW = 300;
+const findPreviewContributions = new Compartment();
 
 export interface PreviewHighlight {
   line: number;
@@ -110,21 +113,86 @@ export function previewDecorations(doc: Text, line: number, highlights: readonly
  * scrolled to `line`, with the matches of `highlights` marked; the editor's
  * look via `codePreviewExtensions`. Read-only documents stay selectable.
  */
+const isActionStroke = (stroke: string, actionId: string) =>
+  bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
+
+/**
+ * `findScope`: where ⌘F / Ctrl+F (Find) searches the previewed file, besides the preview itself (the
+ * results list beside it), as WebStorm's Find in Files preview does.
+ */
 export function CodePreview({
   path,
   line,
   highlights,
   version = 0,
   showBookmarkGutter = false,
+  findInFiles = false,
+  findScope,
 }: {
   path: string | null;
   line: number;
   highlights: readonly PreviewHighlight[];
   version?: number;
   showBookmarkGutter?: boolean;
+  findInFiles?: boolean;
+  findScope?: RefObject<HTMLElement | null>;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const [find, setFind] = useState<{ seq: number } | null>(null);
+  const [viewGen, setViewGen] = useState(0);
+  const findOpenRef = useRef(false);
+  const findWatchers = useRef(new Set<(u: { docChanged: boolean; selectionSet: boolean }) => void>());
+  const findId = useId();
+  const findTarget = useMemo<FindTarget>(
+    () => ({
+      id: `findPreview:${findId}`,
+      view: () => viewRef.current,
+      watch(fn) {
+        findWatchers.current.add(fn);
+        return () => void findWatchers.current.delete(fn);
+      },
+      isOpen: () => findOpenRef.current,
+    }),
+    [findId],
+  );
+  const openFind = () => {
+    if (!viewRef.current) return;
+    findOpenRef.current = true;
+    seedFind(findTarget, false);
+    setFind((f) => ({ seq: (f?.seq ?? 0) + 1 }));
+  };
+  const closeFind = () => {
+    findOpenRef.current = false;
+    setFind(null);
+    viewRef.current?.focus();
+  };
+  const findKeys = useRef({ openFind, closeFind });
+  useLayoutEffect(() => {
+    findKeys.current = { openFind, closeFind };
+  });
+  useEffect(
+    () =>
+      registerKeyClaim((e, stroke) => {
+        const target = e.target as Node | null;
+        const inPreview = !!target && !!rootRef.current?.contains(target);
+        if (!stroke || !viewRef.current || !(inPreview || (target && findScope?.current?.contains(target))))
+          return false;
+        let handled = true;
+        if (isActionStroke(stroke, "find.inFile")) findKeys.current.openFind();
+        else if (findOpenRef.current && isActionStroke(stroke, "find.next")) searchAgain(findTarget, true);
+        else if (findOpenRef.current && isActionStroke(stroke, "find.previous")) searchAgain(findTarget, false);
+        else if (findOpenRef.current && inPreview && stroke === "Escape") findKeys.current.closeFind();
+        else handled = false;
+        if (handled) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return handled;
+      }),
+    [findTarget, findScope],
+  );
   const [loaded, setLoaded] = useState<{ path: string; version: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef({ line, highlights });
@@ -137,7 +205,6 @@ export function CodePreview({
     let alive = true;
     let view: EditorView | null = null;
     let attachment: DocumentAttachment | null = null;
-    let unclaim = () => {};
     const timer = setTimeout(async () => {
       try {
         const held = takePreview(path);
@@ -154,14 +221,19 @@ export function CodePreview({
         }
         const fail = (error: unknown) =>
           notifications().notify({ level: "error", title: t("app.unsaved.saveFailed"), body: String(error) });
+        const contributed = findInFiles
+          ? editorContributions().map((c) => c.findPreviewExtensions?.(att.context()) ?? [])
+          : [];
+        const saved = att.editorState();
         view = new EditorView({
           parent: hostRef.current!,
           state:
-            att.editorState() ??
+            saved?.update({ effects: findPreviewContributions.reconfigure(contributed) }).state ??
             EditorState.create({
               doc: att.text(),
               extensions: [
                 extensions,
+                findPreviewContributions.of(contributed),
                 ...(showBookmarkGutter
                   ? [
                       bookmarkGutter(
@@ -171,6 +243,10 @@ export function CodePreview({
                     ]
                   : []),
                 previewMarks,
+                findExtension(),
+                EditorView.updateListener.of((u) => {
+                  if (u.docChanged || u.selectionSet) findWatchers.current.forEach((fn) => fn(u));
+                }),
                 att.extension,
                 drawSelection(),
                 keymap.of([
@@ -184,22 +260,15 @@ export function CodePreview({
                       return true;
                     },
                   },
-                  ...defaultKeymap.filter((binding) => binding.key !== "Escape"),
+                  ...editorBaseKeymap.filter((binding) => binding.key !== "Escape"),
                 ]),
                 att.readOnly ? readOnly : [],
               ],
             }),
           dispatchTransactions: (transactions, editor) => att.dispatchTransactions(transactions, editor),
         });
-        // Text-editor actions otherwise target the tab behind the popup. Let this view's keymap own editing.
-        unclaim = registerKeyClaim(
-          (event, stroke) =>
-            !!view?.dom.contains(event.target as Node) &&
-            effectiveBindings().some(
-              ([binding, id]) => binding === stroke && !!getAction(id)?.when?.includes("editorTextFocus"),
-            ),
-        );
         viewRef.current = view;
+        setViewGen((g) => g + 1);
         setLoaded({ path, version });
         setError(null);
       } catch (error) {
@@ -211,14 +280,13 @@ export function CodePreview({
     return () => {
       alive = false;
       clearTimeout(timer);
-      unclaim();
       viewRef.current = null;
       if (view) {
         view.destroy();
         if (attachment) releasePreview(attachment);
       }
     };
-  }, [path, version, showBookmarkGutter]);
+  }, [path, version, showBookmarkGutter, findInFiles]);
 
   const current = !!path && loaded?.path === path && loaded.version === version;
   // A new file or line scrolls to the line; new highlights alone only repaint.
@@ -241,13 +309,19 @@ export function CodePreview({
   const placeholder = !path ? <T>Select a result to preview</T> : error && !current ? error : null;
   return (
     <div
-      className={styles.preview}
+      ref={rootRef}
+      className={clsx(styles.preview, find && current && styles.previewFinding)}
       role="region"
       aria-label={tx("Preview")}
       onKeyDown={(event) => {
         if (event.key !== "Escape") event.stopPropagation();
       }}
     >
+      {find && current && (
+        <div className={styles.previewFind}>
+          <FindPanel target={findTarget} version={viewGen} replace={false} seq={find.seq} onClose={closeFind} />
+        </div>
+      )}
       <div ref={hostRef} className={clsx(styles.previewEditor, (!current || placeholder) && styles.previewHidden)} />
       {placeholder && <div className={styles.previewEmpty}>{placeholder}</div>}
     </div>

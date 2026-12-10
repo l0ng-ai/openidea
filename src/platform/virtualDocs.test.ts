@@ -1,13 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  cachedVirtualDescription,
   gitRevisionOf,
+  invalidateVirtualDocument,
+  invalidateVirtualDocuments,
   isVirtualUri,
   libraryArchiveRoot,
   libraryEntryPaths,
+  matchDotnetDependencyPath,
+  matchKotlinTempEntry,
+  parseCSharpVirtualUri,
+  parseJvmSourceHeader,
+  parseKotlinTempLibraryPath,
+  sourceOriginEntryPaths,
   virtualContainer,
   virtualName,
   virtualDocument,
   virtualParent,
+  type DotnetDependencyNode,
 } from "./virtualDocs";
 import { commands } from "./ipc";
 import { basename, dirname, relativeDir, relativePath } from "./project";
@@ -140,6 +150,49 @@ describe("libraryEntryPaths", () => {
   });
 });
 
+describe("sourceOriginEntryPaths", () => {
+  const origin = (archive: string, entry: string, binaryArchive: string | null = null) => ({
+    archive,
+    entry,
+    binaryArchive,
+  });
+
+  it("keeps a JDK 9+ module entry in its own JDK's src.zip, not the binary image", () => {
+    expect(
+      sourceOriginEntryPaths(origin("/jdk21/lib/src.zip", "java.base/java/util/List.java", "/jdk21/lib/modules")),
+    ).toEqual(["/jdk21/lib/src.zip!/java.base/java/util/List.java"]);
+  });
+
+  it("puts the class in the reported binary jar before the sources entry, as jdtls does", () => {
+    expect(sourceOriginEntryPaths(origin("/g/s1/a-1.0-sources.jar", "org/x/Y.java", "/g/b2/a-1.0.jar"))).toEqual([
+      "/g/b2/a-1.0.jar!/org/x/Y.class",
+      "/g/s1/a-1.0-sources.jar!/org/x/Y.java",
+    ]);
+    expect(sourceOriginEntryPaths(origin("/jdk8/src.zip", "java/lang/String.java", "/jdk8/jre/lib/rt.jar"))).toEqual([
+      "/jdk8/jre/lib/rt.jar!/java/lang/String.class",
+      "/jdk8/src.zip!/java/lang/String.java",
+    ]);
+  });
+
+  it("names a generated stub's class entry in its jar", () => {
+    expect(sourceOriginEntryPaths(origin("/m2/a-1.0.jar", "org/x/Y.class"))).toEqual(["/m2/a-1.0.jar!/org/x/Y.class"]);
+  });
+
+  it("names a stub's class inside a class directory library as a file", () => {
+    expect(sourceOriginEntryPaths(origin("/p/lib/classes", "org/x/Y.class"))).toEqual(["/p/lib/classes/org/x/Y.class"]);
+    expect(sourceOriginEntryPaths(origin("C:\\p\\lib\\classes\\", "/org/x/Y.class"))).toEqual([
+      "C:/p/lib/classes/org/x/Y.class",
+    ]);
+  });
+
+  it("uses the UI's form of Windows paths", () => {
+    expect(sourceOriginEntryPaths(origin("C:\\m2\\a-sources.jar", "x/Y.java", "C:\\m2\\a.jar"))).toEqual([
+      "C:/m2/a.jar!/x/Y.class",
+      "C:/m2/a-sources.jar!/x/Y.java",
+    ]);
+  });
+});
+
 describe("Git revision URIs", () => {
   const hex = (s: string) => Array.from(new TextEncoder().encode(s), (b) => b.toString(16).padStart(2, "0")).join("");
   const target = { repo: "/p", revision: "c74989a1b5d1a53d357a9eee0cf16c599dc6e0a7", path: "web/src/app.ts" };
@@ -156,20 +209,383 @@ describe("Git revision URIs", () => {
 
 describe("virtualDocument cache", () => {
   it("keeps the most recently used documents and fetches an evicted one again", async () => {
+    invalidateVirtualDocuments();
     const fetch = vi
       .spyOn(commands, "lspVirtualDocument")
-      .mockImplementation(async (uri) => ({ status: "ok", data: { uri, text: uri } }) as never);
+      .mockImplementation(
+        async (uri) => ({ status: "ok", data: { uri, text: uri, description: `asm:${uri}` } }) as never,
+      );
     const uris = Array.from({ length: 33 }, (_, i) => `jdt://contents/a${i}.class`);
     await virtualDocument(uris[0]!);
+    expect(cachedVirtualDescription(uris[0]!)).toBe(`asm:${uris[0]!}`);
     // oxlint-disable-next-line no-await-in-loop -- the order of use is what the test checks
     for (const uri of uris.slice(1, 32)) await virtualDocument(uri);
     await virtualDocument(uris[0]!);
     expect(fetch).toHaveBeenCalledTimes(32);
     await virtualDocument(uris[32]!);
+    expect(cachedVirtualDescription(uris[1]!)).toBeNull();
     await virtualDocument(uris[0]!);
     expect(fetch).toHaveBeenCalledTimes(33);
     await virtualDocument(uris[1]!);
     expect(fetch).toHaveBeenCalledTimes(34);
+    invalidateVirtualDocument(uris[0]!);
+    expect(cachedVirtualDescription(uris[0]!)).toBeNull();
+    invalidateVirtualDocuments();
+    expect(cachedVirtualDescription(uris[1]!)).toBeNull();
     fetch.mockRestore();
+  });
+});
+
+describe("kotlin-language-server temp library copies", () => {
+  it.each([
+    [
+      "macOS /private/var/folders",
+      "/private/var/folders/gx/T/kotlinlangserver1146/LocalDate1643.java",
+      "LocalDate1643",
+      "java",
+    ],
+    [
+      "macOS two-level var/folders",
+      "/private/var/folders/gx/ab12cd34ef56/T/kotlinlangserver987654/CollectionsKt12345.kt",
+      "CollectionsKt12345",
+      "kt",
+    ],
+    ["macOS /var/folders", "/var/folders/gx/ab12/T/kotlinlangserver42/String99.java", "String99", "java"],
+    ["macOS /private/tmp", "/private/tmp/kotlinlangserver7/Foo12.kt", "Foo12", "kt"],
+    ["Linux /tmp", "/tmp/kotlinlangserver123456/LocalDate1643.java", "LocalDate1643", "java"],
+    ["Linux /var/tmp", "/var/tmp/kotlinlangserver123456/CollectionsKt789.kt", "CollectionsKt789", "kt"],
+    ["Linux /run/user", "/run/user/1000/kotlinlangserver55/Bar42.class", "Bar42", "class"],
+    [
+      "Windows AppData Local Temp (backslashes)",
+      "C:\\Users\\me\\AppData\\Local\\Temp\\kotlinlangserver123456\\LocalDate1643.java",
+      "LocalDate1643",
+      "java",
+    ],
+    [
+      "Windows AppData Local Temp (forward slashes)",
+      "C:/Users/me/AppData/Local/Temp/kotlinlangserver123456/LocalDate1643.kt",
+      "LocalDate1643",
+      "kt",
+    ],
+    [
+      "Windows session subfolder under Temp",
+      "C:/Users/me/AppData/Local/Temp/2/kotlinlangserver123456/LocalDate1643.java",
+      "LocalDate1643",
+      "java",
+    ],
+    ["Windows extended path prefix", "\\\\?\\C:\\Windows\\Temp\\kotlinlangserver99\\Foo12.java", "Foo12", "java"],
+    ["Windows drive Temp", "D:/Temp/kotlinlangserver99/Foo12.kt", "Foo12", "kt"],
+  ])("parses %s", (_, path, stem, ext) => {
+    expect(parseKotlinTempLibraryPath(path)).toEqual({ stem, ext });
+  });
+
+  it.each([
+    ["regular project file", "/p/src/main/kotlin/LocalDate1643.java"],
+    ["project folder mimicking temp name", "/Users/me/projects/kotlinlangserver1146/LocalDate1643.java"],
+    ["user home tmp folder", "/home/me/tmp/kotlinlangserver1146/LocalDate1643.java"],
+    ["other temp directory", "/tmp/other123/LocalDate1643.java"],
+    ["kotlinlangserver folder without digits", "/tmp/kotlinlangserver/LocalDate1643.java"],
+    ["unsupported extension", "/tmp/kotlinlangserver123/readme123.txt"],
+    ["purely numeric filename", "/tmp/kotlinlangserver123/12345.java"],
+    ["virtual URI", "jar:///tmp/kotlinlangserver123/a.jar!/LocalDate1643.java"],
+  ])("ignores %s", (_, path) => {
+    expect(parseKotlinTempLibraryPath(path)).toBeNull();
+  });
+
+  it("extracts package and top-level type declarations from Java and Kotlin headers", () => {
+    expect(
+      parseJvmSourceHeader(`/*
+       * Copyright (c) 2012, Oracle.
+       * package fake.comment;
+       * class FakeClass {}
+       */
+      // package also.fake;
+      package java.time;
+
+      import java.io.Serializable;
+
+      public final class LocalDate implements Serializable {}`),
+    ).toEqual({ pkg: "java.time", types: ["LocalDate"] });
+
+    expect(
+      parseJvmSourceHeader(`@file:JvmName("CollectionsKt")
+      @file:Suppress("NOTHING_TO_INLINE")
+
+      package kotlin.collections
+
+      public fun <T> listOf(): List<T> = emptyList()`),
+    ).toEqual({ pkg: "kotlin.collections", types: ["CollectionsKt"] });
+
+    expect(
+      parseJvmSourceHeader(`package com.example.\`in\`.util
+      public sealed interface Function2<in P1, in P2, out R>`),
+    ).toEqual({ pkg: "com.example.in.util", types: ["Function2"] });
+
+    expect(parseJvmSourceHeader("import java.util.List;\npublic record Point(int x, int y) {}")).toEqual({
+      pkg: "",
+      types: ["Point"],
+    });
+  });
+
+  it("matches archive entries with numeric disambiguators, Kotlin facades and declared types", () => {
+    const file = (name: string) => ({ name, kind: "file" });
+    const dir = (name: string) => ({ name, kind: "dir" });
+
+    expect(
+      matchKotlinTempEntry([dir("LocalDate"), file("LocalDate.java"), file("LocalDateTime.java")], {
+        stem: "LocalDate1643",
+        ext: "java",
+      }),
+    ).toBe("LocalDate.java");
+
+    // Prefers longest matching stem when class name ends in digits (`Function2` over `Function`).
+    expect(
+      matchKotlinTempEntry([file("Function.class"), file("Function2.class"), file("Function20.class")], {
+        stem: "Function2819234",
+        ext: "kt",
+      }),
+    ).toBe("Function2.class");
+
+    // Declared type resolves ambiguity when random suffix digits collide with a sibling (`A` vs `A1`).
+    expect(matchKotlinTempEntry([file("A.class"), file("A1.class")], { stem: "A1234", ext: "java" }, ["A"])).toBe(
+      "A.class",
+    );
+
+    // Kotlin source file maps to its `<Name>Kt.class` facade in a binary jar.
+    expect(
+      matchKotlinTempEntry([file("CollectionsKt.class"), file("MapsKt.class")], {
+        stem: "Collections1643",
+        ext: "kt",
+      }),
+    ).toBe("CollectionsKt.class");
+
+    // Prefers `.class` over `.java` when both appear in the same listing.
+    expect(
+      matchKotlinTempEntry([file("LocalDate.java"), file("LocalDate.class")], {
+        stem: "LocalDate1643",
+        ext: "java",
+      }),
+    ).toBe("LocalDate.class");
+
+    // Ignores non-matching and unrelated extensions.
+    expect(
+      matchKotlinTempEntry([file("LocalDate.properties"), file("Other.java")], {
+        stem: "LocalDate1643",
+        ext: "java",
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("C# virtual URIs and .NET dependency matching", () => {
+  it.each([
+    [
+      "modern decompiled POSIX",
+      "csharp:/home/me/%E9%A1%B9%E7%9B%AE/App.csproj/decompiled/System.String.cs",
+      {
+        projectPath: "/home/me/项目/App.csproj",
+        projectName: "App",
+        kind: "decompiled",
+        assemblyName: null,
+        generatorName: null,
+        symbolName: "System.String",
+      },
+    ],
+    [
+      "modern decompiled Windows with spaces and generic arity",
+      "csharp:/D:/My%20Game/Game.csproj/decompiled/System.Collections.Generic.List%601.cs",
+      {
+        projectPath: "D:/My Game/Game.csproj",
+        projectName: "Game",
+        kind: "decompiled",
+        assemblyName: null,
+        generatorName: null,
+        symbolName: "System.Collections.Generic.List`1",
+      },
+    ],
+    [
+      "modern generated with generator folder",
+      "csharp:/work/App.csproj/generated/System.Text.Json.SourceGeneration/System.Text.Json.SourceGeneration.JsonSourceGenerator/MyContext.g.cs",
+      {
+        projectPath: "/work/App.csproj",
+        projectName: "App",
+        kind: "generated",
+        assemblyName: null,
+        generatorName: "System.Text.Json.SourceGeneration",
+        symbolName: "MyContext",
+      },
+    ],
+    [
+      "generated under directory named decompiled or metadata",
+      "csharp:/metadata/decompiled/App.csproj/generated/Generator/Player.g.cs",
+      {
+        projectPath: "/metadata/decompiled/App.csproj",
+        projectName: "App",
+        kind: "generated",
+        assemblyName: null,
+        generatorName: "Generator",
+        symbolName: "Player",
+      },
+    ],
+    [
+      "legacy metadata URI with symbols",
+      "csharp:/metadata/projects/App/assemblies/System.Runtime/symbols/System.String.cs",
+      {
+        projectPath: null,
+        projectName: "App",
+        kind: "decompiled",
+        assemblyName: "System.Runtime",
+        generatorName: null,
+        symbolName: "System.String",
+      },
+    ],
+    [
+      "legacy metadata URI without symbols segment",
+      "csharp:/metadata/projects/My%20App/assemblies/Newtonsoft.Json/Newtonsoft.Json.JsonConvert.cs",
+      {
+        projectPath: null,
+        projectName: "My App",
+        kind: "decompiled",
+        assemblyName: "Newtonsoft.Json",
+        generatorName: null,
+        symbolName: "Newtonsoft.Json.JsonConvert",
+      },
+    ],
+    [
+      "legacy metadata URI without project",
+      "csharp:/metadata/assemblies/Serilog/symbols/Serilog.Log.cs",
+      {
+        projectPath: null,
+        projectName: null,
+        kind: "decompiled",
+        assemblyName: "Serilog",
+        generatorName: null,
+        symbolName: "Serilog.Log",
+      },
+    ],
+  ])("parses %s", (_, uri, expected) => {
+    expect(parseCSharpVirtualUri(uri)).toEqual(expected);
+  });
+
+  it("ignores non-csharp URIs", () => {
+    expect(parseCSharpVirtualUri("file:///work/App.csproj/decompiled/Player.cs")).toBeNull();
+    expect(parseCSharpVirtualUri("jdt://contents/a.jar/p/C.class")).toBeNull();
+    expect(parseCSharpVirtualUri("csharp:/work/App.csproj/other/Foo.cs")).toBeNull();
+  });
+
+  const coreId = encodeURIComponent("/p/src/Core/Core.csproj");
+  const stjAnalyzerId = encodeURIComponent("/sdk/System.Text.Json.SourceGeneration.dll");
+  const deps: DotnetDependencyNode = {
+    id: "dependencies",
+    label: "Dependencies",
+    children: [
+      {
+        id: "packages",
+        label: "Packages",
+        children: [
+          { label: "Newtonsoft.Json" },
+          { label: "Serilog" },
+          { label: "Serilog.Sinks.Console" },
+          { label: "System.Text.Json" },
+        ],
+      },
+      {
+        id: "projects",
+        label: "Projects",
+        children: [{ id: coreId, label: "Core" }],
+      },
+      {
+        id: "frameworks",
+        label: "Frameworks",
+        children: [
+          { label: "Microsoft.NETCore.App" },
+          { label: "Microsoft.AspNetCore.App" },
+          { label: "Microsoft.WindowsDesktop.App" },
+        ],
+      },
+      {
+        id: "analyzers",
+        label: "Analyzers",
+        children: [{ id: stjAnalyzerId, label: "System.Text.Json.SourceGeneration.dll" }],
+      },
+    ],
+  };
+
+  it.each([
+    [
+      "NuGet package by symbol namespace",
+      "csharp:/p/App.csproj/decompiled/Newtonsoft.Json.JsonConvert.cs",
+      null,
+      ["dependencies", "packages", "Newtonsoft.Json"],
+    ],
+    [
+      "most specific NuGet package prefix",
+      "csharp:/p/App.csproj/decompiled/Serilog.Sinks.Console.ConsoleLoggerExtensions.cs",
+      null,
+      ["dependencies", "packages", "Serilog.Sinks.Console"],
+    ],
+    [
+      "direct System.* NuGet package ahead of Microsoft.NETCore.App",
+      "csharp:/p/App.csproj/decompiled/System.Text.Json.JsonSerializer.cs",
+      null,
+      ["dependencies", "packages", "System.Text.Json"],
+    ],
+    [
+      "project reference by symbol namespace",
+      "csharp:/p/App.csproj/decompiled/Core.Helper.cs",
+      null,
+      ["dependencies", "projects", coreId],
+    ],
+    [
+      "project reference by cached assemblyName when namespace differs",
+      "csharp:/p/App.csproj/decompiled/Acme.Internal.Helper.cs",
+      "Core",
+      ["dependencies", "projects", coreId],
+    ],
+    [
+      "BCL symbol to Microsoft.NETCore.App",
+      "csharp:/p/App.csproj/decompiled/System.String.cs",
+      null,
+      ["dependencies", "frameworks", "Microsoft.NETCore.App"],
+    ],
+    [
+      "legacy metadata System.Runtime assembly to Microsoft.NETCore.App",
+      "csharp:/metadata/projects/App/assemblies/System.Runtime/symbols/System.String.cs",
+      null,
+      ["dependencies", "frameworks", "Microsoft.NETCore.App"],
+    ],
+    [
+      "ASP.NET Core symbol to Microsoft.AspNetCore.App",
+      "csharp:/p/App.csproj/decompiled/Microsoft.AspNetCore.Builder.WebApplication.cs",
+      null,
+      ["dependencies", "frameworks", "Microsoft.AspNetCore.App"],
+    ],
+    [
+      "WPF assembly to Microsoft.WindowsDesktop.App",
+      "csharp:/metadata/projects/App/assemblies/PresentationCore/symbols/System.Windows.Media.Brush.cs",
+      null,
+      ["dependencies", "frameworks", "Microsoft.WindowsDesktop.App"],
+    ],
+    [
+      "source-generated file to matching analyzer",
+      "csharp:/p/App.csproj/generated/System.Text.Json.SourceGeneration/JsonSourceGenerator/MyContext.g.cs",
+      null,
+      ["dependencies", "analyzers", stjAnalyzerId],
+    ],
+    [
+      "source-generated file with unknown generator falls back to Analyzers group",
+      "csharp:/p/App.csproj/generated/OtherGenerator/Generated.g.cs",
+      null,
+      ["dependencies", "analyzers"],
+    ],
+    [
+      "unlisted transitive dependency falls back to Dependencies",
+      "csharp:/p/App.csproj/decompiled/UnityEngine.MonoBehaviour.cs",
+      "UnityEngine.CoreModule",
+      ["dependencies"],
+    ],
+  ])("maps %s", (_, uri, cachedAssembly, expected) => {
+    const parsed = parseCSharpVirtualUri(uri)!;
+    expect(matchDotnetDependencyPath(deps, parsed, cachedAssembly)).toEqual(expected);
   });
 });

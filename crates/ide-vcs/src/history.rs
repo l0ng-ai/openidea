@@ -764,7 +764,7 @@ fn log_indexed_rows(
         return Ok(Vec::new());
     }
     let (decorations, _) = r.ref_decorations(&repo)?;
-    let paths: Vec<String> = q
+    let mut paths: Vec<String> = q
         .path
         .iter()
         .chain(&q.paths)
@@ -773,6 +773,12 @@ fn log_indexed_rows(
         .into_iter()
         .filter(|p| !p.is_empty())
         .collect();
+    // A staged rename's history is under the name HEAD has.
+    if let [path] = paths.as_mut_slice()
+        && let Some(committed) = r.committed_path(path)
+    {
+        *path = committed;
+    }
     let range_ids = if let Some(range) = range {
         Some(range_ids(r, range, q.order, q.first_parent, cancel)?)
     } else if !ranges.is_empty() {

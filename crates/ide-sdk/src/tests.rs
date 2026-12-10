@@ -768,6 +768,37 @@ fn project_jdk_and_maven_settings() {
     assert_eq!(project_jdk(tmp.path(), &s), None);
 }
 
+/// A plugin's run of `mvn` (a Maven Helper goal) gets the Maven runner JRE like the IDE's own
+/// Maven runs; its approved program is not replaced, and other programs keep their environment.
+#[test]
+fn a_plugin_maven_goal_runs_on_the_maven_runner_jre() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    for name in ["project-jdk", "runner-jdk"] {
+        fake_jdk(&root.join(name));
+    }
+    let settings: Settings = serde_json::from_value(serde_json::json!({
+        "languages": { "java": { "jdk": "project-jdk", "maven": { "runnerJre": "runner-jdk" } } }
+    }))
+    .unwrap();
+    for program in ["/opt/maven/bin/mvn", "mvnw", "C:\\maven\\bin\\mvn.cmd"] {
+        let mut config = run("plugin", program, &["package"]);
+        crate::apply::apply_build_tool_env(&mut config, &root, &settings);
+        assert_eq!(config.env["JAVA_HOME"], root.join("runner-jdk").to_string_lossy(), "{program}");
+        assert_eq!(config.command, program);
+    }
+    let mut gradle = run("plugin", "gradlew", &["build"]);
+    crate::apply::apply_build_tool_env(&mut gradle, &root, &settings);
+    assert_eq!(gradle.env["JAVA_HOME"], root.join("project-jdk").to_string_lossy());
+    let mut other = run("plugin", "bazel", &["build"]);
+    crate::apply::apply_build_tool_env(&mut other, &root, &settings);
+    assert!(other.env.is_empty());
+    let mut explicit = run("plugin", "mvn", &["package"]);
+    explicit.env.insert("JAVA_HOME".into(), "/plugin/chosen-jdk".into());
+    crate::apply::apply_build_tool_env(&mut explicit, &root, &settings);
+    assert_eq!(explicit.env["JAVA_HOME"], "/plugin/chosen-jdk");
+}
+
 #[test]
 fn maven_runner_jre_overrides_the_project_jdk() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2302,6 +2333,59 @@ fn typescript_7_runs_its_own_language_server() {
     assert_eq!(cfg.command, "vtsls");
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn typescript_7_runs_its_own_language_server_from_a_linked_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("workspace");
+    let workspace_modules = workspace.join("node_modules");
+    let store_modules = tmp.path().join("store/node_modules");
+    let package = store_modules.join("typescript");
+    std::fs::create_dir_all(&workspace_modules).unwrap();
+    std::fs::create_dir_all(package.join("lib")).unwrap();
+    std::fs::write(package.join("package.json"), r#"{"name":"typescript","version":"7.0.2"}"#).unwrap();
+    let link = workspace_modules.join("typescript");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&package, &link).unwrap();
+    #[cfg(windows)]
+    {
+        // pnpm uses a junction on Windows, which does not require symlink privileges.
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "New-Item -ItemType Junction -Path $env:OPENIDEA_TEST_JUNCTION -Target $env:OPENIDEA_TEST_TARGET -ErrorAction Stop | Out-Null",
+            ])
+            .env("OPENIDEA_TEST_JUNCTION", &link)
+            .env("OPENIDEA_TEST_TARGET", &package)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        os => os,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        arch => arch,
+    };
+    let native = store_modules.join(format!("@typescript/typescript-{os}-{arch}/lib")).join(exe("tsc"));
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, "").unwrap();
+
+    let mut s = Settings::default();
+    s.languages.typescript.version = "workspace".into();
+    let mut cfg = server("vtsls");
+    configure_server(&mut cfg, &workspace, &workspace, &s);
+    assert_eq!(Path::new(&cfg.command), dunce::canonicalize(&native).unwrap());
+    assert_eq!(cfg.args, ["--lsp", "--stdio"]);
+}
+
 #[test]
 fn the_godot_setting_applies_to_server_debugger_and_run_configurations() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3154,6 +3238,44 @@ fn node_on_the_search_path_keeps_its_version_manager_as_source() {
     assert_eq!(source("/home/me/.local/share/fnm/node-versions/v24/installation/bin/node"), "fnm");
     assert_eq!(source("/home/me/.local/bin/node"), "path");
     assert_eq!(source("/usr/bin/node"), "system");
+}
+
+#[test]
+fn nvm_windows_discovers_inactive_versions_in_the_configured_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("nvm home");
+    let root = tmp.path().join("Node Versions");
+    let symlink_location = tmp.path().join("nodejs");
+    for version in [home.join("v16.20.2"), root.join("v20.18.2"), root.join("v22.20.0"), root.join("not-a-version")] {
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(version.join("node.exe"), "").unwrap();
+    }
+    std::fs::create_dir(root.join("v24.1.0")).unwrap();
+    std::fs::create_dir(&symlink_location).unwrap();
+    let settings = format!("\u{feff}path: {}\r\nroot: {}\r\n", symlink_location.display(), root.display());
+    std::fs::write(home.join("settings.txt"), &settings).unwrap();
+    std::fs::write(symlink_location.join("settings.txt"), &settings).unwrap();
+    let found = crate::discover::nvm_windows_nodes(Some(&home), Some(&symlink_location), None);
+    assert_eq!(found, [home.join("v16.20.2/node.exe"), root.join("v20.18.2/node.exe"), root.join("v22.20.0/node.exe")]);
+    let found = crate::discover::nvm_windows_nodes(None, Some(&symlink_location), None);
+    assert_eq!(found, [root.join("v20.18.2/node.exe"), root.join("v22.20.0/node.exe")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn nvm_windows_finds_other_versions_from_the_active_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap().join("nvm");
+    let link = tmp.path().join("nodejs");
+    for version in ["v16.20.2", "v22.20.0"] {
+        std::fs::create_dir_all(root.join(version)).unwrap();
+        std::fs::write(root.join(version).join("node.exe"), "").unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("v16.20.2"), &link).unwrap();
+    assert_eq!(
+        crate::discover::nvm_windows_nodes(None, Some(&link), None),
+        [root.join("v16.20.2/node.exe"), root.join("v22.20.0/node.exe")]
+    );
 }
 
 #[test]

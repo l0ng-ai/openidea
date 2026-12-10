@@ -135,6 +135,7 @@ impl server::Handler for Conn {
             let mut input = child.stdin.take().expect("piped stdin");
             let mut output = child.stdout.take().expect("piped stdout");
             session.channel_success(channel)?;
+            let handle = session.handle();
             tokio::spawn(async move {
                 let (mut reader, mut writer) = tokio::io::split(ch.into_stream());
                 let feed = async {
@@ -153,7 +154,13 @@ impl server::Handler for Conn {
                         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut drain).await;
                     }
                 }
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
+                // Its exit status, as sshd reports it, then the channel closes.
+                if let Ok(Ok(status)) = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await
+                    && let Some(code) = status.code()
+                {
+                    let _ = handle.exit_status_request(channel, code as u32).await;
+                }
+                let _ = handle.close(channel).await;
             });
             return Ok(());
         };

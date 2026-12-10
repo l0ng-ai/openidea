@@ -30,6 +30,8 @@ export interface SemanticToken {
   from: number;
   doc: Text;
   tree: Tree | undefined;
+  /** Set by the hook: whether the token is a local for rainbow colouring, overriding `isLocal`. */
+  local?: boolean;
 }
 
 /** Documentation of a language construct that has no source declaration. */
@@ -53,6 +55,19 @@ export interface LanguageSemantics {
     rainbow: ((name: string) => string) | undefined,
     symbols: Map<string, string>,
   ): SemanticRange[];
+  /**
+   * `syntaxRanges` and `fallbackRanges` (without symbols), at least those of the nodes overlapping `windows`
+   * (sorted line ranges), for a language whose ranges each depend only on their node, its line and the text up to
+   * `rangesReach` before it: equal there to the whole-tree passes, so an edit recomputes the lines it touches
+   * instead of the whole file.
+   */
+  rangesIn?(
+    tree: Tree,
+    doc: Text,
+    windows: ReadonlyArray<{ from: number; to: number }>,
+  ): { syntax: SemanticRange[]; fallback: SemanticRange[] };
+  /** With `rangesIn`: how far past an edit (in UTF-16 units) the edited text can change a range. */
+  rangesReach?: number;
   /** Extra classes for a server token, on top of the generic ones. */
   tokenClasses?(token: SemanticToken): void;
   /** Whether a server token counts as a local for rainbow colouring; default: the generic rule. */

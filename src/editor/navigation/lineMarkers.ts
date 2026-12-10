@@ -7,7 +7,7 @@
 import type { Location, OutlineItem, Range, SymbolKind } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { targetLabel } from "@/editor/lsp/files";
-import { baseName, type SuperMethod } from "./structureNav";
+import { baseName, outlineSignature, type SuperMethod } from "./structureNav";
 
 export type MarkerKind = "implemented" | "overridden" | "implementing" | "overriding";
 
@@ -22,7 +22,10 @@ export const MARKER_ICONS: Record<MarkerKind, string> = {
 };
 
 export interface MarkerCandidate {
-  /** Outline name (`eat(String)` with jdtls), matched against supertypes' members. */
+  /**
+   * Outline signature, matched against supertypes' members: `eat(String)` (jdtls names it so),
+   * or `eat(String)` from `eat` + `(String s): void` (java-analyzer puts the parameters in `detail`).
+   */
   symbol: string;
   /** Bare name for titles. */
   name: string;
@@ -190,7 +193,7 @@ export function markerCandidates(
         // Rust: a trait method is required unless it has a body (`fn f(&self);`).
         const rust = options.rustTraits === true;
         out.push({
-          symbol: it.name,
+          symbol: outlineSignature(it),
           name: baseName(it.name),
           line: at.line,
           col: at.col,

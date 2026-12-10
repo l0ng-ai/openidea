@@ -13,6 +13,7 @@ import { executeAction } from "@/platform/actions";
 import { openExternalUrl } from "@/platform/openUrl";
 import { tx, useTx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
+import { isImagePath } from "@/platform/fileTypes";
 import { basename } from "@/platform/project";
 import { copyText, fileIconName, Icon } from "@/ui";
 import { editorService } from "@/workbench/contributions";
@@ -200,7 +201,8 @@ export function ReferenceChip({ path, mention }: { path: string; mention: Mentio
  * Message text with its references as chips, `/commands` tagged, `>` quotes and ``` blocks as cards.
  * `cwd` is the directory references resolve in.
  */
-export function ReferencedText({ text, cwd }: { text: string; cwd: string }) {
+/** `names` are `@` mentions of swarm members, which stay text instead of becoming file chips. */
+export function ReferencedText({ text, cwd, names }: { text: string; cwd: string; names?: ReadonlySet<string> }) {
   const [root, setRoot] = useState<HTMLSpanElement | null>(null);
   useReferenceHover(root);
   const all = text.split("\n");
@@ -238,26 +240,26 @@ export function ReferencedText({ text, cwd }: { text: string; cwd: string }) {
         // A block ends its own line: the paragraph after it starts without an empty one.
         const body = n > 0 ? block.text.replace(/^\n/, "") : block.text;
         // oxlint-disable-next-line react/no-array-index-key -- blocks can repeat; position is the identity
-        return <Fragment key={n}>{inline(body, cwd)}</Fragment>;
+        return <Fragment key={n}>{inline(body, cwd, names)}</Fragment>;
       })}
     </span>
   );
 }
 
-function inline(text: string, cwd: string): ReactNode[] {
+function inline(text: string, cwd: string, names?: ReadonlySet<string>): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   for (const link of linkSpans(text)) {
-    out.push(...mentions(text.slice(last, link.from), cwd, out.length));
+    out.push(...mentions(text.slice(last, link.from), cwd, out.length, names));
     out.push(<LinkChip key={out.length} url={link.url} label={link.label} />);
     last = link.to;
   }
-  out.push(...mentions(text.slice(last), cwd, out.length));
+  out.push(...mentions(text.slice(last), cwd, out.length, names));
   return out;
 }
 
 /** `text` with its references as chips and `/commands` tagged; keys count on from `key`. */
-function mentions(text: string, cwd: string, key: number): ReactNode[] {
+function mentions(text: string, cwd: string, key: number, names?: ReadonlySet<string>): ReactNode[] {
   if (!text) return [];
   return messageTokens(text).map((token, n) => {
     const i = key + n;
@@ -271,7 +273,7 @@ function mentions(text: string, cwd: string, key: number): ReactNode[] {
           {token.value}
         </span>
       );
-    const mention = parseMention(token.value);
+    const mention = names?.has(token.value.slice(1)) ? null : parseMention(token.value);
     if (!mention)
       // oxlint-disable-next-line react/no-array-index-key -- tokens can repeat; position is the identity
       return <Fragment key={i}>{token.value}</Fragment>;
@@ -285,8 +287,7 @@ const PREVIEW_LINES = 12;
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
 
 /**
- * Hover cards for the chips below `root`: the full path, and the referenced lines (a file's
- * first lines without a range). Returns a disposer.
+ * Hover cards for the chips below `root`: the path and a thumbnail for images or an excerpt for text files.
  */
 export function referenceHover(root: HTMLElement): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -304,12 +305,13 @@ export function referenceHover(root: HTMLElement): () => void {
     void computePosition(anchor, el, {
       strategy: "fixed",
       placement: "top-start",
-      middleware: [offset(6), flip(), shift({ padding: 8 })],
+      middleware: [offset(6), flip({ padding: 8, crossAxis: false }), shift({ padding: 8, crossAxis: true })],
     }).then(({ x, y }) => {
       el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
     });
 
   const show = (chip: HTMLElement) => {
+    if (!chip.isConnected) return;
     const path = chip.dataset.refPath!;
     const rel = chip.dataset.refRel!;
     const mention = parseMention(
@@ -342,14 +344,14 @@ export function referenceHover(root: HTMLElement): () => void {
     card = el;
     place(chip, el);
     if (mention.dir || chip.classList.contains(styles.missing!)) return;
-    void preview(path, mention).then((code) => {
-      if (card !== el || !code) return;
-      el.append(code);
+    void preview(path, mention).then((content) => {
+      if (card !== el || !chip.isConnected || !content) return;
+      el.append(content);
       place(chip, el);
     });
   };
 
-  const over = (e: PointerEvent) => {
+  const over = (e: Event) => {
     const chip = (e.target as Element | null)?.closest?.<HTMLElement>("[data-ref-path]") ?? null;
     if (chip === current) return;
     hide();
@@ -359,6 +361,8 @@ export function referenceHover(root: HTMLElement): () => void {
   };
 
   root.addEventListener("pointerover", over);
+  root.addEventListener("focusin", over);
+  root.addEventListener("focusout", hide);
   root.addEventListener("pointerleave", hide);
   root.addEventListener("pointerdown", hide, true);
   root.addEventListener("keydown", hide, true);
@@ -366,6 +370,8 @@ export function referenceHover(root: HTMLElement): () => void {
   return () => {
     hide();
     root.removeEventListener("pointerover", over);
+    root.removeEventListener("focusin", over);
+    root.removeEventListener("focusout", hide);
     root.removeEventListener("pointerleave", hide);
     root.removeEventListener("pointerdown", hide, true);
     root.removeEventListener("keydown", hide, true);
@@ -375,6 +381,14 @@ export function referenceHover(root: HTMLElement): () => void {
 
 async function preview(path: string, mention: Mention): Promise<HTMLElement | null> {
   try {
+    if (!mention.lines && isImagePath(path)) {
+      const image = new Image();
+      image.alt = basename(path);
+      image.className = styles.cardImage!;
+      image.src = await call(commands.fsReadImage(path));
+      await image.decode();
+      return image;
+    }
     const probe = await call(commands.fsProbe(path));
     if (probe.binary || probe.size > MAX_PREVIEW_BYTES) return null;
     const all = (await call(commands.fsReadText(path))).split("\n");

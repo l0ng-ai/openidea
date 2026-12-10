@@ -19,9 +19,9 @@ mod translate;
 mod tests;
 
 use super::Shim;
-use crate::BACKGROUND_TASKS_UPDATE;
 use crate::acp::AUTH_REQUIRED;
 use crate::provider::ProviderSpec;
+use crate::{BACKGROUND_TASKS_UPDATE, SESSION_STATE_UPDATE};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use models::{ALLOW_ALL, CONTEXT_TIER, EFFORT, MODE, MODEL, Mode, ModelEntry, Settings, UserDefaults};
 use parking_lot::Mutex;
@@ -37,12 +37,13 @@ const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_millis(100);
 
-/// Copilot's configuration directory (`COPILOT_HOME`, otherwise `<home>/.copilot`).
+/// Copilot's configuration directory (`COPILOT_HOME`, otherwise `<home>/.copilot`); an empty value counts as
+/// unset, and a leading `~` is the user's home.
 pub(crate) fn config_dir(env: &[(String, String)], home: Option<&Path>) -> Option<PathBuf> {
     env.iter()
-        .find(|(key, _)| key == "COPILOT_HOME")
-        .map(|(_, value)| PathBuf::from(value))
-        .or_else(|| std::env::var_os("COPILOT_HOME").map(PathBuf::from))
+        .find(|(key, value)| key == "COPILOT_HOME" && !value.is_empty())
+        .map(|(_, value)| PathBuf::from(crate::provider::expand_home(value)))
+        .or_else(|| std::env::var_os("COPILOT_HOME").filter(|v| !v.is_empty()).map(PathBuf::from))
         .or_else(|| home.map(|home| home.join(".copilot")))
 }
 
@@ -68,9 +69,8 @@ pub(crate) fn connect(
 ) -> std::io::Result<Peer> {
     let launch_args = spec.args.clone();
     attach_with_args(client, launch_args, |events| {
-        let command = super::newest_install(spec.executable());
         let args = headless_args(&spec.args);
-        Peer::spawn_framed(&command, &args, cwd, &spec.env, events, on_stderr, Framing::ContentLength)
+        Peer::spawn_framed(spec.executable(), &args, cwd, &spec.env, events, on_stderr, Framing::ContentLength)
     })
 }
 
@@ -147,10 +147,14 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
     })?
 }
 
+fn resolve_launch(spec: ProviderSpec, cwd: &Path, strip_ambient: bool) -> Result<ProviderSpec, String> {
+    spec.resolve_for_launch_with_copilot_env(cwd, strip_ambient)?.prepare_node(cwd).map_err(|error| error.message)
+}
+
 async fn discover_once(spec: ProviderSpec, cwd: PathBuf, strip_ambient: bool) -> Result<Discovered, DiscoverError> {
     let launch = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
-        move || spec.resolve_for_launch_with_copilot_env(&cwd, strip_ambient)
+        move || resolve_launch(spec, &cwd, strip_ambient)
     })
     .await
     .map_err(|e| DiscoverError { message: e.to_string(), allow_acp_fallback: false })?
@@ -230,7 +234,7 @@ pub(crate) async fn probe_auth_status(mut spec: ProviderSpec, cwd: PathBuf) -> O
 async fn probe_auth_once(spec: ProviderSpec, cwd: PathBuf, strip_ambient: bool) -> Option<CliAuthStatus> {
     let launch = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
-        move || spec.resolve_for_launch_with_copilot_env(&cwd, strip_ambient)
+        move || resolve_launch(spec, &cwd, strip_ambient)
     })
     .await
     .ok()?
@@ -357,6 +361,19 @@ async fn fetch_user_defaults(peer: &Peer, args: &[String]) -> UserDefaults {
     UserDefaults::from_rpc_and_args(res.as_ref(), args)
 }
 
+/// The state a turn event reports when no client prompt owns it: an autonomous turn the
+/// agent started itself (a background task woke it), or its end.
+fn autonomous_state(event_type: &str, prompt_active: bool) -> Option<&'static str> {
+    if prompt_active {
+        return None;
+    }
+    match event_type {
+        "assistant.turn_start" => Some("running"),
+        "assistant.idle" | "session.idle" => Some("idle"),
+        _ => None,
+    }
+}
+
 struct CopilotShim {
     me: Weak<CopilotShim>,
     runtime: tokio::runtime::Handle,
@@ -468,38 +485,6 @@ fn apply_skills(params: &Value, req: &mut Value) {
         && !disabled.is_empty()
     {
         req["disabledSkills"] = json!(disabled.iter().filter_map(Value::as_str).collect::<Vec<_>>());
-    }
-}
-
-/// Applies `_meta.openidea.memory` to Copilot's `session.create` / `session.resume` payload:
-/// gates `store_memory` when auto-memory is `ReadOnly` or `Off`, disables custom instructions
-/// when all workspace/user instructions are muted, and appends shared OpenIDEA memories.
-fn apply_memory(params: &Value, req: &mut Value) {
-    let Some(mem) = params.pointer("/_meta/openidea/memory") else {
-        return;
-    };
-    if mem.get("copilotExcludeStoreMemory").and_then(Value::as_bool) == Some(true) {
-        let mut excluded: Vec<String> = req
-            .get("excludedTools")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        if !excluded.iter().any(|t| t == "store_memory") {
-            excluded.push("store_memory".into());
-        }
-        req["excludedTools"] = json!(excluded);
-    }
-    if mem.get("copilotDisableCustomInstructions").and_then(Value::as_bool) == Some(true) {
-        req["customInstructions"] = json!(false);
-    }
-    if let Some(sys) = mem.get("copilotSystemMessage").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        req["systemMessage"] = json!({
-            "mode": "append",
-            "content": sys,
-        });
     }
 }
 
@@ -630,7 +615,6 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
-        apply_memory(params, &mut req);
 
         let created = self.call("session.create", req).await?;
         let session_id = created
@@ -701,7 +685,6 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
-        apply_memory(params, &mut req);
 
         let resumed = self.call("session.resume", req).await?;
         let actual_id = resumed.get("sessionId").and_then(Value::as_str).unwrap_or(session_id).to_owned();
@@ -1178,11 +1161,18 @@ impl CopilotShim {
                     _ => {}
                 }
             }
+            // The agent started or ended a turn on its own after ours: the client has no
+            // prompt to answer for it, so this is what keeps the session shown as running.
+            let autonomous = main_agent.then(|| autonomous_state(event_type, entry.prompt.is_some())).flatten();
             let fallback_limit =
                 catalog_snapshot.as_deref().and_then(|models| entry.settings.active_context_tokens(models));
             let translated = entry.translator.translate(session_id, event, fallback_limit);
+            let mut updates = translated.updates;
+            if let Some(state) = autonomous {
+                updates.push((session_id.to_owned(), json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": state })));
+            }
             let done = translated.terminal.and_then(|t| entry.prompt.take().map(|tx| (tx, t)));
-            (translated.updates, done)
+            (updates, done)
         };
         for (target_session, update) in updates {
             self.send_update(&target_session, update);
@@ -1437,8 +1427,7 @@ fn write_temp_image(session_id: &str, mime: &str, base64_data: &str) -> Option<P
     if bytes.is_empty() {
         return None;
     }
-    let dir = std::env::temp_dir().join("openidea-copilot");
-    std::fs::create_dir_all(&dir).ok()?;
+    let dir = ide_core::private_temp::dir("copilot").ok()?;
     let safe_sid: String = session_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let file = dir.join(format!("{safe_sid}-{}.{ext}", uuid::Uuid::new_v4().simple()));
     std::fs::write(&file, &bytes).ok()?;

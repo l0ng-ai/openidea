@@ -32,6 +32,7 @@ import { openTabColorPicker } from "@/workbench/TabColorPicker";
 import { cycleWindowTab, useWindowGroup } from "@/platform/windowGroups";
 import { editorSwitching } from "@/editor/api";
 import { showWorkspaceDialog } from "./WorkspaceDialog";
+import { sharedWindowActions } from "./sharedWindowActions";
 
 export const LAUNCH_EVENT = "openidea://launch";
 
@@ -512,6 +513,7 @@ export function windowActions(): Action[] {
       title: "Move Tab to New Window",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         const label = typeof arg === "string" ? arg : useWindowGroup.getState().tabs.find((tab) => tab.current)?.label;
         if (label) await call(commands.windowGroupDetach(label));
@@ -522,6 +524,7 @@ export function windowActions(): Action[] {
       title: "Change Project Color…",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: ({ arg }) => {
         const tabs = useWindowGroup.getState().tabs;
         const label = typeof arg === "string" ? arg : tabs.find((tab) => tab.current)?.label;
@@ -543,6 +546,7 @@ export function windowActions(): Action[] {
       title: "Select Project Tab",
       hidden: true,
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         if (typeof arg === "string") await call(commands.windowGroupSelect(arg));
       },
@@ -552,6 +556,7 @@ export function windowActions(): Action[] {
       title: "Close Project Tab",
       hidden: true,
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         if (typeof arg === "string") await call(commands.windowGroupClose(arg));
       },
@@ -561,6 +566,7 @@ export function windowActions(): Action[] {
       title: "Close Other Project Tabs",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: closeProjectTabs("others"),
     },
     {
@@ -568,6 +574,7 @@ export function windowActions(): Action[] {
       title: "Close Project Tabs to the Left",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: closeProjectTabs("left"),
     },
     {
@@ -575,6 +582,7 @@ export function windowActions(): Action[] {
       title: "Close Project Tabs to the Right",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: closeProjectTabs("right"),
     },
     {
@@ -582,6 +590,7 @@ export function windowActions(): Action[] {
       title: "Reorder Project Tabs",
       hidden: true,
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         if (Array.isArray(arg) && arg.every((v) => typeof v === "string")) await call(commands.windowGroupReorder(arg));
       },
@@ -591,6 +600,7 @@ export function windowActions(): Action[] {
       title: "Next Project Tab",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: () => cycleWindowTab(true),
     },
     {
@@ -598,6 +608,7 @@ export function windowActions(): Action[] {
       title: "Previous Project Tab",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: () => cycleWindowTab(false),
     },
     {
@@ -704,30 +715,7 @@ export function windowActions(): Action[] {
         );
       },
     },
-    {
-      id: "window.next",
-      title: t("app.action.nextWindow"),
-      category: t("app.category.window"),
-      run: () => (isTauri() ? commands.windowCycle(true) : undefined),
-    },
-    {
-      id: "window.previous",
-      title: t("app.action.previousWindow"),
-      category: t("app.category.window"),
-      run: () => (isTauri() ? commands.windowCycle(false) : undefined),
-    },
-    {
-      id: "window.toggleFullScreen",
-      title: t("app.action.toggleFullScreen"),
-      category: t("app.category.view"),
-      icon: "maximize",
-      keywords: ["full screen", "fullscreen"],
-      run: async () => {
-        if (isTauri()) await commands.windowToggleFullscreen();
-        else if (document.fullscreenElement) await document.exitFullscreen();
-        else await document.documentElement.requestFullscreen?.();
-      },
-    },
+    ...sharedWindowActions(),
   ];
 }
 

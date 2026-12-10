@@ -2,7 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isCancelled, nextRequestId, type BuildEvent, type RunConfig } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { resolveJavaLaunch } from "@/platform/javaLaunch";
-import { followLaunchBuild } from "@/features/build/store";
+import { followLaunchBuild } from "@/workbench/contributions";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
 import { runUpdateBuild, updateBuildError } from "./buildUpdate";

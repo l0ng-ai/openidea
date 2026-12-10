@@ -6,6 +6,7 @@ import { scrollFocusedTreeToCenter } from "@/ui/Tree";
 import { isDistractionFree, setDistractionFree } from "../distractionFree";
 import { focusEditor } from "../focus";
 import { chooseItem, promptInput } from "../inputDialogs";
+import { toggleMaximizeActiveView } from "../maximizeActiveView";
 import { confirm } from "../messages";
 import {
   deleteLayout,
@@ -315,12 +316,22 @@ export function installToolWindowActions(): () => void {
         if (id) toggleMaximizeToolWindow(id);
       },
     },
-    // IDEA's DockPinnedMode / DockUnpinnedMode / UndockMode (Float and Window are separate OS windows, not here).
+    {
+      id: "window.maximizeActiveView",
+      title: "Maximize Active View",
+      description:
+        "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.",
+      category: "Window",
+      keywords: ["maximize", "restore", "editor", "tool window", "split", "toggle", "squeeze", "pane"],
+      run: toggleMaximizeActiveView,
+    },
     ...(
       [
         ["dockPinned", "Dock Pinned"],
         ["dockUnpinned", "Dock Unpinned"],
         ["undock", "Undock"],
+        ["float", "Float"],
+        ["window", "Window"],
       ] as const
     ).map(([mode, title]): Action => ({
       id: `toolwindow.viewMode.${mode}`,

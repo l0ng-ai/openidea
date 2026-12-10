@@ -1,8 +1,8 @@
 //! End-to-end tests of the plugin host against real components.
 //!
-//! The components are checked in (`dist/plugin.wasm` of the official plugins
-//! and of the fixtures in `crates/ide-plugin/tests/fixtures/`: `hello`, `jobs`,
-//! `misbehave`) so tests need no wasm toolchain. Rebuild them with
+//! The components are checked in (`dist/plugin.wasm` of the fixtures in
+//! `crates/ide-plugin/tests/fixtures/`: `hello`, `jobs`, `misbehave`, …) so
+//! tests need no wasm toolchain. Rebuild them with
 //! `plugins/build.sh <dir>` after changing their source or `wit/`.
 
 mod common;
@@ -280,7 +280,7 @@ fn sample(name: &str) -> PathBuf {
 }
 
 fn theme_template() -> PathBuf {
-    repo().join("plugins/official/harbor-night")
+    repo().join("crates/ide-host/src/bin/openidea-plugin/theme-template")
 }
 
 fn misbehave_pkg() -> PathBuf {
@@ -428,6 +428,7 @@ impl Fixture {
             editor: None,
             selected_paths: Vec::new(),
             global_settings: false,
+            git_action: None,
         }
     }
 
@@ -1450,6 +1451,105 @@ async fn granted_agents_fork_reaches_the_core() {
     host.close_project_detached("main");
 }
 
+/// A real Host over `f.project` with `misbehave` granted `agents` at `engines`.
+/// Hermetic HOME: the core scans the home transcript folders when forking.
+fn agents_host(f: &Fixture, engines: &str) -> Arc<Host> {
+    // SAFETY: set before the Host reads HOME; nextest isolates this test's process.
+    unsafe { std::env::set_var("HOME", f._tmp.path().join("home")) };
+    let host = Arc::new(Host::new(common::host_config(f._tmp.path())));
+    host.trust.decide(&f.project, true, false).unwrap();
+    host.open_project("main", &f.project).unwrap();
+    f.host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))));
+    let pkg = f._tmp.path().join("misbehave-agents");
+    copy_dir(&misbehave_pkg(), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text
+        .replace("required = [\"project.read\"]", "required = [\"project.read\", \"agents\"]")
+        .replace("engines.openidea = \"^1.0\"", &format!("engines.openidea = \"{engines}\""));
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    host
+}
+
+/// A missing `agents` grant is an error the plugin can handle, not a trap (API 1.21).
+#[test]
+fn ungranted_agents_start_task_is_denied_not_trapped() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("misbehave-no-agents");
+    copy_dir(&misbehave_pkg(), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("engines.openidea = \"^1.0\"", "engines.openidea = \"^1.21\"");
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let err = f.host.run_command("misbehave", "start-task", Some("claude investigate this"), f.inv()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err:?}");
+    assert!(err.message.contains("agents"), "{err:?}");
+    let info = f.host.info_of("misbehave").unwrap();
+    assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
+    assert_eq!(info.stats.errors, 0, "a missing grant is not the plugin failing");
+}
+
+/// With the `agents` grant the task is created UNSENT: Ready, no turn, nothing
+/// queued, and `OpenAgentTask` carries its id and the prompt for the user to review.
+#[tokio::test(flavor = "multi_thread")]
+async fn granted_agents_start_task_creates_an_unsent_task() {
+    let f = fixture(Limits::default());
+    let host = agents_host(&f, "^1.21");
+    f.take_events();
+    let id = f.run("misbehave", "start-task", Some("claude investigate this")).unwrap().unwrap();
+    let project = host.project("main").unwrap();
+    let agents = &project.agents;
+    let task = agents.task_snapshot(&id).expect("the task exists");
+    assert_eq!(task.status, ide_agent::AgentStatus::Ready, "created unsent");
+    assert_eq!((task.provider.as_str(), task.title.as_str()), ("claude", "investigate this"));
+    assert_eq!(task.isolation, ide_agent::Isolation::Local);
+    assert!(task.queue.is_empty(), "nothing is queued to send");
+    assert!(agents.entries(&id, None).unwrap().is_empty(), "no turn was sent");
+    let events = f.take_events();
+    assert!(
+        events.iter().any(|(client, e)| client.as_deref() == Some("main")
+            && matches!(e, PluginEvent::OpenAgentTask { task_id, prompt } if task_id == &id && prompt == "investigate this")),
+        "OpenAgentTask emitted: {events:?}"
+    );
+    // Detached: the blocking close joins the LSP/index workers, which can stall under nextest.
+    host.close_project_detached("main");
+}
+
+/// The `fork` variant reuses fork-session's validation: an unknown session is the
+/// core's not-found, exactly as `fork-session` reports it.
+#[tokio::test(flavor = "multi_thread")]
+async fn granted_agents_start_task_fork_reuses_fork_validation() {
+    let f = fixture(Limits::default());
+    let host = agents_host(&f, "^1.21");
+    let session = "11111111-2222-3333-4444-555555555555";
+    let arg = format!("fork claude {session} {} continue the recording", f.project.to_str().unwrap());
+    let err = f.run("misbehave", "start-task", Some(&arg)).unwrap_err();
+    assert!(err.contains("unknown claude session"), "{err}");
+    host.close_project_detached("main");
+}
+
+/// API 1.21: a pre-1.21 `engines.openidea` is refused by `require_api`, not trapped.
+#[test]
+fn agents_start_task_requires_api_1_21() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("misbehave-agents-118");
+    copy_dir(&misbehave_pkg(), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text
+        .replace("required = [\"project.read\"]", "required = [\"project.read\", \"agents\"]")
+        .replace("engines.openidea = \"^1.0\"", "engines.openidea = \"^1.18\"");
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let err = f.run("misbehave", "start-task", Some("claude investigate this")).unwrap_err();
+    assert!(err.contains("set engines.openidea"), "{err}");
+    assert!(err.contains("1.21"), "{err}");
+    let info = f.host.info_of("misbehave").unwrap();
+    assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
+}
+
 /// A trap drops the instance, which restarts on next use after a
 /// backoff that doubles; only consecutive crashes stop the plugin.
 #[test]
@@ -1651,13 +1751,27 @@ fn edit_path_calls_have_soft_and_hard_deadlines() {
     assert_eq!((info.stats.crashes, info.stats.activations), (0, 1));
 
     // Past the hard deadline: interrupted; the next call gets a new instance.
-    assert!(provider.highlights(&mis, "spin").is_none());
-    std::thread::sleep(Duration::from_millis(450));
-    // A slow runner may interrupt the spinning call a little after its deadline.
-    assert!(eventually(|| {
-        host.tick();
-        host.info_of("misbehave").unwrap().stats.crashes > 0
-    }));
+    // Nothing waits for the spin, so only `tick` can notice the crash. A call the
+    // plugin's thread starts after the soft deadline is skipped, so a loaded runner
+    // can drop the spin: if no crash comes, the instance must be idle, and the spin
+    // is sent again.
+    let mut crashed = false;
+    for _ in 0..3 {
+        assert!(provider.highlights(&mis, "spin").is_none());
+        std::thread::sleep(Duration::from_millis(450));
+        // A slow runner may interrupt the spinning call a little after its deadline.
+        crashed = eventually(|| {
+            host.tick();
+            host.info_of("misbehave").unwrap().stats.crashes > 0
+        });
+        if crashed {
+            break;
+        }
+        assert!(eventually(|| provider.highlights(&mis, "fast").is_some()));
+        let stats = host.info_of("misbehave").unwrap().stats;
+        assert_eq!((stats.crashes, stats.activations), (0, 1), "{stats:?}");
+    }
+    assert!(crashed, "{:?}", host.info_of("misbehave").unwrap().stats);
     let info = host.info_of("misbehave").unwrap();
     assert_eq!(info.stats.crashes, 1, "{:?}", info.error);
     assert!(info.error.as_deref().is_some_and(|e| e.contains("timed out after 400ms")), "{:?}", info.error);
@@ -1733,7 +1847,7 @@ fn idle_instances_are_reclaimed_and_schedules_reactivate() {
     assert_eq!(f.host.instances(), 0);
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.status, info.stats.reclaims), (PluginStatus::Inactive, 1));
-    assert_eq!(f.command_titles("misbehave").len(), 25, "contributions stay");
+    assert_eq!(f.command_titles("misbehave").len(), 26, "contributions stay");
     assert_eq!(f.run("misbehave", "echo", Some("y")).unwrap().as_deref(), Some("y"));
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.activations, 2);
 
@@ -2185,7 +2299,7 @@ fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
 }
 
 /// A plugin provides the syntax of a language the IDE has no grammar
-/// for (the official Solidity plugin, built with the SDK), activated on first use.
+/// for (the Solidity fixture, built with the SDK), activated on first use.
 #[test]
 fn plugin_syntax_for_languages_without_a_grammar() {
     use ide_core::{DocId, LanguageId, SymbolKind};
@@ -2196,7 +2310,7 @@ fn plugin_syntax_for_languages_without_a_grammar() {
     );
     host.load_all();
     host.startup_finished();
-    let info = host.install_from_dir(&repo().join("plugins/official/solidity"), &Consent::default()).unwrap();
+    let info = host.install_from_dir(&sample("solidity"), &Consent::default()).unwrap();
     assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
     assert!(info.capabilities.iter().all(|c| c.optional && !c.granted), "language servers were refused");
 
@@ -2219,7 +2333,7 @@ fn plugin_syntax_for_languages_without_a_grammar() {
     assert_eq!(kind_at("contract"), Some("keyword"));
     assert_eq!(kind_at("uint256"), Some("type"));
     assert_eq!(kind_at("// c"), Some("comment"));
-    assert_eq!(host.info_of("openidea.solidity").unwrap().status, PluginStatus::Active, "activated on first use");
+    assert_eq!(host.info_of("test.solidity").unwrap().status, PluginStatus::Active, "activated on first use");
 
     // As the editor gets it: through a project's syntax cache.
     ide_language::set_external_syntax(Some(provider.clone()));
@@ -2536,26 +2650,6 @@ fn icon_themes_are_a_contribution_type_like_any_other() {
     assert!(f.host.assets("acme.icons", "").is_err());
 }
 
-#[test]
-fn official_material_icons_install() {
-    let f = fixture(Limits::default());
-    let info = f.install(&repo().join("plugins/official/material-icons"));
-    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
-    let theme: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(repo().join("plugins/official/material-icons/icons/theme.json")).unwrap(),
-    )
-    .unwrap();
-    let defined = theme["iconDefinitions"].as_object().unwrap().len();
-    let svgs = f.host.assets("openidea.material-icons", &icon_theme_svg_prefix("material")).unwrap();
-    assert_eq!(svgs.len(), defined, "every icon survives the sanitiser");
-    let map = &f.host.assets("openidea.material-icons", &icon_theme_map_asset("material")).unwrap()[0].1;
-    assert!(map.contains("\"src\":\"folder-src\""), "folder names are part of the mapping");
-    assert!(
-        !f.installed("openidea.material-icons").join("generate.py").exists(),
-        "only referenced files are installed"
-    );
-}
-
 /// An icon theme with thousands of SVGs (sanitising, package size, start-up).
 #[test]
 fn thousands_of_icons_install_and_reload_within_budget() {
@@ -2799,7 +2893,7 @@ fn catalog_lists_sample_packages() {
 
     let catalog = f.host.catalog(&[
         repo().join("crates/ide-plugin/tests/fixtures"),
-        repo().join("plugins/official"),
+        theme_template().parent().unwrap().to_path_buf(),
         tmp.path().to_path_buf(),
     ]);
     let ids: Vec<&str> = catalog.iter().map(|c| c.id.as_str()).collect();
@@ -2816,37 +2910,31 @@ fn catalog_lists_sample_packages() {
     assert!(x.problem.as_deref().unwrap().contains("plugin.wasm"));
 }
 
-fn official(name: &str) -> PathBuf {
-    repo().join("plugins/official").join(name)
-}
-
-/// String Tools: 26 commands show before the code loads; one command
-/// edits every selection as one versioned change.
+/// Android Devices: a device provider without code, offered once
+/// `process:sh` is granted, for Gradle install and connected test tasks.
+#[cfg(unix)]
 #[test]
-fn official_string_tools() {
+fn android_devices() {
     let f = fixture(Limits::default());
-    let info = f.install(&official("string-tools"));
-    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
-    let titles = f.command_titles("openidea.string-tools");
-    assert_eq!(titles.len(), 26);
-    assert!(titles.contains(&"String Tools: To snake_case".to_owned()));
-    let categories: std::collections::BTreeSet<String> =
-        f.host.ui_items(COMMANDS).iter().filter_map(|c| c.decl["category"].as_str().map(str::to_owned)).collect();
-    assert_eq!(categories.len(), 4, "{categories:?}");
-
-    let editor = f.workspace.open("src/notes.txt", &[(0, 0, 0, 3), (1, 5, 1, 5)]);
-    let before = f.workspace.document(&editor.path).unwrap().0;
-    f.run_in(&editor, "openidea.string-tools", "upper-case").unwrap();
-    assert_eq!(f.workspace.text("src/notes.txt"), "ONE two three\nfour FIVE\n");
-    assert_eq!(f.workspace.document(&editor.path).unwrap().0, before + 1, "both selections in one change");
+    let info = f.install(&sample("android-devices"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let providers = f.host.device_providers();
+    assert_eq!(providers.len(), 1, "{providers:?}");
+    let android = &providers[0];
+    assert_eq!((android.plugin_id.as_str(), android.id.as_str()), ("test.android-devices", "android"));
+    assert_eq!(android.env.get("ANDROID_SERIAL").map(String::as_str), Some("${device.id}"));
+    let applies = regex_lite::Regex::new(&android.applies_to).unwrap();
+    assert!(applies.is_match("./gradlew :app:installDebug"));
+    assert!(applies.is_match("./gradlew connectedDebugAndroidTest"));
+    assert!(!applies.is_match("./gradlew build"));
 }
 
 /// Key Promoter: action events are batched; an idle plugin is
 /// woken once per batch, and its counts persist in storage.
 #[test]
-fn official_key_promoter() {
+fn key_promoter() {
     let f = fixture(Limits::default());
-    f.install(&official("key-promoter"));
+    f.install(&sample("key-promoter"));
     assert!(f.host.event_kinds().contains(&EventKind::ActionPerformed), "subscribed by its manifest");
     let menu = |action: &str| {
         WorkbenchEvent::ActionPerformed(ActionPerformed {
@@ -2870,7 +2958,7 @@ fn official_key_promoter() {
     f.host.post_events(Some("main"), vec![menu("code.duplicate"), menu("code.duplicate")]);
     f.host.flush_events_at(now + Duration::from_secs(3));
     assert!(f.host.wait_events(Duration::from_secs(10)));
-    let info = f.host.info_of("openidea.key-promoter").unwrap();
+    let info = f.host.info_of("test.key-promoter").unwrap();
     assert_eq!((info.status, info.stats.activations, info.stats.calls), (PluginStatus::Active, 1, 1), "one wake-up");
     let tips: Vec<_> = f
         .take_events()
@@ -2883,12 +2971,12 @@ fn official_key_promoter() {
     assert_eq!(tips.len(), 1, "{tips:?}");
     assert_eq!(tips[0].0.as_deref(), Some("main"), "shown in the window the actions came from");
     assert!(tips[0].1.contains("Ctrl+D") && tips[0].2.contains("3 times"), "{tips:?}");
-    let stored = stored(&f, "openidea.key-promoter");
+    let stored = stored(&f, "test.key-promoter");
     assert!(stored.contains(&("count:code.duplicate".into(), "3".into())), "{stored:?}");
 
     // Uninstalling removes its data.
-    f.host.uninstall("openidea.key-promoter").unwrap();
-    assert!(!f.plugins_dir.join(".data/openidea.key-promoter").exists());
+    f.host.uninstall("test.key-promoter").unwrap();
+    assert!(!f.plugins_dir.join(".data/test.key-promoter").exists());
     assert!(f.host.event_kinds().is_empty());
 }
 
@@ -2939,164 +3027,6 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// Git Toolbox's scheduled fetch still runs after the
-/// instance was reclaimed while idle, and the status bar follows.
-#[test]
-fn official_git_toolbox_fetches_on_schedule_after_idle_reclaim() {
-    let f = fixture(Limits { idle_timeout: Some(Duration::from_millis(50)), ..Limits::default() });
-    let tmp = tempfile::tempdir().unwrap();
-    // The project tracks a remote that gets one more commit.
-    let remote = tmp.path().join("remote.git");
-    std::fs::create_dir(&remote).unwrap();
-    git(&remote, &["init", "--bare", "-b", "main"]);
-    git(&f.project, &["init", "-b", "main"]);
-    git(&f.project, &["add", "."]);
-    git(&f.project, &["commit", "-m", "one"]);
-    git(&f.project, &["remote", "add", "origin", remote.to_str().unwrap()]);
-    git(&f.project, &["push", "-u", "origin", "main"]);
-    let other = tmp.path().join("other");
-    git(tmp.path(), &["clone", remote.to_str().unwrap(), other.to_str().unwrap()]);
-    std::fs::write(other.join("b.txt"), "b").unwrap();
-    git(&other, &["add", "."]);
-    git(&other, &["commit", "-m", "two"]);
-    git(&other, &["push"]);
-
-    f.install(&official("git-toolbox"));
-    // Focusing an editor wakes it to show the branch (nothing fetched yet).
-    let now = Instant::now();
-    let focused = f.project.join("src/notes.txt").to_string_lossy().into_owned();
-    f.host.post_events(Some("main"), vec![WorkbenchEvent::EditorFocused(Some(focused))]);
-    f.host.flush_events_at(now + Duration::from_secs(3));
-    assert!(f.host.wait_events(Duration::from_secs(10)));
-    let item = |host: &PluginHost| {
-        host.status_items().into_iter().find(|(p, id, _)| p == "openidea.git-toolbox" && id == "branch")
-    };
-    assert_eq!(item(&f.host).map(|(_, _, i)| i.text), Some("main".into()));
-
-    // Idle: reclaimed.
-    std::thread::sleep(Duration::from_millis(100));
-    f.host.tick();
-    assert_eq!(f.host.instances(), 0);
-    assert_eq!(f.status("openidea.git-toolbox"), PluginStatus::Inactive);
-    assert!(item(&f.host).is_some(), "its status item stays while it sleeps");
-
-    // Five minutes later: activated by its schedule, fetches, shows ↓1.
-    f.take_events();
-    f.host.tick_at(Instant::now() + Duration::from_secs(301));
-    assert!(f.host.wait_events(Duration::from_secs(30)));
-    let info = f.host.info_of("openidea.git-toolbox").unwrap();
-    assert_eq!(info.stats.activations, 2, "{:?}", info.error);
-    assert_eq!(item(&f.host).map(|(_, _, i)| i.text), Some("main ↓1".into()));
-    let events = f.take_events();
-    assert!(
-        events.iter().any(
-            |(_, e)| matches!(e, PluginEvent::TaskStarted { title, cancellable: true, .. } if title == "Fetching")
-        )
-    );
-    assert!(events.iter().any(|(_, e)| matches!(e, PluginEvent::TaskEnded { .. })));
-    let stored = stored(&f, "openidea.git-toolbox");
-    assert!(stored.iter().any(|(key, _)| key.starts_with("last-fetch:")), "{stored:?}");
-}
-
-/// Restricted Mode: git does not run in an untrusted project (no fetch).
-#[test]
-fn git_toolbox_does_not_fetch_untrusted_projects() {
-    let f = fixture(Limits::default());
-    git(&f.project, &["init", "-b", "main"]);
-    f.install(&official("git-toolbox"));
-    let untrusted = Arc::new(TestWorkspace {
-        project_queries_left: Mutex::new(None),
-        root: f.project.clone(),
-        other_roots: Mutex::default(),
-        documents: f.workspace.documents.clone(),
-        trusted: false,
-        event_read_gate: Mutex::default(),
-        diagnostics: Mutex::default(),
-        settings: Mutex::default(),
-        global_settings: Mutex::default(),
-        server_messages: Mutex::default(),
-    });
-    f.host.set_workspace(Some(untrusted));
-    let err = f.run("openidea.git-toolbox", "fetch", None).unwrap_err();
-    assert!(err.contains("Restricted Mode"), "{err}");
-}
-
-/// Git Toolbox in a workspace window whose container folder is not a
-/// repository (every member is its own clone): the status bar follows the
-/// focused file's repository, and the scheduled fetch covers every member.
-#[test]
-fn official_git_toolbox_follows_members_in_a_workspace() {
-    let f = fixture(Limits { idle_timeout: Some(Duration::from_millis(50)), ..Limits::default() });
-    let tmp = tempfile::tempdir().unwrap();
-    // A remote with `main`, cloned by member `a` (at `main`) and member `b`
-    // (on its own branch, to tell the two apart in the status bar).
-    let remote = tmp.path().join("remote.git");
-    std::fs::create_dir(&remote).unwrap();
-    git(&remote, &["init", "--bare", "-b", "main"]);
-    let seed = tmp.path().join("seed");
-    std::fs::create_dir(&seed).unwrap();
-    git(&seed, &["init", "-b", "main"]);
-    std::fs::write(seed.join("seed.txt"), "seed\n").unwrap();
-    git(&seed, &["add", "."]);
-    git(&seed, &["commit", "-m", "one"]);
-    git(&seed, &["remote", "add", "origin", remote.to_str().unwrap()]);
-    git(&seed, &["push", "-u", "origin", "main"]);
-    let member_a = tmp.path().join("member-a");
-    git(tmp.path(), &["clone", remote.to_str().unwrap(), member_a.to_str().unwrap()]);
-    let member_a = dunce::canonicalize(member_a).unwrap();
-    let member_b = tmp.path().join("member-b");
-    git(tmp.path(), &["clone", remote.to_str().unwrap(), member_b.to_str().unwrap()]);
-    let member_b = dunce::canonicalize(member_b).unwrap();
-    git(&member_b, &["checkout", "-b", "feature"]);
-    git(&member_b, &["push", "-u", "origin", "feature"]);
-    // The window's project is the container; the members are attached to it.
-    f.workspace.other_roots.lock().extend([member_a.clone(), member_b.clone()]);
-
-    f.install(&official("git-toolbox"));
-    let item = |host: &PluginHost| {
-        host.status_items().into_iter().find(|(p, id, _)| p == "openidea.git-toolbox" && id == "branch")
-    };
-    let now = Instant::now();
-    let focus = |path: &Path| {
-        f.host
-            .post_events(Some("main"), vec![WorkbenchEvent::EditorFocused(Some(path.to_string_lossy().into_owned()))]);
-        f.host.flush_events_at(now + Duration::from_secs(3));
-        f.host.wait_events(Duration::from_secs(10));
-    };
-    // Focusing a file of member `a` shows that member's branch: the window's
-    // project is the container, which is no repository.
-    focus(&member_a.join("seed.txt"));
-    assert_eq!(item(&f.host).map(|(_, _, i)| i.text), Some("main".into()));
-    // Fetch Now fetches the shown member; the container is not a repository.
-    f.run("openidea.git-toolbox", "fetch", None).unwrap();
-    let fetched = stored(&f, "openidea.git-toolbox");
-    assert!(
-        fetched.iter().any(|(key, _)| key == &format!("last-fetch:{}", to_ipc(&member_a))),
-        "{member_a:?}: {fetched:?}"
-    );
-    assert_eq!(fetched.iter().filter(|(key, _)| key.starts_with("last-fetch:")).count(), 1, "{fetched:?}");
-    // Switching to the other member follows it.
-    focus(&member_b.join("seed.txt"));
-    assert_eq!(item(&f.host).map(|(_, _, i)| i.text), Some("feature".into()));
-
-    // Idle: reclaimed; the schedule then wakes it to fetch every member (the
-    // container is skipped: it has no repository).
-    std::thread::sleep(Duration::from_millis(100));
-    f.host.tick();
-    assert_eq!(item(&f.host).map(|(_, _, i)| i.text), Some("feature".into()), "the item stays while it sleeps");
-    f.take_events();
-    f.host.tick_at(Instant::now() + Duration::from_secs(301));
-    assert!(f.host.wait_events(Duration::from_secs(30)));
-    let fetched = stored(&f, "openidea.git-toolbox");
-    for member in [&member_a, &member_b] {
-        assert!(
-            fetched.iter().any(|(key, _)| key == &format!("last-fetch:{}", to_ipc(member))),
-            "{member:?}: {fetched:?}"
-        );
-    }
-    assert_eq!(item(&f.host).map(|(_, _, i)| i.text), Some("feature".into()));
-}
-
 /// A tiny HTTP server: each request is answered after `delay(n)` (n counts
 /// requests) with `body`. Returns its port and the request bodies it got.
 fn http_server(
@@ -3143,13 +3073,13 @@ fn http_server(
 /// returns `cancelled`, the instance stays); the plugin's own work stays
 /// within the edit-path budget.
 #[test]
-fn official_ai_completion_cancels_superseded_requests() {
+fn ai_completion_cancels_superseded_requests() {
     let f = fixture(Limits::default());
-    f.install(&official("ai-completion"));
+    f.install(&sample("ai-completion"));
     let (port, seen) = http_server(r#"{"choices":[{"text":"a + b\n"}]}"#, |n| {
         if n == 0 { Duration::from_secs(3) } else { Duration::ZERO }
     });
-    f.run("openidea.ai-completion", "set-endpoint", Some(&format!("http://localhost:{port}"))).unwrap();
+    f.run("test.ai-completion", "set-endpoint", Some(&format!("http://localhost:{port}"))).unwrap();
     let doc = ide_plugin::ProviderDocument {
         path: f.project.join("src/a.rs"),
         language: "rust".into(),
@@ -3177,7 +3107,7 @@ fn official_ai_completion_cancels_superseded_requests() {
     assert!(old_took < Duration::from_secs(1), "cancelled, not waited out: {old_took:?}");
     assert_eq!(second.map(|(_, s)| s.insert_text).as_deref(), Some("a + b"));
     eprintln!("inline completion after cancelling the previous request: {took:?}");
-    let info = host.host.info_of("openidea.ai-completion").unwrap();
+    let info = host.host.info_of("test.ai-completion").unwrap();
     assert_eq!((info.stats.crashes, info.stats.activations), (0, 1), "cooperative: same instance");
     assert!(seen.lock()[1].contains("\"prompt\":\"fn add(a: i32, b: i32) -> i32 {\\n    \""), "{:?}", seen.lock());
 
@@ -3196,11 +3126,11 @@ fn official_ai_completion_cancels_superseded_requests() {
 /// Installed with the optional network permission refused (it is not ticked by
 /// default), a suggestion request says so in the window instead of failing silently.
 #[test]
-fn official_ai_completion_explains_a_refused_network_permission() {
+fn ai_completion_explains_a_refused_network_permission() {
     let f = fixture(Limits::default());
-    f.host.install_from_dir(&official("ai-completion"), &Consent::default()).unwrap();
+    f.host.install_from_dir(&sample("ai-completion"), &Consent::default()).unwrap();
     let (port, seen) = http_server(r#"{"choices":[{"text":"a + b\n"}]}"#, |_| Duration::ZERO);
-    f.run("openidea.ai-completion", "set-endpoint", Some(&format!("http://localhost:{port}"))).unwrap();
+    f.run("test.ai-completion", "set-endpoint", Some(&format!("http://localhost:{port}"))).unwrap();
     f.take_events();
     let doc = ide_plugin::ProviderDocument {
         path: f.project.join("src/a.rs"),
@@ -3222,7 +3152,7 @@ fn official_ai_completion_explains_a_refused_network_permission() {
         .collect();
     assert_eq!(notices.len(), 1, "once: {notices:?}");
     assert!(notices[0].contains("Settings › Plugins › AI Completion"), "{notices:?}");
-    assert_eq!(f.status("openidea.ai-completion"), PluginStatus::Active, "not a crash");
+    assert_eq!(f.status("test.ai-completion"), PluginStatus::Active, "not a crash");
 }
 
 /// Checkstyle: a save runs the approved `checkstyle` and publishes
@@ -3230,7 +3160,7 @@ fn official_ai_completion_explains_a_refused_network_permission() {
 /// again cancels the check still running.
 #[cfg(unix)]
 #[test]
-fn official_checkstyle_checks_on_save() {
+fn checkstyle_checks_on_save() {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture(Limits::default());
     let bin = f.plugins_dir.parent().unwrap().join("bin");
@@ -3247,7 +3177,7 @@ fn official_checkstyle_checks_on_save() {
     std::fs::set_permissions(bin.join("checkstyle"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = bin.clone();
     f.host.set_program_path(Arc::new(move || Some(path.clone().into_os_string())));
-    let info = f.install(&official("checkstyle"));
+    let info = f.install(&sample("checkstyle"));
     assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
 
     let java = f.project.join("src/A.java");
@@ -3259,7 +3189,7 @@ fn official_checkstyle_checks_on_save() {
     saved(&f);
     assert!(f.host.wait_events(Duration::from_secs(20)));
     let diagnostics =
-        |f: &Fixture| f.workspace.diagnostics.lock().get(&("openidea.checkstyle".into(), java.clone())).cloned();
+        |f: &Fixture| f.workspace.diagnostics.lock().get(&("test.checkstyle".into(), java.clone())).cloned();
     let d = diagnostics(&f).expect("published");
     assert_eq!((d.len(), d[0].code.as_deref(), d[0].range.start.line), (1, Some("FileTabCharacter"), 1));
 
@@ -3287,170 +3217,47 @@ fn official_checkstyle_checks_on_save() {
     assert!(f.host.wait_events(Duration::from_secs(20)));
     assert!(started.elapsed() < Duration::from_secs(4), "the slow run was killed: {:?}", started.elapsed());
     assert_eq!(diagnostics(&f).map(|d| d.len()), Some(1), "published by the second check");
-    let info = f.host.info_of("openidea.checkstyle").unwrap();
+    let info = f.host.info_of("test.checkstyle").unwrap();
     assert_eq!(info.stats.crashes, 0);
-}
-
-/// License Header: reported when a file opens, fixed through the provider,
-/// and a project scan in a task reports the rest.
-#[test]
-fn official_license_header_reports_fixes_and_scans() {
-    let f = fixture(Limits::default());
-    let info = f.install(&official("license-header"));
-    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
-    let a = f.project.join("src/a.rs");
-    let b = f.project.join("src/b.py");
-    std::fs::write(&a, "fn a() {}\n").unwrap();
-    std::fs::write(&b, "#!/usr/bin/env python3\nprint()\n").unwrap();
-    let diagnostics = |path: &Path| {
-        f.workspace.diagnostics.lock().get(&("openidea.license-header".into(), path.to_path_buf())).cloned()
-    };
-
-    f.host.post_events(Some("main"), vec![WorkbenchEvent::FileOpened(to_ipc(&a))]);
-    f.host.flush_events_at(Instant::now() + Duration::from_secs(3));
-    assert!(f.host.wait_events(Duration::from_secs(20)));
-    let d = diagnostics(&a).expect("published on open");
-    assert_eq!((d.len(), d[0].code.as_deref()), (1, Some("missing-license-header")));
-    assert!(diagnostics(&b).is_none(), "only the opened file");
-
-    let doc = ide_plugin::ProviderDocument {
-        path: b.clone(),
-        language: "python".into(),
-        version: 1,
-        text: std::fs::read_to_string(&b).unwrap(),
-    };
-    let actions = f.host.provide_code_actions(&doc, ide_core::Range::default());
-    assert_eq!(actions.len(), 1, "{actions:?}");
-    let edit = &actions[0].1.edits[0].1[0];
-    assert_eq!(edit.range.start.line, 1, "after the shebang");
-    assert!(
-        edit.new_text.starts_with("# Copyright (c) 20")
-            && edit.new_text.contains("# SPDX-License-Identifier: Apache-2.0")
-    );
-
-    f.host.run_command("openidea.license-header", "scan", None, f.inv()).unwrap();
-    assert_eq!(diagnostics(&b).map(|d| d.len()), Some(1), "found by the scan");
-    std::fs::write(&a, "// Copyright (c) 2026 X\nfn a() {}\n").unwrap();
-    f.host.post_events(Some("main"), vec![WorkbenchEvent::FileSaved(to_ipc(&a))]);
-    f.host.flush_events_at(Instant::now() + Duration::from_secs(3));
-    assert!(f.host.wait_events(Duration::from_secs(20)));
-    assert_eq!(diagnostics(&a).map(|d| d.len()), Some(0), "cleared once the header is there");
-
-    // Disabling the plugin withdraws the problems it still shows.
-    f.host.set_enabled("openidea.license-header", false).unwrap();
-    assert_eq!(diagnostics(&b).map(|d| d.len()), Some(0), "withdrawn with the plugin");
-}
-
-/// MyBatis Navigator: interface ↔ XML through the providers, on a
-/// real project tree (`find-files`), within the edit-path budget.
-#[test]
-fn official_mybatis_navigates_between_interface_and_xml() {
-    let f = fixture(Limits::default());
-    f.install(&official("mybatis"));
-    let java_path = f.project.join("src/main/java/com/acme/UserMapper.java");
-    let xml_path = f.project.join("src/main/resources/mapper/UserMapper.xml");
-    std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(xml_path.parent().unwrap()).unwrap();
-    let java = "package com.acme;\n\npublic interface UserMapper {\n    User findById(long id);\n}\n";
-    let xml = "<mapper namespace=\"com.acme.UserMapper\">\n  <select id=\"findById\">select 1</select>\n</mapper>\n";
-    std::fs::write(&java_path, java).unwrap();
-    std::fs::write(&xml_path, xml).unwrap();
-    // Noise: other mappers, some large, that the lookup must not read one by one.
-    let filler = "  <select id=\"q\">select 1</select>\n".repeat(3000);
-    for i in 0..600 {
-        let body = if i % 50 == 0 { filler.as_str() } else { "" };
-        let other = format!("<mapper namespace=\"com.acme.Other{i}\">\n{body}</mapper>\n");
-        std::fs::write(f.project.join(format!("src/f{i}.xml")), other).unwrap();
-    }
-    let doc = |path: &Path, language: &str, text: &str| ide_plugin::ProviderDocument {
-        path: path.to_path_buf(),
-        language: language.into(),
-        version: 1,
-        text: text.into(),
-    };
-    let jdoc = doc(&java_path, "java", java);
-    // The first call searches the XML files; on a slow machine that can run past the
-    // edit-path budget, so the answer is dropped and calls queued behind it are
-    // skipped. The editor asks again; so does this.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let markers = loop {
-        let markers = f.host.provide_line_markers(&jdoc);
-        if !markers.is_empty() || Instant::now() > deadline {
-            break markers;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(markers.len(), 1, "{markers:?}");
-    let target = markers[0].1.target.clone().unwrap();
-    assert_eq!((target.path, target.range.start), (xml_path.clone(), ide_core::Pos::new(1, 14)));
-
-    let xdoc = doc(&xml_path, "xml", xml);
-    // Reads the interface from disk: on a slow machine that too can run past the budget.
-    let mut to_java = Vec::new();
-    assert!(eventually(|| {
-        to_java = f.host.provide_definition(&xdoc, ide_core::Pos::new(1, 16));
-        !to_java.is_empty()
-    }));
-    assert_eq!(
-        to_java.iter().map(|l| (l.path.clone(), l.range.start)).collect::<Vec<_>>(),
-        [(java_path.clone(), ide_core::Pos::new(3, 9))]
-    );
-    assert!(
-        f.host.provide_definition(&doc(&f.project.join("src/a.rs"), "rust", ""), ide_core::Pos::new(0, 0)).is_empty(),
-        "not its language"
-    );
-
-    // Warm (lookup cached): well inside the edit-path budget.
-    let slow = f.host.info_of("openidea.mybatis").unwrap().stats.slow_calls;
-    let mut times = Vec::new();
-    for _ in 0..20 {
-        let started = Instant::now();
-        assert_eq!(f.host.provide_line_markers(&jdoc).len(), 1);
-        times.push(started.elapsed());
-    }
-    times.sort();
-    eprintln!("mybatis line markers p95: {:?}", times[18]);
-    assert!(times[18] < Duration::from_millis(50), "{times:?}");
-    assert_eq!(f.host.info_of("openidea.mybatis").unwrap().stats.slow_calls, slow);
 }
 
 /// CSV Editor: a custom editor renders the document as a table (the
 /// rows asked for), and edits the document itself — versioned, so a text edit
 /// made meanwhile is never overwritten.
 #[test]
-fn official_csv_editor_edits_the_shared_document() {
+fn csv_editor_edits_the_shared_document() {
     let f = fixture(Limits::default());
-    let info = f.install(&official("csv-editor"));
+    let info = f.install(&sample("csv-editor"));
     assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
     std::fs::write(f.project.join("people.csv"), "name,city\nAda,London\nBob,Oslo\n").unwrap();
     let editor = f.workspace.open("people.csv", &[]);
     let inv = Invocation { editor: Some(editor.clone()), ..f.inv() };
     let viewport = Some(ide_plugin::Viewport { first_row: 1, rows: 10 });
-    let view = f.host.render_view("openidea.csv-editor", "table", viewport, inv.clone()).unwrap();
+    let view = f.host.render_view("test.csv-editor", "table", viewport, inv.clone()).unwrap();
     let ide_plugin::ViewBody::Table(t) = &view.body else { panic!("{view:?}") };
     assert_eq!((t.columns.clone(), t.total_rows, t.first_row), (vec!["name".to_owned(), "city".into()], 2, 1));
     assert_eq!(t.rows, [vec!["Bob".to_owned(), "Oslo".into()]]);
     assert_eq!(view.status.as_deref(), Some("2 rows × 2 columns, delimiter ','"));
 
     let cell = ide_plugin::ViewEvent::Cell { row: 0, column: 1, value: "Paris, FR".into() };
-    f.host.view_event("openidea.csv-editor", "table", cell, inv.clone()).unwrap();
+    f.host.view_event("test.csv-editor", "table", cell, inv.clone()).unwrap();
     assert_eq!(f.workspace.text("people.csv"), "name,city\nAda,\"Paris, FR\"\nBob,Oslo\n");
 
     // Add Row appends, also on wasm32 (where its row index used to wrap to the header).
     let add = ide_plugin::ViewEvent::Button { id: "add-row".into() };
-    f.host.view_event("openidea.csv-editor", "table", add, inv.clone()).unwrap();
+    f.host.view_event("test.csv-editor", "table", add, inv.clone()).unwrap();
     assert_eq!(f.workspace.text("people.csv"), "name,city\nAda,\"Paris, FR\"\nBob,Oslo\n,\n");
 
     // Settings: without a header row every record is a row.
     let mut values = serde_json::Map::new();
     values.insert("firstRowIsHeader".into(), serde_json::Value::Bool(false));
-    f.workspace.settings.lock().insert("openidea.csv-editor".into(), values);
-    let view = f.host.render_view("openidea.csv-editor", "table", None, inv.clone()).unwrap();
+    f.workspace.settings.lock().insert("test.csv-editor".into(), values);
+    let view = f.host.render_view("test.csv-editor", "table", None, inv.clone()).unwrap();
     let ide_plugin::ViewBody::Table(t) = &view.body else { panic!("{view:?}") };
     assert_eq!((t.columns[0].as_str(), t.total_rows), ("Column 1", 4));
 
     // Undeclared views are refused before any code runs.
-    let err = f.host.render_view("openidea.csv-editor", "other", None, inv).unwrap_err();
+    let err = f.host.render_view("test.csv-editor", "other", None, inv).unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::NotFound);
 }
 
@@ -3705,34 +3512,6 @@ fn sortable_plugin_table_round_trips_sort_events() {
     let t = sort(&f, true);
     assert_eq!(t.sort, Some(ide_plugin::TableSort { column: 1, descending: true }));
     assert_eq!(t.rows.iter().map(|r| r[1].clone()).collect::<Vec<_>>(), ["20", "12", "9", "3"]);
-}
-
-/// Regex Tester: an `html` body its script talks to; the plugin answers in
-/// view messages, in UTF-16 offsets.
-#[test]
-fn official_regex_tester_answers_its_page() {
-    let f = fixture(Limits::default());
-    let info = f.install(&official("regex-tester"));
-    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
-    let view = f.host.render_view("openidea.regex-tester", "regex", None, f.inv()).unwrap();
-    let ide_plugin::ViewBody::Html(page) = &view.body else { panic!("{view:?}") };
-    assert!(page.contains("openidea.postMessage") && page.contains(r#"{"flags":"m"}"#));
-
-    f.take_events();
-    let run = serde_json::json!({ "op": "run", "seq": 3, "pattern": r"(\d+)", "flags": "", "text": "é 12 345" });
-    let event = ide_plugin::ViewEvent::Message { text: run.to_string() };
-    f.host.view_event("openidea.regex-tester", "regex", event, f.inv()).unwrap();
-    let reply = f
-        .take_events()
-        .into_iter()
-        .find_map(|(_, e)| match e {
-            PluginEvent::ViewMessage { view, message, .. } if view == "regex" => Some(message),
-            _ => None,
-        })
-        .expect("a reply");
-    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
-    assert_eq!((reply["seq"].clone(), reply["count"].clone()), (serde_json::json!(3), serde_json::json!(2)));
-    assert_eq!(reply["matches"][0]["groups"][0], serde_json::json!([2, 4]));
 }
 
 #[test]
@@ -4085,6 +3864,47 @@ fn run_and_answer(
 }
 
 #[test]
+fn pick_at_fixture_anchors_the_prompt_and_returns_the_chosen_key() {
+    use ide_plugin::{PickAnchor, PickItem, Prompt};
+    let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+    let info = f.install(&sample("pick-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let (result, prompt) = std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run("test.pick-at", "pick-at", Some("C:/work/a.txt")));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (client, prompt_id, prompt) = loop {
+            let asked = f.take_events().into_iter().find_map(|(client, e)| match e {
+                PluginEvent::PromptRequested { prompt_id, prompt, .. } => Some((client, prompt_id, prompt)),
+                _ => None,
+            });
+            if let Some(asked) = asked {
+                break asked;
+            }
+            assert!(Instant::now() < deadline && !running.is_finished(), "the command never asked");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(client.as_deref(), Some("main"));
+        assert!(f.host.answer_prompt(&prompt_id, Some(vec!["b".into()])));
+        (running.join().unwrap(), prompt)
+    });
+
+    assert_eq!(
+        prompt,
+        Prompt::QuickPick {
+            title: "Choose".into(),
+            items: vec![
+                PickItem { key: "a".into(), label: "Alpha".into(), description: Some("first".into()) },
+                PickItem { key: "b".into(), label: "Beta".into(), description: None },
+            ],
+            multiple: false,
+            anchor: Some(PickAnchor { path: "C:/work/a.txt".into(), line: 2 }),
+        }
+    );
+    assert_eq!(result.unwrap().as_deref(), Some("C:/work/a.txt:b"));
+}
+
+#[test]
 fn commands_ask_the_user_and_reveal_their_views() {
     use ide_plugin::{PickItem, Prompt};
     let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
@@ -4099,7 +3919,7 @@ fn commands_ask_the_user_and_reveal_their_views() {
         PickItem { key: "b".into(), label: "Beta".into(), description: None },
         PickItem { key: "c".into(), label: "Gamma".into(), description: None },
     ];
-    assert_eq!(prompt, Prompt::QuickPick { title: "Pick".into(), items, multiple: false });
+    assert_eq!(prompt, Prompt::QuickPick { title: "Pick".into(), items, multiple: false, anchor: None });
 
     let (result, prompt) = run_and_answer(&f, "pick-many", None, Some(&["a", "c"]), none);
     assert_eq!(result.unwrap().as_deref(), Some("a,c"));
@@ -4598,77 +4418,6 @@ fn listing_while_projects_change_does_not_deadlock() {
     }
 }
 
-/// A copy of the official plugin at `src` in `dir`, with a stand-in for its
-/// built page (`web/` is built by plugins/build.sh, not checked in; build.sh
-/// checks what the build produces): an entry loading a script and a font by
-/// relative URL.
-fn with_stand_in_page(src: &Path, dir: &Path) -> PathBuf {
-    let pkg = dir.join(src.file_name().unwrap());
-    std::fs::create_dir_all(&pkg).unwrap();
-    for entry in std::fs::read_dir(src).unwrap().flatten() {
-        let name = entry.file_name();
-        if ["web", "web-src", "web.sources", "target"].iter().any(|n| name == *n) {
-            continue;
-        }
-        let to = pkg.join(&name);
-        if entry.path().is_dir() {
-            copy_dir(&entry.path(), &to)
-        } else {
-            std::fs::copy(entry.path(), to).map(|_| ()).unwrap()
-        }
-    }
-    std::fs::create_dir_all(pkg.join("web/assets")).unwrap();
-    std::fs::create_dir_all(pkg.join("web/fonts/Virgil")).unwrap();
-    std::fs::write(
-        pkg.join("web/index.html"),
-        r#"<!doctype html><html><head><script type="module" src="./assets/index.js"></script></head></html>"#,
-    )
-    .unwrap();
-    std::fs::write(pkg.join("web/assets/index.js"), "export {};").unwrap();
-    std::fs::write(pkg.join("web/fonts/Virgil/Virgil-Regular.woff2"), b"wOF2").unwrap();
-    pkg
-}
-
-/// Graphviz: a web view with code. What the page reports about the graph
-/// becomes the previewed file's problems.
-#[test]
-fn official_graphviz_turns_its_pages_reports_into_problems() {
-    let tmp = tempfile::tempdir().unwrap();
-    let f = fixture(Limits::default());
-    let info = f.install(&with_stand_in_page(&official("graphviz"), tmp.path()));
-    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
-    assert_eq!(f.host.ui_items("customEditors")[0].decl["layout"], "split");
-    assert!(f.host.languages().iter().any(|l| l.id.as_str() == "dot"));
-    assert_eq!(f.host.assets("openidea.graphviz", "fileIcon/graphviz/").unwrap().len(), 2);
-    let page = f.host.web_page("openidea.graphviz", "preview").unwrap();
-    let (rev, entry) = page.path.strip_prefix("openidea.graphviz/").unwrap().split_once('/').unwrap();
-    assert_eq!(entry, "web/index.html");
-    let html = f.host.web_file("openidea.graphviz", &format!("{rev}/{entry}")).unwrap();
-    let html = String::from_utf8(html.bytes).unwrap();
-    // Relative URLs only: the page is served from the package.
-    let script = html.split("src=\"").nth(1).unwrap().split('"').next().unwrap();
-    assert!(script.starts_with("./assets/"), "{script}");
-    assert!(f.host.web_file("openidea.graphviz", &format!("{rev}/web/{}", &script[2..])).is_ok());
-    let font = f.host.web_file("openidea.graphviz", &format!("{rev}/web/fonts/Virgil/Virgil-Regular.woff2")).unwrap();
-    assert_eq!(font.mime, "font/woff2");
-
-    std::fs::write(f.project.join("flow.dot"), "digraph {\n  a -> \n}\n").unwrap();
-    let editor = f.workspace.open("flow.dot", &[]);
-    let inv = Invocation { editor: Some(editor), ..f.inv() };
-    let report =
-        r#"{"op":"problems","items":[{"line":3,"message":"syntax error in line 3 near '}'","level":"error"}]}"#;
-    let event = ide_plugin::ViewEvent::Message { text: report.into() };
-    f.host.view_event("openidea.graphviz", "preview", event, inv.clone()).unwrap();
-    let path = f.project.join("flow.dot");
-    let problems =
-        |f: &Fixture| f.workspace.diagnostics.lock().get(&("openidea.graphviz".into(), path.clone())).cloned();
-    let d = problems(&f).expect("published");
-    assert_eq!((d.len(), d[0].range.start.line), (1, 2));
-    let cleared = ide_plugin::ViewEvent::Message { text: r#"{"op":"problems","items":[]}"#.into() };
-    f.host.view_event("openidea.graphviz", "preview", cleared, inv).unwrap();
-    assert_eq!(problems(&f).map(|d| d.len()), Some(0));
-}
-
 /// Zips `dir` as an archiver does: the folder itself at the top, plus macOS metadata.
 fn zip_folder(dir: &Path, out: &Path) {
     use std::io::Write;
@@ -4789,10 +4538,10 @@ fn uninstalling_deletes_the_plugins_secrets() {
     let f = fixture(Limits::default());
     let keychain = Arc::new(Keychain::default());
     f.host.set_secret_store(keychain.clone());
-    f.install(&official("ai-completion"));
-    f.host.set_secret("openidea.ai-completion", "api-key", Some("sk-test")).unwrap();
-    assert!(keychain.get("openidea.ai-completion", "api-key").is_some());
-    f.host.uninstall("openidea.ai-completion").unwrap();
+    f.install(&sample("ai-completion"));
+    f.host.set_secret("test.ai-completion", "api-key", Some("sk-test")).unwrap();
+    assert!(keychain.get("test.ai-completion", "api-key").is_some());
+    f.host.uninstall("test.ai-completion").unwrap();
     assert!(keychain.0.lock().is_empty(), "{:?}", keychain.0.lock().keys().collect::<Vec<_>>());
 }
 
@@ -5987,7 +5736,12 @@ fn project_lookup_works_in_commands_and_provider_calls_without_an_invocation_pro
         None
     );
     let doc = ide_plugin::ProviderDocument { path, language: "text".into(), version: 1, text: "one".into() };
-    let hovers = f.host.provide_hover(&doc, ide_core::Pos::new(0, 0));
+    // The hover resolves the project on the host: on a slow runner that can run past the budget.
+    let mut hovers = Vec::new();
+    assert!(eventually(|| {
+        hovers = f.host.provide_hover(&doc, ide_core::Pos::new(0, 0));
+        !hovers.is_empty()
+    }));
     assert_eq!(hovers.len(), 1);
     assert_eq!(hovers[0].markdown, to_ipc(&f.project));
     let nested = f.project.join("nested");
@@ -6037,6 +5791,42 @@ fn view_messages_accept_multi_megabyte_snapshots_and_cap_at_8_mib() {
     let err =
         f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: too_large }, f.inv()).unwrap_err();
     assert!(err.message.contains("limited to"), "{}", err.message);
+}
+
+/// `post-message` 来自窗口的命令或事件时，消息只进那个窗口（与 `open-terminal`、
+/// `reveal`、`set-badge` 一致）；没有调用窗口时（激活、后台任务）保持广播。
+#[test]
+fn view_message_follows_the_invoking_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("jobs"));
+    f.take_events();
+
+    // 从窗口 `main` 的命令里推送：事件的目标是 `main`，不再广播
+    f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "waiting".into() }, f.inv()).unwrap();
+    let events = f.take_events();
+    let hit = events
+        .iter()
+        .find(|(_, e)| matches!(e, PluginEvent::ViewMessage { view, .. } if view == "jobs"))
+        .expect("the view message is emitted");
+    assert_eq!(hit.0.as_deref(), Some("main"), "{events:?}");
+
+    // 没有窗口上下文（激活、后台任务）：仍是广播
+    let background = Invocation {
+        command_chain: Vec::new(),
+        client: None,
+        workspace_root: Some(f.project.clone()),
+        editor: None,
+        selected_paths: Vec::new(),
+        global_settings: false,
+        git_action: None,
+    };
+    f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "tick".into() }, background).unwrap();
+    let events = f.take_events();
+    let hit = events
+        .iter()
+        .find(|(_, e)| matches!(e, PluginEvent::ViewMessage { view, .. } if view == "jobs"))
+        .expect("the background view message is emitted");
+    assert_eq!(hit.0, None, "{events:?}");
 }
 
 #[test]
@@ -6456,8 +6246,8 @@ fn marker_providers_preserve_names_and_package_paths() {
         version: 1,
         text: "marker-icons\nordinary\ncustom\nlegacy".into(),
     };
-    assert!(eventually(|| f.host.provide_line_markers(&doc).len() == 4));
-    let markers = f.host.provide_line_markers(&doc);
+    assert!(eventually(|| f.host.provide_line_markers(&doc).0.len() == 4));
+    let markers = f.host.provide_line_markers(&doc).0;
     assert_eq!(
         markers.iter().map(|(_, m)| m.icon.as_deref().unwrap()).collect::<Vec<_>>(),
         ["run", "database", "icons/very-long-resource-marker-icon.svg", "overriding"]
@@ -6761,6 +6551,38 @@ fn api14_denies_new_privileges_and_requires_an_invoking_window() {
     assert!(f.run("api14", "undeclared-secret", Some("value")).unwrap_err().contains("undeclared"));
     f.run("api14", "delete-secret", None).unwrap();
     assert_eq!(f.host.declared_secret("api14", "token"), None);
+}
+
+#[test]
+fn remote_secret_requests_need_an_enabled_plugin_with_the_secrets_grant() {
+    use ide_host::plugins::remote_host::{AuthOperation, AuthRequest, SecretWrite};
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    f.host.set_capability("api14", "secrets", true).unwrap();
+    f.run("api14", "secret", Some("stored")).unwrap();
+    let write = |value: &str| {
+        f.host.remote_secret_write(SecretWrite {
+            plugin: "api14".into(),
+            name: "token".into(),
+            value: Some(value.into()),
+        })
+    };
+    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
+
+    f.host.set_capability("api14", "secrets", false).unwrap();
+    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert!(write("other").is_err());
+
+    f.host.set_capability("api14", "secrets", true).unwrap();
+    f.host.set_enabled("api14", false).unwrap();
+    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert!(write("other").is_err());
+    let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into() } };
+    assert!(f.host.remote_auth("main", begin).is_err());
+
+    f.host.set_enabled("api14", true).unwrap();
+    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
+    assert_eq!(f.host.declared_secret("missing", "token"), None);
 }
 
 /// `net.fetch-stream`: the body is read as it arrives, so a plugin gets the
@@ -7430,6 +7252,45 @@ fn api14_ipc_echo_checks_the_grant_in_the_wasm_binding() {
     assert!(f.run("api14", "ipc", path.to_str()).unwrap_err().contains("not granted"));
 }
 
+/// A helper that accepts the connection and then never answers: the read waits as long as the
+/// call's budget allows and returns empty to the guest, instead of running into the deadline and
+/// trapping the instance (which would count as a crash and eventually fail the plugin).
+#[cfg(unix)]
+#[test]
+fn ipc_read_from_a_stalled_peer_returns_to_the_guest_without_a_crash() {
+    let f = fixture(Limits {
+        timeout: Duration::from_millis(600),
+        max_failures: 3,
+        restart_backoff: Duration::ZERO,
+        ..Limits::default()
+    });
+    let pkg = f._tmp.path().join("api14-stalled-ipc");
+    copy_dir(&sample("api14"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("ipc:$TMPDIR/api14-*", &format!("ipc:{}", f._tmp.path().join("*.sock").display()));
+    std::fs::write(manifest, text).unwrap();
+    f.install(&pkg);
+    let path = f._tmp.path().join("stalled.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let keep = held.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            keep.lock().push(stream);
+        }
+    });
+    // The fixture reads with a 2 s timeout, longer than the whole call may take.
+    for _ in 0..4 {
+        assert_eq!(f.run("api14", "ipc", path.to_str()).unwrap().as_deref(), Some(""));
+    }
+    let info = f.host.info_of("api14").unwrap();
+    assert_eq!(info.status, PluginStatus::Active);
+    assert_eq!(info.stats.crashes, 0);
+    assert_eq!(held.lock().len(), 4);
+}
+
 #[test]
 fn api14_oauth_wait_excludes_the_call_budget_and_closes_after_redirect() {
     use std::io::{Read, Write};
@@ -7741,6 +7602,99 @@ fn styled_decorations_carry_normalized_colors() {
         ]
     );
     f.run("decorations", "clear", None).unwrap();
+}
+
+/// API 1.21: a missing `project.read` grant is an error the plugin can handle, not a trap.
+#[test]
+fn ungranted_actionable_decoration_is_denied_not_trapped() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("decorations-no-project-read");
+    copy_dir(&sample("decorations"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("required = [\"project.read\"]", "required = []");
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let err = f.host.run_command("decorations", "actionable", Some("src/notes.txt"), f.inv()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err:?}");
+    assert!(err.message.contains("project.read"), "{err:?}");
+    let info = f.host.info_of("decorations").unwrap();
+    assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
+    assert_eq!(info.stats.errors, 0, "a missing grant is not the plugin failing");
+}
+
+/// API 1.21: with the grant the actionable set reaches storage and `DecorationsChanged`
+/// carries the actions, each naming a command the plugin declares.
+#[test]
+fn actionable_decorations_reach_storage_and_carry_actions() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.take_events();
+    f.run("decorations", "actionable", Some("src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let set = &sets["decorations"][0];
+    assert_eq!((set.set_id.as_str(), set.tree), ("example", false));
+    assert_eq!(set.items.len(), 1);
+    assert_eq!(set.items[0].actions.len(), 1);
+    let action = &set.items[0].actions[0];
+    assert_eq!((action.label.as_str(), action.command.as_str()), ("Continue", "continue"));
+    assert_eq!(action.argument.as_deref(), Some("more"));
+    let carried = f
+        .take_events()
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            PluginEvent::DecorationsChanged { plugin_id, sets } if plugin_id == "decorations" => Some(sets),
+            _ => None,
+        })
+        .expect("DecorationsChanged emitted");
+    assert_eq!(carried[0].items[0].actions[0].command, "continue");
+}
+
+/// API 1.21: an action whose command the plugin does not declare fails the whole call.
+#[test]
+fn actionable_decoration_with_undeclared_command_fails() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    let err = f.run("decorations", "actionable-bad", Some("undeclared src/notes.txt")).unwrap_err();
+    assert!(err.contains("no-such-command"), "{err}");
+    assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "nothing is stored");
+}
+
+/// API 1.21: action bounds (count, label, tooltip, argument) fail the whole call and change nothing.
+#[test]
+fn actionable_decoration_bounds_are_enforced() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    for (mode, needle) in [
+        ("five", "4 actions"),
+        ("empty-label", "label"),
+        ("big-label", "label"),
+        ("control-label", "label"),
+        ("big-tooltip", "tooltip"),
+        ("big-arg", "argument"),
+    ] {
+        let err = f.run("decorations", "actionable-bad", Some(&format!("{mode} src/notes.txt"))).unwrap_err();
+        assert!(err.contains(needle), "{mode}: {err}");
+        assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "{mode}: nothing is stored");
+    }
+}
+
+/// API 1.21: a pre-1.21 `engines.openidea` is refused by `require_api`, not trapped.
+#[test]
+fn actionable_decoration_requires_api_1_21() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("decorations-117");
+    copy_dir(&sample("decorations"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("engines.openidea = \"^1.21\"", "engines.openidea = \"^1.17\"");
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let err = f.run("decorations", "actionable", Some("src/notes.txt")).unwrap_err();
+    assert!(err.contains("set engines.openidea"), "{err}");
+    assert!(err.contains("1.21"), "{err}");
+    let info = f.host.info_of("decorations").unwrap();
+    assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
 }
 
 // ─── Project window groups ────────────────────────────────────────────────────
@@ -8533,4 +8487,267 @@ web = "clone/index.html"
     .unwrap();
     let err = f.host.install_from_dir(&old, &Consent::all()).unwrap_err();
     assert!(err.message.contains("new in plugin API 1.21"), "{}", err.message);
+}
+
+#[test]
+fn custom_editor_toolbar_installs_and_validates_manifest() {
+    let f = fixture(Limits::default());
+    let sample = repo().join("crates/ide-plugin/tests/fixtures/custom-editor-toolbar");
+    let info = f.install(&sample);
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let menus: Vec<_> =
+        f.host.ui_items("menus").into_iter().filter(|i| i.plugin_id == "custom-editor-toolbar").collect();
+    let keys: Vec<_> = menus.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec![
+            "customEditor.toolbar/statement/run",
+            "customEditor.toolbar/statement/submit",
+            "customEditor.toolbar/statement/inspect",
+        ]
+    );
+    assert_eq!(menus[0].decl["view"], "statement");
+    assert_eq!(menus[2].decl["when"], "editorLang == python");
+    assert!(
+        f.host
+            .assets("custom-editor-toolbar", "commandIcon/run")
+            .unwrap()
+            .iter()
+            .any(|(id, svg)| id == "commandIcon/run" && svg.contains("<svg"))
+    );
+
+    // Running a toolbar command receives the active editor context.
+    std::fs::write(f.project.join("two_sum.problem.py"), "def solve():\n    return 42\n").unwrap();
+    let editor = f.workspace.open("two_sum.problem.py", &[(0, 0, 0, 0)]);
+    let out = f.run_in(&editor, "custom-editor-toolbar", "run").unwrap();
+    assert_eq!(out.as_deref(), Some(format!("run:{}:2", to_ipc(&f.project.join("two_sum.problem.py"))).as_str()));
+
+    // Install-time validation rejects tab layout, missing/unknown view, unknown command, and older engines.
+    let invalid = |name: &str, api: &str, layout: &str, menu_block: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join(name);
+        std::fs::create_dir_all(pkg.join("web")).unwrap();
+        std::fs::write(pkg.join("web/index.html"), "<!doctype html><p>ok</p>").unwrap();
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            format!(
+                "id = \"toolbar-{name}\"\nname = \"Toolbar\"\nversion = \"1.0.0\"\nengines.openidea = \"{api}\"\n\
+                 [[contributes.commands]]\nid = \"run\"\ntitle = \"Run\"\n\
+                 [[contributes.customEditors]]\nid = \"statement\"\ntitle = \"Statement\"\npatterns = [\"*.p\"]\nlayout = \"{layout}\"\nweb = \"web/index.html\"\n\
+                 [[contributes.menus]]\n{menu_block}\n"
+            ),
+        )
+        .unwrap();
+        f.host.install_from_dir(&pkg, &Consent::all()).unwrap_err().message
+    };
+
+    assert!(
+        invalid("old", "^1.20", "split", "menu = \"customEditor.toolbar\"\nview = \"statement\"\ncommand = \"run\"")
+            .contains("1.21")
+    );
+    assert!(
+        invalid("tab", "^1.21", "tab", "menu = \"customEditor.toolbar\"\nview = \"statement\"\ncommand = \"run\"")
+            .contains("layout = \"tab\"")
+    );
+    assert!(
+        invalid("no-view", "^1.21", "split", "menu = \"customEditor.toolbar\"\ncommand = \"run\"")
+            .contains("needs `view`")
+    );
+    assert!(
+        invalid("bad-view", "^1.21", "split", "menu = \"customEditor.toolbar\"\nview = \"nope\"\ncommand = \"run\"")
+            .contains("[[contributes.customEditors]]")
+    );
+    assert!(
+        invalid(
+            "bad-cmd",
+            "^1.21",
+            "split",
+            "menu = \"customEditor.toolbar\"\nview = \"statement\"\ncommand = \"nope\""
+        )
+        .contains("[[contributes.commands]]")
+    );
+}
+
+/// `misbehave` as `id`, a `line-markers` provider for `text`; with `spin`, also its `spin`
+/// command, which keeps its instance busy until cancelled.
+fn install_marker_provider(f: &Fixture, tmp: &Path, id: &str, spin: bool) {
+    let pkg = tmp.join(id);
+    copy_dir(&misbehave_pkg(), &pkg);
+    let command = if spin { "[[contributes.commands]]\nid = \"spin\"\ntitle = \"spin\"\n" } else { "" };
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        format!(
+            "id = \"{id}\"\nname = \"{id}\"\nversion = \"0.0.1\"\nengines.openidea = \"^1.0\"\n\
+             wasm = \"dist/plugin.wasm\"\nactivation = [\"on-language:text\"]\n{command}\
+             [[contributes.providers]]\nkinds = [\"line-markers\"]\nlanguages = [\"text\"]\n"
+        ),
+    )
+    .unwrap();
+    f.install(&pkg);
+}
+
+fn markers_doc(f: &Fixture) -> ide_plugin::ProviderDocument {
+    ide_plugin::ProviderDocument {
+        path: f.project.join("markers.txt"),
+        language: "text".into(),
+        version: 1,
+        text: "marker-icons\nordinary\ncustom\nlegacy".into(),
+    }
+}
+
+/// A call dropped by the edit-path budget is reported by plugin, not answered as "no markers";
+/// a disabled plugin is not asked, so it is not reported.
+#[test]
+fn line_markers_report_the_plugins_too_late_to_answer() {
+    let f = fixture(Limits { edit_soft: Duration::ZERO, ..Limits::default() });
+    let tmp = tempfile::tempdir().unwrap();
+    install_marker_provider(&f, tmp.path(), "late-a", false);
+    install_marker_provider(&f, tmp.path(), "late-b", false);
+    let (markers, mut late) = f.host.provide_line_markers(&markers_doc(&f));
+    late.sort();
+    assert!(markers.is_empty());
+    assert_eq!(late, ["late-a", "late-b"]);
+    f.host.set_enabled("late-a", false).unwrap();
+    assert_eq!(f.host.provide_line_markers(&markers_doc(&f)), (Vec::new(), vec!["late-b".to_owned()]));
+}
+
+/// A call queued behind a busy instance past the budget is reported as late; the plugins that
+/// answered in time keep their markers.
+#[test]
+fn line_markers_too_late_from_one_provider_keep_the_others() {
+    // A budget no runner misses, so only the call queued behind `spin` is late.
+    let f = fixture(Limits {
+        edit_soft: Duration::from_secs(1),
+        edit_hard: Duration::from_secs(30),
+        timeout: Duration::from_secs(60),
+        fuel: u64::MAX,
+        ..Limits::default()
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    install_marker_provider(&f, tmp.path(), "busy", true);
+    install_marker_provider(&f, tmp.path(), "on-time", false);
+    let doc = markers_doc(&f);
+    assert!(eventually(|| f.host.provide_line_markers(&doc).0.len() == 8));
+    std::thread::scope(|scope| {
+        scope.spawn(|| f.run("busy", "spin", None));
+        // Answered in time until `spin` runs; late from then on.
+        let mut answer = (Vec::new(), Vec::new());
+        let late_seen = eventually(|| {
+            answer = f.host.provide_line_markers(&doc);
+            !answer.1.is_empty()
+        });
+        f.host.cancel("busy");
+        assert!(late_seen, "never late: {answer:?}");
+        let (markers, late) = answer;
+        assert_eq!(late, ["busy"]);
+        assert_eq!(markers.len(), 4);
+        assert!(markers.iter().all(|(id, _)| id == "on-time"));
+    });
+}
+
+/// A disabled plugin's languages don't make a save ask for line markers again.
+#[test]
+fn line_marker_languages_leave_out_disabled_plugins() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("markers");
+    copy_dir(&misbehave_pkg(), &pkg);
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        "id = \"markers\"\nname = \"Markers\"\nversion = \"0.0.1\"\nengines.openidea = \"^1.0\"\n\
+         wasm = \"dist/plugin.wasm\"\nactivation = [\"on-language:java\"]\n\
+         [[contributes.providers]]\nkinds = [\"line-markers\"]\nlanguages = [\"java\", \"xml\"]\n\
+         [[contributes.providers]]\nkinds = [\"line-markers\"]\nlanguages = [\"kotlin\"]\n",
+    )
+    .unwrap();
+    f.install(&pkg);
+    assert_eq!(f.host.line_marker_languages_with("xml").len(), 3);
+    f.host.set_enabled("markers", false).unwrap();
+    assert!(f.host.line_marker_languages_with("xml").is_empty());
+}
+
+/// Another plugin's languages don't count: only one plugin declaring both links two files.
+#[test]
+fn line_marker_languages_come_from_the_plugins_covering_the_saved_language() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let install = |id: &str, languages: &str| {
+        let pkg = tmp.path().join(id);
+        copy_dir(&misbehave_pkg(), &pkg);
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{id}\"\nversion = \"0.0.1\"\nengines.openidea = \"^1.0\"\n\
+                 wasm = \"dist/plugin.wasm\"\nactivation = [\"on-language:text\"]\n\
+                 [[contributes.providers]]\nkinds = [\"line-markers\"]\nlanguages = {languages}\n"
+            ),
+        )
+        .unwrap();
+        f.install(&pkg);
+    };
+    install("text-markers", r#"["text"]"#);
+    install("md-markers", r#"["markdown"]"#);
+    // Another plugin's languages don't come along.
+    assert_eq!(f.host.line_marker_languages_with("text"), ["text"]);
+    assert_eq!(f.host.line_marker_languages_with("markdown"), ["markdown"]);
+    assert!(f.host.line_marker_languages_with("java").is_empty());
+    install("any-markers", r#"["*"]"#);
+    // `any-markers` covers every language, so every save reaches its editors.
+    let mut languages = f.host.line_marker_languages_with("text");
+    languages.sort();
+    assert_eq!(languages, ["*", "text"]);
+    assert_eq!(f.host.line_marker_languages_with("java"), ["*"]);
+}
+
+/// API 1.23 (`build.run`, `on-event:build-synced`):
+/// validates API version gating and high-risk grant surfacing through installation.
+#[test]
+fn api23_maven_helper_manifest_points_and_gating() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("maven-api23");
+    copy_dir(&misbehave_pkg(), &pkg);
+
+    // Older engines version (`^1.22`) must reject API 1.23 capabilities and events.
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        r#"
+id = "test.api23"
+name = "API 23"
+version = "0.1.0"
+engines.openidea = "^1.22"
+wasm = "dist/plugin.wasm"
+activation = ["on-event:build-synced"]
+[capabilities]
+required = ["build.run"]
+[capabilities.reasons]
+"build.run" = "Run goals"
+"#,
+    )
+    .unwrap();
+    assert!(f.host.install_from_dir(&pkg, &Consent::all()).is_err());
+
+    // `^1.23` installs cleanly and marks `build.run` high risk.
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        r#"
+id = "test.api23"
+name = "API 23"
+version = "0.1.0"
+engines.openidea = "^1.23"
+wasm = "dist/plugin.wasm"
+activation = ["on-event:build-synced"]
+[capabilities]
+required = ["build.run", "build.read"]
+[capabilities.reasons]
+"build.run" = "Run Maven goals"
+"build.read" = "Read Maven dependencies"
+"#,
+    )
+    .unwrap();
+    let installed = f.install(&pkg);
+    let build_run = installed.capabilities.iter().find(|c| c.id == "build.run").expect("build.run grant");
+    assert!(build_run.granted);
+    assert_eq!(build_run.risk, ide_extension::Risk::High);
 }

@@ -35,6 +35,7 @@ import {
   gradleChildren,
   gradleRoots,
   mavenChildren,
+  mavenGoalConfig,
   mavenRoots,
   mavenPomAtPath,
   gradleProjectKey,
@@ -42,6 +43,7 @@ import {
 import {
   ANALYZER_KIND,
   addProjects,
+  createRunConfig,
   importModuleFromExistingSources,
   linkedByUser,
   linkGradleProjects,
@@ -50,11 +52,13 @@ import {
   unlinkProjects,
   cancelSync,
   loadModel,
+  syncSbt,
   changedOutsideIde,
   noteExternalBuildChange,
   noteIdeSave,
   openAnalyzer,
   resetBuild,
+  runConfig,
   setExpanded,
   setCurrentProject,
   generateSources,
@@ -73,7 +77,12 @@ const SBT_WHEN = "projectOpen && build.sbt";
 /** Build files whose creation / change / removal re-reads the model. */
 const isBuildFile = (path: string) =>
   isGradleBuildInput(path) ||
-  /(?:^|[\\/])(?:pom\.xml|mvnw(?:\.cmd)?|gradlew(?:\.bat)?|build\.sbt|project[\\/]build\.properties)$/.test(path);
+  /(?:^|[\\/])(?:pom\.xml|mvnw(?:\.cmd)?|gradlew(?:\.bat)?|build\.sbt|project[\\/]build\.properties)$/.test(path) ||
+  isSbtDefinition(path);
+
+/** sbt's other build definition files; not the plugin file Metals writes there. */
+const isSbtDefinition = (path: string) =>
+  /(?:^|[\\/])project[\\/][^\\/]+\.(?:sbt|scala)$/.test(path) && !/[\\/]metals\.sbt$/.test(path);
 
 function expandAll(tool: BuildTool) {
   const { model, configs } = useBuild.getState();
@@ -422,6 +431,49 @@ export function activate(): () => void {
         run: () => openExecute("maven"),
       },
       {
+        id: "maven.pluginRun",
+        title: "Run Plugin Maven Goal",
+        category: "Maven",
+        hidden: true,
+        when: MAVEN_WHEN,
+        run: async ({ arg }) => {
+          const req = arg as {
+            pom?: unknown;
+            goals?: unknown;
+            debug?: unknown;
+            name?: unknown;
+            saveConfiguration?: unknown;
+          } | null;
+          if (!req || typeof req.pom !== "string" || !Array.isArray(req.goals)) {
+            throw new Error("Invalid Maven run request");
+          }
+          const goals = req.goals.filter((g): g is string => typeof g === "string" && g.trim().length > 0);
+          if (!goals.length) throw new Error("Maven goals must not be empty");
+          const { model, settings } = useBuild.getState();
+          const maven = model?.maven;
+          const normPom = (p: string) =>
+            p
+              .replace(/\\/g, "/")
+              .replace(/^(\.\/)+/, "")
+              .replace(/\/+$/, "");
+          const wantedPom = normPom(req.pom);
+          const fallbackRoot = useProject.getState().project?.root ?? "";
+          const project = maven?.projects.find((p) => {
+            if (normPom(p.pom) === wantedPom) return true;
+            const base = normPom(p.projectRoot ?? fallbackRoot);
+            return Boolean(base && normPom(`${base}/${p.pom}`) === wantedPom);
+          });
+          if (!maven || !project) throw new Error(`Maven module not found: ${req.pom}`);
+          const config = mavenGoalConfig(project, goals, maven, settings.maven);
+          if (typeof req.name === "string" && req.name.trim()) config.name = req.name.trim();
+          if (req.saveConfiguration === true) {
+            await createRunConfig(config);
+          } else {
+            runConfig(config, req.debug === true ? "debug" : "run");
+          }
+        },
+      },
+      {
         id: "maven.analyzeDependencies",
         title: "Analyze Dependencies…",
         description: "Shows a Maven module's dependency tree, version conflicts and where each library comes from",
@@ -570,12 +622,12 @@ export function activate(): () => void {
       {
         id: "sbt.reload",
         title: "Reload sbt Projects",
-        description: "Re-reads the projects of build.sbt",
+        description: "Evaluates the sbt projects and their source roots",
         category: "sbt",
         icon: "refresh",
         when: SBT_WHEN,
         keywords: ["sbt", "scala", "refresh"],
-        run: () => loadModel(),
+        run: () => syncSbt(),
       },
       {
         id: "sbt.expandAll",

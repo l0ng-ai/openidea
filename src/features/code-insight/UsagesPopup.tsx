@@ -1,10 +1,11 @@
 /**
  * ⌥⌘F7 Show Usages: popup list at the caret with speed search (typing
- * filters), an optional code preview and "Open in Find Window", which moves
+ * filters), an optional code preview and "Open in Find Tool Window", which moves
  * the found usages to the Find Usages tool window.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { create } from "zustand";
+import type { PanelImperativeHandle } from "react-resizable-panels";
 import clsx from "clsx";
 import { EditorState, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
@@ -12,7 +13,19 @@ import { codePreviewExtensions } from "@/editor/api";
 import { disambiguateTitles } from "@/editor/core/model/tabTitles";
 import { basename } from "@/platform/project";
 import { shortcutLabel } from "@/platform/keymap";
-import { Icon, IconButton, List, Popup, Select, Spinner, fileIconName, listNavigate } from "@/ui";
+import {
+  Icon,
+  IconButton,
+  List,
+  Popup,
+  Select,
+  Spinner,
+  SplitGroup,
+  SplitPanel,
+  SplitHandle,
+  fileIconName,
+  listNavigate,
+} from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { openLocation, readFileLines } from "./ipc";
 import {
@@ -26,6 +39,14 @@ import {
   type UsageScope,
 } from "./usages";
 import { UsagePreview } from "./UsagesView";
+import {
+  MAX_COLUMN_WIDTH,
+  SCREEN_PADDING,
+  calcColumnWidths,
+  fitWidth,
+  getPreferredBounds,
+  visibleRowCount,
+} from "./usagesPopupSize";
 import styles from "./UsagesPopup.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -63,7 +84,11 @@ const MIN_HEIGHT = 160;
 function loadUsagesPopupSize(): { w: number; h: number } | null {
   try {
     const saved = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null") as { w?: unknown; h?: unknown } | null;
-    return typeof saved?.w === "number" && typeof saved.h === "number" && Number.isFinite(saved.w + saved.h)
+    return typeof saved?.w === "number" &&
+      typeof saved.h === "number" &&
+      Number.isFinite(saved.w + saved.h) &&
+      saved.w > 0 &&
+      saved.h > 0
       ? { w: Math.max(MIN_WIDTH, saved.w), h: Math.max(MIN_HEIGHT, saved.h) }
       : null;
   } catch {
@@ -111,7 +136,6 @@ function UsagesPopupInner() {
   const preview = useUsagesPopupPreview((s) => s.preview);
   const rowHeight = useRowHeight(ROW);
   const all = useMemo<Usage[]>(() => groups.flatMap((g) => g.usages), [groups]);
-  const filePaths = useMemo(() => [...new Set(groups.map((group) => group.path))], [groups]);
   const directories = useMemo(
     () =>
       disambiguateTitles(
@@ -122,33 +146,216 @@ function UsagesPopupInner() {
   );
   const content = useRef<HTMLDivElement>(null);
   const fileSizer = useRef<HTMLDivElement>(null);
-  // Measure all filenames: virtualized rows and speed search must keep the columns aligned.
-  useLayoutEffect(() => {
-    const host = content.current;
-    const sizer = fileSizer.current;
-    if (!host || !sizer) return;
-    const measure = () => {
-      host.style.setProperty("--usages-file-width", `${Math.ceil(sizer.getBoundingClientRect().width)}px`);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(sizer);
-    return () => {
-      observer.disconnect();
-      host.style.removeProperty("--usages-file-width");
-    };
-  }, [filePaths, directories]);
+  const codeSizer = useRef<HTMLSpanElement>(null);
+  const lineSizer = useRef<HTMLSpanElement>(null);
+  const header = useRef<HTMLDivElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const previewPanel = useRef<PanelImperativeHandle | null>(null);
+  const [previewLineHeight, setPreviewLineHeight] = useState(0);
+  const resizingPreviewHeight = useRef<number | null>(null);
+  const previewResizeFrame = useRef(0);
+  const previewResizeEndFrame = useRef(0);
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(previewResizeFrame.current);
+      cancelAnimationFrame(previewResizeEndFrame.current);
+    },
+    [],
+  );
+  const [previousFocus] = useState(() => document.activeElement as HTMLElement | null);
+  const [savedSize, setSavedSize] = useState(loadUsagesPopupSize);
+  const smartSizing = useRef(!loading || all.length > 0);
+  const popupElement = useRef<HTMLElement | null>(null);
+  const lastSize = useRef<{ w: number; h: number } | null>(null);
+  const manuallyResized = useRef(false);
+  const preferredWidth = useRef(0);
+  const columnWidths = useRef([0, 0, 0]);
+  const [size, setSize] = useState<{ w: number; h: number; preview: number } | null>(null);
   const [filter, setFilter] = useState("");
   const accessOptions = useUsageAccessOptions();
   const items = useMemo(
     () => filterUsages(filterUsageAccess(all, accessOptions), filter),
     [all, filter, accessOptions],
   );
+  const filePaths = useMemo(() => [...new Set(items.map((usage) => usage.path))], [items]);
+  const rowCount = Math.max(1, visibleRowCount(items.length, preview));
+  useEffect(
+    () => () => {
+      const active = document.activeElement;
+      if (
+        previousFocus?.isConnected &&
+        (!active || active === document.body || !active.isConnected || popupElement.current?.contains(active))
+      ) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    },
+    [previousFocus],
+  );
+  useLayoutEffect(
+    () => () => {
+      const bounds = popupElement.current?.getBoundingClientRect();
+      const finalSize = bounds?.width && bounds.height ? { w: bounds.width, h: bounds.height } : lastSize.current;
+      if (finalSize) saveUsagesPopupSize(finalSize);
+    },
+    [],
+  );
+  // Measure all filenames: virtualized rows and speed search must keep the columns aligned.
+  useLayoutEffect(() => {
+    const host = content.current;
+    const sizer = fileSizer.current;
+    if (!host || !sizer) return;
+    const context = document.createElement("canvas").getContext("2d");
+    const measure = () => {
+      const fileWidth = Math.max(
+        columnWidths.current[0]!,
+        Math.min(MAX_COLUMN_WIDTH, Math.ceil(sizer.getBoundingClientRect().width)),
+      );
+      columnWidths.current[0] = fileWidth;
+      const lineWidth = Math.max(
+        columnWidths.current[1]!,
+        Math.min(MAX_COLUMN_WIDTH, Math.ceil(lineSizer.current?.getBoundingClientRect().width ?? 0)),
+      );
+      columnWidths.current[1] = lineWidth;
+      host.style.setProperty("--usages-file-width", `${fileWidth}px`);
+      host.style.setProperty("--usages-line-width", `${lineWidth}px`);
+      const previewElement = host.querySelector<HTMLElement>("[data-usages-preview]");
+      const previewHeight = preview ? 5 * (previewLineHeight || rowHeight) : 0;
+      if (manuallyResized.current) {
+        setSize((previous) =>
+          previous && previous.preview !== previewHeight ? { ...previous, preview: previewHeight } : previous,
+        );
+        return;
+      }
+      if (!context || !codeSizer.current) return;
+      const font = getComputedStyle(codeSizer.current);
+      context.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
+      let codeWidth = 0;
+      // USAGE_TEXT_COL is the last column: setMaxWidth(Integer.MAX_VALUE) lets
+      // it grow past calcMaxWidth's cap, so measure the whole line.
+      for (const usage of items) {
+        codeWidth = Math.max(codeWidth, context.measureText(usage.text.trim()).width);
+      }
+      const caption = header.current?.firstElementChild;
+      const headerStyle = header.current && getComputedStyle(header.current);
+      const actionsStyle = actions.current && getComputedStyle(actions.current);
+      const titleWidth = Array.from(caption?.children ?? []).reduce((sum, el) => sum + el.scrollWidth, 4);
+      const controls = Array.from(actions.current?.children ?? []);
+      const toolbarWidth =
+        controls.reduce((sum, el) => sum + Math.max(el.scrollWidth, el.getBoundingClientRect().width), 0) +
+        Math.max(0, controls.length - 1) * (parseFloat(actionsStyle?.columnGap ?? "0") || 0);
+      const popup = host.parentElement!;
+      popupElement.current = popup;
+      const popupStyle = getComputedStyle(popup);
+      const border = parseFloat(popupStyle.borderLeftWidth) + parseFloat(popupStyle.borderRightWidth) || 0;
+      const headerWidth =
+        titleWidth +
+        toolbarWidth +
+        border +
+        (parseFloat(headerStyle?.paddingLeft ?? "0") || 0) +
+        (parseFloat(headerStyle?.paddingRight ?? "0") || 0) +
+        (parseFloat(headerStyle?.columnGap ?? "0") || 0);
+      const row = host.querySelector<HTMLElement>('[data-testid="usage-row"]');
+      const option = row?.parentElement;
+      const rowStyle = row && getComputedStyle(row);
+      const optionStyle = option && getComputedStyle(option);
+      const inset = option ? option.parentElement!.clientWidth - option.getBoundingClientRect().width : 0;
+      const codeMinWidth = 8 * (parseFloat(rowStyle?.fontSize ?? "0") || 0);
+      const measured = [fileWidth, lineWidth, Math.max(codeWidth, codeMinWidth)];
+      columnWidths.current = calcColumnWidths(columnWidths.current, measured);
+      // calcMaxWidth's width for the last column; it grows with the popup, but a
+      // crop should take it from the filename column first (min width 200).
+      host.style.setProperty("--usages-code-width", `${columnWidths.current[2]!}px`);
+      const remainingColumnsWidth =
+        columnWidths.current[1]! + columnWidths.current[2]! + 2 * (parseFloat(rowStyle?.columnGap ?? "0") || 0);
+      const columnsWidth =
+        fileWidth +
+        remainingColumnsWidth +
+        (parseFloat(optionStyle?.paddingLeft ?? "0") || 0) +
+        (parseFloat(optionStyle?.paddingRight ?? "0") || 0) +
+        inset +
+        border;
+      preferredWidth.current = Math.max(MIN_WIDTH, preferredWidth.current, headerWidth, columnsWidth);
+      if (!loading || all.length > 0) smartSizing.current = true;
+      // AbstractPopup restores both dimensions first; ShowUsagesAction sizes subsequent results.
+      const restoreInitial = !smartSizing.current && savedSize !== null;
+      const w =
+        restoreInitial && savedSize
+          ? fitWidth(savedSize.w, window.innerWidth)
+          : fitWidth(preferredWidth.current, window.innerWidth);
+      // Reflow the existing header before calculating the height of its wrapped controls.
+      popup.style.setProperty("--usages-width", `${Math.max(1, Math.ceil(w))}px`);
+      const bodyStyle = body.current && getComputedStyle(body.current);
+      const chrome =
+        host.getBoundingClientRect().height -
+        (body.current?.getBoundingClientRect().height ?? 0) -
+        (previewElement?.getBoundingClientRect().height ?? 0) +
+        (parseFloat(bodyStyle?.paddingTop ?? "0") || 0) +
+        (parseFloat(bodyStyle?.paddingBottom ?? "0") || 0) +
+        (parseFloat(popupStyle.borderTopWidth) || 0) +
+        (parseFloat(popupStyle.borderBottomWidth) || 0);
+      const available = Math.max(1, window.innerHeight - 2 * SCREEN_PADDING);
+      const padding =
+        (parseFloat(bodyStyle?.paddingTop ?? "0") || 0) + (parseFloat(bodyStyle?.paddingBottom ?? "0") || 0);
+      const fixedHeight = chrome - padding;
+      const bounds = getPreferredBounds({
+        visibleRows: rowCount,
+        modelRows: items.length,
+        rowHeight,
+        minHeight: fixedHeight + previewHeight,
+        rowPadding: padding,
+        availableHeight: available,
+      });
+      let h = Math.max(MIN_HEIGHT, bounds.height);
+      if (preview && savedSize) h = Math.max(h, savedSize.h);
+      if (restoreInitial) h = savedSize.h;
+      const next = { w: Math.max(1, Math.ceil(w)), h: Math.min(available, h), preview: previewHeight };
+      lastSize.current = next;
+      setSize((previous) =>
+        previous?.w === next.w && previous.h === next.h && previous.preview === next.preview ? previous : next,
+      );
+    };
+    measure();
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    observer.observe(sizer);
+    if (codeSizer.current) observer.observe(codeSizer.current);
+    if (lineSizer.current) observer.observe(lineSizer.current);
+    if (header.current) observer.observe(header.current);
+    window.addEventListener("resize", measure);
+    document.fonts?.addEventListener("loadingdone", measure);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", measure);
+      document.fonts?.removeEventListener("loadingdone", measure);
+      host.style.removeProperty("--usages-file-width");
+      host.style.removeProperty("--usages-line-width");
+      host.style.removeProperty("--usages-code-width");
+    };
+  }, [
+    all,
+    filePaths,
+    directories,
+    symbol,
+    scope,
+    preview,
+    previewLineHeight,
+    rowCount,
+    items.length,
+    items,
+    rowHeight,
+    savedSize,
+    loading,
+    filter,
+    note,
+  ]);
   const [active, setActive] = useState(0);
-  const [initialSize] = useState(loadUsagesPopupSize);
   const current = Math.min(active, items.length - 1);
   const total = usageCount(groups);
-  const rowCount = Math.max(1, Math.min(14, items.length));
   const pick = (u: Usage | undefined) => {
     if (!u) return;
     close();
@@ -171,7 +378,7 @@ function UsagesPopupInner() {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" && e.target instanceof Element && e.target.closest("button")) return;
+    if (e.key !== "Escape" && e.target instanceof Element && e.target.closest('button, [role="separator"]')) return;
     const next = listNavigate(e.key, { items, active: current, wrap: true, pageSize: 10 });
     if (next !== null) {
       e.preventDefault();
@@ -202,17 +409,50 @@ function UsagesPopupInner() {
   const keys = shortcutLabel("find.usages");
   return (
     <Popup
+      key={String(preview)}
       open
       anchor={anchor}
+      offset={0}
+      fitToScreen
+      restoreFocus={false}
       onClose={close}
       aria-label="Usages"
       className={styles.popup}
+      style={
+        size
+          ? ({
+              "--usages-width": `${size.w}px`,
+              "--usages-popup-height": `${size.h}px`,
+            } as CSSProperties)
+          : undefined
+      }
       draggable
       resizable="both"
       minWidth={MIN_WIDTH}
       minHeight={MIN_HEIGHT}
-      initialSize={initialSize}
-      onResized={saveUsagesPopupSize}
+      onResizeStart={() => {
+        cancelAnimationFrame(previewResizeEndFrame.current);
+        resizingPreviewHeight.current =
+          content.current?.querySelector("[data-usages-preview]")?.getBoundingClientRect().height ?? null;
+        manuallyResized.current = true;
+      }}
+      onResized={(next) => {
+        cancelAnimationFrame(previewResizeFrame.current);
+        const previewHeight = resizingPreviewHeight.current;
+        if (previewHeight !== null) {
+          // Let the splitter measure the final group size before restoring pixel height.
+          previewResizeEndFrame.current = requestAnimationFrame(() => {
+            previewResizeEndFrame.current = requestAnimationFrame(() => {
+              cancelAnimationFrame(previewResizeFrame.current);
+              previewPanel.current?.resize(previewHeight);
+              resizingPreviewHeight.current = null;
+            });
+          });
+        }
+        lastSize.current = next;
+        manuallyResized.current = true;
+        saveUsagesPopupSize(next);
+      }}
     >
       <div
         ref={content}
@@ -225,7 +465,7 @@ function UsagesPopupInner() {
         data-scope={scope ?? undefined}
         onKeyDown={onKeyDown}
       >
-        <div className={styles.header} data-popup-drag>
+        <div ref={header} className={styles.header} data-popup-drag>
           <span className={styles.title}>
             <span className={styles.titleLabel}>{symbol ? tx`Usages of ${symbol}` : tx("Usages")}</span>{" "}
             {(total > 0 || !loading) && (
@@ -234,7 +474,7 @@ function UsagesPopupInner() {
               </span>
             )}
           </span>
-          <div className={styles.actions}>
+          <div ref={actions} className={styles.actions}>
             <UsageAccessFilter items={all} />
             {scope && (
               <Select<UsageScope>
@@ -265,12 +505,31 @@ function UsagesPopupInner() {
               title="Show Preview"
               pressed={preview}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setUsagesPopupPreview(!preview)}
+              onClick={() => {
+                cancelAnimationFrame(previewResizeFrame.current);
+                cancelAnimationFrame(previewResizeEndFrame.current);
+                resizingPreviewHeight.current = null;
+                try {
+                  localStorage.removeItem(SIZE_KEY);
+                } catch {
+                  // Clearing the in-memory size still resets this popup.
+                }
+                setSavedSize(null);
+                setSize(null);
+                manuallyResized.current = false;
+                preferredWidth.current = 0;
+                columnWidths.current = [0, 0, 0];
+                smartSizing.current = true;
+                setUsagesPopupPreview(!preview);
+              }}
             />
-            <button type="button" className={styles.link} onClick={openInFindWindow}>
-              {tx("Open in Find Window")}
-              {keys ? ` ${keys}` : ""}
-            </button>
+            <IconButton
+              icon="open-in-tool-window"
+              size="small"
+              title="Open in Find Tool Window"
+              shortcut={keys}
+              onClick={openInFindWindow}
+            />
           </div>
         </div>
         {note && (
@@ -286,52 +545,86 @@ function UsagesPopupInner() {
             </span>
           ))}
         </div>
-        <div
-          className={styles.body}
-          style={
-            {
-              "--usages-height": `${rowCount * rowHeight}px`,
-              "--usages-min-height": `min(${Math.min(rowCount, 3) * rowHeight}px, 18vh)`,
-            } as CSSProperties
-          }
+        <span ref={codeSizer} className={clsx(styles.fileSizer, styles.codeMeasure)} aria-hidden="true">
+          M
+        </span>
+        <span ref={lineSizer} className={clsx(styles.fileSizer, styles.line)} aria-hidden="true">
+          {items.reduce((maximum, usage) => Math.max(maximum, usage.line + 1), 1)}
+        </span>
+        <SplitGroup
+          orientation="vertical"
+          className={styles.split}
+          storageKey={preview ? "openidea.usages.popupSplit.v1" : undefined}
+          defaultLayout={preview ? { usages: 60, preview: 40 } : { usages: 100 }}
+          onLayoutChange={() => {
+            if (resizingPreviewHeight.current === null) return;
+            cancelAnimationFrame(previewResizeFrame.current);
+            previewResizeFrame.current = requestAnimationFrame(() => {
+              if (resizingPreviewHeight.current !== null) previewPanel.current?.resize(resizingPreviewHeight.current);
+            });
+          }}
         >
-          <List
-            items={items}
-            getKey={(u) =>
-              `${u.path}:${u.line}:${u.col}:${u.sourceLocation?.range.end.line ?? u.line}:${u.sourceLocation?.range.end.col ?? u.endCol}`
-            }
-            activeIndex={current}
-            onActiveChange={setActive}
-            focusable={false}
-            hoverSelects
-            rowHeight={rowHeight}
-            aria-label="Usages"
-            onActivate={pick}
-            empty={
-              <div className={styles.empty}>
-                {filter
-                  ? tx`Nothing matches '${filter}'`
-                  : total
-                    ? tx("No usages match the access filters")
-                    : loading
-                      ? tx("Searching for usages…")
-                      : tx("No usages found")}
-              </div>
-            }
-            renderItem={(u) => (
-              <div className={styles.row} data-testid="usage-row" data-path={u.path} data-line={u.line}>
-                <span className={styles.file} title={u.path}>
-                  <Icon name={fileIconName(basename(u.path), u.path)} size={16} className={styles.icon} />
-                  <span className={styles.fileName}>{basename(u.path)}</span>
-                  {directories.has(u.path) && <span className={styles.directory}>{directories.get(u.path)}</span>}
-                </span>
-                <span className={styles.line}>{u.line + 1}</span>
-                <UsagePreview usage={u} />
-              </div>
-            )}
-          />
-        </div>
-        {preview && <UsageCodePreview usage={items[current] ?? null} />}
+          <SplitPanel id="usages" minSize={Math.min(rowHeight, 24)}>
+            <div
+              ref={body}
+              className={styles.body}
+              style={
+                {
+                  "--usages-height": `${rowCount * rowHeight}px`,
+                } as CSSProperties
+              }
+            >
+              <List
+                items={items}
+                getKey={(u) =>
+                  `${u.path}:${u.line}:${u.col}:${u.sourceLocation?.range.end.line ?? u.line}:${u.sourceLocation?.range.end.col ?? u.endCol}`
+                }
+                activeIndex={current}
+                onActiveChange={setActive}
+                focusable={false}
+                hoverSelects
+                rowHeight={rowHeight}
+                aria-label="Usages"
+                onActivate={pick}
+                empty={
+                  <div className={styles.empty}>
+                    {filter
+                      ? tx`Nothing matches '${filter}'`
+                      : total
+                        ? tx("No usages match the access filters")
+                        : loading
+                          ? tx("Searching for usages…")
+                          : tx("No usages found")}
+                  </div>
+                }
+                renderItem={(u) => (
+                  <div className={styles.row} data-testid="usage-row" data-path={u.path} data-line={u.line}>
+                    <span className={styles.file} title={u.path}>
+                      <Icon name={fileIconName(basename(u.path), u.path)} size={16} className={styles.icon} />
+                      <span className={styles.fileName}>{basename(u.path)}</span>
+                      {directories.has(u.path) && <span className={styles.directory}>{directories.get(u.path)}</span>}
+                    </span>
+                    <span className={styles.line}>{u.line + 1}</span>
+                    <UsagePreview usage={u} />
+                  </div>
+                )}
+              />
+            </div>
+          </SplitPanel>
+          {preview && (
+            <>
+              <SplitHandle className={styles.previewDivider} aria-label={tx("Resize usages preview")} />
+              <SplitPanel
+                id="preview"
+                panelRef={previewPanel}
+                minSize={size?.preview ?? 5 * rowHeight}
+                groupResizeBehavior="preserve-pixel-size"
+              >
+                <UsageCodePreview usage={items[current] ?? null} onLineHeight={setPreviewLineHeight} />
+              </SplitPanel>
+            </>
+          )}
+        </SplitGroup>
       </div>
     </Popup>
   );
@@ -357,20 +650,31 @@ const marks = StateField.define({
 });
 
 /** Read-only view of the usage's file around its line, the usage marked. */
-function UsageCodePreview({ usage }: { usage: Usage | null }) {
+function UsageCodePreview({ usage, onLineHeight }: { usage: Usage | null; onLineHeight: (height: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const [loaded, setLoaded] = useState<string | null>(null);
+  const lineHeightReporter = useMemo(
+    () =>
+      EditorView.updateListener.of((update) => {
+        if (update.geometryChanged) onLineHeight(update.view.defaultLineHeight);
+      }),
+    [onLineHeight],
+  );
 
   useEffect(() => {
     if (!host.current) return;
-    const v = new EditorView({ parent: host.current, state: EditorState.create({ extensions: marks }) });
+    const v = new EditorView({
+      parent: host.current,
+      state: EditorState.create({ extensions: [marks, lineHeightReporter] }),
+    });
     view.current = v;
+    v.requestMeasure({ read: (editor) => editor.defaultLineHeight, write: (height) => onLineHeight(height) });
     return () => {
       v.destroy();
       view.current = null;
     };
-  }, []);
+  }, [lineHeightReporter, onLineHeight]);
 
   const path = usage?.path ?? null;
   useEffect(() => {
@@ -380,7 +684,9 @@ function UsageCodePreview({ usage }: { usage: Usage | null }) {
     const t = setTimeout(() => {
       void Promise.all([readFileLines(path), codePreviewExtensions(path)]).then(([lines, extensions]) => {
         if (!alive || !view.current) return;
-        view.current.setState(EditorState.create({ doc: (lines ?? []).join("\n"), extensions: [extensions, marks] }));
+        view.current.setState(
+          EditorState.create({ doc: (lines ?? []).join("\n"), extensions: [extensions, marks, lineHeightReporter] }),
+        );
         setLoaded(path);
       });
     }, 60);
@@ -388,7 +694,7 @@ function UsageCodePreview({ usage }: { usage: Usage | null }) {
       alive = false;
       clearTimeout(t);
     };
-  }, [path]);
+  }, [path, lineHeightReporter]);
 
   useEffect(() => {
     const v = view.current;
@@ -402,7 +708,7 @@ function UsageCodePreview({ usage }: { usage: Usage | null }) {
   }, [usage, loaded]);
 
   return (
-    <div className={styles.preview} role="region" aria-label={tx("Preview")}>
+    <div className={styles.preview} data-usages-preview role="region" aria-label={tx("Preview")}>
       <div ref={host} className={clsx(styles.previewEditor, loaded !== path && styles.previewHidden)} />
     </div>
   );

@@ -14,7 +14,7 @@ mod tests;
 use super::Shim;
 use crate::acp::AUTH_REQUIRED;
 use crate::provider::ProviderSpec;
-use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource};
+use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource, SESSION_STATE_UPDATE};
 use commands::{BuiltinCommand, ParsedCommand};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use parking_lot::Mutex;
@@ -74,9 +74,13 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     attach(client, |events| {
-        let command = super::newest_install(spec.executable());
-        Peer::spawn_framed(&command, &spec.args, cwd, &spec.env, events, on_stderr, Framing::Lines)
+        Peer::spawn_framed(spec.executable(), &spec.args, cwd, &spec.env, events, on_stderr, Framing::Lines)
     })
+}
+
+/// [`connect`] to `codex app-server` running on another machine.
+pub(crate) fn connect_io(client: Arc<dyn Handler>, io: crate::machines::RemoteIo) -> std::io::Result<Peer> {
+    attach(client, |events| Ok(crate::machines::peer_over(io, events, Framing::Lines)))
 }
 
 /// A model lookup uses app-server directly: no thread, task, prompt or project MCP.
@@ -86,10 +90,11 @@ pub(crate) async fn discover(
 ) -> Result<crate::catalogs::Discovered, String> {
     let spec = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
-        move || spec.resolve_for_launch(&cwd)
+        move || spec.resolve_for_launch(&cwd).prepare_node(&cwd)
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.message)?;
     let peer = Peer::spawn_framed(
         &spec.command,
         &spec.args,
@@ -385,18 +390,25 @@ fn apply_thread_config(params: &Value, request: &mut Value) {
     if let Some(mem) = params.pointer("/_meta/openidea/memory")
         && let Some(map) = config.as_object_mut()
     {
+        let use_m = mem.get("codexUseMemories").and_then(Value::as_bool);
+        let gen_m = mem.get("codexGenerateMemories").and_then(Value::as_bool);
         let mut mem_cfg = serde_json::Map::new();
-        if let Some(use_m) = mem.get("codexUseMemories").and_then(Value::as_bool) {
-            mem_cfg.insert("use_memories".into(), json!(use_m));
+        if let Some(v) = use_m {
+            mem_cfg.insert("use_memories".into(), json!(v));
         }
-        if let Some(gen_m) = mem.get("codexGenerateMemories").and_then(Value::as_bool) {
-            mem_cfg.insert("generate_memories".into(), json!(gen_m));
+        if let Some(v) = gen_m {
+            mem_cfg.insert("generate_memories".into(), json!(v));
         }
         if !mem_cfg.is_empty() {
             map.insert("memories".into(), Value::Object(mem_cfg));
         }
-        if let Some(dev) = mem.get("codexDeveloperInstructions").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            map.insert("developer_instructions".into(), json!(dev));
+        // Codex's `memories` feature flag defaults to `false`; turn it on whenever the user
+        // explicitly asks to read or generate memories.
+        if use_m == Some(true) || gen_m == Some(true) {
+            let features = map.entry("features".to_owned()).or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Some(f) = features.as_object_mut() {
+                f.insert("memories".into(), json!(true));
+            }
         }
     }
     if !config.as_object().is_some_and(|m| m.is_empty()) {
@@ -1116,6 +1128,12 @@ impl CodexShim {
         });
     }
 
+    /// Whether `thread` is a main thread running a turn nobody asked us for: codex started it
+    /// itself after a turn ended, for example when a background terminal reported back.
+    fn autonomous_turn(&self, thread: &str) -> bool {
+        self.state.lock().threads.get(thread).is_some_and(|t| t.parent.is_none() && t.prompt.is_none())
+    }
+
     /// Turn `turn` of `session` is known: from `turn/start`'s answer, or `started` with
     /// `turn/started`. Codex rejects an interrupt until it has started the turn, so a
     /// stop that came earlier waits for that.
@@ -1190,8 +1208,12 @@ impl CodexShim {
                 });
             }
             "turn/started" => {
+                let autonomous = self.autonomous_turn(thread);
                 if let Some(turn) = params.pointer("/turn/id").and_then(Value::as_str) {
                     self.turn_known(thread, turn, true);
+                }
+                if autonomous {
+                    self.emit(thread, json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": "running" }));
                 }
                 self.subagent_state(thread, json!({ "state": "running" }));
             }
@@ -1425,6 +1447,7 @@ impl CodexShim {
     fn turn_completed(self: &Arc<Self>, thread: &str, turn: &Value) {
         let id = turn.get("id").and_then(Value::as_str).unwrap_or_default();
         let completed = turn.get("status").and_then(Value::as_str) == Some("completed");
+        let autonomous = self.autonomous_turn(thread);
         let (parent, answer, name) = {
             let mut state = self.state.lock();
             let Some(t) = state.threads.get_mut(thread) else { return };
@@ -1460,6 +1483,9 @@ impl CodexShim {
             (t.parent.clone(), (answer, error), name)
         };
         self.watch_terminals(parent.as_deref().unwrap_or(thread));
+        if autonomous {
+            self.emit(thread, json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": "idle" }));
+        }
         if name {
             let (shim, thread, turn) = (self.clone(), thread.to_owned(), id.to_owned());
             self.runtime.spawn(async move { shim.name_thread(&thread, &turn).await });

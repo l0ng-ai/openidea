@@ -3,11 +3,10 @@ import { executeAction } from "@/platform/actions";
 import { isTauri, type RemoteEntry } from "@/platform/ipc";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { isRemoteWindow } from "@/platform/remote";
-import type { DeploymentServerValid } from "@/platform/remoteSettings";
 import { FILES_DRAG, registerDropTarget } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { registerFileDropHandler } from "@/workbench/fileDrop";
-import { remoteParent } from "./model";
+import { remoteParent, type RemoteHostLike } from "./model";
 
 /** Tree keys identify virtualized rows without relying on translated labels or row indexes. */
 export function uploadFolderAt(
@@ -27,11 +26,11 @@ export function uploadFolderAt(
 
 export function useRemoteUploadDrop(
   view: RefObject<HTMLDivElement | null>,
-  server: DeploymentServerValid | null,
+  server: RemoteHostLike | null,
   root: string | null,
   entries: ReadonlyMap<string, RemoteEntry>,
 ) {
-  const [hover, setHover] = useState<{ server: DeploymentServerValid; folder: string | null } | null>(null);
+  const [hover, setHover] = useState<{ server: RemoteHostLike; folder: string | null } | null>(null);
   useEffect(() => {
     const element = view.current;
     if (!element || !server || !root) return;

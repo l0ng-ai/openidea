@@ -206,6 +206,7 @@ pub enum ImportsOnPaste {
 #[serde(default, rename_all = "camelCase")]
 pub struct FoldingSettings {
     pub show_outline: bool,
+    pub show_bottom_arrows: bool,
     pub outline_visibility: FoldingOutlineVisibility,
     pub file_header: bool,
     pub imports: bool,
@@ -217,6 +218,7 @@ impl Default for FoldingSettings {
     fn default() -> Self {
         Self {
             show_outline: true,
+            show_bottom_arrows: true,
             outline_visibility: FoldingOutlineVisibility::Hover,
             file_header: true,
             imports: true,
@@ -380,6 +382,8 @@ pub struct CodeEditingSettings {
     pub quick_doc_delay: u32,
     /// Next / previous error goes to errors only (skips warnings).
     pub next_error_errors_only: bool,
+    /// Show the diagnostic producer and rule code beneath each message in editor hover tooltips.
+    pub show_diagnostic_source_on_hover: bool,
     pub sticky_lines_max: u32,
     pub sticky_lines_disabled_languages: Vec<String>,
 }
@@ -393,6 +397,7 @@ impl Default for CodeEditingSettings {
             quick_doc_on_hover: true,
             quick_doc_delay: 500,
             next_error_errors_only: true,
+            show_diagnostic_source_on_hover: true,
             sticky_lines_max: 5,
             sticky_lines_disabled_languages: Vec::new(),
         }
@@ -703,6 +708,7 @@ mod folding_tests {
     fn folding_outline_defaults_to_hover_for_existing_settings() {
         let settings: FoldingSettings = serde_json::from_str(r#"{"showOutline":false}"#).unwrap();
         assert!(!settings.show_outline);
+        assert!(settings.show_bottom_arrows);
         assert_eq!(settings.outline_visibility, FoldingOutlineVisibility::Hover);
     }
 
@@ -743,5 +749,16 @@ mod sticky_lines_tests {
             serde_json::from_value(serde_json::json!({"stickyLinesDisabledLanguages": json})).unwrap();
         assert_eq!(saved.sticky_lines_disabled_languages, ["markdown", "rust"]);
         assert_eq!(serde_json::to_value(saved).unwrap()["stickyLinesDisabledLanguages"], json);
+    }
+
+    #[test]
+    fn diagnostic_source_on_hover_defaults_to_true_and_round_trips() {
+        let legacy: CodeEditingSettings = serde_json::from_value(serde_json::json!({"quickDocOnHover": true})).unwrap();
+        assert!(legacy.show_diagnostic_source_on_hover);
+        let hidden: CodeEditingSettings =
+            serde_json::from_value(serde_json::json!({"showDiagnosticSourceOnHover": false})).unwrap();
+        assert!(!hidden.show_diagnostic_source_on_hover);
+        let serialized = serde_json::to_value(&hidden).unwrap();
+        assert_eq!(serialized["showDiagnosticSourceOnHover"], false);
     }
 }

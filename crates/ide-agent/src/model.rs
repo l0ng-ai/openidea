@@ -138,6 +138,10 @@ pub struct AgentTask {
     pub title: String,
     /// [`AgentProvider::id`].
     pub provider: String,
+    /// Previous providers up to their exclusive end index in the IDE conversation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub previous_agents: Box<Vec<AgentSegment>>,
     /// Model the task runs on (its `model` setting), when known.
     pub model: Option<String>,
     pub status: AgentStatus,
@@ -204,6 +208,31 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub automation: Option<Box<crate::automation::AgentTaskAutomation>>,
+    /// Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub prompt_suggestions: Box<Vec<String>>,
+    /// The swarm this task coordinates or works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub swarm: Option<Box<crate::swarm::AgentTaskSwarm>>,
+    /// The machine the agent runs on when it isn't this computer. `cwd` stays this computer's
+    /// copy, which follows the remote one's commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub remote: Option<Box<TaskRemote>>,
+}
+
+/// Where a task's agent runs on another machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRemote {
+    /// The SSH configuration's id.
+    pub machine: String,
+    /// The machine's name, as the user knows it.
+    pub label: String,
+    /// The agent's folder there.
+    pub cwd: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -319,7 +348,7 @@ pub enum AgentConfigVia {
     Model,
 }
 
-/// A session setting: an ACP select config option, or the older `modes` / `models`.
+/// A session setting: an ACP select or boolean config option, or the older `modes` / `models`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentConfigOption {
@@ -335,6 +364,11 @@ pub struct AgentConfigOption {
     pub default_value: Option<String>,
     pub values: Vec<AgentConfigValue>,
     pub via: AgentConfigVia,
+    /// An ACP `type: "boolean"` option: `values` are its two states (`"false"`, `"true"`) and
+    /// the setter sends a JSON bool rather than a string.
+    #[serde(default)]
+    #[specta(optional)]
+    pub boolean: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -453,10 +487,25 @@ impl AgentImage {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSegment {
+    pub provider: String,
+    pub end_entry: u32,
+}
+
 /// A message to the agent: text, plus files to look at and images.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPrompt {
+    /// Continue this task with the selected provider when the message is dispatched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub target_provider: Option<String>,
+    /// Settings to apply to the recipient before dispatching this message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub target_config: Vec<AgentConfigChoice>,
     pub text: String,
     pub files: Vec<IpcPath>,
     pub images: Vec<AgentImage>,
@@ -684,6 +733,9 @@ pub enum AgentEntry {
         /// The command an `execute` call runs, from its structured input; `None` when the agent gave none.
         #[serde(default)]
         command: Option<String>,
+        /// The purpose the agent supplied for this command.
+        #[serde(default)]
+        description: Option<String>,
     },
     Plan {
         items: Vec<AgentPlanItem>,
@@ -870,6 +922,10 @@ pub struct NewAgentTask {
     pub isolation: Isolation,
     /// Branch to start the worktree from; the current branch when `None`.
     pub base: Option<String>,
+    /// Reuse an existing managed worktree directory instead of creating a new one (`Isolation::Worktree` only).
+    #[serde(default)]
+    #[specta(optional)]
+    pub worktree_path: Option<IpcPath>,
     /// Per-session MCP server enable/disable overrides (`server_name` -> `enabled`).
     #[serde(default)]
     pub mcp_overrides: BTreeMap<String, bool>,
@@ -888,6 +944,10 @@ pub struct NewAgentTask {
     /// restart, and the agent keeps no session history of its own for it.
     #[serde(default)]
     pub ephemeral: bool,
+    /// Starts a swarm: the task becomes its coordinator.
+    #[serde(default)]
+    #[specta(optional)]
+    pub swarm: bool,
 }
 
 /// A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
@@ -1010,6 +1070,19 @@ pub enum AgentEvent {
     },
     /// The installed or configured agent providers changed.
     Providers,
+    /// A swarm was created or its roster, plan or state changed.
+    Swarm {
+        swarm: Box<crate::swarm::AgentSwarm>,
+    },
+    /// A post was added to swarm `swarm`'s board.
+    SwarmPost {
+        swarm: String,
+        post: crate::swarm::SwarmPost,
+    },
+    /// Swarm `swarm` was deleted with its coordinator.
+    SwarmRemoved {
+        swarm: String,
+    },
     /// The task needs attention once (finished turn, explicit input, or failure).
     Attention {
         task: String,
@@ -1113,8 +1186,8 @@ fn default_true() -> bool {
 }
 
 pub use ide_core::settings::{
-    AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemorySettings, AgentPluginEntryPolicy, AgentPluginSettings,
-    AgentProviderMemoryPolicy, AgentSkillMode, AgentSkillPolicy, AutoMemoryMode,
+    AgentMemorySettings, AgentPluginEntryPolicy, AgentPluginSettings, AgentProviderMemoryPolicy, AgentSkillMode,
+    AgentSkillPolicy, AutoMemoryMode,
 };
 
 /// Kind of discovered agent memory entry.
@@ -1180,7 +1253,7 @@ impl AgentMemorySource {
     }
 }
 
-/// Which layer decided an [`AgentMemoryState::mode`] or [`AutoMemoryMode`].
+/// Which layer decided a provider's effective [`AutoMemoryMode`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentMemoryOrigin {
@@ -1189,8 +1262,8 @@ pub enum AgentMemoryOrigin {
     Session,
     Workspace,
     User,
-    /// Locked `Off` because the workspace is untrusted.
-    Trust,
+    /// Configured directly in the agent's own native config file (e.g. `~/.hermes/config.yaml`).
+    Native,
 }
 
 /// One discovered instruction file, rule file, or learned auto-memory note.
@@ -1237,18 +1310,6 @@ pub struct AgentMemoryEntry {
     pub plugin_name: Option<String>,
 }
 
-/// A discovered memory entry paired with its resolved [`AgentMemoryMode`] and origin.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentMemoryState {
-    pub entry: AgentMemoryEntry,
-    pub mode: AgentMemoryMode,
-    /// Optional provider filter from `[agents.memory.entries.<id>]`; empty means all agents.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub agents: Vec<String>,
-    pub origin: AgentMemoryOrigin,
-}
-
 /// Live auto-memory status and capability summary for one agent family.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1257,41 +1318,43 @@ pub struct AgentAutoMemoryStatus {
     pub label: String,
     pub mode: AutoMemoryMode,
     pub origin: AgentMemoryOrigin,
+    /// Auto-memory modes this provider enforces (empty when the agent manages auto-memory itself).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_modes: Vec<AutoMemoryMode>,
+    /// True when changing the mode edits the agent's own global config (e.g. `~/.hermes/config.yaml`)
+    /// rather than a project or per-session override.
+    #[serde(default)]
+    pub native_config_only: bool,
     pub note_count: u32,
     pub rollout_count: u32,
     pub approx_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub storage_path: Option<IpcPath>,
-    pub supports_auto_control: bool,
-    pub supports_file_exclusion: bool,
     pub supports_reset: bool,
 }
 
-/// Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`.
+/// Full catalog returned to Settings › Agents › Rules & Memory and the Composer `MemoryPicker`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentMemoryCatalog {
-    pub entries: Vec<AgentMemoryState>,
+    pub entries: Vec<AgentMemoryEntry>,
     pub providers: Vec<AgentAutoMemoryStatus>,
-    pub auto_memory: AutoMemoryMode,
-    pub auto_memory_origin: AgentMemoryOrigin,
+    pub workspace_trusted: bool,
 }
 
-/// Per-session memory overrides stored on an [`AgentTask`].
+/// Per-session auto-memory override stored on an [`AgentTask`] or automation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AgentMemoryOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub auto_memory: Option<AutoMemoryMode>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub entries: BTreeMap<String, AgentMemoryMode>,
 }
 
 impl AgentMemoryOverrides {
     pub fn is_empty(&self) -> bool {
-        self.auto_memory.is_none() && self.entries.is_empty()
+        self.auto_memory.is_none()
     }
 }
 
@@ -1576,6 +1639,9 @@ pub struct AgentPluginCapabilities {
     pub hook_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stdio_commands: Vec<String>,
+    /// Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lsp_commands: Vec<String>,
     #[serde(default)]
     pub has_lsp: bool,
     #[serde(default)]
@@ -1583,7 +1649,7 @@ pub struct AgentPluginCapabilities {
     /// Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_harnesses: Vec<String>,
-    /// Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands` + `hook_files` contents).
+    /// Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub capability_hash: Option<String>,
@@ -1867,6 +1933,12 @@ pub struct McpImportSelection {
 pub struct McpToolSummary {
     pub name: String,
     pub description: Option<String>,
+    /// The group the IDE's own server lists the tool under (Settings › Exposed IDE Tools).
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Turned off in the IDE's own server's settings: not listed to clients.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 /// Result of testing/probing an MCP server (`initialize` + `tools/list`).

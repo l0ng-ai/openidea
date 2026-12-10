@@ -7,7 +7,7 @@ import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
-import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
+import { currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import {
@@ -17,9 +17,8 @@ import {
   vcsMenuLabel,
   type MenuGroupContext,
 } from "@/workbench/contributions";
-import type { FolderRole } from "@/platform/languageSettings";
 import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
-import { directoryRole, markDirectory } from "./markDirectory";
+import { directoryRole, markDirectoryMenu } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
 import type { ProjectNode } from "./model";
 import { packageKindAt } from "./packages";
@@ -50,7 +49,6 @@ import {
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
 import { isUnavailablePath, useProjectTree } from "./store";
-import { tx, txPart } from "@/platform/i18n";
 import { gitEnabled } from "@/platform/gitEnabled";
 
 /** Keys handled by the project view itself (the default keymap has no entries for them). */
@@ -195,8 +193,34 @@ function isSourceRootNode(node: ProjectNode): boolean {
   return !!role && role !== "excluded";
 }
 
+/** Remove from Workspace (Detach Project for an attached one) of a workspace member's root, then a separator. */
+function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
+  const project = useProject.getState().project;
+  const workspace = project?.workspace;
+  if (!node || !workspace || node.path === project.root || !workspace.projects.includes(node.path)) return [];
+  return [
+    {
+      kind: "action",
+      action: workspace.projects[0] === project.root ? "project.detach" : "workspace.removeProject",
+      arg: node.path,
+    },
+    { kind: "separator" },
+  ];
+}
+
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
-export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
+/** `outsideTree`: shown away from the tree (the navigation bar), so New asks as ⌘N in the editor does. */
+export function contextMenuItems(
+  nodes: ProjectNode[],
+  at: MenuPoint = "center",
+  { outsideTree = false } = {},
+): MenuItem[] {
+  const contributionContext = projectViewMenuGroupContext(nodes);
+  const hasVirtualFolder = nodes.some((n) => n.virtualFolder);
+  if (hasVirtualFolder) {
+    nodes = nodes.filter((n) => !n.virtualFolder);
+    if (!nodes.length) return menuGroupItems("projectView", contributionContext);
+  }
   if (nodes.some((n) => n.readOnly))
     return libraryMenuItems(
       nodes.filter((n) => !n.group),
@@ -206,6 +230,9 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
     const real = nodes.filter((n) => !n.group && !n.placeholder);
     if (!real.length) return [];
     const items: Entry[] = [
+      // A member whose folder is gone can still leave the workspace (IDEA offers to remove a
+      // module it cannot load); nothing else it offers works without the folder.
+      ...workspaceMemberItems(real.length === 1 ? real[0]! : null),
       copyPathItem(real, at, false),
       { kind: "separator" },
       {
@@ -233,24 +260,10 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   const items: MenuItem[] = [];
   const push = (...list: Entry[]) => list.forEach((i) => i && items.push(i));
 
-  if (
-    single &&
-    project?.workspace &&
-    single.path !== project.root &&
-    project.workspace.projects.includes(single.path)
-  ) {
-    push(
-      {
-        kind: "action",
-        action: project.workspace.projects[0] === project.root ? "project.detach" : "workspace.removeProject",
-        arg: single.path,
-      },
-      { kind: "separator" },
-    );
-  }
+  push(...workspaceMemberItems(single));
 
   push(
-    { id: "new", label: "New", submenu: newMenuItems(folder) },
+    { id: "new", label: "New", submenu: newMenuItems(folder, { outsideTree }) },
     single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
@@ -366,7 +379,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   );
 
   // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-  push(...menuGroupItems("projectView", menuGroupContext(nodes)));
+  push(...menuGroupItems("projectView", contributionContext));
 
   // Open in Right Split / Open In ›
   push(
@@ -476,41 +489,12 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
 
   push({ kind: "separator" });
 
-  // An attached project keeps its own excluded folders; its other roles aren't applied yet.
-  const attached = !inProject && single?.dir ? attachedProjectOf(single.path) : null;
-  if ((inProject || attached) && single?.dir && !single.root && !single.placeholder) {
-    const current = directoryRole(single.path);
-    const roles: Array<[FolderRole, string, string]> = (
-      [
-        ["source", "Sources Root", "folder-source"],
-        ["test", "Test Sources Root", "folder-test"],
-        ["resources", "Resources Root", "folder-resources"],
-        ["testResources", "Test Resources Root", "folder-test-resources"],
-        ["excluded", "Excluded", "folder-excluded"],
-      ] as Array<[FolderRole, string, string]>
-    ).filter(([role]) => !attached || role === "excluded");
-    push({
-      id: "markAs",
-      label: "Mark Directory as",
-      submenu: [
-        ...roles
-          .filter(([role]) => role !== current)
-          .map(([role, label, icon]) => ({ id: role, label, icon, run: () => void markDirectory(single.path, role) })),
-        ...(current && (!attached || current === "excluded")
-          ? [
-              {
-                id: "unmark",
-                label:
-                  current === "excluded"
-                    ? "Cancel Exclusion"
-                    : tx`Unmark as ${txPart(roles.find(([r]) => r === current)![1])}`,
-                run: () => void markDirectory(single.path, null),
-              },
-            ]
-          : []),
-      ],
-    });
-  }
+  // Keep the existing single-module menu, but never bulk-mark a module or part of a selection.
+  if (
+    !hasVirtualFolder &&
+    nodes.every((n) => n.dir && !n.root && !n.placeholder && !n.group && (single || !isModuleNode(n)))
+  )
+    push(markDirectoryMenu(nodes.map((n) => n.path)));
   if (inProject && canAddAsLibrary(nodes))
     push({
       id: "addAsLibrary",
@@ -613,11 +597,27 @@ function copyPathItem(nodes: ProjectNode[], at: MenuPoint, library: boolean): En
   };
 }
 
-/** What contributed menu groups see: the selected (non-placeholder) paths. */
+/** The filesystem targets shared by project menu groups. */
 export function menuGroupContext(nodes: ProjectNode[]): MenuGroupContext {
-  const real = nodes.filter((n) => !n.placeholder);
+  const real = nodes.filter((n) => !n.placeholder && !n.virtualFolder);
   return {
     paths: real.map((n) => n.menuPath ?? n.path),
     dirs: real.map((n) => (n.menuPath ? false : n.dir)),
+  };
+}
+
+export function projectViewMenuGroupContext(nodes: ProjectNode[]): MenuGroupContext {
+  return {
+    ...menuGroupContext(nodes),
+    projectView: {
+      viewId: useProjectTree.getState().mode,
+      nodes: nodes
+        .filter((n) => !n.placeholder && (!n.group || n.virtualFolder))
+        .map((n) =>
+          n.virtualFolder
+            ? { id: n.virtualFolderId ?? n.key, kind: "virtualFolder" }
+            : { id: n.key, kind: n.dir ? "directory" : "file", path: n.path },
+        ),
+    },
   };
 }

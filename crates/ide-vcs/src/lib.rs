@@ -34,6 +34,10 @@ pub struct FileStatus {
     /// Unstaged (working tree) change, if any.
     pub unstaged: Option<ChangeKind>,
     pub renamed_from: Option<String>,
+    /// True when the entry itself is a directory (e.g. a Subversion folder with property changes).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub dir: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1084,7 +1088,7 @@ pub use submodules::SubmoduleRollbackSource;
 mod text_encoding;
 mod write;
 
-pub use backend::{Backend, BackendProvider};
+pub use backend::{Backend, BackendProvider, ExternalUpdate, UpdateSummary, UpdatedItem};
 pub use cherry_pick_plan::CherryPickOptions;
 pub use cli::{
     GitCommandObserver, askpass_env, detected_git_executable, filter_overrides_from, git_version, restrict,
@@ -1185,6 +1189,16 @@ pub fn init(dir: &Path) -> IdeResult<()> {
     cli::run(dir, &["init", "-q"], None).map(|_| ())
 }
 
+/// Checks a complete reference name using Git's reference naming rules.
+pub fn is_valid_reference_name(reference: &str) -> bool {
+    gix::validate::reference::name(reference.into()).is_ok()
+}
+
+/// Whether `id` is a complete hexadecimal Git object ID.
+pub fn is_full_commit_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Line hunks of `new_text` against `old_text` (CRLF-normalised, Histogram diff), in the
 /// order [`build_partial_patch`] indexes them.
 pub fn diff_hunks(old_text: &str, new_text: &str) -> Vec<LineHunk> {
@@ -1211,6 +1225,7 @@ pub struct Repo {
     conflict_mutation: std::sync::Mutex<()>,
     amend_recovery: std::sync::Mutex<Option<commit_rewrite::PendingAmend>>,
     incoming_observations: std::sync::Mutex<incoming::IncomingObservations>,
+    blames: blame::BlameCache,
 }
 
 impl Repo {
@@ -1239,6 +1254,12 @@ impl Repo {
     /// Whether this repository's worktree or git directory has been detected as missing/invalid.
     pub fn is_stale(&self) -> bool {
         self.stale.load(std::sync::atomic::Ordering::Acquire)
+    }
+    /// Whether the full object ID identifies a commit in this repository.
+    pub fn contains_commit_id(&self, id: &str) -> IdeResult<bool> {
+        let _scope = self.execution_scope();
+        let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(repo::gx)?;
+        Ok(self.gix()?.try_find_header(id).map_err(repo::gx)?.is_some_and(|h| h.kind() == gix::object::Kind::Commit))
     }
     /// git's own folders for this worktree: its git dir and the common one (they differ for a
     /// linked worktree, whose `.git` file points into the main repository).
@@ -1346,7 +1367,8 @@ impl Repo {
     /// Deletions have `lines == 0` and `start` = the line of the current text that now
     /// follows the removed block (equal to the line count when removed at the end).
     /// Files absent from the base yield one `Added` hunk; ignored files, binary files and
-    /// paths outside the worktree yield no hunks.
+    /// paths outside the worktree yield no hunks. A staged rename is compared with HEAD's
+    /// copy under the name it was committed as.
     pub fn line_hunks(
         &self,
         path: &Path,
@@ -1361,7 +1383,14 @@ impl Repo {
             return Ok(Vec::new());
         }
         let repo = self.gix()?;
-        let base = repo::blob_at(&repo, &rel, if against_index { ":0" } else { "HEAD" })?;
+        let rev = if against_index { ":0" } else { "HEAD" };
+        let mut base = repo::blob_at(&repo, &rel, rev)?;
+        if base.is_none()
+            && !against_index
+            && let Some(committed) = self.committed_path(&rel)
+        {
+            base = repo::blob_at(&repo, &committed, rev)?;
+        }
         match base {
             Some(base) if text_encoding::is_binary(&base, encoding) => Ok(Vec::new()),
             Some(base) => Ok(diff::line_hunks(&text_encoding::decode(&base, encoding), current_text)),
@@ -1403,6 +1432,15 @@ impl Repo {
     ) -> IdeResult<Vec<BlameLine>> {
         let _scope = self.execution_scope();
         write::blame(self, path, current_text, revision, encoding, options)
+    }
+    /// Drops the revision blames kept for edited text when `changed` touches what they depend
+    /// on: this repository's Git metadata (HEAD, index, refs, config), a `.mailmap`, a
+    /// `.gitattributes` or the file `blame.ignoreRevsFile` names.
+    pub fn forget_blames_on_change(&self, changed: &[PathBuf]) {
+        let _scope = self.execution_scope();
+        if !self.blames.is_empty() && write::blame_inputs_changed(self, changed) {
+            self.blames.forget();
+        }
     }
     /// Adds `commit` to the list `blame.ignoreRevsFile` names, so annotate skips it; with none
     /// configured, to `.git-blame-ignore-revs` at the worktree root, which the local config then names.
@@ -1509,7 +1547,8 @@ impl Repo {
         let _scope = self.execution_scope();
         // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
         // covers all name variants of the same person.
-        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
+        let [c, utf8] = cli::UTF8_LOG_OUTPUT;
+        let out = cli::run(self.root(), &[c, utf8, "log", "--all", "--format=%aN <%aE>"], None)?;
         Ok(out
             .stdout_str()
             .lines()

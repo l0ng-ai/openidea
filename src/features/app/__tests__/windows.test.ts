@@ -9,6 +9,7 @@ const projectCurrent = vi.fn();
 const windowOpenProject = vi.fn();
 const windowOpenFiles = vi.fn();
 const windowGroupJoin = vi.fn();
+const windowGroupSelect = vi.fn();
 const windowTakeLaunch = vi.fn();
 const windowCompleteLaunch = vi.fn();
 const wslResolve = vi.fn();
@@ -55,6 +56,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       windowOpenProject: (...a: unknown[]) => windowOpenProject(...a),
       windowOpenFiles: (...a: unknown[]) => windowOpenFiles(...a),
       windowGroupJoin: (...a: unknown[]) => windowGroupJoin(...a),
+      windowGroupSelect: (...a: unknown[]) => windowGroupSelect(...a),
       windowTakeLaunch: () => windowTakeLaunch(),
       windowCompleteLaunch: () => windowCompleteLaunch(),
       wslResolve: (p: string) => wslResolve(p),
@@ -125,8 +127,17 @@ beforeEach(() => {
   workspaceAttach.mockReset();
   workspaceUpdate.mockReset();
   projectCurrent.mockReset();
-  for (const f of [windowOpenProject, windowOpenFiles, windowGroupJoin, windowTakeLaunch, wslResolve]) f.mockReset();
+  for (const f of [
+    windowOpenProject,
+    windowOpenFiles,
+    windowGroupJoin,
+    windowGroupSelect,
+    windowTakeLaunch,
+    wslResolve,
+  ])
+    f.mockReset();
   windowGroupJoin.mockResolvedValue(ok(null));
+  windowGroupSelect.mockResolvedValue(ok(null));
   windowTakeLaunch.mockResolvedValue(null);
   windowCompleteLaunch.mockReset().mockResolvedValue(ok(null));
   wslResolve.mockResolvedValue(null);
@@ -845,6 +856,48 @@ describe("Project tabs", () => {
     windowOpenProject.mockRejectedValueOnce(new Error("Window closed"));
     await openProjectWithPolicy("/p/b");
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "Window closed" }));
+  });
+  it("keeps project-tab actions enabled while a project is opening in a grouped tab", async () => {
+    const { executeAction, isActionEnabled, isActionKeyEnabled, registerActions } = await import("@/platform/actions");
+    const { useWindowGroup } = await import("@/platform/windowGroups");
+    const dispose = registerActions(windowActions());
+    try {
+      useProject.setState({ project: null, opening: true, openingPath: "ssh://box/srv/idea" } as never);
+      useWindowGroup.setState({
+        tabs: [
+          { label: "main", name: "local", root: "/local", current: false },
+          { label: "project-1", name: "idea", root: "ssh://box/srv/idea", current: true },
+        ],
+      });
+      const tabActionIds = [
+        "window.selectTab",
+        "window.nextTab",
+        "window.previousTab",
+        "window.closeTab",
+        "window.closeOtherTabs",
+        "window.closeTabsToLeft",
+        "window.closeTabsToRight",
+        "window.detachTab",
+        "window.reorderTabs",
+        "window.setTabColor",
+      ];
+      for (const id of tabActionIds) {
+        const action = windowActions().find((a) => a.id === id)!;
+        expect(isActionEnabled(action), id).toBe(true);
+        expect(isActionKeyEnabled(action), id).toBe(true);
+      }
+      expect(isActionEnabled(windowActions().find((a) => a.id === "window.new")!)).toBe(false);
+      expect(await executeAction("window.selectTab", "main")).toBe(true);
+      expect(windowGroupSelect).toHaveBeenCalledWith("main");
+
+      // Outside a window group, tab actions still honour `when: "windowGrouped"`.
+      useWindowGroup.setState({ tabs: [] });
+      expect(isActionEnabled(windowActions().find((a) => a.id === "window.selectTab")!)).toBe(false);
+    } finally {
+      dispose();
+      useWindowGroup.setState({ tabs: [] });
+      useProject.setState({ project: null, opening: false, openingPath: null } as never);
+    }
   });
 });
 

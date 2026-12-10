@@ -20,8 +20,10 @@ import { EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, typ
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { offsetToPos, posToOffset, whenSynced, type EditorDocContext } from "@/editor/api";
+import { activeEditor, offsetToPos, posToOffset, whenSynced, type EditorDocContext } from "@/editor/api";
 import { structure, type StructuralRanges } from "@/editor/structure";
+import { showHint } from "@/editor/lsp/hint";
+import { hoistRefusal } from "@/editor/refactor/introduce";
 import {
   bodyFromText,
   calledFunctions,
@@ -530,15 +532,30 @@ export function saveAsLiveTemplate(view: EditorView) {
 
 export function applyPostfix(view: EditorView, t: PostfixTemplate, target: PostfixTarget) {
   if (view.state.selection.ranges.length > 1) return;
-  const candidates = candidatesFor(t, target);
+  const withAction = !!t.action && !!getAction(t.action);
+  const candidates = candidatesFor(t, target, withAction);
   const run = (c: PostfixTarget["candidates"][number]) => {
     const expr = t.wrapCompound && isCompound(c.text) ? `(${c.text})` : c.text;
     // The key may have grown since the target was computed (completion).
     const end = Math.max(target.end, view.state.selection.main.head);
-    if (t.action && getAction(t.action)) {
-      void runPostfixAction(view, t.action, c.from, target.dot, end, !!t.statement).then(async (ran) => {
-        if (!ran) await expandInto(view, t, c.from, target.dot, { predefined: { EXPR: expr }, expression: c.text });
-      });
+    if (withAction) {
+      // The outermost candidate starts its line: the whole `expr.key` is a statement to end.
+      const statement = !!t.statement && target.candidates.some((x) => x.statement);
+      const doc = view.state.doc;
+      void (async () => {
+        // Inside an expression the declaration goes before the statement; not where that changes when it runs.
+        const why =
+          t.statement && !c.statement
+            ? await hoistRefusal(view, c.from, target.dot).catch(() => "the code could not be analyzed")
+            : null;
+        // The action runs in the active editor: not if focus moved to another one meanwhile.
+        if (view.state.doc !== doc || (activeEditor() ?? { view }).view !== view) return;
+        if (why) return showHint(view, `Cannot perform refactoring: ${why}`);
+        const ran = await runPostfixAction(view, t.action!, c.from, target.dot, end, statement);
+        // A statement template's body can't go inside an expression.
+        if (!ran && (c.statement || !t.statement))
+          await expandInto(view, t, c.from, target.dot, { predefined: { EXPR: expr }, expression: c.text });
+      })();
       return;
     }
     void expandInto(view, t, c.from, end, { predefined: { EXPR: expr }, expression: c.text });
@@ -589,12 +606,17 @@ function postfixAt(state: EditorState, pos: number): { target: PostfixTarget; te
   if (!templates.length || inCommentOrString(state, pos)) return null;
   const target = findPostfixTarget(state, pos, language);
   if (!target) return null;
-  return { target, templates: templates.filter((t) => candidatesFor(t, target).length > 0) };
+  return {
+    target,
+    templates: templates.filter((t) => candidatesFor(t, target, !!t.action && !!getAction(t.action)).length > 0),
+  };
 }
 
 export function expandPostfixAtCaret(view: EditorView): boolean {
   const sel = view.state.selection.main;
   if (!sel.empty || !usePostfixSettings.getState().expandWithTab) return false;
+  // `obj.var|iant`: the caret is inside a longer name, not after a template key.
+  if (/[\p{L}\p{N}_$]/u.test(view.state.sliceDoc(sel.head, sel.head + 1))) return false;
   const found = postfixAt(view.state, sel.head);
   if (!found || !found.target.key) return false;
   const t = found.templates.find((x) => x.key === found.target.key);

@@ -933,6 +933,35 @@ fn outline_more_languages() {
         ",
     );
     check_outline(
+        "odin",
+        concat!(
+            "package demo\n",
+            "import \"core:fmt\"\n",
+            "Vec :: struct {\n    x, y: f32,\n}\n",
+            "Shape :: enum {\n    Circle,\n    Square = 2,\n}\n",
+            "Value :: union {\n    int,\n    f32,\n}\n",
+            "MAX :: 10\n",
+            "counter: int\n",
+            "@(private)\n",
+            "length :: proc(v: Vec) -> f32 {\n    helper :: proc() {}\n    return v.x\n}\n",
+            "add :: proc{add_int, add_f32}\n",
+        ),
+        "
+        Struct Vec
+          Field x
+          Field y
+        Enum Shape
+          EnumMember Circle
+          EnumMember Square
+        Struct Value
+        Constant MAX
+        Variable counter
+        Function length
+          Function helper
+        Function add
+        ",
+    );
+    check_outline(
         "elixir",
         "defmodule Foo.Bar do\n  def go(a), do: a\n  defp priv(b) do\n    b\n  end\n  defmacro m(x), do: x\nend\n",
         "
@@ -1632,6 +1661,33 @@ fn outline_visibility_java_ts_python() {
 }
 
 #[test]
+fn outline_visibility_php_explicit_modifiers() {
+    // #8488: PHP `public` must not be treated as Rust `pub(...)` package visibility.
+    let src = r#"<?php
+class Demo
+{
+    const C = 1;
+
+    private $hiddenProp;
+    public $publicProp;
+
+    function implicit() {}
+    public function explicitPublic() {}
+    private function explicitPrivate() {}
+    protected function explicitProtected() {}
+}
+"#;
+    let v = visibilities("php", src);
+    assert_eq!(vis_of(&v, "C"), None);
+    assert_eq!(vis_of(&v, "$hiddenProp"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "$publicProp"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "implicit"), None);
+    assert_eq!(vis_of(&v, "explicitPublic"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "explicitPrivate"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "explicitProtected"), Some(Visibility::Protected));
+}
+
+#[test]
 fn merge_visibility_matches_by_name_and_position() {
     fn clear(items: &mut [OutlineItem]) {
         for i in items {
@@ -2004,9 +2060,9 @@ fn cached_outline_matches_syntax_outline_for_web_documents() {
     let id = DocId::next();
     let src = "<template><div/></template>\n<script lang=\"ts\">\nconst app = 1;\n</script>\n";
     cache.open(id, &lang("vue"), 0);
-    assert_eq!(cache.outline(id, &lang("vue"), 0, src), syntax().outline(&lang("vue"), src));
+    assert_eq!(cache.outline(id, &lang("vue"), 0, src).as_ref(), &syntax().outline(&lang("vue"), src));
     cache.open(id, &lang("html"), 0);
-    assert_eq!(cache.outline(id, &lang("html"), 0, src), syntax().outline(&lang("html"), src));
+    assert_eq!(cache.outline(id, &lang("html"), 0, src).as_ref(), &syntax().outline(&lang("html"), src));
 }
 
 #[test]
@@ -2108,7 +2164,7 @@ fn outline_restructuredtext_unicode_crlf_and_cached_edits() {
     let cache = SyntaxCache::new(Arc::new(Syntax::new()));
     cache.open(id, &language, 0);
     let items = cache.outline(id, &language, 0, src);
-    assert_eq!(items, syntax().outline(&language, src));
+    assert_eq!(items.as_ref(), &syntax().outline(&language, src));
     assert_eq!(items[0].name, "中文😀");
     assert_eq!(items[0].selection_range, Range::new(Pos::new(1, 1), Pos::new(1, 5)));
     assert_eq!(items[0].children[0].name, "子章节");
@@ -2117,7 +2173,7 @@ fn outline_restructuredtext_unicode_crlf_and_cached_edits() {
     assert_eq!(items[0].children[1].name, "Other");
     let edited = src.replace("子章节", "新章节😀");
     let updated = cache.outline(id, &language, 1, &edited);
-    assert_eq!(updated, syntax().outline(&language, &edited));
+    assert_eq!(updated.as_ref(), &syntax().outline(&language, &edited));
     assert_eq!(updated[0].children[0].selection_range.end, Pos::new(4, 5));
     assert_ne!(items, updated);
 }

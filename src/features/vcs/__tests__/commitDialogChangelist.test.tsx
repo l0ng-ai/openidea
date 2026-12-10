@@ -14,11 +14,14 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 vi.mock("../DiffEditor", () => ({ DiffEditor: () => <div /> }));
 
-import type { ChangelistState, FileStatus } from "@/bindings";
-import { commitLegend, showCommitDialog } from "../CommitDialog";
+import type { ChangelistState, FileStatus, Settings } from "@/bindings";
+import { useProject } from "@/platform/project";
+import { showCommitDialog } from "../CommitDialog";
+import { commitLegend } from "../commitLegend";
 import { initialChangelists, useChangelists } from "../changelists";
 import { currentPlan } from "../commitSelection";
 import { useCommit } from "../commitStore";
+import { commitFromContext } from "../commitUi";
 import { VcsDialogHost } from "../dialogs";
 import { useVcs } from "../store";
 
@@ -47,11 +50,11 @@ const dialog = () => screen.getByRole("dialog", { name: "Commit Changes" });
 const shown = (name: string) => within(dialog()).queryByText(name, { exact: true }) !== null;
 const legend = () => within(dialog()).queryByRole("status", { name: "Included changes" })?.textContent ?? "";
 
-function open(lists: ChangelistState, kind: "git" | "subversion") {
+function open(lists: ChangelistState, kind: "git" | "subversion", preferredList: string | null = null) {
   useChangelists.setState({ state: lists });
   useVcs.setState({ root: "/p", repo: "/p", roots: ["/p"], heads: {}, status, kinds: { "/p": kind } });
   render(<VcsDialogHost />);
-  act(() => showCommitDialog());
+  act(() => showCommitDialog(preferredList));
 }
 
 function choose(name: string) {
@@ -69,6 +72,7 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     act(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" })));
     expect(useCommit.getState().dialogList).toBeNull();
     useVcs.setState({ roots: [], root: null, status: [], kinds: {} });
+    useProject.setState({ settings: null });
   });
 
   it("shows and commits the chosen list only, starting at the active one", () => {
@@ -84,6 +88,39 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     expect(included()).toEqual(["b.ts"]);
     // Unversioned files are offered with every list.
     expect(shown("Unversioned Files")).toBe(true);
+  });
+
+  it("opens on the list of the files Commit was invoked on, not the active one (#8540)", () => {
+    open(twoLists, kind, "default");
+    expect(within(dialog()).getByRole("button", { name: "Changelist" }).textContent).toContain("Changes");
+    expect([shown("a.ts"), shown("b.ts")]).toEqual([false, true]);
+    expect(included()).toEqual(["b.ts"]);
+  });
+
+  it.each([
+    { selection: "/p/folder/", expected: ["folder/first.ts", "folder/nested/second.ts"] },
+    { selection: ["/p/folder/first.ts", "/p/a.ts"], expected: ["folder/first.ts"] },
+  ])("opens Changes with the selected changes for $selection", async ({ selection, expected }) => {
+    useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as Settings });
+    useChangelists.setState({
+      state: {
+        ...twoLists,
+        files: { ...twoLists.files, "folder/first.ts": "default", "folder/nested/second.ts": "default" },
+      },
+    });
+    useVcs.setState({
+      root: "/p",
+      repo: "/p",
+      roots: ["/p"],
+      heads: {},
+      status: [...status, file("folder/first.ts"), file("folder/nested/second.ts")],
+      kinds: { "/p": kind },
+    });
+    render(<VcsDialogHost />);
+    commitFromContext({ arg: selection });
+    const commitDialog = await screen.findByRole("dialog", { name: "Commit Changes" });
+    expect(within(commitDialog).getByRole("button", { name: "Changelist" })).toHaveTextContent("Changes");
+    expect(included()).toEqual(expected);
   });
 
   it("leaves out a file ticked in another list", () => {
@@ -108,6 +145,14 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     expect(within(dialog()).queryByRole("status", { name: "Included changes" })).toBeNull();
   });
 
+  it("lays the options out beside both the changes and the message, as IDEA's dialog (#7433)", () => {
+    open(twoLists, kind);
+    const options = within(dialog()).getByRole("group", { name: "Commit Options" });
+    const row = options.parentElement!;
+    expect(row.contains(within(dialog()).getByRole("textbox", { name: "Commit message" }))).toBe(true);
+    expect(row.contains(within(dialog()).getByRole("tree", { name: "Changes" }))).toBe(true);
+  });
+
   it("works with a single list", () => {
     open(initialChangelists(), kind);
     expect(within(dialog()).getByRole("button", { name: "Changelist" }).textContent).toContain("Changes");
@@ -128,6 +173,25 @@ describe("the included-changes legend", () => {
     ];
     expect(commitLegend(files).map((c) => c.text)).toEqual(["1+2 added", "1 modified", "1 deleted"]);
     expect(commitLegend(files.slice(1, 3)).map((c) => c.text)).toEqual(["2 added"]);
+    expect(commitLegend(files).map((c) => c.compact)).toEqual(["+1+2", "*1", "-1"]);
     expect(commitLegend([])).toEqual([]);
+  });
+});
+
+describe("the Commit Changes dialog's size", () => {
+  afterEach(() => {
+    act(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" })));
+    useVcs.setState({ roots: [], root: null, status: [], kinds: {} });
+  });
+
+  it("can be resized and reopens at the size it was last resized to", () => {
+    open(twoLists, "git");
+    expect(dialog().querySelector("[data-resize]")).not.toBeNull();
+    expect(dialog().hasAttribute("data-resized")).toBe(false);
+    act(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" })));
+
+    localStorage.setItem("openidea.vcs.commitDialogSize", JSON.stringify({ w: 900, h: 700 }));
+    act(() => showCommitDialog());
+    expect(dialog().hasAttribute("data-resized")).toBe(true);
   });
 });

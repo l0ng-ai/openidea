@@ -157,7 +157,11 @@ describe("current line decoration", () => {
     // The inner box is the pointer-hit region; the zero-width anchor is not interactive.
     expect(label()?.getAttribute("role")).toBe("button");
     label()!.click();
-    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", alice.commit);
+    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", {
+      id: alice.commit,
+      path: "/repo/file.ts",
+      file: "/repo/file.ts",
+    });
   });
 
   it("still debounces the git call after an edit (#3396)", async () => {
@@ -314,7 +318,11 @@ describe("current line decoration", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(label()?.getAttribute("role")).toBe("button");
     label()!.click();
-    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", alice.commit);
+    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", {
+      id: alice.commit,
+      path: "/repo/file.ts",
+      file: "/repo/file.ts",
+    });
     expect(mocks.blame).toHaveBeenCalledTimes(1);
   });
 
@@ -361,6 +369,25 @@ describe("current line decoration", () => {
     await tick();
     expect(mocks.blame).not.toHaveBeenCalled();
     expect(hint()).toBeNull();
+  });
+
+  it("blames a staged rename, which HEAD has under its old name", async () => {
+    const moved = {
+      path: ctx.path,
+      relPath: "file.ts",
+      staged: "renamed",
+      unstaged: null,
+      renamedFrom: "old.ts",
+    } as const;
+    useVcs.setState({ byPath: new Map([[ctx.path, moved]]) });
+    mocks.file.mockImplementation(async (path: string) => ({
+      status: "ok",
+      data: path === "/repo/old.ts" ? "x" : null,
+    }));
+    editor();
+    await tick();
+    expect(mocks.file).toHaveBeenCalledWith("/repo/old.ts", "HEAD");
+    expect(hint()?.textContent).toContain("Alice Smith");
   });
 
   it("skips paths outside repositories", async () => {

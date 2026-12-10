@@ -23,6 +23,7 @@ pub mod commit;
 mod console_rules;
 mod database;
 mod dependencies;
+pub mod devices;
 pub(crate) mod diagnostics;
 pub mod docs;
 mod endpoints;
@@ -31,6 +32,7 @@ mod event_wake;
 mod execution;
 mod external_watch;
 mod files_changed;
+mod git_actions;
 mod hover;
 mod http_stream;
 mod icon_extensions;
@@ -51,6 +53,7 @@ mod mcp;
 pub mod navigation;
 mod network_inbox;
 mod points;
+mod project_view;
 mod providers;
 pub mod remote;
 pub mod remote_host;
@@ -83,7 +86,7 @@ pub use market::{
 };
 pub use points::{COMMANDS, CommandDecl, register_builtin_points};
 pub use providers::{ProviderKind, set_editor_providers};
-pub(crate) use providers::{editor_plugin_host, editor_providers as editor_providers_for};
+pub(crate) use providers::{RenameEdits, editor_plugin_host, editor_providers as editor_providers_for};
 pub(crate) use semantic_tokens::merge as merge_semantic_tokens;
 pub use theme::{ThemeDef, ThemeKind};
 pub use types::*;
@@ -404,6 +407,8 @@ pub struct PluginHost {
     java_agents: Arc<java_agents::JavaAgents>,
     /// `[[contributes.skills]]` of enabled plugins.
     skills: Arc<skills::PluginSkills>,
+    /// `[[contributes.devices]]` of enabled plugins.
+    devices: Arc<devices::Devices>,
     /// `[[contributes.providers]]` of enabled plugins.
     providers: Arc<providers::Providers>,
     navigation: Mutex<navigation::NavigationIndex>,
@@ -474,6 +479,11 @@ impl PluginHost {
         self.shared.console_rules()
     }
 
+    /// Every plugin's clickable console link rules, for windows opening after they were set (API 1.21).
+    pub fn console_links(&self) -> std::collections::BTreeMap<String, Vec<ide_plugin::ConsoleLinkRule>> {
+        self.shared.console_links()
+    }
+
     /// Creates the host; call [`load_all`](Self::load_all) to load installed plugins.
     pub fn new(plugins_dir: PathBuf, sink: Arc<dyn PluginEventSink>, limits: Limits) -> IdeResult<Self> {
         std::fs::create_dir_all(&plugins_dir)?;
@@ -500,8 +510,18 @@ impl PluginHost {
         let providers: Arc<providers::Providers> = Arc::default();
         let java_agents: Arc<java_agents::JavaAgents> = Arc::default();
         let skills: Arc<skills::PluginSkills> = Arc::default();
-        register_builtin_points(&registry, &ui, &languages, &run_detectors, &java_agents, &providers, &skills)
-            .map_err(IdeError::internal)?;
+        let devices: Arc<devices::Devices> = Arc::default();
+        register_builtin_points(
+            &registry,
+            &ui,
+            &languages,
+            &run_detectors,
+            &java_agents,
+            &providers,
+            &skills,
+            &devices,
+        )
+        .map_err(IdeError::internal)?;
         let pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>> = Arc::default();
         let policy_pins = pins.clone();
         languages.set_process_policy(Arc::new(move |plugin, cap| {
@@ -538,6 +558,7 @@ impl PluginHost {
             run_detectors,
             java_agents,
             skills,
+            devices,
             providers,
             navigation: Mutex::default(),
             endpoints: Mutex::default(),
@@ -1006,13 +1027,10 @@ impl PluginHost {
             .and_then(|_| self.ledger.lock().get(&Subject::Installed(m.id.clone())).cloned())
             .filter(|g| g.confirmed);
         let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.has(c));
-        let mut capabilities: Vec<CapabilityInfo> =
-            m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), granted(c))).collect();
-        for extra in &set.capabilities {
-            if !m.declares(extra) {
-                capabilities.push(CapabilityInfo::new(extra, true, granted(extra)));
-            }
-        }
+        let mut capabilities: Vec<_> = m
+            .capabilities_with_contributions(&set.capabilities)
+            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
+            .collect();
         annotate_java_agent_vm_options(&mut capabilities, m);
         explain_capabilities(&mut capabilities, &pkg);
         capabilities.sort_by(|a, b| b.risk.cmp(&a.risk).then(a.id.cmp(&b.id)));
@@ -2013,6 +2031,22 @@ impl PluginHost {
         Arc::new(java_agents::PluginJavaAgents { store: self.java_agents.clone(), pins: self.pins.clone() })
     }
 
+    /// Device providers (`[[contributes.devices]]`) whose programs are granted.
+    pub fn device_providers(&self) -> Vec<devices::DeviceProvider> {
+        devices::DeviceRunner { store: &self.devices, pins: &self.pins }.providers()
+    }
+
+    /// Runs a device provider's list command in `cwd` (blocking, up to [`devices::LIST_TIMEOUT`]).
+    pub fn list_devices(&self, plugin: &str, provider: &str, cwd: Option<&Path>) -> IdeResult<Vec<devices::Device>> {
+        devices::DeviceRunner { store: &self.devices, pins: &self.pins }.list(plugin, provider, cwd)
+    }
+
+    /// Gets a device ready (boots an emulator) and returns the id to run with
+    /// (blocking, up to [`devices::PREPARE_TIMEOUT`]).
+    pub fn prepare_device(&self, plugin: &str, provider: &str, device: &str, cwd: Option<&Path>) -> IdeResult<String> {
+        devices::DeviceRunner { store: &self.devices, pins: &self.pins }.prepare(plugin, provider, device, cwd)
+    }
+
     /// The syntax of plugin languages, for [`ide_language::set_external_syntax`].
     pub fn syntax_provider(self: &Arc<Self>) -> Arc<dyn ide_language::ExternalSyntax> {
         Arc::new(PluginSyntax(Arc::downgrade(self)))
@@ -2077,6 +2111,11 @@ impl PluginHost {
         self.shared.status_snapshot(client)
     }
 
+    /// Active plugin view stripe badges for window `client` (API 1.21).
+    pub fn view_badges_snapshot(&self, client: &str) -> Vec<PluginViewBadge> {
+        self.shared.view_badges_snapshot(client)
+    }
+
     pub fn context_keys(&self, client: Option<&str>) -> Vec<PluginContextKey> {
         self.shared.context_keys(client)
     }
@@ -2102,6 +2141,10 @@ impl PluginHost {
     pub fn project_closed(&self, root: &Path, window: &str) {
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
+        // Timers set for the window's project don't outlive it.
+        for timers in self.shared.timers.lock().values_mut() {
+            timers.retain(|t| t.client.as_deref() != Some(window));
+        }
         self.withdraw_project_run_targets(root);
         self.shared.run_configurations.write().retain(|(_, r), _| r != root);
 
@@ -2269,6 +2312,7 @@ impl PluginHost {
                     !matches!(
                         e,
                         WorkbenchEvent::RunStarted(_)
+                            | WorkbenchEvent::RunOutput(_)
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
@@ -2313,6 +2357,28 @@ impl PluginHost {
             });
             queue.last_event = now;
             files_changed::append(&mut queue.events, vec![event]);
+        }
+    }
+
+    /// Queues the `events.schedule` timers due at `now` for their plugin and window.
+    fn queue_due_timers(&self, now: Instant) {
+        let due = self.shared.take_due_timers(now);
+        if due.is_empty() {
+            return;
+        }
+        let mut queues = self.queues.lock();
+        for (plugin, client, id) in due {
+            if client.as_deref().is_some_and(|c| self.shared.client_closed(c)) {
+                continue;
+            }
+            let queue = queues.entry((plugin, client)).or_insert_with(|| EventQueue {
+                since: now,
+                last_event: now,
+                events: Vec::new(),
+                files_source: None,
+            });
+            queue.last_event = now;
+            queue.events.push(WorkbenchEvent::Timer(id));
         }
     }
 
@@ -2403,6 +2469,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::Timer(_)
                     )
                 {
                     remaining -= 1;
@@ -2427,6 +2494,7 @@ impl PluginHost {
     pub fn flush_events_at(&self, now: Instant) {
         self.reload_changed_links();
         self.queue_watched_changes(now);
+        self.queue_due_timers(now);
         let running: BTreeSet<String> = self
             .plugins
             .read()
@@ -2451,7 +2519,9 @@ impl PluginHost {
                 let (id, _client) = key;
                 let running = running.contains(id);
                 let has_files = q.events.iter().any(|e| matches!(e, WorkbenchEvent::FilesChanged(_)));
-                let has_scheduled = q.events.iter().any(|e| matches!(e, WorkbenchEvent::Scheduled));
+                // Due now: a timer was set for this moment, an `on-schedule` period elapsed.
+                let has_scheduled =
+                    q.events.iter().any(|e| matches!(e, WorkbenchEvent::Scheduled | WorkbenchEvent::Timer(_)));
                 // Already debounced by the watcher, like project file changes.
                 let has_watched = q.events.iter().any(|e| matches!(e, WorkbenchEvent::WatchedFilesChanged(_)));
                 let debounce = debounces.get(id).copied();
@@ -2617,6 +2687,7 @@ impl PluginHost {
             selected_paths: Vec::new(),
             global_settings: false,
             command_chain: Vec::new(),
+            git_action: None,
         };
         let kinds: BTreeSet<EventKind> = queue.events.iter().map(WorkbenchEvent::kind).collect();
         let filesystem = kinds.contains(&EventKind::FilesChanged);
@@ -2632,9 +2703,11 @@ impl PluginHost {
                     matches!(
                         k,
                         EventKind::RunStarted
+                            | EventKind::RunOutput
                             | EventKind::RunExited
                             | EventKind::TerminalExited
                             | EventKind::ContentTabAction
+                            | EventKind::Timer
                     )
                 })
             {
@@ -3650,13 +3723,10 @@ impl PluginHost {
             )
         };
         let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.confirmed && g.has(c));
-        let mut capabilities: Vec<CapabilityInfo> =
-            m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), granted(c))).collect();
-        for extra in &declared_extra {
-            if !m.declares(extra) {
-                capabilities.push(CapabilityInfo::new(extra, true, granted(extra)));
-            }
-        }
+        let mut capabilities: Vec<_> = m
+            .capabilities_with_contributions(&declared_extra)
+            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
+            .collect();
         annotate_java_agent_vm_options(&mut capabilities, m);
         explain_capabilities(&mut capabilities, &p.pkg);
         // Hosts remembered through `net:ask` are grants of their own: listed

@@ -16,6 +16,7 @@ import { create } from "zustand";
 import { executeAction, executeActionFrom, getAction, isActionEnabled, isActionKeyEnabled } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
 import { intellijMacos } from "./keymaps/intellij-macos";
+import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
 import { vscodeMacos } from "./keymaps/vscode-macos";
 import { vscodeWindows } from "./keymaps/vscode-windows";
@@ -23,6 +24,10 @@ import { eclipseMacos } from "./keymaps/eclipse-macos";
 import { eclipseWindows } from "./keymaps/eclipse-windows";
 import { netbeansMacos } from "./keymaps/netbeans-macos";
 import { netbeansWindows } from "./keymaps/netbeans-windows";
+import { visualStudioMacos } from "./keymaps/visualstudio-macos";
+import { visualStudioWindows } from "./keymaps/visualstudio-windows";
+import { resharperMacos } from "./keymaps/resharper-macos";
+import { resharperWindows } from "./keymaps/resharper-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
@@ -40,6 +45,7 @@ export function defaultPreset(): string {
 
 export const PRESETS: Record<string, Keymap> = {
   "intellij-macos": intellijMacos,
+  "intellij-classic-macos": intellijClassicMacos,
   "intellij-windows": intellijWindows,
   "vscode-macos": vscodeMacos,
   "vscode-windows": vscodeWindows,
@@ -47,11 +53,16 @@ export const PRESETS: Record<string, Keymap> = {
   "eclipse-windows": eclipseWindows,
   "netbeans-macos": netbeansMacos,
   "netbeans-windows": netbeansWindows,
+  "visualstudio-macos": visualStudioMacos,
+  "visualstudio-windows": visualStudioWindows,
+  "resharper-macos": resharperMacos,
+  "resharper-windows": resharperWindows,
 };
 
 /** Display names of the presets, in menu order. */
 export const PRESET_TITLES: Record<string, string> = {
   "intellij-macos": "macOS",
+  "intellij-classic-macos": "IntelliJ IDEA Classic",
   "intellij-windows": "Windows",
   "vscode-macos": "VS Code (macOS)",
   "vscode-windows": "VS Code (Windows)",
@@ -59,6 +70,10 @@ export const PRESET_TITLES: Record<string, string> = {
   "eclipse-windows": "Eclipse",
   "netbeans-macos": "NetBeans (macOS)",
   "netbeans-windows": "NetBeans",
+  "visualstudio-macos": "Visual Studio (macOS)",
+  "visualstudio-windows": "Visual Studio",
+  "resharper-macos": "ReSharper (macOS)",
+  "resharper-windows": "ReSharper",
 };
 
 /** ⌘ held on macOS, Ctrl elsewhere: the modifier of ⌘/Ctrl-click and copy/paste. */
@@ -527,6 +542,16 @@ export function shortcutLabel(actionId: string): string | undefined {
 
 /** How long IDEA waits for the second stroke of a chord. */
 const CHORD_TIMEOUT = 2000;
+
+const STROKE_PARTS_RE = /^((?:(?:Ctrl|Alt|Shift|Meta)\+)*)(.+)$/;
+
+/** `stroke` without the modifiers `previous` also holds: `Ctrl+Shift+U` after `Ctrl+Shift+G` is `U`. */
+function withoutModifiersOf(stroke: string, previous: string): string {
+  const [, mods = "", key = stroke] = STROKE_PARTS_RE.exec(stroke) ?? [];
+  const held = new Set((STROKE_PARTS_RE.exec(previous)?.[1] ?? "").split("+").filter(Boolean));
+  return [...mods.split("+").filter((m) => m && !held.has(m)), key].join("+");
+}
+
 /** IDEA's double-modifier timing: each press/release step. */
 const DOUBLE_TAP_STEP_MS = 300;
 /** A modifier tap this soon after typing another key is part of typing, not a gesture. */
@@ -696,12 +721,45 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   const el = node instanceof Element ? node : null;
   if (el?.closest(".cm-editor")) return ctx;
   if (!isPlainTextField(node) && !ctx.popupOpen) return ctx;
-  return { ...ctx, editorTextFocus: false, diffEditorFocus: false, suspendEditorKeys: true };
+  return {
+    ...ctx,
+    editorTextFocus: false,
+    diffEditorFocus: false,
+    embeddedEditorFocus: false,
+    suspendEditorKeys: true,
+  };
 }
 
 function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, e: KeyboardEvent): boolean {
   const ctx = getContext();
   return isActionEnabled(action, whenContextForKey(e, ctx)) && evaluateWhen(action.keyWhen, ctx);
+}
+
+/**
+ * Whether the keymap gives `e`'s keystroke to an action that runs while a file editor has focus,
+ * whatever has focus now. An editor outside the editor tabs never edits its text with CodeMirror's
+ * own command for such a key (`embeddedEditorKeys`).
+ */
+export function isEditorActionKey(e: KeyboardEvent): boolean {
+  if (isImeKey(e) || isAltGrTyping(e)) return false;
+  const stroke = strokeOf(e);
+  if (!stroke) return false;
+  const editor: ContextKeys = {
+    ...getContext(),
+    editorTextFocus: true,
+    editorFocus: true,
+    textEditorActive: true,
+    toolWindowFocus: false,
+    popupOpen: false,
+    diffEditorFocus: false,
+    embeddedEditorFocus: false,
+    suspendEditorKeys: false,
+  };
+  return effectiveBindings().some(([binding, id]) => {
+    if (binding !== stroke) return false;
+    const action = getAction(id);
+    return !!action && evaluateWhen(action.when, editor) && evaluateWhen(action.keyWhen, editor);
+  });
 }
 
 /** A character this key would have typed if the shortcut had not consumed it (⌥ on macOS, AltGr). */
@@ -828,6 +886,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "toolwindow.resizeDown",
   "toolwindow.resizeLeft",
   "toolwindow.resizeRight",
+  "window.maximizeActiveView",
   "window.next",
   "window.previous",
   "window.nextTab",
@@ -983,7 +1042,16 @@ export function installKeyboardDispatcher(
     }
 
     const bindings = effectiveBindings();
-    const physicalSeq = [...pending, stroke].join(" ");
+    let physicalSeq = [...pending, stroke].join(" ");
+    // A chord's next stroke typed while still holding the previous stroke's modifiers
+    // (Ctrl+Shift+G, then U with Ctrl+Shift down) finishes `Ctrl+Shift+G U`. A binding that
+    // names those modifiers itself (`Ctrl+K Ctrl+C`) is matched first.
+    if (chord && !bindings.some(([b]) => b === physicalSeq || b.startsWith(physicalSeq + " "))) {
+      const released = withoutModifiersOf(stroke, pending[pending.length - 1]!);
+      const relaxed = [...pending, released].join(" ");
+      if (released !== stroke && bindings.some(([b]) => b === relaxed || b.startsWith(relaxed + " ")))
+        physicalSeq = relaxed;
+    }
     // Preserve older presets' numeric-keypad aliases unless a preset distinguishes the physical key.
     const keypadAliases: Record<string, string> = {
       NumpadAdd: "+",

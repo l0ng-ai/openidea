@@ -35,7 +35,8 @@ pub use decode_stream::{DecodedReader, decode_stream};
 use encoding::SNIFF_LEN;
 pub use encoding::{
     Fallback, LARGE_FILE_THRESHOLD, MAX_OPEN_SIZE, READ_ONLY_THRESHOLD, decode_properties_escapes, encode,
-    encode_properties_ascii, save_properties_text, write_atomic, write_atomic_private, write_atomic_strict,
+    encode_properties_ascii, save_file, save_file_strict, save_properties_text, write_atomic, write_atomic_private,
+    write_atomic_strict,
 };
 pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;
@@ -124,7 +125,12 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 ///
 /// Inside an archive (`<archive>!/<entry>`, or the archive file itself) lists its entries.
 pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
-    read_dir_with(dir, excludes, None, None)
+    read_dir_in(dir, dir, excludes)
+}
+
+/// Like [`read_dir`], but anchors exclusions at the repository enclosing `root`, or at `root` outside Git.
+pub fn read_dir_in(dir: &Path, root: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
+    read_dir_with(dir, excludes, None, Some(root))
 }
 
 /// [`read_dir`] matching `.gitignore` / `.ignore` with `shared` rules (a watcher's, kept current by its
@@ -149,7 +155,8 @@ pub(crate) fn read_dir_with(
     let gitignore = match shared {
         Some(shared) => shared,
         None => {
-            fresh = rules::GitignoreStack::cached(dir);
+            // Nested repositories have their own ignore rules, not their own project exclusion roots.
+            fresh = rules::GitignoreStack::cached(exclude_base.unwrap_or(dir));
             &fresh
         }
     };
@@ -287,12 +294,12 @@ pub fn load_text_as(path: &Path, encoding: &str) -> IdeResult<LoadedText> {
     encoding::load_text_as(path, encoding)
 }
 
-/// Writes atomically (temp file + rename), re-encoding to `encoding`.
-/// Returns the new mtime in ms. Fails with `InvalidInput` when the text has
-/// characters `encoding` cannot represent (rather than corrupting them).
+/// [`save_file`] of `text` encoded in `encoding`. Returns the new mtime in ms. Fails with
+/// `InvalidInput` when the text has characters `encoding` cannot represent (rather than
+/// corrupting them).
 pub fn save_text(path: &Path, text: &str, encoding: &str, has_bom: bool) -> IdeResult<f64> {
     let bytes = encode(text, encoding, has_bom)?;
-    write_atomic(path, &bytes)
+    save_file(path, &bytes)
 }
 
 /// Creates an empty file (and missing parent directories). Fails with
@@ -404,6 +411,33 @@ pub struct FsBatch {
     pub ignored: Vec<PathBuf>,
     /// Subtrees whose ignore rules changed (including repository-level rules).
     pub ignore_rules: Vec<PathBuf>,
+    /// Files changed, created or removed in generated source folders below excluded or
+    /// ignored build output (see [`is_generated_source`]). Only language servers hear of
+    /// them: a code generator's output reaches a running server without a restart, while
+    /// the rest of the build folder stays out of the project's views and index.
+    pub generated: GeneratedChanges,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GeneratedChanges {
+    pub created: Vec<PathBuf>,
+    pub modified: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
+}
+
+impl GeneratedChanges {
+    pub fn is_empty(&self) -> bool {
+        self.created.is_empty() && self.modified.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// Whether `rel` (relative to a project folder) is in a folder build tools write generated
+/// sources to: Maven's `generated-sources` / `generated-test-sources` and Gradle's
+/// `build/generated`.
+pub fn is_generated_source(rel: &Path) -> bool {
+    let parts: Vec<_> = rel.components().map(|c| c.as_os_str()).collect();
+    parts.iter().any(|p| *p == "generated-sources" || *p == "generated-test-sources")
+        || parts.windows(2).any(|w| w[0] == "build" && w[1] == "generated")
 }
 
 impl FsBatch {
@@ -415,6 +449,7 @@ impl FsBatch {
             && self.excluded_dirs.is_empty()
             && self.ignored.is_empty()
             && self.ignore_rules.is_empty()
+            && self.generated.is_empty()
     }
 }
 

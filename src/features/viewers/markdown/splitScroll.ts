@@ -45,7 +45,12 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
       if (a?.caretSeq !== b?.caretSeq) navigated = true;
       return;
     }
-    if (!a || (a.topLine === b?.topLine && a.scrollSeq === b?.scrollSeq && a.sourceAtEnd === b?.sourceAtEnd)) return;
+    if (!a) return;
+    const navChanged = (a.navSeq ?? 0) !== (b?.navSeq ?? 0);
+    const scrollChanged =
+      !a.scrollFromPreview &&
+      (a.topLine !== b?.topLine || a.scrollSeq !== b?.scrollSeq || a.sourceAtEnd !== b?.sourceAtEnd);
+    if (!navChanged && !scrollChanged) return;
     if (reducedMotion()) return align();
     if (frame) return;
     applied = position = root.scrollTop;

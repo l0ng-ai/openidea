@@ -23,6 +23,16 @@ pub enum Shortening {
 }
 
 impl Shortening {
+    /// A run configuration's `shortenCommandLine` value; `None` for automatic (empty or unknown).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "none" => Some(Self::None),
+            "jarmanifest" => Some(Self::JarManifest),
+            "argfile" => Some(Self::ArgFile),
+            _ => None,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -121,7 +131,7 @@ fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if matches!(a, "-jar" | "-m" | "--module") || !a.starts_with('-') {
+        if matches!(a, "-jar" | "-m" | "--module") || !a.starts_with(['-', '@']) {
             break;
         }
         if WITH_VALUE.contains(&a) {
@@ -171,12 +181,28 @@ pub fn shorten(
     windows: bool,
     temp_dir: &Path,
 ) -> std::io::Result<Option<Shortened>> {
-    if !is_java_launcher(program) || !too_long(&program.to_string_lossy(), args, windows) {
+    shorten_as(program, args, cwd, windows, temp_dir, None)
+}
+
+/// [`shorten`] with the run configuration's choice: `None` chooses automatically; a chosen
+/// method applies whatever the line's length, as IDEA's "Shorten command line" does.
+pub fn shorten_as(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    windows: bool,
+    temp_dir: &Path,
+    requested: Option<Shortening>,
+) -> std::io::Result<Option<Shortened>> {
+    if !is_java_launcher(program)
+        || requested == Some(Shortening::None)
+        || (requested.is_none() && !too_long(&program.to_string_lossy(), args, windows))
+    {
         return Ok(None);
     }
     let (cp, mp) = path_options(args);
     let Some(cp) = cp else { return Ok(None) };
-    let how = choose(true, java_feature_version(program), &args[cp]);
+    let how = requested.unwrap_or_else(|| choose(true, java_feature_version(program), &args[cp]));
     std::fs::create_dir_all(temp_dir)?;
     let mut out = args.to_vec();
     let file = match how {
@@ -230,16 +256,21 @@ pub fn shorten_classpath_to_jar(
     if !(len > limit || cp.len() > limit || mp.len() > limit) {
         return Ok(None);
     }
+    pathing_jar(class_paths, cwd, windows, temp_dir).map(Some)
+}
+
+/// A temporary manifest-only jar whose `Class-Path` lists `class_paths`.
+pub fn pathing_jar(class_paths: &[String], cwd: &Path, windows: bool, temp_dir: &Path) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(temp_dir)?;
     let file = temp_file(temp_dir, "jar");
-    let entries = classpath_entries(&cp, cwd, windows);
+    let entries = classpath_entries(&class_paths.join(if windows { ";" } else { ":" }), cwd, windows);
     write_pathing_jar(&entries, &file)?;
-    Ok(Some(file))
+    Ok(file)
 }
 
 /// Where launches put their pathing jars / argfiles.
-pub fn default_temp_dir() -> PathBuf {
-    std::env::temp_dir().join("openidea-classpath")
+pub fn default_temp_dir() -> std::io::Result<PathBuf> {
+    ide_core::private_temp::dir("classpath")
 }
 
 fn temp_file(dir: &Path, ext: &str) -> PathBuf {
@@ -421,6 +452,9 @@ mod tests {
         assert_eq!(path_options(&a), (Some(3), Some(1)));
         assert_eq!(path_options(&strings(&["-jar", "app.jar", "-cp", "x"])), (None, None));
         assert_eq!(path_options(&strings(&["Main", "-cp", "x"])), (None, None));
+        // An argument file is one of the VM options (#8815).
+        let a = strings(&[r"@C:\opts.vmoptions", "-cp", "x.jar", "Main"]);
+        assert_eq!(path_options(&a), (Some(2), None));
     }
 
     #[test]
@@ -526,6 +560,25 @@ mod tests {
         assert_eq!(s.args, ["-Xmx1g".to_owned(), format!("@{}", s.file.display()), "a.Main".into(), "x".into()]);
         let text = std::fs::read_to_string(&s.file).unwrap();
         assert_eq!(text, format!("\"--module-path\"\n\"/r/mods\"\n\"-cp\"\n\"{cp}\"\n"));
+    }
+
+    #[test]
+    fn a_chosen_method_applies_whatever_the_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let java = Path::new("/jdk8/bin/java");
+        let args = strings(&["-cp", "/r/a.jar:/r/b.jar", "a.Main"]);
+        let jar = shorten_as(java, &args, dir.path(), false, dir.path(), Some(Shortening::JarManifest)).unwrap();
+        let jar = jar.unwrap();
+        assert_eq!(jar.how, Shortening::JarManifest);
+        assert_eq!(jar.args, ["-cp".to_owned(), jar.file.to_string_lossy().into_owned(), "a.Main".into()]);
+        let file = shorten_as(java, &args, dir.path(), false, dir.path(), Some(Shortening::ArgFile)).unwrap();
+        assert_eq!(file.unwrap().how, Shortening::ArgFile);
+        // None keeps even a line too long for the platform as it is.
+        let long = strings(&["-cp", &vec!["/r/lib.jar"; 3_000].join(";"), "a.Main"]);
+        assert!(shorten_as(java, &long, dir.path(), true, dir.path(), Some(Shortening::None)).unwrap().is_none());
+        assert!(shorten_as(java, &long, dir.path(), true, dir.path(), None).unwrap().is_some());
+        assert_eq!(Shortening::parse(""), None);
+        assert_eq!(Shortening::parse("argfile"), Some(Shortening::ArgFile));
     }
 
     #[test]

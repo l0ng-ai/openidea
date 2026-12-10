@@ -94,7 +94,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  closeBlamePopup();
+  // Inside act: the popup's root renders the close now, not after the test environment is gone.
+  act(() => closeBlamePopup());
   view?.destroy();
   view = undefined;
   vi.useRealTimers();
@@ -119,7 +120,7 @@ describe("git blame gutter and commit popup", () => {
     const reveal = items.find((item) => item.label === "Show Revision in SVN Log");
     expect(reveal).toBeDefined();
     reveal!.run!();
-    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", { id: "28", path });
+    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", { id: "28", path, file: path });
   });
 
   it("keeps the older SVN line's metadata if the log returns a different revision", async () => {
@@ -202,7 +203,11 @@ describe("git blame gutter and commit popup", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: sha }));
     });
-    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", { id: sha, path: "/repo/src/main.py" });
+    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", {
+      id: sha,
+      path: "/repo/src/main.py",
+      file: "/repo/src/main.py",
+    });
   });
 
   it.each([undefined, "/repo/src/original.py"])("shows the line's change from its origin %s", async (originPath) => {
@@ -240,6 +245,7 @@ describe("git blame gutter and commit popup", () => {
 
     items[1]!.run!();
     await vi.waitFor(() => expect(mocks.openDiff).toHaveBeenCalled());
+    expect(mocks.log).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ follow: true }));
     expect(mocks.commitFileChange).toHaveBeenCalledWith("/repo", sha, origin.slice("/repo/".length));
     expect(mocks.openDiff).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -51,8 +51,14 @@ fn resolve(filename: &str, sources: &[(PathBuf, bool)], base: &Path) -> PathBuf 
 
 /// Relative sources (and filenames without sources) resolve against `base`.
 pub(crate) fn parse(xml: &str, base: &Path) -> Result<Accumulator, quick_xml::Error> {
-    let mut reader = Reader::from_str(xml);
     let mut acc = Accumulator::default();
+    parse_into(xml, base, &mut acc)?;
+    Ok(acc)
+}
+
+/// Like [`parse`], merging into the data of other reports.
+pub(crate) fn parse_into(xml: &str, base: &Path, acc: &mut Accumulator) -> Result<(), quick_xml::Error> {
+    let mut reader = Reader::from_str(xml);
     let mut sources: Vec<(PathBuf, bool)> = Vec::new();
     let mut source: Option<String> = None;
     let mut file: Option<PathBuf> = None;
@@ -72,7 +78,8 @@ pub(crate) fn parse(xml: &str, base: &Path) -> Result<Accumulator, quick_xml::Er
                     let Some(number) = attr(&e, "number").and_then(|n| n.parse::<u32>().ok()) else { continue };
                     let line = number.saturating_sub(1);
                     acc.line(path, line, attr(&e, "hits").and_then(|h| h.parse().ok()).unwrap_or(0));
-                    if attr(&e, "branch").as_deref() == Some("true")
+                    // coverlet writes `True`.
+                    if attr(&e, "branch").is_some_and(|b| b.eq_ignore_ascii_case("true"))
                         && let Some((covered, total)) = attr(&e, "condition-coverage").as_deref().and_then(conditions)
                     {
                         acc.has_branches = true;
@@ -115,7 +122,7 @@ pub(crate) fn parse(xml: &str, base: &Path) -> Result<Accumulator, quick_xml::Er
             _ => {}
         }
     }
-    Ok(acc)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -160,6 +167,16 @@ mod tests {
         assert!(m.lines[1].partial());
         assert_eq!(file(Path::new("/abs/x.py")).lines[0].line, 6);
         assert!(parse("<coverage><packages></coverage>", Path::new("/root")).is_err());
+    }
+
+    /// Written by `dotnet test --collect:"XPlat Code Coverage"` (coverlet.collector 6.0.4).
+    #[test]
+    fn reads_a_coverlet_report() {
+        let suite =
+            parse(include_str!("testdata/coverlet.cobertura.xml"), Path::new("/root")).unwrap().finish("coverlet");
+        let [file] = suite.files.as_slice() else { panic!("{:?}", suite.files) };
+        assert!((file.path.as_ref() as &Path).ends_with("home/dev/dn app/Calc/Calculator.cs"));
+        assert_eq!((file.lines_covered, file.lines_total, file.branches_covered, file.branches_total), (6, 7, 1, 2));
     }
 
     #[test]

@@ -80,9 +80,22 @@ fn client_capabilities() -> Value {
         "subagents": {},
         // Forms the agent asks the user to fill in (`elicitation/create`); not URL mode.
         "elicitation": { "form": {} },
+        "session": session_capabilities(),
         // Cursor exposes model parameters (e.g. Composer `fast`) as separate config options
         // only when the client advertises this flag (undocumented Cursor ACP extension).
         "_meta": { "parameterizedModelPicker": true },
+    })
+}
+
+/// The v1 `session` capabilities: ghost-text suggestions, and the `type: "boolean"` config
+/// options that agents only send to a client that renders them. The spec nests the flag under
+/// `configOptions`; some agents read the flat `booleanConfig` their binding names it, so both
+/// are sent — an agent ignores the one it does not know.
+fn session_capabilities() -> Value {
+    json!({
+        "promptSuggestions": {},
+        "booleanConfig": true,
+        "configOptions": { "boolean": {} },
     })
 }
 
@@ -94,7 +107,7 @@ pub(crate) fn initialize_params(client_info: &Value) -> Value {
     json!({
         "protocolVersion": 2,
         "info": client_info,
-        "capabilities": {},
+        "capabilities": { "session": session_capabilities() },
         "clientCapabilities": client_capabilities(),
         "clientInfo": client_info,
     })
@@ -359,7 +372,7 @@ impl Handler for Dialect {
 
     fn on_request_raw(&self, method: &str, params: Value, raw: &[u8]) -> Result<Value, (i64, String, Option<Value>)> {
         if self.v2() && method == "session/request_permission" {
-            return self.on_request_with_data(method, params);
+            return self.inner.on_request_raw(method, v1_permission_request(params), raw);
         }
         self.inner.on_request_raw(method, params, raw)
     }

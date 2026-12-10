@@ -25,17 +25,18 @@ description: "使用覆盖率运行配置，在编辑器、项目视图和覆盖
 
 ## 支持的运行时
 
-| 运行时                  | 配置                                                                   | 覆盖率工具                                                                                      |
-| ----------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Rust                    | `cargo test`、`cargo run`、`cargo nextest`                             | `cargo llvm-cov`（需安装 `cargo-llvm-cov` 和 rustup 组件 `llvm-tools-preview`）                 |
-| Go                      | `go test`                                                              | `go test -coverprofile`                                                                         |
-| Java / Kotlin（Maven）  | 运行测试的 Maven 配置（`test`、`verify`）                              | JaCoCo Maven 插件目标                                                                           |
-| Java / Kotlin（Gradle） | 运行测试的 Gradle 配置（`test`、`check`）                              | JaCoCo，通过 init 脚本应用                                                                      |
-| JavaScript / TypeScript | 运行 vitest 或 jest 的 `package.json` 测试脚本（npm、pnpm、yarn、bun） | 测试框架自带的 `--coverage`（vitest 需要 `@vitest/coverage-v8` 或 `@vitest/coverage-istanbul`） |
-| Node.js                 | `node`、`npx`、`tsx`、`ts-node` 程序                                   | `c8`                                                                                            |
-| Python                  | 脚本、模块、pytest                                                     | 项目解释器中的 coverage.py（`coverage run --branch`）                                           |
-| Ruby                    | rspec、minitest、rake、rails 和普通脚本                                | SimpleCov（Bundler 项目需写在 Gemfile 中）                                                      |
-| Swift（Xcode）          | Xcode 测试配置（`xcodebuild test`）                                    | `-enableCodeCoverage YES`，用 `xcrun xccov` 读取结果包                                          |
+| 运行时                  | 配置                                                                   | 覆盖率工具                                                                                               |
+| ----------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Rust                    | `cargo test`、`cargo run`、`cargo nextest`                             | `cargo llvm-cov`（需安装 `cargo-llvm-cov` 和 rustup 组件 `llvm-tools-preview`）                          |
+| Go                      | `go test`                                                              | `go test -coverprofile`                                                                                  |
+| .NET                    | `dotnet test` 配置                                                     | coverlet.collector 或 Microsoft.Testing.Extensions.CodeCoverage（见 [C# 与 .NET](/zh/languages/csharp)） |
+| Java / Kotlin（Maven）  | 运行测试的 Maven 配置（`test`、`verify`）                              | JaCoCo Maven 插件目标                                                                                    |
+| Java / Kotlin（Gradle） | 运行测试的 Gradle 配置（`test`、`check`）                              | JaCoCo，通过 init 脚本应用                                                                               |
+| JavaScript / TypeScript | 运行 vitest 或 jest 的 `package.json` 测试脚本（npm、pnpm、yarn、bun） | 测试框架自带的 `--coverage`（vitest 需要 `@vitest/coverage-v8` 或 `@vitest/coverage-istanbul`）          |
+| Node.js                 | `node`、`npx`、`tsx`、`ts-node` 程序                                   | `c8`                                                                                                     |
+| Python                  | 脚本、模块、pytest                                                     | 项目解释器中的 coverage.py（`coverage run --branch`）                                                    |
+| Ruby                    | rspec、minitest、rake、rails 和普通脚本                                | SimpleCov（Bundler 项目需写在 Gemfile 中）                                                               |
+| Swift（Xcode）          | Xcode 测试配置（`xcodebuild test`）                                    | `-enableCodeCoverage YES`，用 `xcrun xccov` 读取结果包                                                   |
 
 暂不支持：
 

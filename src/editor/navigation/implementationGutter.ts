@@ -13,8 +13,8 @@
  * The cache outlives the editor view (switching tabs remounts it) until other
  * files change, a language server settles or its classpath changes: on some servers (jdtls) every
  * implementation search walks the whole workspace, so asking again is costly.
- * Library sources ask no inheritors from the server (`isLibrarySource`); explicit
- * Go to Implementation still answers.
+ * Library sources ask no inheritors from the server (`isLibrarySource`), except type
+ * declarations in java-analyzer's library files; explicit Go to Implementation still answers.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -45,6 +45,7 @@ import {
 import { tx } from "@/platform/i18n";
 import { editorPrefs, type EditorExtras } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { requestLibrarySourceOrigin } from "@/platform/libraryOrigin";
 import { gutterIconMarkup } from "@/ui";
 import {
   MARKER_ICONS,
@@ -66,6 +67,7 @@ import {
   classLocation,
   declarationKey,
   forgetInheritanceGraph,
+  updateInheritanceGraphForChanged,
   inheritanceIndex,
   methodInOutline,
   pythonInheritanceGraph,
@@ -120,7 +122,8 @@ function watchChanges() {
   onIdeEvent("fsChanged", (e) => {
     if (!affectsMarkers([...e.created, ...e.modified, ...e.removed])) return;
     changes++;
-    forgetInheritanceGraph();
+    // A save of open documents patches their entries instead of refetching the whole graph.
+    updateInheritanceGraphForChanged([...e.created, ...e.modified, ...e.removed]);
     // A class added, moved or removed changes the targets and tooltips of the open
     // documents: re-render them instead of waiting for an edit or a settling server.
     for (const plugin of live) plugin.refreshSoon();
@@ -195,6 +198,8 @@ export interface MarkerDeps {
    * relative to `from`. Disambiguates a base name two files both declare.
    */
   moduleFile?: (module: string, from: string) => Promise<string | null>;
+  /** False once the pass is stale (an edit, a navigation): its partial answers stay out of the cache. */
+  wanted?: () => boolean;
 }
 
 interface CacheEntry {
@@ -358,7 +363,15 @@ export async function fillMarkers(
       }),
     );
   }
-  const supers = await Promise.all(up.map((c) => superMethodTargets(path, c.owner!, c.symbol, deps.supers)));
+  // A walk the server cancelled (ContentModified) is unknown, not empty: that candidate is asked again next pass.
+  const supers = await Promise.all(
+    up.map((c) =>
+      superMethodTargets(path, c.owner!, c.symbol, deps.supers).catch((e) => {
+        if (isCancelled(e)) return null;
+        throw e;
+      }),
+    ),
+  );
   if (byName.size && resolver) {
     await Promise.all(
       up.map(async (c, i) => {
@@ -366,7 +379,9 @@ export async function fillMarkers(
         if (!self) return;
         const found = await superMethodsFrom(resolver, self, c.symbol, deps);
         if (!found.length) return;
-        const known = supers[i]!;
+        // A walk the server cancelled leaves the graph's answer; one this stale pass cancelled is asked again.
+        const known = supers[i] ?? (deps.wanted?.() === false ? null : []);
+        if (!known) return;
         // Same merge rule as ↓: add the graph's super methods to what the server answered.
         const extra = found
           .map((f) => f.location)
@@ -421,7 +436,7 @@ export async function fillMarkers(
   const files = await deps.readFiles([
     ...[...gotoAnswers.values()].flat().map((l) => l.path),
     ...implementations.flat().map((l) => l.path),
-    ...supers.flat().map((s) => s.location.path),
+    ...supers.flatMap((s) => s ?? []).map((s) => s.location.path),
     ...satisfied.flat().map((l) => l.path),
   ]);
   const outlines = new Map<string, Promise<OutlineItem[] | null>>();
@@ -457,7 +472,8 @@ export async function fillMarkers(
   );
   // A candidate the graph answered already has its marker: don't null it out here.
   up.forEach((c, i) => {
-    if (supers[i]!.length) entry(c).supers = supersMarker(c, supers[i]!, files);
+    const found = supers[i];
+    if (found?.length) entry(c).supers = supersMarker(c, found, files);
   });
   implicit.forEach((c, i) => (entry(c).supers = implementsMarker(c, withoutSelf(path, c, satisfied[i] ?? []), files)));
   await Promise.all(
@@ -542,8 +558,8 @@ async function superMethodsFrom(
  * Overriders of a type's methods from one walk of its subtypes and their outlines, instead of one
  * implementation request per method: jdtls builds the type hierarchy again for every implementation
  * request, so a large interface kept it busy long enough to hold up navigation. Only for servers
- * whose outline names carry the signature (`save(T, int)`), and only while the walk takes fewer
- * requests than it replaces. A method whose name a subtype reuses with another signature
+ * whose outline names or details carry the signature (`save(T, int)`), and only while the walk
+ * takes fewer requests than it replaces. A method whose name a subtype reuses with another signature
  * (`save(Order)` for a generic `save(T)`) is left to its implementation request. The type's own
  * marker lists the subtypes found.
  */
@@ -827,6 +843,8 @@ class MarkersPlugin {
   /** A pass was cancelled or held back by a navigation: run again once it is done. */
   private yielded = false;
   private request: RequestId | null = null;
+  /** The pass's type hierarchy requests: each has its own id, as one id begun twice cancels the first. */
+  private hierarchyRequests = new Set<RequestId>();
   private offSettings: () => void;
 
   constructor(private view: EditorView) {
@@ -875,6 +893,8 @@ class MarkersPlugin {
   }
 
   private cancelRequest() {
+    for (const id of this.hierarchyRequests) void commands.cancelRequest(id).catch(() => {});
+    this.hierarchyRequests.clear();
     if (this.request === null) return;
     void commands.cancelRequest(this.request).catch(() => {});
     this.request = null;
@@ -916,7 +936,10 @@ class MarkersPlugin {
           implicitInterfaces: ctx.language === "go",
           rustTraits: ctx.language === "rust",
         });
-        entry.outline = { items, candidates: isLibrarySource(ctx) ? libraryCandidates(candidates) : candidates };
+        const library = isLibrarySource(ctx);
+        const indexed = library && ctx.language === "java" && (await indexedLibrarySource(ctx.path));
+        if (stale()) return;
+        entry.outline = { items, candidates: library ? libraryCandidates(candidates, indexed) : candidates };
       }
       const { candidates, items } = entry.outline;
       const { from, to } = view.viewport;
@@ -930,7 +953,7 @@ class MarkersPlugin {
           ctx.path,
           batch,
           groups,
-          markerDeps(ctx, items, request, entry.cache, () => !stale()),
+          markerDeps(ctx, items, request, entry.cache, () => !stale(), this.hierarchyRequests),
           entry.cache,
         );
         if (this.request === request) this.request = null;
@@ -959,9 +982,25 @@ class MarkersPlugin {
  * project and its dependencies (jdtls builds a full type hierarchy). A JDK interface
  * such as `java.util.function.Function` then keeps the status bar at "Creating type
  * hierarchy" and times out. Keep super-method markers, but ask for no inheritors.
+ * With `indexedTypes` (a server that answers inheritors from its index) types keep
+ * their ↓ marker: one request per type, while methods would take one each.
  */
-export function libraryCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
-  return candidates.map((c) => ({ ...c, inheritable: false, implicit: false, superGoto: undefined }));
+export function libraryCandidates(candidates: readonly MarkerCandidate[], indexedTypes = false): MarkerCandidate[] {
+  return candidates.map((c) => ({
+    ...c,
+    inheritable: indexedTypes && !c.method && c.inheritable,
+    implicit: false,
+    superGoto: undefined,
+  }));
+}
+
+/** Whether `path` is a library file java-analyzer materialized: it finds inheritors in its index, unlike jdtls. */
+async function indexedLibrarySource(path: string): Promise<boolean> {
+  try {
+    return (await requestLibrarySourceOrigin(path)) !== null;
+  } catch {
+    return false;
+  }
 }
 
 /** LSP access for one pass: this document's outline as known, others' opened on demand, each asked once. */
@@ -971,12 +1010,18 @@ export function markerDeps(
   request: RequestId,
   cache: MarkerCache,
   wanted?: () => boolean,
+  hierarchyRequests = new Set<RequestId>(),
 ): MarkerDeps {
   const supertypes = new Map<string, Promise<HierarchyItem[]>>();
   const subtypes = new Map<string, Promise<HierarchyItem[]>>();
   const outlines = new Map<string, Promise<OutlineItem[]>>([[ctx.path, Promise.resolve(items)]]);
-  const hierarchy = (doc: number, pos: Pos, direction: "incoming" | "outgoing") =>
-    lspRequest(() => commands.lspTypeHierarchy(doc, pos, direction), wanted);
+  const hierarchy = (doc: number, pos: Pos, direction: "incoming" | "outgoing") => {
+    const id = nextRequestId();
+    hierarchyRequests.add(id);
+    return lspRequest(() => commands.lspTypeHierarchy(id, doc, pos, direction), wanted).finally(() =>
+      hierarchyRequests.delete(id),
+    );
+  };
   return {
     implementations: (positions) => lspRequest(() => commands.lspImplementations(request, ctx.doc, positions), wanted),
     // rust-analyzer answers no type hierarchy: ↑ markers ask where a trait / trait method is declared.
@@ -1027,6 +1072,7 @@ export function markerDeps(
     // A base name several modules declare is resolved through the file's imports.
     moduleFile:
       ctx.language === "python" ? (name, from) => lspRequest(() => commands.navResolveModule(name, from)) : undefined,
+    wanted,
   };
 }
 

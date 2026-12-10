@@ -406,26 +406,26 @@ fn cancelled_mid_search() {
 
 #[test]
 fn cancel_interrupts_large_file() {
-    // 64 MiB without matches: the reader must notice cancellation mid-file.
+    // Cancelled once the file is picked, just before its disk read: nothing from it is reported.
+    // Cancelling from the overlay lookup instead of a timer keeps this independent of how fast the
+    // machine reads the file (a 5 ms timer fired after the whole file was read on Windows CI).
     let p = project(&[]);
     let big = p.path().join("big.txt");
     let line = "abcdefghijklmnopqrstuvwxyz0123456789\n".repeat(1024);
     {
         use std::io::Write;
         let mut f = std::io::BufWriter::new(std::fs::File::create(&big).unwrap());
-        for _ in 0..(64 * 1024 * 1024 / line.len()) {
+        for _ in 0..(8 * 1024 * 1024 / line.len()) {
             f.write_all(line.as_bytes()).unwrap();
         }
         f.write_all(b"needle\n").unwrap();
     }
     let cancel = CancellationToken::new();
-    let canceller = cancel.clone();
-    let t = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        canceller.cancel();
-    });
-    let (files, summary) = run_with(p.path(), &regex("ne+dle"), &|_| None, &cancel);
-    t.join().unwrap();
+    let overlay = |_: &Path| {
+        cancel.cancel();
+        None
+    };
+    let (files, summary) = run_with(p.path(), &regex("ne+dle"), &overlay, &cancel);
     assert!(summary.cancelled);
     assert!(files.is_empty());
 }

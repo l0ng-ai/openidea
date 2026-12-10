@@ -3,7 +3,8 @@
  * line shows a small button left of its text that runs to that line (Resume on
  * the execution line itself). Settings › Debugger › "Show inlay Run to Cursor popup".
  */
-import { classFileBreakpointReason } from "@/platform/classFiles";
+import { classFileBreakpointReason, isClassFile } from "@/platform/classFiles";
+import { useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import type { Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
@@ -36,23 +37,31 @@ export function hoveredLine(
 }
 
 export function runToCursorInlay(ctx: EditorDocContext): Extension {
-  if (classFileBreakpointReason(ctx.path) || (ctx.virtual && !ctx.path.startsWith("jdt:"))) return [];
+  if (isClassFile(ctx.path) || (ctx.virtual && !ctx.path.startsWith("jdt:"))) return [];
   const path = ctx.path;
   return ViewPlugin.fromClass(
     class {
       private button: HTMLButtonElement | null = null;
       private line = -1;
       private unsub: () => void;
+      private unsubOrigins: () => void;
       constructor(readonly view: EditorView) {
         view.scrollDOM.addEventListener("mousemove", this.onMove);
         view.scrollDOM.addEventListener("mouseleave", this.onLeave);
         view.scrollDOM.addEventListener("scroll", this.hide);
         // Resumed / stopped / moved: the button's action may no longer apply.
         this.unsub = useExecutionPoint.subscribe(this.hide);
+        this.unsubOrigins = useLibrarySourceOrigins.subscribe(() => {
+          if (classFileBreakpointReason(path)) this.hide();
+        });
       }
 
       private enabled() {
-        return workflowSettings().debugger.runToCursorInlay && activeSession()?.status === "paused";
+        return (
+          workflowSettings().debugger.runToCursorInlay &&
+          activeSession()?.status === "paused" &&
+          !classFileBreakpointReason(path)
+        );
       }
 
       private onMove = (e: MouseEvent) => {
@@ -122,6 +131,7 @@ export function runToCursorInlay(ctx: EditorDocContext): Extension {
       destroy() {
         this.hide();
         this.unsub();
+        this.unsubOrigins();
         this.view.scrollDOM.removeEventListener("mousemove", this.onMove);
         this.view.scrollDOM.removeEventListener("mouseleave", this.onLeave);
         this.view.scrollDOM.removeEventListener("scroll", this.hide);

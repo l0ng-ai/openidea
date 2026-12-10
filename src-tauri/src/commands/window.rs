@@ -219,6 +219,15 @@ pub fn window_toggle_fullscreen(window: WebviewWindow) -> IdeResult<bool> {
     crate::window_groups::toggle_fullscreen(&window)
 }
 
+/// Starts the system's dictation in this window's focused text field (macOS Dictation, Windows
+/// voice typing). Unavailable on other systems.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_start_dictation(window: WebviewWindow) -> IdeResult<()> {
+    crate::dictation::start(&window)
+}
+
 /// Fills the work area without the platform zoom animation. Returns whether it is filled now.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -249,7 +258,6 @@ pub fn window_flash_taskbar(window: WebviewWindow, flash: bool) -> IdeResult<()>
 #[specta::specta]
 pub fn window_set_smooth_scrolling(window: WebviewWindow, enabled: bool) -> IdeResult<()> {
     #[cfg(target_os = "linux")]
-    #[allow(clippy::disallowed_methods)]
     window
         .with_webview(move |platform| crate::linux_webkit::set_smooth_scrolling(&platform, enabled))
         .map_err(|e| IdeError::internal(e.to_string()))?;
@@ -543,13 +551,13 @@ pub fn menu_set_remote_recent(
 #[tauri::command]
 #[specta::specta]
 pub fn menu_set_disabled(window: WebviewWindow, app: AppHandle, menu_state: State<'_, MenuState>, ids: Vec<String>) {
-    // The window whose menu runs: a project window also while its Settings window is focused.
-    if menu::native_menu_bar()
-        && windows::target_window(&app).is_some_and(|target| !owns_menu_config(window.label(), target.label()))
-    {
-        return;
-    }
-    let disabled: std::collections::HashSet<String> = ids.into_iter().collect();
+    let source = window.label().to_owned();
+    let focused = windows::target_window(&app).map(|w| w.label().to_owned()).unwrap_or_else(|| source.clone());
+    let disabled = {
+        let mut by_window = menu_state.disabled_by_window.lock();
+        by_window.insert(source, ids.into_iter().collect());
+        windows::effective_menu_disabled(&focused, &by_window)
+    };
     if *menu_state.disabled.lock() == disabled {
         return;
     }
@@ -755,7 +763,7 @@ pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeRe
     let update = tokio::time::timeout(std::time::Duration::from_secs(60), updater.check())
         .await
         .map_err(|e| IdeError::unavailable(e.to_string()))?
-        .map_err(|e| IdeError::unavailable(e.to_string()))?;
+        .map_err(|e| IdeError::unavailable(ide_http::client::describe(&e)))?;
     Ok(UpdateCheck {
         enabled: true,
         update: update.map(|u| UpdateInfo {
@@ -883,7 +891,13 @@ pub async fn app_install_update(
                 let exe = tauri::utils::platform::current_exe()?;
                 return ide_tools::portable_update::install(&exe, &bytes);
             }
-            update.install(bytes).map_err(|e| IdeError::internal(e.to_string()))
+            if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
+                return crate::updates::install_rpm(&bytes);
+            }
+            update.install(bytes).map_err(|e| {
+                tracing::error!(target = %update.target, error = %e, "update install failed");
+                IdeError::internal(e.to_string())
+            })
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?;
@@ -1184,6 +1198,7 @@ ide_command::desktop_domain!(
     window_ready_to_close,
     window_set_smooth_scrolling,
     window_set_titlebar_height,
+    window_start_dictation,
     window_take_launch,
     window_take_settings_init,
     window_toggle_fullscreen,

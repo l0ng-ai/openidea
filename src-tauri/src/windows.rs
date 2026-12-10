@@ -656,18 +656,20 @@ pub enum AuxKind {
     Diff,
     Editor,
     Deployment,
+    ToolWindow,
     NewProject,
     Clone,
     Connect,
 }
 
 impl AuxKind {
-    const ALL: [AuxKind; 8] = [
+    const ALL: [AuxKind; 9] = [
         AuxKind::Settings,
         AuxKind::Comparison,
         AuxKind::Diff,
         AuxKind::Editor,
         AuxKind::Deployment,
+        AuxKind::ToolWindow,
         AuxKind::NewProject,
         AuxKind::Clone,
         AuxKind::Connect,
@@ -681,6 +683,7 @@ impl AuxKind {
             AuxKind::Diff => "diff",
             AuxKind::Editor => "editor",
             AuxKind::Deployment => "deployment",
+            AuxKind::ToolWindow => "toolwindow",
             AuxKind::NewProject => "new-project",
             AuxKind::Clone => "clone",
             AuxKind::Connect => "connect",
@@ -689,18 +692,18 @@ impl AuxKind {
 
     /// Several per project window (`<kind>-<parent>-<n>`), else one (`<kind>-<parent>`).
     fn multiple(self) -> bool {
-        matches!(self, AuxKind::Comparison | AuxKind::Diff | AuxKind::Editor)
+        matches!(self, AuxKind::Comparison | AuxKind::Diff | AuxKind::Editor | AuxKind::ToolWindow)
     }
 
     /// Shows the project's documents: gets its parent's events and edits made in sibling windows,
     /// and asks about its own unsaved changes before the parent closes it.
     pub fn shares_documents(self) -> bool {
-        !self.dialog()
+        !self.dialog() && self != Self::ToolWindow
     }
 
     /// Has no actions of its own: menu items run in its project window, which owns the menu.
     pub fn runs_menu_in_parent(self) -> bool {
-        self.dialog()
+        self.dialog() || self == Self::ToolWindow
     }
 
     /// Needs its parent to have a project open.
@@ -721,6 +724,7 @@ impl AuxKind {
             AuxKind::Diff => DIFF_MIN_SIZE,
             AuxKind::Editor => EDITOR_MIN_SIZE,
             AuxKind::Deployment => DEPLOYMENT_MIN_SIZE,
+            AuxKind::ToolWindow => (200.0, 120.0),
             AuxKind::NewProject => NEW_PROJECT_MIN_SIZE,
             AuxKind::Clone => CLONE_MIN_SIZE,
             AuxKind::Connect => CONNECT_MIN_SIZE,
@@ -734,6 +738,7 @@ impl AuxKind {
             AuxKind::Diff => DIFF_SIZE,
             AuxKind::Editor => EDITOR_SIZE,
             AuxKind::Deployment => DEPLOYMENT_SIZE,
+            AuxKind::ToolWindow => (560.0, 420.0),
             AuxKind::NewProject => NEW_PROJECT_SIZE,
             AuxKind::Clone => CLONE_SIZE,
             AuxKind::Connect => CONNECT_SIZE,
@@ -765,10 +770,56 @@ pub enum MenuDestination<'a> {
     Parent { label: &'a str, raise: bool },
     /// The window itself is the tab: Close Tab closes it.
     Close,
+    /// Next / Previous Window ([`cycle`]), run here from whichever window is focused: an auxiliary
+    /// window's page may not have the action, and a dialog's parent would cycle from itself.
+    CycleWindows { forward: bool },
 }
 
-/// Actions an auxiliary window always leaves to its project window.
-const PARENT_ACTIONS: [&str; 4] = ["app.quit", "file.settings", "file.projectStructure", "file.newProjectsSettings"];
+/// Actions an auxiliary window always leaves to its project window, which stays where it is: they
+/// open their own window or change every window.
+const PARENT_ACTIONS: [&str; 6] = [
+    "app.quit",
+    "file.settings",
+    "file.projectStructure",
+    "file.newProjectsSettings",
+    "view.toggleTheme",
+    "file.togglePowerSave",
+];
+
+/// Application actions no auxiliary window's page registers. Chosen there they run in the project
+/// window, brought to the front to show what they open (About, a file chooser, a popup).
+const APP_ACTIONS: [&str; 30] = [
+    "app.about",
+    "app.checkForUpdates",
+    "app.installCli",
+    "app.uninstallCli",
+    "file.newProject",
+    "file.newUntitled",
+    "file.openProject",
+    "file.openFile",
+    "file.openInNewWindow",
+    crate::menu::OPEN_RECENT_ACTION,
+    "file.renameProject",
+    "file.exportSettings",
+    "file.importSettings",
+    "file.importJetBrainsSettings",
+    "file.importJetBrainsRecentProjects",
+    "file.syncSettings",
+    "file.invalidateCaches",
+    "help.keymapReference",
+    "help.showLog",
+    "project.attach",
+    "vcs.clone",
+    "vcs.cloneProject",
+    "view.quickSwitchScheme",
+    "view.notifications",
+    "welcome.recentProjects",
+    "window.new",
+    "window.mergeAllWindows",
+    "workspace.create",
+    "workspace.manage",
+    "workspace.open",
+];
 
 /// Where menu item `action` runs while window `label` is focused. As in IDEA, the menu stays usable
 /// with Settings open: it runs in the project window, whose enablement (no focused editor) the menu shows.
@@ -778,9 +829,46 @@ pub fn menu_destination<'a>(label: &'a str, action: &str) -> MenuDestination<'a>
         Some((_, parent)) if PARENT_ACTIONS.contains(&action) => {
             MenuDestination::Parent { label: parent, raise: false }
         }
-        Some((kind, parent)) if kind.runs_menu_in_parent() => MenuDestination::Parent { label: parent, raise: true },
+        Some(_) if action == "window.toggleFullScreen" => MenuDestination::Own,
+        Some(_) if action == "window.next" => MenuDestination::CycleWindows { forward: true },
+        Some(_) if action == "window.previous" => MenuDestination::CycleWindows { forward: false },
+        Some((kind, parent)) if kind.runs_menu_in_parent() || APP_ACTIONS.contains(&action) => {
+            MenuDestination::Parent { label: parent, raise: true }
+        }
         Some(_) if action == "editor.closeTab" => MenuDestination::Close,
         Some(_) => MenuDestination::Own,
+    }
+}
+
+/// The disabled action ids the shared menu should show while `label` is focused. Items routed to
+/// a parent window follow that destination window's enablement, not the focused auxiliary page's.
+pub fn effective_menu_disabled(
+    label: &str,
+    by_window: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+) -> std::collections::HashSet<String> {
+    let all: std::collections::HashSet<String> = by_window.values().flatten().cloned().collect();
+    all.into_iter()
+        .filter(|action| {
+            let source = match menu_destination(label, action) {
+                MenuDestination::Own => label,
+                MenuDestination::Parent { label: parent, .. } => parent,
+                MenuDestination::Close | MenuDestination::CycleWindows { .. } => return false,
+            };
+            by_window.get(source).is_some_and(|disabled| disabled.contains(action))
+        })
+        .collect()
+}
+
+/// Whether the key equivalent of menu item `action`, pressed in window `label`, runs the item. A
+/// page declines the keys it has no action for, and for an item that runs in that page the keymap
+/// has spoken; items that never run there (window cycling, application actions from an auxiliary
+/// window) still need the key. Only the macOS menu fires key equivalents (`on_menu_event`).
+#[cfg(any(target_os = "macos", test))]
+pub fn key_equivalent_runs(label: &str, action: &str) -> bool {
+    match menu_destination(label, action) {
+        MenuDestination::CycleWindows { .. } => true,
+        MenuDestination::Parent { .. } => PARENT_ACTIONS.contains(&action) || APP_ACTIONS.contains(&action),
+        MenuDestination::Own | MenuDestination::Close => false,
     }
 }
 
@@ -816,6 +904,25 @@ pub fn keeps_window_state(label: &str) -> bool {
 /// The window state key: one geometry per auxiliary kind, else the label itself.
 pub fn state_key(label: &str) -> &str {
     auxiliary(label).map_or(label, |(kind, _)| kind.name())
+}
+
+/// Whether `label` is a main/project window rather than an auxiliary dialog or tool window.
+pub fn is_main_window(label: &str) -> bool {
+    auxiliary_parent(label).is_none() && !AuxKind::ALL.iter().any(|k| k.name() == label)
+}
+
+/// A live main/project window to receive app-wide completion notices (last-focused main window, else any).
+pub fn primary_main_window(app: &AppHandle) -> Option<String> {
+    let windows = app.webview_windows();
+    if let Some(focused) = app.try_state::<WindowsState>().and_then(|s| s.last_focused())
+        && is_main_window(&focused)
+        && windows.contains_key(&focused)
+    {
+        return Some(focused);
+    }
+    let mut main: Vec<String> = windows.into_keys().filter(|l| is_main_window(l)).collect();
+    main.sort();
+    main.into_iter().next()
 }
 
 /// `parent`'s auxiliary windows that show its project's documents.
@@ -957,6 +1064,8 @@ pub fn focus(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    #[cfg(target_os = "macos")]
+    crate::macos::focus_webview(window);
 }
 
 pub fn hide_windows(windows: Vec<WebviewWindow>) {
@@ -1118,9 +1227,13 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         (config.width, config.height) = size;
         (config.min_width, config.min_height) = (Some(min.0), Some(min.1));
     }
+    let owner = config.label.clone();
+    let handle = app.clone();
     let window = WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| {
-            macos_webview_configuration(app, webview_profile(app, b)).on_new_window(open_popup_in_browser).build()
+            macos_webview_configuration(app, webview_profile(app, b))
+                .on_new_window(move |url, features| project_popup(&handle, &owner, url, features))
+                .build()
         })
         .map_err(|e| IdeError::internal(format!("cannot create window: {e}")))?;
     #[cfg(target_os = "linux")]
@@ -1148,6 +1261,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         window.show().map_err(|e| IdeError::internal(format!("cannot show window: {e}")))?;
         if focused {
             let _ = window.set_focus();
+            #[cfg(target_os = "macos")]
+            crate::macos::focus_webview(&window);
         }
     }
     Ok(window)
@@ -1988,12 +2103,34 @@ fn drain_cli(app: &AppHandle) {
     });
 }
 
+/// Next / Previous Window (⌘` / ⇧⌘` on macOS) on every OS: steps through every window, not just
+/// project windows, so a diff opened in a new window can be reached. Project windows count even
+/// when hidden (a background tab of a window group: [`focus`] selects it); any other window only
+/// while it is shown.
 pub fn cycle(app: &AppHandle, current: &str, forward: bool) {
     let windows = app.webview_windows();
-    let sorted = project_window_labels(app);
-    if let Some(w) = cycle_target(&sorted, current, forward).and_then(|l| windows.get(&l)) {
+    let order = window_cycle_order(
+        windows
+            .iter()
+            .filter(|(label, w)| auxiliary_parent(label).is_none() || w.is_visible().unwrap_or(false))
+            .map(|(label, _)| label.as_str()),
+    );
+    if let Some(w) = cycle_target(&order, current, forward).and_then(|l| windows.get(&l)) {
         focus(w);
     }
+}
+
+/// The order window cycling steps through: each project window followed by its auxiliary windows
+/// (diff, editor, Settings, …). Built from every label it is given and drops none, so a new kind
+/// of window is reachable without being listed anywhere: an auxiliary window sorts under its
+/// parent's label, anything else as a project window.
+pub fn window_cycle_order<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut order: Vec<String> = labels.into_iter().map(str::to_owned).collect();
+    order.sort_by_key(|label| {
+        let parent = auxiliary_parent(label);
+        (order_key(parent.unwrap_or(label)), parent.is_some(), order_key(label))
+    });
+    order
 }
 
 /// An auxiliary window to open over its parent.
@@ -2091,9 +2228,12 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     // Ownership is tracked by the `<kind>-<parent>` label instead
     // (parent-close cleanup, menu modality), so only Linux keeps the native
     // parent link. AppKit child windows can disappear when dragged to another
-    // display's Space, so macOS keeps it too.
+    // display's Space, so macOS keeps it too. Linux links only dialogs: the
+    // window manager keeps a child above its parent, so a diff, comparison,
+    // editor or deployment window would cover the project window that Jump to
+    // Source raises and focuses (IDEA's diff windows are independent frames).
     #[cfg(target_os = "linux")]
-    let builder = builder.and_then(|b| b.parent(&parent));
+    let builder = builder.and_then(|b| if aux.kind.dialog() { b.parent(&parent) } else { Ok(b) });
     let window =
         builder.and_then(|b| macos_webview_configuration(app, webview_profile(app, b)).build()).map_err(|e| {
             windows.forget(&label);
@@ -2658,8 +2798,57 @@ fn centered(px: f64, py: f64, pw: f64, ph: f64, w: f64, h: f64) -> (f64, f64) {
     (px + (pw - w) / 2.0, py + ((ph - h) / 2.0).max(0.0))
 }
 
+/// The tool window keeps its React tree and project services in the opener. Only the
+/// empty, same-origin presentation page can become this auxiliary window.
+fn project_popup(
+    app: &AppHandle,
+    owner: &str,
+    url: tauri::Url,
+    features: tauri::webview::NewWindowFeatures,
+) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+    use tauri::webview::NewWindowResponse;
+    let Some(parent) = app.get_webview_window(owner) else { return NewWindowResponse::Deny };
+    let page = parent.url().ok().and_then(|u| u.join("tool-window.html").ok());
+    let mut target = url.clone();
+    target.set_fragment(None);
+    let request = url.fragment().and_then(|fragment| fragment.split_once('-'));
+    let Some((mode @ ("float" | "window"), serial)) = request else {
+        return open_popup_in_browser(url, features);
+    };
+    if page.as_ref() != Some(&target) || serial.parse::<u64>().is_err() {
+        return open_popup_in_browser(url, features);
+    }
+    let builder = WebviewWindowBuilder::new(
+        app,
+        format!("toolwindow-{owner}-{serial}"),
+        tauri::WebviewUrl::External(url.clone()),
+    )
+    .window_features(features)
+    .title("OpenIDEA")
+    .min_inner_size(200.0, 120.0)
+    .on_document_title_changed(|w, title| {
+        let _ = w.set_title(&title);
+    })
+    .on_navigation(move |next| {
+        next.as_str() == "about:blank" || {
+            let mut page = next.clone();
+            page.set_fragment(None);
+            page == target
+        }
+    })
+    .on_new_window(open_popup_in_browser);
+    let builder = if mode == "float" { builder.parent(&parent) } else { Ok(builder) };
+    match builder.and_then(|b| b.build()) {
+        Ok(window) => NewWindowResponse::Create { window },
+        Err(e) => {
+            tracing::warn!("cannot detach tool window: {e}");
+            NewWindowResponse::Deny
+        }
+    }
+}
+
 /// A link in an embedded page that asks for a new window (Flutter DevTools' documentation links)
-/// opens in the system browser; the IDE itself never needs such a window.
+/// opens in the system browser.
 fn open_popup_in_browser<R: tauri::Runtime>(
     url: tauri::Url,
     _features: tauri::webview::NewWindowFeatures,
@@ -2884,8 +3073,8 @@ fn disable_macos_text_input_selection_updates(preferences: &objc2_web_kit::WKPre
 /// suppresses the affordance even if `NSTextInputContext` queries the view directly.
 #[cfg(target_os = "macos")]
 fn suppress_window_writing_tools_affordance(window: &WebviewWindow) {
-    let _ = crate::macos::with_web_view(window, |webview| unsafe {
-        let ptr = webview.cast::<objc2::runtime::AnyObject>();
+    let _ = window.with_webview(|webview| unsafe {
+        let ptr = webview.inner().cast::<objc2::runtime::AnyObject>();
         if !ptr.is_null() {
             let cls = (*ptr).class();
             suppress_webview_class_writing_tools_affordance(cls);
@@ -3246,6 +3435,84 @@ mod tests {
     fn next_label_fills_gaps() {
         assert_eq!(next_label(["main"]), "project-1");
         assert_eq!(next_label(["main", "project-1", "project-3"]), "project-2");
+    }
+
+    /// A routed action that the menu doesn't have (renamed, removed) would silently fall back to
+    /// the auxiliary window's page, where it does nothing.
+    #[test]
+    fn actions_routed_to_the_project_window_are_menu_items() {
+        let mac = crate::menu::action_ids(&crate::menu::spec(crate::menu::Os::Mac));
+        for action in PARENT_ACTIONS.iter().chain(&APP_ACTIONS) {
+            assert!(
+                mac.contains(action) || *action == crate::menu::OPEN_RECENT_ACTION,
+                "{action} is not in the macOS menu"
+            );
+        }
+    }
+
+    #[test]
+    fn key_equivalents_run_only_items_outside_the_page() {
+        for (label, action, runs) in [
+            // The diff window's page has no About: its key goes to the project window.
+            ("diff-main-1", "app.about", true),
+            ("diff-main-1", "file.settings", true),
+            ("settings-main", "help.showLog", true),
+            ("diff-main-1", "window.next", true),
+            ("main", "window.previous", false),
+            // The keymap already declined these: the page runs them, or nothing does.
+            ("main", "app.about", false),
+            ("diff-main-1", "window.toggleFullScreen", false),
+            ("diff-main-1", "find.inFile", false),
+            ("settings-main", "find.inFile", false),
+            ("comparison-main-0", "editor.closeTab", false),
+        ] {
+            assert_eq!(key_equivalent_runs(label, action), runs, "{label} {action}");
+        }
+    }
+
+    #[test]
+    fn menu_enablement_comes_from_the_destination_window() {
+        let mut by_window = std::collections::HashMap::new();
+        by_window.insert("main".to_owned(), std::collections::HashSet::from(["workspace.manage".to_owned()]));
+        by_window.insert(
+            "diff-main-1".to_owned(),
+            std::collections::HashSet::from([
+                "workspace.manage".to_owned(),
+                "app.about".to_owned(),
+                "window.next".to_owned(),
+            ]),
+        );
+        assert!(effective_menu_disabled("diff-main-1", &by_window).contains("workspace.manage"));
+        by_window.get_mut("main").unwrap().remove("workspace.manage");
+        let effective = effective_menu_disabled("diff-main-1", &by_window);
+        assert!(!effective.contains("workspace.manage"));
+        assert!(!effective.contains("window.next"));
+    }
+
+    #[test]
+    fn window_cycling_reaches_auxiliary_windows() {
+        let order = window_cycle_order(["project-1", "diff-main-42", "settings-main", "main", "editor-project-1-3"]);
+        assert_eq!(order, s(&["main", "diff-main-42", "settings-main", "project-1", "editor-project-1-3"]));
+        // One project window and its diff window: Next Window goes back and forth between them.
+        let order = window_cycle_order(["main", "diff-main-42"]);
+        assert_eq!(cycle_target(&order, "main", true).as_deref(), Some("diff-main-42"));
+        assert_eq!(cycle_target(&order, "diff-main-42", true).as_deref(), Some("main"));
+        assert_eq!(cycle_target(&order, "diff-main-42", false).as_deref(), Some("main"));
+    }
+
+    /// The diff window was once unreachable because cycling listed project windows only. Every
+    /// label stays in the order, whatever its kind, so a new kind of window can't be skipped.
+    #[test]
+    fn window_cycling_drops_no_window() {
+        let mut labels = vec!["main", "project-2", "some-future-window", "diff-project-9-7"];
+        labels.extend(AuxKind::ALL.map(|kind| kind.name()));
+        let names: Vec<String> = AuxKind::ALL.iter().map(|k| format!("{}-main-1", k.name())).collect();
+        labels.extend(names.iter().map(String::as_str));
+        let mut order = window_cycle_order(labels.iter().copied());
+        order.sort();
+        let mut expected = s(&labels);
+        expected.sort();
+        assert_eq!(order, expected);
     }
 
     #[test]
@@ -3772,14 +4039,22 @@ mod tests {
     #[test]
     fn completing_a_launch_keeps_later_requests_and_forgetting_clears_both() {
         let st = WindowsState::default();
+        assert!(st.pending("main").is_none());
         st.set_launch("main", path_launch_of(Some(p("/project")), vec![]));
+        assert!(st.pending("main").is_some());
         st.take_launch("main").unwrap();
+        assert!(st.pending("main").is_some());
         st.add_files_at("main", vec![p("/project/late.cs")], &[]);
         assert_eq!(pending_holds(st.pending("main").as_ref()), Holds::Project(p("/project")));
         st.complete_launch("main");
+        assert!(st.pending("main").is_some());
         let late = st.take_launch("main").unwrap();
         assert_eq!(late.files, [ide_core::IpcPath::from(p("/project/late.cs"))]);
+        assert!(st.pending("main").is_some());
+        st.complete_launch("main");
+        assert!(st.pending("main").is_none());
         st.add_files_at("main", vec![p("/project/later.cs")], &[]);
+        assert!(st.pending("main").is_some());
         st.forget("main");
         assert!(st.pending("main").is_none());
         assert!(st.take_launch("main").is_none());
@@ -3828,13 +4103,34 @@ mod tests {
             ("settings-main", "editor.closeTab", Parent { label: "main", raise: true }),
             ("new-project-main", "file.newFile", Parent { label: "main", raise: true }),
             ("clone-main", "vcs.clone", Parent { label: "main", raise: true }),
+            ("clone-main", "vcs.cloneProject", Parent { label: "main", raise: true }),
             ("new-project-project-2", "editor.closeTab", Parent { label: "project-2", raise: true }),
             ("settings-main", "file.settings", Parent { label: "main", raise: false }),
             ("settings-main", "app.quit", Parent { label: "main", raise: false }),
             ("comparison-main-0", "app.quit", Parent { label: "main", raise: false }),
             ("comparison-main-0", "editor.closeTab", Close),
             ("diff-main-1", "vcs.diff.next", Own),
-            ("deployment-main", "app.about", Own),
+            // Its page has no About: before, choosing it there did nothing.
+            ("deployment-main", "app.about", Parent { label: "main", raise: true }),
+            ("deployment-main", "vcs.diff.next", Own),
+            // ⌘` from any window, its page's actions and a dialog's parent notwithstanding.
+            ("main", "window.next", Own),
+            ("diff-main-1", "window.next", CycleWindows { forward: true }),
+            ("diff-main-1", "window.previous", CycleWindows { forward: false }),
+            ("settings-main", "window.next", CycleWindows { forward: true }),
+            ("editor-project-2-4", "window.previous", CycleWindows { forward: false }),
+            // Application actions no auxiliary page registers run in its project window.
+            ("diff-main-1", "app.about", Parent { label: "main", raise: true }),
+            ("editor-project-2-4", "file.openFile", Parent { label: "project-2", raise: true }),
+            ("deployment-main", "help.showLog", Parent { label: "main", raise: true }),
+            ("comparison-main-0", "file.openRecentProject", Parent { label: "main", raise: true }),
+            ("diff-main-1", "view.toggleTheme", Parent { label: "main", raise: false }),
+            ("main", "app.about", Own),
+            // Toggle Full Screen is the window's own: every auxiliary page registers it.
+            ("diff-main-1", "window.toggleFullScreen", Own),
+            ("settings-main", "window.toggleFullScreen", Own),
+            // What concerns the project itself stays with the window (greyed out where unregistered).
+            ("diff-main-1", "file.closeProject", Own),
         ] {
             assert_eq!(menu_destination(label, action), expected, "{label} {action}");
         }

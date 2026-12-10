@@ -96,7 +96,12 @@ function selectCopiedLines(view: EditorView, lines: ReturnType<typeof distinctCa
   });
 }
 
-/** Delete whole caret lines, merging adjacent lines and keeping one caret per surviving position. */
+/**
+ * Delete whole caret lines, merging adjacent lines and keeping one caret per surviving position.
+ * As in IntelliJ (`CutHandler`), each caret goes to the start of the line that takes the cut
+ * line's place, so repeated cuts take the following lines; after the last line, to the start of
+ * the line before it.
+ */
 function cutCaretLines(view: EditorView, lines: ReturnType<typeof distinctCaretLines>) {
   const state = view.state;
   const spans: Array<[first: number, last: number]> = [];
@@ -113,12 +118,13 @@ function cutCaretLines(view: EditorView, lines: ReturnType<typeof distinctCaretL
     }),
   );
   const doc = changes.apply(state.doc);
-  const mapped = lines.map(({ line, pos }) => {
-    const target = doc.lineAt(changes.mapPos(line.from, -1));
-    return {
-      line: line.number,
-      range: EditorSelection.cursor(target.from + Math.min(pos - line.from, target.length)),
-    };
+  const mapped = lines.map(({ line }) => {
+    const last = spans.find(([first, end]) => line.number >= first && line.number <= end)![1];
+    const target =
+      last < state.doc.lines
+        ? changes.mapPos(state.doc.line(last + 1).from, 1)
+        : doc.lineAt(changes.mapPos(line.from, -1)).from;
+    return { line: line.number, range: EditorSelection.cursor(target) };
   });
   const unique = mapped.filter(({ range }, i) => mapped.findIndex((other) => other.range.head === range.head) === i);
   const mainLine = state.doc.lineAt(state.selection.main.head).number;

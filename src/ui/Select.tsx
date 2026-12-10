@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -15,6 +16,7 @@ import { Popup } from "./Popup";
 import { List, listNavigate } from "./List";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { SearchField } from "./Input";
+import { useFormFactor } from "@/platform/formFactor";
 import { HighlightedText } from "./HighlightedText";
 import { fuzzyMatch } from "./match";
 import styles from "./Select.module.css";
@@ -123,6 +125,7 @@ export function SelectListbox<V extends string = string>({
   listClassName,
   ...aria
 }: SelectListboxProps<V>) {
+  const touch = useFormFactor((s) => s.touch);
   const given = useGivenTx();
   const labelOf = (o: SelectOption<V>) => (o.verbatim ? o.label : given(o.label));
   const detailOf = (o: SelectOption<V>) => (o.verbatimDetail ? o.detail : given(o.detail));
@@ -131,8 +134,27 @@ export function SelectListbox<V extends string = string>({
   const listId = useId();
   const popupInner = useRef<HTMLDivElement>(null);
   const sizer = useRef<HTMLDivElement>(null);
-  // The list virtualizes its rows, so measure the full set of labels in the existing
-  // hidden sizer. Keep the column stable when searching and when the UI font changes.
+  // For large option sets (e.g. thousands of Git branches), rendering every option in the hidden
+  // sizer mounts thousands of DOM nodes and SVGs just to measure the widest row. Measuring the
+  // longest candidates yields the same max width in constant time.
+  const sizerOptions = useMemo(() => {
+    if (options.length <= 60) return options;
+    const scoreTotal = (o: SelectOption<V>) => {
+      const lbl = o.verbatim ? o.label : given(o.label);
+      const det = o.detail ? (o.verbatimDetail ? o.detail : given(o.detail)) : "";
+      return lbl.length + det.length + (o.tree ? o.tree.depth * 2 : 0) + (o.icon ? 2 : 0);
+    };
+    const scoreLabel = (o: SelectOption<V>) => (o.verbatim ? o.label : given(o.label)).length;
+    const byTotal = [...options].sort((a, b) => scoreTotal(b) - scoreTotal(a)).slice(0, 16);
+    if (!alignDetails) return byTotal;
+    const picked = new Set(byTotal);
+    for (const o of [...options].sort((a, b) => scoreLabel(b) - scoreLabel(a)).slice(0, 12)) {
+      picked.add(o);
+    }
+    return [...picked];
+  }, [options, alignDetails, given]);
+  // The list virtualizes its rows, so measure the widest labels in the hidden sizer.
+  // Keep the column stable when searching and when the UI font changes.
   useLayoutEffect(() => {
     if (!alignDetails || !sizer.current || !popupInner.current) return;
     const inner = popupInner.current;
@@ -148,7 +170,7 @@ export function SelectListbox<V extends string = string>({
       observer.disconnect();
       inner.style.removeProperty("--select-label-width");
     };
-  }, [alignDetails, options, given]);
+  }, [alignDetails, sizerOptions, given]);
   const caretPlaced = useRef(false);
   const typeAhead = useRef({ text: "", at: -Infinity });
   const isSection = (o: SelectOption<V>) => !!o.section;
@@ -280,7 +302,8 @@ export function SelectListbox<V extends string = string>({
         <div className={styles.searchWrap}>
           <SearchField
             value={query}
-            autoFocus
+            // A touch screen keeps the keyboard down until the field is tapped.
+            autoFocus={!touch}
             data-autofocus
             onFocus={(e) => {
               // Keep typing after the text that opened the list instead of before it.
@@ -305,7 +328,7 @@ export function SelectListbox<V extends string = string>({
       )}
       {/* Virtualised rows are absolutely positioned; this sizes the popup to the widest label. */}
       <div ref={sizer} aria-hidden className={styles.sizer}>
-        {options.map((o) => (
+        {sizerOptions.map((o) => (
           <div key={`${o.section ? "section" : "option"}:${o.value}`} className={styles.sizerRow}>
             <span className={styles.check} />
             {o.tree && <TreeIndent {...o.tree} />}

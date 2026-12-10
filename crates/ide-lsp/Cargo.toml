@@ -23,12 +23,14 @@ tracing.workspace = true
 futures.workspace = true
 globset.workspace = true
 ignore.workspace = true
+roxmltree = "0.21"
 toml.workspace = true
 percent-encoding = "2"
 zip.workspace = true
 
 [dev-dependencies]
 ide-sdk.workspace = true
+ide-workspace.workspace = true
 tempfile.workspace = true
 encoding_rs.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
