@@ -12886,6 +12886,8 @@
   "Expand {label}": "展开 {label}",
   "Steer ({altShortcut} to queue)": "立即引导（{altShortcut} 加入队列）",
   "Send now ({altShortcut} to queue)": "立即发送（{altShortcut} 加入队列）",
+  "Queue a message for when the agent is done (⌘↵ sends it into the turn)": "排队一条消息，智能体做完后发送（⌘↵ 立即引导）",
+  "Queue a message for when the agent is done (⌘⇧↵ sends it into the turn)": "排队一条消息，智能体做完后发送（⌘⇧↵ 立即引导）",
   "Queue ({altShortcut} to steer)": "加入队列（{altShortcut} 立即引导）",
   "Queue ({altShortcut} to send now)": "加入队列（{altShortcut} 立即发送）",
   "Edit queued message": "编辑队列中的消息",
