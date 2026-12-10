@@ -4339,6 +4339,86 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn open_web_tab(&self, client: &str, tab: ide_plugin::WebTab) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab(&tab).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab.tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {:?}", tab.tab_id)));
+        }
+        self.shared.sink.emit(Some(client), PluginEvent::OpenWebTab { plugin_id: self.id().to_owned(), tab });
+        Ok(())
+    }
+
+    fn update_web_tab(
+        &self,
+        client: Option<&str>,
+        tab_id: &str,
+        key: &str,
+        patch: ide_plugin::WebTabPatch,
+    ) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab_key(key).map_err(HostError::Invalid)?;
+        ide_plugin::validate_web_tab_patch(&patch).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
+        }
+        self.shared.sink.emit(
+            client,
+            PluginEvent::UpdateWebTab {
+                plugin_id: self.id().to_owned(),
+                tab_id: tab_id.to_owned(),
+                key: key.to_owned(),
+                patch,
+            },
+        );
+        Ok(())
+    }
+
+    fn close_web_tab(&self, client: &str, tab_id: &str, key: &str) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab_key(key).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
+        }
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::CloseWebTab {
+                plugin_id: self.id().to_owned(),
+                tab_id: tab_id.to_owned(),
+                key: key.to_owned(),
+            },
+        );
+        Ok(())
+    }
+
+    fn post_tab_message(
+        &self,
+        client: Option<&str>,
+        tab_id: &str,
+        key: &str,
+        message: String,
+    ) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab_key(key).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
+        }
+        self.shared.sink.emit(
+            client,
+            PluginEvent::WebTabMessage {
+                plugin_id: self.id().to_owned(),
+                tab_id: tab_id.to_owned(),
+                key: key.to_owned(),
+                message,
+            },
+        );
+        Ok(())
+    }
+
     fn locale(&self) -> String {
         self.shared.locale.read().clone()
     }
