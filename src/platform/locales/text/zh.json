@@ -929,6 +929,7 @@
   "Retry Loading Conversation": "重新加载对话",
   "No conversation history": "没有对话历史记录",
   "Loading the conversation timed out. Try again.": "加载对话超时，请重试。",
+  "Loading agents timed out. Try again.": "加载智能体超时，请重试。",
   "Couldn't load the conversation: {0}": "无法加载对话：{0}",
   "Astro Language Server": "Astro 语言服务器",
   "Astro Language Server needs Node.js. Install it or select its executable in Settings › Languages & Frameworks › JavaScript Runtime.": "Astro 语言服务器需要 Node.js。请安装 Node.js，或在设置 › 语言和框架 › JavaScript 运行时 中选择其可执行文件。",
