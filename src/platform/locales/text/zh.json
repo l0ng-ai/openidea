@@ -13419,8 +13419,6 @@
   "File Nesting": "文件嵌套",
   "Enable File Nesting": "启用文件嵌套",
   "Within a directory, a file nests under a parent when stripping the suffixes leaves the same name.": "在同一目录中，去掉后缀后名称相同的文件会嵌套在父文件下。",
-  "Parent file": "父文件",
-  "Child file": "子文件",
   "Parent file suffix": "父文件后缀",
   "Child file suffix": "子文件后缀",
   "File Nesting Rules": "文件嵌套规则",

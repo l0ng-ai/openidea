@@ -6528,8 +6528,6 @@
   "File Nesting": "File Nesting",
   "Enable File Nesting": "Enable File Nesting",
   "Within a directory, a file nests under a parent when stripping the suffixes leaves the same name.": "Within a directory, a file nests under a parent when stripping the suffixes leaves the same name.",
-  "Parent file": "Parent file",
-  "Child file": "Child file",
   "Parent file suffix": "Parent file suffix",
   "Child file suffix": "Child file suffix",
   "File Nesting Rules": "File Nesting Rules",

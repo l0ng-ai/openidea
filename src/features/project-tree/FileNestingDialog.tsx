@@ -40,13 +40,12 @@ const draft = (rule: FileNestingRule): DraftRule => ({ ...rule, id: ++draftSeq }
 function FileNestingDialog() {
   const config = useFileNesting((s) => s.config);
   const [enabled, setEnabled] = useState(config.enabled);
-  const [rules, setRules] = useState<readonly DraftRule[]>(() => [
-    ...config.rules.map(draft),
-    draft({ parent: "", child: "" }),
-  ]);
+  const [rules, setRules] = useState<readonly DraftRule[]>(() =>
+    config.rules.length ? config.rules.map(draft) : [draft({ parent: "", child: "" })],
+  );
 
   const usable: FileNestingRule[] = rules
-    .filter((r) => r.parent && r.child)
+    .filter((r) => r.parent && r.child && r.parent !== r.child)
     .map(({ parent, child }) => ({ parent, child }));
   const changed = enabled !== config.enabled || JSON.stringify(usable) !== JSON.stringify(config.rules);
 
@@ -92,10 +91,10 @@ function FileNestingDialog() {
         </p>
         <div className={styles.headerRow}>
           <span className={styles.headerLabel}>
-            <T>Parent file</T>
+            <T>Parent file suffix</T>
           </span>
           <span className={styles.headerLabel}>
-            <T>Child file</T>
+            <T>Child file suffix</T>
           </span>
           <span className={styles.headerActions} />
         </div>
