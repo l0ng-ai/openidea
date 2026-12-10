@@ -34,6 +34,10 @@ describe("Install dependencies", () => {
     );
     expect(installDependenciesMenu({ paths: ["/p/package.json"], dirs: [true] })).toEqual([]);
     expect(installDependenciesMenu({ paths: ["/p/index.ts"], dirs: [false] })).toEqual([]);
+    // The editor and editor tab menus give the file's path without `dirs`.
+    expect(installDependenciesMenu({ paths: ["/p/requirements.txt"] })).toEqual([
+      { kind: "action", action: "python.installDependencies", arg: "/p/requirements.txt" },
+    ]);
   });
 
   it("installs requirements files into the project's interpreter, with uv when it has no pip", () => {
