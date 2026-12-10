@@ -223,7 +223,11 @@ export { ACCENT_PRESETS } from "@/workbench/theme";
 
 type SettingsSyncValid = NonNullable<Settings["settingsSync"]>;
 const DEFAULT_SETTINGS_SYNC: SettingsSyncValid = {
+  backend: "git",
   repository: "",
+  webdavUrl: "",
+  webdavUsername: "",
+  webdavPassword: "",
   auto: true,
   appearance: true,
   editor: true,

@@ -136,6 +136,8 @@ const UNTRANSLATED = new Set<string>([
   "SSH",
   "WSL",
   "example.com",
+  // The WebDAV settings username placeholder.
+  "user@example.com",
   "java",
   "node",
   "php",

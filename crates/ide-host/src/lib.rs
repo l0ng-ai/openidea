@@ -34,6 +34,7 @@ mod python_signature;
 pub mod relay;
 mod requests;
 pub mod rpc;
+pub mod settings_webdav;
 pub mod shell_env;
 pub(crate) mod singleflight;
 pub mod svn;
@@ -166,6 +167,10 @@ pub struct Host {
     pub web: ide_web::WebServer,
     /// The HTTP proxy's saved password (see `proxy.rs`).
     proxy_password: ide_ssh::secrets::SecretFile,
+    /// Settings Sync's WebDAV password (see `ops::settings_sync`).
+    settings_sync_password: ide_ssh::secrets::SecretFile,
+    /// The WebDAV password when it could not be saved (no credential store).
+    settings_sync_session_password: Mutex<Option<String>>,
     /// Tokens of the Jupyter servers notebooks run on, by server base URL.
     jupyter_tokens: ide_ssh::secrets::SecretFile,
     /// The proxy password when it could not be saved (no credential store).
@@ -333,6 +338,8 @@ impl Host {
             mcp_approvals: Arc::new(trust::McpServerApprovals::load(&data_dir)),
             plugin_approvals: Arc::new(trust::PluginCapabilityApprovals::load(&data_dir)),
             proxy_password: ide_ssh::secrets::SecretFile::new(data_dir.join("proxy-password.json")),
+            settings_sync_password: ide_ssh::secrets::SecretFile::new(data_dir.join("settings-sync-password.json")),
+            settings_sync_session_password: Mutex::default(),
             jupyter_tokens: ide_ssh::secrets::SecretFile::new(data_dir.join("jupyter-tokens.json")),
             proxy_session_password: Mutex::default(),
             agent_secrets: Arc::new(agent_secrets::AgentSecrets::new(&data_dir)),

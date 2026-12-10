@@ -2621,6 +2621,11 @@ export const commands = {
 "replaceLocal" | 
 /**  This machine's settings replace the repository's. */
 "replaceRemote" | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, mode, interactive })),
+	/**
+	 *  Settings › Settings Sync › Test Connection: reads the configured repository with the
+	 *  saved credentials, without writing anything.
+	 */
+	settingsSyncTestConnection: () => typedError<null, IdeError>(__TAURI_INVOKE("settings_sync_test_connection")),
 	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS. */
 	showSystemNotification: (title: string, body: string) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body })),
 	/**
@@ -18085,6 +18090,9 @@ export type SettingsImport_Serialize = {
 
 export type SettingsScope = "global" | "project";
 
+/**  The store Settings Sync keeps the settings repository in. */
+export type SettingsSyncBackend = "git" | "webdav";
+
 /**  How the first sync with a repository that already holds settings treats them. */
 export type SettingsSyncMode = "merge" | 
 /**  The repository's settings replace this machine's. */
@@ -18119,13 +18127,24 @@ export type SettingsSyncResult = {
 	pluginsElsewhere: { [key in string]: string },
 };
 
-/**  Settings › Settings Sync: the Git repository the IDE settings sync through, and what syncs. */
+/**  Settings › Settings Sync: where the IDE settings sync through, and what syncs. */
 export type SettingsSyncSettings = {
+	/**  Which store holds the settings repository. */
+	backend?: SettingsSyncBackend,
 	/**
 	 *  Clone URL (a secret GitHub Gist's works too, though anyone with its link can read it);
 	 *  empty = sync off.
 	 */
 	repository?: string,
+	/**  WebDAV collection URL (Jianguoyun, Nextcloud, Alist…); empty = sync off. */
+	webdavUrl?: string,
+	/**  WebDAV user; the password lives in the OS credential store, never here. */
+	webdavUsername?: string,
+	/**
+	 *  Filled from the credential store for the Settings dialog; a settings write takes it
+	 *  out and saves it there, so it never reaches the settings file.
+	 */
+	webdavPassword?: string,
 	/**  Sync on startup and after the settings change, besides Sync Now. */
 	auto?: boolean,
 	appearance?: boolean,
