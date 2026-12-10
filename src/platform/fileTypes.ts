@@ -30,15 +30,6 @@ export interface FileTypeAssociation {
 
 export type FileTypeAssociations = Record<string, FileTypeAssociation>;
 
-export interface CustomFileType {
-  id: string;
-  name: string;
-  keywords: string[][];
-  ignoreCase: boolean;
-  lineComment: string | null;
-  blockComment: [string, string] | null;
-}
-
 const strings = (v: unknown): string[] =>
   Array.isArray(v)
     ? [
@@ -65,44 +56,6 @@ export function validateFileTypes(raw: unknown): FileTypeAssociations {
     };
   }
   return out;
-}
-
-export function validateCustomFileTypes(raw: unknown): CustomFileType[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.flatMap((value): CustomFileType[] => {
-    if (!isObj(value) || typeof value.id !== "string" || !value.id.trim() || typeof value.name !== "string") return [];
-    const keywords = Array.isArray(value.keywords) ? value.keywords.slice(0, 4).map((group) => strings(group)) : [];
-    while (keywords.length < 4) keywords.push([]);
-    const block =
-      Array.isArray(value.blockComment) && value.blockComment.length === 2
-        ? ([String(value.blockComment[0] ?? "").trim(), String(value.blockComment[1] ?? "").trim()] as [string, string])
-        : null;
-    return [
-      {
-        id: value.id.trim(),
-        name: value.name.trim(),
-        keywords,
-        ignoreCase: value.ignoreCase === true,
-        lineComment: typeof value.lineComment === "string" ? value.lineComment.trim() || null : null,
-        blockComment: block && block[0] && block[1] ? block : null,
-      },
-    ];
-  });
-}
-
-export function customFileType(id: string): CustomFileType | undefined {
-  const types = validateCustomFileTypes(useProject.getState().settings?.files?.customFileTypes);
-  return types.find((type) => type.id === id);
-}
-
-export function customFileTypeForPath(path: string): CustomFileType | undefined {
-  const state = useProject.getState();
-  const files = state.settings?.files;
-  const key = overrideKey(path, state.project?.root ?? null);
-  const id =
-    validateFileTypeOverrides(files?.fileTypeOverrides)[key] ??
-    userFileType(validateFileTypes(files?.fileTypes), path.slice(path.lastIndexOf("/") + 1));
-  return id ? customFileType(id) : undefined;
 }
 
 export function validateFileTypeOverrides(raw: unknown): Record<string, string> {

@@ -7819,15 +7819,6 @@ export type CustomColorScheme_Serialize = {
 	attributes: { [key in string]: TextAttributesOverride_Serialize },
 };
 
-export type CustomFileType = {
-	id?: string,
-	name?: string,
-	keywords?: string[][],
-	ignoreCase?: boolean,
-	lineComment?: string | null,
-	blockComment?: [string, string] | null,
-};
-
 /**  A named profile made with Copy. */
 export type CustomInspectionProfile = {
 	name?: string,
@@ -10556,8 +10547,6 @@ export type FileSettings = {
 	localHistoryMaxMb?: number,
 	/**  File Types › Recognized File Types: the user's changes, by language id. */
 	fileTypes?: { [key in string]: FileTypeAssociation },
-	/**  User-defined lexical file types (project scope). */
-	customFileTypes?: CustomFileType[],
 	/**  Override File Type: file (project-relative and `/`-separated, or absolute) → language id. */
 	fileTypeOverrides?: { [key in string]: string },
 	/**
