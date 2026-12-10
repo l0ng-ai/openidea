@@ -16,3 +16,15 @@ it("keeps the cursor, emoji and following text in the expected cells", async () 
     term.dispose();
   }
 });
+
+it("selects text with plain mouse clicks while a program reports mouse events (#9387)", async () => {
+  const term = createXterm({});
+  try {
+    expect(term.options.mouseEventsRequireAlt).toBe(true);
+    await new Promise<void>((resolve) => term.write("\x1b[?1000h\x1b[?1006h", resolve));
+    expect(term.modes.mouseTrackingMode).toBe("vt200");
+    expect(term.options.mouseEventsRequireAlt).toBe(true);
+  } finally {
+    term.dispose();
+  }
+});
