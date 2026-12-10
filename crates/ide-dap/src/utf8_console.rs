@@ -16,6 +16,18 @@ use portable_pty::{CommandBuilder, SlavePty};
 const QUIET: Duration = Duration::from_millis(150);
 const LIMIT: Duration = Duration::from_secs(5);
 
+/// Whether the JVM's arguments leave its standard streams in UTF-8. A user who chose another
+/// encoding relies on the console staying in the system code page.
+pub(crate) fn writes_utf8(argv: &[String]) -> bool {
+    ["-Dstdout.encoding=", "-Dstderr.encoding=", "-Dsun.stdout.encoding=", "-Dsun.stderr.encoding="].iter().all(
+        |option| {
+            // The last occurrence wins, as it does for the JVM.
+            let chosen = argv.iter().rev().find_map(|a| a.strip_prefix(option));
+            chosen.is_none_or(|v| v.eq_ignore_ascii_case("utf-8") || v.eq_ignore_ascii_case("utf8"))
+        },
+    )
+}
+
 #[derive(Clone)]
 pub(crate) struct Mute {
     on: Arc<AtomicBool>,
@@ -90,6 +102,17 @@ mod tests {
             buf[..chunk.len()].copy_from_slice(chunk);
             Ok(chunk.len())
         }
+    }
+
+    #[test]
+    fn a_users_own_stream_encoding_keeps_the_system_code_page() {
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let analyzer = "-Dsun.stdout.encoding=UTF-8";
+        assert!(super::writes_utf8(&v(&["java", analyzer, "a.Main"])));
+        assert!(super::writes_utf8(&v(&["java", "-Dfile.encoding=GBK", analyzer])));
+        assert!(super::writes_utf8(&v(&["java", "-Dsun.stdout.encoding=GBK", "-Dsun.stdout.encoding=utf8"])));
+        assert!(!super::writes_utf8(&v(&["java", analyzer, "-Dsun.stdout.encoding=GBK"])));
+        assert!(!super::writes_utf8(&v(&["java", analyzer, "-Dstderr.encoding=GBK"])));
     }
 
     #[test]

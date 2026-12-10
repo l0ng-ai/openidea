@@ -1198,8 +1198,9 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     #[cfg(windows)]
     let (reader, mute) = {
         let mute = crate::utf8_console::Mute::new();
-        let switch =
-            s.adapter == crate::adapter::JAVA_ANALYZER && ide_core::output_encoding::console_code_page().is_some();
+        let switch = s.adapter == crate::adapter::JAVA_ANALYZER
+            && ide_core::output_encoding::console_code_page().is_some()
+            && crate::utf8_console::writes_utf8(&argv);
         let reader: Box<dyn std::io::Read + Send> = if switch { Box::new(mute.reader(reader)) } else { reader };
         (reader, switch.then_some(mute))
     };
