@@ -21,7 +21,7 @@ import { HermesProfilePicker } from "./HermesProfilePicker";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
-import { SwarmToggle } from "./SwarmToggle";
+import { SwarmToggle, useSwarmAvailable } from "./SwarmToggle";
 import { stripSwarmCommand } from "./swarm";
 
 const SWARM_HINT = "<task>";
@@ -161,12 +161,11 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const addContextRef = useRef<HTMLButtonElement>(null);
-  const addAnchor = { button: addContextRef, placement: "top-start" } as const;
+  const addAnchor = { button: addContextRef, placement: "bottom-start" } as const;
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
   const [compareOpen, setCompareOpen] = useState(false);
-  const compareAnchorRef = useRef<HTMLSpanElement>(null);
   // Kept mounted while another tab shows: what changed meanwhile is read again when it shows.
   const shown = usePaneShown();
 
@@ -327,6 +326,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const swarmPrompt = remote || compareActive ? null : stripSwarmCommand(composer.text);
   const swarmOn = !remote && !compareActive && (!!draft.swarm || swarmPrompt !== null);
   const mentions = useSwarmMentions(swarmOn);
+  const swarmAvailable = useSwarmAvailable();
   const setSwarm = (on: boolean) => {
     if (on && compareActive) clearCompareTargets();
     updateDraft({ swarm: on });
@@ -342,7 +342,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const canStart =
     canSend(composer) &&
     (compareActive
-      ? compareValid && isGit && isolation === "worktree"
+      ? compareValid
       : (swarmPrompt === null || swarmPrompt.trim() !== "" || composer.images.length > 0) &&
         !!provider?.installed &&
         !unavailableModel) &&
@@ -418,6 +418,18 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           onOpenMemory={openMemory}
           disabled={!canStart}
           addMenu={[
+            ...(!remote
+              ? [
+                  {
+                    id: "swarm",
+                    label: "Swarm",
+                    icon: "swarm",
+                    checked: swarmOn,
+                    disabled: !swarmAvailable && !swarmOn,
+                    run: () => setSwarm(!swarmOn),
+                  },
+                ]
+              : []),
             { id: "compare", label: "Compare Models…", icon: "scale", run: openCompare },
             { kind: "separator" },
             ...(provider
@@ -504,14 +516,12 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                               : null,
                           error: !requestingModels && currentModelRequest ? (catalog?.error ?? null) : null,
                           onRefresh: () => void executeAction("agents.refreshModels", null),
-                          onCompareModels: openCompare,
                         }
                       : undefined
                   }
                 />
               )}
-              {/* One anchor element in both modes, so the open popup stays put when the mode changes. */}
-              <span ref={compareAnchorRef} className={styles.compareAnchor}>
+              <span className={styles.compareAnchor}>
                 {compareActive ? (
                   <>
                     <button
@@ -531,19 +541,11 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                     </button>
                     <IconButton size="small" icon="close" title="Exit model comparison" onClick={clearCompareTargets} />
                   </>
-                ) : (
-                  <IconButton
-                    size="small"
-                    icon="scale"
-                    title="Compare Models"
-                    pressed={compareOpen}
-                    onClick={() => (compareOpen ? setCompareOpen(false) : openCompare())}
-                  />
-                )}
+                ) : null}
               </span>
               <CompareModelsPopup
                 open={compareOpen}
-                anchor={compareAnchorRef}
+                anchor={addContextRef}
                 targets={compareTargets}
                 judge={draft.compareJudge ?? null}
                 onChange={(nextTargets, nextJudge) => setCompareTargets(nextTargets, nextJudge)}
@@ -732,16 +734,6 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           {effortAnnouncement && (
             <p className={styles.note} role="status" aria-live="polite" aria-atomic="true">
               {tx("Effort: {level}").replace("{level}", effortAnnouncement)}
-            </p>
-          )}
-          {compareActive && !isGit && (
-            <p className={styles.note} role="status">
-              <T>Comparing models requires a Git repository so each attempt runs in its own worktree.</T>
-            </p>
-          )}
-          {compareActive && isGit && isolation !== "worktree" && (
-            <p className={styles.note} role="status">
-              <T>Choose New worktree to run multiple attempts in parallel.</T>
             </p>
           )}
           {!compareActive && unavailableModel && (

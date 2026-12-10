@@ -438,7 +438,11 @@ function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm
   for (const [agent, model] of Object.entries(obj(a.memberModels))) {
     if (typeof model === "string" && model.trim()) memberModels[agent] = model.trim();
   }
-  return { machines, memberModels };
+  const memberEfforts: Record<string, string> = {};
+  for (const [agent, effort] of Object.entries(obj(a.memberEfforts))) {
+    if (typeof effort === "string" && effort.trim()) memberEfforts[agent] = effort.trim();
+  }
+  return { machines, memberModels, memberEfforts };
 }
 
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>

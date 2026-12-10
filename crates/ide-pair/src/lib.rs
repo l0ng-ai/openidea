@@ -517,6 +517,15 @@ pub async fn connect(
     code: Option<&str>,
 ) -> Result<(Connection, Welcome, SendStream, RecvStream), PairError> {
     let connection = endpoint.connect(addr, ALPN).await.map_err(|e| PairError::Connect(e.to_string()))?;
+    hello(connection, name, code).await
+}
+
+/// Pairs or resumes a phone session on an already authenticated transport.
+pub async fn hello(
+    connection: Connection,
+    name: &str,
+    code: Option<&str>,
+) -> Result<(Connection, Welcome, SendStream, RecvStream), PairError> {
     let (mut send, mut recv) = connection.open_bi().await.map_err(|e| PairError::Connect(e.to_string()))?;
     let hello = Hello { v: PROTOCOL, name: name.into(), code: code.map(str::to_owned) };
     write_line(&mut send, &hello).await?;

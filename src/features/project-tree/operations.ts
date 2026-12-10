@@ -225,7 +225,14 @@ export async function openRenameDialog(node: ProjectNode | null = leadNode()) {
     path: node.path,
     dir: node.dir,
     siblings: siblingsOf(parent),
-    onDone: (moves) => void afterMove(moves),
+    onDone: async (moves) => {
+      await refreshMovedFolders(moves);
+      const first = moves[0];
+      if (first) {
+        expandFolder(parentOf(first.to));
+        revealPath(first.to, true);
+      }
+    },
   });
 }
 
@@ -254,22 +261,16 @@ function openMoveDialogFor(paths: string[], target?: string, dir?: boolean, done
     target: target ?? parentOf(paths[0]!),
     onDone: (moves) => {
       done?.();
-      void afterMove(moves);
+      void refreshMovedFolders(moves);
       if (rememberedOptions("move").openInEditor)
         for (const m of moves) if (!get().listings.has(m.to)) void openFile(m.to, { focus: false });
     },
   });
 }
 
-/** Refreshes the folders a move touched and selects the moved items. */
-async function afterMove(moves: { from: string; to: string }[]) {
+async function refreshMovedFolders(moves: { from: string; to: string }[]) {
   const dirs = new Set(moves.flatMap((m) => [parentOf(m.from), parentOf(m.to)]));
   await Promise.all([...dirs].map((d) => loadDir(d, true)));
-  const first = moves[0];
-  if (first) {
-    expandFolder(parentOf(first.to));
-    revealPath(first.to, true);
-  }
 }
 
 export function cancelEditing() {
@@ -1036,8 +1037,7 @@ async function moveInto(paths: string[], target: string): Promise<boolean> {
   if (!moves.length) return false;
   const status = await runFileRefactoring(moves, rememberedOptions("move"), "Move");
   if (status !== "done") return false;
-  await afterMove(moves);
-  revealPath(moves[0]!.to, false);
+  await refreshMovedFolders(moves);
   return true;
 }
 

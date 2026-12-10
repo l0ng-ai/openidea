@@ -342,7 +342,11 @@ struct CopilotBinaryKey {
 
 type TaskRegistry = RwLock<HashMap<String, Arc<Task>>>;
 
+/// A [`AgentManager::providers`] listing in progress, which later callers wait for.
+type ProvidersFlight = Arc<(Mutex<Option<Vec<AgentProvider>>>, parking_lot::Condvar)>;
+
 struct Shared {
+    providers_flight: Mutex<Option<ProvidersFlight>>,
     paths: AgentPaths,
     runtime: tokio::runtime::Handle,
     connector: Connector,
@@ -1257,6 +1261,7 @@ impl AgentManager {
         let known = paths.catalogs.store(&paths.models_file);
         let providers = RwLock::new(paths.provider_specs());
         let shared = Arc::new(Shared {
+            providers_flight: Mutex::new(None),
             paths,
             runtime,
             connector,
@@ -1436,7 +1441,47 @@ impl AgentManager {
     }
 
     /// The agents (custom ones re-read), whether each is installed, and what they offered last time.
+    /// Callers that ask while a listing runs share it: each one resolves every agent's
+    /// programs on `PATH`, and windows ask together (a project opening, a phone joining).
     pub fn providers(&self) -> Vec<AgentProvider> {
+        let (flight, leader) = {
+            let mut running = self.shared.providers_flight.lock();
+            match running.as_ref() {
+                Some(flight) => (flight.clone(), false),
+                None => {
+                    let flight: ProvidersFlight = Arc::default();
+                    *running = Some(flight.clone());
+                    (flight, true)
+                }
+            }
+        };
+        let (result, done) = &*flight;
+        if !leader {
+            let mut result = result.lock();
+            while result.is_none() {
+                done.wait(&mut result);
+            }
+            return result.clone().unwrap_or_default();
+        }
+        struct Finish<'a>(&'a Shared, &'a ProvidersFlight);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                let mut result = self.1.0.lock();
+                // A listing that panicked leaves the waiters an empty list rather than waiting forever.
+                result.get_or_insert_with(Vec::new);
+                self.1.1.notify_all();
+                drop(result);
+                self.0.providers_flight.lock().take();
+            }
+        }
+        let finish = Finish(&self.shared, &flight);
+        let providers = ide_core::process::with_lookup_cache(|| self.list_providers());
+        *result.lock() = Some(providers.clone());
+        drop(finish);
+        providers
+    }
+
+    fn list_providers(&self) -> Vec<AgentProvider> {
         let specs = self.shared.paths.provider_specs();
         {
             let mut prev = self.shared.providers.write();
@@ -2263,9 +2308,6 @@ impl AgentManager {
             return Err(IdeError::invalid(format!(
                 "at most {MAX_BATCH_TARGETS} parallel attempts can be started at once"
             )));
-        }
-        if (req.targets.len() > 1 || req.judge.is_some()) && req.isolation != Isolation::Worktree {
-            return Err(IdeError::invalid("comparing multiple models requires worktree isolation in a Git repository"));
         }
         let mut prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
         prompt.target_config.clear();
@@ -8075,7 +8117,7 @@ impl Task {
         self.emit_attention_if_input_pending(epoch);
         let mut reply = rx.recv().ok().flatten();
         if questions.is_some() {
-            reply = elicitation::answer_questions(&form, reply.as_deref());
+            reply = elicitation::answer_questions(&form, params, reply.as_deref());
         }
         let (response, chosen) = elicitation::answer(&form, reply.as_deref());
         if self.shared.shut_down_since(epoch) {
@@ -9250,13 +9292,12 @@ async fn start_judge_task(
     let judge_label = judge_disambig.into_iter().next().map(|(l, _)| l).unwrap_or_else(|| spec.name.clone());
 
     let id = uuid::Uuid::new_v4().simple().to_string();
-    // The Judge only reads: it gets its own worktree at the shared base and never the checkout.
-    let Some(base_sha) =
-        first_task.base_commit.clone().filter(|_| first_task.isolation == Isolation::Worktree && git_enabled(shared))
-    else {
-        return Err(IdeError::invalid("a judge needs the attempts to run in worktrees of a Git repository"));
-    };
-    let (judge_cwd, judge_branch, judge_base, judge_base_commit) = {
+    // The Judge only reads: with worktree attempts it gets its own worktree at the shared base; with
+    // local attempts it reads the checkout they shared.
+    let worktree_base =
+        first_task.base_commit.clone().filter(|_| first_task.isolation == Isolation::Worktree && git_enabled(shared));
+    let judge_isolation = if worktree_base.is_some() { Isolation::Worktree } else { Isolation::Local };
+    let (judge_cwd, judge_branch, judge_base, judge_base_commit) = if let Some(base_sha) = worktree_base {
         let base_label = first_task.base.clone().unwrap_or_else(|| base_sha.clone());
         let dir = shared.paths.worktrees_dir.clone();
         let r = root.clone();
@@ -9277,6 +9318,8 @@ async fn start_judge_task(
         })
         .await?;
         (created.cwd, Some(created.branch), Some(created.base), Some(created.base_commit))
+    } else {
+        (first_task.cwd.0.clone(), None, first_task.base.clone(), first_task.base_commit.clone())
     };
 
     let mut mcp_overrides = target.mcp_overrides;
@@ -9291,7 +9334,7 @@ async fn start_judge_task(
         provider: spec.id.clone(),
         model: model_of(&config),
         status: AgentStatus::Starting,
-        isolation: Isolation::Worktree,
+        isolation: judge_isolation,
         cwd: IpcPath(judge_cwd),
         branch: judge_branch,
         base: judge_base,

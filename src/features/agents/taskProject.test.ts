@@ -1,3 +1,5 @@
+import { gzipSync } from "node:zlib";
+import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
@@ -22,6 +24,8 @@ const backend = vi.hoisted(() => ({
   fork: vi.fn(),
   prompt: vi.fn(),
   subscribe: vi.fn(),
+  providers: vi.fn(),
+  mobileSubscribe: vi.fn(),
   open: vi.fn(),
   close: vi.fn(),
   show: vi.fn(),
@@ -42,7 +46,8 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentFork: backend.fork,
     agentPrompt: backend.prompt,
     agentSubscribe: backend.subscribe,
-    agentProviders: async () => ({ status: "ok", data: [] }),
+    agentSubscribeMobile: backend.mobileSubscribe,
+    agentProviders: backend.providers,
   },
 }));
 vi.mock("@/workbench/contributions", async (original) => ({
@@ -94,6 +99,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   backend.closeAvailable = true;
   backend.close.mockResolvedValue(true);
+  backend.providers.mockResolvedValue(ok([]));
   backend.tasks = [task("source")];
   backend.subscribe.mockImplementation(async () => ok(backend.tasks));
   setProject("/project-a");
@@ -116,6 +122,44 @@ beforeEach(() => {
   updateComposer(HOME, { text: "submitted in A" });
 });
 afterEach(() => disconnect());
+
+it("restores every task field from the phone subscription without a second subscription", async () => {
+  const served = vi.spyOn(phoneRoute, "phoneServes").mockImplementation((name) => name === "agent_subscribe_mobile");
+  try {
+    const tasks = [task("一个会话"), task("second")];
+    const shared = { name: "shared", description: "相同", hint: null };
+    const other = { name: "shared", description: "different", hint: null };
+    const packed = [
+      tasks,
+      [shared, other],
+      [
+        [0, 1],
+        [1, 0],
+      ],
+    ];
+    backend.mobileSubscribe.mockResolvedValue(ok(gzipSync(JSON.stringify(packed)).toString("base64")));
+    tasks[0]!.commands = [shared, other];
+    tasks[1]!.commands = [other, shared];
+    await connect();
+    expect([...useAgents.getState().tasks.values()]).toEqual(tasks);
+    expect(backend.subscribe).not.toHaveBeenCalled();
+  } finally {
+    served.mockRestore();
+  }
+});
+
+it("shows the project tasks while provider discovery is pending", async () => {
+  useAgents.setState({ loaded: false, tasks: new Map() });
+  const lookup = deferred();
+  backend.providers.mockReturnValueOnce(lookup.promise);
+  const connected = connect();
+  await vi.waitFor(() => expect(backend.providers).toHaveBeenCalledOnce());
+  expect(useAgents.getState().loaded).toBe(true);
+  expect(useAgents.getState().tasks.has("source")).toBe(true);
+  lookup.resolve(ok([{ id: "codex" }]));
+  await connected;
+  expect(useAgents.getState().providers[0]?.id).toBe("codex");
+});
 
 it("retains the submitted file paths for retry without consuming a newer draft", async () => {
   backend.prompt.mockResolvedValue(ok(null));

@@ -4,14 +4,16 @@
  * swarm does (how many members, who reviews) is up to its coordinator.
  */
 import { useEffect, useId, useState } from "react";
-import type { AgentProvider, SwarmMachineInfo, SwarmMachineSettings } from "@/bindings";
-import { FormGroup, NumberInput, Row, Section, Select } from "@/features/settings/components/Form";
+import type { AgentConfigOption, AgentProvider, SwarmMachineInfo, SwarmMachineSettings } from "@/bindings";
+import { FormGroup, NumberInput, Row, Section } from "@/features/settings/components/Form";
 import { SshFolderDialog } from "@/features/settings/components/SshFolderDialog";
 import { useSetting } from "@/features/settings/components/context";
+import { useModelCatalog } from "@/features/settings/pages/vcs";
 import { PageLink } from "@/features/settings/pages/workflowControls";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { Button, Checkbox, Input, T, type SelectOption } from "@/ui";
+import { Button, Checkbox, Input, T } from "@/ui";
+import { ConfigPickers } from "./ConfigPickers";
 import { swarmMachineAgents, swarmMachines } from "./swarm";
 import page from "./SettingsPage.module.css";
 import styles from "./SwarmSettings.module.css";
@@ -32,6 +34,7 @@ const machineSettings = (all: Machines, id: string) => ({
 export function SwarmSettingsPage() {
   const [machines, setMachines] = useSetting<Machines>("agents.swarm.machines");
   const [models, setModels] = useSetting<Record<string, string>>("agents.swarm.memberModels");
+  const [efforts, setEfforts] = useSetting<Record<string, string>>("agents.swarm.memberEfforts");
   const [list, setList] = useState<SwarmMachineInfo[] | null>(null);
   const [providers, setProviders] = useState<AgentProvider[]>([]);
   useEffect(() => {
@@ -92,12 +95,14 @@ export function SwarmSettingsPage() {
             <MemberModel
               key={p.id}
               provider={p}
-              value={models?.[p.id] ?? ""}
-              onChange={(value) => {
-                const next = { ...models };
+              model={models?.[p.id] ?? ""}
+              effort={efforts?.[p.id] ?? ""}
+              onChange={(kind, value) => {
+                const [current, set] = kind === "model" ? [models, setModels] : [efforts, setEfforts];
+                const next = { ...current };
                 if (value) next[p.id] = value;
                 else delete next[p.id];
-                setModels(next);
+                set(next);
               }}
             />
           ))}
@@ -256,28 +261,62 @@ function MachineRow({
   );
 }
 
+/** The model and its effort in one control, as in the composer. */
 function MemberModel({
   provider,
-  value,
+  model,
+  effort,
   onChange,
 }: {
   provider: AgentProvider;
-  value: string;
-  onChange: (value: string) => void;
+  model: string;
+  effort: string;
+  onChange: (kind: "model" | "effort", value: string) => void;
 }) {
-  const models = provider.config.find((o) => o.category === "model");
-  const options: SelectOption<string>[] = [
-    { value: "", label: "Coordinator's or Agent's Default" },
-    ...(models?.values ?? []).map((v) => ({
-      value: v.value,
-      label: v.name,
-      verbatim: true,
-    })),
-  ];
-  if (value && !options.some((o) => o.value === value)) options.push({ value, label: value, verbatim: true });
+  const tx = useTx();
+  const catalog = useModelCatalog(provider);
+  const modelOption = catalog?.config.find((o) => o.category === "model");
+  const shown = model || modelOption?.current || "";
+  const isEffort = (o: AgentConfigOption) => o.category === "thought_level" && o.values.length > 0;
+  // Efforts are known per model, and only for models the agent has reported: fall back to the
+  // current model's, then to any model's.
+  const levels = catalog?.thoughtLevels ?? {};
+  const effortOption =
+    (shown ? levels[shown]?.find(isEffort) : undefined) ??
+    catalog?.config.find(isEffort) ??
+    Object.values(levels).flat().find(isEffort);
+  // Each list offers a Default entry, the agent's own or ours, that clears the choice; a saved
+  // model the agent no longer lists stays visible under its value.
+  const isDefault = (value: string) => value.toLowerCase() === "default";
+  const pickable = (o: AgentConfigOption, value: string): AgentConfigOption => {
+    const listed =
+      !value || o.values.some((v) => v.value === value)
+        ? o.values
+        : [...o.values, { value, name: value, description: null }];
+    const agentDefault = listed.find((v) => isDefault(v.value));
+    return {
+      ...o,
+      current: value || (agentDefault?.value ?? ""),
+      values: agentDefault ? listed : [{ value: "", name: tx("Default"), description: null }, ...listed],
+    };
+  };
+  const options = [modelOption && pickable(modelOption, model), effortOption && pickable(effortOption, effort)].filter(
+    (o): o is AgentConfigOption => !!o,
+  );
+  if (!modelOption)
+    return (
+      <Row label={provider.name}>
+        <span className={styles.hint}>
+          <T>No models reported by this agent yet</T>
+        </span>
+      </Row>
+    );
   return (
     <Row label={provider.name}>
-      <Select className={styles.field} value={value} options={options} onChange={onChange} aria-label={provider.name} />
+      <ConfigPickers
+        config={options}
+        onChange={(id, value) => onChange(id === modelOption.id ? "model" : "effort", isDefault(value) ? "" : value)}
+      />
     </Row>
   );
 }

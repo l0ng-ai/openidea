@@ -286,8 +286,9 @@ describe("parallel model comparison", () => {
       updateComposer(HOME, { text: "Add profile display name validation" });
     });
 
-    // Open Compare Models via the scale toolbar button.
-    fireEvent.click(screen.getByRole("button", { name: "Compare Models" }));
+    // Open Compare Models from the Add menu.
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Compare Models…" }));
     expect(await screen.findByText("Select two or more models to run one prompt in parallel.")).toBeTruthy();
 
     // Seed already added opus-4.6; also select gpt-5.4 and duplicate it for a 3-attempt run.
@@ -300,12 +301,11 @@ describe("parallel model comparison", () => {
     fireEvent.click(screen.getByRole("button", { name: "Configure Judge" }));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
 
-    // Switching to local checkout disables Run with a short reason requiring New worktree.
+    // The attempts can also share the local checkout.
     act(() => {
       updateDraft({ isolation: "local", compareIsolationChosen: true });
     });
-    expect(await screen.findByText("Choose New worktree to run multiple attempts in parallel.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Run 3 Attempts/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Run 3 Attempts/i })).not.toBeDisabled();
 
     act(() => {
       updateDraft({ isolation: "worktree" });

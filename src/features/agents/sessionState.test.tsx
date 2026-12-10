@@ -1,3 +1,5 @@
+import { gzipSync } from "node:zlib";
+import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
@@ -84,6 +86,7 @@ const backend = vi.hoisted(() => ({
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    agentEntriesMobile: vi.fn(),
     agentPrompt: backend.retryPrompt,
     agentFork: backend.forkTask,
     fsProbe: async () => ({
@@ -2173,6 +2176,22 @@ describe("a pending permission request above the composer", () => {
 
 describe("conversation loading", () => {
   beforeEach(() => useAgents.setState({ entries: new Map() }));
+
+  it("shows a phone preview while the complete history loads and restores every entry", async () => {
+    vi.spyOn(phoneRoute, "phoneServes").mockReturnValue(true);
+    const full = deferred<Awaited<ReturnType<typeof commands.agentEntriesMobile>>>();
+    vi.mocked(commands.agentEntriesMobile)
+      .mockResolvedValueOnce({ status: "ok", data: { kind: "recent", data: [{ user: false, text: "最近的回复" }] } })
+      .mockReturnValueOnce(full.promise);
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByText("最近的回复")).toBeInTheDocument();
+    expect(useAgents.getState().entries.has("A")).toBe(false);
+    const history = backend.entries.get("A")!;
+    full.resolve({ status: "ok", data: { kind: "gzip", data: gzipSync(JSON.stringify(history)).toString("base64") } });
+    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    expect(useAgents.getState().entries.get("A")).toEqual(history);
+    expect(screen.queryByText("最近的回复")).toBeNull();
+  });
 
   it.each(["Remote host disconnected", ""])(
     "shows load errors (%s) in the conversation and retries the same task",

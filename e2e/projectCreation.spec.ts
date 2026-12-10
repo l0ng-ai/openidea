@@ -72,9 +72,9 @@ for (const theme of ["light", "dark"] as const) {
       .click({ button: "right" });
     await page.getByRole("menuitem", { name: "New", exact: true }).hover();
     await expect(page.getByRole("menuitem", { name: "Package", exact: true })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "New Module…", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Module…", exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("00-new-package-and-module.png"), animations: "disabled" });
-    await page.getByRole("menuitem", { name: "New Module…", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Module…", exact: true }).click();
     const contextWizard = page.getByRole("dialog", { name: "New Module", exact: true });
     await expect(contextWizard.getByLabel("Location:", { exact: true })).toHaveValue("/dev/acme-api/src");
     await contextWizard.getByRole("button", { name: "Cancel", exact: true }).click();
