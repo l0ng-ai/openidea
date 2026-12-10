@@ -88,6 +88,12 @@ impl Mobile {
         Some(rpc::event_sink(peer, Some(window.to_owned())))
     }
 
+    pub fn recent_projects_changed(&self) {
+        for peer in self.peers.lock().values().filter_map(|p| p.get()) {
+            let _ = peer.notify("recentProjectsChanged", ());
+        }
+    }
+
     /// Whether a phone has been paired, so the listener should run from start-up.
     pub fn has_devices(&self) -> bool {
         !DeviceStore::load(&self.devices_file).is_empty()
@@ -149,9 +155,21 @@ async fn serve(app: AppHandle, session: Session) {
     dispatcher.add(PROJECTS_COMMAND, TrustClass::Always, move |_| {
         let app = listing.clone();
         async move {
-            let projects = tokio::task::spawn_blocking(move || app.state::<AppState>().recent.list_live())
-                .await
-                .map_err(|e| IdeError::internal(e.to_string()))?;
+            let projects = tokio::task::spawn_blocking(move || {
+                let mut projects = app.state::<AppState>().recent.list_live();
+                let menus = app.state::<crate::menu::MenuState>();
+                projects.extend(menus.remote_recent.lock().iter().map(|remote| ide_workspace::RecentProject {
+                    path: remote.location.clone().into(),
+                    name: remote.name.clone(),
+                    opened_at_ms: remote.opened_at_ms,
+                    branch: None,
+                    missing: false,
+                }));
+                projects.sort_by(|a, b| b.opened_at_ms.total_cmp(&a.opened_at_ms));
+                projects
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
             Ok(projects)
         }
     });

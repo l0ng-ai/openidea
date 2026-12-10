@@ -178,6 +178,9 @@ impl Handler for FromDesktop {
                     None => self.app.emit(IDE_EVENT, m.event),
                 };
             }
+            "recentProjectsChanged" => {
+                let _ = self.app.emit("phone://recent-projects-changed", ());
+            }
             "channel" => {
                 let Ok(m) = serde_json::from_value::<ChannelMessage>(params) else { return };
                 if let Some((channel, id)) = self.channels.lock().get(&m.id).cloned() {
@@ -311,6 +314,27 @@ fn phone_status(phone: State<'_, Phone>) -> PhoneStatus {
         connected: current.is_some(),
         paths,
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhoneLink {
+    peer: String,
+    relayed: bool,
+    rtt_ms: u64,
+}
+
+/// Reads the selected iroh path without sending a probe.
+#[tauri::command]
+fn phone_link(phone: State<'_, Phone>) -> Option<PhoneLink> {
+    let connection = phone.current()?;
+    let paths = connection.link.paths();
+    let path = paths.iter().find(|p| p.is_selected())?;
+    Some(PhoneLink {
+        peer: connection.session.desktop.clone(),
+        relayed: path.is_relay(),
+        rtt_ms: path.rtt().as_millis() as u64,
+    })
 }
 
 /// Pairs with the desktop whose pairing code (`openidea-pair:…`) the user scanned or pasted.
@@ -493,6 +517,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             phone_status,
+            phone_link,
             phone_pair,
             phone_connect,
             phone_forget,

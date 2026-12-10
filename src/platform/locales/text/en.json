@@ -6093,8 +6093,7 @@
   "No recent projects on this host. Open a project on it from the computer first.": "No recent projects on this host. Open a project on it from the computer first.",
   "Forget This Host": "Forget This Host",
   "Direct Connections": "Direct Connections",
-  "Let this phone reach a host without the computer, even while the computer is off.": "Let this phone reach a host without the computer, even while the computer is off.",
-  "Allowed": "Allowed",
+  "Connect even when your computer is off.": "Connect even when your computer is off.",
   "Open OpenIDEA on your phone and scan this code.": "Open OpenIDEA on your phone and scan this code.",
   "Opening the project…": "Opening the project…",
   "Opening {name}…": "Opening {name}…",
@@ -6410,5 +6409,11 @@
   "Select the code to extract": "Select the code to extract",
   "No language server for {lang} is running": "No language server for {lang} is running",
   "The language server for {lang} doesn't support {label}": "The language server for {lang} doesn't support {label}",
-  "{reason} (fix the error first: {error})": "{reason} (fix the error first: {error})"
+  "{reason} (fix the error first: {error})": "{reason} (fix the error first: {error})",
+  "Connection latency": "Connection latency",
+  "{0} ms": "{0} ms",
+  "Direct to {0}": "Direct to {0}",
+  "Via relay to {0}": "Via relay to {0}",
+  "RTT {0} ms": "RTT {0} ms",
+  "Projects and Connections…": "Projects and Connections…"
 }

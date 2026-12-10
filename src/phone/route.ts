@@ -56,6 +56,13 @@ export function routeToDesktop(session: PhoneSession) {
   setMachineRoute(route);
 }
 
+export interface PhoneLink {
+  peer: string;
+  relayed: boolean;
+  rttMs: number;
+}
+
+export const phoneLink = () => invokeRuntime<PhoneLink | null>("phone_link");
 export const phoneStatus = () => invokeRuntime<PhoneStatus>("phone_status");
 export const phonePair = (code: string) => invokeRuntime<PhoneSession>("phone_pair", { code });
 export const phoneConnect = () => invokeRuntime<PhoneSession>("phone_connect");

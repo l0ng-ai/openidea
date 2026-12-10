@@ -12983,8 +12983,7 @@
   "No recent projects on this host. Open a project on it from the computer first.": "这台主机上没有最近的项目。请先在电脑上打开它的一个项目。",
   "Forget This Host": "移除此主机",
   "Direct Connections": "直接连接",
-  "Let this phone reach a host without the computer, even while the computer is off.": "让这台手机不经过电脑直接连接主机，电脑关机时也能用。",
-  "Allowed": "已允许",
+  "Connect even when your computer is off.": "电脑关机时，手机也能直连主机。",
   "Open OpenIDEA on your phone and scan this code.": "在手机上打开 OpenIDEA，扫描这个二维码。",
   "Pair": "配对",
   "Pair Mobile Device": "配对手机",
@@ -13302,5 +13301,11 @@
   "Select the code to extract": "选择要提取的代码",
   "No language server for {lang} is running": "{lang} 的语言服务器未运行",
   "The language server for {lang} doesn't support {label}": "{lang} 的语言服务器不支持{label}",
-  "{reason} (fix the error first: {error})": "{reason}（请先修复错误：{error}）"
+  "{reason} (fix the error first: {error})": "{reason}（请先修复错误：{error}）",
+  "Connection latency": "连接延迟",
+  "{0} ms": "{0} 毫秒",
+  "Direct to {0}": "直连 {0}",
+  "Via relay to {0}": "经中继连接 {0}",
+  "RTT {0} ms": "往返延迟 {0} 毫秒",
+  "Projects and Connections…": "项目与连接…"
 }
