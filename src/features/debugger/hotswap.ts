@@ -28,6 +28,7 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
   notifications,
+  notifyJavaClassesRedefined,
   onBuildCompleted,
   type BuildCompletedEvent,
 } from "@/workbench/contributions";
@@ -357,12 +358,17 @@ export async function reloadChangedClasses(
       if (sessionsRemoved === removed && isLive(useDebug.getState().sessions[id])) unapplied.set(id, message);
     };
     const obsolete: DebugSessionId[] = [];
+    /** Each session's own outcome, for plugins (`java-classes-redefined`, one per session). */
+    const outcomes: { session: (typeof sessions)[number]; classes: string[]; error: string | null }[] = [];
     for (const s of sessions) {
+      const errorsBefore = errors.length;
+      let classes: string[] = [];
       try {
         // oxlint-disable-next-line no-await-in-loop -- redefines run in session order; errors and obsolete-session results are aggregated in that order for the notification
         const r = await call(
           commands.debugRedefineClasses(s.id, analyzerDirs.get(s.id) ?? null, analyzerFiles.get(s.id) ?? null),
         );
+        classes = r.changedClasses;
         r.changedClasses.forEach((c) => changed.add(c));
         if (r.errorMessage) {
           errors.push(r.errorMessage);
@@ -379,6 +385,9 @@ export async function reloadChangedClasses(
         if (e instanceof IpcError && e.kind === "invalidInput") refused(s.id, message);
         else unapplied.delete(s.id);
       }
+      const own = errors.slice(errorsBefore);
+      if (classes.length || own.length)
+        outcomes.push({ session: s, classes, error: own.length ? own.join("\n") : null });
     }
     if (buildFailed && changed.size === 0 && errors.length === 0) {
       notifications().notify({
@@ -389,6 +398,14 @@ export async function reloadChangedClasses(
         body: "Compilation failed: fix the errors and reload again.",
       });
       return;
+    }
+    for (const { session, classes, error } of outcomes) {
+      notifyJavaClassesRedefined({
+        session: String(session.id),
+        config: session.runConfig?.id ?? null,
+        classes,
+        error,
+      });
     }
     const affected = obsolete.flatMap((id) => useDebug.getState().sessions[id] ?? []);
     const m = hotSwapMessage(

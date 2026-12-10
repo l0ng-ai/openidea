@@ -37,22 +37,23 @@ impl Plugin for MyPlugin {
 
 ## Events
 
-| Kind                                                  | Capability     | Delivered when                                                                              |
-| ----------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------- |
-| `file-opened`                                         | `events`       | A file opens in an editor                                                                   |
-| `file-saved`                                          | `events`       | A file is written                                                                           |
-| `file-closed`                                         | `events`       | A file's editor closes (API 1.4)                                                            |
-| `files-changed`                                       | `events`       | Files are created, modified or removed in open projects, debounced (API 1.3)                |
-| `watched-files-changed`                               | `events`       | Paths outside the project watched with `host::watch_paths` changed (API 1.18)               |
-| `project-tree-expanded`                               | `events`       | Project view folders expanded, and those already open when the plugin subscribes (API 1.21) |
-| `editor-focused`                                      | `events`       | The focused editor changes                                                                  |
-| `vcs-changed`                                         | `events`       | A repository's state changed (commit, checkout, fetch…)                                     |
-| `settings-changed`                                    | `events`       | Some of this plugin's settings changed (API 1.4)                                            |
-| `action-performed`                                    | `events.input` | An IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                   |
-| `input-mode-changed`                                  | `events.input` | The focused editor's Vim mode changed (API 1.4)                                             |
-| `scheduled`                                           | none           | The `on-schedule` period elapsed                                                            |
-| `timer`                                               | none           | A timer the plugin set with `host::schedule` fired (API 1.21), without subscribing          |
-| `run-exited`, `terminal-exited`, `content-tab-action` | none           | A run, terminal or content tab this plugin started finished or sent an action (API 1.4)     |
+| Kind                                                  | Capability     | Delivered when                                                                                                          |
+| ----------------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `file-opened`                                         | `events`       | A file opens in an editor                                                                                               |
+| `file-saved`                                          | `events`       | A file is written                                                                                                       |
+| `file-closed`                                         | `events`       | A file's editor closes (API 1.4)                                                                                        |
+| `files-changed`                                       | `events`       | Files are created, modified or removed in open projects, debounced (API 1.3)                                            |
+| `watched-files-changed`                               | `events`       | Paths outside the project watched with `host::watch_paths` changed (API 1.18)                                           |
+| `project-tree-expanded`                               | `events`       | Project view folders expanded, and those already open when the plugin subscribes (API 1.21)                             |
+| `editor-focused`                                      | `events`       | The focused editor changes                                                                                              |
+| `vcs-changed`                                         | `events`       | A repository's state changed (commit, checkout, fetch…)                                                                 |
+| `settings-changed`                                    | `events`       | Some of this plugin's settings changed (API 1.4)                                                                        |
+| `action-performed`                                    | `events.input` | An IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                               |
+| `input-mode-changed`                                  | `events.input` | The focused editor's Vim mode changed (API 1.4)                                                                         |
+| `scheduled`                                           | none           | The `on-schedule` period elapsed                                                                                        |
+| `timer`                                               | none           | A timer the plugin set with `host::schedule` fired (API 1.21), without subscribing                                      |
+| `run-exited`, `terminal-exited`, `content-tab-action` | none           | A run, terminal or content tab this plugin started finished or sent an action (API 1.4)                                 |
+| `java-classes-redefined`                              | `events`       | A Java debug session reloaded classes through HotSwap, once per session: `{session, config, classes, error}` (API 1.23) |
 
 Subscribe in code with `host::subscribe(EventKind::…)` (it lasts for the session, across idle reclaim) or declare `activation = ["on-event:<kind>"]` to receive events before first use. `host::subscribe_paths(kind, globs)` (API 1.3) narrows `file-opened`, `file-saved` and `files-changed` to project-relative globs; the host filters before waking the plugin.
 

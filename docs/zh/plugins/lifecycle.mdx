@@ -37,22 +37,23 @@ impl Plugin for MyPlugin {
 
 ## 事件
 
-| 类型                                                  | 能力           | 触发时机                                                            |
-| ----------------------------------------------------- | -------------- | ------------------------------------------------------------------- |
-| `file-opened`                                         | `events`       | 文件在编辑器中打开                                                  |
-| `file-saved`                                          | `events`       | 文件写入磁盘                                                        |
-| `file-closed`                                         | `events`       | 文件的编辑器关闭（API 1.4）                                         |
-| `files-changed`                                       | `events`       | 打开的项目中有文件创建、修改或删除，已去抖（API 1.3）               |
-| `watched-files-changed`                               | `events`       | 用 `host::watch_paths` 监听的项目外路径有变化（API 1.18）           |
-| `project-tree-expanded`                               | `events`       | 项目视图中展开的文件夹，以及插件订阅时已展开的文件夹（API 1.21）    |
-| `editor-focused`                                      | `events`       | 焦点编辑器变化                                                      |
-| `vcs-changed`                                         | `events`       | 仓库状态变化（提交、检出、fetch 等）                                |
-| `settings-changed`                                    | `events`       | 本插件的某些设置变化（API 1.4）                                     |
-| `action-performed`                                    | `events.input` | 执行了某个 IDE 操作：id、标题、来源（键盘、菜单、工具栏等）、快捷键 |
-| `input-mode-changed`                                  | `events.input` | 焦点编辑器的 Vim 模式变化（API 1.4）                                |
-| `scheduled`                                           | 无             | `on-schedule` 的周期到了                                            |
-| `timer`                                               | 无             | 插件用 `host::schedule` 设的定时器到点（API 1.21），无需订阅        |
-| `run-exited`、`terminal-exited`、`content-tab-action` | 无             | 本插件启动的运行、终端或内容标签页结束或发来操作（API 1.4）         |
+| 类型                                                  | 能力           | 触发时机                                                                                                   |
+| ----------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------- |
+| `file-opened`                                         | `events`       | 文件在编辑器中打开                                                                                         |
+| `file-saved`                                          | `events`       | 文件写入磁盘                                                                                               |
+| `file-closed`                                         | `events`       | 文件的编辑器关闭（API 1.4）                                                                                |
+| `files-changed`                                       | `events`       | 打开的项目中有文件创建、修改或删除，已去抖（API 1.3）                                                      |
+| `watched-files-changed`                               | `events`       | 用 `host::watch_paths` 监听的项目外路径有变化（API 1.18）                                                  |
+| `project-tree-expanded`                               | `events`       | 项目视图中展开的文件夹，以及插件订阅时已展开的文件夹（API 1.21）                                           |
+| `editor-focused`                                      | `events`       | 焦点编辑器变化                                                                                             |
+| `vcs-changed`                                         | `events`       | 仓库状态变化（提交、检出、fetch 等）                                                                       |
+| `settings-changed`                                    | `events`       | 本插件的某些设置变化（API 1.4）                                                                            |
+| `action-performed`                                    | `events.input` | 执行了某个 IDE 操作：id、标题、来源（键盘、菜单、工具栏等）、快捷键                                        |
+| `input-mode-changed`                                  | `events.input` | 焦点编辑器的 Vim 模式变化（API 1.4）                                                                       |
+| `scheduled`                                           | 无             | `on-schedule` 的周期到了                                                                                   |
+| `timer`                                               | 无             | 插件用 `host::schedule` 设的定时器到点（API 1.21），无需订阅                                               |
+| `run-exited`、`terminal-exited`、`content-tab-action` | 无             | 本插件启动的运行、终端或内容标签页结束或发来操作（API 1.4）                                                |
+| `java-classes-redefined`                              | `events`       | 某个 Java 调试会话通过 HotSwap 重新加载了类，每个会话一次：`{session, config, classes, error}`（API 1.23） |
 
 在代码中用 `host::subscribe(EventKind::…)` 订阅（在整个会话内有效，空闲回收后仍然保留），或者声明 `activation = ["on-event:<kind>"]`，在首次使用前就能收到事件。`host::subscribe_paths(kind, globs)`（API 1.3）可以把 `file-opened`、`file-saved` 和 `files-changed` 限定到项目相对路径的 glob；宿主会在唤醒插件之前完成过滤。
 

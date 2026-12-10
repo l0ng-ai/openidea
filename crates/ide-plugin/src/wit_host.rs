@@ -2009,7 +2009,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if kind == EventKind::BuildSynced
+        if matches!(kind, EventKind::BuildSynced | EventKind::JavaClassesRedefined)
             && let Err(e) = self.host.require_api(kind.name(), 23)
         {
             return Ok(Err(to_wit(e)));
