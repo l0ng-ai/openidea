@@ -280,8 +280,11 @@ describe("customEditor.toolbar", () => {
       </>,
     );
     expect(screen.queryByRole("button", { name: "Run Solution" })).toBeNull();
+    expect(screen.queryByRole("separator")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Editor and Preview" }));
     expect(screen.getByRole("button", { name: "Run Solution" })).toBeTruthy();
+    // The split's halves resize by dragging the divider between them (#8551).
+    expect(screen.getByRole("separator", { name: "Resize Preview" })).toBeTruthy();
     unmount();
 
     // When all toolbar items are hidden by `when`, no empty toolbar strip is rendered.

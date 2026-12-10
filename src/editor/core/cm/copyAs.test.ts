@@ -32,7 +32,6 @@ function make(richTextCopy: boolean, doc = "let a = 1;\nlet b = 2;", selection =
       prefsExtension({
         prefs: validateEditorExtras({ general: { richTextCopy } }),
         path: "/p/a.ts",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { BarButton, IconButton, Popup, ProgressBar, showContextMenu, T, tooltipAttrs } from "@/ui";
@@ -70,8 +70,14 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
     [map, lightEdit],
   );
   const unavailable = useUnavailableStatusWidgets();
-  const visible = (i: StatusItemContribution) => !unavailable.has(i.id) && isStatusItemVisible(i, overrides);
-  const shownRight = right.filter(visible);
+  const shownLeft = useMemo(
+    () => left.filter((i) => !unavailable.has(i.id) && isStatusItemVisible(i, overrides)),
+    [left, unavailable, overrides],
+  );
+  const shownRight = useMemo(
+    () => right.filter((i) => !unavailable.has(i.id) && isStatusItemVisible(i, overrides)),
+    [right, unavailable, overrides],
+  );
   const [overflow, setOverflow] = useState<ReadonlySet<string>>(() => new Set());
   const [moreOpen, setMoreOpen] = useState(false);
   const barRef = useRef<HTMLElement>(null);
@@ -85,16 +91,19 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
     popupSlots: new Map<string, HTMLElement>(),
   }));
   const { hosts, barSlots, popupSlots } = dom;
-  const host = (id: string) => {
-    let el = hosts.get(id);
-    if (!el) {
-      el = document.createElement("div");
-      el.className = styles.item!;
-      el.dataset.statusItem = id;
-      hosts.set(id, el);
-    }
-    return el;
-  };
+  const host = useCallback(
+    (id: string) => {
+      let el = hosts.get(id);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = styles.item!;
+        el.dataset.statusItem = id;
+        hosts.set(id, el);
+      }
+      return el;
+    },
+    [hosts],
+  );
   const slot = (slots: Map<string, HTMLElement>, id: string) => (el: HTMLElement | null) => {
     if (el) slots.set(id, el);
   };
@@ -149,7 +158,7 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
     // The spacer changes width whenever an item comes or goes; the bar, when the window resizes.
     for (const el of [spacerRef.current, barRef.current, moreRef.current]) if (el) ro?.observe(el);
     for (const el of leftHosts) ro?.observe(el);
-  });
+  }, [shownLeft, shownRight, overflow, showMore, hosts, barSlots, popupSlots, host]);
 
   const renderLeft = (item: StatusItemContribution) => {
     const C = item.component;
@@ -173,7 +182,7 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
         showContextMenu(e, statusBarMenu([...left, ...right], overrides));
       }}
     >
-      {left.filter(visible).map(renderLeft)}
+      {shownLeft.map(renderLeft)}
       <div ref={spacerRef} className={styles.spacer} />
       {shownRight.map((i) => (
         // A hidden item waits out of the flow at the bar's end, so a popup it opens anchors there.

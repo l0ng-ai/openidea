@@ -2,16 +2,13 @@ import { parseArgs, formatArgs } from "@/platform/commandLine";
 /** Run configuration → DAP launch configuration, per adapter. */
 import { workflowSettings } from "@/platform/workflowSettings";
 import { call, commands, type LaunchConfig, type RunConfig } from "@/platform/ipc";
+import { isAbsolutePath } from "@/platform/paths";
 import { hostOs } from "@/platform/remote";
 import { flutterDeviceFor, parseFlutterRun } from "@/workbench/flutterDevices";
 import { NO_TEMPLATE_BREAKPOINTS, type TemplateBreakpoints } from "./breakpoints/languages";
 
-function isAbsolute(p: string) {
-  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
-}
-
 function join(base: string, p: string) {
-  if (isAbsolute(p)) return p;
+  if (isAbsolutePath(p)) return p;
   const rel = p.replace(/^\.\//, "");
   return rel === "." || rel === "" ? base : `${base.replace(/\/$/, "")}/${rel}`;
 }
@@ -275,7 +272,7 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
     const module = join(root, p.module || ".");
     const target = p.target || ".";
     out.program =
-      p.scope === "package" && !target.startsWith(".") && !isAbsolute(target)
+      p.scope === "package" && !target.startsWith(".") && !isAbsolutePath(target)
         ? target
         : join(module, target.split("|")[0]!.trim());
     const test = p.goKind === "test";
@@ -363,7 +360,8 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
     } else targets.push(a);
   }
   const target = targets[0] ?? ".";
-  out.program = !target.startsWith(".") && !isAbsolute(target) && !target.endsWith(".go") ? target : join(cwd, target);
+  out.program =
+    !target.startsWith(".") && !isAbsolutePath(target) && !target.endsWith(".go") ? target : join(cwd, target);
   out.args = [...testFlags, ...programArgs];
   out.extraJson = JSON.stringify({
     mode: test ? "test" : "debug",

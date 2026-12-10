@@ -572,6 +572,7 @@ impl StoreData {
         title: String,
         items: Vec<ui::PickItem>,
         multiple: bool,
+        anchor: Option<crate::PickAnchor>,
     ) -> Result<Option<Vec<String>>, wit::Error> {
         if items.len() > MAX_PICK_ITEMS {
             return Err(wit::Error::Invalid(format!("more than {MAX_PICK_ITEMS} items")));
@@ -587,7 +588,7 @@ impl StoreData {
                 description: i.description.map(|d| clip(d, 1024)),
             })
             .collect();
-        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple })
+        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple, anchor })
     }
 
     /// A status item with its checked menu (`ui.set-status-item-menu`).
@@ -610,6 +611,21 @@ impl StoreData {
         self.require_interactive()?;
         if self.invocation.client.is_none() {
             return Err(wit::Error::Invalid("requires an invoking window".into()));
+        }
+        Ok(())
+    }
+
+    /// Non-modal UI presentation (revealing tool windows, opening content/log/diff tabs,
+    /// locations, or terminals): allowed from commands/events and from MCP tool calls
+    /// targeting an open project window.
+    fn require_presentation_window(&self) -> Result<(), wit::Error> {
+        if !self.interactive && !self.can_present {
+            return Err(wit::Error::Invalid(
+                "can only present UI from a command, event, or an MCP tool call in an open window".into(),
+            ));
+        }
+        if self.invocation.client.is_none() {
+            return Err(wit::Error::Invalid("requires an open project window".into()));
         }
         Ok(())
     }
@@ -913,7 +929,22 @@ impl ui::Host for StoreData {
     }
 
     fn pick(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<String>> {
-        let answer = self.pick_prompt(title, items, false);
+        let answer = self.pick_prompt(title, items, false, None);
+        Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
+    }
+
+    fn pick_at(
+        &mut self,
+        title: String,
+        path: String,
+        line: u32,
+        items: Vec<ui::PickItem>,
+    ) -> Fallible<Option<String>> {
+        if let Err(error) = validate_ui_path(&path) {
+            return Ok(Err(error));
+        }
+        let anchor = crate::PickAnchor { path, line };
+        let answer = self.pick_prompt(title, items, false, Some(anchor));
         Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
     }
 
@@ -947,7 +978,7 @@ impl ui::Host for StoreData {
     }
 
     fn pick_many(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<Vec<String>>> {
-        Ok(self.pick_prompt(title, items, true))
+        Ok(self.pick_prompt(title, items, true, None))
     }
 
     fn input(&mut self, prompt: String, value: Option<String>) -> Fallible<Option<String>> {
@@ -1168,7 +1199,12 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize).map_err(to_wit))
+        let deadline = Instant::now() + self.io_timeout();
+        let result = self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize, &self.cancel.token(), deadline);
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
 
     fn symbols(
@@ -1591,9 +1627,14 @@ impl vcs::Host for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&project)?.root.clone();
-        Ok(self
-            .host
-            .vcs_status(&root)
+        // A full working-tree status takes seconds in a large repository, and the plugin can't
+        // make it cheaper: that time doesn't count against the call's wall-clock budget.
+        let started = Instant::now();
+        let status = self.host.vcs_status(&root);
+        let waited = started.elapsed();
+        self.deadline += waited;
+        self.call_started += waited;
+        Ok(status
             .map(|s| {
                 s.map(|s| vcs::RepositoryStatus {
                     root: s.root,
@@ -1749,6 +1790,150 @@ impl build::Host for StoreData {
             })
             .map_err(to_wit))
     }
+
+    fn maven_projects(&mut self, project: Resource<ProjectRes>) -> Fallible<Vec<build::MavenProjectInfo>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.maven-projects", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_maven_projects(&root)
+            .map(|projects| {
+                projects
+                    .into_iter()
+                    .map(|p| build::MavenProjectInfo {
+                        pom: p.pom,
+                        dir: p.dir,
+                        group_id: p.group_id,
+                        artifact_id: p.artifact_id,
+                        version: p.version,
+                        packaging: p.packaging,
+                        display_name: p.display_name,
+                        parent: p.parent,
+                        modules: p.modules,
+                        aggregated: p.aggregated,
+                        plugins: p
+                            .plugins
+                            .into_iter()
+                            .map(|pl| build::MavenPluginInfo {
+                                group_id: pl.group_id,
+                                artifact_id: pl.artifact_id,
+                                version: pl.version,
+                                prefix: pl.prefix,
+                                goals: pl.goals,
+                            })
+                            .collect(),
+                        profiles: p.profiles,
+                        synced: p.synced,
+                        stale: p.stale,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn maven_dependencies(
+        &mut self,
+        project: Resource<ProjectRes>,
+        pom: String,
+    ) -> Fallible<Vec<build::MavenDependencyNode>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.maven-dependencies", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if pom.trim().is_empty() || pom.len() > 4096 || pom.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid pom path".into())));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_maven_dependencies(&root, &pom)
+            .map(|nodes| {
+                nodes
+                    .into_iter()
+                    .map(|n| build::MavenDependencyNode {
+                        group: n.group,
+                        artifact: n.artifact,
+                        version: n.version,
+                        kind: n.kind,
+                        classifier: n.classifier,
+                        scope: n.scope,
+                        optional: n.optional,
+                        status: match n.status {
+                            crate::DependencyStatus::Resolved => build::DependencyStatus::Resolved,
+                            crate::DependencyStatus::OmittedForConflict => build::DependencyStatus::OmittedForConflict,
+                            crate::DependencyStatus::OmittedForDuplicate => {
+                                build::DependencyStatus::OmittedForDuplicate
+                            }
+                            crate::DependencyStatus::VersionManaged => build::DependencyStatus::VersionManaged,
+                        },
+                        requested_version: n.requested_version,
+                        size_bytes: n.size_bytes,
+                        parent: n.parent,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn reload_maven(&mut self) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::BuildRun) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.reload-maven", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .host
+            .build_reload_maven(self.invocation.client.as_deref().unwrap(), &self.cancel.token(), self.remaining())
+            .map_err(to_wit))
+    }
+
+    fn run_maven(&mut self, request: build::MavenRunRequest) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::BuildRun) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.run-maven", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if request.pom.trim().is_empty() || request.pom.len() > 4096 || request.pom.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid pom path".into())));
+        }
+        if request.goals.is_empty()
+            || request.goals.len() > 128
+            || request.goals.iter().any(|g| g.trim().is_empty() || g.len() > 4096 || g.contains(['\0', '\r', '\n']))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid Maven goals".into())));
+        }
+        if let Some(ref name) = request.name
+            && (name.trim().is_empty() || name.len() > crate::runtime::MAX_TITLE || name.contains(['\0', '\r', '\n']))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid configuration name".into())));
+        }
+        let req = crate::MavenRunRequest {
+            pom: request.pom,
+            goals: request.goals,
+            debug: request.debug,
+            name: request.name,
+            save_configuration: request.save_configuration,
+        };
+        Ok(self
+            .host
+            .build_run_maven(self.invocation.client.as_deref().unwrap(), req, &self.cancel.token(), self.remaining())
+            .map_err(to_wit))
+    }
 }
 
 impl commit::Host for StoreData {
@@ -1826,6 +2011,11 @@ impl events::Host for StoreData {
         }
         if matches!(kind, EventKind::RunStarted | EventKind::RunOutput | EventKind::ProjectTreeExpanded)
             && let Err(e) = self.host.require_api(kind.name(), 21)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if matches!(kind, EventKind::BuildSynced | EventKind::JavaClassesRedefined)
+            && let Err(e) = self.host.require_api(kind.name(), 23)
         {
             return Ok(Err(to_wit(e)));
         }
@@ -2325,6 +2515,9 @@ impl StoreData {
             if name.is_empty() || name.len() > MAX_ENV_NAME || name.contains(['=', '\0']) {
                 return Err(wit::Error::Invalid(format!("{name:?} is not an environment variable name")));
             }
+            if ide_extension::is_code_injection_env(name) {
+                return Err(wit::Error::Invalid(format!("{name:?} cannot be set by a plugin")));
+            }
             if value.len() > MAX_ENV_VALUE || value.contains('\0') {
                 return Err(wit::Error::Invalid(format!("the value of {name:?} is too long or holds a NUL")));
             }
@@ -2609,7 +2802,7 @@ impl views::Host for StoreData {
             .map_err(to_wit))
     }
     fn open_content_tab(&mut self, tab: views::ContentTab) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self
@@ -2623,14 +2816,14 @@ impl views::Host for StoreData {
             .map_err(to_wit))
     }
     fn open_diff(&mut self, diff: views::ContentDiff, file_name: Option<String>) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let diff = crate::FileDiff::from(crate::ContentDiff::from(diff));
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff, file_name).map_err(to_wit))
     }
     fn open_file_diff(&mut self, diff: views::FileDiff, file_name: Option<String>) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
@@ -2654,11 +2847,11 @@ impl views::Host for StoreData {
     }
 
     fn reveal(&mut self, view: String) -> Fallible<()> {
-        if let Err(e) = self.require_interactive() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64)).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
@@ -2677,11 +2870,19 @@ impl views::Host for StoreData {
         if message.len() > MAX_VIEW_MESSAGE {
             return Ok(Err(wit::Error::Invalid(format!("messages are limited to {MAX_VIEW_MESSAGE} bytes"))));
         }
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
         let client = self.invocation.client.clone();
         Ok(self.host.post_view_message(client.as_deref(), &clip(view, 64), message).map_err(to_wit))
     }
 
     fn open_terminal(&mut self, title: String, program: String, args: Vec<String>) -> Fallible<()> {
+        if !self.interactive
+            && let Err(e) = self.require_presentation_window()
+        {
+            return Ok(Err(e));
+        }
         if let Err(e) = self.require(Capability::Process(program.clone())) {
             return Ok(Err(e));
         }
@@ -2695,7 +2896,8 @@ impl views::Host for StoreData {
     }
 
     fn open_log_tab(&mut self, key: String, title: String, log: views::ProcessLog) -> Fallible<()> {
-        if let Err(e) = self.require_interactive().and_then(|()| self.require(Capability::Process(log.program.clone())))
+        if let Err(e) =
+            self.require_presentation_window().and_then(|()| self.require(Capability::Process(log.program.clone())))
         {
             return Ok(Err(e));
         }
@@ -2719,10 +2921,17 @@ impl views::Host for StoreData {
 
     fn open_location(&mut self, path: String, line: u32, column: u32) -> Fallible<()> {
         if let Ok(real) = sandbox::resolve_granted(&self.builtin_read_roots(), &path) {
-            if let Err(e) = self.require_interactive() {
+            if !self.interactive
+                && let Err(e) = self.require_presentation_window()
+            {
                 return Ok(Err(e));
             }
             return Ok(self.host.open_location(self.client(), &real, line, column).map_err(to_wit));
+        }
+        if !self.interactive
+            && let Err(e) = self.require_presentation_window()
+        {
+            return Ok(Err(e));
         }
         if let Err(e) = self.require(Capability::ProjectRead) {
             return Ok(Err(e));
@@ -3508,7 +3717,7 @@ impl bindings::openidea::plugin::output::Host for StoreData {
         Ok(self.host.output_write(&channel, None).map_err(to_wit))
     }
     fn reveal(&mut self, channel: String) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self.host.output_reveal(self.invocation.client.as_deref().expect("checked"), &channel).map_err(to_wit))

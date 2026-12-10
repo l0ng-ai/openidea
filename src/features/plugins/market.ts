@@ -1,11 +1,6 @@
 /** How the Available tab orders and groups the marketplace. */
 import type { MarketPlugin } from "@/bindings";
 
-/** The official plugins: examples of the plugin API, not maintained products. */
-export const EXAMPLE_PUBLISHER = "openidea";
-
-export const isExample = (m: { publisher?: string | null }) => m.publisher === EXAMPLE_PUBLISHER;
-
 const SUGGESTED_MAX = 5;
 const FEATURED_MAX = 6;
 
@@ -13,10 +8,8 @@ export interface MarketGroups {
   /** Not installed, and the project has a file the plugin is suggested for. */
   suggested: MarketPlugin[];
   featured: MarketPlugin[];
-  /** Every community plugin shown, most downloaded first (best match first when searching). */
+  /** Every plugin shown, most downloaded first (best match first when searching). */
   community: MarketPlugin[];
-  /** The official plugins, always last. */
-  examples: MarketPlugin[];
 }
 
 const byPopularity = (a: MarketPlugin, b: MarketPlugin) =>
@@ -30,7 +23,7 @@ function rank(m: MarketPlugin, q: string): number {
 
 /**
  * Splits the shown plugins: suggestions and picks only while browsing (no query,
- * no category); community plugins before the examples.
+ * no category).
  */
 export function groupMarket(
   shown: readonly MarketPlugin[],
@@ -40,14 +33,12 @@ export function groupMarket(
 ): MarketGroups {
   const q = query.trim().toLowerCase();
   const order = q ? (a: MarketPlugin, b: MarketPlugin) => rank(a, q) - rank(b, q) || byPopularity(a, b) : byPopularity;
-  const community = shown.filter((m) => !isExample(m)).sort(order);
-  const examples = shown.filter(isExample).sort(order);
-  if (!browsing) return { suggested: [], featured: [], community, examples };
+  const community = [...shown].sort(order);
+  if (!browsing) return { suggested: [], featured: [], community };
   return {
     suggested: community.filter((m) => !m.installed && suggestedFor.has(m.id)).slice(0, SUGGESTED_MAX),
     featured: community.filter((m) => m.featured).slice(0, FEATURED_MAX),
     community,
-    examples,
   };
 }
 
@@ -64,14 +55,14 @@ export function formatDownloads(n: number, locale?: string): string {
 
 /** The paths any entry is suggested for. */
 export function suggestionPaths(market: readonly MarketPlugin[]): string[] {
-  return [...new Set(market.flatMap((m) => (isExample(m) ? [] : (m.suggest ?? []))))];
+  return [...new Set(market.flatMap((m) => m.suggest ?? []))];
 }
 
 /** Each plugin's first suggestion path the project has. */
 export function suggestedFor(market: readonly MarketPlugin[], present: ReadonlySet<string>): Map<string, string> {
   const out = new Map<string, string>();
   for (const m of market) {
-    const hit = isExample(m) ? undefined : m.suggest?.find((p) => present.has(p));
+    const hit = m.suggest?.find((p) => present.has(p));
     if (hit) out.set(m.id, hit);
   }
   return out;

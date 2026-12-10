@@ -156,4 +156,22 @@ describe(".NET workspace scan", () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(started).toEqual(["A", "B", "C", "D"]);
   });
+
+  it("keeps a solution's .esproj in the solution but evaluates only .NET language projects (#9255)", async () => {
+    host.dirs.clear();
+    host.files.clear();
+    host.dirs.set("/repo", [file("/repo/aspnuxt.slnx"), dir("/repo/client"), dir("/repo/server")]);
+    host.dirs.set("/repo/client", [file("/repo/client/client.esproj")]);
+    host.dirs.set("/repo/server", [file("/repo/server/server.csproj")]);
+    host.files.set(
+      "/repo/aspnuxt.slnx",
+      '<Solution><Project Path="client/client.esproj" /><Project Path="server/server.csproj" /></Solution>',
+    );
+    const { started } = evaluations({});
+    const model = await dotnetWorkspace("/repo");
+    expect(model.solutions).toEqual([
+      { path: "/repo/aspnuxt.slnx", projects: ["/repo/client/client.esproj", "/repo/server/server.csproj"] },
+    ]);
+    expect(started).toEqual(["server"]);
+  });
 });

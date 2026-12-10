@@ -7,8 +7,9 @@ import {
   listSchemes,
   resolvedAttribute,
   resolvedSchemeTokens,
+  SCHEMES,
+  schemeKind,
 } from "./colorScheme";
-import { isBuiltinTheme, themeKind } from "./themes";
 import type { CustomColorScheme, CustomColorSchemes, TextAttributesOverride } from "./editorSettings";
 import { iclsColor } from "./iclsColor";
 import { DARCULA_ATTRIBUTES } from "./iclsDarcula";
@@ -233,8 +234,8 @@ const SCRIPT_KEYS: Record<string, string> = {
   LOCAL_VARIABLE: "identifier",
   PARAMETER: "parameter",
   GLOBAL_VARIABLE: "globalVariable",
-  EXPORTED_VARIABLE: "globalVariable",
-  "EXPORTED.VARIABLE": "globalVariable",
+  EXPORTED_VARIABLE: "exportedVariable",
+  "EXPORTED.VARIABLE": "exportedVariable",
   INSTANCE_MEMBER_VARIABLE: "field",
   STATIC_MEMBER_VARIABLE: "constant",
   GLOBAL_FUNCTION: "globalFunction",
@@ -538,7 +539,8 @@ export function parseIcls(
 /** Name collisions include built-ins; imports never replace a built-in. */
 export function importScheme(customs: CustomColorSchemes, scheme: CustomColorScheme, overwrite = false) {
   const existing = Object.entries(customs).find(([, s]) => s.name === scheme.name);
-  const names = new Set(listSchemes(customs).map((s) => s.name));
+  // A theme plugin's scheme shares its theme's name: it neither blocks nor renames an import.
+  const names = new Set([...SCHEMES.map((s) => s.name), ...Object.values(customs).map((s) => s.name)]);
   let name = scheme.name;
   if (!(overwrite && existing)) for (let i = 2; names.has(name); i++) name = `${scheme.name} (${i})`;
   const id = overwrite && existing ? existing[0] : `custom-${crypto.randomUUID()}`;
@@ -632,6 +634,6 @@ export function exportIcls(
     // An empty value keeps the parent scheme's attribute from showing through.
     attributes.push(`    <option name="${key}"><value>${opts.join("")}</value></option>`);
   }
-  const parent = custom?.parent ?? (isBuiltinTheme(id) ? themeKind(id) : "dark");
+  const parent = schemeKind(id, customs) ?? "dark";
   return `<scheme name="${escapeXml(name)}" version="142" parent_scheme="${parent === "dark" ? "Darcula" : "Default"}">\n  <colors>\n${colors.join("\n")}\n  </colors>\n  <attributes>\n${attributes.join("\n")}\n  </attributes>\n</scheme>\n`;
 }

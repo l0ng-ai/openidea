@@ -16,6 +16,7 @@ import { Popup } from "./Popup";
 import { List, listNavigate } from "./List";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { SearchField } from "./Input";
+import { useFormFactor } from "@/platform/formFactor";
 import { HighlightedText } from "./HighlightedText";
 import { fuzzyMatch } from "./match";
 import styles from "./Select.module.css";
@@ -73,7 +74,7 @@ export interface SelectProps<V extends string = string> {
 
 const TYPE_AHEAD_MS = 800;
 
-/** Substring or subsequence (fuzzy) match. */
+/** Substring, else a subsequence, within the name a row shows. */
 function containsOrFuzzy(haystack: string, needle: string): boolean {
   if (haystack.includes(needle)) return true;
   let i = 0;
@@ -124,6 +125,7 @@ export function SelectListbox<V extends string = string>({
   listClassName,
   ...aria
 }: SelectListboxProps<V>) {
+  const touch = useFormFactor((s) => s.touch);
   const given = useGivenTx();
   const labelOf = (o: SelectOption<V>) => (o.verbatim ? o.label : given(o.label));
   const detailOf = (o: SelectOption<V>) => (o.verbatimDetail ? o.detail : given(o.detail));
@@ -179,8 +181,11 @@ export function SelectListbox<V extends string = string>({
           const q = query.trim().toLowerCase();
           const tokens = q.split(/\s+/).filter(Boolean);
           const matches = (o: SelectOption<V>) => {
-            const haystack = `${labelOf(o)} ${detailOf(o) ?? ""} ${o.keywords ?? ""}`.toLowerCase();
-            return tokens.every((tok) => containsOrFuzzy(haystack, tok));
+            const label = labelOf(o).toLowerCase();
+            // The loose subsequence is for the name alone: over a long description or the
+            // provider name it matches almost anything (#9327).
+            const rest = `${detailOf(o) ?? ""} ${o.keywords ?? ""}`.toLowerCase();
+            return tokens.every((tok) => rest.includes(tok) || containsOrFuzzy(label, tok));
           };
           // Keep section headers visible as long as at least one of their
           // items matches, so the provider grouping survives filtering.
@@ -300,7 +305,8 @@ export function SelectListbox<V extends string = string>({
         <div className={styles.searchWrap}>
           <SearchField
             value={query}
-            autoFocus
+            // A touch screen keeps the keyboard down until the field is tapped.
+            autoFocus={!touch}
             data-autofocus
             onFocus={(e) => {
               // Keep typing after the text that opened the list instead of before it.

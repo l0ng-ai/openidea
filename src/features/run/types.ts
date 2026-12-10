@@ -787,6 +787,7 @@ const TEMPLATE_KEYS = [
   "focusToolWindow",
   "emulateTerminal",
   "target",
+  "composeOverride",
 ] as const satisfies ReadonlyArray<keyof RunConfig>;
 
 export const templateId = (kind: string) => `template:${kind}`;

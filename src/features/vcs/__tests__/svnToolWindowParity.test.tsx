@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
   svnCleanup: vi.fn(),
   saveAll: vi.fn(),
   refreshNow: vi.fn(),
-  openSvnMergeDialog: vi.fn(),
+  startSvnMergeFrom: vi.fn(),
   requestId: 7300,
 }));
 
@@ -96,9 +96,9 @@ vi.mock("../svn", async (importOriginal) => ({
   svnCleanup: (...args: unknown[]) => mocks.svnCleanup(...args),
 }));
 
-vi.mock("../svnMerge", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../svnMerge")>()),
-  openSvnMergeDialog: (...args: unknown[]) => mocks.openSvnMergeDialog(...args),
+vi.mock("../svnMergeFrom", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../svnMergeFrom")>()),
+  startSvnMergeFrom: (...args: unknown[]) => mocks.startSvnMergeFrom(...args),
 }));
 
 vi.mock("../ops", async (importOriginal) => ({
@@ -375,7 +375,7 @@ describe("Subversion Working Copies Information", () => {
 
     const app = within(screen.getByRole("region", { name: A }));
     fireEvent.click(app.getByRole("button", { name: "Merge From…" }));
-    expect(mocks.openSvnMergeDialog).toHaveBeenCalledWith(A);
+    expect(mocks.startSvnMergeFrom).toHaveBeenCalledWith(A);
     // The coverage the earlier Working Copies tests had: Cleanup, Update Project…, Show Log.
     await act(async () => fireEvent.click(app.getByRole("button", { name: "Cleanup" })));
     expect(mocks.svnCleanup).toHaveBeenCalledWith(A);

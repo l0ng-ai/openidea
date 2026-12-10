@@ -225,4 +225,22 @@ describe("TextField", () => {
       disposeVim();
     }
   });
+
+  it("handles undo and redo from historyBeforeInput events", () => {
+    renderControlled("Field", "start");
+    const view = viewOf("Field");
+    act(() => {
+      view.focus();
+      view.dispatch({ changes: { from: 5, insert: " edited" }, userEvent: "input.type" });
+    });
+    expect(view.state.doc.toString()).toBe("start edited");
+    act(() => {
+      view.contentDOM.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyUndo", cancelable: true }));
+    });
+    expect(view.state.doc.toString()).toBe("start");
+    act(() => {
+      view.contentDOM.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyRedo", cancelable: true }));
+    });
+    expect(view.state.doc.toString()).toBe("start edited");
+  });
 });

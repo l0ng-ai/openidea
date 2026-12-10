@@ -38,8 +38,11 @@ eachProject { p ->
             t.classpath = p.sourceSets.getByName(System.getProperty('openidea.run.sourceSet', 'main')).runtimeClasspath
             def main = System.getProperty('openidea.run.main')
             if (t.hasProperty('mainClass')) t.mainClass.set(main) else t.main = main
-            // Gradle 6.7+: the project's Java toolchain launches it, as the application plugin's `run` does.
-            if (t.hasProperty('javaLauncher')) {
+            // The configuration's JRE when it names one (IDEA's `executable = javaExePath`); else, on
+            // Gradle 6.7+, the project's Java toolchain launches it, as the application plugin's `run` does.
+            def javaExe = System.getProperty('openidea.run.java')
+            if (javaExe) t.executable = javaExe
+            else if (t.hasProperty('javaLauncher')) {
                 def java = p.extensions.getByType(org.gradle.api.plugins.JavaPluginExtension)
                 t.javaLauncher.set(p.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService).launcherFor(java.toolchain))
             }

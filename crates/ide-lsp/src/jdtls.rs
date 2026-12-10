@@ -749,6 +749,7 @@ impl LspManager {
     /// Open editors may have cached empty tokens or inheritance results during the import.
     /// Attach generated Maven sources before refreshing either, so both see the new classpath.
     pub(crate) fn java_projects_updated(self: &Arc<Self>, server: Arc<Server>, generation: u64) {
+        self.forget_document_symbols(None);
         let uris: Vec<String> = self
             .docs
             .lock()
@@ -1405,7 +1406,7 @@ impl LspManager {
             return self.archive_class(jar, entry, false).await;
         }
         let cancel = CancellationToken::new();
-        self.jdtls(&self.project_root, &cancel).await?;
+        self.jdtls(self.jdtls_class_route(path, false), &cancel).await?;
         // classFileContents accepts file URIs for classes outside the Java model.
         Ok(crate::uri::path_to_uri_string(path))
     }
@@ -2089,6 +2090,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: "src/main/webapp".into(),
             }],
             ..Default::default()

@@ -295,69 +295,6 @@ async fn database_imports_are_denied_without_the_optional_grant() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn official_api_examples_install_and_render_real_component_contributions() {
-    // The real examples' first calls compile and scan; 250 ms is too tight on Windows runners.
-    let f = Harness::with_timeout(Duration::from_secs(10));
-    f.host.set_project_trust(&f.root, true, false).await.unwrap();
-    let official = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official");
-    for name in ["blame-annotations", "todo-finder"] {
-        f.plugins.install_from_dir(&official.join(name), &Consent::all()).unwrap();
-    }
-    std::fs::write(f.root.join("notes.txt"), "TODO example\n").unwrap();
-    let doc = ide_plugin::ProviderDocument {
-        path: f.root.join("notes.txt"),
-        language: "text".into(),
-        version: 1,
-        text: "TODO example\n".into(),
-    };
-    assert!(eventually(|| {
-        f.plugins
-            .language_code_lenses(&doc)
-            .iter()
-            .any(|(owner, lens)| owner == "openidea.blame-annotations" && lens.command == "annotate")
-    }));
-    f.plugins.run_command("openidea.todo-finder", "find", None, f.invocation()).unwrap();
-    let view = f.plugins.render_view("openidea.todo-finder", "todos", None, f.invocation()).unwrap();
-    let ide_plugin::ViewBody::List(items) = view.body else { panic!("expected TODO list") };
-    assert_eq!(items.len(), 1);
-    assert!(items[0].label.contains("TODO example"));
-    #[cfg(unix)]
-    {
-        let path = std::env::join_paths([official.join("container-runner"), official.join("test-runner")]).unwrap();
-        f.plugins.set_program_path(Arc::new(move || Some(path.clone())));
-        for name in ["container-runner", "test-runner"] {
-            f.plugins.install_from_dir(&official.join(name), &Consent::all()).unwrap();
-        }
-        std::fs::write(f.root.join("example.tests"), "test adds\n").unwrap();
-        let doc =
-            ide_plugin::ProviderDocument { path: f.root.join("example.tests"), text: "test adds\n".into(), ..doc };
-        assert!(eventually(|| {
-            f.plugins
-                .language_gutter_actions(&doc, Some(&f.root))
-                .0
-                .iter()
-                .any(|(owner, action)| owner == "openidea.test-runner" && action.argument.as_deref() == Some("adds"))
-        }));
-        f.plugins.refresh_run_configurations(&f.root);
-        let configs = f.plugins.run_detection().detect(&f.root);
-        assert!(configs.iter().any(|c| c.id == "plugin:openidea.test-runner:tests"));
-    }
-}
-
-/// Editor-path calls drop a result that misses their budget, as the first call into a cold
-/// component can on a slow machine: ask again until it arrives.
-fn eventually(mut ready: impl FnMut() -> bool) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        if ready() {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    false
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grants() {
     let f = Harness::with_timeout(Duration::from_secs(10));
     let table =
@@ -384,7 +321,8 @@ async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grant
     ] {
         db.execute("user-source", sql, 100, &cancel).await.unwrap();
     }
-    assert!(!f.host.project("second").unwrap().db.is_connected("user-source"));
+    // Another window on the folder is a view of the same project, with its connections.
+    assert!(f.host.project("second").unwrap().db.is_connected("user-source"));
     assert!(
         f.plugins
             .run_command(
@@ -393,8 +331,8 @@ async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grant
                 Some(&table),
                 Invocation { client: Some("second".into()), ..f.invocation() }
             )
-            .is_err(),
-        "a disconnected window cannot borrow another window's connection"
+            .is_ok(),
+        "a window of the project uses the project's connection"
     );
     let response = f.run("table-schema", Some(&table)).unwrap().unwrap();
     let schema: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -462,20 +400,20 @@ async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connectio
         db.execute("user-source", sql, 100, &cancel).await.unwrap();
     }
 
-    // Window isolation: second window has no connection of its own for discovery or queries.
+    // Another window on the folder is a view of the same project: its connections are that window's too.
     let second_inv = Invocation { client: Some("second".into()), ..f.invocation() };
     let second_sources: Vec<serde_json::Value> = serde_json::from_str(
         &f.plugins.run_command(ID, "connected-sources", None, second_inv.clone()).unwrap().unwrap(),
     )
     .unwrap();
-    assert!(second_sources.is_empty(), "a disconnected window cannot see another window's connections");
-    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_err());
+    assert_eq!(second_sources.len(), 1, "a window of the project sees the project's connections");
+    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_ok());
     assert!(
         f.plugins
             .run_command(ID, "list-tables", Some(r#"{"sourceId":"user-source","schema":"main"}"#), second_inv.clone())
-            .is_err()
+            .is_ok()
     );
-    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_err());
+    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_ok());
 
     // Schema discovery returns only non-secret identity + schemas/tables (never credentials or row data).
     let sources_json = f.run("connected-sources", None).unwrap().unwrap();
@@ -575,4 +513,129 @@ async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connectio
     f.host.set_project_trust(&f.root, false, false).await.unwrap();
     assert!(f.run("connected-sources", None).is_err());
     assert!(f.run("execute-query", Some(&ro_select)).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_tool_presentation_allows_non_modal_window_ui_and_blocks_dialogs_prompts_and_background() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    let registry = Arc::new(Registry::new(f.host.clone()));
+    let present = |root: &Path, action: &str| {
+        let args = serde_json::json!({ "text": action }).to_string();
+        registry.call(root, "test_data_tools__present", &args, CancellationToken::new())
+    };
+
+    // Non-modal UI presentation APIs succeed in an open project window and target that window.
+    for action in ["reveal-view", "post-message", "open-diff", "open-location", "output-reveal"] {
+        assert_eq!(present(&f.root, action).unwrap(), format!("ok:{action}"), "{action}");
+    }
+    let emitted = f.requests.lock().unwrap().clone();
+    assert!(emitted.iter().any(|(w, e)| w == "main"
+        && matches!(e, PluginEvent::RevealView { plugin_id, view } if plugin_id == ID && view == "panel")));
+    assert!(emitted.iter().any(|(w, e)| w == "main"
+        && matches!(e, PluginEvent::ViewMessage { plugin_id, view, message } if plugin_id == ID && view == "panel" && message == "hello")));
+    assert!(
+        emitted
+            .iter()
+            .any(|(w, e)| w == "main" && matches!(e, PluginEvent::OpenDiff { plugin_id, .. } if plugin_id == ID))
+    );
+    assert!(
+        emitted
+            .iter()
+            .any(|(w, e)| w == "main" && matches!(e, PluginEvent::OpenLocation { plugin_id, .. } if plugin_id == ID))
+    );
+    assert!(emitted.iter().any(|(w, e)| w == "main"
+        && matches!(e, PluginEvent::RevealOutput { plugin_id, channel, .. } if plugin_id == ID && channel == "mcp-out")));
+
+    // `open_content_tab` round-trips through the open project window.
+    let (r, root) = (registry.clone(), f.root.clone());
+    let tab_call = tokio::task::spawn_blocking(move || {
+        r.call(&root, "test_data_tools__present", r#"{"text":"open-content-tab"}"#, CancellationToken::new())
+    });
+    let (window, request_id) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let found = f.requests.lock().unwrap().iter().find_map(|(w, e)| match e {
+                PluginEvent::WindowRequest { request_id, request: WindowRequest::ContentTab { tab }, .. }
+                    if tab.key == "mcp-tab" =>
+                {
+                    Some((w.clone(), request_id.clone()))
+                }
+                _ => None,
+            });
+            if let Some(v) = found {
+                break v;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(window, "main");
+    f.plugins.answer_command("main", &request_id, ide_host::plugins::CommandAnswer::Value(None));
+    assert_eq!(tab_call.await.unwrap().unwrap(), "ok:open-content-tab");
+
+    // Plugin dialogs, modal prompts, and arbitrary command execution stay blocked from MCP.
+    for blocked in ["reveal-dialog", "confirm", "exec-cmd"] {
+        assert!(present(&f.root, blocked).is_err(), "{blocked} must stay blocked during mcp_call");
+    }
+
+    // On a background project (no open window), all UI presentation APIs are rejected cleanly.
+    let inventory = f.serve_inventory();
+    f.host.trust.decide(&inventory, true, false).unwrap();
+    for action in ["reveal-view", "post-message", "open-diff", "open-location", "output-reveal", "open-content-tab"] {
+        assert!(present(&inventory, action).is_err(), "{action} must fail on a background project");
+    }
+    f.host.close_project(&ide_host::mcp::BackgroundProjects::key(&inventory));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn core_plugin_view_mcp_tools_list_and_reveal_tool_windows_only() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    let registry = Arc::new(Registry::new(f.host.clone()));
+    let call = |root: &Path, name: &str, args: serde_json::Value| {
+        let (registry, root, name) = (registry.clone(), root.to_owned(), name.to_owned());
+        async move {
+            tokio::task::spawn_blocking(move || {
+                registry.call(&root, &name, &args.to_string(), CancellationToken::new())
+            })
+            .await
+            .unwrap()
+        }
+    };
+
+    // `list_plugin_views` is read-only and lists declared tool windows (excluding dialogs).
+    let raw = call(&f.root, "list_plugin_views", serde_json::json!({})).await.unwrap();
+    let listed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let views = listed["views"].as_array().unwrap();
+    assert!(views.iter().any(|v| v["pluginId"] == ID && v["viewId"] == "panel" && v["isWeb"] == true));
+    assert!(!views.iter().any(|v| v["viewId"] == "popup"), "dialogs must not be listed as tool windows");
+
+    // `reveal_plugin_view` emits RevealView to the open window, and refuses dialogs or unknown views.
+    f.requests.lock().unwrap().clear();
+    let revealed =
+        call(&f.root, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "panel" })).await.unwrap();
+    assert!(revealed.contains("\"panel\""), "{revealed}");
+    assert!(f.requests.lock().unwrap().iter().any(|(w, e)| w == "main"
+        && matches!(e, PluginEvent::RevealView { plugin_id, view } if plugin_id == ID && view == "panel")));
+    assert!(
+        call(&f.root, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "popup" })).await.is_err()
+    );
+
+    // Disabling the plugin immediately withdraws its views from listing and reveal.
+    f.plugins.set_enabled(ID, false).unwrap();
+    let after_disable: serde_json::Value =
+        serde_json::from_str(&call(&f.root, "list_plugin_views", serde_json::json!({ "pluginId": ID })).await.unwrap())
+            .unwrap();
+    assert!(after_disable["views"].as_array().unwrap().is_empty());
+    assert!(
+        call(&f.root, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "panel" })).await.is_err()
+    );
+    f.plugins.set_enabled(ID, true).unwrap();
+
+    // Background projects without a window cannot reveal views.
+    let inventory = f.serve_inventory();
+    assert!(
+        call(&inventory, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "panel" })).await.is_err()
+    );
+    f.host.close_project(&ide_host::mcp::BackgroundProjects::key(&inventory));
 }

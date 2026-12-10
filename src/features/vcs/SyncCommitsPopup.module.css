@@ -14,9 +14,23 @@
   font-weight: 600;
 }
 
+.listWrap {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .list {
+  flex: 1;
+  min-height: 0;
   max-height: 320px;
   padding: 4px 0;
+}
+
+/* In a resized popup the list takes the rest of the height. */
+.popup[data-resized] .list {
+  max-height: none;
 }
 
 .destination {

@@ -328,6 +328,7 @@ export function WebView({
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
   const page = usePageUrl(pluginId, view, plugin);
   const [loadedPage, setLoadedPage] = useState<PageState | null>(null);
+  const loadedPageRef = useRef<PageState | null>(null);
   const ownHeader = !document && header === "none";
   const headless = ownHeader && page !== null && "url" in page && loadedPage === page;
   useOwnToolWindowHeader(headless);
@@ -454,10 +455,21 @@ export function WebView({
     window.addEventListener("pagehide", onUnload);
     const currentFrame = frame.current;
     // A navigation keeps the iframe's WindowProxy, but must drop its old sessions.
-    let loaded = false;
+    let loaded = page !== null && "url" in page && loadedPageRef.current === page;
+    const pendingTexts: string[] = [];
+    const deliverText = (text: string) => {
+      if (loaded) {
+        post({ text });
+      } else {
+        if (pendingTexts.length >= 16) pendingTexts.shift();
+        pendingTexts.push(text);
+      }
+    };
     const onLoad = () => {
       if (loaded) resetPtys();
       loaded = true;
+      loadedPageRef.current = page;
+      for (const text of pendingTexts.splice(0)) post({ text });
     };
     currentFrame?.addEventListener("load", onLoad);
 
@@ -630,7 +642,7 @@ export function WebView({
       }
     };
     window.addEventListener("message", onMessage);
-    const off = onViewMessage(pluginId, view, (text) => post({ text }));
+    const off = currentFrame ? onViewMessage(pluginId, view, deliverText, { frame: true }) : () => {};
     return () => {
       window.removeEventListener("message", onMessage);
       off();
@@ -690,6 +702,7 @@ export function WebView({
       data-autofocus={pluginDialog || !(document || editor || overlay || runConfig || binaryPath) ? "" : undefined}
       src={frameQuery ? `${page.url}${page.url.includes("?") ? "&" : "?"}${frameQuery}` : page.url}
       onLoad={() => {
+        loadedPageRef.current = page;
         postTheme();
         setLoadedPage(page);
       }}

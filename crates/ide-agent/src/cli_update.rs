@@ -11,22 +11,43 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentCliOffer {
     pub current: String,
     pub latest: String,
     pub prefix: PathBuf,
+    #[serde(default)]
+    pub managed_install: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum AgentCliUpdateResult {
     Available(AgentCliOffer),
-    Permission(AgentCliOffer),
-    Current { current: String },
-    Channel { current: String },
-    Updated { current: String },
-    Unmanaged,
-    Error { code: String },
+    InstallManaged(AgentCliOffer),
+    #[serde(rename_all = "camelCase")]
+    Permission {
+        current: String,
+        latest: String,
+        prefix: PathBuf,
+        managed_offer: Option<AgentCliOffer>,
+    },
+    Current {
+        current: String,
+    },
+    Channel {
+        current: String,
+    },
+    Updated {
+        current: String,
+    },
+    Unmanaged {
+        current: Option<String>,
+        latest: Option<String>,
+    },
+    Error {
+        code: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -47,6 +68,7 @@ pub(crate) fn package(id: &str) -> Option<&'static str> {
         "qwen" => "@qwen-code/qwen-code",
         "auggie" => "@augmentcode/auggie",
         "qoder" => "@qoder-ai/qodercli",
+        "codebuddy" => "@tencent-ai/codebuddy-code",
         "omp" => "@oh-my-pi/pi-coding-agent",
         _ => return None,
     })
@@ -119,22 +141,63 @@ impl AgentManager {
     ) -> IdeResult<AgentCliUpdateResult> {
         let spec = self.shared.spec(id).ok_or_else(|| IdeError::invalid(format!("unknown agent {id}")))?;
         let (Some(pkg), Some(builtin)) = (package(id), provider::builtin_spec(id)) else {
-            return Ok(AgentCliUpdateResult::Unmanaged);
+            return Ok(AgentCliUpdateResult::Unmanaged { current: None, latest: None });
         };
         if spec.source != AgentSource::Builtin {
-            return Ok(AgentCliUpdateResult::Unmanaged);
+            return Ok(AgentCliUpdateResult::Unmanaged { current: None, latest: None });
         }
-        let Some(npm) = ide_core::process::find_executable("npm", &ide_core::tool_path::search_path()) else {
-            return Ok(AgentCliUpdateResult::Unmanaged);
+        let has_managed_cli = spec.managed_cli.is_some();
+        let is_default_command = spec.command == builtin.command;
+        let resolved = spec.resolve_for_launch(&self.shared.paths.project_root);
+        let program = Path::new(&resolved.command);
+        let search = ide_core::tool_path::search_path();
+        let Some(npm) = ide_core::process::find_executable("npm", &search) else {
+            let current = detect_cli_version(program, &resolved.env, cancel)?;
+            return Ok(AgentCliUpdateResult::Unmanaged { current, latest: None });
         };
         let prefix = self.shared.paths.cli_dir.join(id);
-        let managed = spec.managed_cli.is_some().then_some(prefix.as_path());
-        let _lock = if offer.is_some() { managed.map(lock_prefix).transpose()? } else { None };
-        let program = spec.resolve_for_launch(&self.shared.paths.project_root).command;
-        match maintain(&npm, Path::new(&program), &builtin.command, pkg, managed, offer, cancel) {
+        let active_managed = has_managed_cli.then_some(prefix.as_path());
+        let fallback_managed = (!has_managed_cli
+            && is_default_command
+            && ide_core::process::find_executable("node", &search).is_some()
+            && prefix.to_str().is_some())
+        .then_some(prefix.as_path());
+        let needs_managed_lock = offer.is_some()
+            && (active_managed.is_some() || offer.is_some_and(|o| o.managed_install && o.prefix == prefix));
+        let _lock = if needs_managed_lock { Some(lock_prefix(&prefix)?) } else { None };
+        match maintain(
+            &npm,
+            program,
+            &resolved.env,
+            &builtin.command,
+            pkg,
+            active_managed,
+            fallback_managed,
+            offer,
+            cancel,
+        ) {
             Err(e) if e.kind == ErrorKind::Unavailable => Ok(AgentCliUpdateResult::Error { code: e.message }),
             result => result,
         }
+    }
+
+    /// Removes the IDE-managed npm prefix for built-in agent `id` so the launcher falls back to PATH.
+    pub fn cli_remove_managed(&self, id: &str) -> IdeResult<()> {
+        if package(id).is_none() || provider::builtin_spec(id).is_none() {
+            return Err(IdeError::invalid("This agent has no managed CLI installation"));
+        }
+        let prefix = self.shared.paths.cli_dir.join(id);
+        if !prefix.exists() {
+            return Ok(());
+        }
+        let lock = lock_prefix(&prefix)?;
+        let marker = prefix.join(INSTALLED_MARKER);
+        if marker.exists() {
+            fs::remove_file(&marker)?;
+        }
+        drop(lock);
+        fs::remove_dir_all(&prefix)?;
+        Ok(())
     }
 }
 
@@ -248,19 +311,85 @@ fn stable(version: &str) -> Option<semver::Version> {
     semver::Version::parse(version).ok().filter(|v| v.pre.is_empty() && v.build.is_empty())
 }
 
+fn parse_cli_version(text: &str) -> Option<String> {
+    text.split_whitespace().find_map(|word| {
+        let trimmed = word
+            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | ':' | '"' | '\''))
+            .trim_end_matches('.')
+            .trim_start_matches('v');
+        semver::Version::parse(trimmed).ok().map(|_| trimmed.to_owned())
+    })
+}
+
+fn detect_cli_version(
+    program: &Path,
+    program_env: &[(String, String)],
+    cancel: &CancellationToken,
+) -> IdeResult<Option<String>> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    if !program.is_absolute() || !program.try_exists()? {
+        return Ok(None);
+    }
+    let mut cmd = Command::new(program);
+    ide_core::process::prepare(&mut cmd);
+    cmd.arg("--version")
+        .envs(ide_core::process::shell_env())
+        .env("PATH", ide_core::tool_path::search_path())
+        .envs(program_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    match ide_tools::run_streamed(cmd, cancel, &|_| {}) {
+        Ok(output) => Ok(parse_cli_version(&output)),
+        Err(e) if e.kind == ErrorKind::Cancelled => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+fn install_managed_version(
+    npm: &Path,
+    prefix: &Path,
+    pkg: &str,
+    bin: &str,
+    version: &str,
+    cancel: &CancellationToken,
+) -> IdeResult<()> {
+    let prefix_str = prefix.to_str().ok_or_else(|| IdeError::invalid("Invalid managed CLI prefix"))?;
+    fs::create_dir_all(prefix)?;
+    let marker = prefix.join(INSTALLED_MARKER);
+    if marker.exists() {
+        fs::remove_file(&marker)?;
+    }
+    let spec = format!("{pkg}@{version}");
+    run_npm(npm, &install_args(prefix_str, &spec), cancel)?;
+    let installation = Installation::at(prefix, pkg, bin);
+    if installation.version(&installation.link, pkg, bin)?.as_deref() != Some(version)
+        || !provider::installed_with_env(&installation.link.to_string_lossy(), &[])
+    {
+        return Err(IdeError::invalid("npm installation verification failed"));
+    }
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    fs::write(marker, [])?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn maintain(
     npm: &Path,
     program: &Path,
+    program_env: &[(String, String)],
     bin: &str,
     pkg: &str,
-    managed: Option<&Path>,
+    active_managed: Option<&Path>,
+    fallback_managed: Option<&Path>,
     approved: Option<&AgentCliOffer>,
     cancel: &CancellationToken,
 ) -> IdeResult<AgentCliUpdateResult> {
     use AgentCliUpdateResult::*;
     let run = |args: &[&str]| run_npm(npm, args, cancel);
     let output;
-    let prefix = if let Some(prefix) = managed {
+    let prefix = if let Some(prefix) = active_managed {
         prefix
     } else {
         output = run(&["prefix", "-g"])?;
@@ -270,18 +399,58 @@ fn maintain(
         return Err(IdeError::invalid("Invalid npm global prefix"));
     }
     let installation = Installation::at(prefix, pkg, bin);
-    let Some(current) = installation.version(program, pkg, bin)? else { return Ok(Unmanaged) };
+    let managed_version = installation.version(program, pkg, bin)?;
+    if managed_version.is_none() && active_managed.is_some() {
+        return Ok(Unmanaged { current: None, latest: None });
+    }
     let latest: String = serde_json::from_str(&run(&["view", &format!("{pkg}@latest"), "version", "--json"])?)
         .map_err(|_| IdeError::invalid("Invalid npm version response"))?;
+    let Some(current) = managed_version else {
+        let Some(current) = detect_cli_version(program, program_env, cancel)? else {
+            return Ok(Unmanaged { current: None, latest: Some(latest) });
+        };
+        let (Some(before), Some(after)) = (stable(&current), stable(&latest)) else {
+            return Ok(Channel { current });
+        };
+        if before >= after {
+            return Ok(Current { current });
+        }
+        let Some(managed_prefix) = fallback_managed else {
+            return Ok(Unmanaged { current: Some(current), latest: Some(latest) });
+        };
+        let offer = AgentCliOffer { current, latest, prefix: managed_prefix.to_owned(), managed_install: true };
+        if approved != Some(&offer) {
+            return Ok(InstallManaged(offer));
+        }
+        install_managed_version(npm, managed_prefix, pkg, bin, &offer.latest, cancel)?;
+        return Ok(Updated { current: offer.latest });
+    };
     let (Some(before), Some(after)) = (stable(&current), stable(&latest)) else {
         return Ok(Channel { current });
     };
     if before >= after {
         return Ok(Current { current });
     }
-    let offer = AgentCliOffer { current, latest, prefix: prefix.to_owned() };
+    let offer = AgentCliOffer {
+        current: current.clone(),
+        latest: latest.clone(),
+        prefix: prefix.to_owned(),
+        managed_install: false,
+    };
     if !installation.writable()? {
-        return Ok(Permission(offer));
+        let managed_offer = fallback_managed.map(|p| AgentCliOffer {
+            current: current.clone(),
+            latest: latest.clone(),
+            prefix: p.to_owned(),
+            managed_install: true,
+        });
+        if let Some(ref managed) = managed_offer
+            && approved == Some(managed)
+        {
+            install_managed_version(npm, &managed.prefix, pkg, bin, &managed.latest, cancel)?;
+            return Ok(Updated { current: managed.latest.clone() });
+        }
+        return Ok(Permission { current, latest, prefix: prefix.to_owned(), managed_offer });
     }
     if approved != Some(&offer) {
         return Ok(Available(offer));
@@ -289,6 +458,9 @@ fn maintain(
     run(&install_args(prefix.to_str().unwrap(), &format!("{pkg}@{}", offer.latest)))?;
     if installation.version(program, pkg, bin)?.as_ref() != Some(&offer.latest) {
         return Err(IdeError::invalid("npm installation verification failed"));
+    }
+    if active_managed.is_some() {
+        fs::write(prefix.join(INSTALLED_MARKER), [])?;
     }
     Ok(Updated { current: offer.latest })
 }
@@ -390,6 +562,18 @@ mod tests {
         assert_eq!(f.version(), None);
     }
 
+    #[test]
+    fn parses_cli_version_output_across_formats() {
+        assert_eq!(
+            parse_cli_version("GitHub Copilot CLI 1.0.110.\nRun 'copilot update' to check for updates.\n").as_deref(),
+            Some("1.0.110")
+        );
+        assert_eq!(parse_cli_version("2.1.181 (Claude Code)\n").as_deref(), Some("2.1.181"));
+        assert_eq!(parse_cli_version("codex-cli 0.164.0\n").as_deref(), Some("0.164.0"));
+        assert_eq!(parse_cli_version("v1.2.3-beta.1\n").as_deref(), Some("1.2.3-beta.1"));
+        assert_eq!(parse_cli_version("no version here"), None);
+    }
+
     #[cfg(unix)]
     const NPM: &str = r#"case "$1" in
 prefix) pwd -P ;;
@@ -410,7 +594,7 @@ esac"#;
         let npm = f.npm(NPM);
         let cancel = CancellationToken::new();
         let run = |offer: Option<&AgentCliOffer>| {
-            maintain(&npm, &f.install.link, "claude", PKG, None, offer, &cancel).unwrap()
+            maintain(&npm, &f.install.link, &[], "claude", PKG, None, None, offer, &cancel).unwrap()
         };
         let latest = f.root.path().join("latest");
         fs::write(&latest, r#""2.1.12""#).unwrap();
@@ -418,6 +602,7 @@ esac"#;
         for different in [
             AgentCliOffer { prefix: PathBuf::from("/other"), ..offer.clone() },
             AgentCliOffer { current: "2.0.0".into(), ..offer.clone() },
+            AgentCliOffer { managed_install: true, ..offer.clone() },
         ] {
             assert_eq!(run(Some(&different)), Available(offer.clone()));
         }
@@ -429,7 +614,7 @@ esac"#;
         assert!(matches!(run(Some(&offer)), Channel { .. }));
         fs::write(&latest, r#""2.1.12""#).unwrap();
         f.manifest("other-package", "2.1.9");
-        assert_eq!(run(Some(&offer)), Unmanaged);
+        assert_eq!(run(Some(&offer)), Unmanaged { current: None, latest: Some("2.1.12".into()) });
         assert!(!f.root.path().join("installed").exists());
         f.manifest(PKG, "2.1.12");
         fs::copy(f.install.folder.join("package.json"), f.root.path().join("updated.json")).unwrap();
@@ -441,22 +626,157 @@ esac"#;
 
     #[cfg(unix)]
     #[test]
-    fn permission_failure_never_starts_an_install() {
+    fn permission_failure_never_starts_an_install_and_supports_managed_fallback() {
         use std::os::unix::fs::PermissionsExt;
         let f = Fixture::new();
-        let npm = f.npm(NPM);
+        let managed_root = tempfile::tempdir().unwrap();
+        let managed_prefix = managed_root.path().join("claude");
+        let npm = f.npm(
+            r#"case "$1" in
+prefix) pwd -P ;;
+view) cat latest ;;
+install)
+    test "$2" = "-g" && test "$3" = "--prefix"
+    prefix="$4"
+    mkdir -p "$prefix/lib/node_modules/@anthropic-ai/claude-code" "$prefix/bin"
+    printf '#!/bin/sh\necho "2.1.12 (Claude Code)"\n' > "$prefix/lib/node_modules/@anthropic-ai/claude-code/entry.js"
+    chmod 755 "$prefix/lib/node_modules/@anthropic-ai/claude-code/entry.js"
+    printf '{"name":"@anthropic-ai/claude-code","version":"2.1.12","bin":{"claude":"entry.js"}}\n' > "$prefix/lib/node_modules/@anthropic-ai/claude-code/package.json"
+    ln -sf "../lib/node_modules/@anthropic-ai/claude-code/entry.js" "$prefix/bin/claude"
+    touch "$prefix/installed" ;;
+*) exit 2 ;;
+esac"#,
+        );
         fs::write(f.root.path().join("latest"), r#""2.1.12""#).unwrap();
-        let run = |offer: Option<&AgentCliOffer>| {
-            maintain(&npm, &f.install.link, "claude", PKG, None, offer, &CancellationToken::new()).unwrap()
+        let run = |fallback: Option<&Path>, offer: Option<&AgentCliOffer>| {
+            maintain(&npm, &f.install.link, &[], "claude", PKG, None, fallback, offer, &CancellationToken::new())
+                .unwrap()
         };
-        let AgentCliUpdateResult::Available(offer) = run(None) else { panic!("expected an offer") };
+        let AgentCliUpdateResult::Available(offer) = run(Some(&managed_prefix), None) else {
+            panic!("expected an offer")
+        };
         fs::set_permissions(&f.install.folder, fs::Permissions::from_mode(0o555)).unwrap();
         // root can write even when no mode bit grants write permission.
         if tempfile::tempfile_in(&f.install.folder).is_err() {
-            assert_eq!(run(Some(&offer)), AgentCliUpdateResult::Permission(offer));
+            let expected_managed = AgentCliOffer {
+                current: "2.1.9".into(),
+                latest: "2.1.12".into(),
+                prefix: managed_prefix.clone(),
+                managed_install: true,
+            };
+            assert_eq!(
+                run(Some(&managed_prefix), Some(&offer)),
+                AgentCliUpdateResult::Permission {
+                    current: offer.current.clone(),
+                    latest: offer.latest.clone(),
+                    prefix: offer.prefix.clone(),
+                    managed_offer: Some(expected_managed.clone()),
+                }
+            );
+            assert!(!f.root.path().join("installed").exists());
+            assert_eq!(
+                run(Some(&managed_prefix), Some(&expected_managed)),
+                AgentCliUpdateResult::Updated { current: "2.1.12".into() }
+            );
+            assert!(managed_prefix.join(INSTALLED_MARKER).is_file());
+            assert!(managed_cli(&managed_prefix, PKG, "claude").is_some());
         }
         fs::set_permissions(&f.install.folder, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!f.root.path().join("installed").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_npm_binary_checks_version_and_installs_into_managed_prefix() {
+        use AgentCliUpdateResult::*;
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let managed_root = tempfile::tempdir().unwrap();
+        let managed_prefix = managed_root.path().join("copilot");
+        let standalone = managed_root.path().join("copilot-bin");
+        fs::write(
+            &standalone,
+            "#!/bin/sh\necho 'GitHub Copilot CLI 1.0.110.'\necho \"Run 'copilot update' to check for updates.\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&standalone, fs::Permissions::from_mode(0o755)).unwrap();
+        let npm = f.npm(
+            r#"case "$1" in
+prefix) pwd -P ;;
+view) cat latest ;;
+install)
+    test "$2" = "-g" && test "$3" = "--prefix"
+    prefix="$4"
+    test "$7" = "@github/copilot@1.0.118"
+    mkdir -p "$prefix/lib/node_modules/@github/copilot" "$prefix/bin"
+    printf '#!/bin/sh\necho "GitHub Copilot CLI 1.0.118."\n' > "$prefix/lib/node_modules/@github/copilot/entry.js"
+    chmod 755 "$prefix/lib/node_modules/@github/copilot/entry.js"
+    printf '{"name":"@github/copilot","version":"1.0.118","bin":{"copilot":"entry.js"}}\n' > "$prefix/lib/node_modules/@github/copilot/package.json"
+    ln -sf "../lib/node_modules/@github/copilot/entry.js" "$prefix/bin/copilot" ;;
+*) exit 2 ;;
+esac"#,
+        );
+        let cancel = CancellationToken::new();
+        let latest = f.root.path().join("latest");
+
+        // Already up to date -> Current
+        fs::write(&latest, r#""1.0.110""#).unwrap();
+        assert_eq!(
+            maintain(&npm, &standalone, &[], "copilot", "@github/copilot", None, Some(&managed_prefix), None, &cancel)
+                .unwrap(),
+            Current { current: "1.0.110".into() }
+        );
+
+        // Newer release without managed fallback (e.g. custom executable override) -> Unmanaged with versions
+        fs::write(&latest, r#""1.0.118""#).unwrap();
+        assert_eq!(
+            maintain(&npm, &standalone, &[], "copilot", "@github/copilot", None, None, None, &cancel).unwrap(),
+            Unmanaged { current: Some("1.0.110".into()), latest: Some("1.0.118".into()) }
+        );
+
+        // Newer release with managed fallback -> InstallManaged offer, then Updated on confirmation
+        let expected_offer = AgentCliOffer {
+            current: "1.0.110".into(),
+            latest: "1.0.118".into(),
+            prefix: managed_prefix.clone(),
+            managed_install: true,
+        };
+        assert_eq!(
+            maintain(&npm, &standalone, &[], "copilot", "@github/copilot", None, Some(&managed_prefix), None, &cancel)
+                .unwrap(),
+            InstallManaged(expected_offer.clone())
+        );
+        assert_eq!(
+            maintain(
+                &npm,
+                &standalone,
+                &[],
+                "copilot",
+                "@github/copilot",
+                None,
+                Some(&managed_prefix),
+                Some(&expected_offer),
+                &cancel,
+            )
+            .unwrap(),
+            Updated { current: "1.0.118".into() }
+        );
+        let managed_link = managed_cli(&managed_prefix, "@github/copilot", "copilot").expect("managed link installed");
+        assert_eq!(
+            maintain(
+                &npm,
+                &managed_link,
+                &[],
+                "copilot",
+                "@github/copilot",
+                Some(&managed_prefix),
+                None,
+                None,
+                &cancel,
+            )
+            .unwrap(),
+            Current { current: "1.0.118".into() }
+        );
     }
 
     #[cfg(unix)]
@@ -473,13 +793,13 @@ esac"#,
         );
         let cancel = CancellationToken::new();
         let AgentCliUpdateResult::Available(offer) =
-            maintain(&npm, &f.install.link, "claude", PKG, None, None, &cancel).unwrap()
+            maintain(&npm, &f.install.link, &[], "claude", PKG, None, None, None, &cancel).unwrap()
         else {
             panic!("expected an offer")
         };
         let started = f.root.path().join("started");
         std::thread::scope(|s| {
-            let op = s.spawn(|| maintain(&npm, &f.install.link, "claude", PKG, None, Some(&offer), &cancel));
+            let op = s.spawn(|| maintain(&npm, &f.install.link, &[], "claude", PKG, None, None, Some(&offer), &cancel));
             let deadline = Instant::now() + Duration::from_secs(5);
             while !started.exists() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
@@ -489,5 +809,54 @@ esac"#,
             assert_eq!(op.join().unwrap().unwrap_err().kind, ErrorKind::Cancelled);
         });
         assert_eq!(f.version().as_deref(), Some("2.1.9"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_cli_overrides_path_until_removed_and_respects_custom_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let cli_dir = tmp.path().join("cli");
+        let agents_dir = tmp.path().join("agents");
+        fs::create_dir_all(&agents_dir).unwrap();
+        let paths = crate::AgentPaths {
+            project_root: tmp.path().to_path_buf(),
+            store_dir: tmp.path().join("store"),
+            worktrees_dir: tmp.path().join("worktrees"),
+            models_file: tmp.path().join("models.json"),
+            cli_dir: cli_dir.clone(),
+            catalogs: std::sync::Arc::new(crate::AgentCatalogs::default()),
+            custom_agents_dir: Some(agents_dir.clone()),
+            home_dir: None,
+            env_secrets: None,
+        };
+        let prefix = cli_dir.join("copilot");
+        let install = Installation::at(&prefix, "@github/copilot", "copilot");
+        fs::create_dir_all(&install.folder).unwrap();
+        fs::create_dir_all(install.link.parent().unwrap()).unwrap();
+        let entry = install.folder.join("entry.js");
+        fs::write(&entry, "#!/bin/sh\necho 1.0.118\n").unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&entry, &install.link).unwrap();
+        fs::write(prefix.join(INSTALLED_MARKER), []).unwrap();
+
+        // Managed CLI takes precedence even if `copilot` also exists on PATH.
+        let copilot = paths.provider_specs().into_iter().find(|s| s.id == "copilot").unwrap();
+        assert_eq!(copilot.managed_cli.as_deref(), Some(install.link.to_string_lossy().as_ref()));
+
+        // An explicit custom executable override still takes precedence over managed CLI.
+        fs::write(agents_dir.join("copilot.toml"), "driver = \"copilot\"\ncommand = \"/custom/copilot\"\n").unwrap();
+        let overridden = paths.provider_specs().into_iter().find(|s| s.id == "copilot").unwrap();
+        assert_eq!(overridden.managed_cli, None);
+        assert_eq!(overridden.command, "/custom/copilot");
+
+        // Removing the custom override restores managed CLI; removing the managed copy clears it.
+        fs::remove_file(agents_dir.join("copilot.toml")).unwrap();
+        assert!(paths.provider_specs().into_iter().find(|s| s.id == "copilot").unwrap().managed_cli.is_some());
+        let lock = lock_prefix(&prefix).unwrap();
+        fs::remove_file(prefix.join(INSTALLED_MARKER)).unwrap();
+        drop(lock);
+        fs::remove_dir_all(&prefix).unwrap();
+        assert_eq!(paths.provider_specs().into_iter().find(|s| s.id == "copilot").unwrap().managed_cli, None);
     }
 }

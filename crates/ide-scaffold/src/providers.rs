@@ -241,6 +241,7 @@ pub(crate) fn fields(provider: Provider, values: &Values, cancel: &CancellationT
                 get_json(&format!("{QUARKUS}/api/extensions?platformOnly=true"), "application/json", cancel)?;
             Ok(quarkus_fields(&streams, &extensions))
         }
+        Provider::DotnetNew => crate::dotnet_new::fields(values, cancel),
         Provider::Micronaut => {
             let options = get_json(&format!("{MICRONAUT}/select-options"), "application/json", cancel)?;
             let features =
@@ -249,6 +250,8 @@ pub(crate) fn fields(provider: Provider, values: &Values, cancel: &CancellationT
         }
     }
 }
+
+pub(crate) use crate::dotnet_new::{merge_args, template_args, without_defaults as without_default_options};
 
 /// `s` percent-encoded for a URL query or path segment.
 pub(crate) fn encode(s: &str) -> String {
@@ -278,6 +281,8 @@ fn selected(values: &Values) -> Vec<&str> {
 pub(crate) fn download_url(provider: Provider, values: &Values) -> String {
     let v = |k: &str| values.get(k).map(String::as_str).unwrap_or_default();
     match provider {
+        // Created by the generator's `dotnet new` step; nothing to download.
+        Provider::DotnetNew => String::new(),
         Provider::SpringInitializr => {
             let deps = selected(values).join(",");
             format!(

@@ -27,6 +27,7 @@ import { pluginsBackend } from "../backend";
 import { PluginView } from "./PluginView";
 import { WebView, type DocumentState, type FrameDocument } from "./WebView";
 import styles from "./PluginView.module.css";
+import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 
 export const CUSTOM_EDITOR_KIND = "pluginEditor";
 
@@ -146,6 +147,7 @@ function session(key: string, path: string): Promise<Session> {
           extensions: [
             attachment.extension,
             history(),
+            imeSyllableSpaces,
             EditorView.updateListener.of((u) => u.docChanged && changed(framing)),
           ],
         }),

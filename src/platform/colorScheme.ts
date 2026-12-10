@@ -9,7 +9,16 @@
  */
 import tokensCss from "@/styles/tokens.css?raw";
 import type { CustomColorSchemes, TextAttributesOverride } from "./editorSettings";
-import { BUILTIN_THEMES, isBuiltinTheme, themeKind, type BuiltinThemeId } from "./themes";
+import {
+  BUILTIN_THEMES,
+  contributedScheme,
+  isBuiltinTheme,
+  schemeGroups,
+  themeKind,
+  useContributedSchemes,
+  type BuiltinThemeId,
+  type ContributedScheme,
+} from "./themes";
 
 export type SchemeId = BuiltinThemeId;
 
@@ -196,6 +205,7 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("invalid", "Bad character", ["General", "Errors and Warnings"], "invalid"),
   syn("todo", "TODO defaults", ["General", "Code"], "todo"),
   { id: "inlineValue", name: "Inline debugger values", path: ["Debugger"], fg: "--syn-inline-value" },
+  { id: "executionPoint", name: "Execution point", path: ["Debugger"], bg: "--bg-debug-line" },
   { id: "breakpointLine", name: "Breakpoint line", path: ["Debugger"], bg: "--bg-breakpoint-line" },
 
   // Console / terminal: IDEA's Console Colors (background + 16 ANSI). `--ansi-*` is mirrored
@@ -308,9 +318,9 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   },
 
   // Color Scheme › Diff & Merge: IDEA's DiffColors attributes (the four change types) and
-  // the DIFF_SEPARATOR_WAVE color key. The change types paint the diff line strips (`--diff-*`)
-  // and their overview-lane markers (`--diff-*-stripe`); the wave is the separator drawn where
-  // IDEA folds an unchanged fragment. Names/keys mirror DiffColorsPageFactory + DiffBundle.
+  // the DIFF_SEPARATOR_WAVE color key. The change types paint the diff and merge line strips
+  // (`--diff-*`) and their overview-lane markers (`--diff-*-stripe`); the wave is the separator
+  // drawn where IDEA folds an unchanged fragment. Names/keys mirror DiffColorsPageFactory + DiffBundle.
   {
     id: "diffChanged",
     name: "Changed lines › Changed",
@@ -319,10 +329,10 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
     stripe: "--diff-modified-stripe",
   },
   {
-    // IDEA's DIFF_CONFLICT carries only ERROR_STRIPE_COLOR (no line strip of its own).
     id: "diffConflict",
     name: "Changed lines › Conflict",
     path: ["Diff & Merge"],
+    bg: "--diff-conflict",
     stripe: "--diff-conflict-stripe",
   },
   {
@@ -497,6 +507,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     }),
     language: JS,
   },
+  // WebStorm's Exported variable: a module variable that is imported or exported.
+  {
+    ...syn("javascript.exportedVariable", "Identifiers › Exported variable", [JS], "javascript-exported-variable", {
+      inherit: "identifier",
+    }),
+    language: JS,
+  },
   // WebStorm's Instance / Static member function: a method's declaration and its calls.
   ...(
     [
@@ -545,6 +562,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
   // Rider colours the predefined types (`int`, `string`, `bool`, …) as keywords.
   {
     ...syn("csharp.predefinedKeyword", "Classes › Predefined type", ["C#"], "csharp-predefined-type", {
+      inherit: "keyword",
+    }),
+    language: "C#",
+  },
+  // Rider colours the control-flow keywords (`if`, `return`, `throw`, …) apart from other keywords.
+  {
+    ...syn("csharp.controlFlowKeyword", "Keyword › Control flow keyword", ["C#"], "csharp-control-flow", {
       inherit: "keyword",
     }),
     language: "C#",
@@ -621,6 +645,15 @@ const SCHEME_VARS = new Set<string>([
   "--bg-matched-tag",
 ]);
 
+/**
+ * Whether a theme's tokens paint the editor: the variables a colour scheme declares (`--syn-*`
+ * and the attribute variables). A theme contributing only interface colours has no scheme to offer.
+ */
+export function isEditorPalette(tokens: Record<string, string> | undefined): boolean {
+  if (!tokens) return false;
+  return Object.keys(tokens).some((name) => name.startsWith("--syn-") || SCHEME_VARS.has(name));
+}
+
 type Vars = Map<string, string>;
 
 /** Top-level `selector { decls }` blocks of a stylesheet (nested at-rules skipped). */
@@ -671,10 +704,17 @@ function splitSelectors(list: string): string[] {
   return out;
 }
 
+/** One probe for every red-green match. A fresh document per selector piled up detached documents. */
+let redGreenProbe: HTMLElement | undefined;
+
 /** Whether a `[data-red-green]` rule of tokens.css applies to a window showing built-in scheme `id`. */
 function redGreenApplies(id: SchemeId, selector: string): boolean {
   if (!selector.includes("[data-red-green]") || typeof document === "undefined") return false;
-  const root = document.implementation.createHTMLDocument("").documentElement;
+  const root = (redGreenProbe ??= document.implementation.createHTMLDocument("").documentElement);
+  root.removeAttribute("data-theme");
+  root.removeAttribute("data-red-green");
+  root.removeAttribute("data-contrast");
+  root.removeAttribute("data-color-theme");
   root.dataset.theme = themeKind(id);
   root.dataset.redGreen = "";
   if (id === "dark-hc") root.dataset.contrast = "high";
@@ -766,7 +806,7 @@ function pythonFallbacks(
   declared: Iterable<string>,
 ): Array<[string, string]> {
   const builtin = isBuiltinTheme(id);
-  const base = builtin ? id : (customs[id]?.parent ?? "light");
+  const base = builtin ? id : (contributedScheme(id)?.kind ?? customs[id]?.parent ?? "light");
   const tokens = declaredSchemeTokens(base, source, redGreen && builtin);
   const set = new Set(declared);
   const out: Array<[string, string]> = [];
@@ -789,13 +829,16 @@ export function effectiveScheme(
   root: HTMLElement | null = typeof document !== "undefined" ? document.documentElement : null,
   customs: CustomColorSchemes = {},
 ): string {
-  if (isBuiltinTheme(setting) || (setting && Object.hasOwn(customs, setting))) return setting;
+  if (setting && (isBuiltinTheme(setting) || Object.hasOwn(customs, setting) || contributedScheme(setting)))
+    return setting;
   return themeScheme(root);
 }
 
-/** Light or dark: a built-in scheme's theme kind, a custom scheme's parent (null: unknown). */
+/** Light or dark: a built-in scheme's theme kind, a custom scheme's parent, a theme plugin's theme kind (null: unknown). */
 export function schemeKind(id: string | undefined, customs: CustomColorSchemes = {}): "light" | "dark" | null {
   if (isBuiltinTheme(id)) return themeKind(id);
+  const palette = contributedScheme(id);
+  if (palette) return palette.kind;
   return (id && customSchemes(customs)[id]?.parent) || null;
 }
 
@@ -930,15 +973,44 @@ export function customSchemes(raw: unknown): CustomColorSchemes {
   return out;
 }
 
-export function listSchemes(customs: CustomColorSchemes = {}) {
-  return [...SCHEMES, ...Object.entries(customSchemes(customs)).map(([id, s]) => ({ id, name: s.name }))];
+export interface SchemeListItem {
+  id: string;
+  name: string;
+  /** A theme plugin's scheme: the contributing plugin, so a picker can group by it. */
+  pluginId?: string;
+  origin?: string;
+  kind?: "light" | "dark";
+}
+
+/**
+ * Every selectable scheme: the built-in ones, the imported ones, then the live theme plugins'
+ * (grouped by plugin).
+ */
+export function listSchemes(
+  customs: CustomColorSchemes = {},
+  contributed: readonly ContributedScheme[] = useContributedSchemes.getState().schemes,
+): SchemeListItem[] {
+  return [
+    ...SCHEMES,
+    ...Object.entries(customSchemes(customs)).map(([id, s]) => ({ id, name: s.name })),
+    ...schemeGroups(contributed).flatMap((group) =>
+      group.schemes.map((s) => ({
+        id: s.id,
+        name: s.label,
+        pluginId: group.pluginId,
+        origin: group.origin,
+        kind: s.kind,
+      })),
+    ),
+  ];
 }
 
 /**
  * A scheme's tokens with a custom scheme's attributes and then `overrides` applied; tokens that
  * tokens.css derives from an overridden one follow it unless they are overridden themselves. With
  * `redGreen`, a built-in scheme's red-green variant; a custom scheme keeps its parent's own colours.
- * `themeTokens` are those of a plugin theme the scheme follows, over the scheme's and under overrides.
+ * A theme plugin's scheme brings its theme's editor tokens over the built-in base, and those still
+ * show when the theme changes. `themeTokens` are those of a plugin theme the scheme follows.
  */
 export function resolvedSchemeTokens(
   id: string,
@@ -949,10 +1021,12 @@ export function resolvedSchemeTokens(
 ): Vars {
   const custom = customSchemes(customs)[id];
   const builtin = isBuiltinTheme(id);
-  const base = builtin ? id : (custom?.parent ?? "light");
-  // A plugin theme the scheme follows paints over the built-in one, as its stylesheet does in the editor.
+  const palette = builtin ? undefined : contributedScheme(id);
+  const base = builtin ? id : (palette?.kind ?? custom?.parent ?? "light");
+  // A plugin theme the scheme follows paints over the built-in one, as its stylesheet does in the editor;
+  // a theme plugin's own scheme does the same with its theme's editor tokens.
   const fixed: Vars = new Map([
-    ...Object.entries(themeTokens ?? {}),
+    ...Object.entries(palette?.tokens ?? themeTokens ?? {}),
     ...overrideDeclarations(custom?.attributes),
     ...overrideDeclarations(overrides),
   ]);

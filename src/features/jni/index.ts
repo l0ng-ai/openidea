@@ -2,7 +2,7 @@
  * declaration jumps to the other side; the navigation provider does the same
  * for names that are not a declaration (C++ references, hover/⌘-click). */
 import { EditorState } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import {
   CONTRIBUTED_DEFINITION,
@@ -28,6 +28,8 @@ import {
 import { findCppTargets, findJavaTargets, invalidateJniCache, type JniTarget } from "./search";
 
 const CPP_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+/** Pause after the last edit before warming the parse a navigation would need. */
+const WARM_DELAY_MS = 500;
 
 /** Language-data probes hit many positions and alternate between open editors.
  * Cache per immutable Text, not in module-wide single slots. */
@@ -119,9 +121,29 @@ export function activate(): () => void {
         return true;
       };
       definition.canHandle = canHandle;
-      return EditorState.languageData.of((state, pos) =>
-        canHandle(state, pos) ? [{ [CONTRIBUTED_DEFINITION]: definition }] : [],
+      // Unconditional: language data is queried on every keystroke (word characters, comment
+      // tokens…), so `detect` runs only when navigating; `definition` declines other positions.
+      const data = [{ [CONTRIBUTED_DEFINITION]: definition }];
+      // Parse once the user pauses, so ⌘-hover / Ctrl+B after a pause finds it cached.
+      const warm = ViewPlugin.fromClass(
+        class {
+          timer: ReturnType<typeof setTimeout> | undefined;
+          constructor(view: EditorView) {
+            this.schedule(view);
+          }
+          update(update: ViewUpdate) {
+            if (update.docChanged) this.schedule(update.view);
+          }
+          schedule(view: EditorView) {
+            clearTimeout(this.timer);
+            this.timer = setTimeout(() => detect(ctx.language, view.state, 0), WARM_DELAY_MS);
+          }
+          destroy() {
+            clearTimeout(this.timer);
+          }
+        },
       );
+      return [EditorState.languageData.of(() => data), warm];
     },
   });
 

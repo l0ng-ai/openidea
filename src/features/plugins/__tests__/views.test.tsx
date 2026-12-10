@@ -6,10 +6,11 @@ import type { View, ViewEvent } from "@/bindings";
 import { executeAction, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
 import { gitBranchActions } from "@/workbench/gitActions";
+import { menuGroupItems, registerFileEditorProvider } from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
 import { commandArgs, defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, syncUiContributions } from "../projection";
-import { pluginMenuItems, pluginViewItemMenuItems, withPluginSetting } from "../uiPoints";
+import { pluginMenuItems, pluginViewItemMenuItems, startViewUi, withPluginSetting } from "../uiPoints";
 import { matchesPattern } from "../views/customEditor";
 import { FRAME_CSP, FRAME_TAG, frameDocument, frameTheme, type FrameTheme } from "../views/frame";
 import { focusedViewItem, PluginView, treeNodes, wantedViewport } from "../views/PluginView";
@@ -715,6 +716,34 @@ describe("PluginView", () => {
     expect(events.filter((e) => e.kind === "sort")).toHaveLength(3);
   });
 
+  it("applies persisted column widths to headers and data cells", async () => {
+    localStorage.setItem("openidea.plugins.tableWidths.review/comments", JSON.stringify({ 0: 320 }));
+    const table = (): View => ({
+      toolbar: [],
+      body: {
+        kind: "table",
+        value: {
+          columns: ["Comment", "Author"],
+          totalRows: 1,
+          firstRow: 0,
+          rows: [["fix this", "alice"]],
+          editable: false,
+          sortable: false,
+          sort: null,
+        },
+      },
+      status: null,
+    });
+    setPluginsBackend(backendWith(table));
+    render(<PluginView pluginId="review" view="comments" />);
+    const header = await screen.findByRole("columnheader", { name: "Comment" });
+    expect(header).toHaveStyle({ flexBasis: "320px" });
+    expect(screen.getByRole("gridcell", { name: "fix this" })).toHaveStyle({ flexBasis: "320px" });
+    const divider = header.querySelector('[role="separator"]');
+    expect(divider).toHaveAttribute("aria-valuenow", "320");
+    localStorage.clear();
+  });
+
   it("keeps plain table headers inert", async () => {
     const events: ViewEvent[] = [];
     const table = (): View => ({
@@ -978,4 +1007,94 @@ it("carries zero-based problem and search coordinates as JSON and selected paths
     ]);
   }
   off();
+});
+
+describe("custom editor Open With menu", () => {
+  const plugin = { id: "p", name: "P", status: "active", enabled: true } as unknown as Parameters<
+    typeof syncUiContributions
+  >[1][number];
+
+  it("omits Open With when a single default custom editor matches, but keeps it for option or multiple editors", () => {
+    const openInput = vi.fn();
+    const dispose = startViewUi(openInput);
+    try {
+      syncUiContributions(
+        [
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "archive",
+            decl: { id: "archive", title: "Archive Viewer", patterns: ["*.zip"], priority: "default", layout: "tab" },
+          },
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "mermaid",
+            decl: { id: "mermaid", title: "Mermaid Diagrams", patterns: ["*.md"], priority: "option", layout: "split" },
+          },
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "db-default",
+            decl: {
+              id: "db-default",
+              title: "SQLite Viewer",
+              patterns: ["*.sqlite"],
+              priority: "default",
+              layout: "tab",
+            },
+          },
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "hex-option",
+            decl: {
+              id: "hex-option",
+              title: "Hex Inspector",
+              patterns: ["*.sqlite"],
+              priority: "option",
+              layout: "tab",
+            },
+          },
+        ],
+        [plugin],
+      );
+
+      // Single default custom editor: redundant Open With submenu is omitted
+      const zipItems = menuGroupItems("projectView", { paths: ["/p/bundle.zip"], dirs: [false] });
+      expect(zipItems.some((item) => "label" in item && item.label === "Open With")).toBe(false);
+      const zipTabItems = menuGroupItems("editorTab", { paths: ["/p/bundle.zip"], dirs: [false] });
+      expect(zipTabItems.some((item) => "label" in item && item.label === "Open With")).toBe(false);
+
+      const release = registerFileEditorProvider({
+        id: "builtin",
+        order: 5,
+        resolve: (path) => ({ kind: "builtin", key: path }),
+      });
+      try {
+        const items = menuGroupItems("projectView", { paths: ["/p/bundle.zip"], dirs: [false] });
+        expect(items.some((item) => "label" in item && item.label === "Open With")).toBe(true);
+      } finally {
+        release();
+      }
+
+      // Single option custom editor: Open With is shown so user can choose it
+      const mdItems = menuGroupItems("projectView", { paths: ["/p/README.md"], dirs: [false] });
+      const mdOpenWith = mdItems.find((item) => "label" in item && item.label === "Open With");
+      expect(
+        mdOpenWith && "submenu" in mdOpenWith ? mdOpenWith.submenu?.map((s) => ("label" in s ? s.label : null)) : [],
+      ).toEqual(["Mermaid Diagrams"]);
+
+      // Multiple matching custom editors (default + option): Open With lists all of them
+      const dbItems = menuGroupItems("projectView", { paths: ["/p/app.sqlite"], dirs: [false] });
+      const dbOpenWith = dbItems.find((item) => "label" in item && item.label === "Open With");
+      const dbSubmenu = dbOpenWith && "submenu" in dbOpenWith ? dbOpenWith.submenu : [];
+      expect(dbSubmenu?.map((s) => ("label" in s ? s.label : null))).toEqual(["SQLite Viewer", "Hex Inspector"]);
+      const hexEntry = dbSubmenu?.[1];
+      if (hexEntry && "run" in hexEntry && hexEntry.run) hexEntry.run();
+      expect(openInput).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+    }
+  });
 });

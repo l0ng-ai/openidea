@@ -3,7 +3,8 @@
  * (click to zoom, search highlights), the call tree (top-down) and the method
  * list (self / total). Double-click opens a frame's source when known.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { call, commands, type Profile } from "@/platform/ipc";
 import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T } from "@/ui";
@@ -20,6 +21,7 @@ import {
   matchingFrames,
   share,
   type CallSite,
+  type FlameRect as FlameRectData,
 } from "./model";
 import {
   activeSnapshot,
@@ -108,6 +110,59 @@ export function ProfilerTabs() {
   );
 }
 
+/**
+ * One rectangle of the flame graph. Memoized so a keyboard move, which only
+ * changes `current` on two rects, skips the location, title and style work of
+ * every other rect.
+ */
+const FlameRect = memo(function FlameRect({
+  profile,
+  rect,
+  width,
+  current,
+  match,
+  onPick,
+}: {
+  profile: Profile;
+  rect: FlameRectData;
+  /** Pixel width of the graph. */
+  width: number;
+  current: boolean;
+  /** undefined when not searching, else whether the frame matches the query. */
+  match: boolean | undefined;
+  onPick: (node: number) => void;
+}) {
+  const tx = useTx();
+  const node = profile.nodes[rect.node]!;
+  const frame = profile.frames[node.frame]!;
+  const total = profile.total ?? 0;
+  const w = rect.width * width;
+  const location = frameLocation(profile, node.frame);
+  const label = rect.node === 0 ? `all (${formatWeight(total, profile.unit)})` : frame.name;
+  return (
+    <div
+      id={`flame-frame-${rect.node}`}
+      data-node={rect.node}
+      role="treeitem"
+      aria-label={label}
+      aria-selected={current}
+      className={clsx(
+        styles.frame,
+        current && styles.current,
+        styles[`c${colorSlot(frame.name)}`],
+        frame.kind === "allocatedType" && styles.typeFrame,
+        match !== undefined && (match ? styles.match : styles.dim),
+      )}
+      style={{ left: rect.x * width, width: Math.max(w - 1, 1), bottom: rect.depth * ROW }}
+      title={`${frame.kind === "allocatedType" ? `${tx("Allocated type")}\n` : ""}${frame.name}${location ? ` (${location})` : ""}\nTotal: ${formatWeight(node.total ?? 0, profile.unit)} (${share(node.total ?? 0, total)})\nSelf: ${formatWeight(node.selfWeight ?? 0, profile.unit)}`}
+      onClick={() => onPick(rect.node)}
+      onDoubleClick={() => openFrame(profile, node.frame)}
+    >
+      {w > 28 && <span className={styles.frameText}>{label}</span>}
+    </div>
+  );
+});
+
 function FlameGraph({ profile, query }: { profile: Profile; query: string }) {
   const tx = useTx();
   const ref = useRef<HTMLDivElement>(null);
@@ -145,8 +200,10 @@ function FlameGraph({ profile, query }: { profile: Profile; query: string }) {
     ref.current?.querySelector(`[data-node="${shown}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [shown]);
   const matches = useMemo(() => matchingFrames(profile, query), [profile, query]);
-  const unit = profile.unit;
-  const total = profile.total ?? 0;
+  const pick = useCallback((node: number) => {
+    setCurrent(node);
+    setFocus(node);
+  }, []);
 
   return (
     <div className={styles.flamePane}>
@@ -167,39 +224,17 @@ function FlameGraph({ profile, query }: { profile: Profile; query: string }) {
           onKeyDown={onKeyDown}
         >
           {width > 0 &&
-            layout.rects.map((r) => {
-              const node = profile.nodes[r.node]!;
-              const frame = profile.frames[node.frame]!;
-              const w = r.width * width;
-              const location = frameLocation(profile, node.frame);
-              const label = r.node === 0 ? `all (${formatWeight(total, unit)})` : frame.name;
-              return (
-                <div
-                  key={r.node}
-                  id={`flame-frame-${r.node}`}
-                  data-node={r.node}
-                  role="treeitem"
-                  aria-label={label}
-                  aria-selected={r.node === shown}
-                  className={clsx(
-                    styles.frame,
-                    r.node === shown && styles.current,
-                    styles[`c${colorSlot(frame.name)}`],
-                    frame.kind === "allocatedType" && styles.typeFrame,
-                    matches && (matches.has(node.frame) ? styles.match : styles.dim),
-                  )}
-                  style={{ left: r.x * width, width: Math.max(w - 1, 1), bottom: r.depth * ROW }}
-                  title={`${frame.kind === "allocatedType" ? `${tx("Allocated type")}\n` : ""}${frame.name}${location ? ` (${location})` : ""}\nTotal: ${formatWeight(node.total ?? 0, unit)} (${share(node.total ?? 0, total)})\nSelf: ${formatWeight(node.selfWeight ?? 0, unit)}`}
-                  onClick={() => {
-                    setCurrent(r.node);
-                    setFocus(r.node);
-                  }}
-                  onDoubleClick={() => openFrame(profile, node.frame)}
-                >
-                  {w > 28 && <span className={styles.frameText}>{label}</span>}
-                </div>
-              );
-            })}
+            layout.rects.map((r) => (
+              <FlameRect
+                key={r.node}
+                profile={profile}
+                rect={r}
+                width={width}
+                current={r.node === shown}
+                match={matches ? matches.has(profile.nodes[r.node]!.frame) : undefined}
+                onPick={pick}
+              />
+            ))}
         </div>
       </div>
     </div>
@@ -255,6 +290,9 @@ function CallTree({ profile }: { profile: Profile }) {
 
 type MethodSort = "self" | "total" | "name" | "calls";
 const MAX_METHODS = 2000;
+/** Height of a method row, matching `.table td` in Profiler.module.css. */
+const METHOD_ROW = 22;
+const METHOD_HEADER = 24;
 
 function MethodList({ profile, query }: { profile: Profile; query: string }) {
   const tx = useTx();
@@ -272,14 +310,38 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
     return list.slice(0, MAX_METHODS);
   }, [profile, query, sort]);
   const sites = useMemo(() => (selected === null ? null : callSites(profile, selected)), [profile, selected]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Rows have a fixed height, so the body is windowed and two spacer rows keep the scrollbar honest.
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => METHOD_ROW,
+    scrollMargin: METHOD_HEADER,
+    scrollPaddingStart: METHOD_HEADER,
+    overscan: 8,
+  });
+  const virtualRows = virtualizer.getVirtualItems();
+  const first = virtualRows[0];
+  const last = virtualRows[virtualRows.length - 1];
+  const padTop = first ? first.start - METHOD_HEADER : 0;
+  const padBottom = last ? virtualizer.getTotalSize() + METHOD_HEADER - last.end : 0;
+  const columns = counted ? 4 : 3;
   // Picking a caller or callee selects it in the list, even when the search hides it.
+  const pendingReveal = useRef<number | null>(null);
   const select = (frame: number) => {
+    pendingReveal.current = frame;
     setSelected(frame);
     if (!rows.some((m) => m.frame === frame)) useProfiler.setState({ query: "" });
   };
+  // The selected method may be outside the window: scroll it in once it is in `rows`.
   useEffect(() => {
-    if (selected !== null) document.getElementById(`method-${selected}`)?.scrollIntoView?.({ block: "nearest" });
-  }, [selected]);
+    const frame = pendingReveal.current;
+    if (frame === null) return;
+    const index = rows.findIndex((m) => m.frame === frame);
+    if (index < 0) return;
+    pendingReveal.current = null;
+    virtualizer.scrollToIndex(index, { align: "auto" });
+  }, [rows, selected, virtualizer]);
   const header = (key: MethodSort, label: string) => (
     <th aria-sort={sort === key ? (key === "name" ? "ascending" : "descending") : "none"}>
       <button type="button" className={styles.headerCell} onClick={() => setSort(key)}>
@@ -289,8 +351,8 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
   );
   return (
     <div className={styles.methodPane}>
-      <div className={styles.tableScroll}>
-        <table className={styles.table} aria-label={tx("Method list")}>
+      <div className={styles.tableScroll} ref={scrollRef}>
+        <table className={styles.table} aria-label={tx("Method list")} aria-rowcount={rows.length + 1}>
           <thead>
             <tr>
               {header("name", "Method")}
@@ -300,12 +362,19 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((m) => {
+            {padTop > 0 && (
+              <tr aria-hidden="true" className={styles.spacer}>
+                <td colSpan={columns} style={{ height: padTop, padding: 0 }} />
+              </tr>
+            )}
+            {virtualRows.map((v) => {
+              const m = rows[v.index]!;
               const location = frameLocation(profile, m.frame);
               return (
                 <tr
                   key={m.frame}
                   id={`method-${m.frame}`}
+                  aria-rowindex={v.index + 2}
                   aria-selected={m.frame === selected}
                   className={clsx(m.frame === selected && styles.selectedRow)}
                   onClick={() => setSelected(m.frame)}
@@ -330,6 +399,11 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
                 </tr>
               );
             })}
+            {padBottom > 0 && (
+              <tr aria-hidden="true" className={styles.spacer}>
+                <td colSpan={columns} style={{ height: padBottom, padding: 0 }} />
+              </tr>
+            )}
           </tbody>
         </table>
       </div>

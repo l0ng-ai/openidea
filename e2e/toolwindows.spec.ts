@@ -1,5 +1,43 @@
 import { expect, ipcCalls, stubDesktop, test, visibleToolWindows } from "./fixtures";
 
+test("default terminal tab names are localized with their duplicate counter", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const module = "/src/platform/i18n.ts";
+    await (await import(/* @vite-ignore */ module)).setLocale("zh");
+  });
+  await page.keyboard.press("Alt+F12");
+  const strips = page.getByRole("tablist", { name: "终端会话" });
+  await expect(strips.getByRole("tab", { name: "本地" })).toBeVisible();
+  await page.keyboard.press("Meta+t");
+  await expect(strips.getByRole("tab")).toHaveText(["本地", "本地 (2)"]);
+});
+
+test("an explicitly renamed terminal tab keeps a default-looking name across locales", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(() => {
+    let id = 0;
+    window.__ipc.handlers.term_default_shell = () => "/bin/zsh";
+    window.__ipc.handlers.term_spawn = () => ({ id: ++id, title: "zsh", pid: id });
+    window.__ipc.handlers.term_resize = () => null;
+    window.__ipc.handlers.term_kill = () => null;
+  });
+  const strips = page.getByRole("tablist", { name: "Terminal sessions" });
+  await page.keyboard.press("Alt+F12");
+  await expect(strips.getByRole("tab", { name: "Local", exact: true })).toBeVisible();
+  await page.keyboard.press("Meta+t");
+  await strips.getByRole("tab", { name: "Local (2)", exact: true }).dblclick();
+  const name = page.getByRole("textbox", { name: "Tab name" });
+  await name.fill("Local (2)");
+  await name.press("Enter");
+  await expect(name).toBeHidden();
+
+  await page.evaluate(async () => {
+    const module = "/src/platform/i18n.ts";
+    await (await import(/* @vite-ignore */ module)).setLocale("zh");
+  });
+  await expect(page.getByRole("tablist", { name: "终端会话" }).getByRole("tab")).toHaveText(["本地", "Local (2)"]);
+});
+
 for (const anchor of ["left", "right", "bottom"] as const) {
   test(`maximized ${anchor} Terminal fills the workbench and restores the layout`, async ({ workbench: page }) => {
     await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();
@@ -280,4 +318,66 @@ test("Hide open tool windows on shortcut closes unfocused panels in one stroke",
   await page.keyboard.press("Meta+4");
   await expect(run).toBeHidden();
   await expect(projectTree).toBeFocused();
+});
+
+test("Maximize Active View toggles both split editors and tool windows from one shortcut", async ({
+  workbench: page,
+}) => {
+  // Open two files and split the editor so we have both visible tool windows and split panes.
+  await page.getByRole("tree", { name: "Project" }).getByRole("treeitem", { name: "App.tsx", exact: true }).dblclick();
+  await page
+    .getByRole("tree", { name: "Project" })
+    .getByRole("treeitem", { name: "build.gradle.kts", exact: true })
+    .dblclick();
+  await page.keyboard.press("Meta+\\");
+  const panes = page.locator("[data-pane-id]");
+  await expect(panes).toHaveCount(2);
+
+  // Bind ⌘D to Maximize Active View through Settings › Keymap.
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  await settings.getByRole("treeitem", { name: "Keymap", exact: true }).click();
+  await settings.getByRole("textbox", { name: "Search actions", exact: true }).fill("Maximize Active View");
+  const row = settings
+    .getByRole("tree", { name: "Actions" })
+    .getByRole("treeitem", { name: /Maximize Active View/ })
+    .first();
+  await expect(row).toBeVisible();
+  await row.click();
+  await settings.getByRole("button", { name: "Add Keyboard Shortcut", exact: true }).click();
+  const recorder = page.getByRole("dialog", { name: "Keyboard Shortcut: Maximize Active View", exact: true });
+  await expect(recorder).toBeVisible();
+  await recorder.getByRole("textbox", { name: "First stroke" }).click();
+  await page.keyboard.press("Meta+d");
+  await recorder.getByRole("button", { name: "OK", exact: true }).click();
+  // Resolve conflicts dialog (Meta+D is Duplicate Line by default).
+  const remove = page.getByRole("button", { name: "Remove", exact: true });
+  await expect(remove).toBeVisible();
+  await remove.click();
+  await settings.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(settings).toBeHidden();
+
+  // Focus the first split pane and press ⌘D: hides tool windows and squeezes the sibling pane to minimum.
+  await panes.nth(0).locator(".cm-content").click();
+  const initialFirstWidth = (await panes.nth(0).boundingBox())!.width;
+  const initialSecondWidth = (await panes.nth(1).boundingBox())!.width;
+  await page.keyboard.press("Meta+d");
+  await expect(page.getByRole("region", { name: "Project" })).toBeHidden();
+  await expect.poll(async () => Math.round((await panes.nth(1).boundingBox())!.width)).toBeLessThanOrEqual(125);
+  expect((await panes.nth(0).boundingBox())!.width).toBeGreaterThan(initialFirstWidth + 200);
+
+  // Second ⌘D restores both tool windows and the previous split widths.
+  await page.keyboard.press("Meta+d");
+  await expect(page.getByRole("region", { name: "Project" })).toBeVisible();
+  await expect
+    .poll(async () => Math.abs((await panes.nth(1).boundingBox())!.width - initialSecondWidth))
+    .toBeLessThan(20);
+
+  // In a tool window, ⌘D maximizes and restores that tool window.
+  await page.getByRole("tree", { name: "Project" }).click();
+  await page.keyboard.press("Meta+d");
+  await expect(page.locator("[data-editor-area]")).toBeHidden();
+  await page.keyboard.press("Meta+d");
+  await expect(page.locator("[data-editor-area]")).toBeVisible();
 });

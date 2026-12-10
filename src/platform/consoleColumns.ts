@@ -25,15 +25,30 @@ function isWide(c: number): boolean {
 export function textColumns(text: string, tabSize: number): number {
   let col = 0;
   let max = 0;
-  for (const ch of text) {
-    const c = ch.codePointAt(0)!;
-    if (c === 10) {
-      max = Math.max(max, col);
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 32 && c < 127) {
+      col++;
+    } else if (c === 10) {
+      if (col > max) max = col;
       col = 0;
-    } else if (c === 9) col += tabSize - (col % tabSize);
-    else if (c >= 32) col += isWide(c) ? 2 : 1;
+    } else if (c === 9) {
+      col += tabSize - (col % tabSize);
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const cp = ((c - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+        col += isWide(cp) ? 2 : 1;
+        i++;
+      } else {
+        col++;
+      }
+    } else if (c >= 127) {
+      col += c >= 0x1100 && isWide(c) ? 2 : 1;
+    }
   }
-  return Math.max(max, col);
+  return col > max ? col : max;
 }
 
 /**
@@ -62,7 +77,12 @@ export class WidestColumns {
       this.max = 0;
       from = 0;
     }
-    for (let i = from; i < lines.length; i++) this.max = Math.max(this.max, textColumns(lines[i]!.text, this.tabSize));
+    for (let i = from; i < lines.length; i++) {
+      const text = lines[i]!.text;
+      if (text.length * this.tabSize <= this.max) continue;
+      const cols = textColumns(text, this.tabSize);
+      if (cols > this.max) this.max = cols;
+    }
     this.last = lines.at(-1) ?? null;
     this.lastId = lines.at(-1)?.id ?? null;
     return this.max;

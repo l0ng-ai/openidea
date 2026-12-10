@@ -387,8 +387,10 @@ describe("project view context menu", () => {
       "-",
       "Compare With…",
       "-",
+      "Mark File as",
       "File Color",
     ]);
+    expect(sub(items, "Mark File as")).toEqual(["Excluded"]);
     expect(sub(items, "Refactor")).toEqual(["Rename…", "Move File…", "Copy File…", "-", "Safe Delete…"]);
     expect(sub(items, "File Color")).toEqual([
       "Blue",
@@ -496,6 +498,61 @@ describe("project view context menu", () => {
     expect(sub(contextMenuItems([node(`${ROOT}/src`, true)]), "Refactor")).toContain("Move Directory…");
     for (const fileOnly of ["Find Usages", "Optimize Imports", "Run 'a'", "Open in Right Split"])
       expect(l).not.toContain(fileOnly);
+  });
+
+  it("offers only common marks for the selected directories", () => {
+    useProjectRoots.setState({ root: ROOT, detected: [{ path: "src", kind: "source", detectedFrom: "pom.xml" }] });
+    useProject.setState({ settings: { projectStructure: { sourceRoots: ["api"], excluded: ["build"] } } as never });
+    const marks = (...names: string[]) =>
+      sub(contextMenuItems(names.map((name) => node(`${ROOT}/${name}`, true))), "Mark Directory as");
+    expect(marks("docs", "assets")).toEqual([
+      "Sources Root",
+      "Test Sources Root",
+      "Resources Root",
+      "Test Resources Root",
+      "Excluded",
+    ]);
+    expect(marks("src", "api")).toEqual([
+      "Test Sources Root",
+      "Resources Root",
+      "Test Resources Root",
+      "Excluded",
+      "Unmark as Sources Root",
+    ]);
+    expect(marks("src", "build", "assets")).toEqual(["Test Sources Root", "Resources Root", "Test Resources Root"]);
+  });
+
+  it("marks files as excluded, cancels it, and offers nothing inside an excluded folder", () => {
+    useProject.setState({ settings: { projectStructure: { excluded: ["build", "package-lock.json"] } } as never });
+    const marks = (...names: string[]) =>
+      sub(contextMenuItems(names.map((name) => node(`${ROOT}/${name}`))), "Mark File as");
+    expect(marks("package.json")).toEqual(["Excluded"]);
+    expect(marks("package-lock.json")).toEqual(["Cancel Exclusion"]);
+    // A mixed selection gets Excluded, which keeps the excluded one excluded.
+    expect(marks("package.json", "package-lock.json")).toEqual(["Excluded"]);
+    expect(labels(contextMenuItems([node(`${ROOT}/build/out.js`)]))).not.toContain("Mark File as");
+  });
+
+  it("does not mark a subset when the selection contains a protected or non-directory row", () => {
+    const dir = node(`${ROOT}/assets`, true);
+    useBuildPresentation.setState({ modules: new Map([["app", "maven"]]) });
+    try {
+      for (const other of [
+        node(`${ROOT}/README.md`),
+        node(ROOT, true, true),
+        node(`${ROOT}/app`, true),
+        node(`${SCRATCHES}/outside`, true),
+        node("jar:file:///library.jar!/sources", true),
+        { ...dir, placeholder: "dir" as const },
+        { ...dir, readOnly: true },
+        { ...dir, group: true },
+        { ...dir, virtualFolder: true as const },
+      ]) {
+        expect(sub(contextMenuItems([dir, other]), "Mark Directory as")).toBeUndefined();
+      }
+    } finally {
+      useBuildPresentation.setState({ modules: new Map() });
+    }
   });
 
   it("offers Reformat Code for a directory and a multiple selection, through the Reformat Code dialog", () => {

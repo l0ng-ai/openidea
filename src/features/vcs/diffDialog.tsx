@@ -6,11 +6,12 @@
  * close-tab chord return to it. F7 / Shift+F7 and the diff navigation actions move
  * along the file's change chain by swapping this dialog's content.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Dialog } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { DiffEditor } from "./DiffEditor";
+import { clearDiffSurfaceFontZoom, DiffFontZoomProvider } from "./diffFontZoom";
 import { diffInput, diffTitle, type DiffData } from "./diffInput";
 import { openDialog } from "./dialogs";
 import { GitMergeDiff } from "./GitMergeDiff";
@@ -140,6 +141,8 @@ export function DiffDialogFrame({
 function DiffDialog({ data: initial, onClose }: { data: DiffData; onClose: () => void }) {
   const [data, setData] = useState(initial);
   const input = diffInput({ ...data, embedded: true });
+  const zoomKey = `diff-dialog:${useId()}`;
+  useEffect(() => () => clearDiffSurfaceFontZoom(zoomKey), [zoomKey]);
   const transition = useRef(false);
   const leave = async (next: () => void) => {
     if (transition.current) return;
@@ -164,12 +167,14 @@ function DiffDialog({ data: initial, onClose }: { data: DiffData; onClose: () =>
   };
   return (
     <DiffDialogFrame title={diffTitle(data)} onClose={() => void leave(onClose)}>
-      <DiffEditor
-        key={input.key}
-        input={input}
-        onNeighbour={(next) => void leave(() => setData(next))}
-        onJumpToSource={onClose}
-      />
+      <DiffFontZoomProvider surfaceKey={zoomKey}>
+        <DiffEditor
+          key={input.key}
+          input={input}
+          onNeighbour={(next) => void leave(() => setData(next))}
+          onJumpToSource={onClose}
+        />
+      </DiffFontZoomProvider>
     </DiffDialogFrame>
   );
 }

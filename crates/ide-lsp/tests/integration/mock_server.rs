@@ -163,6 +163,10 @@ impl Handler for MockHandler {
                 }
                 let responder = s.responder.lock().clone();
                 if let Some(v) = responder.and_then(|f| f(s, method, &params)) {
+                    // A responder answers with an error as `{ "$error": [code, message] }`.
+                    if let Some(e) = v.get("$error") {
+                        return Err((e[0].as_i64().unwrap(), e[1].as_str().unwrap().to_owned()));
+                    }
                     return Ok(v);
                 }
                 Ok(s.responses.lock().get(method).cloned().unwrap_or(Value::Null))
@@ -1300,6 +1304,42 @@ async fn open_document_watches_resume_on_a_restart_without_open_documents() {
         json!([{ "uri": uri_of(&path), "type": 2 }])
     );
     h.mgr.shutdown_all().await;
+}
+
+/// Roslyn built its project model when the server started, so a `.cs` file created outside
+/// the editor stays outside it: the type it declares remains unresolved until the analyzer
+/// restarts (#9159). Its project is reported as changed along with the file, registered
+/// watchers or not; a change to an existing file carries no project change.
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_hears_a_new_source_files_project_as_changed() {
+    for registered in [false, true] {
+        let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+        let project = h.root.join("App.csproj");
+        std::fs::write(&project, "<Project />").unwrap();
+        h.open("Program.cs", "class Program {}");
+        h.wait_status(ROSLYN, ServerStatus::Ready).await;
+        let s = h.launcher.state(ROSLYN);
+        if registered {
+            watch_all(&s).await;
+        }
+        let created = h.root.join("New.cs");
+        h.mgr.watched_files_changed(std::slice::from_ref(&created), &[], &[], &[]);
+        eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+        assert_eq!(
+            s.notified("workspace/didChangeWatchedFiles")[0]["changes"],
+            json!([
+                { "uri": uri_of(&created), "type": 1 },
+                { "uri": uri_of(&project), "type": 2 },
+            ])
+        );
+        h.mgr.watched_files_changed(&[], std::slice::from_ref(&created), &[], &[]);
+        eventually(|| s.notified("workspace/didChangeWatchedFiles").len() == 2).await;
+        assert_eq!(
+            s.notified("workspace/didChangeWatchedFiles")[1]["changes"],
+            json!([{ "uri": uri_of(&created), "type": 2 }])
+        );
+        h.mgr.shutdown_all().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5107,7 +5147,9 @@ async fn source_actions_use_snapshot_text_and_accept_only_its_passive_edits() {
             }
             "codeAction/resolve" => {
                 let shadow = params["data"]["snapshot"].as_str().unwrap();
-                Some(json!({ "title": "Organize", "edit": { "changes": { shadow: [edit] } } }))
+                // Like vtsls: the resolved edit comes with a server-internal notification command.
+                Some(json!({ "title": "Organize", "edit": { "changes": { shadow: [edit] } },
+                             "command": { "title": "", "command": "_mock.didOrganize" } }))
             }
             _ => None,
         }
@@ -6259,6 +6301,48 @@ async fn class_file_opening_routes_archive_and_output_classes() {
     assert_eq!(vd.title, "Missing.class");
     assert!(s.requested("java/classFileContents").iter().any(|p| p["uri"] == uri));
     assert!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").is_empty());
+}
+
+/// #8613: with no build file at the project root (modules linked from below it), an output
+/// class opens through the jdtls of its module, as the module's sources do.
+#[tokio::test(flavor = "multi_thread")]
+async fn class_file_opening_finds_the_module_jdtls_below_a_root_without_a_build() {
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("app/src")).unwrap();
+    std::fs::write(h.root.join("app/mock.toml"), "").unwrap();
+    h.open("app/src/App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let path = h.root.join("app/target/classes/p/App.class");
+    let unused_name = || async { panic!("jdtls does not need the internal class name") };
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+    assert_eq!(h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count(), 1);
+    // A module none of whose sources is open: its preferred server turns out missing first.
+    std::fs::create_dir_all(h.root.join("lib")).unwrap();
+    std::fs::write(h.root.join("lib/mock.toml"), "").unwrap();
+    let path = h.root.join("lib/target/classes/p/Lib.class");
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+
+    // A jdtls serving the root keeps opening the modules' classes, as on main.
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("lib")).unwrap();
+    std::fs::write(h.root.join("lib/mock.toml"), "").unwrap();
+    h.open("Root.java", "class Root {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let path = h.root.join("lib/target/classes/p/Lib.class");
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+    assert_eq!(h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -8198,6 +8282,214 @@ async fn configuration_definition_uses_java_without_yaml_definition_capability()
     assert!(s.requested("textDocument/definition").is_empty());
 }
 
+/// java-analyzer answers Spring Boot configuration files itself; they are opened on it for
+/// Go to Declaration and Find Usages, with the editor's text, and closed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_asks_java_analyzer_for_its_files() {
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", incremental_caps()), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+    let s = h.launcher.state("java-analyzer");
+    let field = uri_of(&h.root.join("AppProps.java"));
+    let range = json!({"start": {"line": 6, "character": 16}, "end": {"line": 6, "character": 23}});
+    s.respond("textDocument/definition", json!([{"uri": field, "range": range}]));
+    s.respond("textDocument/references", json!([{"uri": uri_of(&h.root.join("Uses.java")), "range": range}]));
+    let open = |name: &str, language: &str, text: &str| {
+        let path = h.root.join(name);
+        std::fs::write(&path, "stale on disk").unwrap();
+        let doc = DocId::next();
+        h.mgr.did_open(doc, &path, &LanguageId::new(language), 1, text);
+        (doc, path)
+    };
+
+    // Navigation never starts it: until something else does, the file's own servers answer.
+    let (doc, yaml) = open("application.yml", "yaml", "app:\n  timeout: 5\n");
+    assert!(h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default().is_empty());
+    assert!(h.statuses("java-analyzer").is_empty());
+    h.open("AppProps.java", "class AppProps {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let found = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].range.start, Pos::new(6, 16));
+    let opened = s.notified("textDocument/didOpen");
+    let sent = opened.iter().find(|v| v["textDocument"]["uri"] == uri_of(&yaml)).expect("opened on java-analyzer");
+    assert_eq!(sent["textDocument"]["text"], "app:\n  timeout: 5\n");
+    assert_eq!(s.requested("textDocument/definition")[0]["position"], json!({"line": 1, "character": 4}));
+    eventually(|| s.notified("textDocument/didClose").iter().any(|v| v["textDocument"]["uri"] == uri_of(&yaml))).await;
+
+    let (doc, _) = open("bootstrap-prod.properties", "properties", "app.timeout=5\n");
+    let refs =
+        h.mgr.references_streaming(doc, Pos::new(0, 6), false, true, true, Default::default(), None).await.unwrap();
+    assert_eq!(refs.locations.len(), 1);
+    assert_eq!(s.requested("textDocument/references")[0]["context"]["includeDeclaration"], false);
+
+    // Other YAML is not sent, and jdtls is never started for any of it.
+    let asked = s.requested("textDocument/definition").len();
+    let (doc, other) = open("deployment.yml", "yaml", "app:\n  timeout: 5\n");
+    assert!(h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default().is_empty());
+    assert_eq!(s.requested("textDocument/definition").len(), asked);
+    assert!(!s.notified("textDocument/didOpen").iter().any(|v| v["textDocument"]["uri"] == uri_of(&other)));
+    assert!(h.statuses("jdtls").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+/// Where java-analyzer is turned off or not installed, the files are left to their own servers.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_skips_java_analyzer_when_it_is_not_the_java_server() {
+    for missing in [false, true] {
+        let h = harness_for(
+            "java",
+            "java",
+            &[("java-analyzer", incremental_caps()), ("jdtls", incremental_caps())],
+            &["jdtls"],
+        );
+        std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+        if missing {
+            h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+        } else {
+            h.mgr.set_servers_hook(Box::new(|_, configs| {
+                configs.iter().filter(|c| c.name != "java-analyzer").cloned().collect()
+            }));
+        }
+        let path = h.root.join("application.yml");
+        std::fs::write(&path, "app:\n  timeout: 5\n").unwrap();
+        let doc = DocId::next();
+        h.mgr.did_open(doc, &path, &LanguageId::new("yaml"), 1, "app:\n  timeout: 5\n");
+        let found = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default();
+        assert!(found.is_empty(), "missing={missing}");
+        let s = h.launcher.state("java-analyzer");
+        assert!(s.notified("textDocument/didOpen").is_empty() && s.requested("textDocument/definition").is_empty());
+        if !missing {
+            assert!(h.statuses("java-analyzer").is_empty());
+        }
+        h.mgr.shutdown_all().await;
+    }
+}
+
+const SPRING_YAML: &str = "app:\n  timeout: 5\n";
+
+fn app_props_field(h: &Harness) -> Value {
+    json!([{"uri": uri_of(&h.root.join("AppProps.java")), "range": {
+        "start": {"line": 6, "character": 16}, "end": {"line": 6, "character": 23}}}])
+}
+
+/// Opens `application.yml` as YAML once java-analyzer is ready.
+async fn open_spring_yaml(h: &Harness) -> (DocId, PathBuf) {
+    std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+    h.open("AppProps.java", "class AppProps {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let yaml = h.root.join("application.yml");
+    std::fs::write(&yaml, SPRING_YAML).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &yaml, &LanguageId::new("yaml"), 1, SPRING_YAML);
+    (doc, yaml)
+}
+
+fn notified_for(s: &MockState, path: &Path, method: &str) -> usize {
+    s.notified(method).iter().filter(|v| v["textDocument"]["uri"] == uri_of(path)).count()
+}
+
+/// Navigation left out of java-analyzer's features is not asked of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_follows_java_analyzer_features() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.features = vec!["diagnostics".into()];
+    });
+    let s = h.launcher.state("java-analyzer");
+    s.respond("textDocument/definition", app_props_field(&h));
+    let (doc, yaml) = open_spring_yaml(&h).await;
+    assert!(h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default().is_empty());
+    assert_eq!(notified_for(&s, &yaml, "textDocument/didOpen"), 0);
+    assert!(s.requested("textDocument/definition").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+/// While a request holds the file on java-analyzer, another one would share text it may not
+/// have: it leaves the file to its own servers. An answer the server withdraws is not a
+/// cancelled navigation either.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_does_not_share_a_held_file() {
+    let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
+    let s = h.launcher.state("java-analyzer");
+    let gate = Arc::new(Gate::default());
+    let (held, answer) = (gate.clone(), app_props_field(&h));
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        (method == "textDocument/definition").then(|| {
+            held.hold();
+            answer.clone()
+        })
+    }));
+    let (doc, yaml) = open_spring_yaml(&h).await;
+    let first = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition);
+    let second = async {
+        eventually(|| gate.entered()).await;
+        let found = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default();
+        gate.open();
+        found
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(first.unwrap().len(), 1);
+    assert!(second.is_empty());
+    assert_eq!(s.requested("textDocument/definition").len(), 1);
+    assert_eq!(notified_for(&s, &yaml, "textDocument/didOpen"), 1);
+
+    *s.responder.lock() = None;
+    s.errors.lock().insert("textDocument/definition".into(), (-32801, "content modified".into()));
+    // No YAML server here: the navigation goes on to report that, not a cancellation.
+    let withdrawn = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await;
+    assert!(withdrawn.is_err_and(|e| e.kind == ide_core::error::ErrorKind::Unavailable));
+    h.mgr.shutdown_all().await;
+}
+
+/// A java-analyzer that stops answering holds up the YAML server's answer only briefly.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_does_not_wait_long_for_a_stuck_java_analyzer() {
+    let (ja, yaml_ls) = ([("java-analyzer", incremental_caps())], [("yaml-ls", incremental_caps())]);
+    let h = harness_languages(&[("java", "java", &ja), ("yaml", "yml", &yaml_ls)], |_| {});
+    let s = h.launcher.state("java-analyzer");
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        (method == "textDocument/definition").then(|| {
+            held.hold();
+            Value::Null
+        })
+    }));
+    let key = json!({"uri": uri_of(&h.root.join("application.yml")), "range": {
+        "start": {"line": 1, "character": 2}, "end": {"line": 1, "character": 9}}});
+    h.launcher.state("yaml-ls").respond("textDocument/definition", key);
+    let (doc, _) = open_spring_yaml(&h).await;
+    h.wait_status("yaml-ls", ServerStatus::Ready).await;
+    let started = std::time::Instant::now();
+    let found = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap();
+    let waited = started.elapsed();
+    gate.open();
+    assert!(gate.entered());
+    assert_eq!(found.len(), 1);
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    h.mgr.shutdown_all().await;
+}
+
+/// With java-analyzer configured for YAML too, the editor's document is not closed under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_keeps_a_document_open_on_java_analyzer() {
+    let ja = [("java-analyzer", incremental_caps())];
+    let h = harness_languages(&[("java", "java", &ja), ("yaml", "yml", &ja)], |_| {});
+    let s = h.launcher.state("java-analyzer");
+    s.respond("textDocument/definition", app_props_field(&h));
+    let (doc, yaml) = open_spring_yaml(&h).await;
+    eventually(|| notified_for(&s, &yaml, "textDocument/didOpen") == 1).await;
+    assert_eq!(h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap().len(), 1);
+    assert_eq!(notified_for(&s, &yaml, "textDocument/didOpen"), 1);
+    assert_eq!(notified_for(&s, &yaml, "textDocument/didClose"), 0);
+    h.mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_usages_merge_native_and_unsaved_profiles_without_sibling_modules() {
     let mut caps = incremental_caps();
@@ -9890,6 +10182,46 @@ async fn a_server_is_told_the_language_id_it_knows_the_documents_by() {
     h.mgr.shutdown_all().await;
 }
 
+/// A server that reads a Blade view as PHP checks its markup as PHP's inline HTML, where a
+/// commented-out `<script>` or an echo inside one is a JavaScript error (#9262): those
+/// HTML/CSS/JavaScript reports are dropped, its PHP ones kept. A server that knows Blade keeps all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_reading_a_blade_view_as_php_reports_no_markup_problems() {
+    let servers = [("as-php", incremental_caps()), ("knows-blade", incremental_caps())];
+    let h = harness_languages(&[("blade", "bv", &servers)], |cfg| {
+        if cfg.name == "as-php" {
+            cfg.language_id = Some("php".into());
+        }
+    });
+    let (_, path) = h.open("show.bv", "{{-- <script> --}}\n<?php $x = ; ?>\n");
+    h.wait_status("as-php", ServerStatus::Ready).await;
+    h.wait_status("knows-blade", ServerStatus::Ready).await;
+    let diag = |line: u32, source: &str| {
+        json!({
+            "range": {"start":{"line":line,"character":0},"end":{"line":line,"character":1}},
+            "severity": 1, "source": source, "message": "Expression expected."
+        })
+    };
+    let all = json!([diag(0, "javascript"), diag(0, "css"), diag(0, "html"), diag(1, "intelephense")]);
+    for server in ["as-php", "knows-blade"] {
+        h.launcher
+            .state(server)
+            .peer()
+            .notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&path), "diagnostics": all }))
+            .unwrap();
+    }
+    let reported = |server: &str| {
+        h.events.lock().iter().rev().find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, source, items } if p == &path && source == server => Some(items.len()),
+            _ => None,
+        })
+    };
+    eventually(|| reported("as-php").is_some() && reported("knows-blade").is_some()).await;
+    assert_eq!(reported("as-php"), Some(1));
+    assert_eq!(reported("knows-blade"), Some(4));
+    h.mgr.shutdown_all().await;
+}
+
 /// `code` is served by `main`, or by `alt` while `main` is missing; `tpl` by `own`, and by
 /// `alt` wherever `alt` is the server of `code` (`joins`), for the files `files` names.
 fn joining_harness(files: &[&str]) -> Harness {
@@ -9932,7 +10264,7 @@ async fn a_joining_server_reads_the_files_only_while_it_serves_the_other_languag
     h.wait_status("main", ServerStatus::Missing).await;
     h.wait_status("alt", ServerStatus::Ready).await;
     eventually(|| opened(&h, "alt", &template)).await;
-    assert!(opened(&h, "own", &template));
+    eventually(|| opened(&h, "own", &template)).await;
     let code = h.root.join("a.cd");
     std::fs::write(&code, "y").unwrap();
     h.mgr.did_open(DocId::next(), &code, &LanguageId::new("code"), 1, "y");
@@ -11091,32 +11423,32 @@ async fn move_uses_java_analyzer_when_advertised() {
         "java-analyzer/move": true,
     });
     let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
-    let (doc, path) =
-        h.open("Dog.java", "package app;\npublic class Dog extends Animal {\n    int bark() { return 1; }\n}\n");
+    let (doc, path) = h.open("Dog.java", "package app;\npublic class Dog {\n}\n");
     for name in ["java-analyzer", "jdtls"] {
         h.wait_status(name, ServerStatus::Ready).await;
     }
     let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
     eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
-    let caret = Pos::new(2, 9);
+    let caret = Pos::new(1, 13);
+    let at = |l0: u32, c0: u32, l1: u32, c1: u32| json!({"start":{"line":l0,"character":c0},"end":{"line":l1,"character":c1}});
 
     ja.respond(
         "java-analyzer/moveInfo",
         json!({
-            "kind": "instanceMethod",
-            "label": "app.Dog.bark()",
-            "destinations": [{
-                "kind": "parameter", "id": "parameter:target", "name": "target",
-                "qualifiedName": "app.Target", "targetType": "app.Target", "isField": false,
-            }],
+            "kind": "type",
+            "label": "app.Dog",
+            "topLevel": true,
+            "destinations": [{ "kind": "newFile", "id": "newFile", "name": "NewDog" }],
         }),
     );
     let info = h.mgr.java_move_info(doc, caret, Default::default()).await.unwrap();
-    assert_eq!(info.label, "app.Dog.bark()");
-    assert_eq!(info.destinations[0].id, "parameter:target");
+    assert_eq!(info.kind, MoveKind::Type);
+    assert_eq!(info.label, "app.Dog");
+    assert!(info.top_level);
+    assert_eq!(info.destinations[0].name, "NewDog");
     assert_eq!(
         ja.requested("java-analyzer/moveInfo")[0],
-        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 2, "character": 9 } })
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 1, "character": 13 } })
     );
     assert!(jdtls.requested("java/getMoveDestinations").is_empty());
 
@@ -11124,12 +11456,12 @@ async fn move_uses_java_analyzer_when_advertised() {
         "java-analyzer/move",
         json!({
             "edit": { "changes": {
-                uri_of(&path): [{
-                    "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 0 } },
-                    "newText": "",
-                }],
+                uri_of(&path): [{ "range": at(1, 0, 1, 0), "newText": "" }],
             } },
-            "problems": [{ "severity": "warning", "message": "Review this call" }],
+            "problems": [{
+                "severity": "warning", "message": "Review this call",
+                "location": { "uri": uri_of(&path), "range": at(1, 13, 1, 16) },
+            }],
         }),
     );
     let res = h
@@ -11137,23 +11469,80 @@ async fn move_uses_java_analyzer_when_advertised() {
         .java_move_refactor(
             doc,
             caret,
-            MoveChoice { kind: "parameter".to_owned(), id: "parameter:target".to_owned() },
+            MoveKind::Type,
+            MoveChoice { kind: "newFile".to_owned(), id: "newFile".to_owned(), name: "NewDog".to_owned() },
             Default::default(),
         )
         .await
         .unwrap();
     assert_eq!(res.problems[0].severity, ProblemSeverity::Warning);
+    let location = res.problems[0].location.as_ref().expect("the problem location is converted");
+    assert_eq!(location.path, path);
+    assert_eq!(location.range, rng(1, 13, 1, 16));
     assert!(res.edit.is_some());
     assert!(res.confirmation.is_none());
     assert_eq!(
         ja.requested("java-analyzer/move")[0],
         json!({
             "textDocument": { "uri": uri_of(&path) },
-            "position": { "line": 2, "character": 9 },
-            "destination": { "kind": "parameter", "id": "parameter:target" },
+            "position": { "line": 1, "character": 13 },
+            "kind": "type",
+            "destination": { "kind": "newFile", "id": "newFile", "name": "NewDog" },
         })
     );
     assert!(jdtls.requested("java/move").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn move_sends_the_element_kind_and_a_client_chosen_class() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/moveInfo": true,
+        "java-analyzer/move": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps)], |_| {});
+    let (doc, path) = h.open("Dog.java", "package app;\nclass Dog {\n    static void bark() {}\n}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let ja = h.launcher.state("java-analyzer");
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+    let caret = Pos::new(2, 15);
+    let at = |l0: u32, c0: u32, l1: u32, c1: u32| json!({"start":{"line":l0,"character":c0},"end":{"line":l1,"character":c1}});
+
+    // A static member has no local destinations: the class comes from workspace/symbol.
+    ja.respond(
+        "java-analyzer/moveInfo",
+        json!({ "kind": "staticMember", "label": "app.Dog.bark()", "destinations": [] }),
+    );
+    let info = h.mgr.java_move_info(doc, caret, Default::default()).await.unwrap();
+    assert_eq!(info.kind, MoveKind::StaticMember);
+    assert!(info.destinations.is_empty());
+    assert!(!info.top_level);
+
+    ja.respond(
+        "java-analyzer/move",
+        json!({ "edit": { "changes": { uri_of(&path): [{ "range": at(2, 0, 2, 0), "newText": "" }] } } }),
+    );
+    h.mgr
+        .java_move_refactor(
+            doc,
+            caret,
+            MoveKind::StaticMember,
+            MoveChoice { kind: "class".to_owned(), id: "app.Cat".to_owned(), name: String::new() },
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ja.requested("java-analyzer/move")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 2, "character": 15 },
+            "kind": "staticMember",
+            "destination": { "kind": "class", "id": "app.Cat", "name": "" },
+        })
+    );
     h.mgr.shutdown_all().await;
 }
 
@@ -11356,4 +11745,199 @@ async fn spring_aop_advised_follows_the_servers_features() {
     eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
     assert_eq!(h.mgr.spring_aop_advised(doc, Pos::new(0, 0), Default::default()).await.unwrap(), None);
     assert!(aop.requested("java-analyzer/springAopAdvised").is_empty());
+}
+
+fn symbol_caps() -> Value {
+    json!({ "textDocumentSync": 1, "documentSymbolProvider": true })
+}
+
+fn one_symbol(name: &str) -> Value {
+    let span = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 3 } });
+    json!([{ "name": name, "kind": 12, "range": span, "selectionRange": span }])
+}
+
+/// Opens a document on a ready server whose next `documentSymbol` answers wait for the gate.
+async fn gated_symbols(h: &Harness, answer: impl Fn(usize) -> Value + Send + Sync + 'static) -> (DocId, Arc<Gate>) {
+    let server = h.launcher.state("mock");
+    server.respond("textDocument/documentSymbol", one_symbol("warm"));
+    let (doc, _) = h.open("a.mk", "abc");
+    h.mgr.document_symbols(doc).await.unwrap();
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    let calls = AtomicUsize::new(0);
+    *server.responder.lock() = Some(Arc::new(move |_, method, _| {
+        (method == "textDocument/documentSymbol").then(|| {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            held.hold();
+            answer(n)
+        })
+    }));
+    server.requests.lock().clear();
+    (doc, gate)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_document_symbols_share_one_request() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let mut a = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(a.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let mut b = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(b.as_mut()).is_pending());
+    gate.open();
+    let (a, b) = (a.await.unwrap().unwrap(), b.await.unwrap().unwrap());
+    assert_eq!(a[0].name, "a");
+    assert_eq!(a, b, "the joined caller gets the same outline");
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_symbols_answered_before_are_asked_again() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, _) = h.open("a.mk", "abc");
+    // Same text, another answer: jdtls reports Lombok members once its build has run.
+    server.respond("textDocument/documentSymbol", one_symbol("a"));
+    assert_eq!(h.mgr.document_symbols(doc).await.unwrap().unwrap()[0].name, "a");
+    server.respond("textDocument/documentSymbol", one_symbol("b"));
+    assert_eq!(h.mgr.document_symbols(doc).await.unwrap().unwrap()[0].name, "b");
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_symbols_after_an_edit_or_new_diagnostics_dont_join_the_earlier_request() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let path = h.root.join("a.mk");
+    let asked = || server.requested("textDocument/documentSymbol").len();
+
+    let mut first = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    h.mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 3), "xyz")], &|| "xyz".to_owned());
+    let mut edited = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(edited.as_mut()).is_pending());
+    server
+        .peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({ "uri": uri_of(&path), "diagnostics": [{
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
+            "message": "rebuilt",
+        }] }),
+        )
+        .unwrap();
+    eventually(|| h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { .. }))).await;
+    let rebuilt = h.mgr.document_symbols(doc);
+    gate.open();
+    let (a, b, c) = tokio::join!(first, edited, rebuilt);
+    assert!(a.is_ok() && b.is_ok() && c.is_ok());
+    assert_eq!(asked(), 3, "a new version, then a new analysis, each ask again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_or_failed_document_symbols_are_asked_again() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, _) = h.open("a.mk", "abc");
+    let asked = || server.requested("textDocument/documentSymbol").len();
+    server.respond("textDocument/documentSymbol", json!([]));
+    assert_eq!(h.mgr.document_symbols(doc).await.unwrap(), Some(Vec::new()));
+    server.errors.lock().insert("textDocument/documentSymbol".into(), (-32603, "busy".into()));
+    assert!(h.mgr.document_symbols(doc).await.is_err());
+    server.errors.lock().clear();
+    server.respond("textDocument/documentSymbol", one_symbol("a"));
+    assert_eq!(h.mgr.document_symbols(doc).await.unwrap().unwrap()[0].name, "a");
+    assert_eq!(asked(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_giving_up_leaves_the_shared_document_symbols_request_to_the_others() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let mut dropped = Box::pin(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(dropped.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let mut kept = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(kept.as_mut()).is_pending());
+    drop(dropped);
+    gate.open();
+    assert_eq!(kept.await.unwrap().unwrap()[0].name, "a");
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 1);
+    assert!(server.notified("$/cancelRequest").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_symbols_are_cancelled_when_every_caller_gives_up() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let mut a = Box::pin(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(a.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let mut b = Box::pin(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(b.as_mut()).is_pending());
+    drop((a, b));
+    gate.open();
+    eventually(|| !server.notified("$/cancelRequest").is_empty()).await;
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_caller_asks_again_when_the_shared_document_symbols_request_fails() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) =
+        gated_symbols(&h, |n| if n == 0 { json!({ "$error": [-32603, "busy"] }) } else { one_symbol("a") }).await;
+    let mut first = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let mut late = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(late.as_mut()).is_pending());
+    gate.open();
+    assert!(first.await.is_err());
+    assert_eq!(late.await.unwrap().unwrap()[0].name, "a");
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_symbols_after_a_progress_end_dont_join_the_earlier_request() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let mut first = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    // Indexing ran while the request was in flight: its answer may miss what was found.
+    let peer = server.peer();
+    peer.notify("$/progress", json!({ "token": 1, "value": { "kind": "begin", "title": "Indexing" } })).unwrap();
+    h.wait_status("mock", ServerStatus::Busy).await;
+    peer.notify("$/progress", json!({ "token": 1, "value": { "kind": "end" } })).unwrap();
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let after = h.mgr.document_symbols(doc);
+    gate.open();
+    let (a, b) = tokio::join!(first, after);
+    assert!(a.is_ok() && b.is_ok());
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_caller_asks_again_only_within_its_own_timeout() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    // The server doesn't answer until the shared request has timed out.
+    let mut first = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let started = std::time::Instant::now();
+    let (a, late) = tokio::join!(first, h.mgr.document_symbols(doc));
+    let waited = started.elapsed();
+    gate.open();
+    assert!(a.is_err() && late.is_err());
+    // Its own timeout is 10 s; a second full timeout after the shared one would take 20 s.
+    assert!(waited < Duration::from_secs(15), "the late caller waited {waited:?}");
 }

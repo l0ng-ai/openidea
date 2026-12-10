@@ -55,14 +55,16 @@ export function ServerStatus() {
   const latestVersions = useToolUpdates((s) => s.latest);
   // Installed servers with a newer version; the same tool can back several servers.
   const updatable = canInstall ? servers.filter((s) => latestVersions[s.name]) : [];
+  const label = currentSummary ? tx`Language servers: ${currentSummary.text}` : tx("Language servers");
+  const updateLabel = updatable.length ? tx("Language server updates are available") : undefined;
   if (!root && !servers.length) return null;
   return (
     <>
       <BarButton
         ref={ref}
         aria-expanded={open}
-        aria-label={currentSummary ? tx`Language servers: ${currentSummary.text}` : tx("Language servers")}
-        tooltip="Language servers"
+        aria-label={updateLabel ? `${label}. ${updateLabel}` : label}
+        tooltip={updatable.length ? "Language server updates are available" : "Language servers"}
         onClick={() => setOpen((v) => !v)}
       >
         <span className={styles.widgetIcons} aria-hidden>
@@ -70,14 +72,7 @@ export function ServerStatus() {
           <Icon name={current.length && active ? fileIconName(active.path) : "file-json"} size={14} />
           {summary && <span className={clsx(styles.dot, styles.indicator, styles[summary.tone])} />}
         </span>
-        {updatable.length > 0 && (
-          <Icon
-            name="arrow-up"
-            size={12}
-            className={styles.updateBadge}
-            label={tx("Language server updates are available")}
-          />
-        )}
+        {updateLabel && <Icon name="update-available" size={12} className={styles.updateBadge} />}
       </BarButton>
       <Popup
         open={open}

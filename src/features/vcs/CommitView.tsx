@@ -5,7 +5,15 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { formatDateTime } from "@/platform/dateFormat";
 import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
-import { formatBinding, isMacHost, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
+import {
+  bindingsFor,
+  formatBinding,
+  isMacHost,
+  macStroke,
+  normalizeBinding,
+  shortcutLabel,
+  strokeOf,
+} from "@/platform/keymap";
 import {
   useCallback,
   useEffect,
@@ -20,11 +28,18 @@ import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
+import { useCommitTrailerCompletion } from "./CommitTrailerCompletion";
+import {
+  reformatActiveCommitMessage,
+  registerCommitMessageField,
+  setCommitMessageFocus,
+} from "./commitMessageReformat";
 import { executeAction } from "@/platform/actions";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
 import { basename, dirname, useProject } from "@/platform/project";
 import { useProjectPresentation } from "@/platform/projectPresentation";
+import { useRemote } from "@/platform/remote";
 import {
   isTestFile,
   useDetectedRoots,
@@ -37,6 +52,7 @@ import {
   CHANGES_DRAG,
   Checkbox,
   EmptyState,
+  HighlightedText,
   Icon,
   IconButton,
   MenuList,
@@ -62,8 +78,10 @@ import { useFilePresentation } from "@/ui/filePresentation";
 import { directoryIconName } from "@/ui/folderPresentation";
 import {
   editorService,
+  gitMenuItems,
   maybeEditorService,
   menuGroupItems,
+  vcsMenuLabel,
   type EditorInput,
   useMenuSlotItems,
 } from "@/workbench/contributions";
@@ -86,6 +104,7 @@ import {
 import { amendPreviewNode } from "./amendPreview";
 import { AmendTargetMenu } from "./AmendTargetMenu";
 import { useChangeModules } from "./changeModules";
+import { changeTreeKey, loadCollapsed, saveCollapsed } from "./changeTreeState";
 import { commitChanges, deleteFiles } from "./changeOps";
 import { CommitOptionsPopup } from "./CommitOptions";
 import { CommitCheckSummary } from "./CommitCheckSummary";
@@ -125,6 +144,7 @@ import {
   setGroupByRepo,
   setGroupByStaging,
   setShowUnversionedSeparately,
+  showsUnversionedSeparately,
   showsIgnoredFiles,
   useCommit,
   type CommitTab,
@@ -170,6 +190,7 @@ import {
 } from "./store";
 import { svnIgnoreSubmenuItems } from "./svnWcOps";
 import { useCommitTargetsGit } from "./commitSelection";
+import { RepoColor } from "./RepoColor";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
@@ -179,6 +200,13 @@ import styles from "./CommitView.module.css";
 const EMPTY_ATTACHED: AttachedProject[] = [];
 
 /** Shown text of a node: group names are translated, except the names of user change lists. */
+/** The menu label of project.delete's key, or none when it is unbound. */
+function deleteShortcut(): string | undefined {
+  const keys = bindingsFor("project.delete");
+  const key = isMacHost() && keys.includes("Backspace") ? "Backspace" : keys[0];
+  return key ? formatBinding(key) : undefined;
+}
+
 function nodeText(n: ChangeNode): string {
   if (n.group === "amend" && n.historicalFileCount !== undefined) return n.label;
   return n.type === "group" && (!n.changelist || n.label === DEFAULT_LIST_NAME) ? tx(n.label) : n.label;
@@ -389,6 +417,8 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
           { kind: "action" as const, action: "vcs.createPatch", arg: paths },
         ]
       : []),
+    { kind: "separator" },
+    { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: count === 1 }) },
   ];
 }
 
@@ -440,6 +470,7 @@ export function nodeMenu(
   const patchSelection = staging ? { staging: stagingPatchEntries(nodes) } : paths;
   const canExportPatch = !("staging" in patchSelection) || patchSelection.staging.length > 0;
   const first = nodes.find((n) => n.type === "file");
+  const singleFile = paths.length === 1 && !!first && !first.files[0]?.dir;
   if (nodes[0]?.group === "amend") {
     const file = first ?? changeFileNodes(nodes)[0];
     if (!file) return [];
@@ -523,7 +554,8 @@ export function nodeMenu(
           {
             label: "Delete…",
             icon: "trash",
-            shortcut: formatBinding(isMacHost() ? "Backspace" : "Delete"),
+            // The project.delete binding; on macOS ⌫ (its delete key) when the keymap binds it.
+            shortcut: deleteShortcut(),
             run: () => void deleteFiles(deletable),
           },
         ]
@@ -646,6 +678,8 @@ export function nodeMenu(
     },
     { kind: "action", action: "vcs.localHistory", arg: first?.path },
     { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
+    { kind: "separator" },
+    { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: singleFile }) },
     ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
   ];
 }
@@ -887,7 +921,19 @@ export function LocalChangesView() {
  * checkboxes); `local`: the Git tool window's Local Changes tab of the modal commit
  * interface (no checkboxes, a Commit… button); `dialog`: the Commit dialog's.
  */
-export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dialog"; amended?: ChangeNode | null }) {
+export function ChangesTree(props: ChangesTreeProps) {
+  const root = useProject((s) => s.project?.root ?? null);
+  const target = useRemote((s) => s.session?.target ?? null);
+  const storageKey = changeTreeKey(root, props.mode, target);
+  return <ChangesTreeContent key={storageKey ?? props.mode} {...props} storageKey={storageKey} />;
+}
+
+interface ChangesTreeProps {
+  mode: "commit" | "local" | "dialog";
+  amended?: ChangeNode | null;
+}
+
+function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { storageKey: string | null }) {
   useFileIconRevision();
   const status = useVcs((s) => s.status);
   const root = useVcs((s) => s.root) ?? "";
@@ -901,7 +947,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const groupByStaging = useCommit((s) => s.groupByStaging) || staging;
   const groupByRepo = useCommit((s) => s.groupByRepo);
   const groupByModule = useCommit((s) => s.groupByModule);
-  const showUnversionedSeparately = useCommit((s) => s.showUnversionedSeparately);
+  const showUnversionedSeparately = useCommit((s) => showsUnversionedSeparately(s, staging));
   const diffPreview = useCommit((s) => s.diffPreview);
   const commitDiffPreview = useCommit((s) => (mode === "dialog" ? s.dialogDiffPreview : s.commitDiffPreview));
   const doubleClickOpensDiff = useWorkflowSettings((s) => s.vcs.commit.doubleClickOpensDiff);
@@ -925,7 +971,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     mode !== "local" && n.group !== "amend" && (checkboxes || (staging && n.group === "changes"));
   const kinds = useVcs((s) => s.kinds);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["group:unversioned", "group:ignored"]));
+  const [collapsed, setCollapsed] = useState(() => new Set(loadCollapsed(storageKey)));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const treeRef = useRef<TreeHandle>(null);
   const viewRef = useRef<HTMLButtonElement>(null);
@@ -942,6 +988,10 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const unavailableRoots = useVcs((s) => s.unavailableRoots);
   const heads = useVcs((s) => s.heads);
   const projectRoot = useProject((s) => s.project?.root ?? null);
+  // The groups and folders the user collapsed survive a restart (#8478).
+  useEffect(() => {
+    saveCollapsed(storageKey, collapsed);
+  }, [collapsed, storageKey]);
   const projectRoots = useEffectiveRoots();
   const changeModules = useChangeModules();
   const detectedRoots = useDetectedRoots();
@@ -1170,7 +1220,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 {
                   label: "Show Unversioned Files Separately",
                   checked: showUnversionedSeparately,
-                  run: () => setShowUnversionedSeparately(!showUnversionedSeparately),
+                  run: () => setShowUnversionedSeparately(!showUnversionedSeparately, staging),
                 },
                 ...(staging ? [{ kind: "action" as const, action: TOGGLE_IGNORED_FILES, checked: showIgnored }] : []),
                 ...(mode === "local"
@@ -1222,7 +1272,8 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
       <div
         className={styles.treeWrap}
         data-changes-tree={mode}
-        onKeyDownCapture={(e) => {
+        onKeyDown={(e) => {
+          if (e.defaultPrevented) return;
           if (e.key === " " && !e.metaKey && !e.ctrlKey && selectedNodes().some(checkable)) {
             const nodes = selectedNodes().filter(checkable);
             if (!nodes.length) return;
@@ -1245,19 +1296,6 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
             e.preventDefault();
             e.stopPropagation();
             void executeAction(TOGGLE_STAGED_REPOSITORIES, repos);
-          } else if ((e.key === "Delete" || e.key === "Backspace") && !e.metaKey) {
-            const nodes = selectedNodes();
-            const group = nodes.find((x) => x.type === "group" && x.changelist);
-            const deletable = group ? [] : deletableFiles(nodes);
-            if (group?.changelist) {
-              e.preventDefault();
-              e.stopPropagation();
-              void executeAction("vcs.changelist.delete", group.changelist);
-            } else if (deletable.length) {
-              e.preventDefault();
-              e.stopPropagation();
-              void deleteFiles(deletable);
-            }
           } else {
             // IDEA: Ctrl+C copies the file names, Ctrl+Shift+C the absolute paths (#1877).
             const stroke = strokeOf(e.nativeEvent);
@@ -1266,6 +1304,26 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
               e.preventDefault();
               e.stopPropagation();
               copyChangePaths(selectedNodes(), copy === "Meta+C" ? "name" : "absolute");
+              return;
+            }
+            // Deleting is keymap-driven (project.delete). The default Windows/Linux
+            // binding is Delete only; macOS also binds Backspace (its delete key).
+            // When speed search is active the Tree consumes Backspace first (bubble
+            // reaches us only if the Tree left it unhandled, e.g. empty query).
+            const deleteHit = !!stroke && bindingsFor("project.delete").some((b) => normalizeBinding(b) === stroke);
+            if (deleteHit) {
+              const nodes = selectedNodes();
+              const group = nodes.find((x) => x.type === "group" && x.changelist);
+              const deletable = group ? [] : deletableFiles(nodes);
+              if (group?.changelist) {
+                e.preventDefault();
+                e.stopPropagation();
+                void executeAction("vcs.changelist.delete", group.changelist);
+              } else if (deletable.length) {
+                e.preventDefault();
+                e.stopPropagation();
+                void deleteFiles(deletable);
+              }
             }
           }
         }}
@@ -1360,7 +1418,13 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 {...(n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
                 {...(repo && tooltipAttrs(n.label, undefined, true))}
               >
-                {nodeText(n)}
+                {/* Speed-search matches light up as you type (IDEA's speed search);
+                    without a query the plain text keeps the row's original DOM. */}
+                {st.matches?.length ? (
+                  <HighlightedText text={nodeText(n)} indices={st.matches} tone="accent" />
+                ) : (
+                  nodeText(n)
+                )}
               </span>
             );
             // Pointer-driven (HTML5 drag and drop never reaches the Tauri webview):
@@ -1441,7 +1505,12 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                   ))
                 ) : n.module ? (
                   <Icon name="module" size={16} className={styles.icon} />
-                ) : ignoredDirectory(n) || n.repository ? (
+                ) : n.repository ? (
+                  <RepoColor
+                    root={n.repository}
+                    fallback={<Icon name={st.expanded ? "folder-open" : "folder"} size={16} className={styles.icon} />}
+                  />
+                ) : ignoredDirectory(n) ? (
                   <Icon name={st.expanded ? "folder-open" : "folder"} size={16} className={styles.icon} />
                 ) : n.type === "dir" || n.files[0]?.dir ? (
                   <Icon
@@ -1469,6 +1538,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
                 {label}
+                {n.origin && <span className={styles.origin}>{n.origin}</span>}
                 {n.type !== "file" && (n.group !== "amend" || n.historicalFileCount !== undefined) && (
                   <span className={styles.nodeCount}>
                     {n.group === "ignored"
@@ -1501,6 +1571,12 @@ export function addBlankLineAfterSubject(message: string): string {
   return end < 0 ? message : `${message.slice(0, end)}\n${message.slice(end)}`;
 }
 
+/** One commit message inspection: `kind` picks its quick fix, `template` is shown via `txTemplate`. */
+export interface MessageProblem {
+  kind: "subjectTooLong" | "missingBlankLine" | "bodyLineTooLong";
+  template: string;
+}
+
 /** Commit message inspections (Settings › Version Control › Commit). */
 export function messageProblems(
   message: string,
@@ -1511,15 +1587,17 @@ export function messageProblems(
     limitBody: boolean;
     bodyLimit: number;
   },
-): string[] {
+): MessageProblem[] {
   const lines = message.split("\n");
-  const out: string[] = [];
+  const out: MessageProblem[] = [];
   if (c.limitSubject && (lines[0]?.length ?? 0) > c.subjectLimit)
-    out.push(`Subject line is longer than ${c.subjectLimit} characters`);
-  if (c.blankLineAfterSubject && lines.length > 1 && lines[1]!.trim() !== "") out.push(MISSING_BLANK_LINE);
+    out.push({ kind: "subjectTooLong", template: `Subject line is longer than ${c.subjectLimit} characters` });
+  if (c.blankLineAfterSubject && lines.length > 1 && lines[1]!.trim() !== "")
+    out.push({ kind: "missingBlankLine", template: MISSING_BLANK_LINE });
   if (c.limitBody) {
     const long = lines.slice(1).findIndex((l) => l.length > c.bodyLimit);
-    if (long >= 0) out.push(`Body line ${long + 2} is longer than ${c.bodyLimit} characters`);
+    if (long >= 0)
+      out.push({ kind: "bodyLineTooLong", template: `Body line ${long + 2} is longer than ${c.bodyLimit} characters` });
   }
   return out;
 }
@@ -1608,6 +1686,9 @@ export function CommitMessageField({
   useEffect(() => {
     if (focusTick) field.current?.focus();
   }, [focusTick]);
+
+  const getFieldView = useCallback(() => field.current?.view() ?? null, []);
+  useEffect(() => registerCommitMessageField(getFieldView), [getFieldView]);
   // Show Commit Message History (⌃M) asks through the store.
   const [seenHistoryTick, setSeenHistoryTick] = useState(historyTick);
   if (historyTick !== seenHistoryTick) {
@@ -1625,10 +1706,20 @@ export function CommitMessageField({
   };
   const first = message.split("\n")[0] ?? "";
   const tooLong = cfg.limitSubject && first.length > cfg.subjectLimit;
-  const problems = messageProblems(message, cfg).filter((p) => !p.startsWith("Subject line"));
+  const problems = messageProblems(message, cfg).filter((p) => p.kind !== "subjectTooLong");
   const margin = cfg.limitBody ? cfg.bodyLimit : cfg.subjectLimit;
   const showMargin = cfg.showRightMargin && (cfg.limitBody || cfg.limitSubject);
   const history = messageHistory();
+  const trailerCompletion = useCommitTrailerCompletion({
+    enabled: git,
+    message,
+    field,
+    fieldAnchor,
+    onApplied: (nextMessage) => {
+      useCommit.setState({ message: nextMessage });
+      runner.clearEmptyError();
+    },
+  });
 
   return (
     <>
@@ -1713,15 +1804,21 @@ export function CommitMessageField({
         value={message}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
+        ariaControls={trailerCompletion.listboxId}
+        ariaActiveDescendant={trailerCompletion.activeOptionId}
         spellCheck
         autoFocus={!focusOnRequest || messageFocus || false}
+        onFocus={() => setCommitMessageFocus(getFieldView, true)}
         onBlur={() => {
+          trailerCompletion.onBlur();
+          setCommitMessageFocus(getFieldView, false);
           if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
         }}
         wrap
-        onChange={(text, view) => {
+        onChange={(text, view, update) => {
+          const isInput = update.transactions.some((tr) => tr.isUserEvent("input"));
           const wrapped =
-            cfg.limitBody && cfg.wrapAtMargin
+            isInput && cfg.limitBody && cfg.wrapAtMargin
               ? wrapAtMargin(text, view.state.selection.main.head, cfg.bodyLimit)
               : null;
           useCommit.setState({ message: wrapped?.text ?? text });
@@ -1732,7 +1829,10 @@ export function CommitMessageField({
               selection: EditorSelection.cursor(wrapped.caret),
               annotations: fieldEcho.of(true),
             });
+          trailerCompletion.onChange(wrapped?.text ?? text, view);
         }}
+        onSelectionChange={trailerCompletion.onSelectionChange}
+        onKeyDownFirst={trailerCompletion.onKeyDownFirst}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -1742,6 +1842,7 @@ export function CommitMessageField({
           return false;
         }}
       />
+      {trailerCompletion.popup}
       {emptyError && (
         <div className={clsx(styles.inspections, styles.inspectionError)} role="alert">
           <T>Specify commit message</T>
@@ -1750,10 +1851,10 @@ export function CommitMessageField({
       {problems.length > 0 && (
         <div className={styles.inspections} role="status">
           {problems.map((p, i) => (
-            <span key={p}>
+            <span key={p.kind}>
               {i > 0 && " · "}
-              {txTemplate(p)}
-              {p === MISSING_BLANK_LINE && (
+              {txTemplate(p.template)}
+              {p.kind === "missingBlankLine" && (
                 <button
                   type="button"
                   className={styles.inspectionFix}
@@ -1770,6 +1871,18 @@ export function CommitMessageField({
                   }}
                 >
                   <T>Add blank line</T>
+                </button>
+              )}
+              {p.kind === "bodyLineTooLong" && (
+                <button
+                  type="button"
+                  className={styles.inspectionFix}
+                  onClick={() => {
+                    reformatActiveCommitMessage(field.current?.view());
+                    field.current?.focus();
+                  }}
+                >
+                  <T>Reformat</T>
                 </button>
               )}
             </span>

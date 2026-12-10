@@ -189,7 +189,7 @@ impl PluginHost {
         let cwd = options.cwd.0.clone();
         let info = host.terminals.spawn_program(
             options,
-            host.owner_window(window).to_owned(),
+            (host.terminal_key(window), host.owner_window(window).to_owned()),
             host.window_sink(window),
             Box::new(move |data| output(data)),
             completion,
@@ -293,10 +293,12 @@ impl PluginHost {
         if command.env.len() > 64
             || command.env.iter().any(|(k, v)| {
                 k.is_empty()
+                    || super::execution::is_loader_env(k)
                     || k.len() > 256
                     || k.contains(['=', '\0'])
                     || v.len() > 4096
                     || v.contains('\0')
+                    || ide_extension::is_code_injection_env(k)
                     || std::env::vars_os().any(|(inherited, _)| {
                         if cfg!(windows) {
                             inherited.to_string_lossy().eq_ignore_ascii_case(k)

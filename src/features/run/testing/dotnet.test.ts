@@ -91,6 +91,25 @@ describe(".NET test reports", () => {
     expect(results.counts().total).toBe(9);
   });
 
+  it("names xUnit v3 tests on Microsoft.Testing.Platform by their method, not their full name", () => {
+    const results = new TestResults();
+    results.apply(
+      trxEvents(`<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+        <Results>
+          <UnitTestResult testId="a" testName="Ns.CartTests.Sums" outcome="Passed"/>
+          <UnitTestResult testId="b" testName="Ns.CartTests.Keeps(price: 1)" outcome="Passed"/>
+        </Results>
+        <TestDefinitions>
+          <UnitTest id="a"><TestMethod codeBase="/a/T.dll" className="Ns.CartTests" name="Ns.CartTests.Sums"/></UnitTest>
+          <UnitTest id="b"><TestMethod codeBase="/a/T.dll" className="Ns.CartTests" name="Ns.CartTests.Keeps(price: 1)"/></UnitTest>
+        </TestDefinitions>
+      </TestRun>`),
+    );
+    expect(results.node(["/a/T.dll", "Ns.CartTests", "Sums"]).own).toBe("passed");
+    expect(results.node(["/a/T.dll", "Ns.CartTests", "Sums"]).children).toEqual([]);
+    expect(results.node(["/a/T.dll", "Ns.CartTests", "Keeps", "Keeps(price: 1)"]).own).toBe("passed");
+  });
+
   it("rejects incomplete reports", () => {
     expect(() => trxEvents("<TestRun>")).toThrow("Invalid TRX");
     expect(() => trxEvents("<html/>")).toThrow("Invalid TRX");

@@ -650,7 +650,7 @@ impl Documents {
             }
         }
         let staged = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
-        staged.set_file_defaults(self.file_defaults());
+        staged.set_file_defaults(Arc::unwrap_or_clone(self.file_defaults()));
         let mut seed = record.documents.clone();
         // Closed files need the original path's encoding/EditorConfig too, not
         // the settings of the temporary staging directory.

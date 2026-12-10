@@ -26,6 +26,15 @@ pub struct ProjectInfo {
     pub unreal: Option<ide_workspace::unreal::UnrealProjectInfo>,
 }
 
+/// The name File › Rename Project… stored in the settings of the project at `root`, read from its
+/// own settings file alone (no merge or validation: this runs for window titles).
+fn own_name(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(ide_core::project_dir::path(root, "settings.toml")).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    let name = value.get("general")?.get("projectName")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 pub fn info(project: &Project) -> ProjectInfo {
     let settings = project.settings.effective();
     let custom = settings.general.project_name.trim();
@@ -39,7 +48,7 @@ pub fn info(project: &Project) -> ProjectInfo {
         trusted: project.is_trusted(),
         display_name: workspace
             .as_ref()
-            .map(|w| w.display_name(&project.root, &primary))
+            .map(|w| w.display_name(&project.root, &primary, own_name))
             .unwrap_or_else(|| primary.clone()),
         name: workspace.as_ref().filter(|w| w.is_container(&project.root)).map(|w| w.name.clone()).unwrap_or(primary),
         is_git: !project.repos.read().is_empty(),
@@ -171,6 +180,8 @@ pub struct WorkspaceMember {
     pub structure: ide_core::settings::ProjectStructureSettings,
     /// Roots detected from its build files.
     pub detected: Vec<ide_workspace::SourceFolder>,
+    /// The name File › Rename Project… gave it, if any (else its folder name is shown).
+    pub name: Option<String>,
 }
 
 /// The workspace projects outside the window's project folder, for Mark Directory as there.
@@ -183,10 +194,15 @@ pub fn project_workspace_members(host: &Host, window: &str) -> IdeResult<Vec<Wor
     Ok(project
         .attached_roots()
         .into_iter()
-        .map(|root| WorkspaceMember {
-            structure: project.settings.for_project(&root).layer(SettingsScope::Project).project_structure,
-            detected: ide_workspace::roots::detect(&root),
-            root: root.into(),
+        .map(|root| {
+            let settings = project.settings.for_project(&root).layer(SettingsScope::Project);
+            let name = settings.general.project_name.trim();
+            WorkspaceMember {
+                name: (!name.is_empty()).then(|| name.to_owned()),
+                structure: settings.project_structure,
+                detected: ide_workspace::roots::detect(&root),
+                root: root.into(),
+            }
         })
         .collect())
 }
@@ -627,6 +643,55 @@ pub async fn gh_set_project_account(
     .await
 }
 
+/// The projects in `folders` (Build tool files, solutions, Cargo / Go / Node manifests…), for the
+/// workspace dialog's Add Projects. On the host the window's commands run on, so a remote window
+/// lists the remote machine's folders. Cancel with `cancel_request(request)`.
+#[command(trust = always)]
+pub async fn workspace_discover_projects(
+    host: &Host,
+    request: RequestId,
+    folders: Vec<PathBuf>,
+) -> IdeResult<ide_workspace::project_discovery::ProjectDiscovery> {
+    let cancel = host.begin_request(request);
+    let result = host.blocking(move || ide_workspace::project_discovery::discover(folders, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
+/// New Workspace…: writes a workspace of `projects` named `name` at `path` and returns its root.
+#[command(trust = always)]
+pub async fn workspace_create(
+    host: &Host,
+    path: PathBuf,
+    name: String,
+    projects: Vec<PathBuf>,
+) -> IdeResult<ide_core::IpcPath> {
+    host.blocking(move || {
+        ide_workspace::workspace::Workspace::save(&path, &name, projects, true)?;
+        Ok(dunce::canonicalize(path)?.into())
+    })
+    .await
+}
+
+/// Manage Workspace: renames the window's workspace and sets its projects.
+#[command(trust = always, desktop_body = async)]
+pub async fn workspace_update(
+    host: &Arc<Host>,
+    window: &str,
+    name: String,
+    projects: Vec<PathBuf>,
+) -> IdeResult<ProjectInfo> {
+    let (h, window) = (host.clone(), window.to_owned());
+    host.blocking(move || save_workspace(&h, &window, &name, projects)).await
+}
+
+/// Attaches the trusted folder `path` to the window's project as a workspace member.
+#[command(trust = always, desktop_body = async)]
+pub async fn workspace_attach(host: &Arc<Host>, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
+    let (h, window) = (host.clone(), window.to_owned());
+    host.blocking(move || attach_workspace(&h, &window, &path)).await
+}
+
 ide_command::domain!(
     project:
     active_tasks,
@@ -649,4 +714,8 @@ ide_command::domain!(
     settings_get_global,
     settings_removed_theme,
     settings_set,
+    workspace_attach,
+    workspace_create,
+    workspace_discover_projects,
+    workspace_update,
 );

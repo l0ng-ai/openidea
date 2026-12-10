@@ -360,6 +360,7 @@ impl LspManager {
             return;
         }
         d.version += 1;
+        d.symbols = None;
         Arc::make_mut(&mut d.text).set(text);
         for a in &d.servers {
             let Some(run) = a.server.running() else { continue };

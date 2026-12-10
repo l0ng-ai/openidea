@@ -12,13 +12,14 @@ use std::pin::Pin;
 use std::process::{Command, Stdio};
 
 /// Allowed in Restricted Mode and not swept: none of them starts git for the project.
-const NOT_THE_PROJECT_REPOSITORY: [&str; 10] = [
-    "vcs_clone",        // clones a URL the user gives into a new folder
-    "svn_checkout",     // checks a URL the user gives out into a new folder
-    "svn_version",      // the version of svn on PATH, run in a temporary folder
-    "vcs_diff_hunks",   // compares two texts
-    "vcs_detected_git", // looks for the git executable
-    "vcs_shelves",      // the shelf and the changelists are files of the IDE
+const NOT_THE_PROJECT_REPOSITORY: [&str; 11] = [
+    "vcs_clone",            // clones a URL the user gives into a new folder
+    "vcs_clone_background", // moves a running clone or checkout to the background
+    "svn_checkout",         // checks a URL the user gives out into a new folder
+    "svn_version",          // the version of svn on PATH, run in a temporary folder
+    "vcs_diff_hunks",       // compares two texts
+    "vcs_detected_git",     // looks for the git executable
+    "vcs_shelves",          // the shelf and the changelists are files of the IDE
     "vcs_shelf_patch",
     "vcs_changelists_load",
     "vcs_write_patch", // writes a patch the UI already holds
