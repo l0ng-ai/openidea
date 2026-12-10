@@ -1627,9 +1627,14 @@ impl vcs::Host for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&project)?.root.clone();
-        Ok(self
-            .host
-            .vcs_status(&root)
+        // A full working-tree status takes seconds in a large repository, and the plugin can't
+        // make it cheaper: that time doesn't count against the call's wall-clock budget.
+        let started = Instant::now();
+        let status = self.host.vcs_status(&root);
+        let waited = started.elapsed();
+        self.deadline += waited;
+        self.call_started += waited;
+        Ok(status
             .map(|s| {
                 s.map(|s| vcs::RepositoryStatus {
                     root: s.root,
