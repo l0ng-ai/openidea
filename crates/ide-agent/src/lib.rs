@@ -1643,19 +1643,20 @@ impl AgentManager {
         let states = match holder {
             Some(holder) => holder.skill_states().await,
             None => {
-                let (policy, root, plug_policy) = {
+                let (skills_hook, plugins_hook, root, home) = {
                     let shared = &self.shared;
-                    let policy = shared.skills_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
-                    let plug_policy = shared.plugins_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
-                    (policy, shared.paths.project_root.clone(), plug_policy)
+                    (
+                        shared.skills_policy_hook.read().clone(),
+                        shared.plugins_policy_hook.read().clone(),
+                        shared.paths.project_root.clone(),
+                        shared.paths.home_dir.clone(),
+                    )
                 };
-                let roots = if policy.workspace_roots.is_empty() { vec![root] } else { policy.workspace_roots };
-                let plugin_dirs = policy.plugin_dirs;
-                let indexed_skill_files = policy.indexed_skill_files;
-                let home = self.shared.paths.home_dir.clone();
                 let cmd_provider = base_id.clone();
                 blocking(move || {
-                    let mut p_pol = plug_policy;
+                    let policy = skills_hook.as_ref().map(|hook| hook()).unwrap_or_default();
+                    let mut p_pol = plugins_hook.as_ref().map(|hook| hook()).unwrap_or_default();
+                    let roots = if policy.workspace_roots.is_empty() { vec![root] } else { policy.workspace_roots };
                     if p_pol.workspace_roots.is_empty() {
                         p_pol.workspace_roots = roots.clone();
                     }
@@ -1666,9 +1667,9 @@ impl AgentManager {
                         skills::discover_skills_with_indexed_files(
                             &roots,
                             home.as_deref(),
-                            &plugin_dirs,
+                            &policy.plugin_dirs,
                             &projected,
-                            &indexed_skill_files,
+                            &policy.indexed_skill_files,
                         ),
                         None,
                         &policy.workspace,
@@ -4355,22 +4356,23 @@ impl Task {
     /// The skills offered in this project: every discovery resolved against the policies
     /// and the task's overrides.
     async fn skill_states(&self) -> Vec<AgentSkillState> {
-        let (policy, overrides, home, roots) = {
+        let (skills_hook, overrides, task_root, project_root, home) = {
             let shared = &self.shared;
-            let policy = shared.skills_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+            let skills_hook = shared.skills_policy_hook.read().clone();
             let (overrides, task_root) = {
                 let s = self.state.lock();
                 (s.task.skill_overrides.clone(), s.task.project_root.as_ref().map(|p| p.0.clone()))
             };
+            (skills_hook, overrides, task_root, shared.paths.project_root.clone(), shared.paths.home_dir.clone())
+        };
+        blocking(move || {
+            let policy = skills_hook.as_ref().map(|hook| hook()).unwrap_or_default();
             let mut roots = Vec::new();
             if let Some(tr) = task_root {
                 roots.push(tr);
             }
             roots.extend(policy.workspace_roots.iter().cloned());
-            roots.push(shared.paths.project_root.clone());
-            (policy, overrides, shared.paths.home_dir.clone(), roots)
-        };
-        blocking(move || {
+            roots.push(project_root);
             Ok(skills::resolve(
                 skills::discover_skills_with_indexed_files(
                     &roots,

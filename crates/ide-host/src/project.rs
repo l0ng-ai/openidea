@@ -837,8 +837,10 @@ impl Host {
                     }
                     let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
                     forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &batch.ignored, &vcs].concat());
-                    if git_dirs || !vcs.is_empty() {
+                    if git_dirs {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
+                    } else if !vcs.is_empty() {
+                        emit_vcs_changed(&sink, &root, repos.read().all(), &vcs);
                     }
                     // A working copy appeared below the project (a checkout made inside it, a
                     // folder moved in) or one went: its marker is the signal, as `.git` is above.
@@ -3613,17 +3615,125 @@ fn git_metadata_watch(
 ) -> Option<Arc<ide_vcs::MetadataWatch>> {
     let (root, sink, repos) = (root.to_path_buf(), sink.clone(), Arc::downgrade(repos));
     ide_vcs::MetadataWatch::new(move |paths| {
-        if let Some(repos) = repos.upgrade() {
-            let paths: Vec<PathBuf> = paths.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
-            forget_blames(repos.read().all(), &paths);
+        let changed: Vec<PathBuf> = paths.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+        if changed.is_empty() {
+            return;
         }
-        if paths.iter().any(|p| vcs_path_changed(p)) {
+        if let Some(repos) = repos.upgrade() {
+            let guard = repos.read();
+            forget_blames(guard.all(), &changed);
+            emit_vcs_changed(&sink, &root, guard.all(), &changed);
+        } else {
             sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
         }
     })
     .map(Arc::new)
     .map_err(|e| tracing::warn!("{}", e.message))
     .ok()
+}
+
+/// Emits one `VcsChanged` per repository affected by `paths`, falling back to `project_root`
+/// when a changed path cannot be attributed to a known repository.
+fn emit_vcs_changed(sink: &SharedSink, project_root: &Path, repos: &[Arc<Repo>], paths: &[PathBuf]) {
+    match affected_repo_roots(repos, paths) {
+        Some(roots) if !roots.is_empty() => {
+            for repo_root in roots {
+                sink.emit(IdeEvent::VcsChanged { root: repo_root.into() });
+            }
+        }
+        _ => sink.emit(IdeEvent::VcsChanged { root: project_root.to_path_buf().into() }),
+    }
+}
+
+/// Resolves VCS metadata paths to the affected repository root(s). A path inside a linked
+/// worktree's own `git_dir` (e.g. `.git/worktrees/<id>/index`) attributes only to that worktree,
+/// whereas a path in a shared `common_dir` (e.g. `refs/`, `packed-refs`) attributes to every
+/// repository sharing that `common_dir`. Returns `None` if any path matches no known repository.
+fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    if repos.is_empty() || paths.is_empty() {
+        return None;
+    }
+    let meta: Vec<(&Path, Option<[PathBuf; 2]>)> = repos.iter().map(|r| (r.root(), r.metadata_dirs().ok())).collect();
+    let mut matched: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |root: &Path| {
+        if !matched.iter().any(|r| r == root) {
+            matched.push(root.to_path_buf());
+        }
+    };
+    for path in paths {
+        // Prefer the most specific `git_dir` match first so `.git/worktrees/<id>/...` maps only
+        // to that linked worktree rather than the main repository whose `git_dir` is `.git`.
+        let best_git_dir = meta
+            .iter()
+            .filter_map(|(root, dirs)| {
+                let git_dir = &dirs.as_ref()?[0];
+                path.starts_with(git_dir).then_some((*root, git_dir.as_os_str().len()))
+            })
+            .max_by_key(|(_, len)| *len);
+        // Check whether `path` sits inside any repository's shared `common_dir` outside another
+        // worktree's private `git_dir` (e.g. `refs/heads/*`, `packed-refs`, `config`).
+        let specific_worktree = meta.iter().any(|(_, dirs)| {
+            let Some([git_dir, common_dir]) = dirs else { return false };
+            git_dir != common_dir && path.starts_with(git_dir)
+        });
+        let mut hit = false;
+        if specific_worktree {
+            if let Some((root, _)) = best_git_dir {
+                push_unique(root);
+                hit = true;
+            }
+        } else {
+            // Check shared `common_dir` matches first (e.g. refs updated for main + linked worktrees).
+            let common_len = meta
+                .iter()
+                .filter_map(|(_, dirs)| {
+                    let common_dir = &dirs.as_ref()?[1];
+                    path.starts_with(common_dir).then_some(common_dir.as_os_str().len())
+                })
+                .max();
+            if let Some(best_len) = common_len {
+                // Only treat as shared common_dir when it is at least as specific as best_git_dir
+                // and not a repo-local file (like main's own `index` or `HEAD`).
+                let local_only = matches!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some(
+                        "index"
+                            | "HEAD"
+                            | "MERGE_HEAD"
+                            | "CHERRY_PICK_HEAD"
+                            | "REVERT_HEAD"
+                            | "ORIG_HEAD"
+                            | "FETCH_HEAD"
+                    )
+                );
+                if local_only {
+                    if let Some((root, _)) = best_git_dir {
+                        push_unique(root);
+                        hit = true;
+                    }
+                } else {
+                    for (root, dirs) in &meta {
+                        if let Some([_, common_dir]) = dirs
+                            && common_dir.as_os_str().len() == best_len
+                            && path.starts_with(common_dir)
+                        {
+                            push_unique(root);
+                            hit = true;
+                        }
+                    }
+                }
+            } else if let Some((root, _)) = best_git_dir {
+                push_unique(root);
+                hit = true;
+            }
+        }
+        if !hit {
+            let innermost =
+                repos.iter().map(|r| r.root()).filter(|r| path.starts_with(r)).max_by_key(|r| r.as_os_str().len());
+            push_unique(innermost?);
+        }
+    }
+    Some(matched)
 }
 
 /// Drops the kept revision blames (Annotate, inline blame) that `changed` makes stale; the IDE's
@@ -4278,6 +4388,44 @@ mod external_git_metadata_tests {
             assert!(*seen.lock() > 0, "no VcsChanged for a commit in {}", repo.display());
             host.close_project("main");
         }
+    }
+
+    #[test]
+    fn affected_repo_roots_scopes_multi_repo_and_worktree_metadata_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let repo_a = base.join("repo-a");
+        let repo_b = base.join("repo-b");
+        let wt_a = base.join("wt-a");
+        for dir in [&repo_a, &repo_b] {
+            std::fs::create_dir_all(dir).unwrap();
+            git(dir, &["init", "-q", "-b", "main"]);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        }
+        git(&repo_a, &["worktree", "add", "-q", "-b", "topic", wt_a.to_str().unwrap()]);
+
+        let repos: Vec<Arc<ide_vcs::Repo>> = [&repo_a, &repo_b, &wt_a]
+            .into_iter()
+            .map(|p| Arc::new(ide_vcs::Repo::discover(p).unwrap().unwrap()))
+            .collect();
+        let [a_git, a_common] = repos[0].metadata_dirs().unwrap();
+        let [b_git, _] = repos[1].metadata_dirs().unwrap();
+        let [wt_git, _] = repos[2].metadata_dirs().unwrap();
+
+        // A change in repo-b's index attributes only to repo-b.
+        assert_eq!(super::affected_repo_roots(&repos, &[b_git.join("index")]), Some(vec![repo_b.clone()]));
+        // A change in wt-a's own git_dir attributes only to wt-a, not repo-a.
+        assert_eq!(super::affected_repo_roots(&repos, &[wt_git.join("index")]), Some(vec![wt_a.clone()]));
+        // A change in repo-a's own HEAD attributes only to repo-a, not wt-a.
+        assert_eq!(super::affected_repo_roots(&repos, &[a_git.join("HEAD")]), Some(vec![repo_a.clone()]));
+        // A shared ref update in common_dir attributes to both repo-a and wt-a, not repo-b.
+        let mut shared = super::affected_repo_roots(&repos, &[a_common.join("refs/heads/main")]).unwrap();
+        shared.sort();
+        let mut expected = vec![repo_a.clone(), wt_a.clone()];
+        expected.sort();
+        assert_eq!(shared, expected);
+        // An unmatched path falls back to None (project-wide refresh).
+        assert_eq!(super::affected_repo_roots(&repos, &[base.join("unrelated/.git/index")]), None);
     }
 }
 
