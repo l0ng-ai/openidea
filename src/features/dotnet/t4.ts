@@ -5,7 +5,6 @@
  */
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
-import { basename, dirname } from "@/platform/project";
 import { maybeEditorService } from "@/workbench/contributions";
 
 export const T4_TOOL = "t4";
@@ -19,8 +18,8 @@ export function t4OutputPath(template: string, text: string): string {
   let extension = directive?.[2]?.trim() ?? "";
   if (!extension) extension = ".txt";
   else if (!extension.startsWith(".")) extension = `.${extension}`;
-  const name = basename(template);
-  return `${dirname(template)}/${name.slice(0, name.length - ".tt".length)}${extension}`;
+  // `dotnet-t4` ignores the directive's `file="…"`, so only the extension moves the output.
+  return template.slice(0, -".tt".length) + extension;
 }
 
 /** Whether `t4` still has to be installed; the IDE then offers it (it asks before installing). */

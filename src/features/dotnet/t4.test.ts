@@ -15,6 +15,15 @@ describe("t4OutputPath", () => {
     expect(t4OutputPath("/p/Model.tt", '<#@ output extension="" #>')).toBe("/p/Model.txt");
   });
 
+  it("ignores the file attribute, as dotnet-t4 does", () => {
+    expect(t4OutputPath("/p/Model.tt", '<#@ output file="Generated/Order.cs" #>')).toBe("/p/Model.txt");
+  });
+
+  it("stays next to the template at the filesystem root and with Windows separators", () => {
+    expect(t4OutputPath("/Model.tt", "")).toBe("/Model.txt");
+    expect(t4OutputPath("C:\\p\\Model.tt", "")).toBe("C:\\p\\Model.txt");
+  });
+
   it("keeps dots in the template name", () => {
     expect(t4OutputPath("/p/A.B.tt", '<#@ output extension=".sql" #>')).toBe("/p/A.B.sql");
   });
