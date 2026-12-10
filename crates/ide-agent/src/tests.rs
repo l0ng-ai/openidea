@@ -87,6 +87,8 @@ struct FakeAgent {
     aside: Arc<Mutex<Vec<(String, Value)>>>,
     /// How far a test let a scenario that waits for it go on.
     go: AtomicU32,
+    /// Answers `session/list` with these (and advertises it) when not empty.
+    listed: Vec<Value>,
 }
 
 impl FakeAgent {
@@ -335,10 +337,16 @@ impl Handler for FakeAgent {
                     return Ok(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
                         "_meta": {"steering": {"supported": true}}}));
                 }
-                Ok(
-                    json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load, "mcpCapabilities": { "http": self.mcp_http },
-                    "sessionCapabilities": {"fork": {}}, "_meta": {"openidea": {"rollback": true, "steer": true, "backgroundTasks": true}}}}),
-                )
+                let mut reply = json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load, "mcpCapabilities": { "http": self.mcp_http },
+                    "sessionCapabilities": {"fork": {}}, "_meta": {"openidea": {"rollback": true, "steer": true, "backgroundTasks": true}}}});
+                if !self.listed.is_empty() {
+                    reply["agentCapabilities"]["sessionCapabilities"]["list"] = json!({});
+                }
+                Ok(reply)
+            }
+            "session/list" if !self.listed.is_empty() => {
+                self.calls.lock().push(format!("session/list {}", params["cwd"].as_str().unwrap_or_default()));
+                Ok(json!({ "sessions": self.listed }))
             }
             "session/new" => {
                 if self.hold_session_new.load(Ordering::Acquire) {
@@ -9654,4 +9662,41 @@ async fn moving_a_working_member_ends_its_turn_before_its_commits_come_here() {
     let posts = mgr.swarm(&swarm).unwrap().posts;
     assert!(posts.iter().any(|p| p.text.starts_with("@api You now run on this computer")));
     assert_eq!(silent(&mgr), 1, "{posts:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_string_lossy().into_owned();
+    let agent = Arc::new(FakeAgent {
+        listed: vec![
+            json!({"sessionId": "p1", "cwd": root, "title": "Fix the lexer", "updatedAt": "2026-12-09T09:41:58.977Z"}),
+            json!({"sessionId": "p2", "cwd": tmp.path().join("sub").to_string_lossy()}),
+            json!({"sessionId": "p3", "cwd": "/elsewhere"}),
+        ],
+        ..Default::default()
+    });
+    let missing = tmp.path().join("missing-gemini");
+    provider::set_builtin_command(&tmp.path().join("agents"), None, "gemini", Some(&missing.to_string_lossy()))
+        .unwrap();
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.providers();
+    // Not installed: the agent is asked once this project has probed it.
+    assert!(mgr.listed_sessions().await.iter().all(|s| s.provider != "gemini"));
+    mgr.probe("gemini", false).await.unwrap();
+    let listed: Vec<_> = mgr.listed_sessions().await.into_iter().filter(|s| s.provider == "gemini").collect();
+    let shown: Vec<_> = listed.iter().map(|s| (s.session_id.as_str(), s.title.as_str(), s.forkable)).collect();
+    assert_eq!(shown, [("p1", "Fix the lexer", false), ("p2", "p2", false)]);
+    assert_eq!(listed[0].updated_ms, 1_796_809_318_977.0);
+    assert!(agent.calls.lock().contains(&format!("session/list {root}")));
+
+    let task = mgr.import_session("gemini", "p1").unwrap();
+    assert_eq!(task.title, "Fix the lexer");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !agent.calls.lock().iter().any(|c| c == "session/load") && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "importing loads the session");
+    assert!(mgr.listed_sessions().await.iter().all(|s| s.session_id != "p1"), "an imported session is not listed");
+    assert!(mgr.import_session("gemini", "p3").is_err());
 }
