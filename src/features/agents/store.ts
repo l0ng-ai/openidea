@@ -378,6 +378,53 @@ function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: 
   });
 }
 
+// Restores for sends still waiting for their acknowledgement; a disconnect runs them.
+const pendingRestores = new Set<() => void>();
+
+/**
+ * Clears the submitted composer before its acknowledgement arrives, so the prompt leaves the
+ * input at once even over a slow (remote) connection. `restore` puts it back (above anything
+ * typed meanwhile) when the send fails or the connection changes; `settle` keeps it cleared.
+ */
+function takeSubmittedComposer(key: string, submitted: ComposerDraft) {
+  const before = useAgents.getState();
+  if (before.composers.get(key) !== submitted) return { restore: () => {}, settle: () => {} };
+  const queuedEdit = before.queuedEdits.get(key);
+  clearSubmittedComposer(key, submitted, generation);
+  const replacement = useAgents.getState().composers.get(key);
+  let done = false;
+  const settle = () => {
+    done = true;
+    pendingRestores.delete(restore);
+  };
+  const restore = () => {
+    if (done) return;
+    settle();
+    useAgents.setState((s) => {
+      const current = s.composers.get(key);
+      if (!current) return s;
+      const restored =
+        current === replacement
+          ? submitted
+          : {
+              ...current,
+              ...prependImagePrompt(current, submitted),
+              files: [
+                ...submitted.files,
+                ...current.files.filter((f) => !submitted.files.some((g) => g.path === f.path)),
+              ],
+            };
+      const composers = new Map(s.composers).set(key, restored);
+      saveComposerDraftsImmediate(composers);
+      const queuedEdits =
+        queuedEdit && !s.queuedEdits.has(key) ? new Map(s.queuedEdits).set(key, queuedEdit) : s.queuedEdits;
+      return { composers, queuedEdits };
+    });
+  };
+  pendingRestores.add(restore);
+  return { restore, settle };
+}
+
 /** Session tabs on screen; a task can be shown in more than one split. */
 const visible = new Map<string, number>();
 const windowFocused = () => document.visibilityState !== "hidden" && document.hasFocus();
@@ -574,6 +621,7 @@ async function refreshProviderModels(
 /** Subscribes this window to the project's agents (again after the project changed). */
 export async function connect(): Promise<void> {
   if (!isTauri()) return;
+  for (const restore of [...pendingRestores]) restore();
   const gen = ++generation;
   clearChangeRefreshes();
   const channel = new Channel<AgentEvent>();
@@ -830,6 +878,7 @@ export function releaseClosedTaskCache(taskId: string) {
 }
 
 export function disconnect() {
+  for (const restore of [...pendingRestores]) restore();
   generation++;
   arrivedWhileLoading.clear();
   modelFlights.clear();
@@ -2112,14 +2161,17 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   const started = generation;
   const prompt = promptOf(task, composer);
   const clearPreview = previewSubmittedPrompt(task, prompt);
+  const taken = takeSubmittedComposer(task, composer);
   try {
     await call(commands.agentPrompt(task, prompt, now));
   } catch (error) {
     clearPreview?.();
+    taken.restore();
     throw error;
   }
+  if (generation !== started) return taken.restore();
+  taken.settle();
   submittedDrafts.set(task, { draft: composer, prompt });
-  clearSubmittedComposer(task, composer, started);
 }
 
 /** Moves the caret to the end of composer `key`. */
