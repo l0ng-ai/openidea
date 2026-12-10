@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import styles from "../Session.module.css";
 import { revealRowsAt } from "./Stream";
@@ -33,5 +35,27 @@ describe("revealRowsAt", () => {
     const { el, rows } = stream(40, 1850);
     revealRowsAt(el, el.scrollHeight);
     expect(rows.some((row) => row.hasAttribute("data-near"))).toBe(false);
+  });
+});
+
+function rule(css: string, selector: string): string {
+  const escaped = selector.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const declarations = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`))?.[1];
+  if (declarations === undefined) throw new Error(`No rule with selector '${selector}' in Session.module.css`);
+  return declarations;
+}
+
+describe("off-screen session row layers", () => {
+  const css = readFileSync(resolve(import.meta.dirname, "../Session.module.css"), "utf8");
+
+  it("keeps newly mounted, near-view, and non-row stream children on their own layer", () => {
+    expect(rule(css, ".stream > *")).toMatch(/will-change:\s*transform\s*;/);
+  });
+
+  it("drops will-change on skipped off-screen rows and restores it when selection keeps them visible", () => {
+    expect(rule(css, ".conversationRow[data-measured]:not([data-near])")).toMatch(/content-visibility:\s*auto\s*;/);
+    expect(rule(css, ".conversationRow[data-measured]:not([data-near])")).toMatch(/will-change:\s*auto\s*;/);
+    expect(rule(css, ".conversationRow[data-measured][data-selection]")).toMatch(/content-visibility:\s*visible\s*;/);
+    expect(rule(css, ".conversationRow[data-measured][data-selection]")).toMatch(/will-change:\s*transform\s*;/);
   });
 });

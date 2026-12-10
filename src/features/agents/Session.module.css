@@ -217,23 +217,28 @@
   max-width: 100%;
   margin-inline: auto;
   box-sizing: border-box;
-  /* Each row paints into its own layer, leaving the stream's scrolled contents empty. WebKit
-     never frees that layer's surfaces when its height keeps crossing 2048px (turns fold and
-     unfold below the limit while a reply streams), and the app process grows by ~1 GB per
-     40 crossings. */
+  /* Each visible or newly mounted child paints into its own layer, leaving the stream's
+     scrolled contents empty. WebKit never frees that layer's surfaces when its height keeps
+     crossing 2048px (turns fold and unfold below the limit while a reply streams), and the
+     app process grows by ~1 GB per 40 crossings (#4057). */
   will-change: transform;
 }
 .conversationRow {
   min-width: 0;
   contain-intrinsic-size: auto var(--row-height, 120px);
 }
-/* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
+/* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`).
+   Release its compositing layer while skipped so long conversations don't keep hundreds of
+   off-screen CoreAnimation layers alive, while newly mounted rows, near-view rows and non-row
+   children (`WorkingRow`, `EmptyState`, spinner) keep their layers from `.stream > *`. */
 .conversationRow[data-measured]:not([data-near]) {
   content-visibility: auto;
+  will-change: auto;
 }
 /* WebKit leaves a stale selection highlight on rows that skipped rendering (`useOffscreenRows`). */
 .conversationRow[data-measured][data-selection] {
   content-visibility: visible;
+  will-change: transform;
 }
 /* Keep turns distinct and the work within a turn close to its author. Not `* + *`: a
    universal adjacent-sibling rule makes Chromium restyle whole sibling subtrees on every
