@@ -69,6 +69,40 @@ pub fn agent_subscribe(
     Ok(list)
 }
 
+/// The initial task snapshot contains repeated provider configuration across sessions.
+#[command(trust = always)]
+pub async fn agent_subscribe_mobile(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    on_event: Channel<AgentEvent>,
+    subscriber: String,
+) -> IdeResult<String> {
+    let host = host.clone();
+    let window = window.to_owned();
+    blocking(move || {
+        let mut tasks = agent_subscribe(&host, &window, on_event, subscriber)?;
+        // The same slash-command descriptions recur across sessions, farther apart than
+        // gzip's history window. Send each distinct command once, preserving task order.
+        let mut commands = Vec::new();
+        let mut by_value = std::collections::HashMap::new();
+        let mut indices = Vec::with_capacity(tasks.len());
+        for task in &mut tasks {
+            let mut row = Vec::with_capacity(task.commands.len());
+            for command in std::mem::take(&mut task.commands) {
+                let key = serde_json::to_string(&command).map_err(std::io::Error::other)?;
+                let index = by_value.entry(key).or_insert_with(|| {
+                    commands.push(command);
+                    commands.len() - 1
+                });
+                row.push(*index);
+            }
+            indices.push(row);
+        }
+        gzip_json(&(tasks, commands, indices))
+    })
+    .await
+}
+
 /// What `subscriber` of `window` is subscribed as: the windows of a shared project, a phone's
 /// among them, may each name themselves `main`.
 fn subscriber_key(host: &Host, window: &str, subscriber: &str) -> String {
@@ -532,9 +566,6 @@ pub async fn agent_entries_mobile(
 }
 
 fn mobile_conversation(entries: &[AgentEntry], recent: bool) -> IdeResult<MobileConversation> {
-    use base64::Engine as _;
-    use flate2::{Compression, write::GzEncoder};
-
     if recent && entries.len() > 32 {
         let mut preview: Vec<_> = entries
             .iter()
@@ -563,14 +594,20 @@ fn mobile_conversation(entries: &[AgentEntry], recent: bool) -> IdeResult<Mobile
         }
     }
 
+    gzip_json(entries).map(MobileConversation::Gzip)
+}
+
+fn gzip_json(value: &(impl serde::Serialize + ?Sized)) -> IdeResult<String> {
+    use base64::Engine as _;
+    use flate2::{Compression, write::GzEncoder};
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     {
         use std::io::Write as _;
         let mut buffer = std::io::BufWriter::new(&mut encoder);
-        serde_json::to_writer(&mut buffer, entries).map_err(std::io::Error::other)?;
+        serde_json::to_writer(&mut buffer, value).map_err(std::io::Error::other)?;
         buffer.flush()?;
     }
-    Ok(MobileConversation::Gzip(base64::engine::general_purpose::STANDARD.encode(encoder.finish()?)))
+    Ok(base64::engine::general_purpose::STANDARD.encode(encoder.finish()?))
 }
 
 /// Sessions of the project on this machine that no task holds yet, newest first.
@@ -3286,6 +3323,7 @@ ide_command::domain!(
     agent_skills_set_mode,
     agent_stop_background,
     agent_subscribe,
+    agent_subscribe_mobile,
     agent_swarm_available,
     agent_swarm_get,
     agent_swarm_list,

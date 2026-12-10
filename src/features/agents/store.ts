@@ -572,6 +572,24 @@ async function refreshProviderModels(
   }
 }
 
+async function subscribeTasks(channel: Channel<AgentEvent>) {
+  if (phoneServes("agent_subscribe_mobile") && typeof DecompressionStream !== "undefined") {
+    try {
+      const snapshot = await call(commands.agentSubscribeMobile(channel, windowLabel()));
+      const [tasks, commandsByIndex, indices] =
+        await decodeSnapshot<[AgentTask[], AgentCommand[], number[][]]>(snapshot);
+      for (const [i, task] of tasks.entries()) task.commands = indices[i]!.map((id) => commandsByIndex[id]!);
+      return tasks;
+    } catch (error) {
+      if (
+        !(error instanceof Error && error.message.includes("command agent_subscribe_mobile is not available remotely"))
+      )
+        throw error;
+    }
+  }
+  return call(commands.agentSubscribe(channel, windowLabel()));
+}
+
 /** Subscribes this window to the project's agents (again after the project changed). */
 export async function connect(): Promise<void> {
   if (!isTauri()) return;
@@ -581,14 +599,9 @@ export async function connect(): Promise<void> {
   channel.onmessage = (e) => {
     if (gen === generation) onEvent(e);
   };
-  let tasks: AgentTask[], providers: AgentProvider[];
+  let tasks: AgentTask[];
   try {
-    [tasks, providers] = await Promise.all([
-      call(commands.agentSubscribe(channel, windowLabel())),
-      useProject.getState().project?.trusted === false
-        ? Promise.resolve([] as AgentProvider[])
-        : call(commands.agentProviders()),
-    ]);
+    tasks = await subscribeTasks(channel);
   } catch (e) {
     if (gen === generation)
       useAgents.setState({
@@ -621,10 +634,12 @@ export async function connect(): Promise<void> {
     changes: new Map(),
     groupedChanges: new Map(),
     turnChanges: new Map(),
-    providers,
+    providers: [],
     organizeRoot,
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
+  // The task list is usable while the host discovers installed providers.
+  const providersReady = useProject.getState().project?.trusted !== false ? refreshProviders() : undefined;
   notifyTabTitlesChanged();
   void loadSwarms();
   if (
@@ -656,6 +671,7 @@ export async function connect(): Promise<void> {
       // oxlint-disable-next-line no-await-in-loop -- closeInput takes a tabs-state snapshot and may await guarded/busy closes; parallel closes could stack prompts/evictions
       await editors.closeInput?.(t.input.key);
   }
+  await providersReady;
 }
 
 type EntryEvent = Extract<AgentEvent, { type: "entry" | "append" | "toolOutput" }>;
@@ -1010,6 +1026,14 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
   });
 }
 
+async function decodeSnapshot<T>(encoded: string): Promise<T> {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  const stream = new Response(bytes).body!.pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).json();
+}
+
 async function readConversation(
   task: string,
   subagent: string | null,
@@ -1023,11 +1047,7 @@ async function readConversation(
         history = await call(commands.agentEntriesMobile(task, subagent, false));
       }
       if (history.kind !== "gzip") throw new Error(tx("Unknown error"));
-      const binary = atob(history.data);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
-      const stream = new Response(bytes).body!.pipeThrough(new DecompressionStream("gzip"));
-      return (await new Response(stream).json()) as AgentEntry[];
+      return await decodeSnapshot<AgentEntry[]>(history.data);
     } catch (error) {
       // A newer desktop may forward this window to an older SSH backend.
       if (!(error instanceof Error && error.message.includes("command agent_entries_mobile is not available remotely")))

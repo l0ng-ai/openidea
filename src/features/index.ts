@@ -141,6 +141,63 @@ function activateAll(what: string, list: Array<[string, Activate]>): () => void 
   return () => disposers.reverse().forEach((d) => d());
 }
 
+/**
+ * What the phone's fixed pages (Agents, Editor, Git, Database) and its header need. The rest
+ * start when the user first reaches for them, so opening a project asks the desktop only for
+ * what is on screen.
+ */
+const PHONE_STARTUP = new Set([
+  "project-trust",
+  "editor",
+  "editor-lsp",
+  "app",
+  // The title's project popup, with Projects and Connections.
+  "welcome",
+  "search",
+  "vcs",
+  "settings",
+  "database",
+  "agents",
+]);
+
 export function activateFeatures(): () => void {
   return activateAll("feature", features);
+}
+
+/** Features of the tool windows people pin to the phone's bar, so a pinned one starts alone. */
+const TOOL_WINDOW_FEATURE: Readonly<Record<string, string>> = {
+  project: "project-tree",
+  run: "run",
+  debug: "debugger",
+  problems: "code-insight",
+  usages: "code-insight",
+  hierarchy: "code-insight",
+  todo: "todo",
+  build: "build",
+};
+
+/**
+ * The phone's features: the fixed pages' now. `start(toolWindow)` starts the feature of that
+ * tool window, or every other one when it is not known (More lists them all).
+ */
+export function activatePhoneFeatures(): { dispose: () => void; start: (toolWindow?: string) => void } {
+  const started = new Set(PHONE_STARTUP);
+  const disposers = [
+    activateAll(
+      "feature",
+      features.filter(([name]) => started.has(name)),
+    ),
+  ];
+  const startOnly = (names: (name: string) => boolean) => {
+    const list = features.filter(([name]) => !started.has(name) && names(name));
+    list.forEach(([name]) => started.add(name));
+    if (list.length) disposers.push(activateAll("feature", list));
+  };
+  return {
+    dispose: () => disposers.reverse().forEach((d) => d()),
+    start: (toolWindow) => {
+      const feature = toolWindow && TOOL_WINDOW_FEATURE[toolWindow];
+      startOnly(feature ? (name) => name === feature : () => true);
+    },
+  };
 }

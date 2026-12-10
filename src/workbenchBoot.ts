@@ -1,4 +1,4 @@
-import { activateFeatures } from "./features";
+import { activateFeatures, activatePhoneFeatures } from "./features";
 import { setLocale } from "./platform/i18n";
 import { isTauri } from "./platform/ipc";
 import { installKeyboardDispatcher } from "./platform/keymap";
@@ -7,8 +7,9 @@ import { mountWindowRoot } from "./windowBoot";
 import { activateWorkbench } from "./workbench/activate";
 import { installFullscreenEscapeGuard } from "./workbench/fullscreenEscape";
 import { Workbench } from "./workbench/Workbench";
+import { setDeferredFeatures } from "./workbench/mobile/deferredFeatures";
 
-export async function initializeWorkbenchWindow() {
+export async function initializeWorkbenchWindow(options: { phone?: boolean } = {}) {
   if (isTauri()) {
     try {
       if (!useProject.getState().settings) await loadSettings();
@@ -32,7 +33,8 @@ export async function initializeWorkbenchWindow() {
   }
   // Order matters: features (e.g. the terminal) install capture-phase key handlers
   // that must run before the global dispatcher.
-  activateFeatures();
+  if (options.phone) setDeferredFeatures(activatePhoneFeatures().start);
+  else activateFeatures();
   installKeyboardDispatcher();
   return Workbench;
 }

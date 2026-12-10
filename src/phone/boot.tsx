@@ -5,7 +5,7 @@ import { registerAction } from "@/platform/actions";
 import { closeProject, confirmLeaveProject, useProject } from "@/platform/project";
 import { onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { maybeEditorService } from "@/workbench/contributions";
-import { forgetPhoneProject } from "./project";
+import { closingPhoneProject, forgetPhoneProject } from "./project";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
 import { installAndroidSystemBars } from "./systemBars";
@@ -38,14 +38,15 @@ function PhoneApp() {
       icon: "remote",
       run: async () => {
         if (!(await confirmLeaveProject(false))) return;
-        try {
-          await closeProject();
-        } catch (error) {
-          maybeEditorService()?.cancelClose?.();
-          throw error;
-        }
+        // The list is already there; the desktop closes the project meanwhile.
         forgetPhoneProject();
         setPicking(true);
+        const close = closeProject().catch((error: unknown) => {
+          maybeEditorService()?.cancelClose?.();
+          console.warn("cannot close the project", error);
+        });
+        closingPhoneProject(close);
+        await close;
       },
     });
   }, []);
@@ -58,7 +59,7 @@ function PhoneApp() {
   const opened = async (project: ProjectInfo) => {
     useProject.setState({ project, settings: project.settings, lightEdit: false });
     startup.current ??= import("../workbenchBoot")
-      .then((m) => m.initializeWorkbenchWindow())
+      .then((m) => m.initializeWorkbenchWindow({ phone: true }))
       .catch((error) => {
         startup.current = null;
         throw error;
