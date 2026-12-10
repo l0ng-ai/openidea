@@ -6513,5 +6513,13 @@
   "RTT {0} ms": "RTT {0} ms",
   "Projects and Connections…": "Projects and Connections…",
   "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with. Saved after a successful fetch / pull / push when \"Remember for this host\" or \"Save passphrase\" was checked.": "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with. Saved after a successful fetch / pull / push when \"Remember for this host\" or \"Save passphrase\" was checked.",
-  "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically.": "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically."
+  "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically.": "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically.",
+  "A plugin package from openidea-plugin new: a command plugin, a color theme, an icon theme or a language.": "A plugin package from openidea-plugin new: a command plugin, a color theme, an icon theme or a language.",
+  "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin": "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin",
+  "Lowercase parts separated by dots, such as acme.tools.": "Lowercase parts separated by dots, such as acme.tools.",
+  "Plugin ID:": "Plugin ID:",
+  "Running openidea-plugin new": "Running openidea-plugin new",
+  "OpenIDEA Plugin": "OpenIDEA Plugin",
+  "Command plugin (Rust, WebAssembly)": "Command plugin (Rust, WebAssembly)",
+  "Icon theme": "Icon theme"
 }

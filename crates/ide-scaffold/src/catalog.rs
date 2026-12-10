@@ -68,6 +68,8 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "phoenix",
     "haskell",
     "html",
+    // IDE
+    "openidea-plugin",
 ];
 
 pub(crate) fn parse(id: &str, source: &str) -> Result<Def, String> {
