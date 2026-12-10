@@ -4,10 +4,10 @@
  * `ide-run`, `ide-remote` and the run feature.
  */
 import { usePluginRunTargets } from "@/platform/pluginRunTargets";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { call, commands, isTauri, type DockerConnection, type RemoteEntry } from "@/platform/ipc";
-import { useTx, tx } from "@/platform/i18n";
+import { call, commands, isTauri, type DockerConnection } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import {
   DEFAULT_RUN_TARGET,
@@ -15,175 +15,15 @@ import {
   type RunTargetKindValid,
   type RunTargetValid,
 } from "@/platform/remoteSettings";
-import { Button, Checkbox, Dialog, Icon, IconButton, Input, T, type SelectOption } from "@/ui";
+import { Button, Checkbox, IconButton, Input, T, type SelectOption } from "@/ui";
 import { Row, Section, Select } from "../components/Form";
 import { useSetting } from "../components/context";
+import { SshFolderDialog } from "../components/SshFolderDialog";
 import { SshConfigSelect, useSshConfigs } from "../components/SshConfigSelect";
 import { choosePath } from "@/platform/choosePath";
-import { composeServices, DEFAULT_COMPOSE_FILES, parentPath, relativeToRoot, splitList } from "./runTargetsPaths";
+import { composeServices, DEFAULT_COMPOSE_FILES, relativeToRoot, splitList } from "./runTargetsPaths";
 import styles from "./Workflow.module.css";
 import own from "./RunTargets.module.css";
-
-const UNKNOWN_HOST = /^Unknown SSH host key/;
-const NEEDS_SECRET = /^SSH (password|key passphrase) required|passphrase required|^cannot decrypt SSH key/;
-
-function RemoteFolderDialog({
-  sshConfig,
-  initial,
-  onClose,
-  onChoose,
-}: {
-  sshConfig: string;
-  initial: string;
-  onClose: () => void;
-  onChoose: (path: string) => void;
-}) {
-  const tx = useTx();
-  const [path, setPath] = useState(initial || "~");
-  const [pathText, setPathText] = useState(initial || "~");
-  const [entries, setEntries] = useState<RemoteEntry[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [secret, setSecret] = useState("");
-  // The listed folder; `path` may then switch to its absolute form without listing again.
-  const [request, setRequest] = useState(() => ({ path: initial || "~" }));
-
-  useEffect(() => {
-    let live = true;
-    call(commands.remoteList({ kind: "sftp", ssh: sshConfig }, request.path)).then(
-      (list) => {
-        if (!live) return;
-        setEntries(list.filter((e) => e.isDir).sort((a, b) => a.name.localeCompare(b.name)));
-        // `~` and relative paths become absolute once an entry tells where they are.
-        const absolute = list[0] ? parentPath(list[0].path) : null;
-        if (absolute && absolute !== request.path) {
-          setPath(absolute);
-          setPathText(absolute);
-        }
-      },
-      (e: unknown) => live && setError(e instanceof Error ? e.message : String(e)),
-    );
-    return () => {
-      live = false;
-    };
-  }, [sshConfig, request]);
-
-  const go = useCallback((next: string) => {
-    setEntries(null);
-    setError(null);
-    setSelected(null);
-    setPath(next);
-    setPathText(next);
-    setRequest({ path: next });
-  }, []);
-  const retry = () => go(path);
-  const trust = async () => {
-    try {
-      await call(commands.sshTrustHost(sshConfig));
-      retry();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-  const sendSecret = async () => {
-    await commands.sshSetSecret(sshConfig, secret, false);
-    setSecret("");
-    retry();
-  };
-  const parent = parentPath(path);
-  const chosen = selected ?? path;
-
-  return (
-    <Dialog
-      open
-      title="Select Folder on Target"
-      onClose={onClose}
-      width={520}
-      buttons={[
-        { label: "OK", role: "default", disabled: !!error, onClick: () => onChoose(chosen) },
-        { label: "Cancel", role: "cancel" },
-      ]}
-    >
-      <div className={own.browser}>
-        <div className={own.browserPath}>
-          <IconButton
-            icon="arrow-up"
-            size="small"
-            title="Parent Folder"
-            disabled={!parent}
-            onClick={() => parent && go(parent)}
-          />
-          <Input
-            mono
-            className={own.pathInput}
-            aria-label="Remote path"
-            value={pathText}
-            onChange={(e) => setPathText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && pathText.trim()) {
-                e.preventDefault();
-                go(pathText.trim());
-              }
-            }}
-          />
-          <IconButton icon="refresh" size="small" title="Refresh" onClick={retry} />
-        </div>
-        <div className={own.browserList} role="listbox" aria-label={tx("Remote folders")}>
-          {error ? (
-            <div className={own.browserError} role="alert">
-              <span>{error}</span>
-              {UNKNOWN_HOST.test(error) && (
-                <span>
-                  <Button size="small" onClick={() => void trust()}>
-                    Trust Host
-                  </Button>
-                </span>
-              )}
-              {NEEDS_SECRET.test(error) && (
-                <span className={own.browserAuth}>
-                  <Input
-                    type="password"
-                    aria-label="Password or passphrase"
-                    placeholder={tx("Password or passphrase")}
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && void sendSecret()}
-                  />
-                  <Button size="small" onClick={() => void sendSecret()}>
-                    Connect
-                  </Button>
-                </span>
-              )}
-            </div>
-          ) : entries === null ? (
-            <div className={own.browserStatus}>
-              <T>Loading…</T>
-            </div>
-          ) : entries.length === 0 ? (
-            <div className={own.browserStatus}>
-              <T>No subfolders</T>
-            </div>
-          ) : (
-            entries.map((e) => (
-              <button
-                key={e.path}
-                type="button"
-                role="option"
-                aria-selected={selected === e.path}
-                className={clsx(own.browserRow, selected === e.path && own.browserRowSelected)}
-                onClick={() => setSelected(e.path)}
-                onDoubleClick={() => go(e.path)}
-              >
-                <Icon name="folder" size={14} />
-                <span>{e.name}</span>
-              </button>
-            ))
-          )}
-        </div>
-      </div>
-    </Dialog>
-  );
-}
 
 function TextField({
   label,
@@ -236,7 +76,7 @@ function ProjectFolderField({ target, onChange }: { target: RunTargetValid; onCh
         </Button>
       </span>
       {browsing && (
-        <RemoteFolderDialog
+        <SshFolderDialog
           sshConfig={target.sshConfig}
           initial={target.projectRoot || "~"}
           onClose={() => setBrowsing(false)}

@@ -10,7 +10,7 @@ import { useTx } from "@/platform/i18n";
 import { Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import {
   isContextOption,
   isUncategorizedBooleanOption,

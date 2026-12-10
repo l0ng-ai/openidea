@@ -71,7 +71,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.22";
+pub const API_VERSION: &str = "1.23";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -275,6 +275,33 @@ pub trait HostApi: Send + Sync {
     fn build_sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<crate::SdkInfo>, HostError>;
     /// Project Structure › Artifacts definitions of `root` (API 1.21).
     fn build_artifacts(&self, root: &Path) -> Result<Vec<crate::ArtifactInfo>, HostError>;
+    /// Maven modules of `root`, from POMs and last sync (API 1.23).
+    fn build_maven_projects(&self, _root: &Path) -> Result<Vec<crate::MavenProjectInfo>, HostError> {
+        Err(HostError::Failed("Maven project inspection is unavailable on this host".into()))
+    }
+    /// Full Maven dependency tree for `pom` under `root` (API 1.23).
+    fn build_maven_dependencies(&self, _root: &Path, _pom: &str) -> Result<Vec<crate::MavenDependencyNode>, HostError> {
+        Err(HostError::Failed("Maven dependency inspection is unavailable on this host".into()))
+    }
+    /// Triggers a Maven reload/sync in the invoking window (API 1.23).
+    fn build_reload_maven(
+        &self,
+        _client: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::Failed("Maven reload is unavailable on this host".into()))
+    }
+    /// Runs, debugs, or saves a Maven goal configuration in the invoking window (API 1.23).
+    fn build_run_maven(
+        &self,
+        _client: &str,
+        _request: crate::MavenRunRequest,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::Failed("Maven execution is unavailable on this host".into()))
+    }
     /// Stdio argv only; no URL or bearer token.
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>>;
     /// What other plugins contributed to `point`, as (plugin id, JSON). Only the
@@ -1299,6 +1326,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::ProjectTreeExpanded(paths) => wit_events::Event::Other(wit_types::Extension {
             kind: "project-tree-expanded".into(),
             data: serde_json::to_string(&paths).expect("paths serialize"),
+        }),
+        WorkbenchEvent::BuildSynced { tool, ok } => wit_events::Event::Other(wit_types::Extension {
+            kind: "build-synced".into(),
+            data: serde_json::json!({ "tool": tool, "ok": ok }).to_string(),
         }),
         WorkbenchEvent::Scheduled => wit_events::Event::Scheduled,
         WorkbenchEvent::Timer(id) => wit_events::Event::Other(wit_types::Extension {
@@ -3598,13 +3629,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.22.0" (instance $types
+            (import "openidea:plugin/types@1.23.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.22.0" (instance
+            (import "openidea:plugin/views@1.23.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

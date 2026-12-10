@@ -55,7 +55,11 @@ vi.mock("@/editor/api", async (importOriginal) => ({
 import { DiffEditor, mapLine } from "../DiffEditor";
 import { diffWordPieces } from "../cm";
 import { DiffEditorTab } from "../diff-editor-tab";
-import { diffInput, withChain, type DiffData } from "../diffInput";
+import { changeTreeDiffData, diffInput, withChain, type DiffData } from "../diffInput";
+import { buildChangeTree, changeFileNodes } from "../changes";
+import { chainTree } from "../DiffFilesPopup";
+import { useCommit } from "../commitStore";
+import type { FileStatus } from "@/bindings";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { useProject } from "@/platform/project";
 import { useVcs } from "../store";
@@ -588,16 +592,17 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
   });
 
   it("lists the change set's files under the files counter, as IntelliJ's diff window does", async () => {
+    useVcs.setState({ root: "/p", roots: ["/p"] });
     render(<DiffEditor input={chained(0)} />);
     fireEvent.click(screen.getByRole("button", { name: "1/3 files" }));
     const popup = await screen.findByRole("dialog", { name: "Changed files" });
     const tree = within(popup).getByRole("tree", { name: "Changed files" });
-    // Grouped by folder (all three share /p), the shown file selected.
+    // Directly under the project's root, the shown file selected.
     expect(
       within(tree)
         .getAllByRole("treeitem")
         .map((row) => row.textContent),
-    ).toEqual([".", "a.ts", "b.ts", "c.ts"]);
+    ).toEqual(["a.ts", "b.ts", "c.ts"]);
     expect(within(tree).getByRole("treeitem", { name: /a\.ts/ })).toHaveAttribute("aria-selected", "true");
     fireEvent.doubleClick(within(tree).getByText("c.ts"));
     await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
@@ -605,6 +610,130 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     expect(shown).toMatchObject({ path: "/p/c.ts", reveal: "first" });
     expect(shown.chain?.map((d) => d.path)).toEqual(["/p/a.ts", "/p/b.ts", "/p/c.ts"]);
     expect(screen.queryByRole("dialog", { name: "Changed files" })).toBeNull();
+  });
+
+  it("groups the files popup like the Commit tree: Staged / Unstaged, then repository and directory", async () => {
+    const status: FileStatus[] = [
+      {
+        path: "/p/api/src/main/Order.java",
+        relPath: "src/main/Order.java",
+        staged: "modified",
+        unstaged: "modified",
+        renamedFrom: null,
+      },
+      {
+        path: "/p/api/src/main/dto/Req.java",
+        relPath: "src/main/dto/Req.java",
+        staged: null,
+        unstaged: "modified",
+        renamedFrom: null,
+      },
+      {
+        path: "/p/web/docs/README.md",
+        relPath: "docs/README.md",
+        staged: null,
+        unstaged: "modified",
+        renamedFrom: null,
+      },
+    ];
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/web"], status, heads: {} });
+    const roots = buildChangeTree(status, "/p", true, undefined, ["/p/api", "/p/web"], true);
+    const unstaged = changeFileNodes(roots).find((n) => n.group === "unstaged" && n.label === "Order.java")!;
+    render(<DiffEditor input={diffInput(changeTreeDiffData(roots, unstaged))} />);
+    fireEvent.click(screen.getByRole("button", { name: "3/4 files" }));
+    const popup = await screen.findByRole("dialog", { name: "Changed files" });
+    const rows = within(within(popup).getByRole("tree", { name: "Changed files" })).getAllByRole("treeitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Staged Changes1 file",
+      "api1 file",
+      "src/main1 file",
+      "Order.java",
+      "Unstaged Changes3 files",
+      "api2 files",
+      "src/main2 files",
+      "dto1 file",
+      "Req.java",
+      "Order.java",
+      "web1 file",
+      "docs1 file",
+      "README.md",
+    ]);
+    // The file the diff shows is the unstaged one, not its staged twin.
+    expect(rows.filter((row) => row.getAttribute("aria-selected") === "true").map((row) => row.textContent)).toEqual([
+      "Order.java",
+    ]);
+    expect(rows.findIndex((row) => row.getAttribute("aria-selected") === "true")).toBe(9);
+    fireEvent.doubleClick(within(rows[3]!).getByText("Order.java"));
+    await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
+    expect(openInput.mock.calls[0]![0].data).toMatchObject({
+      path: "/p/api/src/main/Order.java",
+      tag: { group: "staged" },
+    });
+  });
+
+  it("switches the files popup's grouping from its View Options, apart from the Commit tree's", async () => {
+    localStorage.removeItem("openidea.vcs.diffFilesGrouping");
+    // The Commit tree's own choice, set to the opposite of what the popup ends on.
+    useCommit.setState({ groupByDir: true, groupByRepo: false });
+    const status: FileStatus[] = [
+      { path: "/p/api/src/A.java", relPath: "src/A.java", staged: null, unstaged: "modified", renamedFrom: null },
+      { path: "/p/web/docs/B.md", relPath: "docs/B.md", staged: null, unstaged: "modified", renamedFrom: null },
+    ];
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/web"], status, heads: {} });
+    const roots = buildChangeTree(status, "/p", false, undefined, ["/p/api", "/p/web"]);
+    render(
+      <>
+        <DiffEditor input={diffInput(changeTreeDiffData(roots, changeFileNodes(roots)[0]!))} />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "1/2 files" }));
+    const popup = await screen.findByRole("dialog", { name: "Changed files" });
+    const rows = () =>
+      within(within(popup).getByRole("tree", { name: "Changed files" }))
+        .getAllByRole("treeitem")
+        .map((row) => row.textContent);
+    expect(rows()).toEqual(["Changes2 files", "api1 file", "src1 file", "A.java", "web1 file", "docs1 file", "B.md"]);
+    const toggle = async (label: string) => {
+      fireEvent.click(within(popup).getByRole("button", { name: "View Options" }));
+      fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: label }));
+    };
+    await toggle("Directory");
+    await waitFor(() => expect(rows()).toEqual(["Changes2 files", "api1 file", "A.javasrc", "web1 file", "B.mddocs"]));
+    await toggle("Repository");
+    await waitFor(() => expect(rows()).toEqual(["Changes2 files", "A.javaapi/src", "B.mdweb/docs"]));
+    expect(useCommit.getState()).toMatchObject({ groupByDir: true, groupByRepo: false });
+  });
+
+  it("lists files outside the project from the folder they share, without repository rows", async () => {
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/web"], status: [], heads: {} });
+    const side = (path: string) => ({ type: "text" as const, text: "", label: path });
+    const chain: DiffData[] = ["/tmp/cmp/a/x.txt", "/tmp/cmp/b/y.txt"].map((path) => ({
+      path,
+      left: side(path),
+      right: side(path),
+    }));
+    const { roots } = chainTree(chain, "/p", { byDir: true, byRepo: true, byModule: false }, ["/p/api", "/p/web"]);
+    const labels: string[] = [];
+    const walk = (nodes: readonly { label: string; children?: unknown[] }[]) => {
+      for (const n of nodes) {
+        labels.push(n.label);
+        walk((n.children ?? []) as never);
+      }
+    };
+    walk(roots);
+    expect(labels).toEqual(["a", "x.txt", "b", "y.txt"]);
+  });
+
+  it("has no repository rows when a file in the project is outside every repository", () => {
+    const side = (path: string) => ({ type: "text" as const, text: "", label: path });
+    const chain: DiffData[] = ["/p/api/src/x.ts", "/p/notes/y.txt"].map((path) => ({
+      path,
+      left: side(path),
+      right: side(path),
+    }));
+    const { roots } = chainTree(chain, "/p", { byDir: true, byRepo: true, byModule: false }, ["/p/api", "/p/web"]);
+    expect(roots.map((n) => n.label)).toEqual(["api/src", "notes"]);
   });
 
   it("has no file buttons for a single diff", () => {

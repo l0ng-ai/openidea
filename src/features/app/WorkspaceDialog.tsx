@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { call, commands, isCancelled, nextRequestId, type ProjectDiscovery, type RequestId } from "@/platform/ipc";
-import { invokeLocal } from "@/platform/tauriCore";
+import { choosePath, choosePaths } from "@/platform/choosePath";
+import { useRemote } from "@/platform/remote";
+import { openRemoteProject } from "@/workbench/projectWindow";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { basename, dirname, useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, T } from "@/ui";
 import { openProjectWithPolicy } from "./windows";
@@ -22,11 +23,9 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
   const project = useProject.getState().project;
   const workspace = mode === "manage" ? project?.workspace : null;
   const [name, setName] = useState(workspace?.name ?? "Workspace");
-  const [path, setPath] = useState(
-    workspace ? project!.root : project && !isRemoteWindow() ? `${dirname(project.root)}/workspace` : "",
-  );
+  const [path, setPath] = useState(workspace ? project!.root : project ? `${dirname(project.root)}/workspace` : "");
   const [projects, setProjects] = useState<string[]>(
-    workspace?.projects ?? (project && !isRemoteWindow() && !project.workspace ? [project.root] : []),
+    workspace?.projects ?? (project && !project.workspace ? [project.root] : []),
   );
   const [adding, setAdding] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,8 +41,7 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
     return () => {
       mounted.current = false;
       if (request.current !== null) {
-        // Discovery and its native folder picker stay local in remote windows too.
-        void invokeLocal("cancel_request", { id: request.current }).catch(() => {});
+        void commands.cancelRequest(request.current).catch(() => {});
         request.current = null;
       }
     };
@@ -55,16 +53,15 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
     setAdding("");
   };
   const browse = async (target: "workspace" | "project") => {
-    const { open } = await import("@/platform/dialog");
-    const result = await open({
-      directory: true,
-      multiple: target === "project",
-      title: tx(target === "project" ? "Add Projects" : "Workspace Location"),
-    });
-    const paths = result === null ? [] : Array.isArray(result) ? result : [result];
+    // On the host this window's commands run on: a remote window browses the remote machine.
+    const title = tx(target === "project" ? "Add Projects" : "Workspace Location");
+    const paths =
+      target === "project"
+        ? await choosePaths({ directory: true, title })
+        : [await choosePath({ directory: true, title })].filter((p): p is string => !!p);
     if (!mounted.current || !paths.length) return;
     if (target === "workspace") {
-      setPath(paths[0]);
+      setPath(paths[0]!);
       return;
     }
     const id = nextRequestId();
@@ -100,7 +97,10 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
       const included = adding.trim() ? [...new Set([...projects, adding.trim()])] : projects;
       if (mode === "create") {
         const root = await call(commands.workspaceCreate(path.trim(), name.trim(), included));
-        await openProjectWithPolicy(root);
+        // Created on this window's host: a remote window opens it there too.
+        const remote = useRemote.getState().session;
+        if (remote) await openRemoteProject(remote.target, root);
+        else await openProjectWithPolicy(root);
       } else {
         for (const path of included.filter((p) => !workspace?.projects.includes(p))) {
           // oxlint-disable-next-line no-await-in-loop -- trust prompts are modal and must not stack for multiple paths

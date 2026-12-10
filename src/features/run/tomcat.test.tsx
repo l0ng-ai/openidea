@@ -15,7 +15,8 @@ import {
   withTomcatDeployments,
   type TomcatDeployment,
 } from "./tomcat";
-import { useBuildRun } from "@/features/build/store";
+import { followLaunchBuild, useBuildRun } from "@/features/build/store";
+import { registerLaunchBuildFollower } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { jdwpLaunch } from "./javaDebug";
 import { TomcatSettings } from "./TomcatSettings";
@@ -73,6 +74,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 }));
 afterEach(cleanup);
 
+// The build feature registers it on activation.
+registerLaunchBuildFollower(followLaunchBuild);
 describe("Tomcat Local", () => {
   it("uses the shared list and keeps the default artifact build removable and reorderable", async () => {
     const initial = newConfigOfType(tomcatType, []);

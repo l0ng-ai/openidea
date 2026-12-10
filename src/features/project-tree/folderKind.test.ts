@@ -20,6 +20,23 @@ const roots: RootFolder[] = [
 const kind = (rel: string, excluded = false, rs = roots) =>
   folderKind({ path: `/p/${rel}`, excluded }, rs, "/p", build);
 describe("JVM folder presentation", () => {
+  it("marks only configured Web roots and keeps exclusions ahead of Web icons", () => {
+    const webRoots = ["/p/web", "/p/app/public"];
+    expect(folderKind({ path: "/p/web", excluded: false }, [], "/p", build, [], webRoots)).toBe("web");
+    expect(folderKind({ path: "/p/app/public", excluded: false }, [], "/p", build, [], webRoots)).toBe("web");
+    expect(folderKind({ path: "/p/web/WEB-INF", excluded: false }, [], "/p", build, [], webRoots)).toBe("plain");
+    expect(folderKind({ path: "/p/other/web", excluded: false }, [], "/p", build, [], webRoots)).toBe("plain");
+    expect(folderKind({ path: "/p/web", excluded: true }, [], "/p", build, [], webRoots)).toBe("excluded");
+    const structure = validateProjectStructure({ facets: [{ kind: "web", module: ".", webRoot: "WebRoot" }] });
+    expect(
+      directoryIconName({
+        path: "/other/WebRoot",
+        root: "/p",
+        roots: [],
+        attached: [{ root: "/other", detected: [], structure }],
+      }),
+    ).toBe("folder-web");
+  });
   it.each([
     ["src/main/java", "source"],
     ["src/test/java", "test"],
@@ -179,11 +196,11 @@ describe("icon theme names for folders with a role", () => {
     expect(moduleIcon()).toBe("gradle-module");
   });
 
-  it("names a build root with its project icon only when the theme lists it", () => {
-    useTheme(["maven-project"]);
+  it("names a Maven root with the same module role as its nested folders", () => {
+    useTheme(["maven-module"]);
     expect(directoryIconName({ path: "/p", root: "/p", roots, build })).toBe(themed("folder-project"));
     useTheme(["gradle-module"]);
-    expect(directoryIconName({ path: "/p", root: "/p", roots, build })).toBe("maven-project");
+    expect(directoryIconName({ path: "/p", root: "/p", roots, build })).toBe("maven-module");
   });
 
   it("names plain folders whether or not roles are listed", () => {
