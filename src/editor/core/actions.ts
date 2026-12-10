@@ -202,7 +202,7 @@ import { shortcutLabel } from "@/platform/keymap";
  */
 export const TEXT_WHEN =
   "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
-const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 const SOURCE_SEARCH_WHEN = `${EDITOR_WHEN} && !markdownPreviewOnly`;
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
 /** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
@@ -2299,7 +2299,7 @@ export function registerEditorActions(): () => void {
       icon: "copy",
       when: "textEditorActive",
       // ⇧⌘C / Ctrl+Shift+C stays with the terminal (copy) and other tool windows.
-      keyWhen: "editorFocus || !toolWindowFocus",
+      keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
       run: () => {
         const p = ctrl.activePath();
         if (p) copyEditorPath(pathToCopy("absolute", p) ?? p);
@@ -2311,7 +2311,7 @@ export function registerEditorActions(): () => void {
       category: "Edit",
       icon: "copy",
       when: "textEditorActive",
-      keyWhen: "editorFocus || !toolWindowFocus",
+      keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
       run: withView(copyPathReferencePopup),
     },
     {

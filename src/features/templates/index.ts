@@ -33,7 +33,7 @@ import { promptAbbreviation, UpdateTagDialogHost } from "./emmet/UpdateTagDialog
 import { tx, txPart } from "@/platform/i18n";
 import type { ProjectType } from "@/ui/projectType";
 
-const EDITOR_WHEN = "textEditorActive && !editorReadOnly && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && !editorReadOnly && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 const MARKUP_PATH = /\.(html?|xhtml|shtml|vue|svelte|xml)$/i;
 
 async function updateTagWithEmmet() {
@@ -227,7 +227,7 @@ export function activate(): () => void {
         id: "code.saveAsLiveTemplate",
         title: "Save as Live Template…",
         category: "Tools",
-        when: "textEditorActive && editorHasSelection && (editorFocus || !toolWindowFocus)",
+        when: "textEditorActive && editorHasSelection && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
         keywords: ["snippet", "template", "selection"],
         run: () => {
           const view = activeEditor()?.view;
@@ -238,7 +238,7 @@ export function activate(): () => void {
         id: "templates.saveFileAsTemplate",
         title: "Save File as Template…",
         category: "File",
-        when: "textEditorActive && (editorFocus || !toolWindowFocus)",
+        when: "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
         keywords: ["file", "template", "save"],
         enabled: () => {
           const editor = activeEditor();
