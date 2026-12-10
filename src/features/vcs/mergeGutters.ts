@@ -23,6 +23,7 @@ import {
   WidgetType,
   gutter,
   gutterLineClass,
+  gutterWidgetClass,
   layer,
   type DecorationSet,
   type ViewUpdate,
@@ -258,6 +259,14 @@ class ChangedGutter extends GutterMarker {
   }
 }
 
+/** The point's line carried across the gutters, as IDEA draws an empty range (DiffLineMarkerRenderer). */
+const pointGutters = Object.fromEntries(
+  (["inserted", "deleted", "modified", "conflict"] as const).map((t) => [t, new ChangedGutter(`cm-mergeGutter-${t}`)]),
+) as Record<MergeChangeType, GutterMarker>;
+const pointGutter = gutterWidgetClass.of((_view, widget) =>
+  widget instanceof PointWidget ? pointGutters[widget.type] : null,
+);
+
 /** The lines of a change in its colour, in the text and the gutters, or a point where it has none. */
 function paintChange(
   doc: Text,
@@ -309,7 +318,11 @@ const paintField = (paint: (state: EditorState) => Paint, changed: (tr: Transact
   StateField.define<Paint>({
     create: paint,
     update: (value, tr) => (tr.docChanged || changed(tr) ? paint(tr.state) : value),
-    provide: (f) => [EditorView.decorations.from(f, (p) => p.lines), gutterLineClass.from(f, (p) => p.gutters)],
+    provide: (f) => [
+      EditorView.decorations.from(f, (p) => p.lines),
+      gutterLineClass.from(f, (p) => p.gutters),
+      pointGutter,
+    ],
   });
 
 /**

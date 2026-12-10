@@ -76,11 +76,15 @@ describe("merge change colours", () => {
       "",
     ]);
     expect(gutterTypes(result)).toEqual([
+      "cm-mergeGutter-inserted",
       "cm-mergeGutter-modified",
       "cm-mergeGutter-fine",
       "cm-mergeGutter-conflict",
       "cm-mergeGutter-deleted",
     ]);
+    // The point of a change without lines here runs across the gutter too, beside no line number.
+    const point = result.dom.querySelector(".cm-lineNumbers .cm-gutterElement.cm-mergeGutter-inserted");
+    expect(point?.textContent).toBe("");
   });
 
   // IDEA never shows the base's text in a side pane: a side that removed lines has a point there.
