@@ -220,7 +220,7 @@ export function SessionHeader({
           >
             <Icon name="toolwindow-profiler" size={12} />
             <span>
-              <T>Usage</T>
+              <T>Session Usage</T>
             </span>
             {usageSummary.totalCalls > 0 && <span className={obsStyles.usagePillCount}>{usageSummary.totalCalls}</span>}
           </button>

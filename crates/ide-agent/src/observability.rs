@@ -252,6 +252,10 @@ pub struct TraceSpan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub mcp_server: Option<String>,
+    /// Canonical tool identifier for OpenTelemetry `gen_ai.tool.name` (e.g. `check_files`, `Read`, `verify`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub plugin_name: Option<String>,
@@ -466,11 +470,16 @@ pub struct WorkspaceObservabilityReport {
     pub otlp_auto_export: bool,
 }
 
+/// Maximum serialized byte size of an OTLP JSON export returned over IPC (2 MiB).
+pub const MAX_OTEL_EXPORT_BYTES: usize = 2 * 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OtelExportResult {
     pub json: String,
     pub span_count: u32,
+    #[serde(default)]
+    pub truncated: bool,
     pub pushed_to_otlp: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -480,7 +489,8 @@ pub struct OtelExportResult {
     pub otlp_error: Option<String>,
 }
 
-/// Compact local JSONL index entry persisted per task under `<store_dir>/observability-index.jsonl`.
+/// Compact local JSONL index entry persisted per task under `<store_dir>/observability-index.jsonl`
+/// and consumed by [`build_workspace_report_from_records`] to avoid re-scanning unchanged tasks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObservabilityIndexRecord {
@@ -494,66 +504,69 @@ pub struct ObservabilityIndexRecord {
     pub ext_mcp_calls: u32,
     pub builtin_calls: u32,
     pub failures: u32,
-    pub used_mcp_servers: Vec<String>,
-    pub attached_mcp_servers: Vec<String>,
-    pub used_skills: Vec<String>,
-    pub attached_auto_skills: Vec<String>,
-    pub used_plugins: Vec<String>,
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerUsage>,
+    #[serde(default)]
+    pub builtin_tools: Vec<ToolUsageRow>,
+    #[serde(default)]
+    pub skills: Vec<SkillUsageRow>,
+    #[serde(default)]
+    pub plugins: Vec<PluginUsageRow>,
 }
 
-/// Appends or refreshes a compact local JSONL summary entry for `report`.
-pub fn append_index_record(store_dir: &Path, task: &AgentTask, report: &SessionObservabilityReport) {
-    let kind = classify_task_kind(task);
+/// Builds a compact cacheable [`ObservabilityIndexRecord`] from `task` and its session `report`.
+pub fn index_record_of(task: &AgentTask, report: &SessionObservabilityReport) -> ObservabilityIndexRecord {
     let ide_mcp_calls: u32 = report.mcp_servers.iter().filter(|s| s.builtin).map(|s| s.calls).sum();
     let ext_mcp_calls: u32 = report.mcp_servers.iter().filter(|s| !s.builtin).map(|s| s.calls).sum();
-    let rec = ObservabilityIndexRecord {
+    ObservabilityIndexRecord {
         task_id: task.id.clone(),
         updated_ms: task.updated_ms,
         provider: task.provider.clone(),
-        kind,
+        kind: classify_task_kind(task),
         turns: report.turns.len() as u32,
         total_calls: report.kpis.total_calls,
         ide_mcp_calls,
         ext_mcp_calls,
         builtin_calls: report.kpis.builtin_calls,
         failures: report.kpis.failures,
-        used_mcp_servers: report
-            .mcp_servers
-            .iter()
-            .filter(|s| s.state == AssetUsageState::Invoked)
-            .map(|s| s.name.clone())
-            .collect(),
-        attached_mcp_servers: report
-            .mcp_servers
-            .iter()
-            .filter(|s| s.enabled_in_session)
-            .map(|s| s.name.clone())
-            .collect(),
-        used_skills: report
-            .skills
-            .iter()
-            .filter(|s| s.state == AssetUsageState::Invoked)
-            .map(|s| s.name.clone())
-            .collect(),
-        attached_auto_skills: report
-            .skills
-            .iter()
-            .filter(|s| s.mode == AgentSkillMode::Auto)
-            .map(|s| s.name.clone())
-            .collect(),
-        used_plugins: report
-            .plugins
-            .iter()
-            .filter(|p| p.state == AssetUsageState::Invoked)
-            .map(|p| p.id.clone())
-            .collect(),
-    };
+        mcp_servers: report.mcp_servers.clone(),
+        builtin_tools: report.builtin_tools.clone(),
+        skills: report.skills.clone(),
+        plugins: report.plugins.clone(),
+    }
+}
+
+/// Updates one task's entry in `<store_dir>/observability-index.jsonl` and compacts the file
+/// atomically (one line per task, bounded size — never grows append-only forever).
+pub fn upsert_index_record(store_dir: &Path, task: &AgentTask, report: &SessionObservabilityReport) {
+    let mut records = load_index_records(store_dir);
+    records.insert(task.id.clone(), index_record_of(task, report));
+    save_compacted_index(store_dir, &records);
+}
+
+/// Atomically writes one compacted JSONL line per active task into `<store_dir>/observability-index.jsonl`.
+pub fn save_compacted_index(store_dir: &Path, records: &BTreeMap<String, ObservabilityIndexRecord>) {
+    use std::io::Write as _;
     let path = store_dir.join("observability-index.jsonl");
-    if let Ok(line) = serde_json::to_string(&rec) {
-        use std::io::Write as _;
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(file, "{line}");
+    let tmp_path = store_dir.join(format!("observability-index.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let Ok(mut file) = std::fs::File::create(&tmp_path) else {
+        return;
+    };
+    for rec in records.values() {
+        if let Ok(line) = serde_json::to_string(rec)
+            && writeln!(file, "{line}").is_err()
+        {
+            let _ = std::fs::remove_file(&tmp_path);
+            return;
         }
+    }
+    if file.flush().is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return;
+    }
+    drop(file);
+    if std::fs::rename(&tmp_path, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }
 
@@ -646,9 +659,34 @@ fn percentile_ms(sorted: &[u64], pct: usize) -> u32 {
     sorted[idx].min(u64::from(u32::MAX)) as u32
 }
 
-fn normalize_path_key(path: &Path) -> String {
-    let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    resolved.to_string_lossy().replace('\\', "/")
+/// Lexical path normalization (zero filesystem syscalls): collapses `.` and `..` and converts
+/// separators to `/` so already-absolute paths match without hitting `canonicalize`.
+fn lexical_path_key(path: &Path) -> String {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.to_string_lossy().replace('\\', "/")
+}
+
+/// Resolves a catalog path once (indexing both its lexical spelling and canonical symlink target).
+fn catalog_path_keys(path: &Path) -> [String; 2] {
+    let lexical = lexical_path_key(path);
+    let canonical =
+        dunce::canonicalize(path).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| lexical.clone());
+    [lexical, canonical]
+}
+
+/// Matches a tool location without issuing syscalls for already-absolute paths.
+fn tool_location_key(path: &Path, cwd: &Path) -> String {
+    if path.is_absolute() { lexical_path_key(path) } else { lexical_path_key(&cwd.join(path)) }
 }
 
 fn is_mcp_server_active(server: &McpServer, provider: &str, overrides: &BTreeMap<String, bool>) -> bool {
@@ -719,22 +757,30 @@ pub fn build_session_report(
         }
     }
 
-    // Canonical path -> skill name & skill lookup
+    // Path -> skill name & skill lookup (indexed once per catalog entry: both lexical & canonical)
     let mut skill_by_path: HashMap<String, String> = HashMap::new();
     let mut skill_by_name: HashMap<String, &AgentSkillState> = HashMap::new();
     for sk in &catalog.skills {
         skill_by_name.insert(sk.skill.name.to_ascii_lowercase(), sk);
-        let pkey = normalize_path_key(&sk.skill.path.0);
-        skill_by_path.insert(pkey.clone(), sk.skill.name.clone());
+        for key in catalog_path_keys(&sk.skill.path.0) {
+            skill_by_path.insert(key, sk.skill.name.clone());
+        }
+        for key in catalog_path_keys(&sk.skill.path.0.join("SKILL.md")) {
+            skill_by_path.insert(key, sk.skill.name.clone());
+        }
         if let Some(parent) = sk.skill.path.0.parent() {
-            skill_by_path.insert(normalize_path_key(&parent.join("SKILL.md")), sk.skill.name.clone());
+            for key in catalog_path_keys(&parent.join("SKILL.md")) {
+                skill_by_path.insert(key, sk.skill.name.clone());
+            }
         }
     }
 
-    // Canonical path -> memory entry id
+    // Path -> memory entry (indexed once per catalog entry: both lexical & canonical)
     let mut memory_by_path: HashMap<String, &crate::model::AgentMemoryEntry> = HashMap::new();
     for mem in &catalog.memories.entries {
-        memory_by_path.insert(normalize_path_key(&mem.path.0), mem);
+        for key in catalog_path_keys(&mem.path.0) {
+            memory_by_path.insert(key, mem);
+        }
     }
 
     // 2. Assign every entry in `snapshot.entries` to its 1-based turn and extract subagent cards.
@@ -836,6 +882,7 @@ pub fn build_session_report(
                     *ended_ms,
                     output.as_deref(),
                     locations,
+                    &task.cwd.0,
                     attribution.as_deref(),
                     &mcp_server_map,
                     &wasm_tool_map,
@@ -884,6 +931,7 @@ pub fn build_session_report(
                     *ended_ms,
                     output.as_deref(),
                     locations,
+                    &task.cwd.0,
                     attribution.as_deref(),
                     &mcp_server_map,
                     &wasm_tool_map,
@@ -1522,6 +1570,7 @@ fn normalize_tool_call(
     ended_ms: Option<f64>,
     output: Option<&str>,
     locations: &[IpcPath],
+    cwd: &Path,
     existing: Option<&AgentToolAttribution>,
     mcp_server_map: &HashMap<String, &McpServer>,
     wasm_tool_map: &HashMap<String, AgentPluginRef>,
@@ -1531,10 +1580,9 @@ fn normalize_tool_call(
 ) -> NormalizedCall {
     let mut attr = existing.cloned().unwrap_or_else(|| fallback_attribution(title, kind));
 
-    // Match canonical file locations against MemoryHub and SkillsHub.
-    let paths: Vec<PathBuf> = locations.iter().map(|p| p.0.clone()).collect();
-    for path in &paths {
-        let norm = normalize_path_key(path);
+    // Match file locations lexically against MemoryHub and SkillsHub (zero per-call syscalls).
+    for loc in locations {
+        let norm = tool_location_key(&loc.0, cwd);
         if attr.skill_name.is_none()
             && let Some(sk_name) = skill_by_path.get(&norm)
         {
@@ -1804,6 +1852,7 @@ fn build_waterfall(
                 depth: 0,
                 error: None,
                 mcp_server: None,
+                tool_name: None,
                 plugin_name: None,
             });
         }
@@ -1833,6 +1882,12 @@ fn build_waterfall(
         } else {
             call.attribution.raw_name.clone()
         };
+        let canonical_tool_name = call
+            .attribution
+            .mcp_tool
+            .clone()
+            .or_else(|| call.attribution.skill_name.clone())
+            .or_else(|| (!call.attribution.raw_name.is_empty()).then(|| call.attribution.raw_name.clone()));
         spans.push(TraceSpan {
             id: call.id.clone(),
             label,
@@ -1847,6 +1902,7 @@ fn build_waterfall(
             depth: u32::from(call.subagent_id.is_some()),
             error: call.error.clone(),
             mcp_server: call.attribution.mcp_server.clone(),
+            tool_name: canonical_tool_name,
             plugin_name: call.attribution.plugin.as_ref().map(|p| p.name.clone()),
         });
     }
@@ -1882,6 +1938,7 @@ fn build_waterfall(
                 depth: 1,
                 error: None,
                 mcp_server: None,
+                tool_name: None,
                 plugin_name: None,
             });
         }
@@ -1893,10 +1950,29 @@ fn build_waterfall(
 
 // ─── Phase 3: Cross-Task Workspace Rollup & OTel Export ─────────────────────────
 
-/// Aggregates observability across all tasks in a workspace (interactive, swarm, automation).
+/// Aggregates observability across all live task snapshots in a workspace.
 pub fn build_workspace_report(
     snapshots: &[TaskObservabilitySnapshot],
     catalog: &ObservabilityCatalog,
+    filter: &WorkspaceObservabilityFilter,
+    now_ms: f64,
+    otlp_configured: bool,
+    otlp_auto_export: bool,
+) -> WorkspaceObservabilityReport {
+    let records: Vec<ObservabilityIndexRecord> = snapshots
+        .iter()
+        .map(|snap| {
+            let report = build_session_report(snap, catalog, ObservabilityScope::Session);
+            index_record_of(&snap.task, &report)
+        })
+        .collect();
+    build_workspace_report_from_records(&records, filter, now_ms, otlp_configured, otlp_auto_export)
+}
+
+/// Aggregates workspace analytics directly from cached/compacted [`ObservabilityIndexRecord`]s
+/// (avoiding per-task timeline cloning and path matching for unchanged tasks).
+pub fn build_workspace_report_from_records(
+    records: &[ObservabilityIndexRecord],
     filter: &WorkspaceObservabilityFilter,
     now_ms: f64,
     otlp_configured: bool,
@@ -1963,30 +2039,28 @@ pub fn build_workspace_report(
         AgentPluginEcosystem::AgentBundle => 2,
     };
 
-    for snap in snapshots {
+    for rec in records {
         if let Some(cutoff) = cutoff_ms
-            && snap.task.updated_ms < cutoff
+            && rec.updated_ms < cutoff
         {
             continue;
         }
-        let task_kind = classify_task_kind(&snap.task);
-        if filter.kind != WorkspaceTaskKindFilter::All && task_kind != filter.kind {
+        if filter.kind != WorkspaceTaskKindFilter::All && rec.kind != filter.kind {
             continue;
         }
         total_tasks += 1;
-        match task_kind {
+        match rec.kind {
             WorkspaceTaskKindFilter::Interactive | WorkspaceTaskKindFilter::All => interactive_tasks += 1,
             WorkspaceTaskKindFilter::Swarm => swarm_tasks += 1,
             WorkspaceTaskKindFilter::Automation => automation_tasks += 1,
         }
 
-        let report = build_session_report(snap, catalog, ObservabilityScope::Session);
-        total_turns += report.turns.len() as u32;
-        total_calls += report.kpis.total_calls;
-        builtin_calls += report.kpis.builtin_calls;
-        total_failures += report.kpis.failures;
+        total_turns += rec.turns;
+        total_calls += rec.total_calls;
+        builtin_calls += rec.builtin_calls;
+        total_failures += rec.failures;
 
-        for srv in &report.mcp_servers {
+        for srv in &rec.mcp_servers {
             if srv.builtin {
                 ide_mcp_calls += srv.calls;
             } else {
@@ -2030,7 +2104,7 @@ pub fn build_workspace_report(
             }
         }
 
-        for tool in &report.builtin_tools {
+        for tool in &rec.builtin_tools {
             let key = format!("builtin:{}", tool.name);
             let agg = hotspot_map.entry(key).or_insert_with(|| HotspotAgg {
                 display_name: tool.display_name.clone(),
@@ -2050,7 +2124,7 @@ pub fn build_workspace_report(
             agg.total_wait_ms += tool.permission_wait_ms;
         }
 
-        for sk in &report.skills {
+        for sk in &rec.skills {
             if sk.mode == AgentSkillMode::Auto {
                 let key = format!("skill::{}", sk.name.to_ascii_lowercase());
                 let t = dw_map.entry(key).or_insert_with(|| DwTrack {
@@ -2070,7 +2144,7 @@ pub fn build_workspace_report(
             }
         }
 
-        for pl in &report.plugins {
+        for pl in &rec.plugins {
             let calls = pl.mcp_calls + pl.skill_uses + pl.memory_ops;
             if pl.enabled && pl.ecosystem != AgentPluginEcosystem::IdeCore {
                 let key = format!("plugin::{:?}::{}", pl.ecosystem, pl.id);
@@ -2221,10 +2295,26 @@ pub fn build_workspace_report(
     }
 }
 
-/// Builds an OTLP/JSON `ExportTraceServiceRequest` aligned with OpenTelemetry GenAI semantic conventions (`gen_ai.*`).
-pub fn export_otel_trace_json(reports: &[SessionObservabilityReport]) -> (String, u32) {
+/// Builds an OTLP/JSON `ExportTraceServiceRequest` aligned with OpenTelemetry GenAI semantic conventions (`gen_ai.*`),
+/// bounded to [`MAX_OTEL_EXPORT_BYTES`] so workspace exports never return unbounded IPC payloads.
+/// Returns `(json, span_count, truncated)`.
+pub fn export_otel_trace_json(reports: &[SessionObservabilityReport]) -> (String, u32, bool) {
+    export_otel_trace_json_with_cap(reports, MAX_OTEL_EXPORT_BYTES)
+}
+
+/// Same as [`export_otel_trace_json`] with an explicit byte budget (used by tests).
+pub fn export_otel_trace_json_with_cap(
+    reports: &[SessionObservabilityReport],
+    max_bytes: usize,
+) -> (String, u32, bool) {
+    const SPAN_KIND_INTERNAL: u8 = 1;
+    const SPAN_KIND_CLIENT: u8 = 3;
+
     let mut all_spans: Vec<Value> = Vec::new();
-    for report in reports {
+    let mut est_bytes: usize = 320;
+    let mut truncated = false;
+
+    'outer: for report in reports {
         let trace_id = stable_hex_id(&report.task_id, 32);
         let root_span_id = stable_hex_id(&format!("root:{}", report.task_id), 16);
         let task_start_ns = report
@@ -2252,45 +2342,57 @@ pub fn export_otel_trace_json(reports: &[SessionObservabilityReport]) -> (String
         if let Some(used) = report.kpis.context_used_tokens {
             root_attrs.push(otel_int("gen_ai.usage.input_tokens", i64::from(used)));
         }
-        all_spans.push(json!({
+        let root_span = json!({
             "traceId": trace_id,
             "spanId": root_span_id,
             "name": format!("invoke_agent {}", report.provider),
-            "kind": 1,
+            "kind": SPAN_KIND_INTERNAL,
             "startTimeUnixNano": task_start_ns.to_string(),
             "endTimeUnixNano": task_end_ns.to_string(),
             "attributes": root_attrs,
             "status": { "code": if report.kpis.failures > 0 { 2 } else { 1 } },
-        }));
+        });
+        let root_len = serde_json::to_string(&root_span).map_or(0, |s| s.len() + 1);
+        if !all_spans.is_empty() && est_bytes + root_len > max_bytes {
+            truncated = true;
+            break;
+        }
+        est_bytes += root_len;
+        all_spans.push(root_span);
 
         for (i, span) in report.waterfall.iter().enumerate() {
             let span_id = stable_hex_id(&format!("{}:{}:{}", report.task_id, i, span.id), 16);
             let start_ns = task_start_ns.saturating_add(span.offset_ms.saturating_mul(1_000_000));
             let end_ns = start_ns.saturating_add(span.duration_ms.saturating_mul(1_000_000));
-            let op = match span.kind {
-                TraceSpanKind::Model => "chat",
-                TraceSpanKind::Subagent => "invoke_agent",
-                _ => "execute_tool",
+            let (op, span_kind) = match span.kind {
+                TraceSpanKind::Model => ("chat", SPAN_KIND_INTERNAL),
+                TraceSpanKind::Subagent => ("invoke_agent", SPAN_KIND_INTERNAL),
+                _ => ("execute_tool", SPAN_KIND_CLIENT),
             };
+            let canonical_tool = span.tool_name.as_deref().unwrap_or(&span.label);
             let mut attrs = vec![
                 otel_str("gen_ai.operation.name", op),
-                otel_str("gen_ai.tool.name", &span.label),
-                otel_str("gen_ai.tool.call.id", &span.id),
                 otel_int("openidea.turn.index", i64::from(span.turn_index)),
                 otel_int("openidea.permission.wait_ms", span.wait_ms as i64),
             ];
+            if op == "execute_tool" {
+                attrs.push(otel_str("gen_ai.tool.name", canonical_tool));
+                attrs.push(otel_str("gen_ai.tool.call.id", &span.id));
+            }
             if let Some(server) = &span.mcp_server {
                 attrs.push(otel_str("openidea.mcp.server", server));
             }
             if let Some(plugin) = &span.plugin_name {
                 attrs.push(otel_str("openidea.plugin.name", plugin));
             }
-            all_spans.push(json!({
+            let span_name =
+                if op == "execute_tool" { format!("{op} {canonical_tool}") } else { format!("{op} {}", span.label) };
+            let child_span = json!({
                 "traceId": trace_id,
                 "spanId": span_id,
                 "parentSpanId": root_span_id,
-                "name": format!("{op} {}", span.label),
-                "kind": 1,
+                "name": span_name,
+                "kind": span_kind,
                 "startTimeUnixNano": start_ns.to_string(),
                 "endTimeUnixNano": end_ns.to_string(),
                 "attributes": attrs,
@@ -2298,7 +2400,14 @@ pub fn export_otel_trace_json(reports: &[SessionObservabilityReport]) -> (String
                     "code": if span.status == AgentToolStatus::Failed { 2 } else { 1 },
                     "message": span.error.clone().unwrap_or_default(),
                 },
-            }));
+            });
+            let span_len = serde_json::to_string(&child_span).map_or(0, |s| s.len() + 1);
+            if est_bytes + span_len > max_bytes {
+                truncated = true;
+                break 'outer;
+            }
+            est_bytes += span_len;
+            all_spans.push(child_span);
         }
     }
 
@@ -2318,8 +2427,12 @@ pub fn export_otel_trace_json(reports: &[SessionObservabilityReport]) -> (String
             }]
         }]
     });
-    let pretty = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
-    (pretty, count)
+    let json_text = if reports.len() <= 1 && est_bytes <= max_bytes / 2 {
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+    } else {
+        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into())
+    };
+    (json_text, count, truncated)
 }
 
 fn otel_str(key: &str, value: &str) -> Value {
@@ -2330,20 +2443,11 @@ fn otel_int(key: &str, value: i64) -> Value {
     json!({ "key": key, "value": { "intValue": value.to_string() } })
 }
 
+/// Deterministic, cross-toolchain hex ID derived via BLAKE3 (32 hex chars for OTel traceId,
+/// 16 hex chars for OTel spanId).
 fn stable_hex_id(seed: &str, hex_len: usize) -> String {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut out = String::with_capacity(hex_len);
-    let mut salt: u64 = 0x9e37_79b9_7f4a_7c15;
-    while out.len() < hex_len {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        seed.hash(&mut h);
-        salt.hash(&mut h);
-        let v = h.finish();
-        out.push_str(&format!("{v:016x}"));
-        salt = salt.wrapping_mul(6364136223846793005).wrapping_add(1);
-    }
-    out.truncate(hex_len);
-    out
+    let hex = blake3::hash(seed.as_bytes()).to_hex();
+    hex.as_str()[..hex_len.min(hex.len())].to_owned()
 }
 
 #[cfg(test)]
@@ -2714,12 +2818,29 @@ mod tests {
         assert_eq!(gh.ecosystem, AgentPluginEcosystem::AgentBundle);
         assert_eq!(gh.failures, 1);
 
-        // OTel export produces valid JSON containing gen_ai.* attributes.
-        let (otel_json, span_count) = export_otel_trace_json(std::slice::from_ref(&report));
+        // OTel export produces valid JSON containing canonical gen_ai.* attributes, CLIENT span kind, and stable BLAKE3 IDs.
+        let (otel_json, span_count, truncated) = export_otel_trace_json(std::slice::from_ref(&report));
+        assert!(!truncated);
         assert!(span_count >= 4);
         let parsed: Value = serde_json::from_str(&otel_json).unwrap();
-        assert!(parsed.pointer("/resourceSpans/0/scopeSpans/0/spans/0").is_some());
-        assert!(otel_json.contains("gen_ai.operation.name"));
+        let spans = parsed.pointer("/resourceSpans/0/scopeSpans/0/spans").unwrap().as_array().unwrap();
+        assert_eq!(spans[0]["kind"], 1);
+        let tool_span = spans
+            .iter()
+            .find(|s| s["name"].as_str().is_some_and(|n| n.contains("dengliu_kubernetes__inspect_resource")))
+            .unwrap();
+        assert_eq!(tool_span["kind"], 3); // SPAN_KIND_CLIENT
+        let tool_name_attr =
+            tool_span["attributes"].as_array().unwrap().iter().find(|a| a["key"] == "gen_ai.tool.name").unwrap();
+        assert_eq!(tool_name_attr["value"]["stringValue"], "dengliu_kubernetes__inspect_resource");
+        assert_eq!(stable_hex_id("t1", 32), stable_hex_id("t1", 32));
+        assert_eq!(stable_hex_id("t1", 32).len(), 32);
+
+        // Tight byte budget cleanly truncates multi-span exports.
+        let (_small_json, small_count, small_truncated) =
+            export_otel_trace_json_with_cap(std::slice::from_ref(&report), 800);
+        assert!(small_truncated);
+        assert!(small_count < span_count);
 
         // Workspace rollup identifies `linear` and `unused-skill` as dead weight when threshold is 1.
         let ws = build_workspace_report(
@@ -2739,15 +2860,30 @@ mod tests {
         assert!(ws.dead_weight.iter().any(|d| d.name == "unused-skill"));
         assert_eq!(ws.hotspots[0].failures, 1);
 
-        // Local JSONL index round-trip
+        // Compacted local JSONL index round-trip feeds `build_workspace_report_from_records`.
         let tmp = tempfile::tempdir().unwrap();
-        append_index_record(tmp.path(), &snap.task, &report);
+        upsert_index_record(tmp.path(), &snap.task, &report);
+        upsert_index_record(tmp.path(), &snap.task, &report);
+        let raw_lines = std::fs::read_to_string(tmp.path().join("observability-index.jsonl")).unwrap();
+        assert_eq!(raw_lines.lines().count(), 1, "index must compact to one line per task");
         let records = load_index_records(tmp.path());
         let indexed = records.get("t1").unwrap();
         assert_eq!(indexed.total_calls, 3);
         assert_eq!(indexed.ide_mcp_calls, 1);
         assert_eq!(indexed.ext_mcp_calls, 1);
-        assert!(indexed.used_skills.contains(&"verify".to_owned()));
+        assert!(indexed.skills.iter().any(|s| s.name == "verify" && s.state == AssetUsageState::Invoked));
+        let cached_ws = build_workspace_report_from_records(
+            &records.into_values().collect::<Vec<_>>(),
+            &WorkspaceObservabilityFilter {
+                range: WorkspaceTimeRange::All,
+                kind: WorkspaceTaskKindFilter::All,
+                dead_weight_min_sessions: Some(1),
+            },
+            1_020_000.0,
+            false,
+            false,
+        );
+        assert_eq!(cached_ws, ws);
     }
 
     #[test]

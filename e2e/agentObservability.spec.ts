@@ -458,6 +458,7 @@ async function setupHarness(page: import("@playwright/test").Page) {
       handlers.agent_observability_export_otel = () => ({
         json: '{"resourceSpans":[]}',
         spanCount: 5,
+        truncated: false,
         pushedToOtlp: false,
       });
       handlers.vcs_branch_info = () => ({ head: "main" });

@@ -1004,6 +1004,7 @@ function buildLocalOtelResult(reports: readonly SessionObservabilityReport[]): O
   return {
     json: JSON.stringify(payload, null, 2),
     spanCount: spans.length,
+    truncated: false,
     pushedToOtlp: false,
   };
 }
