@@ -31,6 +31,9 @@ mod session;
 mod stream_trace;
 mod swiftpm;
 pub mod unity;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod utf8_console;
 
 pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
 
