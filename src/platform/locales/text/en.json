@@ -6534,5 +6534,6 @@
   "Script finished: {ran} statement on {databases} databases.": "Script finished: {ran} statement on {databases} databases.",
   "Script finished: {ran} statements on {databases} databases.": "Script finished: {ran} statements on {databases} databases.",
   "{failedQueries} statement failed.": "{failedQueries} statement failed.",
-  "{failedQueries} statements failed.": "{failedQueries} statements failed."
+  "{failedQueries} statements failed.": "{failedQueries} statements failed.",
+  "Project changed": "Project changed"
 }
