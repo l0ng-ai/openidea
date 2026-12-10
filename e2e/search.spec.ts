@@ -87,9 +87,7 @@ test("a trailing slash narrows All and Files to folders and Enter selects the fo
   );
 });
 
-test("Ctrl+F scopes Find to the selected excluded folder only when the Project tree has focus", async ({
-  workbench: page,
-}) => {
+test("Find in Files from the Project tree searches the selected excluded folder", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "settings.gradle.kts");
   // The sample project marks build and generated as excluded.
   const folder = page.getByRole("treeitem", { name: "build", exact: true });
@@ -112,12 +110,13 @@ test("Ctrl+F scopes Find to the selected excluded folder only when the Project t
       .map((args) => args.query as SearchQuery)
       .find((sent) => sent.pattern === pattern)?.scope;
 
-  await editor.locator(".cm-content").click();
-  await expect(folder).toHaveAttribute("aria-selected", "true");
+  // Ctrl+F in the tree stays its speed search.
+  await expect(page.getByRole("tree", { name: "Project" })).toBeFocused();
   await page.keyboard.press("Control+f");
-  await expect(page.getByRole("textbox", { name: "Find", exact: true })).toBeFocused();
   await expect(dialog).toBeHidden();
   await page.keyboard.press("Escape");
+
+  await editor.locator(".cm-content").click();
   await page.keyboard.press("Control+Shift+f");
   await query.fill("project probe");
   await expect.poll(() => scopeFor("project probe")).toEqual({ kind: "project" });
@@ -125,7 +124,7 @@ test("Ctrl+F scopes Find to the selected excluded folder only when the Project t
 
   await folder.click();
   await expect(page.getByRole("tree", { name: "Project" })).toBeFocused();
-  await page.keyboard.press("Control+f");
+  await page.keyboard.press("Control+Shift+f");
   await expect(dialog.getByRole("textbox", { name: "Directory" })).toHaveValue(`${ROOT}/build`);
   await query.fill("folder probe");
   await expect.poll(() => scopeFor("folder probe")).toEqual({ kind: "directory", path: `${ROOT}/build` });

@@ -98,7 +98,6 @@ import {
   cancelEditing,
   checkEditingName,
   commitEditing,
-  delegate,
   dropPaths,
   importExternal,
   leadNode,
@@ -1281,7 +1280,6 @@ export function ProjectView() {
         // Windows and Linux keep the native horizontal scrollbar, visible while the tree overflows.
         overlayHorizontalScrollbar={isMacHost()}
         speedSearchAbove
-        onFindSelection={(node) => node.dir && node.excluded && delegate("find.inPath", { directory: node.path })}
         aria-label="Project"
         focusContext="projectViewFocus"
         handleRef={setTreeHandle}
