@@ -79,6 +79,10 @@ WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
 ## 社区
 
 - [Discord](https://discord.gg/AsZqMgxZm)：提问、反馈和版本发布消息。
+- QQ 群（群号 `959996167`），扫码加入：
+
+  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ 群二维码" width="200">
+
 - 微信群，扫码加入：
 
   <img src=".github/assets/wechat-group-6.png" alt="微信群二维码" width="200">

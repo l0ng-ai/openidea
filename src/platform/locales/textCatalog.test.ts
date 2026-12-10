@@ -130,6 +130,7 @@ const UNTRANSLATED = new Set<string>([
   "GOTOOLCHAIN",
   "GOWORK",
   "go1.22",
+  "_test.go",
   "integration debug",
   "loopvar,rangefunc",
   // SSH and run-target placeholders

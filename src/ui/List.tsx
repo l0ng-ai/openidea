@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type CSSProperties,
 } from "react";
 import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -31,6 +32,8 @@ export interface ListProps<T> {
   items: readonly T[];
   getKey: (item: T, index: number) => string;
   renderItem: (item: T, state: ListRowState) => ReactNode;
+  /** File Colors: the colour a row is tinted with (hover and selection show over it). */
+  rowTint?: (item: T) => string | undefined;
   isSection?: (item: T) => boolean;
   renderSection?: (item: T) => ReactNode;
   activeIndex?: number;
@@ -124,6 +127,7 @@ export function List<T>({
   items,
   getKey,
   renderItem,
+  rowTint,
   isSection,
   renderSection,
   activeIndex,
@@ -264,6 +268,7 @@ export function List<T>({
             }
             const isActive = v.index === active;
             const selected = isActive || (isSelected?.(item, v.index) ?? false);
+            const tint = rowTint?.(item);
             return (
               <div
                 key={v.key}
@@ -274,8 +279,8 @@ export function List<T>({
                 aria-posinset={tableBody ? undefined : optionIndex.idx[v.index]}
                 aria-setsize={tableBody ? undefined : optionIndex.count}
                 aria-rowindex={tableBody ? tableBody.headerRows + optionIndex.idx[v.index]! : undefined}
-                className={clsx(styles.row, selected && styles.active)}
-                style={style}
+                className={clsx(styles.row, tint && styles.tinted, selected && styles.active)}
+                style={tint ? ({ ...style, "--row-tint": tint } as CSSProperties) : style}
                 onPointerMove={hoverSelects && !isActive ? () => setActive(v.index) : undefined}
                 onMouseDown={(e) => {
                   if (e.button !== 0) return;

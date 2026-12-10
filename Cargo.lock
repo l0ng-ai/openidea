@@ -7542,6 +7542,7 @@ dependencies = [
  "webview2-com",
  "whoami",
  "windows",
+ "windows-registry",
  "windows-sys 0.61.2",
 ]
 
