@@ -38,6 +38,8 @@ export interface NotificationService {
     key?: string;
     /** Title, body and action labels come from outside the IDE (a plugin) and are shown as written. */
     verbatim?: boolean;
+    /** An extra sentence rendered in emphasis after the title (the run-script balloon's failed count). */
+    emphasis?: string;
     /**
      * Notification group (Settings › Notifications): `system` (default), `lsp`,
      * `vcs`, `run`, `tools`, `plugins`, `search`, `terminal`, `updates`.

@@ -6532,5 +6532,11 @@
   "Child file suffix": "Child file suffix",
   "File Nesting Rules": "File Nesting Rules",
   "Add Rule": "Add Rule",
-  "Remove Rule": "Remove Rule"
+  "Remove Rule": "Remove Rule",
+  "Script finished: {ran} statement on {databases} database.": "Script finished: {ran} statement on {databases} database.",
+  "Script finished: {ran} statements on {databases} database.": "Script finished: {ran} statements on {databases} database.",
+  "Script finished: {ran} statement on {databases} databases.": "Script finished: {ran} statement on {databases} databases.",
+  "Script finished: {ran} statements on {databases} databases.": "Script finished: {ran} statements on {databases} databases.",
+  "{failedQueries} statement failed.": "{failedQueries} statement failed.",
+  "{failedQueries} statements failed.": "{failedQueries} statements failed."
 }

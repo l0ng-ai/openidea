@@ -3648,8 +3648,6 @@
   "<data source>": "<source de données>",
   "Cannot explain the statement": "Impossible d'expliquer l'instruction",
   "Cannot get the definition of {name}": "Impossible d'obtenir la définition de {name}",
-  "Script finished: {length} statement": "Script terminé : {length} instruction",
-  "Script finished: {length} statements": "Script terminé : {length} instructions",
   "Import from Clipboard": "Importer depuis le presse-papiers",
   "No data source on the clipboard": "Aucune source de données dans le presse-papiers",
   "Import/Export": "Import/export",
@@ -5961,5 +5959,11 @@
   "Cannot compare the value": "Impossible de comparer la valeur",
   "The clipboard could not be read": "Impossible de lire le presse-papiers",
   "Aspire Dashboard is ready": "Le tableau de bord Aspire est prêt",
-  "Open Dashboard": "Ouvrir le tableau de bord"
+  "Open Dashboard": "Ouvrir le tableau de bord",
+  "Script finished: {ran} statement on {databases} database.": "Script terminé : {ran} instruction sur {databases} base de données.",
+  "Script finished: {ran} statements on {databases} database.": "Script terminé : {ran} instructions sur {databases} base de données.",
+  "Script finished: {ran} statement on {databases} databases.": "Script terminé : {ran} instruction sur {databases} bases de données.",
+  "Script finished: {ran} statements on {databases} databases.": "Script terminé : {ran} instructions sur {databases} bases de données.",
+  "{failedQueries} statement failed.": "Échec de {failedQueries} instruction.",
+  "{failedQueries} statements failed.": "Échec de {failedQueries} instructions."
 }
