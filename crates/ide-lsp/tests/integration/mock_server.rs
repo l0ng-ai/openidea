@@ -10180,6 +10180,46 @@ async fn a_server_is_told_the_language_id_it_knows_the_documents_by() {
     h.mgr.shutdown_all().await;
 }
 
+/// A server that reads a Blade view as PHP checks its markup as PHP's inline HTML, where a
+/// commented-out `<script>` or an echo inside one is a JavaScript error (#9262): those
+/// HTML/CSS/JavaScript reports are dropped, its PHP ones kept. A server that knows Blade keeps all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_reading_a_blade_view_as_php_reports_no_markup_problems() {
+    let servers = [("as-php", incremental_caps()), ("knows-blade", incremental_caps())];
+    let h = harness_languages(&[("blade", "bv", &servers)], |cfg| {
+        if cfg.name == "as-php" {
+            cfg.language_id = Some("php".into());
+        }
+    });
+    let (_, path) = h.open("show.bv", "{{-- <script> --}}\n<?php $x = ; ?>\n");
+    h.wait_status("as-php", ServerStatus::Ready).await;
+    h.wait_status("knows-blade", ServerStatus::Ready).await;
+    let diag = |line: u32, source: &str| {
+        json!({
+            "range": {"start":{"line":line,"character":0},"end":{"line":line,"character":1}},
+            "severity": 1, "source": source, "message": "Expression expected."
+        })
+    };
+    let all = json!([diag(0, "javascript"), diag(0, "css"), diag(0, "html"), diag(1, "intelephense")]);
+    for server in ["as-php", "knows-blade"] {
+        h.launcher
+            .state(server)
+            .peer()
+            .notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&path), "diagnostics": all }))
+            .unwrap();
+    }
+    let reported = |server: &str| {
+        h.events.lock().iter().rev().find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, source, items } if p == &path && source == server => Some(items.len()),
+            _ => None,
+        })
+    };
+    eventually(|| reported("as-php").is_some() && reported("knows-blade").is_some()).await;
+    assert_eq!(reported("as-php"), Some(1));
+    assert_eq!(reported("knows-blade"), Some(4));
+    h.mgr.shutdown_all().await;
+}
+
 /// `code` is served by `main`, or by `alt` while `main` is missing; `tpl` by `own`, and by
 /// `alt` wherever `alt` is the server of `code` (`joins`), for the files `files` names.
 fn joining_harness(files: &[&str]) -> Harness {

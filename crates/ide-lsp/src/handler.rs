@@ -444,6 +444,7 @@ impl ClientHandler {
                 params.diagnostics.retain(|d| !crate::xml_comment::false_positive(text, d));
             }
         }
+        mgr.drop_blade_markup_checks(&self.server.name, &path, &mut params.diagnostics);
         if self.server.name == "jdtls"
             && let Some(failure) = crate::jdtls::build_plan_failure(&path, &self.server.root, &params.diagnostics)
         {
