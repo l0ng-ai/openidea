@@ -175,10 +175,14 @@ impl LspManager {
             let result_id = report.get("resultId").and_then(Value::as_str).map(str::to_owned);
             let items = match report.get("kind").and_then(Value::as_str) {
                 Some("unchanged") => None,
-                _ => Some(crate::handler::lenient_diagnostics(
-                    &t.server.name,
-                    report.get("items").cloned().unwrap_or(json!([])),
-                )),
+                _ => {
+                    let mut items = crate::handler::lenient_diagnostics(
+                        &t.server.name,
+                        report.get("items").cloned().unwrap_or(json!([])),
+                    );
+                    self.drop_blade_markup_checks(&t.server.name, &t.path, &mut items);
+                    Some(items)
+                }
             };
             let shown = t.server.set_pulled(t.path.clone(), result_id, items);
             let enc = t.run.caps.read().encoding;

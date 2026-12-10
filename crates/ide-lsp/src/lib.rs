@@ -8,6 +8,7 @@
 
 mod angular;
 mod arduino;
+mod blade;
 mod caps;
 mod clang_tidy;
 mod closing_labels;
