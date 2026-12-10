@@ -26,6 +26,14 @@ pub struct ActionNotification {
     pub actions: Vec<NotificationAction>,
 }
 
+/// A `message` dialog recorded by the mock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageCall {
+    pub level: NotificationLevel,
+    pub title: String,
+    pub body: String,
+}
+
 /// An anchored `pick-at` call recorded by the mock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickAtCall {
@@ -132,6 +140,7 @@ struct State {
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
     pick_at_calls: Vec<PickAtCall>,
+    message_calls: Vec<MessageCall>,
     logs: Vec<(LogLevel, String)>,
     status: BTreeMap<String, StatusItem>,
     window_status: BTreeMap<String, StatusItem>,
@@ -638,6 +647,11 @@ impl MockHost {
         self.state.borrow().project_notifications.clone()
     }
 
+    /// Message dialogs, in order.
+    pub fn message_calls(&self) -> Vec<MessageCall> {
+        self.state.borrow().message_calls.clone()
+    }
+
     /// Anchored `pick-at` calls, in order.
     pub fn pick_at_calls(&self) -> Vec<PickAtCall> {
         self.state.borrow().pick_at_calls.clone()
@@ -780,9 +794,10 @@ impl MockHost {
         self.state.borrow().opened_urls.clone()
     }
 
-    /// The answer the next [`crate::host::pick`], [`crate::host::input`] or
-    /// [`crate::host::confirm`] gets: the chosen keys, the text (one element),
-    /// anything for OK, or `None` for dismissed. Unscripted prompts are dismissed.
+    /// The answer the next [`crate::host::pick`], [`crate::host::input`],
+    /// [`crate::host::confirm`] or [`crate::host::message`] gets: the chosen keys,
+    /// the text (one element), anything for OK, or `None` for dismissed.
+    /// Unscripted prompts are dismissed.
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
         self.state.borrow_mut().answers.push_back(answer);
@@ -1696,6 +1711,14 @@ pub mod current {
 
     pub fn confirm(_title: &str, _body: &str) -> Result<bool, Error> {
         Ok(with(|s| s.answers.pop_front().flatten()).is_some())
+    }
+
+    pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), Error> {
+        with(|s| {
+            s.message_calls.push(MessageCall { level: kind, title: title.into(), body: body.into() });
+            let _ = s.answers.pop_front();
+        });
+        Ok(())
     }
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
@@ -3051,17 +3074,25 @@ pub mod current {
         }
     }
     pub fn begin_loopback(path: &str) -> Result<LoopbackRes, Error> {
+        begin_loopback_port(path, 0)
+    }
+    pub fn begin_loopback_port(path: &str, port: u16) -> Result<LoopbackRes, Error> {
+        if port != 0 && port < 1024 {
+            return Err(Error::Invalid("loopback port must be 0 or 1024..=65535".into()));
+        }
         with(|s| {
             if s.loopbacks.len() >= 2 {
                 return Err(Error::Invalid("at most two loopbacks".into()));
             }
             s.next_loopback += 1;
             s.loopbacks.insert(s.next_loopback);
-            Ok(LoopbackRes {
-                id: s.next_loopback,
-                owner: CURRENT.with(|c| c.borrow().as_ref().unwrap().clone()),
-                uri: format!("http://127.0.0.1:{}/{}", 49152 + s.next_loopback, path.trim_start_matches('/')),
-            })
+            let clean = path.trim_start_matches('/');
+            let uri = if port == 0 {
+                format!("http://127.0.0.1:{}/{clean}", 49152 + s.next_loopback)
+            } else {
+                format!("http://localhost:{port}/{clean}")
+            };
+            Ok(LoopbackRes { id: s.next_loopback, owner: CURRENT.with(|c| c.borrow().as_ref().unwrap().clone()), uri })
         })
     }
     pub fn loopback_uri(l: &LoopbackRes) -> String {

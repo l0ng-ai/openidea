@@ -286,6 +286,15 @@ mod imp {
         wit::ui::confirm(title, body).map_err(error)
     }
 
+    pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), Error> {
+        let kind = match kind {
+            NotificationLevel::Info => wit::types::NotificationLevel::Info,
+            NotificationLevel::Warning => wit::types::NotificationLevel::Warning,
+            NotificationLevel::Error => wit::types::NotificationLevel::Error,
+        };
+        wit::ui::message(kind, title, body).map_err(error)
+    }
+
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         wit::views::reveal(view).map_err(error)
     }
@@ -930,6 +939,9 @@ mod imp {
     pub type LoopbackRes = wit::auth::Loopback;
     pub fn begin_loopback(path: &str) -> Result<LoopbackRes, Error> {
         wit::auth::begin_loopback(path).map_err(error)
+    }
+    pub fn begin_loopback_port(path: &str, port: u16) -> Result<LoopbackRes, Error> {
+        wit::auth::begin_loopback_port(path, port).map_err(error)
     }
     pub fn loopback_uri(l: &LoopbackRes) -> String {
         l.redirect_uri()
@@ -2605,6 +2617,13 @@ pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
     imp::confirm(title, body)
 }
 
+/// Shows an info, warning or error dialog with an OK button (API 1.23).
+/// OK or Escape completes successfully; cancelling the request or closing its
+/// window returns an error. Same window and budget rules as [`pick`]. Needs no capability.
+pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), Error> {
+    imp::message(kind, title, body)
+}
+
 /// Brings one of the plugin's declared views to the front in the window the
 /// current command or event came from.
 pub fn reveal_view(view: &str) -> Result<(), Error> {
@@ -2909,6 +2928,11 @@ impl Loopback {
 /// Begins an OAuth redirect listener in the invoking window (no capability).
 pub fn begin_loopback(path: &str) -> Result<Loopback, Error> {
     imp::begin_loopback(path).map(|inner| Loopback { inner })
+}
+/// Begins an OAuth redirect listener on an explicit unprivileged loopback port (`1024..=65535`,
+/// returning `http://localhost:<port>/<path>`), or an ephemeral port when `port == 0` (API 1.23).
+pub fn begin_loopback_port(path: &str, port: u16) -> Result<Loopback, Error> {
+    imp::begin_loopback_port(path, port).map(|inner| Loopback { inner })
 }
 
 /// Appends to a plugin-owned Output tab's 1 MiB ring buffer.

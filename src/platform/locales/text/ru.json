@@ -8142,7 +8142,6 @@
   "Read the project's resolved Maven and Gradle dependencies": "Читать разрешённые зависимости Maven и Gradle проекта",
   "Read the clipboard's text and images when you run one of its commands": "Читать текст и изображения из буфера обмена при выполнении одной из его команд",
   "Output: {channel}": "Вывод: {channel}",
-  "You can close this tab.": "Эту вкладку можно закрыть.",
   "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing": "Выполнять любые действия IDE или команды других плагинов как выбранные пользователем, включая запуск программ, коммит и отправку изменений",
   "Run Plugin Configuration": "Запустить конфигурацию плагина",
   "Open Plugin Terminal Session": "Открыть сессию терминала плагина",

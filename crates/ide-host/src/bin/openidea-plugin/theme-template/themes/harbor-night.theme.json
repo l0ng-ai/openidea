@@ -144,6 +144,8 @@
     "--bg-list-match": "#ba9752",
     "--fg-list-match": "#14171c",
     "--bg-dialog": "#14171c",
+    "--bg-message-dialog": "#1f252e",
+    "--bg-message-dialog-primary": "#2b9e93",
     "--bg-popup-inline": "#1f252e",
     "--bg-popup-advertiser": "#1f252e",
     "--bg-feedback-info": "#2a514f",

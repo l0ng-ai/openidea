@@ -79,6 +79,7 @@ agent_registry_install                       always             project_host bin
 agent_registry_list                          always             project_host bindings async
 agent_registry_remove                        always             project_host bindings async
 agent_rename                                 trusted            project_host bindings sync
+agent_rename_batch                           trusted            project_host bindings async
 agent_respond                                trusted            project_host bindings sync
 agent_resume_all_interrupted                 trusted            project_host bindings async
 agent_resume_task                            trusted            project_host bindings async

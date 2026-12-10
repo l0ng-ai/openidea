@@ -19,6 +19,7 @@ import {
   Spinner,
   T,
   Tabs,
+  showContextMenu,
   type SelectOption,
   type TabItem,
 } from "@/ui";
@@ -60,6 +61,7 @@ import {
   unacceptChanges,
   useAgents,
 } from "./store";
+import { taskMenu } from "./taskActions";
 import styles from "./ParallelComparison.module.css";
 
 type CompareMode = "grid" | "scorecard" | "changes";
@@ -587,7 +589,15 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
 
   return (
     <div ref={rootRef} className={styles.root} style={zoomStyle}>
-      <div className={styles.header}>
+      <div
+        className={styles.header}
+        data-testid="comparison-header"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const batchMembers = judge ? [...attempts, judge] : attempts;
+          showContextMenu(e, taskMenu(batchMembers, [], { comparisonBatchId: batchId }));
+        }}
+      >
         <div className={styles.headerTitleGroup}>
           <Icon name="scale" size={15} />
           <span className={styles.headerTitle} title={title}>
