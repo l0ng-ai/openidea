@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EditorState, RangeSet } from "@codemirror/state";
+import { Compartment, EditorState, RangeSet } from "@codemirror/state";
 import { EditorView, GutterMarker, lineNumberMarkers } from "@codemirror/view";
 import type { EditorSettings } from "@/platform/ipc";
 import { lineNumbersExtension } from "./setup";
@@ -75,6 +75,29 @@ describe("line number modes", () => {
       .filter((e) => e.style.visibility !== "hidden")
       .map((e) => e.textContent);
     expect(texts[1]).toBe("*");
+    view.destroy();
+    parent.remove();
+  });
+
+  it.each(["absolute", "relative", "hybrid"])("%s numbers drop a marker's class when it is removed", (mode) => {
+    const marker = new (class extends GutterMarker {
+      override elementClass = "marked";
+    })();
+    const markers = new Compartment();
+    const settings = { appearance: { lineNumbers: true, lineNumberMode: mode } } as unknown as EditorSettings;
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: "a\nb\nc",
+        extensions: [lineNumbersExtension(settings), markers.of(lineNumberMarkers.of(RangeSet.of([marker.range(2)])))],
+      }),
+    });
+    const marked = () => view.dom.querySelectorAll(".cm-lineNumbers .cm-gutterElement.marked").length;
+    expect(marked()).toBe(1);
+    view.dispatch({ effects: markers.reconfigure([]) });
+    expect(marked()).toBe(0);
     view.destroy();
     parent.remove();
   });
