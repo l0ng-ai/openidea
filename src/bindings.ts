@@ -5496,6 +5496,11 @@ export type AgentSwarmSettings_Deserialize = {
 	 *  when it is the same agent, else the agent's own default.
 	 */
 	memberModels?: { [key in string]: string },
+	/**
+	 *  The thinking effort members of an agent start with, by agent id; unset leaves the
+	 *  agent's own default.
+	 */
+	memberEfforts?: { [key in string]: string },
 };
 
 /**
@@ -5513,6 +5518,11 @@ export type AgentSwarmSettings_Serialize = {
 	 *  when it is the same agent, else the agent's own default.
 	 */
 	memberModels: { [key in string]: string },
+	/**
+	 *  The thinking effort members of an agent start with, by agent id; unset leaves the
+	 *  agent's own default.
+	 */
+	memberEfforts: { [key in string]: string },
 };
 
 /**  A swarm's roster and state, without its posts. */
@@ -19273,6 +19283,7 @@ export type SwarmMember_Deserialize = {
 	task: string | null,
 	provider: string,
 	model?: string | null,
+	effort?: string | null,
 	workspace?: SwarmWorkspace,
 	owns?: string,
 	/**  The post that carries its brief. */
@@ -19303,6 +19314,7 @@ export type SwarmMember_Serialize = {
 	task: string | null,
 	provider: string,
 	model: string | null,
+	effort: string | null,
 	workspace: SwarmWorkspace,
 	owns: string,
 	/**  The post that carries its brief. */

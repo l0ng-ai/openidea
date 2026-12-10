@@ -715,7 +715,7 @@ function useInstalledAgents(): AgentProvider[] {
 type ModelCatalog = Pick<AgentModelCatalog, "config" | "thoughtLevels">;
 
 /** The models `agent` offers, from its catalog; asks the agent for it once when it hasn't reported one. */
-function useModelCatalog(agent: AgentProvider | undefined): ModelCatalog | undefined {
+export function useModelCatalog(agent: AgentProvider | undefined): ModelCatalog | undefined {
   const [catalog, setCatalog] = useState<{ provider: string } & ModelCatalog>();
   const id = agent?.id;
   useEffect(() => {
