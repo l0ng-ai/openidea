@@ -407,10 +407,24 @@ export function ConsoleView({
     virtualizer.measure();
   }, [softWrap, rowHeight, virtualizer]);
 
+  const wasFollowing = useRef(follow);
+
   useLayoutEffect(() => {
+    const resumed = !wasFollowing.current && follow;
+    wasFollowing.current = follow;
     if (!follow || count === 0) return;
-    programmatic.current = true;
     const el = scrollRef.current;
+    // A live selection owns the viewport: a batch that lands before `selectionchange` reaches
+    // `useConsoleSelection` must not scroll the text out from under it (#9343). Turning following
+    // back on is an explicit request to scroll, so it still does.
+    const selection = window.getSelection();
+    const held =
+      !!el &&
+      !!selection &&
+      !selection.isCollapsed &&
+      (el.contains(selection.anchorNode) || el.contains(selection.focusNode));
+    if (held && !resumed) return;
+    programmatic.current = true;
     if (softWrap) {
       virtualizer.scrollToIndex(count - 1, { align: "end" });
       if (el) el.scrollTop = el.scrollHeight;
