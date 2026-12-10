@@ -172,29 +172,59 @@ impl SshMachines {
                 config.push_str(&format!(" && git -C \"$base/repo\" config {key} {}", quote(&value)));
             }
         }
-        let alt_setup = match remote_repo_path {
+        // `alt_obj`: the object folder of the configured clone, when it is a complete repository.
+        let alt_resolve = match remote_repo_path {
             Some(path) => {
                 let p = tilde_quote(path);
                 format!(
-                    r#" && {{
-                      alt_ok=0
-                      if [ "$(git -C {p} rev-parse --is-shallow-repository 2>/dev/null)" = false ] &&
+                    r#"if [ "$(git -C {p} rev-parse --is-shallow-repository 2>/dev/null)" = false ] &&
                          ! git -C {p} config --get-regexp '^remote\..*\.promisor$' >/dev/null 2>&1; then
                         alt_obj=$(git -C {p} rev-parse --path-format=absolute --git-path objects) &&
-                        alt_obj=$(cd "$alt_obj" && pwd -P) &&
-                        own_obj=$(cd "$base/repo/.git/objects" && pwd -P) &&
-                        if [ "$alt_obj" != "$own_obj" ] && [ "$(printf '%s\n' "$alt_obj" | wc -l)" -eq 1 ]; then
-                          alt_file="$own_obj/info/alternates"
-                          mkdir -p "$own_obj/info" &&
-                          {{ grep -Fxq "$alt_obj" "$alt_file" 2>/dev/null || printf '%s\n' "$alt_obj" >> "$alt_file"; }} &&
-                          alt_ok=1
-                        fi
-                      fi
-                    }}"#
+                        alt_obj=$(cd "$alt_obj" && pwd -P) || alt_obj=
+                      fi"#
                 )
             }
-            None => " && alt_ok=0".to_owned(),
+            None => ":".to_owned(),
         };
+        // Other clones borrowed from earlier: copy what is still needed from those that exist and
+        // drop them. A clone that is gone took objects with it: branches here whose history it held
+        // are dropped, so those tips are sent again in full and their member folders start over.
+        let alt_setup = format!(
+            r#" && own_obj=$(cd "$base/repo/.git/objects" && pwd -P) && alt_file="$own_obj/info/alternates" && {{
+                  alt_obj= alt_ok=0
+                  {alt_resolve}
+                  if [ "$alt_obj" = "$own_obj" ] || [ "$(printf '%s\n' "$alt_obj" | wc -l)" -ne 1 ]; then alt_obj=; fi
+                  if [ -s "$alt_file" ]; then
+                    stale= lost=
+                    while IFS= read -r line || [ -n "$line" ]; do
+                      case "$line" in /*) ;; *) continue ;; esac
+                      [ "$line" = "$alt_obj" ] && continue
+                      if [ -d "$line" ]; then stale=1; else lost=1; fi
+                    done < "$alt_file"
+                    if [ -n "$lost" ]; then
+                      git -C "$base/repo" for-each-ref --format='%(refname)' refs/swarm/ refs/heads/ |
+                        while IFS= read -r ref; do
+                          git -C "$base/repo" rev-list --objects "$ref" >/dev/null 2>&1 || printf 'delete %s\n' "$ref"
+                        done | git -C "$base/repo" update-ref --stdin
+                    fi
+                    if [ -n "$stale" ] && ! git -C "$base/repo" repack -a -d -q; then stale=; fi
+                    if [ -n "$lost$stale" ]; then
+                      while IFS= read -r line || [ -n "$line" ]; do
+                        case "$line" in
+                          /*) if [ "$line" = "$alt_obj" ] || {{ [ -z "$stale" ] && [ -d "$line" ]; }}; then printf '%s\n' "$line"; fi ;;
+                          *) printf '%s\n' "$line" ;;
+                        esac
+                      done < "$alt_file" > "$alt_file.new" && mv "$alt_file.new" "$alt_file"
+                      [ -s "$alt_file" ] || rm -f "$alt_file"
+                    fi
+                  fi
+                  if [ -n "$alt_obj" ]; then
+                    mkdir -p "$own_obj/info" &&
+                    {{ grep -Fxq "$alt_obj" "$alt_file" 2>/dev/null || printf '%s\n' "$alt_obj" >> "$alt_file"; }} &&
+                    alt_ok=1
+                  fi
+                }}"#
+        );
         let script = format!(
             "umask 077 && base=\"$HOME/.openidea/swarm/{key}\" && mkdir -p \"$base/tmp\" \"$base/work\" && \
              chmod 700 \"$base\" && \

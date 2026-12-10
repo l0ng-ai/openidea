@@ -355,4 +355,37 @@ async fn remote_repo_path_borrows_objects_and_remove_dir_cleans_up_safely() {
     assert_eq!(git(other_path, &["rev-parse", "HEAD"]), other_sha);
     let other_alt = other_path.parent().unwrap().parent().unwrap().join("repo/.git/objects/info/alternates");
     assert!(!other_alt.exists(), "shallow remote clone must not be attached as alternates");
+
+    // 6. Once the path no longer applies, the managed repository copies what it borrowed: the
+    // clone can then go away.
+    *remote_repo_setting.lock() = None;
+    let cleared = commit(&worktree, "cleared.txt", "own objects\n");
+    machines.push("box", &worktree, vec!["agent/api".into()]).await.unwrap();
+    let alternates_file = swarm_repo.join(".git/objects/info/alternates");
+    let attached = std::fs::read_to_string(&alternates_file).unwrap_or_default();
+    assert!(!attached.lines().any(|line| Path::new(line) == expected_objects), "still borrowing: {attached:?}");
+    std::fs::rename(&remote_clone, home.join("repos/moved away")).unwrap();
+    git(&swarm_repo, &["fsck", "--connectivity-only", "--no-dangling"]);
+    assert_eq!(git(&swarm_repo, &["rev-parse", "refs/swarm/heads/agent/api"]), cleared);
+    let after = tmp.join("wt-after");
+    git(&local_repo, &["worktree", "add", "-q", "-b", "agent/after", after.to_str().unwrap()]);
+    let there_after = machines.checkout("box", &after, "agent/after").await.unwrap();
+    assert_eq!(git(Path::new(&there_after), &["rev-parse", "HEAD"]), base_sha);
+
+    // 7. A clone deleted while still configured: what was borrowed from it is sent again.
+    let main_tip = commit(&local_repo, "main.txt", "on main\n");
+    let second = home.join("repos/second");
+    git(&tmp, &["clone", "-q", "--no-local", local_repo.to_str().unwrap(), second.to_str().unwrap()]);
+    *remote_repo_setting.lock() = Some(second.to_string_lossy().into_owned());
+    let wt_second = tmp.join("wt-second");
+    git(&local_repo, &["worktree", "add", "-q", "-b", "agent/second", wt_second.to_str().unwrap()]);
+    let there_second = machines.checkout("box", &wt_second, "agent/second").await.unwrap();
+    assert_eq!(git(Path::new(&there_second), &["rev-parse", "HEAD"]), main_tip);
+    std::fs::remove_dir_all(&second).unwrap();
+    let next = commit(&wt_second, "next.txt", "after the clone went\n");
+    machines.push("box", &wt_second, vec!["agent/second".into()]).await.unwrap();
+    let there_second = machines.checkout("box", &wt_second, "agent/second").await.unwrap();
+    assert_eq!(git(Path::new(&there_second), &["rev-parse", "HEAD"]), next);
+    assert_eq!(std::fs::read_to_string(Path::new(&there_second).join("main.txt")).unwrap(), "on main\n");
+    git(&swarm_repo, &["fsck", "--connectivity-only", "--no-dangling"]);
 }
