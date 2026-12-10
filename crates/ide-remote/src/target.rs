@@ -178,6 +178,18 @@ pub fn ssh_node_debug_command(command: &RemoteCommand, port: u16) -> IdeResult<R
     Ok(RemoteCommand { program: line[0].clone(), args: line[1..].to_vec(), shell_line: None, ..command.clone() })
 }
 
+/// `command` (an SSH target's Go command) under a Delve headless server on the host's loopback
+/// `port`, which the IDE reaches through an SSH forward.
+pub fn ssh_go_debug_command(command: &RemoteCommand, port: u16) -> IdeResult<RemoteCommand> {
+    if command.shell_line.is_some() {
+        return Err(IdeError::invalid(
+            "a shell command line can't be debugged on a run target: set Command to go and the package in Arguments",
+        ));
+    }
+    let line = crate::delve::delve_command(&command.program, &command.args, "127.0.0.1", port)?;
+    Ok(RemoteCommand { program: line[0].clone(), args: line[1..].to_vec(), shell_line: None, ..command.clone() })
+}
+
 /// The interpreter of an [`ssh_debug_command`] (with its options, or behind `uv run`).
 pub fn debug_interpreter(debug: &RemoteCommand, bootstrap: &str) -> RemoteCommand {
     let end = debug.args.iter().position(|a| a == bootstrap).unwrap_or(debug.args.len());
