@@ -232,6 +232,11 @@ export const commands = {
 	/**  Removes a registry agent: its agent file and installed files. */
 	agentRegistryRemove: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_registry_remove", { id })),
 	agentRename: (task: string, title: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rename", { task, title })),
+	/**
+	 *  Renames every attempt and judge in comparison batch `batch_id`. A blank title restores the
+	 *  batch's original automatic title.
+	 */
+	agentRenameBatch: (batchId: string, title: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rename_batch", { batchId, title })),
 	/**  Answers a permission request; `option: null` cancels it. */
 	agentRespond: (task: string, permission: number, option: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_respond", { task, permission, option })),
 	/**  Resumes all interrupted tasks in the project and returns their IDs. */

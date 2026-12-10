@@ -9057,6 +9057,89 @@ async fn swap_and_unaccept_changes_switch_cleanly_between_worktree_attempts_and_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rename_batch_updates_attempts_and_judge_persists_and_restores_automatic_title() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("app.ts", "export const v = 1;\n");
+    repo.commit("init");
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let created = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("Original comparison prompt"),
+            isolation: Isolation::Local,
+            targets: vec![
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "codex".into(), ..Default::default() },
+            ],
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (a, b) = (&created.tasks[0], &created.tasks[1]);
+
+    // Unknown batch id returns NotFound.
+    let err = mgr.rename_batch("missing-batch", "Renamed").unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::NotFound);
+
+    // Spawn a judge before renaming so we verify both attempts and existing judges update together.
+    let judge = mgr
+        .judge_batch(&created.batch_id, Some(NewAgentBatchTarget { provider: "claude".into(), ..Default::default() }))
+        .await
+        .unwrap();
+    wait_for(&mgr, &judge.id, AgentStatus::Ready).await;
+    assert_eq!(mgr.task_snapshot(&judge.id).unwrap().title, "Judge: Original comparison prompt");
+
+    // Rename trims whitespace and updates every attempt and judge.
+    mgr.rename_batch(&created.batch_id, "  Rate limiter comparison  ").unwrap();
+    assert_eq!(mgr.task_snapshot(&a.id).unwrap().title, "Rate limiter comparison");
+    assert_eq!(mgr.task_snapshot(&b.id).unwrap().title, "Rate limiter comparison");
+    assert_eq!(mgr.task_snapshot(&judge.id).unwrap().title, "Judge: Rate limiter comparison");
+
+    // A second rename preserves the original auto_title so clearing still restores the first title.
+    mgr.rename_batch(&created.batch_id, "Observability plan").unwrap();
+    assert_eq!(mgr.task_snapshot(&a.id).unwrap().title, "Observability plan");
+    assert_eq!(mgr.task_snapshot(&b.id).unwrap().title, "Observability plan");
+    assert_eq!(mgr.task_snapshot(&judge.id).unwrap().title, "Judge: Observability plan");
+
+    // Provider session_info_update must not overwrite the renamed batch title.
+    mgr.task(&a.id)
+        .unwrap()
+        .on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Provider noise"}));
+    assert_eq!(mgr.task_snapshot(&a.id).unwrap().title, "Observability plan");
+
+    // Survives restart and applies to a new judge run afterwards.
+    mgr.shutdown();
+    let restored = manager(&repo.dir, agent.clone());
+    assert_eq!(restored.task_snapshot(&a.id).unwrap().title, "Observability plan");
+    assert_eq!(restored.task_snapshot(&b.id).unwrap().title, "Observability plan");
+    assert_eq!(restored.task_snapshot(&judge.id).unwrap().title, "Judge: Observability plan");
+
+    let judge2 = restored
+        .judge_batch(&created.batch_id, Some(NewAgentBatchTarget { provider: "codex".into(), ..Default::default() }))
+        .await
+        .unwrap();
+    wait_for(&restored, &judge2.id, AgentStatus::Ready).await;
+    assert_eq!(restored.task_snapshot(&judge2.id).unwrap().title, "Judge: Observability plan");
+
+    // Clearing the custom name restores the original automatic title across attempts and judges
+    // without allowing provider updates to drift individual attempts apart.
+    restored.rename_batch(&created.batch_id, "   ").unwrap();
+    assert_eq!(restored.task_snapshot(&a.id).unwrap().title, "Original comparison prompt");
+    assert_eq!(restored.task_snapshot(&b.id).unwrap().title, "Original comparison prompt");
+    assert_eq!(restored.task_snapshot(&judge.id).unwrap().title, "Judge: Original comparison prompt");
+    assert_eq!(restored.task_snapshot(&judge2.id).unwrap().title, "Judge: Original comparison prompt");
+
+    restored
+        .task(&a.id)
+        .unwrap()
+        .on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Drift title"}));
+    assert_eq!(restored.task_snapshot(&a.id).unwrap().title, "Original comparison prompt");
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sending_a_handoff_first_preserves_the_recipient_of_the_earlier_queued_message() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
