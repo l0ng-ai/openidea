@@ -69,7 +69,8 @@ pub fn agent_subscribe(
     Ok(list)
 }
 
-/// The initial task snapshot contains repeated provider configuration across sessions.
+/// [`agent_subscribe`] for a phone link: `[tasks, commands, indices]` as gzip-compressed JSON, each
+/// distinct slash command sent once and `indices[i]` naming task `i`'s.
 #[command(trust = always)]
 pub async fn agent_subscribe_mobile(
     host: &std::sync::Arc<Host>,

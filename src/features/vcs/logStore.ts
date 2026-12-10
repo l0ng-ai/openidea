@@ -674,8 +674,8 @@ export function installGitLog(): () => void {
         else parked.set(id, { ...freshView(view.filters), options: withApplicationLogOptions(view.options) });
       }
       // A log nobody has looked at yet loads when it is shown.
-      const { commits, loading } = useGitLog.getState();
-      if (commits.length || loading) void reloadLog({ preserve: comparisons.has(shownLog) });
+      const { commits, loading, done, error } = useGitLog.getState();
+      if (commits.length || loading || done || error !== null) void reloadLog({ preserve: comparisons.has(shownLog) });
     }
   });
   return () => {

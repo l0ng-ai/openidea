@@ -150,6 +150,8 @@ const PHONE_STARTUP = new Set([
   "project-trust",
   "editor",
   "editor-lsp",
+  // Images, media, binary files and Markdown previews in the editor.
+  "viewers",
   "app",
   // The title's project popup, with Projects and Connections.
   "welcome",
@@ -167,13 +169,23 @@ export function activateFeatures(): () => void {
 /** Features of the tool windows people pin to the phone's bar, so a pinned one starts alone. */
 const TOOL_WINDOW_FEATURE: Readonly<Record<string, string>> = {
   project: "project-tree",
+  terminal: "terminal",
   run: "run",
   debug: "debugger",
+  services: "services",
   problems: "code-insight",
   usages: "code-insight",
   hierarchy: "code-insight",
   todo: "todo",
   build: "build",
+  coverage: "coverage",
+  // Already started with the fixed pages.
+  find: "search",
+  structure: "search",
+  bookmarks: "search",
+  notifications: "app",
+  commit: "vcs",
+  git: "vcs",
 };
 
 /**

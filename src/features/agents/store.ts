@@ -634,7 +634,8 @@ export async function connect(): Promise<void> {
     changes: new Map(),
     groupedChanges: new Map(),
     turnChanges: new Map(),
-    providers: [],
+    // The previous list stays until the refresh below replaces it, so pickers don't flash empty.
+    ...(useProject.getState().project?.trusted === false ? { providers: [] } : {}),
     organizeRoot,
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
