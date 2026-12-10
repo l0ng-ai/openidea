@@ -1015,14 +1015,32 @@ enum Unlocked {
 }
 
 /// Opens encrypted identity file `path` with a known passphrase (or `secret`), else asks for it.
-async fn unlock(path: &Path, secret: Option<&str>, keys: Option<&dyn KeyPassphrases>, waited: &UserWait) -> Unlocked {
+/// With `keychain` (`UseKeychain yes` on macOS), the passphrase `ssh` saved in the login Keychain
+/// is tried before asking.
+async fn unlock(
+    path: &Path,
+    secret: Option<&str>,
+    keychain: bool,
+    keys: Option<&dyn KeyPassphrases>,
+    waited: &UserWait,
+) -> Unlocked {
     let known = keys.map(|k| k.known(path)).unwrap_or_default();
-    for passphrase in known.iter().map(String::as_str).chain(secret) {
-        if let Ok(key) = load_key(path, Some(passphrase)) {
-            if let Some(keys) = keys {
-                keys.unlocked(path, passphrase, false);
-            }
-            return Unlocked::Key(Box::new(key));
+    let opened = |passphrase: &str| {
+        let key = load_key(path, Some(passphrase)).ok()?;
+        if let Some(keys) = keys {
+            keys.unlocked(path, passphrase, false);
+        }
+        Some(Unlocked::Key(Box::new(key)))
+    };
+    if let Some(found) = known.iter().map(String::as_str).chain(secret).find_map(opened) {
+        return found;
+    }
+    if keychain {
+        // macOS may ask the user to allow reading `ssh`'s item: that wait isn't connect time.
+        let key = path.to_owned();
+        let read = tokio::task::spawn_blocking(move || crate::secrets::openssh_keychain_passphrase(&key));
+        if let Some(found) = waited.answer(read).await.ok().flatten().as_deref().and_then(opened) {
+            return found;
         }
     }
     let Some(keys) = keys else { return Unlocked::Locked };
@@ -1086,7 +1104,8 @@ async fn authenticate(
                     Ok(key) => key,
                     Err(e) if e.kind == ErrorKind::PermissionDenied => {
                         // Each encrypted key is opened (or asked for) in turn; a skipped one moves on.
-                        match unlock(path, secret, passphrases, waited).await {
+                        let keychain = hop.use_keychain && cfg!(target_os = "macos");
+                        match unlock(path, secret, keychain, passphrases, waited).await {
                             Unlocked::Key(key) => *key,
                             Unlocked::Skipped => continue,
                             Unlocked::Locked => {

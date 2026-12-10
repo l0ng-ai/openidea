@@ -26,6 +26,7 @@ import {
   ancestryResolution,
   declarationKey,
   forgetInheritanceGraph,
+  updateInheritanceGraphForChanged,
   projectPythonIndex,
   type AncestryResolution,
   type InheritanceIndex,
@@ -477,13 +478,18 @@ function watchChanges() {
   if (watching) return;
   watching = true;
   const refreshAll = () => {
-    forgetInheritanceGraph();
     for (const refresh of refreshables) refresh();
   };
   onIdeEvent("fsChanged", (e) => {
-    if ([...e.created, ...e.modified, ...e.removed].some(isPythonFile)) refreshAll();
+    const changed = [...e.created, ...e.modified, ...e.removed];
+    // A save of open documents patches their entries instead of refetching the whole graph.
+    updateInheritanceGraphForChanged(changed);
+    if (changed.some(isPythonFile)) refreshAll();
   });
-  onServerSettled(refreshAll);
+  onServerSettled(() => {
+    forgetInheritanceGraph();
+    refreshAll();
+  });
   // Switching an inspection on or off in Settings applies to the open documents too: the
   // rules read the profile when they run, so a change must schedule a run.
   subscribeInspectionProfile(refreshAll);

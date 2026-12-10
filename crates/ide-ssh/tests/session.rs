@@ -111,15 +111,18 @@ impl server::Handler for Sshd {
         let Ok(listener) = TcpListener::bind(("127.0.0.1", *port as u16)).await else { return Ok(false) };
         *port = u32::from(listener.local_addr()?.port());
         let (handle, address, port) = (session.handle(), address.to_owned(), *port);
+        // Cancelling stops accepting; a channel being opened for an accepted connection finishes
+        // opening (or is refused by the client), as in sshd. Aborting it half-way through left
+        // the server's session waiting for an answer it then failed on, closing the connection.
         let task = tokio::spawn(async move {
             while let Ok((mut socket, peer)) = listener.accept().await {
-                let Ok(channel) = handle
-                    .channel_open_forwarded_tcpip(address.clone(), port, "127.0.0.1", u32::from(peer.port()))
-                    .await
-                else {
-                    continue;
-                };
+                let (handle, address) = (handle.clone(), address.clone());
                 tokio::spawn(async move {
+                    let Ok(channel) =
+                        handle.channel_open_forwarded_tcpip(address, port, "127.0.0.1", u32::from(peer.port())).await
+                    else {
+                        return;
+                    };
                     let mut stream = channel.into_stream();
                     let _ = tokio::io::copy_bidirectional(&mut stream, &mut socket).await;
                 });
@@ -444,6 +447,32 @@ async fn known_passphrases_open_keys_without_asking() {
     // Without anyone to ask, the first locked key still names itself.
     let message = denied(env.connect(&target, None).await);
     assert!(message.starts_with("SSH key passphrase required for") && message.ends_with("locked"), "{message}");
+}
+
+/// `UseKeychain yes` on macOS: the passphrase `ssh-add --apple-use-keychain` saved opens the key
+/// without asking (#8881).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn use_keychain_reads_the_passphrase_ssh_saved() {
+    keyring_core::set_default_store(keyring_core::sample::Store::new().unwrap());
+    let key = fixture("client-locked");
+    keyring_core::Entry::new("OpenSSH", &key.to_string_lossy()).unwrap().set_password("pw2").unwrap();
+    let mut env = env().await;
+    let config = env._tmp.path().join("ssh_config");
+    std::fs::write(
+        &config,
+        format!("Host 127.0.0.1\n\tIdentityAgent none\n\tUseKeychain yes\n\tIdentityFile {}\n", key.display()),
+    )
+    .unwrap();
+    env.files.config = Some(config);
+    let keys = Passphrases::default();
+    env.connect_with(&env.target(SshAuth::OpenSsh), &keys).await.expect("the Keychain's passphrase opens the key");
+    assert!(keys.asked.lock().is_empty());
+
+    // Without UseKeychain the Keychain isn't read.
+    let target = env.identities(&["client-locked"]);
+    assert!(denied(env.connect_with(&target, &keys).await).starts_with("SSH authentication failed"));
+    assert_eq!(keys.asked.lock().len(), 1);
 }
 
 #[tokio::test]

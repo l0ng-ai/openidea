@@ -142,6 +142,7 @@ import {
   setGroupByRepo,
   setGroupByStaging,
   setShowUnversionedSeparately,
+  showsUnversionedSeparately,
   showsIgnoredFiles,
   useCommit,
   type CommitTab,
@@ -939,7 +940,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
   const groupByStaging = useCommit((s) => s.groupByStaging) || staging;
   const groupByRepo = useCommit((s) => s.groupByRepo);
   const groupByModule = useCommit((s) => s.groupByModule);
-  const showUnversionedSeparately = useCommit((s) => s.showUnversionedSeparately);
+  const showUnversionedSeparately = useCommit((s) => showsUnversionedSeparately(s, staging));
   const diffPreview = useCommit((s) => s.diffPreview);
   const commitDiffPreview = useCommit((s) => (mode === "dialog" ? s.dialogDiffPreview : s.commitDiffPreview));
   const doubleClickOpensDiff = useWorkflowSettings((s) => s.vcs.commit.doubleClickOpensDiff);
@@ -1212,7 +1213,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                 {
                   label: "Show Unversioned Files Separately",
                   checked: showUnversionedSeparately,
-                  run: () => setShowUnversionedSeparately(!showUnversionedSeparately),
+                  run: () => setShowUnversionedSeparately(!showUnversionedSeparately, staging),
                 },
                 ...(staging ? [{ kind: "action" as const, action: TOGGLE_IGNORED_FILES, checked: showIgnored }] : []),
                 ...(mode === "local"
