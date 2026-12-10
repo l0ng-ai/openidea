@@ -273,6 +273,7 @@ function MemberModel({
   effort: string;
   onChange: (kind: "model" | "effort", value: string) => void;
 }) {
+  const tx = useTx();
   const catalog = useModelCatalog(provider);
   const modelOption = catalog?.config.find((o) => o.category === "model");
   const shown = model || modelOption?.current || "";
@@ -284,10 +285,24 @@ function MemberModel({
     (shown ? levels[shown]?.find(isEffort) : undefined) ??
     catalog?.config.find(isEffort) ??
     Object.values(levels).flat().find(isEffort);
-  const options = [modelOption, effortOption].filter((o): o is AgentConfigOption => !!o);
-  const values: Record<string, string> = {};
-  if (modelOption && model) values[modelOption.id] = model;
-  if (effortOption && effort) values[effortOption.id] = effort;
+  // Each list offers a Default entry, the agent's own or ours, that clears the choice; a saved
+  // model the agent no longer lists stays visible under its value.
+  const isDefault = (value: string) => value.toLowerCase() === "default";
+  const pickable = (o: AgentConfigOption, value: string): AgentConfigOption => {
+    const listed =
+      !value || o.values.some((v) => v.value === value)
+        ? o.values
+        : [...o.values, { value, name: value, description: null }];
+    const agentDefault = listed.find((v) => isDefault(v.value));
+    return {
+      ...o,
+      current: value || (agentDefault?.value ?? ""),
+      values: agentDefault ? listed : [{ value: "", name: tx("Default"), description: null }, ...listed],
+    };
+  };
+  const options = [modelOption && pickable(modelOption, model), effortOption && pickable(effortOption, effort)].filter(
+    (o): o is AgentConfigOption => !!o,
+  );
   if (!modelOption)
     return (
       <Row label={provider.name}>
@@ -299,10 +314,9 @@ function MemberModel({
   return (
     <Row label={provider.name}>
       <ConfigPickers
-        config={options.map((o) => ({ ...o, current: null }))}
-        values={values}
+        config={options}
         provider={provider.id}
-        onChange={(id, value) => onChange(id === modelOption?.id ? "model" : "effort", value)}
+        onChange={(id, value) => onChange(id === modelOption.id ? "model" : "effort", isDefault(value) ? "" : value)}
       />
     </Row>
   );
