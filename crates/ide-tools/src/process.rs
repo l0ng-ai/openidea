@@ -466,6 +466,51 @@ fn explain_curl_bad_argument(message: &str, proxy: Option<&str>) -> String {
     )
 }
 
+/// How [`Http::fetch`] runs curl: `resume` continues the partial file, `write_out` reports the
+/// HTTP code (left out for a curl that rejects `--write-out`).
+#[derive(Clone, Copy)]
+struct Fetch {
+    resume: bool,
+    write_out: bool,
+}
+
+/// curl's "a libcurl function was given a bad argument" exit.
+const CURL_BAD_ARGUMENT: i32 = 43;
+
+/// Whether curl's `-f` message reports an HTTP 404 ("The requested URL returned error: 404").
+fn is_http_404(stderr: &str) -> bool {
+    stderr.lines().any(|line| line.trim_end().ends_with("returned error: 404"))
+}
+
+/// Where a `curl --head --location` run for `url` ended: the last `Location` header, resolved
+/// against the URL before it, or `url` when nothing redirected.
+fn redirected_url(url: &str, headers: &str) -> String {
+    let mut current = url.to_owned();
+    for line in headers.lines() {
+        let Some((name, value)) = line.split_once(':') else { continue };
+        if !name.trim().eq_ignore_ascii_case("location") {
+            continue;
+        }
+        let target = value.trim();
+        current = if target.contains("://") {
+            target.to_owned()
+        } else {
+            let (scheme, rest) = current.split_once("://").unwrap_or(("https", current.as_str()));
+            let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+            if let Some(path) = target.strip_prefix("//") {
+                format!("{scheme}://{path}")
+            } else if target.starts_with('/') {
+                format!("{scheme}://{host}{target}")
+            } else {
+                let path = rest.split(['?', '#']).next().unwrap_or(rest);
+                let dir = path.rfind('/').map_or(host, |i| &path[..i]);
+                format!("{scheme}://{dir}/{target}")
+            }
+        };
+    }
+    current
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Request {
     Get,
@@ -641,15 +686,75 @@ impl Http {
         request: Request,
         cancel: &CancellationToken,
     ) -> IdeResult<String> {
+        let mut write_out = request != Request::Get;
+        let (status, mut body, token, err) = loop {
+            let attempt = self.get_text_attempt(url, max_bytes, request, write_out, cancel)?;
+            if write_out && attempt.0.code() == Some(CURL_BAD_ARGUMENT) {
+                // curl 8.8.0 rejects `--write-out` on HTTPS transfers (curl/curl#13845): ask again
+                // without it and read the same answer from the response and curl's message.
+                write_out = false;
+                continue;
+            }
+            break attempt;
+        };
+        match request {
+            Request::GetOrEmptyOn404 if write_out => {
+                if let Some(split) = body.iter().rposition(|b| *b == b'\n') {
+                    if &body[split + 1..] == b"404" {
+                        return Ok("[]".into());
+                    }
+                    body.truncate(split);
+                }
+            }
+            Request::GetOrEmptyOn404 if !status.success() && is_http_404(&err) => return Ok("[]".into()),
+            Request::Head if !write_out && status.success() => {
+                let effective = redirected_url(url, &String::from_utf8_lossy(&body));
+                body.extend_from_slice(format!("\n{effective}").as_bytes());
+            }
+            _ => {}
+        }
+        if let Some(max) = max_bytes
+            && body.len() as u64 > max
+        {
+            return Err(IdeError::new(ErrorKind::Io, format!("{url}: response is larger than {max} bytes")));
+        }
+        if !status.success() {
+            let message = format!("GET {url} failed: {}", redact_auth(err.trim(), token.as_deref()));
+            return Err(IdeError::new(
+                ErrorKind::Io,
+                if status.code() == Some(CURL_BAD_ARGUMENT) {
+                    explain_curl_bad_argument(&message, curl_proxy(url, || system_proxy(url)).as_deref())
+                } else {
+                    message
+                },
+            ));
+        }
+        String::from_utf8(body).map_err(|_| IdeError::new(ErrorKind::Protocol, format!("{url}: response is not UTF-8")))
+    }
+
+    /// One curl run for [`Self::get_text_response`]: exit status, body (cut past `max_bytes`), token
+    /// and stderr. `write_out` appends what the request needs after the body (HTTP code, final URL).
+    fn get_text_attempt(
+        &self,
+        url: &str,
+        max_bytes: Option<u64>,
+        request: Request,
+        write_out: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<(std::process::ExitStatus, Vec<u8>, Option<String>, String)> {
         let (mut cmd, token) = self.base(url, cancel)?;
-        let empty_on_404 = request == Request::GetOrEmptyOn404;
         match request {
             Request::Get => {}
             Request::GetOrEmptyOn404 => {
-                cmd.args(["--write-out", "\n%{http_code}"]);
+                if write_out {
+                    cmd.args(["--write-out", "\n%{http_code}"]);
+                }
             }
             Request::Head => {
-                cmd.args(["--head", "--write-out", "\n%{url_effective}"]);
+                cmd.arg("--head");
+                if write_out {
+                    cmd.args(["--write-out", "\n%{url_effective}"]);
+                }
             }
         }
         if let Some(max) = max_bytes {
@@ -677,34 +782,12 @@ impl Http {
                 None => std::thread::sleep(Duration::from_millis(30)),
             }
         };
-        let mut body = out_t.join().unwrap_or_default();
-        if empty_on_404 && let Some(split) = body.iter().rposition(|b| *b == b'\n') {
-            let code = &body[split + 1..];
-            if code == b"404" {
-                return Ok("[]".into());
-            }
-            body.truncate(split);
-        }
-        if let Some(max) = max_bytes
-            && body.len() as u64 > max
-        {
-            return Err(IdeError::new(ErrorKind::Io, format!("{url}: response is larger than {max} bytes")));
-        }
+        let body = out_t.join().unwrap_or_default();
+        let mut err = Vec::new();
         if !status.success() {
-            let mut err = Vec::new();
             let _ = stderr.read_to_end(&mut err);
-            let err = decode_tool_output(&err);
-            let message = format!("GET {url} failed: {}", redact_auth(err.trim(), token.as_deref()));
-            return Err(IdeError::new(
-                ErrorKind::Io,
-                if status.code() == Some(43) {
-                    explain_curl_bad_argument(&message, curl_proxy(url, || system_proxy(url)).as_deref())
-                } else {
-                    message
-                },
-            ));
         }
-        String::from_utf8(body).map_err(|_| IdeError::new(ErrorKind::Protocol, format!("{url}: response is not UTF-8")))
+        Ok((status, body, token, decode_tool_output(&err)))
     }
 
     /// Downloads `url` to `dest`, reporting progress against `size` when known.
@@ -735,12 +818,19 @@ impl Http {
         std::fs::write(&url_path, url)?;
         let had_partial = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0) > 0;
         let mut resume = true;
+        let mut write_out = true;
         loop {
-            let attempt = self.fetch(url, dest, size, cancel, emit, resume);
+            let attempt = self.fetch(url, dest, size, cancel, emit, Fetch { resume, write_out });
             if cancel.is_cancelled() {
                 let _ = std::fs::remove_file(&url_path);
             }
             let (status, http_code, stderr, token) = attempt?;
+            if write_out && status.code() == Some(CURL_BAD_ARGUMENT) {
+                // curl 8.8.0 rejects `--write-out` on HTTPS transfers (curl/curl#13845); `-f` still
+                // turns HTTP errors into a failed exit.
+                write_out = false;
+                continue;
+            }
             // Some curl versions return success for 416 even for oversized partials.
             if resume && had_partial && (status.code() == Some(33) || http_code == 416) {
                 resume = false;
@@ -753,7 +843,7 @@ impl Http {
             let message = format!("download of {url} failed: {}", redact_auth(stderr.trim(), token.as_deref()));
             return Err(IdeError::new(
                 ErrorKind::Io,
-                if status.code() == Some(43) {
+                if status.code() == Some(CURL_BAD_ARGUMENT) {
                     explain_curl_bad_argument(&message, curl_proxy(url, || system_proxy(url)).as_deref())
                 } else {
                     message
@@ -777,13 +867,16 @@ impl Http {
         size: Option<u64>,
         cancel: &CancellationToken,
         emit: Emit,
-        resume: bool,
+        Fetch { resume, write_out }: Fetch,
     ) -> IdeResult<(std::process::ExitStatus, u16, String, Option<String>)> {
         let (mut cmd, token) = self.base(url, cancel)?;
         if resume {
             cmd.args(["-C", "-"]);
         }
-        cmd.args(["--write-out", "%{http_code}"]).arg("-o").arg(dest).arg("--").arg(url);
+        if write_out {
+            cmd.args(["--write-out", "%{http_code}"]);
+        }
+        cmd.arg("-o").arg(dest).arg("--").arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
         send_auth(&mut child, token.as_deref())?;
@@ -1045,6 +1138,14 @@ mod tests {
         ));
         assert!(!curl_takes_revoke_best_effort("WARNING: this libcurl is Debug-enabled\n"));
         assert!(curl_takes_revoke_best_effort(&format!("WARNING: this libcurl is Debug-enabled\n\n{schannel}")));
+    }
+
+    #[test]
+    fn redirected_url_follows_absolute_and_relative_locations() {
+        assert_eq!(redirected_url("https://a.test/x", "HTTP/2 200\r\n"), "https://a.test/x");
+        assert_eq!(redirected_url("https://a.test/x/y", "Location: z\r\n"), "https://a.test/x/z");
+        assert_eq!(redirected_url("https://a.test/x", "Location: //b.test/q\r\n"), "https://b.test/q");
+        assert_eq!(redirected_url("https://a.test/x?q=1", "location: /p\r\n"), "https://a.test/p");
     }
 
     #[cfg(unix)]
@@ -1325,6 +1426,49 @@ mod github_auth_tests {
             assert!(!error.contains("gho_fake_first"));
             let error = f.http.download(API, &dest, None, &CancellationToken::new(), &|_| {}).unwrap_err().to_string();
             assert!(!error.contains("gho_fake_first"));
+        }
+
+        /// curl 8.8.0 exits 43 whenever `--write-out` is given on an HTTPS transfer (#9170).
+        const REJECTS_WRITE_OUT: &str = "case \" $* \" in *' --write-out '*) echo 'curl: (43) A libcurl function was given a bad argument' >&2; exit 43;; esac";
+
+        #[test]
+        fn a_curl_that_rejects_write_out_still_downloads() {
+            let f = Fixture::new();
+            let dest = f.path("download");
+            f.curl(&format!("{REJECTS_WRITE_OUT}\nprintf downloaded > {}", quote(&dest)));
+            f.http.download("https://example.test/file", &dest, None, &CancellationToken::new(), &|_| {}).unwrap();
+            assert_eq!(fs::read_to_string(&dest).unwrap(), "downloaded");
+            assert!(!fs::read_to_string(f.path("curl-args")).unwrap().contains("--write-out"));
+            // An HTTP error still fails the download (`-f`).
+            f.curl(&format!(
+                "{REJECTS_WRITE_OUT}\necho 'curl: (22) The requested URL returned error: 403' >&2; exit 22"
+            ));
+            let error = f.http.download("https://example.test/file", &dest, None, &CancellationToken::new(), &|_| {});
+            assert!(error.unwrap_err().to_string().contains("403"));
+        }
+
+        #[test]
+        fn a_curl_that_rejects_write_out_still_reads_404s_and_redirects() {
+            let f = Fixture::new();
+            let cancel = CancellationToken::new();
+            f.curl(&format!(
+                "{REJECTS_WRITE_OUT}\necho 'curl: (22) The requested URL returned error: 404' >&2; exit 22"
+            ));
+            assert_eq!(f.http.get_text_or_empty_on_404("https://example.test/build", &cancel).unwrap(), "[]");
+            f.curl(&format!(
+                "{REJECTS_WRITE_OUT}\necho 'curl: (22) The requested URL returned error: 500' >&2; exit 22"
+            ));
+            assert!(f.http.get_text_or_empty_on_404("https://example.test/build", &cancel).is_err());
+            f.curl(&format!("{REJECTS_WRITE_OUT}\nprintf '[1]'"));
+            assert_eq!(f.http.get_text_or_empty_on_404("https://example.test/build", &cancel).unwrap(), "[1]");
+            f.curl(&format!(
+                "{REJECTS_WRITE_OUT}\nprintf 'HTTP/2 302\\r\\nLocation: https://cdn.example.test/r/v2\\r\\n\\r\\n\
+                 HTTP/2 301\\r\\nlocation: /r/v3/file\\r\\n\\r\\nHTTP/2 200\\r\\ncontent-length: 1\\r\\n\\r\\n'"
+            ));
+            assert_eq!(
+                f.http.effective_url("https://example.test/latest", &cancel).unwrap(),
+                "https://cdn.example.test/r/v3/file"
+            );
         }
 
         #[test]
