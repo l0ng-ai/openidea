@@ -1,3 +1,4 @@
+import { lazyEditorExtension, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { basename, useProject } from "@/platform/project";
 import { fileIconName, lazyComponent } from "@/ui";
@@ -76,6 +77,15 @@ function projectToolItems(path: string): MenuItem[] {
 
 export function activate() {
   const disposers = [
+    // Rider's unused types: a C# class no code outside itself uses is greyed out.
+    registerEditorContribution({
+      id: "dotnet.unusedTypes",
+      order: 60,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "csharp" && !ctx.virtual,
+        () => import("./unusedTypes").then((m) => m.unusedTypesExtension),
+      ),
+    }),
     registerToolWindow({
       id: NUGET,
       title: "NuGet Packages",

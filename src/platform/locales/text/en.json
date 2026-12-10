@@ -6532,5 +6532,9 @@
   "Child file suffix": "Child file suffix",
   "File Nesting Rules": "File Nesting Rules",
   "Add Rule": "Add Rule",
-  "Remove Rule": "Remove Rule"
+  "Remove Rule": "Remove Rule",
+  "Class '{name}' is never used": "Class '{name}' is never used",
+  "Struct '{name}' is never used": "Struct '{name}' is never used",
+  "Interface '{name}' is never used": "Interface '{name}' is never used",
+  "Enum '{name}' is never used": "Enum '{name}' is never used"
 }

@@ -13423,5 +13423,9 @@
   "Child file suffix": "子文件后缀",
   "File Nesting Rules": "文件嵌套规则",
   "Add Rule": "添加规则",
-  "Remove Rule": "移除规则"
+  "Remove Rule": "移除规则",
+  "Class '{name}' is never used": "类 '{name}' 从未被使用",
+  "Struct '{name}' is never used": "结构 '{name}' 从未被使用",
+  "Interface '{name}' is never used": "接口 '{name}' 从未被使用",
+  "Enum '{name}' is never used": "枚举 '{name}' 从未被使用"
 }
