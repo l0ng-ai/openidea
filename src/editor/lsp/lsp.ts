@@ -19,9 +19,9 @@ export function docOf(view: EditorView): EditorDocContext | null {
 }
 
 /**
- * `action` also in a diff: on its focused pane, never on the text tab behind it. A revision
- * pane has no document to navigate from, so the action stays disabled there (`usable` says
- * which panes it can run on otherwise).
+ * `action` also in a diff or a file preview (Find in Files, TODO): on its focused pane, never on
+ * the text tab behind it. A revision pane has no document to navigate from, so the action stays
+ * disabled there (`usable` says which panes it can run on otherwise).
  */
 export function alsoInDiff(
   action: Action,
@@ -30,14 +30,14 @@ export function alsoInDiff(
 ): Action {
   return {
     ...action,
-    when: `(${action.when}) || diffEditorFocus`,
+    when: `(${action.when}) || diffEditorFocus || embeddedEditorFocus`,
     enabled: (c) => {
-      if (!c.ctx.diffEditorFocus) return action.enabled?.(c) ?? true;
+      if (!c.ctx.diffEditorFocus && !c.ctx.embeddedEditorFocus) return action.enabled?.(c) ?? true;
       const view = focusedDiffPane(false);
       return !!view && usable(view);
     },
     run: (c) => {
-      if (!c.ctx.diffEditorFocus) return action.run(c);
+      if (!c.ctx.diffEditorFocus && !c.ctx.embeddedEditorFocus) return action.run(c);
       const view = focusedDiffPane(false);
       if (view) void run(view);
     },
