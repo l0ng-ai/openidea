@@ -7745,7 +7745,6 @@
   "Read the project's resolved Maven and Gradle dependencies": "讀取專案已解析的 Maven 和 Gradle 相依性",
   "Read the clipboard's text and images when you run one of its commands": "在你執行它的命令時讀取剪貼簿中的文字和圖片",
   "Output: {channel}": "輸出：{channel}",
-  "You can close this tab.": "你可以關閉此分頁。",
   "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing": "如同您親自選擇一樣執行任意 IDE 操作或其他外掛的命令，包括執行程式、提交和推送",
   "Run Plugin Configuration": "執行外掛組態",
   "Open Plugin Terminal Session": "開啟外掛終端機工作階段",
