@@ -3717,8 +3717,6 @@
   "<data source>": "<fonte de dados>",
   "Cannot explain the statement": "Não é possível explicar a instrução",
   "Cannot get the definition of {name}": "Não é possível obter a definição de {name}",
-  "Script finished: {length} statement": "Script concluído: {length} instrução",
-  "Script finished: {length} statements": "Script concluído: {length} instruções",
   "Import from Clipboard": "Importar da área de transferência",
   "No data source on the clipboard": "Nenhuma fonte de dados na área de transferência",
   "Import/Export": "Importar/Exportar",
@@ -6092,5 +6090,11 @@
   "Cannot compare the value": "Não é possível comparar o valor",
   "The clipboard could not be read": "Não foi possível ler a área de transferência",
   "Aspire Dashboard is ready": "O painel do Aspire está pronto",
-  "Open Dashboard": "Abrir painel"
+  "Open Dashboard": "Abrir painel",
+  "Script finished: {ran} statement on {databases} database.": "Script concluído: {ran} consulta em {databases} base de dados.",
+  "Script finished: {ran} statements on {databases} database.": "Script concluído: {ran} consultas em {databases} base de dados.",
+  "Script finished: {ran} statement on {databases} databases.": "Script concluído: {ran} consulta em {databases} bases de dados.",
+  "Script finished: {ran} statements on {databases} databases.": "Script concluído: {ran} consultas em {databases} bases de dados.",
+  "{failedQueries} statement failed.": "{failedQueries} consulta falhou.",
+  "{failedQueries} statements failed.": "{failedQueries} consultas falharam."
 }

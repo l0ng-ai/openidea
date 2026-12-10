@@ -5776,8 +5776,6 @@
   "<schema>": "<架构>",
   "Cannot explain the statement": "无法解释该语句",
   "Cannot get the definition of {name}": "无法获取 {name} 的定义",
-  "Script finished: {length} statement": "脚本已完成：{length} 条语句",
-  "Script finished: {length} statements": "脚本已完成：{length} 条语句",
   "Import from Clipboard": "从剪贴板导入",
   "No data source on the clipboard": "剪贴板中没有数据源",
   "Import/Export": "导入/导出",
@@ -13419,5 +13417,11 @@
   "Child file suffix": "子文件后缀",
   "File Nesting Rules": "文件嵌套规则",
   "Add Rule": "添加规则",
-  "Remove Rule": "移除规则"
+  "Remove Rule": "移除规则",
+  "Script finished: {ran} statement on {databases} database.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
+  "Script finished: {ran} statements on {databases} database.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
+  "Script finished: {ran} statement on {databases} databases.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
+  "Script finished: {ran} statements on {databases} databases.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
+  "{failedQueries} statement failed.": "{failedQueries} 条语句失败。",
+  "{failedQueries} statements failed.": "{failedQueries} 条语句失败。"
 }

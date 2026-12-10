@@ -3744,8 +3744,6 @@
   "<data source>": "<origen de datos>",
   "Cannot explain the statement": "No se puede explicar la instrucción",
   "Cannot get the definition of {name}": "No se puede obtener la definición de {name}",
-  "Script finished: {length} statement": "Script finalizado: {length} instrucción",
-  "Script finished: {length} statements": "Script finalizado: {length} instrucciones",
   "Import from Clipboard": "Importar desde el portapapeles",
   "No data source on the clipboard": "No hay origen de datos en el portapapeles",
   "Import/Export": "Importar/Exportar",
@@ -6269,5 +6267,11 @@
   "Cannot compare the value": "No se puede comparar el valor",
   "The clipboard could not be read": "No se pudo leer el portapapeles",
   "Aspire Dashboard is ready": "El panel de Aspire está listo",
-  "Open Dashboard": "Abrir panel"
+  "Open Dashboard": "Abrir panel",
+  "Script finished: {ran} statement on {databases} database.": "Script finalizado: {ran} consulta en {databases} base de datos.",
+  "Script finished: {ran} statements on {databases} database.": "Script finalizado: {ran} consultas en {databases} base de datos.",
+  "Script finished: {ran} statement on {databases} databases.": "Script finalizado: {ran} consulta en {databases} bases de datos.",
+  "Script finished: {ran} statements on {databases} databases.": "Script finalizado: {ran} consultas en {databases} bases de datos.",
+  "{failedQueries} statement failed.": "{failedQueries} consulta falló.",
+  "{failedQueries} statements failed.": "{failedQueries} consultas fallaron."
 }

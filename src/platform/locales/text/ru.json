@@ -5162,8 +5162,6 @@
   "<schema>": "<схема>",
   "Cannot explain the statement": "Не удалось построить план выполнения запроса",
   "Cannot get the definition of {name}": "Не удалось получить определение {name}",
-  "Script finished: {length} statement": "Скрипт выполнен: {length} инструкция",
-  "Script finished: {length} statements": "Скрипт выполнен (инструкций: {length})",
   "Import from Clipboard": "Импортировать из буфера обмена",
   "No data source on the clipboard": "В буфере обмена нет источника данных",
   "Import/Export": "Импорт/Экспорт",
@@ -10269,5 +10267,11 @@
   "Replace the existing plugin directory": "Заменить существующую папку плагина",
   "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot включает плагины для отдельного репозитория, только если они получены из маркетплейса.",
   "Aspire Dashboard is ready": "Панель мониторинга Aspire готова",
-  "Open Dashboard": "Открыть панель мониторинга"
+  "Open Dashboard": "Открыть панель мониторинга",
+  "Script finished: {ran} statement on {databases} database.": "Скрипт выполнен: {ran} запрос на {databases} БД.",
+  "Script finished: {ran} statements on {databases} database.": "Скрипт выполнен: {ran} запроса на {databases} БД.",
+  "Script finished: {ran} statement on {databases} databases.": "Скрипт выполнен: {ran} запрос на {databases} БД.",
+  "Script finished: {ran} statements on {databases} databases.": "Скрипт выполнен: {ran} запросов на {databases} БД.",
+  "{failedQueries} statement failed.": "{failedQueries} запрос не выполнился.",
+  "{failedQueries} statements failed.": "{failedQueries} запросов не выполнилось."
 }
