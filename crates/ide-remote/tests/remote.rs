@@ -215,6 +215,81 @@ async fn direct_uploads_skip_source_links_and_refuse_destination_links() {
 }
 
 #[tokio::test]
+async fn download_entry_to_writes_files_and_folders_to_exact_renamed_destinations() {
+    let env = env().await;
+    let fs = RemoteFs::new(env.session.sftp().await.unwrap());
+    fs.mkdir_all("/srv/bundle/nested/empty").await.unwrap();
+    fs.write("/srv/bundle/root.txt", b"root body", None).await.unwrap();
+    fs.write("/srv/bundle/nested/child.txt", b"child body", None).await.unwrap();
+    fs.write("/srv/single.bin", b"binary payload", None).await.unwrap();
+
+    let drop_dir = env._tmp.path().join("desktop");
+    std::fs::create_dir_all(&drop_dir).unwrap();
+
+    let renamed_file = drop_dir.join("single 2.bin");
+    let report = ide_remote::service::download_entry_to(
+        &fs,
+        "/srv/single.bin",
+        &renamed_file,
+        &CancellationToken::new(),
+        &mut no_progress(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.files, report.errors.len()), (1, 0), "{report:?}");
+    assert_eq!(std::fs::read(&renamed_file).unwrap(), b"binary payload");
+
+    let renamed_dir = drop_dir.join("bundle 2");
+    let report = ide_remote::service::download_entry_to(
+        &fs,
+        "/srv/bundle",
+        &renamed_dir,
+        &CancellationToken::new(),
+        &mut no_progress(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.files, report.errors.len()), (2, 0), "{report:?}");
+    assert_eq!(std::fs::read(renamed_dir.join("root.txt")).unwrap(), b"root body");
+    assert_eq!(std::fs::read(renamed_dir.join("nested/child.txt")).unwrap(), b"child body");
+    assert!(renamed_dir.join("nested/empty").is_dir());
+
+    #[cfg(unix)]
+    {
+        let escape_target = env._tmp.path().join("outside-file");
+        std::fs::write(&escape_target, "keep").unwrap();
+        let symlink_dest = drop_dir.join("evil-link");
+        std::os::unix::fs::symlink(&escape_target, &symlink_dest).unwrap();
+        let err = ide_remote::service::download_entry_to(
+            &fs,
+            "/srv/single.bin",
+            &symlink_dest,
+            &CancellationToken::new(),
+            &mut no_progress(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read_to_string(&escape_target).unwrap(), "keep");
+    }
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let err = ide_remote::service::download_entry_to(
+        &fs,
+        "/srv/single.bin",
+        &drop_dir.join("cancelled.bin"),
+        &cancel,
+        &mut no_progress(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(!drop_dir.join("cancelled.bin").exists());
+    fs.close().await;
+}
+
+#[tokio::test]
 async fn client_imports_preserve_conflicts_and_report_failure_over_sftp_and_local() {
     let env = env().await;
     for sftp in [false, true] {

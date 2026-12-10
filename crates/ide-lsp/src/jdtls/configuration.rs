@@ -55,6 +55,18 @@ pub(crate) fn syntax() -> &'static Syntax {
     static SYNTAX: OnceLock<Syntax> = OnceLock::new();
     SYNTAX.get_or_init(Syntax::new)
 }
+const JAVA_ANALYZER: &str = "java-analyzer";
+/// java-analyzer answers these from its index at once; a stuck server must not hold up the
+/// file's own servers past a Ctrl-hover probe's budget.
+const JAVA_ANALYZER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Spring Boot's configuration files, as java-analyzer recognizes them.
+fn spring_configuration_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    (name.starts_with("application") || name.starts_with("bootstrap"))
+        && [".properties", ".yml", ".yaml"].iter().any(|ext| name.ends_with(ext))
+}
+
 fn language(path: &Path) -> Option<LanguageId> {
     match path.extension()?.to_str()? {
         "yaml" | "yml" => Some(LanguageId::new("yaml")),
@@ -201,6 +213,13 @@ impl LspManager {
                 return Ok(None);
             }
         }
+        if config
+            && placeholder.is_none()
+            && let Some(found) =
+                self.java_analyzer_configuration(snap, pos, usages, include_declaration, cancel).await?
+        {
+            return Ok(Some(found));
+        }
         let result =
             self.configuration_query(snap, pos, key, placeholder.is_some(), usages, include_declaration, cancel).await;
         match result {
@@ -211,6 +230,86 @@ impl LspManager {
             }
             result => result,
         }
+    }
+
+    /// java-analyzer answers definition and references on Spring Boot configuration files
+    /// (`application*` / `bootstrap*`) itself, but they are not sent to it: where it is the Java
+    /// server, the file is opened on it for this request. Anything else (not ready yet, still
+    /// loading, nothing found, an error) leaves the file's own servers to answer.
+    async fn java_analyzer_configuration(
+        &self,
+        snap: &DocSnap,
+        pos: Pos,
+        usages: bool,
+        include_declaration: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Option<References>> {
+        if !spring_configuration_file(&snap.path) {
+            return Ok(None);
+        }
+        let Some(server) =
+            self.servers_for(&LanguageId::new("java"), &snap.path).into_iter().find(|s| s.name == JAVA_ANALYZER)
+        else {
+            return Ok(None);
+        };
+        // Never started nor waited for here: a Ctrl-hover probe would hold it, and a start
+        // invalidates the editor's pending navigation.
+        let Some(run) = server.running().filter(|_| !server.is_loading()) else {
+            return Ok(None);
+        };
+        let provider = if usages { "referencesProvider" } else { "definitionProvider" };
+        let doc_caps = run.caps.read().for_document(snap.language.as_str(), &snap.path).map(Arc::new);
+        if !doc_caps.as_deref().map_or_else(|| run.caps.read().has(provider), |caps| caps.has(provider)) {
+            return Ok(None);
+        }
+        let target = Target { server: server.clone(), run, doc_caps };
+        let mut held = crate::scope::TransientFiles::empty(self, &target);
+        if !held.hold_alone(&snap.path, &snap.language, snap.text.as_str()) {
+            return Ok(None);
+        }
+        let enc = target.run.caps.read().encoding;
+        let params = json!({
+            "textDocument": { "uri": crate::uri::path_to_uri(&snap.path) },
+            "position": snap.text.ide_to_lsp(enc, pos),
+            "context": { "includeDeclaration": include_declaration },
+        });
+        let conv = self.conv(enc);
+        let found = if usages {
+            self.call::<_, Option<Vec<lsp_types::Location>>>(
+                &target,
+                "textDocument/references",
+                params,
+                Some(cancel),
+                JAVA_ANALYZER_TIMEOUT,
+            )
+            .await
+            .map(|r| r.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect::<Vec<_>>())
+        } else {
+            self.call::<_, Option<lsp_types::GotoDefinitionResponse>>(
+                &target,
+                "textDocument/definition",
+                params,
+                Some(cancel),
+                JAVA_ANALYZER_TIMEOUT,
+            )
+            .await
+            .map(|r| r.map(|r| crate::convert::goto_response(&conv, r)).unwrap_or_default())
+        };
+        drop(held);
+        let locations = match found {
+            Ok(locations) => locations,
+            // A server withdrawing its answer (content modified) is not the user cancelling.
+            Err(_) if cancel.is_cancelled() => return Err(IdeError::cancelled()),
+            Err(e) => {
+                tracing::debug!("java-analyzer configuration navigation unavailable: {e}");
+                return Ok(None);
+            }
+        };
+        if locations.is_empty() {
+            return Ok(None);
+        }
+        self.note_virtual(&server, locations.iter().map(|l| l.uri.as_deref()));
+        Ok(Some(References { locations, ..Default::default() }))
     }
 
     #[allow(clippy::too_many_arguments)]

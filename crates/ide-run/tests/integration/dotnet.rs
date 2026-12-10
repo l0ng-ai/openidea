@@ -326,3 +326,46 @@ fn detection_skips_dependency_and_build_trees_without_dropping_deep_projects() {
     let projects: Vec<&str> = configs.iter().map(|c| c.extras.params["project"].as_str()).collect();
     assert_eq!(projects, ["services/billing/api/src/Billing.Api/Billing.Api.csproj"]);
 }
+
+#[test]
+fn aspire_app_hosts_are_recognised_the_way_msbuild_marks_them() {
+    let package = |id: &str| format!(r#"<ItemGroup><PackageReference Include="{id}" Version="17.0.1" /></ItemGroup>"#);
+    let flag = |value: &str| format!("<PropertyGroup><IsAspireHost>{value}</IsAspireHost></PropertyGroup>");
+    for (sdk, body, aspire_host) in [
+        ("Aspire.AppHost.Sdk/13.6.5", String::new(), true),
+        // Aspire 9: the AppHost SDK next to the .NET one.
+        ("Microsoft.NET.Sdk", r#"<Sdk Name="Aspire.AppHost.Sdk" Version="9.5.2" />"#.into(), true),
+        ("Microsoft.NET.Sdk", flag("true"), true),
+        // The `aspire-apphost` template of Aspire 17: only the package.
+        ("Microsoft.NET.Sdk", package("Aspire.Hosting.AppHost"), true),
+        ("Microsoft.NET.Sdk", package("aspire.hosting.apphost"), true),
+        ("Microsoft.NET.Sdk", flag("false") + &package("Aspire.Hosting.AppHost"), false),
+        ("Microsoft.NET.Sdk", package("Aspire.Hosting.Testing"), false),
+        ("Microsoft.NET.Sdk.Web", package("Aspire.StackExchange.Redis"), false),
+        ("Microsoft.NET.Sdk", r#"<!-- <Sdk Name="Aspire.AppHost.Sdk" /> -->"#.into(), false),
+    ] {
+        let xml = format!(r#"<Project Sdk="{sdk}">{body}</Project>"#);
+        assert_eq!(parse_project(&xml).unwrap().aspire_host, aspire_host, "{xml}");
+    }
+}
+
+#[test]
+fn resolving_marks_only_aspire_app_host_configurations() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aspire-app");
+    let configs = detect(&root);
+    let resolved = |project: &str, profile: &str| {
+        let mut config = configs
+            .iter()
+            .find(|c| c.extras.params["project"] == project && c.extras.params["launchProfile"] == profile)
+            .unwrap_or_else(|| panic!("no configuration for {project} {profile}"))
+            .clone();
+        // A configuration saved while its project was an AppHost loses the mark with it.
+        config.extras.params.insert("aspireHost".into(), "true".into());
+        resolve(&root, config).unwrap()
+    };
+    for profile in ["", "http", "https"] {
+        let host = resolved("AppHost/AppHost.csproj", profile);
+        assert_eq!(host.extras.params["aspireHost"], "true", "{profile}");
+    }
+    assert!(!resolved("Api/Api.csproj", "http").extras.params.contains_key("aspireHost"));
+}

@@ -172,6 +172,34 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   border-right: 1px solid var(--border);
+  position: relative;
+}
+
+/* Hit strip on the right edge of a header cell: hovering changes the
+   cursor and the cell's own border marks the boundary; keyboard focus and a drag
+   draw an accent line. */
+.columnDivider {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 2;
+}
+
+.columnDivider:focus-visible {
+  outline: none;
+}
+/* Keyboard focus and a drag show where the boundary is, as the Coverage view's dividers do. */
+.columnDivider:focus-visible::after,
+.columnDivider:active::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 2px;
+  background: var(--accent);
 }
 
 /* A sortable table's header: clickable, the sorted one marked by an arrow. */
@@ -209,6 +237,7 @@
 }
 
 .frame {
+  display: block;
   border: none;
   width: 100%;
   height: 100%;
@@ -223,8 +252,11 @@
   display: flex;
   position: relative;
 }
+.splitGroup {
+  flex: 1;
+}
 .splitEditor {
-  flex: 1 1 50%;
+  height: 100%;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -242,17 +274,17 @@
   border-bottom: 1px solid var(--border-editor-tabs, var(--border));
 }
 .splitPreview {
-  flex: 1 1 50%;
+  height: 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-editor, var(--bg-app));
 }
-.layout-preview .splitEditor {
-  display: none;
+.layout-preview > :global([data-group]) > :global([data-panel]:first-child) {
+  display: none !important;
 }
-.layout-split .splitEditor {
-  border-right: 1px solid var(--border-editor-tabs, var(--border));
+.layout-preview > :global([data-group]) > :global([data-panel]:last-child) {
+  flex-grow: 1 !important;
 }
 .layoutActions {
   display: flex;

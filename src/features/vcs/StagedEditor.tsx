@@ -14,7 +14,7 @@ import {
   maybeEditorService,
   registerEditorKind,
   registerMenuGroup,
-  useEditorShown,
+  usePaneShown,
   type EditorInput,
 } from "@/workbench/contributions";
 import { firstLineOf, languageFor, viewerBase } from "./cm";
@@ -128,7 +128,7 @@ function StagedEditor({ input }: { input: EditorInput }) {
   const [doc] = useState(() => stagedDocument(data.path, input.key));
   const host = useRef<HTMLDivElement>(null);
   const { error, loading, closing } = useStore(doc?.status ?? emptyStagedStatus);
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   useEffect(
     () => (doc && host.current ? mountStagedView(doc, host.current, data.caret) : undefined),
     [doc, data.caret],

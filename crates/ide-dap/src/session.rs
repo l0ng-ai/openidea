@@ -410,6 +410,11 @@ impl Session {
         if let Some(path) = self.kotlin_mirror.lock().as_ref().and_then(|m| m.adapter_path(path)) {
             return path;
         }
+        if self.adapter == crate::dotnet_symbols::ADAPTER
+            && let Some(doc) = crate::dotnet_symbols::breakpoint_document(path)
+        {
+            return doc;
+        }
         if self.adapter == "java-debug" || (cfg!(windows) && self.adapter == "netcoredbg") {
             let native = windows_source_path(&path.to_string_lossy());
             self.resolved_paths.lock().insert(native.clone(), path.to_path_buf());
@@ -1114,6 +1119,12 @@ fn reap_on_exit(mut child: Box<dyn portable_pty::Child + Send + Sync>, exited: A
     });
 }
 
+/// The argv that runs `argv` in a console whose output code page is UTF-8 (`chcp 65001`):
+/// a Windows pseudo-console decodes what the program writes in that code page, so a JVM
+/// writing UTF-8 (java-analyzer sets it, and logback's `<charset>` ignores `-Dstdout.encoding`
+/// anyway) shows 应用 as 搴旂敤 on a Chinese system (#9059). `None` when `cmd` would read an
+/// argument as syntax: `%` expands, `"` and `^` and `!` escape, and unquoted (no whitespace)
+/// `& | < > ( )` split the line.
 /// `runInTerminal`: starts the debuggee on a pseudo-terminal, as an IDE terminal would (CodeLLDB
 /// starts a launcher that gives the program its terminal, and the program reads input only from
 /// a terminal), forwards its output to the console, and keeps the terminal for typed input.
@@ -1170,16 +1181,6 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
             };
         }
     }
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("failed to start {program}: {e}"))?;
-    // The program joins the session's job, so Stop reaches what it starts (its children),
-    // though only the program itself is the session's child.
-    #[cfg(windows)]
-    if let Some(pid) = child.process_id()
-        && let Some(job) = s.job.lock().as_ref()
-    {
-        job.assign_pid(pid);
-    }
-    drop(pair.slave);
     let reader = pair.master.try_clone_reader().map_err(|e| format!("terminal of {program}: {e}"))?;
     let writer = pair.master.take_writer().map_err(|e| format!("terminal of {program}: {e}"))?;
     let writer = ide_core::input::InputWriter::new(
@@ -1191,13 +1192,18 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
             tracing::warn!("debug input: {e}");
         },
     )
-    .inspect_err(|_| {
-        let _ = child.kill();
-        let _ = child.wait();
-    })
     .map_err(|e| format!("terminal input worker: {e}"))?;
     let writer = Arc::new(writer);
-    let pid = child.process_id();
+    // java-analyzer's JVM writes UTF-8, whatever code page the pseudo-console reads.
+    #[cfg(windows)]
+    let (reader, mute) = {
+        let mute = crate::utf8_console::Mute::new();
+        let switch = s.adapter == crate::adapter::JAVA_ANALYZER
+            && ide_core::output_encoding::console_code_page().is_some()
+            && crate::utf8_console::writes_utf8(&argv);
+        let reader: Box<dyn std::io::Read + Send> = if switch { Box::new(mute.reader(reader)) } else { reader };
+        (reader, switch.then_some(mute))
+    };
     forward_terminal_output(
         s,
         reader,
@@ -1205,6 +1211,21 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
         #[cfg(unix)]
         wait_readable,
     );
+    #[cfg(windows)]
+    if let Some(mute) = mute {
+        mute.switch_to_utf8(&*pair.slave);
+    }
+    let child = pair.slave.spawn_command(cmd).map_err(|e| format!("failed to start {program}: {e}"))?;
+    // The program joins the session's job, so Stop reaches what it starts (its children),
+    // though only the program itself is the session's child.
+    #[cfg(windows)]
+    if let Some(pid) = child.process_id()
+        && let Some(job) = s.job.lock().as_ref()
+    {
+        job.assign_pid(pid);
+    }
+    drop(pair.slave);
+    let pid = child.process_id();
     let killer = child.clone_killer();
     let exited = Arc::new(AtomicBool::new(false));
     reap_on_exit(child, exited.clone());
@@ -1389,6 +1410,21 @@ fn shorten_java_analyzer_classpath_with(
     windows: bool,
     temp_dir: &Path,
 ) -> ide_core::IdeResult<Option<PathBuf>> {
+    // The configuration's "Shorten command line": java-analyzer shortens a long line itself
+    // (an @argfile on JDK 9+), so only a chosen JAR manifest is made here.
+    match args.get("shortenCommandLine").and_then(Value::as_str) {
+        Some("none" | "argfile") => return Ok(None),
+        Some("jarmanifest") => {
+            let class_paths = json_string_list(args, "classPaths");
+            if class_paths.is_empty() {
+                return Ok(None);
+            }
+            let jar = ide_run::java_cmdline::pathing_jar(&class_paths, cwd, windows, temp_dir)?;
+            args["classPaths"] = json!([jar.to_string_lossy()]);
+            return Ok(Some(jar));
+        }
+        _ => {}
+    }
     let java = args.get("javaExec").and_then(Value::as_str).unwrap_or("java");
     let class_paths = json_string_list(args, "classPaths");
     let module_paths = json_string_list(args, "modulePaths");
@@ -1815,5 +1851,19 @@ mod tests {
         let replaced = long_args["classPaths"].as_array().unwrap();
         assert_eq!(replaced.len(), 1);
         assert_eq!(replaced[0].as_str().unwrap(), jar.to_string_lossy());
+
+        // The configuration's choice: None and @argfile leave the line to java-analyzer, a JAR
+        // manifest is made even for a short classpath.
+        for (choice, shortened) in [("none", false), ("argfile", false), ("jarmanifest", true)] {
+            let classpath = if shortened { short_cp.clone() } else { many.clone() };
+            let mut args = serde_json::json!({ "mainClass": "com.example.App", "classPaths": classpath, "shortenCommandLine": choice });
+            let jar = super::shorten_java_analyzer_classpath_with(&mut args, dir.path(), true, dir.path()).unwrap();
+            assert_eq!(jar.is_some(), shortened, "{choice}");
+            assert_eq!(
+                args["classPaths"].as_array().unwrap().len() == 1,
+                shortened || classpath.len() == 1,
+                "{choice}"
+            );
+        }
     }
 }

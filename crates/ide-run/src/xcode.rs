@@ -1745,7 +1745,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let stopped = std::time::Instant::now();
         unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-        let deadline = stopped + std::time::Duration::from_secs(15);
+        // The script counts polls, not time: terminate on the 15th 0.2 s poll, SIGKILL from the 25th.
+        // On a loaded runner each poll's `sleep` takes longer: the 5 s design took 8.0 s on macOS CI.
+        // A Stop that never escalates runs into the later deadline instead.
+        let budget = std::time::Duration::from_secs(20);
+        let deadline = stopped + budget + std::time::Duration::from_secs(10);
         while child.try_wait().unwrap().is_none() {
             if std::time::Instant::now() >= deadline {
                 // The stub `simctl` ignores SIGTERM: take its whole group down with the script.
@@ -1755,7 +1759,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        assert!(stopped.elapsed() < std::time::Duration::from_secs(8), "ended after {:?}", stopped.elapsed());
+        assert!(stopped.elapsed() < budget, "ended after {:?}", stopped.elapsed());
         assert!(fs::read_to_string(&log).unwrap().ends_with("xcrun [simctl] [terminate] [U1] [dev.example.App]\n"));
     }
 

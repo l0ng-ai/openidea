@@ -564,7 +564,7 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
             id: None,
             name: "Manual Check".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -598,7 +598,7 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
             id: None,
             name: "Weekday Triage".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Worktree,
@@ -668,7 +668,7 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
             id: None,
             name: "Sooner OneShot".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "soon".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "soon".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -699,7 +699,7 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
             id: None,
             name: "Enabled Manual".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "manual".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "manual".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -775,7 +775,7 @@ async fn misfire_run_once_vs_skip_sleep_gate_and_disable_conditions() {
             id: None,
             name: "Hourly CatchUp".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::NewTask,
             provider: "mock-acp".into(),
@@ -802,7 +802,7 @@ async fn misfire_run_once_vs_skip_sleep_gate_and_disable_conditions() {
             id: None,
             name: "Hourly Skip".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -834,7 +834,7 @@ async fn misfire_run_once_vs_skip_sleep_gate_and_disable_conditions() {
             id: None,
             name: "Expired Before Wake".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::NewTask,
             provider: "mock-acp".into(),
@@ -924,7 +924,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
                 id: None,
                 name: "Untrusted Check".into(),
                 enabled: false,
-                prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+                prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
                 workspace: AutomationWorkspace::Project {
                     root: IpcPath(untrusted_root.clone()),
                     isolation: Isolation::Local,
@@ -968,7 +968,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
                 id: None,
                 name: "Headless SameTask Thread".into(),
                 enabled: false,
-                prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+                prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
                 workspace: AutomationWorkspace::Project {
                     root: IpcPath(root.clone()),
                     isolation: Isolation::Local,
@@ -1031,7 +1031,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
             id: None,
             name: "Worktree Clean GC".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Worktree,
@@ -1079,7 +1079,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
             id: None,
             name: "Worktree Dirty Cap".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "edit-file".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "edit-file".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Worktree,
@@ -1137,7 +1137,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
             id: None,
             name: "Rolling Worktree Thread".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "edit-file".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "edit-file".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Worktree,
@@ -1193,7 +1193,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
             id: None,
             name: "PR Comment Triage".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "ask-permission".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -1265,7 +1265,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
         "main",
         CreateSessionScheduleInput {
             task_id: task_id.clone(),
-            prompt: AgentPrompt { text: "deferred follow-up".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "deferred follow-up".into(), ..Default::default() },
             kind: SessionScheduleKind::SendLater { run_at_ms: (t_base + 60_000) as f64 },
         },
     )
@@ -1277,7 +1277,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
         "main",
         CreateSessionScheduleInput {
             task_id: task_id.clone(),
-            prompt: AgentPrompt { text: "loop check".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "loop check".into(), ..Default::default() },
             kind: SessionScheduleKind::Loop { interval_secs: 120 },
         },
     )
@@ -1351,7 +1351,7 @@ async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_sc
             id: None,
             name: "Shared Host Hourly".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -1410,7 +1410,7 @@ async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_sc
             id: None,
             name: "Desktop Concurrent Save".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::NewTask,
             provider: "mock-acp".into(),
@@ -1504,7 +1504,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             id: None,
             name: "Ceiling Check".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "report-mode-cwd".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "report-mode-cwd".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -1585,7 +1585,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             id: None,
             name: "Sub Worktree".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "report-mode-cwd".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "report-mode-cwd".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(sub_project.clone()),
                 isolation: Isolation::Worktree,
@@ -1624,7 +1624,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             id: None,
             name: "Sub Worktree".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "report-mode-cwd".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "report-mode-cwd".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(sub_project.clone()),
                 isolation: Isolation::Worktree,
@@ -1687,7 +1687,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             id: None,
             name: "OneShot Chat Approval".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "ask-permission".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::NewTask,
             provider: "mock-acp".into(),
@@ -1768,7 +1768,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             id: None,
             name: "Worker Owned Approval".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "ask-permission".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -1848,7 +1848,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
         "main",
         CreateSessionScheduleInput {
             task_id: worker_tid.clone(),
-            prompt: AgentPrompt { text: "blocked when untrusted".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "blocked when untrusted".into(), ..Default::default() },
             kind: SessionScheduleKind::SendLater { run_at_ms: (t0 + 50_000) as f64 },
         },
     )
@@ -1861,7 +1861,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             id: None,
             name: "Blocked By Revoked Trust".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -2010,7 +2010,7 @@ async fn remote_daemon_stays_alive_across_disconnect_when_schedule_is_enabled() 
     .unwrap();
     assert_eq!(saved_val["name"], "Remote Nightly Sync");
 
-    let paths = ide_host::daemon::paths_for(&server_home, &home, &project.to_string_lossy()).unwrap();
+    let paths = ide_host::daemon::host_paths(&server_home).unwrap();
     assert!(paths.socket.exists());
 
     // Disconnect client relay and wait 2.2s (> 1s idle timeout): daemon MUST stay alive!
@@ -2105,7 +2105,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             id: None,
             name: "Stubborn Fresh Ceiling".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "should never run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "should never run".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root_a.clone()),
                 isolation: Isolation::Local,
@@ -2152,7 +2152,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         .agents
         .create(ide_agent::NewAgentTask {
             provider: "mock-acp-err".into(),
-            prompt: AgentPrompt { text: "initial interactive turn".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "initial interactive turn".into(), ..Default::default() },
             isolation: Isolation::Local,
             base: None,
             worktree_path: None,
@@ -2160,6 +2160,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             config: vec![],
             idle: false,
             ephemeral: false,
+            swarm: false,
             mcp_overrides: Default::default(),
             skill_overrides: Default::default(),
             memory_overrides: None,
@@ -2180,7 +2181,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         "main",
         CreateSessionScheduleInput {
             task_id: stubborn_reused_task.id.clone(),
-            prompt: AgentPrompt { text: "reused turn must fail".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "reused turn must fail".into(), ..Default::default() },
             kind: SessionScheduleKind::SendLater { run_at_ms: (base_now + 5_000) as f64 },
         },
     )
@@ -2219,7 +2220,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             id: None,
             name: "Rollback Check".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "rollback check".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "rollback check".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root_a.clone()),
                 isolation: Isolation::Local,
@@ -2288,7 +2289,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             id: None,
             name: "Welcome ChatOnly".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "chat-only hello".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "chat-only hello".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::NewTask,
             provider: "mock-acp".into(),
@@ -2321,7 +2322,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             id: None,
             name: "Project B Run".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "project-b secret".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "project-b secret".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root_b.clone()),
                 isolation: Isolation::Local,
@@ -2372,7 +2373,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         "window for Project A must not answer permissions on Project B's task"
     );
     assert!(
-        ide_host::ops::agent::agent_delete(&host, "main", proj_b_tid.clone(), false).await.is_err(),
+        ide_host::ops::agent::agent_delete(&host, "main", proj_b_tid.clone(), false, None).await.is_err(),
         "window for Project A must not delete Project B's task"
     );
 
@@ -2396,7 +2397,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             id: None,
             name: "Queued SameTask Trust Gate".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "queued-while-busy-must-not-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "queued-while-busy-must-not-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root_a.clone()),
                 isolation: Isolation::Local,
@@ -2434,7 +2435,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         &host,
         "main",
         shared_tid.clone(),
-        AgentPrompt { text: "ask-permission blocking interactive turn".into(), files: vec![], images: vec![] },
+        AgentPrompt { text: "ask-permission blocking interactive turn".into(), ..Default::default() },
         false,
     )
     .await
@@ -2453,7 +2454,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         "main",
         CreateSessionScheduleInput {
             task_id: shared_tid.clone(),
-            prompt: AgentPrompt { text: "queued-send-later-must-not-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "queued-send-later-must-not-run".into(), ..Default::default() },
             kind: SessionScheduleKind::SendLater { run_at_ms: (now_q + 2_000) as f64 },
         },
     )
@@ -2637,7 +2638,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
             id: None,
             name: "Seed Automation".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "try-mcp-automation".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "try-mcp-automation".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -2707,7 +2708,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
         &host,
         "main",
         tid.clone(),
-        AgentPrompt { text: "try-mcp-automation interactive".into(), files: vec![], images: vec![] },
+        AgentPrompt { text: "try-mcp-automation interactive".into(), ..Default::default() },
         false,
     )
     .await
@@ -2749,7 +2750,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
             id: None,
             name: "Daily Triage With Follow-up".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "game-chain-step-98".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "game-chain-step-98".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -2803,7 +2804,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
         &host,
         "main",
         daily_tid.clone(),
-        AgentPrompt { text: "game-chain-step-1".into(), files: vec![], images: vec![] },
+        AgentPrompt { text: "game-chain-step-1".into(), ..Default::default() },
         false,
     )
     .await
@@ -2855,7 +2856,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
         &host,
         "main",
         daily_tid.clone(),
-        AgentPrompt { text: format!("spoof-nonce:{daily_tid}"), files: vec![], images: vec![] },
+        AgentPrompt { text: format!("spoof-nonce:{daily_tid}"), ..Default::default() },
         false,
     )
     .await
@@ -2941,7 +2942,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
             id: None,
             name: "Online Farm Game Bot".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "game-chain-step-1".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "game-chain-step-1".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::SameTask,
             provider: "mock-acp".into(),
@@ -3032,7 +3033,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
                 id: None,
                 name: "Self Stopping Manual Bot".into(),
                 enabled: true,
-                prompt: AgentPrompt { text: "game-chain-step-99".into(), files: vec![], images: vec![] },
+                prompt: AgentPrompt { text: "game-chain-step-99".into(), ..Default::default() },
                 workspace: AutomationWorkspace::ChatOnly,
                 continuity: AutomationContinuity::NewTask,
                 provider: "mock-acp".into(),
@@ -3114,7 +3115,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
             id: None,
             name: "Canary Seed".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "game-chain-step-50".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "game-chain-step-50".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -3214,7 +3215,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
             id: None,
             name: "OneShot Explicit Done".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "game-chain-step-99".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "game-chain-step-99".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::SameTask,
             provider: "mock-acp-mcp".into(),
@@ -3240,7 +3241,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
             id: None,
             name: "Regular OneShot".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "plain-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "plain-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::NewTask,
             provider: "mock-acp".into(),
@@ -3278,7 +3279,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
             id: None,
             name: "Daily Fallback".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "game-chain-step-98".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "game-chain-step-98".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::SameTask,
             provider: "mock-acp-mcp".into(),
@@ -3405,7 +3406,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
             id: None,
             name: "Local Background Hourly".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -3469,7 +3470,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
         .agents
         .create(ide_agent::NewAgentTask {
             provider: "mock-acp".into(),
-            prompt: AgentPrompt { text: "seed task".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "seed task".into(), ..Default::default() },
             isolation: Isolation::Local,
             base: None,
             worktree_path: None,
@@ -3477,6 +3478,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
             config: vec![],
             idle: false,
             ephemeral: false,
+            swarm: false,
             mcp_overrides: Default::default(),
             skill_overrides: Default::default(),
             memory_overrides: None,
@@ -3496,7 +3498,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
         "main",
         CreateSessionScheduleInput {
             task_id: task.id.clone(),
-            prompt: AgentPrompt { text: "later ping".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "later ping".into(), ..Default::default() },
             kind: SessionScheduleKind::SendLater { run_at_ms: (t0 + 600_000) as f64 },
         },
     )
@@ -3515,7 +3517,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
             id: None,
             name: "Manual Run Keep Alive".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "ask-permission".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -3598,7 +3600,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
             id: None,
             name: "OneShot In-Flight Keep Alive".into(),
             enabled: true,
-            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "ask-permission".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(root.clone()),
                 isolation: Isolation::Local,
@@ -3675,7 +3677,7 @@ async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_t
             id: None,
             name: "NewTask Model Effort Context".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "report-config".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "report-config".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(repo.clone()),
                 isolation: Isolation::Local,
@@ -3733,7 +3735,7 @@ async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_t
             id: None,
             name: "SameTask Live Config Update".into(),
             enabled: false,
-            prompt: AgentPrompt { text: "report-config".into(), files: vec![], images: vec![] },
+            prompt: AgentPrompt { text: "report-config".into(), ..Default::default() },
             workspace: AutomationWorkspace::Project {
                 root: IpcPath(repo.clone()),
                 isolation: Isolation::Local,

@@ -1,12 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
-import { codeFolding, foldEffect, foldService, foldable, foldedRanges, syntaxTree } from "@codemirror/language";
+import {
+  codeFolding,
+  foldEffect,
+  foldService,
+  foldable,
+  foldedRanges,
+  syntaxTree,
+  unfoldEffect,
+} from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { javascript } from "@codemirror/lang-javascript";
 import {
   backendFoldingChanged,
   backendFolds,
   collapseAll,
+  collapseBlock,
   collapseRecursively,
   compactFoldFits,
   enclosingFoldRange,
@@ -20,8 +29,10 @@ import {
   foldingExtension,
   foldToExpand,
   setBackendFolds,
+  unfoldAtCaret,
 } from "./folding";
 import { findLanguageDescription, loadSupport } from "./languages";
+import { gherkinSupport } from "./gherkin";
 
 /** Folds `{ … }` blocks whose header line ends with `{`. */
 const braces = foldService.of((state, from, to) => {
@@ -38,6 +49,115 @@ const braces = foldService.of((state, from, to) => {
 
 const text = "fn a() {\n    if x {\n        y();\n    }\n    z();\n}\n";
 const make = () => EditorState.create({ doc: text, extensions: [braces, codeFolding()] });
+
+describe("bottom fold arrows", () => {
+  it("collapses the corresponding region and hides nested arrows until expanded", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      expect(bottoms()).toHaveLength(2);
+      expect(bottoms()[0]!.title).toBe("Collapse");
+      expect(bottoms()[0]!.classList.contains("cm-openidea-foldOnHover")).toBe(true);
+      bottoms()[1]!.parentElement!.click();
+      expect(foldedRanges(view.state).size).toBe(1);
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, text.lastIndexOf("}")]);
+      expect(bottoms()).toHaveLength(0);
+      view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldClosed")!.click();
+      expect(bottoms()).toHaveLength(2);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])("respects outline %s and bottom arrows %s", (outline, bottom) => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension(outline, "always", bottom)] });
+    try {
+      expect(view.dom.querySelector(".cm-openidea-foldBottom")).toBeNull();
+      expect(!!view.dom.querySelector(".cm-openidea-foldOpen")).toBe(outline);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps both controls on a shared closing and opening line", () => {
+    const doc = "if (ready) {\n  go();\n} else {\n  wait();\n}";
+    const view = new EditorView({ doc, extensions: [javascript(), foldingExtension()] });
+    try {
+      const bottom = view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldBottom")!;
+      expect(bottom.parentElement!.querySelector(".cm-openidea-foldOpen")).not.toBeNull();
+      bottom.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, view.state.doc.line(3).from]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("finds a Gherkin section without first visiting its header and rebuilds its end index after edits", async () => {
+    const doc = [
+      "# Feature",
+      "Scenario: cold jump",
+      ...Array<string>(5).fill("  Given a step"),
+      "  Then done",
+      "Scenario: next",
+      "  Given more",
+    ].join("\n");
+    const view = new EditorView({ doc, extensions: [gherkinSupport()] });
+    // Limit the gutter to the closing line, as on restoring a scrolled editor in the desktop app.
+    const end = () => view.state.doc.line(8);
+    vi.spyOn(view, "viewport", "get").mockImplementation(() => ({ from: end().from, to: end().to }));
+    vi.spyOn(view, "visibleRanges", "get").mockImplementation(() => [view.viewport]);
+    vi.spyOn(view, "viewportLineBlocks", "get").mockImplementation(() => [view.lineBlockAt(end().from)]);
+    try {
+      view.dispatch({ effects: StateEffect.appendConfig.of(foldingExtension()) });
+      const bottom = () => view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldBottom");
+      await vi.waitFor(() => expect(bottom()).not.toBeNull());
+      view.dispatch({
+        changes: [
+          { from: 0, insert: "# " },
+          { from: view.state.doc.length, insert: "!" },
+        ],
+      });
+      await vi.waitFor(() => expect(bottom()).not.toBeNull());
+      bottom()!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(2).to, end().to]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("omits the bottom arrow for a single-line custom range", () => {
+    const single = foldService.of(() => ({ from: 2, to: 6 }));
+    const view = new EditorView({ doc: "a(test)", extensions: [single, foldingExtension()] });
+    try {
+      expect(view.dom.querySelector(".cm-openidea-foldOpen")).not.toBeNull();
+      expect(view.dom.querySelector(".cm-openidea-foldBottom")).toBeNull();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("draws a backend import closing arrow only after ranges arrive", () => {
+    const doc = "import a;\nimport b;\nimport c;\n";
+    const view = new EditorView({ doc, extensions: [foldingExtension(true, "always")] });
+    try {
+      expect(view.dom.querySelector(".cm-openidea-foldBottom")).toBeNull();
+      view.dispatch({ effects: setBackendFolds.of([{ start_line: 0, end_line: 2, kind: "imports" }]) });
+      const bottom = view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldBottom")!;
+      expect(bottom.classList.contains("cm-openidea-foldOnHover")).toBe(false);
+      bottom.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, view.state.doc.line(3).to]);
+    } finally {
+      view.destroy();
+    }
+  });
+});
 
 describe("enclosingFoldRange", () => {
   it("folds the caret line's own region first", () => {
@@ -694,4 +814,69 @@ it("folds long embedded image payloads without changing the Markdown source", ()
     [b, b + data.length],
   ]);
   expect(folded.doc.toString()).toBe(source);
+});
+
+describe("the caret across a collapse and expand", () => {
+  const doc = "function a() {\n  one();\n  two();\n}\nfunction b() {\n  three();\n}";
+  const make = (heads: number[]) =>
+    new EditorView({
+      doc,
+      selection: EditorSelection.create(heads.map((h) => EditorSelection.cursor(h))),
+      extensions: [javascript(), foldingExtension(), EditorState.allowMultipleSelections.of(true)],
+    });
+  const inTwo = doc.indexOf("two") + 1;
+  const inThree = doc.indexOf("three") + 2;
+
+  it("goes back to where it was when the block is expanded again", () => {
+    const view = make([inTwo]);
+    try {
+      collapseBlock(view);
+      expect(view.state.selection.main.head).toBe(doc.indexOf("{") + 1);
+      unfoldAtCaret(view);
+      expect(view.state.selection.main.head).toBe(inTwo);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("goes back when the fold is expanded from the gutter", () => {
+    const view = make([inTwo]);
+    try {
+      collapseBlock(view);
+      const fold = foldedRanges(view.state).iter();
+      view.dispatch({ effects: unfoldEffect.of({ from: fold.from, to: fold.to }) });
+      expect(view.state.selection.main.head).toBe(inTwo);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("stays put after the caret was moved or the document edited", () => {
+    const view = make([inTwo]);
+    try {
+      collapseBlock(view);
+      view.dispatch({ selection: { anchor: 0 } });
+      view.dispatch({ selection: { anchor: doc.indexOf("{") + 1 } });
+      unfoldAtCaret(view);
+      expect(view.state.selection.main.head).toBe(doc.indexOf("{") + 1);
+      collapseBlock(view);
+      view.dispatch({ changes: { from: doc.length, insert: "\n" } });
+      unfoldAtCaret(view);
+      expect(view.state.selection.main.head).toBe(doc.indexOf("{") + 1);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("returns each caret to its own block", () => {
+    const view = make([inTwo, inThree]);
+    try {
+      collapseBlock(view);
+      expect(view.state.selection.ranges.map((r) => r.head)).toEqual([doc.indexOf("{") + 1, doc.lastIndexOf("{") + 1]);
+      unfoldAtCaret(view);
+      expect(view.state.selection.ranges.map((r) => r.head)).toEqual([inTwo, inThree]);
+    } finally {
+      view.destroy();
+    }
+  });
 });

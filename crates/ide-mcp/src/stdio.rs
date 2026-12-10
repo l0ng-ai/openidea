@@ -15,6 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
+#[derive(Clone)]
+enum Target {
+    Discover(PathBuf),
+    Private(Discovery),
+}
+
 #[derive(Default)]
 struct BridgeState {
     /// The server that serves the connection's folder, or the first one when none does. A
@@ -31,6 +37,23 @@ struct BridgeState {
 pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
     let cwd = std::env::current_dir().unwrap_or_default();
     let project = project.map_or_else(|| cwd.clone(), |p| if p.is_absolute() { p } else { cwd.join(p) });
+    run_with(Target::Discover(discovery.to_owned()), project)
+}
+
+/// Runs the stdio bridge pinned to one Swarm endpoint. Missing credentials fail closed.
+pub fn run_swarm() -> i32 {
+    let port = std::env::var(crate::SWARM_PORT_ENV).ok().and_then(|v| v.parse::<u16>().ok());
+    let token = std::env::var(crate::SWARM_TOKEN_ENV).ok().filter(|t| !t.is_empty());
+    let (Some(port), Some(token)) = (port, token) else {
+        eprintln!("Missing private Swarm MCP connection");
+        return 1;
+    };
+    let endpoint =
+        Discovery { address: std::net::Ipv4Addr::LOCALHOST.into(), port, token, pid: 0, version: String::new() };
+    run_with(Target::Private(endpoint), PathBuf::new())
+}
+
+fn run_with(target: Target, project: PathBuf) -> i32 {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -39,7 +62,7 @@ pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
         }
     };
     let stdin = tokio::io::BufReader::new(tokio::io::stdin());
-    match runtime.block_on(bridge(discovery, &project, stdin, tokio::io::stdout())) {
+    match runtime.block_on(bridge_to(target, &project, stdin, tokio::io::stdout())) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("openidea --mcp-stdio: {e}");
@@ -51,7 +74,15 @@ pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
 /// Relays each line of `input` (a JSON-RPC message or batch) to the IDE and
 /// writes what it answers, if anything, one message per line to `output`: the
 /// answer, and before it the progress notifications of a long call.
-pub async fn bridge<R, W>(discovery: &Path, project: &Path, input: R, mut output: W) -> std::io::Result<()>
+pub async fn bridge<R, W>(discovery: &Path, project: &Path, input: R, output: W) -> std::io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    bridge_to(Target::Discover(discovery.to_owned()), project, input, output).await
+}
+
+async fn bridge_to<R, W>(target: Target, project: &Path, input: R, mut output: W) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -75,10 +106,10 @@ where
                         if is_initialize(&message) {
                             state.lock().unwrap().init_message = Some(message.clone());
                         }
-                        let (discovery, project, scope, sent, state) =
-                            (discovery.to_owned(), project.to_owned(), scope.clone(), sent.clone(), state.clone());
+                        let (target, project, scope, sent, state) =
+                            (target.clone(), project.to_owned(), scope.clone(), sent.clone(), state.clone());
                         pending.spawn(async move {
-                            if let Some(reply) = relay(&discovery, &project, &message, &scope, &sent, &state).await {
+                            if let Some(reply) = relay(&target, &project, &message, &scope, &sent, &state).await {
                                 let _ = sent.send(reply);
                             }
                         });
@@ -112,14 +143,18 @@ fn is_initialize(message: &Value) -> bool {
 /// it when the IDE can't be reached. An answer on an event stream goes to `sent`
 /// with the messages before it.
 async fn relay(
-    discovery: &Path,
+    target: &Target,
     project: &Path,
     message: &Value,
     scope: &str,
     sent: &tokio::sync::mpsc::UnboundedSender<Value>,
     state: &Mutex<BridgeState>,
 ) -> Option<Value> {
-    let failure = match post(discovery, project, message, scope, sent, state).await {
+    let response = match target {
+        Target::Discover(path) => post(path, project, message, scope, sent, state).await,
+        Target::Private(info) => post_one(info, project, message, scope, sent).await,
+    };
+    let failure = match response {
         Ok(Answer::Streamed { answered: true }) => return None,
         Ok(Answer::Streamed { answered: false }) => "OpenIDEA's answer ended early".to_owned(),
         Ok(Answer::Body(StatusCode::ACCEPTED, _)) => return None,
@@ -354,18 +389,26 @@ async fn post_one(
         )
     };
     let at = address(info);
-    let stream = tokio::net::TcpStream::connect(at).await.map_err(|_| not_running())?;
+    let stream = tokio::net::TcpStream::connect(at).await.map_err(|_| {
+        if project.as_os_str().is_empty() { "Swarm session is unavailable".into() } else { not_running() }
+    })?;
     let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
         .await
         .map_err(|e| format!("cannot reach OpenIDEA: {e}"))?;
     tokio::spawn(conn);
-    let mut builder = Request::post(format!("/mcp?project={}", crate::encode_query(&project.to_string_lossy())))
+    let path = if project.as_os_str().is_empty() {
+        "/mcp".into()
+    } else {
+        format!("/mcp?project={}", crate::encode_query(&project.to_string_lossy()))
+    };
+    let mut builder = Request::post(path)
         .header(header::HOST, at.to_string())
         .header(header::AUTHORIZATION, format!("Bearer {}", info.token))
         .header("mcp-session-id", scope)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream");
-    if let Ok(nonce) = std::env::var(crate::SESSION_NONCE_ENV)
+    if !project.as_os_str().is_empty()
+        && let Ok(nonce) = std::env::var(crate::SESSION_NONCE_ENV)
         && !nonce.trim().is_empty()
         && let Ok(val) = header::HeaderValue::from_str(nonce.trim())
     {

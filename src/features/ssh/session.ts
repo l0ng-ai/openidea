@@ -162,3 +162,21 @@ export function chooseSshSession() {
     items,
   });
 }
+
+export function browseSshHost(id: string) {
+  void executeAction("deployment.browseRemoteHost", `ssh:${id}`);
+}
+
+export function chooseSshHostToBrowse() {
+  const items = sessionItems(
+    workflowSettings().ssh.configs,
+    (id) => browseSshHost(id),
+    () => void executeAction("file.settings", SSH_SETTINGS_PAGE),
+  ).map((item) => (item.id === "<configure>" ? item : { ...item, icon: "folder" as const }));
+  openPopup({
+    kind: "list",
+    anchor: { x: window.innerWidth / 2 - 200, y: 96 },
+    title: tx("Browse SSH Host"),
+    items,
+  });
+}

@@ -9,7 +9,7 @@ use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +29,7 @@ pub struct AskpassPrompt {
     pub id: u64,
     pub prompt: String,
     pub kind: AskpassKind,
+    pub remember: bool,
 }
 
 pub fn classify(prompt: &str) -> AskpassKind {
@@ -68,29 +69,59 @@ type Pending = Arc<Mutex<HashMap<u64, PendingPrompt>>>;
 struct PendingPrompt {
     command_id: Option<u64>,
     prompt: String,
-    tx: mpsc::Sender<Option<String>>,
+    reply: Reply,
 }
+
+/// Where an answer goes: a helper process's connection, or this process's own SSH connection.
+enum Reply {
+    Helper(mpsc::Sender<Option<String>>),
+    InProcess(tokio::sync::oneshot::Sender<(Option<String>, bool)>),
+}
+
+/// Asks the user `prompt` (offering "Remember" with the flag) for this process's own SSH
+/// connections: the answer and whether to remember it, `None` when cancelled.
+pub type AuthPrompt = Arc<dyn Fn(String, bool) -> crate::session::PromptAnswer + Send + Sync>;
 
 /// Serves prompts to `on_prompt`; answers come back through [`AskpassServer::answer`].
 pub struct AskpassServer {
     port: u16,
     token: String,
     exe: std::path::PathBuf,
+    helpers: tempfile::TempDir,
     pending: Pending,
+    next: Arc<AtomicU64>,
+    on_prompt: Arc<dyn Fn(AskpassPrompt) + Send + Sync>,
 }
 
 impl AskpassServer {
     /// Listens on a free local port. `exe` is the helper program (the app itself).
     pub fn start(exe: std::path::PathBuf, on_prompt: Arc<dyn Fn(AskpassPrompt) + Send + Sync>) -> IdeResult<Self> {
+        let mut helpers = tempfile::Builder::new();
+        helpers.prefix("openidea-askpass-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            helpers.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let helpers = helpers.tempdir()?;
+        let git_helper = helpers.path().join("git-askpass");
+        std::fs::write(&git_helper, b"#!/bin/sh\nexec \"$OPENIDEA_ASKPASS_EXE\" --openidea-git-askpass \"$1\"\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&git_helper, std::fs::Permissions::from_mode(0o700))?;
+        }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         let token = random_token();
         let pending: Pending = Arc::default();
-        let (t, p) = (token.clone(), pending.clone());
+        let next = Arc::new(AtomicU64::new(1));
+        let (t, p, n) = (token.clone(), pending.clone(), next.clone());
+        let prompts = on_prompt.clone();
         std::thread::Builder::new()
             .name("askpass".into())
             .spawn(move || {
-                let next = AtomicU64::new(1);
+                let next = n;
                 for stream in listener.incoming().flatten() {
                     let id = next.fetch_add(1, Ordering::Relaxed);
                     let (t, p, on_prompt) = (t.clone(), p.clone(), on_prompt.clone());
@@ -100,7 +131,27 @@ impl AskpassServer {
                 }
             })
             .map_err(|e| IdeError::internal(format!("askpass: {e}")))?;
-        Ok(Self { port, token, exe, pending })
+        Ok(Self { port, token, exe, helpers, pending, next, on_prompt: prompts })
+    }
+
+    /// Prompts of this process's own SSH connections (an encrypted key's passphrase), shown and
+    /// answered like a helper's.
+    pub fn prompter(&self) -> AuthPrompt {
+        let (pending, next, on_prompt) = (self.pending.clone(), self.next.clone(), self.on_prompt.clone());
+        Arc::new(move |prompt: String, remember: bool| {
+            let id = next.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            pending
+                .lock()
+                .insert(id, PendingPrompt { command_id: None, prompt: prompt.clone(), reply: Reply::InProcess(tx) });
+            on_prompt(AskpassPrompt { id, kind: classify(&prompt), remember, prompt });
+            let pending = pending.clone();
+            Box::pin(async move {
+                let answer = tokio::time::timeout(ANSWER_TIMEOUT, rx).await.ok().and_then(Result::ok);
+                pending.lock().remove(&id);
+                answer.and_then(|(text, remember)| text.map(|t| (t, remember)))
+            })
+        })
     }
 
     /// Answers prompt `id` (`None`: cancelled). `remember` asks the git
@@ -113,7 +164,14 @@ impl AskpassServer {
             {
                 store.answered(command_id, &p.prompt, a, remember);
             }
-            let _ = p.tx.send(answer);
+            match p.reply {
+                Reply::Helper(tx) => {
+                    let _ = tx.send(answer);
+                }
+                Reply::InProcess(tx) => {
+                    let _ = tx.send((answer, remember));
+                }
+            }
         }
     }
 
@@ -123,9 +181,10 @@ impl AskpassServer {
         vec![
             (PORT_ENV.into(), self.port.to_string()),
             (TOKEN_ENV.into(), self.token.clone()),
-            ("SSH_ASKPASS".into(), exe.clone()),
+            ("OPENIDEA_ASKPASS_EXE".into(), exe.clone()),
+            ("SSH_ASKPASS".into(), exe),
             ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
-            ("GIT_ASKPASS".into(), exe),
+            ("GIT_ASKPASS".into(), self.helpers.path().join("git-askpass").to_string_lossy().into_owned()),
         ]
     }
 }
@@ -141,7 +200,8 @@ fn serve(
     // The helper writes its request at once: an idle connection must not hold a thread.
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let Ok(mut reader) = stream.try_clone().map(BufReader::new) else { return };
-    if reader.read_line(&mut line).is_err() {
+    // A prompt is a short JSON line: bound what a connection may make us buffer.
+    if (&mut reader).take(64 * 1024).read_line(&mut line).is_err() {
         return;
     }
     let Ok(req) = serde_json::from_str::<Request>(&line) else { return };
@@ -164,8 +224,16 @@ fn serve(
             None
         } else {
             let (tx, rx) = mpsc::channel();
-            pending.lock().insert(id, PendingPrompt { command_id: req.command_id, prompt: prompt.clone(), tx });
-            on_prompt(AskpassPrompt { id, kind: classify(&prompt), prompt });
+            pending.lock().insert(
+                id,
+                PendingPrompt { command_id: req.command_id, prompt: prompt.clone(), reply: Reply::Helper(tx) },
+            );
+            on_prompt(AskpassPrompt {
+                id,
+                kind: classify(&prompt),
+                remember: req.command_id.is_some() && remembers(&prompt),
+                prompt,
+            });
             let answer = rx.recv_timeout(ANSWER_TIMEOUT).ok().flatten();
             pending.lock().remove(&id);
             answer
@@ -195,7 +263,14 @@ fn random_token() -> String {
 pub fn run_helper() -> Option<i32> {
     let port: u16 = std::env::var(PORT_ENV).ok()?.parse().ok()?;
     let token = std::env::var(TOKEN_ENV).unwrap_or_default();
-    let prompt = std::env::args().nth(1).unwrap_or_else(|| "Password:".into());
+    let mut args = std::env::args().skip(1);
+    let first = args.next().unwrap_or_else(|| "Password:".into());
+    // SSH supplies one prompt argument, including for keyboard-interactive authentication.
+    let prompt = match (first.as_str(), args.next()) {
+        ("--openidea-git-askpass", Some(prompt)) => prompt,
+        _ => first,
+    };
+    // Set for git's children, `ssh` included: its key passphrase prompt belongs to that command.
     let command_id = std::env::var(COMMAND_ENV).ok().and_then(|id| id.parse().ok());
     let silent = std::env::var(ASKPASS_SILENT_ENV).is_ok_and(|value| value == "1");
     let ask = || -> std::io::Result<Option<String>> {
@@ -231,6 +306,29 @@ mod tests {
             classify("Are you sure you want to continue connecting (yes/no/[fingerprint])? "),
             AskpassKind::Confirm
         );
+    }
+
+    #[tokio::test]
+    async fn prompts_of_this_process_are_answered_with_remember_or_cancelled() {
+        let seen: Arc<Mutex<Vec<AskpassPrompt>>> = Arc::default();
+        let s = seen.clone();
+        let server = AskpassServer::start("helper".into(), Arc::new(move |p| s.lock().push(p))).unwrap();
+        let prompt = server.prompter();
+        let answer = prompt("Enter passphrase for key '/k':".into(), true);
+        let p = seen.lock()[0].clone();
+        assert_eq!(
+            (p.prompt.as_str(), p.kind, p.remember),
+            ("Enter passphrase for key '/k':", AskpassKind::Secret, true)
+        );
+        server.answer(p.id, Some("pw".into()), true);
+        assert_eq!(answer.await, Some(("pw".to_owned(), true)));
+
+        let cancelled = prompt("Bad passphrase, try again for /k:".into(), true);
+        let id = seen.lock()[1].id;
+        assert_ne!(id, p.id);
+        server.answer(id, None, false);
+        assert_eq!(cancelled.await, None);
+        assert!(server.pending.lock().is_empty());
     }
 
     #[test]
@@ -269,6 +367,26 @@ mod tests {
         server.answer(id, Some("hunter2".into()), false);
         assert_eq!(client.join().unwrap().as_deref(), Some("hunter2"));
         assert!(server.env().iter().any(|(k, v)| k == "SSH_ASKPASS" && v == "helper"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_and_ssh_helpers_forward_different_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("helper with spaces");
+        std::fs::write(&exe, b"#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let server = AskpassServer::start(exe, Arc::new(|_| {})).unwrap();
+        let env: std::collections::HashMap<_, _> = server.env().into_iter().collect();
+        let prompt = "Password for 'https://example.test':";
+        for (helper, expected) in
+            [("SSH_ASKPASS", format!("{prompt}\n")), ("GIT_ASKPASS", format!("--openidea-git-askpass\n{prompt}\n"))]
+        {
+            let out = std::process::Command::new(&env[helper]).envs(&env).arg(prompt).output().unwrap();
+            assert!(out.status.success());
+            assert_eq!(out.stdout, expected.as_bytes());
+        }
     }
 
     #[test]

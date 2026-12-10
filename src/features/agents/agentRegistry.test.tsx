@@ -420,6 +420,7 @@ class FakeCommands implements CommandsBackend {
   installCli = vi.fn<CommandsBackend["installCli"]>();
   checkCli = vi.fn<CommandsBackend["checkCli"]>();
   updateCli = vi.fn<CommandsBackend["updateCli"]>();
+  removeManagedCli = vi.fn<NonNullable<CommandsBackend["removeManagedCli"]>>();
   cancel = vi.fn<CommandsBackend["cancel"]>();
   list: AgentProvider[] = [];
   saved: [string, string | null][] = [];
@@ -585,6 +586,78 @@ describe("Built-in executable overrides", () => {
     await act(async () => cancel());
     await waitFor(() => expect(panel.getByRole("button", { name: "Check for updates" })).toBeEnabled());
     expect(panel.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers installing an OpenIDEA-managed copy for non-npm PATH CLIs and keeps confirmation after refresh", async () => {
+    const commands = new FakeCommands();
+    const provider = claudeProvider("claude");
+    const managedPath = "/home/alice/.openidea/data/agents/cli/claude/bin/claude";
+    const offer = {
+      status: "installManaged" as const,
+      current: "1.0.110",
+      latest: "1.0.118",
+      prefix: "/home/alice/.openidea/data/agents/cli/claude",
+      managedInstall: true,
+    };
+    commands.list = [provider];
+    commands.checkCli.mockResolvedValueOnce(offer);
+    commands.updateCli.mockImplementationOnce(async () => {
+      commands.list = [{ ...provider, program: managedPath, command: `${managedPath} --acp` }];
+      return { status: "updated", current: "1.0.118" };
+    });
+    commands.removeManagedCli.mockImplementationOnce(async () => {
+      commands.list = [provider];
+    });
+    const panel = within(await openCommands(commands));
+    fireEvent.click(panel.getByRole("button", { name: "Check for updates" }));
+    const installManaged = await panel.findByRole("button", { name: "Install 1.0.118 in OpenIDEA" });
+    expect(
+      panel.getByText(
+        "Installed: 1.0.110 · npm latest: 1.0.118. OpenIDEA can install and manage 1.0.118 at /home/alice/.openidea/data/agents/cli/claude.",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(installManaged);
+    await panel.findByText("Updated to 1.0.118. New sessions will use this version.");
+    expect(commands.updateCli).toHaveBeenCalledWith(provider.id, offer, expect.any(Number));
+
+    const removeButton = await panel.findByRole("button", { name: "Remove OpenIDEA copy" });
+    fireEvent.click(removeButton);
+    await waitFor(() => expect(commands.removeManagedCli).toHaveBeenCalledWith(provider.id));
+    await waitFor(() => expect(panel.queryByRole("button", { name: "Remove OpenIDEA copy" })).toBeNull());
+  });
+
+  it("offers a managed install fallback on permission errors and shows versions on unmanaged installs", async () => {
+    const commands = new FakeCommands();
+    const provider = claudeProvider("claude");
+    const managedOffer = {
+      current: "1.0.0",
+      latest: "1.1.0",
+      prefix: "/home/alice/.openidea/data/agents/cli/claude",
+      managedInstall: true,
+    };
+    commands.list = [provider];
+    commands.checkCli
+      .mockResolvedValueOnce({
+        status: "permission",
+        current: "1.0.0",
+        latest: "1.1.0",
+        prefix: "/usr/local",
+        managedOffer,
+      })
+      .mockResolvedValueOnce({ status: "unmanaged", current: "1.0.0", latest: "1.1.0" });
+    commands.updateCli.mockResolvedValueOnce({ status: "updated", current: "1.1.0" });
+    const panel = within(await openCommands(commands));
+
+    fireEvent.click(panel.getByRole("button", { name: "Check for updates" }));
+    expect(await panel.findByRole("button", { name: "View permission fixes" })).toBeInTheDocument();
+    fireEvent.click(panel.getByRole("button", { name: "Install 1.1.0 in OpenIDEA" }));
+    await panel.findByText("Updated to 1.1.0. New sessions will use this version.");
+    expect(commands.updateCli).toHaveBeenCalledWith(provider.id, managedOffer, expect.any(Number));
+
+    fireEvent.click(panel.getByRole("button", { name: "Check for updates" }));
+    await panel.findByText(
+      "Installed: 1.0.0 · npm latest: 1.1.0. This is not a global npm install OpenIDEA can update. Use its original installer.",
+    );
   });
 
   it("follows locale changes and renders login commands as inline code", async () => {

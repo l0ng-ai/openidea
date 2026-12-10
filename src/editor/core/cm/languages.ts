@@ -219,6 +219,11 @@ const OWN_MODES = [
     load: () => import("./gherkin").then((m) => m.gherkinSupport()),
   }),
   LanguageDescription.of({
+    name: "Protobuf Text Format",
+    extensions: ["txtpb", "textproto", "pbtxt", "textpb"],
+    load: () => import("./textproto").then((m) => m.textprotoSupport()),
+  }),
+  LanguageDescription.of({
     name: "Log",
     extensions: ["log"],
     load: () => import("./log").then((m) => new LanguageSupport(m.logLanguage)),

@@ -239,6 +239,8 @@ struct Frame {
     parent: String,
     kind: String,
     content: Value,
+    /// The header's ISO 8601 send time, by the kernel's clock.
+    date: Option<String>,
     bytes: usize,
     _permit: Option<OwnedSemaphorePermit>,
 }
@@ -337,7 +339,8 @@ async fn receive<S: SocketRecv + Send>(
         .to_owned();
     let parent = parent.get("msg_id").and_then(Value::as_str).unwrap_or("").to_owned();
     let content = serde_json::from_slice(&raw.jparts[3]).map_err(protocol)?;
-    Ok(Frame { channel, parent, kind, content, bytes, _permit: Some(permit) })
+    let date = header.get("date").and_then(Value::as_str).map(str::to_owned);
+    Ok(Frame { channel, parent, kind, content, date, bytes, _permit: Some(permit) })
 }
 
 fn protocol(error: impl std::fmt::Display) -> IdeError {
@@ -554,6 +557,10 @@ impl Session {
                     if frame.parent != request_id { continue; }
                     budget.add(frame.bytes)?;
                     completion.observe(&frame, &request_id)?;
+                    // Before the idle/reply return below, so an interrupted run is timed too.
+                    if let Some(timing) = timing(&frame) {
+                        (execution.output)(timing);
+                    }
                     if frame.channel == Channel::Iopub && is_output(&frame.kind) {
                         (execution.output)(KernelOutput { kind: frame.kind, content: frame.content, msg_id: frame.parent });
                     }
@@ -614,6 +621,26 @@ fn is_output(kind: &str) -> bool {
             | "clear_output"
             | "update_display_data"
     )
+}
+
+/// The nbformat `metadata.execution` entry this message times, if it times one.
+fn timing(frame: &Frame) -> Option<KernelOutput> {
+    let key = match (frame.channel, frame.kind.as_str()) {
+        (Channel::Iopub, "status") => match frame.content.get("execution_state")?.as_str()? {
+            "busy" => "iopub.status.busy",
+            "idle" => "iopub.status.idle",
+            _ => return None,
+        },
+        (Channel::Iopub, "execute_input") => "iopub.execute_input",
+        (Channel::Shell, "execute_reply") => "shell.execute_reply",
+        _ => return None,
+    };
+    let mut content = serde_json::json!({ "key": key, "date": frame.date.as_ref()? });
+    // A failed run need not publish an `error` output (an unknown magic only prints to stderr).
+    if key == "shell.execute_reply" {
+        content["status"] = frame.content.get("status").cloned().unwrap_or_default();
+    }
+    Some(KernelOutput { kind: "execution_timing".into(), content, msg_id: frame.parent.clone() })
 }
 
 #[derive(Default)]

@@ -118,6 +118,12 @@ Container target options:
 | **Run options**                                                     | Extra `docker run` options, for example `--network host`.                                                                                         |
 | **Run as the image's user, not the project folder's owner (Linux)** | On Linux the container runs as the owner of the project folder by default, so the files it writes stay yours. Tick this to keep the image's user. |
 
+Two run configurations can use the same Compose service without competing for the host port. Under **Run on**, clear
+**Inherit ports and run options from target** in one configuration. Both fields start with the target's current values;
+replace `127.0.0.1:8019:8069` with `127.0.0.1:8020:8069`, for example. Leaving a field empty clears that setting for
+this configuration. An empty port list also turns off automatic development-server publishing; a debugger can still
+request its own loopback port. Check the box again to discard both replacements and follow the target.
+
 A container target can also be the project's Python interpreter, so the editor resolves the packages installed in the
 image; see [Python](/en/languages/python#a-docker-or-compose-run-target-as-the-interpreter).
 

@@ -2,31 +2,35 @@
  * Compact session header at the top of a conversation: agent identity, workspace/branch/worktree,
  * PR & Resources popovers, and terminal shortcut. Keeps environment metadata out of the composer.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEntry, AgentTask, Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { Icon, IconButton, showContextMenu, T } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { editorService, notifications } from "@/workbench/contributions";
 import clsx from "clsx";
 import { AgentBranchPicker } from "../AgentBranchPicker";
+import { attemptDisplayLabel, collectBatchTasks } from "../compareModel";
 import styles from "../Session.module.css";
 import { SessionAssets } from "../SessionAssets";
 import { formatSentAt } from "../conversation";
-import { branchLabel, hasTaskTerminal, isBusy, statusLabel } from "../model";
-import { agentIcon, useAgents } from "../store";
+import { branchLabel, hasTaskTerminal, isBusy, sessionKey, statusLabel } from "../model";
+import { agentIcon, openComparison, openTask, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
 
 export function SessionHeader({
   task,
   entries,
+  entriesRevision,
   head,
   onFocusComposer,
 }: {
   task: AgentTask;
   entries: readonly AgentEntry[] | null;
+  /** Bumped when `entries` was grown in place. */
+  entriesRevision: number;
   head: string | null;
   onFocusComposer: () => void;
 }) {
@@ -63,6 +67,11 @@ export function SessionHeader({
       .catch(() => undefined);
   }, [currentRepo]);
 
+  const tasksMap = useAgents((s) => s.tasks);
+  const batchGroup = useMemo(
+    () => (task.batch ? collectBatchTasks(tasksMap.values(), task.batch.id) : null),
+    [task.batch, tasksMap],
+  );
   const pickedModel = task.status !== "archived" && task.config.some((o) => o.category === "model");
   return (
     <div
@@ -133,9 +142,57 @@ export function SessionHeader({
       </div>
 
       <div className={styles.sessionHeaderRight}>
+        {task.swarm?.member === "coordinator" && (
+          <IconButton
+            size="small"
+            icon="swarm"
+            title="Open Swarm"
+            onClick={() => void executeAction("agents.openSwarm", task.swarm?.swarmId)}
+          />
+        )}
+        {task.batch && batchGroup && (batchGroup.attempts.length > 1 || batchGroup.judge) && (
+          <>
+            <button
+              type="button"
+              className={styles.statusChip}
+              title={tx("Open Model Comparison")}
+              onClick={() => openComparison(task.batch!.id)}
+            >
+              <Icon name="scale" size={12} />
+              <span>{tx`Compare (${batchGroup.attempts.length})`}</span>
+            </button>
+            {batchGroup.attempts.map((sibling, idx) => (
+              <button
+                key={sibling.id}
+                type="button"
+                className={styles.statusChip}
+                aria-current={sibling.id === task.id ? "true" : undefined}
+                title={attemptDisplayLabel(sibling, idx)}
+                onClick={(e) => {
+                  if (sibling.id === task.id) return;
+                  if (e.altKey || e.metaKey || e.ctrlKey) {
+                    void editorService().openInput(
+                      {
+                        kind: "agent-session",
+                        key: sessionKey(sibling.id),
+                        data: { task: sibling.id, title: sibling.title },
+                      },
+                      { side: true, focus: true },
+                    );
+                  } else {
+                    openTask(sibling.id);
+                  }
+                }}
+              >
+                <span>{`#${idx + 1}`}</span>
+              </button>
+            ))}
+          </>
+        )}
         <SessionAssets
           task={task}
           entries={entries}
+          entriesRevision={entriesRevision}
           head={head}
           placement="bottom-end"
           onFocusComposer={onFocusComposer}

@@ -867,14 +867,13 @@ fn is_identifier(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
 }
 
-/// sqlx's handshake flags for `sql_mode`: with either enabled it sends
-/// `SET sql_mode=(SELECT CONCAT(...))`, a non-constant subquery that MySQL-protocol
-/// servers like StarRocks reject (#2452), so the StarRocks preset turns both off.
-fn mysql_mode_flags(vendor: &str) -> (bool, bool) {
-    if vendor == "starrocks" { (false, false) } else { (true, true) }
+/// A MySQL `SET` value: numbers and keywords as they are, anything else quoted.
+/// sqlx sends `TimeZone=UTC` in the startup packet, which the server applies after the
+/// `options` parameters, so a configured time zone is set once connected instead.
+fn pg_set_time_zone(zone: &str) -> String {
+    format!("SET TIME ZONE {}", crate::sql::quote_literal(DbDriver::Postgres, zone))
 }
 
-/// A MySQL `SET` value: numbers and keywords as they are, anything else quoted.
 fn mysql_value(v: &str) -> String {
     let keyword = ["ON", "OFF", "TRUE", "FALSE", "DEFAULT"].iter().any(|k| k.eq_ignore_ascii_case(v));
     if keyword || v.parse::<f64>().is_ok() {
@@ -911,7 +910,7 @@ impl Setup {
                     s.params.push(("search_path".into(), o.default_schema.trim().into()));
                 }
                 if !o.time_zone.trim().is_empty() {
-                    s.params.push(("TimeZone".into(), o.time_zone.trim().into()));
+                    s.statements.push(pg_set_time_zone(o.time_zone.trim()));
                 }
             }
             DbDriver::Mysql if source.read_only => s.statements.push("SET SESSION TRANSACTION READ ONLY".into()),
@@ -954,6 +953,7 @@ impl Setup {
                     s.connect_timeout = Some(Duration::from_secs(seconds));
                 }
                 (DbDriver::Postgres, "application_name") => s.application_name = Some(value.to_owned()),
+                (DbDriver::Postgres, "timezone") => s.statements.push(pg_set_time_zone(value)),
                 (DbDriver::Mysql, "charset") => s.charset = Some(value.to_owned()),
                 (DbDriver::Mysql, "collation") => s.collation = Some(value.to_owned()),
                 (DbDriver::Mysql, _) => s.statements.push(format!("SET SESSION {name} = {}", mysql_value(value))),
@@ -1191,8 +1191,12 @@ impl Pool {
                 if let Some(c) = &setup.collation {
                     opts = opts.collation(c);
                 }
-                let (pipes_as_concat, no_engine_substitution) = mysql_mode_flags(&source.vendor);
-                opts = opts.pipes_as_concat(pipes_as_concat).no_engine_substitution(no_engine_substitution);
+                // The session keeps the server's `sql_mode`, as the MySQL JDBC driver leaves it. With
+                // either flag on, sqlx's handshake sends `SET sql_mode=(SELECT CONCAT(...))`, a
+                // subquery that MySQL-protocol servers such as StarRocks (#2452) and OceanBase (#9326)
+                // reject whichever preset reaches them, and PIPES_AS_CONCAT would turn `||` into
+                // concatenation in the user's own queries.
+                opts = opts.pipes_as_concat(false).no_engine_substitution(false);
                 if let Some(n) = setup.statement_cache {
                     opts = opts.statement_cache_capacity(n);
                 }
@@ -2437,9 +2441,15 @@ mod tests {
         };
         let setup = Setup::of(&s).unwrap();
         let names: Vec<_> = setup.params.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(names, ["default_transaction_read_only", "search_path", "TimeZone", "statement_timeout"]);
+        assert_eq!(names, ["default_transaction_read_only", "search_path", "statement_timeout"]);
         assert_eq!(setup.application_name.as_deref(), Some("me"));
-        assert_eq!(setup.statements, ["SET work_mem = '64MB'", "select 1"]);
+        // Set once connected: sqlx's startup `TimeZone=UTC` would override a startup option (#8792).
+        assert_eq!(setup.statements, ["SET TIME ZONE 'Europe/Paris'", "SET work_mem = '64MB'", "select 1"]);
+        let with_property = DataSource { properties: vec![prop("TimeZone", "Asia/Shanghai")], ..s };
+        assert_eq!(
+            Setup::of(&with_property).unwrap().statements,
+            ["SET TIME ZONE 'Europe/Paris'", "SET TIME ZONE 'Asia/Shanghai'", "SET work_mem = '64MB'", "select 1"]
+        );
     }
 
     #[test]
@@ -2469,15 +2479,6 @@ mod tests {
         assert!(Setup::of(&DataSource { properties: vec![prop("a; drop", "1")], ..s.clone() }).is_err());
         assert!(Setup::of(&DataSource { properties: vec![prop("connect_timeout", "0")], ..s.clone() }).is_err());
         assert!(Setup::of(&DataSource { properties: vec![prop("connect_timeout", "soon")], ..s }).is_err());
-    }
-
-    #[test]
-    fn starrocks_disables_the_non_constant_sql_mode_handshake() {
-        // MySQL and its other wire-compatible presets keep sqlx's defaults.
-        for vendor in ["", "mysql", "mariadb", "tidb"] {
-            assert_eq!(mysql_mode_flags(vendor), (true, true), "{vendor}");
-        }
-        assert_eq!(mysql_mode_flags("starrocks"), (false, false));
     }
 
     #[test]

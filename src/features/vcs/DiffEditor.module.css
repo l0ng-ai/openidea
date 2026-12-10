@@ -378,8 +378,8 @@
 .noHighlight :global(.cm-insertedLine),
 .noHighlight :global(.cm-changedText),
 .noHighlight :global(.cm-inlineChangedLine),
-.noHighlight :global(.cm-unifiedWorkingChunk),
-.noHighlight :global(.cm-unifiedWorkingWord),
+.noHighlight :global(.cm-diffChunkRows),
+.noHighlight :global(.cm-diffChunkWordRect),
 .noHighlight :global(.cm-diffLine),
 .noHighlight :global(.cm-diffChangedGutter) {
   background: none !important;
@@ -430,24 +430,6 @@
 .host :global(.cm-diffDivider > svg) {
   position: absolute;
   inset: 0;
-}
-/* The full colours of the change types (cm.ts), so bands and their midlines read as one shape. */
-.host :global(.cm-diffBand-inserted) {
-  --band: var(--diff-inserted);
-}
-.host :global(.cm-diffBand-deleted) {
-  --band: var(--diff-deleted);
-}
-.host :global(.cm-diffBand-modified) {
-  --band: var(--diff-modified);
-}
-.host :global(.cm-diffBand) {
-  fill: var(--band);
-}
-.host :global(.cm-diffBandLine) {
-  fill: none;
-  stroke: var(--band);
-  stroke-width: 1px;
 }
 .host :global(.cm-diffDivider button.cm-diffArrow) {
   position: absolute;
@@ -613,4 +595,7 @@
 .filesPopupTree {
   flex: 1 1 auto;
   min-height: 0;
+}
+.filesPopupDetail {
+  color: var(--fg-subtle);
 }

@@ -186,8 +186,27 @@ pub fn local_folders(dir: &Path, snapshot: &Snapshot) -> Vec<PathBuf> {
     if snapshot.distro.is_some() { folders.collect() } else { folders.filter(|p| p.is_dir()).collect() }
 }
 
+/// The neutral virtualenv's `site-packages` folders that hold a stub package (`django-types`
+/// installs `django-stubs`). Only stubs the IDE installed live there, so any `*-stubs` counts:
+/// they go before the snapshot's folders, which `extraPaths` would otherwise search first.
+fn stub_folders(venv: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![venv.join("Lib").join("site-packages")];
+    if let Ok(entries) = std::fs::read_dir(venv.join("lib")) {
+        candidates.extend(entries.flatten().map(|e| e.path().join("site-packages")));
+    }
+    let has_stubs = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|e| e.file_name().to_string_lossy().ends_with("-stubs") && e.path().is_dir())
+        })
+    };
+    candidates.into_iter().filter(|d| has_stubs(d)).collect()
+}
+
 /// basedpyright / pyright: the neutral interpreter and the snapshot's folders as
-/// `extraPaths`. Without a snapshot yet the server only loses the local interpreter.
+/// `extraPaths`, after the stub packages installed in the neutral interpreter.
+/// Without a snapshot yet the server only loses the local interpreter.
+/// `extraPaths` are searched in order, before the interpreter's own packages
+/// (pyright `docs/import-resolution.md`), so the stubs must lead them.
 pub fn configure_server(cfg: &mut LanguageServerConfig, snapshot: Option<(&Path, &Snapshot)>) {
     let section = match cfg.name.as_str() {
         "basedpyright" => "basedpyright",
@@ -195,13 +214,16 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, snapshot: Option<(&Path,
         _ => return,
     };
     let Some((dir, snapshot)) = snapshot else { return };
+    let mut folders = Vec::new();
     if let Some(python) = snapshot.neutral_python.as_deref().filter(|p| p.is_file()) {
         merge_init_options(cfg, json!({ "python": { "pythonPath": python.to_string_lossy() } }));
         if let Some(venv) = crate::venv_of(python) {
             cfg.env.insert("VIRTUAL_ENV".into(), venv.to_string_lossy().into_owned());
+            folders = stub_folders(&venv);
         }
     }
-    let paths: Vec<String> = local_folders(dir, snapshot).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    folders.extend(local_folders(dir, snapshot));
+    let paths: Vec<String> = folders.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     merge_init_options(cfg, json!({ "settings": { section: { "analysis": { "extraPaths": paths } } } }));
 }
 
@@ -280,12 +302,11 @@ pub(crate) fn neutral_python_with(
     };
     let venv = cache.join("neutral").join(label);
     let python = venv.join(crate::bin_dir()).join(crate::exe("python"));
-    if python.is_file() && venv.join("pyvenv.cfg").is_file() {
-        return Some(python);
+    if !(python.is_file() && venv.join("pyvenv.cfg").is_file()) {
+        std::fs::create_dir_all(&venv).ok()?;
+        let location = venv.to_string_lossy().into_owned();
+        query_in(&base, &["-m", "venv", "--without-pip", &location], None, &[], Duration::from_secs(60));
     }
-    std::fs::create_dir_all(&venv).ok()?;
-    let location = venv.to_string_lossy().into_owned();
-    query_in(&base, &["-m", "venv", "--without-pip", &location], None, &[], Duration::from_secs(60));
     python.is_file().then_some(python)
 }
 
@@ -451,6 +472,29 @@ mod tests {
     }
 
     #[test]
+    fn stubs_in_the_neutral_interpreter_come_before_the_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let venv = tmp.path().join("neutral");
+        let python = venv.join(crate::bin_dir()).join(crate::exe("python"));
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "include-system-site-packages = false\n").unwrap();
+        let with_stubs = venv.join("lib").join("python3.13").join("site-packages");
+        std::fs::create_dir_all(with_stubs.join("django-stubs")).unwrap();
+        std::fs::create_dir_all(venv.join("lib").join("python3.12").join("site-packages").join("requests")).unwrap();
+        let snapshot = snapshot_in(tmp.path(), Some(python));
+        let site = local_folder(tmp.path(), &snapshot.folders[0]).to_string_lossy().into_owned();
+
+        let mut cfg = server("basedpyright");
+        configure_server(&mut cfg, Some((tmp.path(), &snapshot)));
+        let opts = serde_json::to_value(cfg.initialization_options.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            opts["settings"]["basedpyright"]["analysis"]["extraPaths"],
+            json!([with_stubs.to_string_lossy(), site])
+        );
+    }
+
+    #[test]
     fn without_a_local_python_only_extra_paths_reach_the_server() {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(neutral_python_with(tmp.path(), "3.12.7", |_| None), None);
@@ -473,6 +517,49 @@ mod tests {
         assert!(python.starts_with(tmp.path().join("neutral").join("default")));
         let cfg = std::fs::read_to_string(crate::venv_of(&python).unwrap().join("pyvenv.cfg")).unwrap();
         assert!(cfg.contains("include-system-site-packages = false"));
-        assert_eq!(neutral_python_with(tmp.path(), "0.0.1", which), Some(python), "reused");
+        assert!(!crate::python::has_pip(&python), "snapshot setup must not install pip");
+        assert_eq!(neutral_python_with(tmp.path(), "0.0.1", which), Some(python.clone()), "reused");
+        assert!(!crate::python::has_pip(&python), "reusing a snapshot must not install pip");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_stub_install_bootstraps_pip_only_when_needed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let python = tmp.path().join("python");
+        std::fs::write(
+            &python,
+            r#"#!/bin/sh
+case "$*" in
+    '-m pip --version') test -f "$0.pip" ;;
+    '-I -m ensurepip --default-pip') touch "$0.pip" ;;
+    '-m pip install django-types --disable-pip-version-check') test -f "$0.pip" ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cancel = ide_core::CancellationToken::new();
+        let output = std::cell::RefCell::new(Vec::new());
+        for _ in 0..2 {
+            crate::python::install_container_django_stubs(&python, &cancel, &|line| output.borrow_mut().push(line))
+                .unwrap();
+        }
+        let output = output.into_inner();
+        assert_eq!(output.len(), 3);
+        assert!(output[0].ends_with("-m ensurepip --default-pip"));
+        assert!(
+            output[1..].iter().all(|line| line.ends_with("-m pip install django-types --disable-pip-version-check"))
+        );
+    }
+
+    #[test]
+    fn stub_folders_include_the_windows_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = tmp.path().join("Lib").join("site-packages");
+        std::fs::create_dir_all(site.join("django-stubs")).unwrap();
+        assert_eq!(stub_folders(tmp.path()), vec![site]);
     }
 }

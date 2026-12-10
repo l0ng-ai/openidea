@@ -494,7 +494,7 @@ pub(crate) enum Installer {
     Uv(PathBuf),
 }
 
-fn has_pip(python: &Path) -> bool {
+pub(crate) fn has_pip(python: &Path) -> bool {
     let dir = neutral_dir();
     query_in(python, &["-m", "pip", "--version"], dir.as_ref().map(|d| d.path()), &[], Duration::from_secs(10))
         .is_some()
@@ -712,9 +712,51 @@ pub fn install_package(
     if !editable && path.is_none() && conda_install(python, &requirement, upgrade, cancel, on_line)? {
         return Ok(());
     }
-    let installer = installer(python)?;
     let _busy = Busy::take(python)?;
-    let (program, args) = pip_command(python, &installer, &install_args(&requirement, upgrade, editable));
+    let installer = installer(python)?;
+    pip_install(python, &installer, &requirement, upgrade, editable, cancel, on_line)
+}
+
+/// Installs Django stubs into the IDE-owned container analysis venv. Only call on explicit install.
+pub fn install_container_django_stubs(
+    python: &Path,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    let _busy = Busy::take(python)?;
+    if !has_pip(python) {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let dir = neutral_dir();
+        let args = ["-I", "-m", "ensurepip", "--default-pip"].map(str::to_owned);
+        let bootstrap = with_deadline(cancel, Duration::from_secs(120), |cancel| {
+            stream(python, &args, dir.as_ref().map(|d| d.path()), &[], cancel, on_line)
+        });
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if let Err(error) = bootstrap {
+            let uv = which("uv").ok_or(error)?;
+            return pip_install(python, &Installer::Uv(uv), "django-types", false, false, cancel, on_line);
+        }
+    }
+    pip_install(python, &Installer::Pip, "django-types", false, false, cancel, on_line)
+}
+
+fn pip_install(
+    python: &Path,
+    installer: &Installer,
+    requirement: &str,
+    upgrade: bool,
+    editable: bool,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let (program, args) = pip_command(python, installer, &install_args(requirement, upgrade, editable));
     let dir = neutral_dir();
     stream(&program, &args, dir.as_ref().map(|d| d.path()), &pip_env(python), cancel, on_line).map(|_| ())
 }

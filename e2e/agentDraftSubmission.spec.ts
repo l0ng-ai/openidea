@@ -68,7 +68,10 @@ async function prepare(page: Page, home: boolean, failure: boolean) {
           ),
         );
       };
-      commands.agentCreate = (request: { prompt: unknown }) => acknowledge(task, request.prompt);
+      commands.agentCreate = (request: { prompt: unknown; swarm: boolean }) => {
+        document.documentElement.dataset.submittedSwarm = String(request.swarm);
+        return acknowledge(task, request.prompt);
+      };
       commands.agentPrompt = (_id: string, prompt: unknown) => acknowledge(null, prompt);
       store.useAgents.setState({
         loaded: true,
@@ -187,4 +190,39 @@ test("short prompts fit before and after a completed agent exchange", async ({ w
   await box.fill("");
   await expect(box.locator(".cm-placeholder")).toBeVisible();
   await expect.poll(overflow).toEqual({ x: 0, y: 0 });
+});
+
+test("remote new tasks hide Swarm and submit ordinary prompts even with a saved Swarm draft", async ({
+  workbench: page,
+}) => {
+  await prepare(page, true, false);
+  const toggle = page.getByRole("button", { name: "Swarm", exact: true });
+  await expect(toggle).toBeVisible();
+  await page.evaluate(async () => {
+    const remotePath = "/src/platform/remote.ts";
+    const storePath = "/src/features/agents/store.ts";
+    const { enableRemote } = await import(remotePath);
+    const { updateDraft } = await import(storePath);
+    updateDraft({ swarm: true });
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/dev/acme-api",
+      host: "devbox",
+      os: "linux",
+      commands: [],
+    });
+  });
+  await expect(toggle).toHaveCount(0);
+  const box = page.getByRole("textbox", { name: "Message", exact: true });
+  await box.fill("/");
+  const commands = page.getByRole("listbox", { name: "Commands" });
+  await expect(commands).toBeVisible();
+  await expect(commands.getByRole("option", { name: /\/swarm/ })).toHaveCount(0);
+  await box.fill("/swarm review the code");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-submitted-swarm", "false");
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-submitted-prompt",
+    JSON.stringify({ text: "/swarm review the code", files: [], images: [] }),
+  );
 });

@@ -11,6 +11,7 @@ import { commands, type ClassInheritance, type Location, type OutlineItem } from
 import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
 import { readManyFileLines } from "@/editor/lsp/files";
+import { openEditorPaths } from "@/editor/api";
 import { baseName } from "./structureNav";
 
 /**
@@ -24,6 +25,51 @@ let cache: { root: string; promise: Promise<ClassInheritance[]> } | null = null;
 export function forgetInheritanceGraph() {
   cache = null;
   indexCache = null;
+}
+
+/** A Python source file: the only kind that changes the inheritance graph. */
+const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
+
+/**
+ * The changed files the graph was just patched for: the gutter and the inspections both hear one
+ * change in the same task, and the second skips it. Cleared after that task, so a later save of
+ * the same files patches again.
+ */
+let patched: string | null = null;
+
+/**
+ * Brings the cached graph up to date with changed files. A save of open Python files fetches
+ * only their classes (from the live buffers) and replaces their entries, so the class just
+ * added to an open file reaches the gutter markers and the inspections without re-serialising
+ * every class of the project into the webview, which froze the editor for seconds per save in
+ * projects with tens of thousands of Python files (#9069). A Python file changed outside an
+ * editor drops the graph: the index may not have caught up with it yet.
+ */
+export function updateInheritanceGraphForChanged(paths: readonly string[]) {
+  const python = [...new Set(paths.filter(isPythonFile))].sort();
+  if (!python.length || !cache) return;
+  const open = openEditorPaths();
+  if (!python.every((p) => open.includes(p))) {
+    forgetInheritanceGraph();
+    return;
+  }
+  const key = python.join("\0");
+  if (patched === key) return;
+  patched = key;
+  queueMicrotask(() => {
+    if (patched === key) patched = null;
+  });
+  const { root, promise: previous } = cache;
+  const changed = new Set(python);
+  const promise = Promise.all([previous, lspRequest(() => commands.navInheritanceOf(python))]).then(
+    ([graph, fresh]) => [...graph.filter((c) => !changed.has(c.path)), ...fresh],
+  );
+  cache = { root, promise };
+  indexCache = null;
+  // A failed patch must not stick: the next caller fetches the whole graph again.
+  promise.catch(() => {
+    if (cache?.promise === promise) cache = null;
+  });
 }
 
 /** The project's classes and their base names, fetched once per project and invalidation. */

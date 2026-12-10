@@ -6,6 +6,7 @@ import { diffSideExtensions, embeddedEditorExtensions, remoteChange, type Docume
 import { tx } from "@/platform/i18n";
 import { Icon, fileIconName } from "@/ui";
 import { documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
+import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
 import { diffDocument, exposeHunkButtons, HunkButtons, type HunkButton } from "./diffControls";
 import { ideaDiffConfig } from "./diffOptions";
 import { syncMergeScroll } from "./mergeScroll";
@@ -149,8 +150,12 @@ export function ThreePaneDiff({
   index?: StagedDocument | null;
   onLocalText?: (text: string) => void;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const views = useRef<PaneViews | null>(null);
+  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
+    enabled: !model?.binary,
+  });
   const latest = useRef({ model, controls, onEditors, onLocalText });
   useLayoutEffect(() => {
     latest.current = { model, controls, onEditors, onLocalText };
@@ -186,7 +191,11 @@ export function ThreePaneDiff({
           extensions: [
             staged?.extension() ?? [],
             staged ? embeddedEditorExtensions(path) : [],
-            viewerBase({ readOnly: attached?.readOnly ?? !staged, path }),
+            viewerBase({
+              readOnly: attached?.readOnly ?? !staged,
+              path,
+              fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
+            }),
             language ?? [],
             EditorView.contentAttributes.of({ "aria-label": labels[i] }),
             presentation[i].of([]),
@@ -223,9 +232,12 @@ export function ThreePaneDiff({
       views.current = null;
       element.replaceChildren();
     };
-  }, [labels, local, index, path, ready]);
+  }, [labels, local, index, path, ready, fontZoomKey]);
+  useEffect(() => {
+    if (views.current) applyDiffFontZoom(views.current.editors, fontZoom);
+  }, [fontZoom]);
   return (
-    <div className={styles.root}>
+    <div ref={rootRef} className={styles.root}>
       <div className={titlePaths ? `${styles.labels} ${styles.versionLabels}` : styles.labels}>
         {labels.map((label, i) => {
           const file = titlePaths?.[i];

@@ -5,10 +5,11 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
+import { withRunTarget } from "@/platform/runTargetSelection";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
-import { commands, isTauri, type BuildPolicy, type RunConfig } from "@/platform/ipc";
+import { commands, isTauri, type BuildPolicy, type ComposeOverride, type RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { relativePath, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
@@ -33,6 +34,7 @@ import {
   type SelectOption,
 } from "@/ui";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
+import { ComposePortWarning } from "./ComposePortWarning";
 import { BeforeLaunchTasks } from "./BeforeLaunchTasks";
 import { ExpandableTextarea } from "./ExpandableTextarea";
 import { CWD_MACROS } from "./cwdMacros";
@@ -357,6 +359,8 @@ export function ConfigForm({
 }: ConfigFormProps) {
   const openByDefault = useWorkflowSettings((s) => s.run.showOnStart);
   const runTargets = useRunTargets();
+  const effectiveTarget = useProject(() => withRunTarget(config).target);
+  const compose = runTargets.find((t) => t.id === effectiveTarget && t.kind === "compose");
   const languageAdapters = useLanguageAdapters();
   const tx = useTx();
   const txTemplate = useTxTemplate();
@@ -533,7 +537,7 @@ export function ConfigForm({
             <Field
               label="Run on"
               hint={
-                config.target
+                config.target && !compose
                   ? "Debugging is not available on run targets."
                   : runTargets.length
                     ? undefined
@@ -544,14 +548,26 @@ export function ConfigForm({
                 value={config.target ?? "__default"}
                 options={targetOptions}
                 onChange={(target) => {
-                  if (target === "__default") {
-                    const { target: _target, ...rest } = config;
-                    onChange(rest);
-                  } else onChange({ ...config, target });
+                  const { target: _previous, composeOverride, ...rest } = config;
+                  const next: RunConfig = target === "__default" ? rest : { ...rest, target };
+                  onChange(
+                    composeOverride && withRunTarget(next).target === effectiveTarget
+                      ? { ...next, composeOverride }
+                      : next,
+                  );
                 }}
                 aria-label="Run on"
               />
             </Field>
+          )}
+          {!noProcess && compose && (
+            <ComposeRunFields
+              key={`${config.id}:${compose.id}`}
+              target={compose}
+              config={config}
+              all={template ? [] : all}
+              onChange={onChange}
+            />
           )}
           <div className={styles.formSection}>
             <span className={styles.formSectionTitle}>{tx(type?.label ?? kindLabel(config.kind))}</span>
@@ -1165,6 +1181,65 @@ function MemberPicker({
         />
       </div>
     </Popup>
+  );
+}
+
+function ComposeRunFields({
+  target,
+  config,
+  all,
+  onChange,
+}: Pick<ConfigFormProps, "config" | "all" | "onChange"> & {
+  target: ComposeOverride & { id: string };
+}) {
+  const tx = useTx();
+  const [draft, setDraft] = useState<string | null>(null);
+  const override = config.composeOverride;
+  const values = override ?? target;
+  return (
+    <>
+      <Field label="">
+        <Checkbox
+          label="Inherit ports and run options from target"
+          checked={!override}
+          onChange={(inherit) => {
+            setDraft(null);
+            const { composeOverride: _previous, ...rest } = config;
+            onChange(
+              inherit
+                ? rest
+                : { ...rest, composeOverride: { ports: [...target.ports], runOptions: target.runOptions } },
+            );
+          }}
+        />
+      </Field>
+      <Field label="Published ports">
+        <Input
+          mono
+          className={styles.composeValue}
+          aria-label={tx("Published ports")}
+          readOnly={!override}
+          value={(override && draft) ?? values.ports.join(", ")}
+          onBlur={() => setDraft(null)}
+          onChange={(e) => {
+            const text = e.target.value;
+            setDraft(text);
+            onChange({ ...config, composeOverride: { ...values, ports: text.split(/[\s,;]+/).filter(Boolean) } });
+          }}
+        />
+        <ComposePortWarning config={config} all={all} target={target} />
+      </Field>
+      <Field label="Run options">
+        <Input
+          mono
+          className={styles.composeValue}
+          aria-label={tx("Run options")}
+          readOnly={!override}
+          value={values.runOptions}
+          onChange={(e) => onChange({ ...config, composeOverride: { ...values, runOptions: e.target.value } })}
+        />
+      </Field>
+    </>
   );
 }
 

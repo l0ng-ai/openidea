@@ -454,6 +454,8 @@ async fn remote_kernel_runs_interrupts_restarts_and_is_deleted() {
     let (result, outputs) = run("answer = 6 * 7\nanswer").await;
     assert_eq!(result.unwrap().status, "ok");
     assert!(outputs.iter().any(|o| o.kind == "execute_result" && o.content["data"]["text/plain"] == "42"));
+    let times = timings(&outputs);
+    assert!(times.contains_key("iopub.status.busy") && times.contains_key("shell.execute_reply"), "{times:?}");
     let sleeping = tokio::spawn(run("import time\ntime.sleep(30)"));
     tokio::time::sleep(Duration::from_secs(2)).await;
     manager.interrupt(&notebook).await.unwrap();
@@ -811,5 +813,74 @@ async fn interrupting_a_run_paused_at_a_breakpoint_keeps_the_kernel() {
     let (result, outputs) = run(&manager, &notebook, &python, "kept").await;
     assert_eq!(result.unwrap().status, "ok", "the kernel and its state survive");
     assert!(outputs.iter().any(|o| o.kind == "execute_result" && o.content["data"]["text/plain"] == "7"));
+    manager.shutdown().await;
+}
+
+/// `metadata.execution` keys timed for one run, with their dates.
+fn timings(outputs: &[KernelOutput]) -> std::collections::BTreeMap<String, String> {
+    let text = |value: &Value| value.as_str().expect("timing text").to_owned();
+    outputs
+        .iter()
+        .filter(|output| output.kind == "execution_timing")
+        .map(|output| (text(&output.content["key"]), text(&output.content["date"])))
+        .collect()
+}
+
+/// Not ignored: CI sets OPENIDEA_TEST_PYTHON; without it there is nothing to run against.
+#[tokio::test]
+async fn real_kernel_times_successful_failed_and_interrupted_runs() {
+    if std::env::var_os("OPENIDEA_TEST_PYTHON").is_none() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let manager = manager(root.path());
+    let notebook = root.path().join("timing.ipynb");
+    let python = python();
+    let keys = ["iopub.execute_input", "iopub.status.busy", "iopub.status.idle", "shell.execute_reply"];
+    // An unknown magic fails without publishing an `error` output.
+    for (code, status) in [("import time\ntime.sleep(0.3)", "ok"), ("1 / 0", "error"), ("%notamagic", "error")] {
+        let (result, outputs) = run(&manager, &notebook, &python, code).await;
+        assert_eq!(result.unwrap().status, status);
+        let replied = outputs.iter().find(|o| o.content["key"] == "shell.execute_reply").unwrap();
+        assert_eq!(replied.content["status"], status);
+        assert_eq!(outputs.iter().any(|o| o.kind == "error"), code == "1 / 0");
+        let times = timings(&outputs);
+        assert_eq!(times.keys().map(String::as_str).collect::<Vec<_>>(), keys);
+        // Same-format UTC dates from one clock sort as text.
+        assert!(times["iopub.status.busy"] <= times["shell.execute_reply"], "{times:?}");
+        assert!(times.values().all(|date| date.contains('T')));
+    }
+
+    let outputs: Outputs = Arc::new(Mutex::new(Vec::new()));
+    let sink = outputs.clone();
+    let (ready, received) = oneshot::channel();
+    let ready = Mutex::new(Some(ready));
+    let task = tokio::spawn({
+        let (manager, notebook, python) = (manager.clone(), notebook.clone(), python.clone());
+        async move {
+            manager
+                .execute(
+                    &notebook,
+                    &python,
+                    // On Windows one long `time.sleep` does not wake for ipykernel's interrupt.
+                    "import time\nprint('READY', flush=True)\nfor _ in range(600): time.sleep(0.1)",
+                    CancellationToken::new(),
+                    Arc::new(move |output| {
+                        if output.kind == "stream"
+                            && let Some(ready) = ready.lock().unwrap().take()
+                        {
+                            let _ = ready.send(());
+                        }
+                        sink.lock().unwrap().push(output);
+                    }),
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(45), received).await.unwrap().unwrap();
+    manager.interrupt(&notebook).await.unwrap();
+    assert_eq!(task.await.unwrap().unwrap_err().kind, ErrorKind::Cancelled);
+    let times = timings(&outputs.lock().unwrap());
+    assert!(times.contains_key("iopub.status.busy") && times.contains_key("shell.execute_reply"), "{times:?}");
     manager.shutdown().await;
 }

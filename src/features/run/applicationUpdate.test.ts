@@ -40,6 +40,7 @@ vi.mock("@/platform/ipc", () => ({
   },
 }));
 vi.mock("@/workbench/contributions", () => ({
+  followLaunchBuild: () => ({ onEvent() {}, finish() {} }),
   maybeEditorService: () => ({ saveAll: async () => {} }),
   notifications: () => ({ notify: mocks.notify }),
   onBuildCompleted: (listener: (event: unknown) => void) => {

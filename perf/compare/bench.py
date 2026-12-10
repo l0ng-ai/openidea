@@ -281,7 +281,7 @@ class LogTail:
         self.globs = globs
         self.extra = extra
         self.offsets: dict[str, int] = {}
-        self.partial: dict[str, str] = {}
+        self.partial: dict[str, bytes] = {}
         for path in self._paths():
             self.offsets[path] = os.path.getsize(path)
 
@@ -301,11 +301,11 @@ class LogTail:
                 continue
             if not chunk:
                 continue
-            text = self.partial.pop(path, "") + chunk.decode("utf-8", "replace")
-            *complete, rest = text.split("\n")
+            data = self.partial.pop(path, b"") + chunk
+            *complete, rest = data.split(b"\n")
             if rest:
                 self.partial[path] = rest
-            out += [ANSI.sub("", line) for line in complete]
+            out += [ANSI.sub("", line.decode("utf-8", "replace")) for line in complete]
         return out
 
 

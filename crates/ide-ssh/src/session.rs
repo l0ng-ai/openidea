@@ -16,14 +16,61 @@ use parking_lot::Mutex;
 use russh::client::{self, Handle, Msg};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, known_hosts};
 use russh::{ChannelMsg, ChannelStream, ChannelWriteHalf, Sig};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 /// Generous: a relayed VPN path (e.g. Tailscale via DERP) can take ~1 s per round trip.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 const DEFAULT_IDENTITIES: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
+/// Passphrase attempts per encrypted key before moving on to the next one, as `ssh` allows.
+const PASSPHRASE_TRIES: usize = 3;
+
+/// The answer to a credential prompt: the text and whether to save it; `None` when cancelled.
+pub type PromptAnswer = Pin<Box<dyn Future<Output = Option<(String, bool)>> + Send>>;
+
+/// Passphrases of the encrypted identity files tried in OpenSSH mode: known ones first, then
+/// the user is asked for each key in turn, as `ssh` does.
+pub trait KeyPassphrases: Send + Sync {
+    /// Passphrases to try on `key` before asking: entered this session or saved.
+    fn known(&self, key: &Path) -> Vec<String>;
+    /// Asks for `key`'s passphrase (`retry`: the previous one was wrong); `None` when nobody can
+    /// be asked.
+    fn ask(&self, key: &Path, retry: bool) -> Option<PromptAnswer>;
+    /// An additional server password after public-key authentication; the answer is not saved.
+    /// `None` when nobody can be asked.
+    fn ask_password(&self, _user: &str, _host: &str) -> Option<PromptAnswer> {
+        None
+    }
+    /// `passphrase` decrypted `key`: kept for the session, and saved with `save`.
+    fn unlocked(&self, key: &Path, passphrase: &str, save: bool);
+}
+
+/// Time spent waiting for the user's answer, which the connect timeout leaves out.
+#[derive(Default)]
+struct UserWait(Mutex<(Option<Instant>, Duration)>);
+
+impl UserWait {
+    async fn answer<T>(&self, question: impl Future<Output = T>) -> T {
+        self.0.lock().0 = Some(Instant::now());
+        let answer = question.await;
+        let mut wait = self.0.lock();
+        if let Some(since) = wait.0.take() {
+            wait.1 += since.elapsed();
+        }
+        answer
+    }
+
+    /// When a connection started at `start` times out; `None` while the user is being asked.
+    fn deadline(&self, start: Instant) -> Option<Instant> {
+        let wait = self.0.lock();
+        wait.0.is_none().then(|| start + CONNECT_TIMEOUT + wait.1)
+    }
+}
 
 /// A host key the user has not trusted yet.
 #[derive(Debug, Clone)]
@@ -119,6 +166,28 @@ pub struct Session {
     forwards: Vec<PortForward>,
     /// `LocalForward` listeners, stopped with the session.
     listeners: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// The `RemoteForward`s the client accepts connections for, the config's and those added
+    /// by [`Session::forward_remote`].
+    remote_forwards: Arc<Mutex<Vec<PortForward>>>,
+}
+
+/// A dynamically forwarded loopback port. Drop removes the route before releasing its listener.
+pub struct RemoteForward {
+    pub port: u16,
+    session: std::sync::Weak<Session>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Drop for RemoteForward {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.upgrade() {
+            let port = self.port;
+            session.remote_forwards.lock().retain(|f| f.port != port || f.bind != "127.0.0.1");
+            self.runtime.spawn(async move {
+                let _ = session.handle.cancel_tcpip_forward("127.0.0.1", u32::from(port)).await;
+            });
+        }
+    }
 }
 
 impl Drop for Session {
@@ -132,11 +201,35 @@ impl Drop for Session {
 impl Session {
     /// Connects and authenticates; `secret` is the password or key passphrase.
     pub async fn connect(target: &SshTarget, secret: Option<&str>, files: &SshFiles) -> Result<Session, ConnectError> {
+        Self::connect_with(target, secret, files, None).await
+    }
+
+    /// [`Session::connect`], unlocking encrypted identity files with `keys`. Time spent waiting
+    /// for a credential doesn't count towards the connect timeout.
+    pub async fn connect_with(
+        target: &SshTarget,
+        secret: Option<&str>,
+        files: &SshFiles,
+        keys: Option<&dyn KeyPassphrases>,
+    ) -> Result<Session, ConnectError> {
         let host = format!("{}:{}", target.host, target.port.unwrap_or(22));
-        match tokio::time::timeout(CONNECT_TIMEOUT, Self::connect_inner(target, secret, files)).await {
-            Ok(r) => r,
-            Err(_) => {
-                Err(io(format!("timed out connecting to the SSH host {host} ({} s)", CONNECT_TIMEOUT.as_secs())).into())
+        let waited = UserWait::default();
+        let start = Instant::now();
+        let work = Self::connect_inner(target, secret, files, keys, &waited);
+        tokio::pin!(work);
+        loop {
+            let tick = waited.deadline(start).unwrap_or_else(|| Instant::now() + Duration::from_millis(500));
+            tokio::select! {
+                r = &mut work => return r,
+                () = tokio::time::sleep_until(tick) => {
+                    if waited.deadline(start).is_some_and(|d| d <= Instant::now()) {
+                        return Err(io(format!(
+                            "timed out connecting to the SSH host {host} ({} s)",
+                            CONNECT_TIMEOUT.as_secs()
+                        ))
+                        .into());
+                    }
+                }
             }
         }
     }
@@ -145,6 +238,8 @@ impl Session {
         target: &SshTarget,
         secret: Option<&str>,
         files: &SshFiles,
+        keys: Option<&dyn KeyPassphrases>,
+        waited: &UserWait,
     ) -> Result<Session, ConnectError> {
         // Resolving may run `Match exec` commands from the config.
         let hops = {
@@ -154,9 +249,10 @@ impl Session {
                 .map_err(|e| io(format!("cannot read the SSH config: {e}")))??
         };
         let mut sessions: Vec<Handle<Client>> = Vec::new();
+        let mut remote_forwards = Arc::default();
         for (i, hop) in hops.iter().enumerate() {
             let last = i == hops.len() - 1;
-            let mut handle = match sessions.last() {
+            let (mut handle, forwards) = match sessions.last() {
                 None => connect_first_hop(hop, &files.known_hosts).await?,
                 Some(prev) => {
                     let channel = prev
@@ -168,8 +264,27 @@ impl Session {
             };
             // Jump hosts always use the agent / identity files; the secret belongs to the target.
             let mode = if last { target.auth } else { SshAuth::OpenSsh };
-            authenticate(&mut handle, hop, mode, &target.key_file, secret).await?;
+            let mut auth = authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
+            if let client::AuthResult::Failure { partial_success: true, remaining_methods } = &auth
+                && remaining_methods.contains(&russh::MethodKind::Password)
+            {
+                let question = keys.and_then(|k| k.ask_password(&hop.user, &hop.host)).ok_or_else(|| {
+                    denied(format!(
+                        "SSH server requires a password after public key authentication for {}",
+                        hop.label()
+                    ))
+                })?;
+                let (password, _) = waited.answer(question).await.ok_or_else(IdeError::cancelled)?;
+                auth = handle.authenticate_password(&hop.user, password).await.map_err(|e| io(e.to_string()))?;
+                if !auth.success() {
+                    return Err(denied(format!("SSH server password rejected for {}", hop.label())).into());
+                }
+            }
+            if !auth.success() {
+                return Err(denied(format!("SSH authentication failed for {}", hop.label())).into());
+            }
             sessions.push(handle);
+            remote_forwards = forwards;
         }
         let handle = sessions.pop().expect("at least one hop");
         let last = hops.last().expect("at least one hop");
@@ -179,6 +294,7 @@ impl Session {
             label: last.label(),
             forwards: last.forwards.clone(),
             listeners: Mutex::default(),
+            remote_forwards,
         })
     }
 
@@ -218,7 +334,21 @@ impl Session {
         }
     }
 
-    /// `user@host:port` of the target.
+    /// Asks the SSH host to listen on a free loopback port of its own and sends each connection
+    /// to `127.0.0.1:port` here while the returned lease is held.
+    pub async fn forward_remote(self: &Arc<Self>, port: u16) -> IdeResult<RemoteForward> {
+        let bound = self.handle.tcpip_forward("127.0.0.1", 0).await.map_err(|e| self.failed(e))?;
+        let bound = u16::try_from(bound).map_err(|_| io(format!("{}: the SSH host chose port {bound}", self.label)))?;
+        self.remote_forwards.lock().push(PortForward {
+            direction: ForwardDirection::Remote,
+            bind: "127.0.0.1".into(),
+            port: bound,
+            host: "127.0.0.1".into(),
+            host_port: port,
+        });
+        Ok(RemoteForward { port: bound, session: Arc::downgrade(self), runtime: tokio::runtime::Handle::current() })
+    }
+
     pub fn label(&self) -> &str {
         &self.label
     }
@@ -330,6 +460,52 @@ impl Session {
     /// SFTP writes wait for each packet's reply, the channel only for its window.
     pub async fn put(&self, remote: &str, data: &[u8]) -> IdeResult<()> {
         self.put_with_progress(remote, data, &|_| {}).await
+    }
+
+    /// Streams `reader` to `remote` (absolute; its folder is created) through an
+    /// exec channel without buffering the whole file in memory or re-compressing it.
+    pub async fn put_stream<R: tokio::io::AsyncRead + Unpin>(&self, remote: &str, reader: &mut R) -> IdeResult<()> {
+        use tokio::io::AsyncReadExt as _;
+        let q = crate::shell::quote;
+        let dir = crate::sftp::parent(remote).unwrap_or("/");
+        let command = format!("mkdir -p {} && cat > {}", q(dir), q(remote));
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let sink = stderr.clone();
+        let process = self
+            .spawn(
+                &command,
+                None,
+                Box::new(move |out| {
+                    if let Output::Stderr(b) = out {
+                        sink.lock().extend_from_slice(b);
+                    }
+                }),
+            )
+            .await?;
+        let failed = |code: Option<u32>| {
+            let err = String::from_utf8_lossy(&stderr.lock()).trim().to_owned();
+            io(format!("cannot write {remote} on {} ({code:?}): {err}", self.label))
+        };
+        let mut exit = std::pin::pin!(process.wait());
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = reader.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            tokio::select! {
+                written = process.write(&buf[..n]) => written?,
+                code = &mut exit => return Err(failed(code)),
+            }
+        }
+        tokio::select! {
+            closed = process.eof() => closed?,
+            code = &mut exit => return Err(failed(code)),
+        }
+        match exit.await {
+            Some(0) => Ok(()),
+            code => Err(failed(code)),
+        }
     }
 
     /// [`Self::put`], reporting the fraction sent (0..1) as it goes.
@@ -519,7 +695,7 @@ pub struct Client {
     host_key_policy: HostKeyPolicy,
     issue: Arc<Mutex<Option<HostKeyIssue>>>,
     /// The `RemoteForward`s whose connections this client accepts.
-    remote_forwards: Vec<PortForward>,
+    remote_forwards: Arc<Mutex<Vec<PortForward>>>,
 }
 
 impl client::Handler for Client {
@@ -556,9 +732,15 @@ impl client::Handler for Client {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         // Only a port this client asked the server to forward is accepted.
-        match self.remote_forwards.iter().find(|f| u32::from(f.port) == connected_port) {
-            Some(f) => {
-                tokio::spawn(remote_forward(channel, reply, f.host.clone(), f.host_port));
+        let target = self
+            .remote_forwards
+            .lock()
+            .iter()
+            .find(|f| u32::from(f.port) == connected_port)
+            .map(|f| (f.host.clone(), f.host_port));
+        match target {
+            Some((host, port)) => {
+                tokio::spawn(remote_forward(channel, reply, host, port));
             }
             None => reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await,
         }
@@ -682,7 +864,7 @@ fn spawn_proxy_command(command: &str) -> Result<ProxyStream, std::io::Error> {
     Ok(ProxyStream { child, stdin, stdout, stderr: stderr_buf })
 }
 
-async fn connect_first_hop(hop: &Hop, known_hosts: &Path) -> Result<Handle<Client>, ConnectError> {
+async fn connect_first_hop(hop: &Hop, known_hosts: &Path) -> Result<Connected, ConnectError> {
     if let Some(command) = hop.proxy_command.as_deref() {
         let stream = spawn_proxy_command(command).map_err(|e| {
             ConnectError::Other(io(format!("cannot start ProxyCommand for {}:{}: {e}", hop.host, hop.port)))
@@ -703,7 +885,10 @@ async fn connect_first_hop(hop: &Hop, known_hosts: &Path) -> Result<Handle<Clien
     }
 }
 
-async fn connect<S>(hop: &Hop, known_hosts: &Path, stream: Option<S>) -> Result<Handle<Client>, ConnectError>
+/// A hop's connection, and the `RemoteForward`s its client accepts.
+type Connected = (Handle<Client>, Arc<Mutex<Vec<PortForward>>>);
+
+async fn connect<S>(hop: &Hop, known_hosts: &Path, stream: Option<S>) -> Result<Connected, ConnectError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -716,6 +901,9 @@ where
         ..Default::default()
     });
     let issue = Arc::new(Mutex::new(None));
+    let remote_forwards = Arc::new(Mutex::new(
+        hop.forwards.iter().filter(|f| f.direction == ForwardDirection::Remote).cloned().collect::<Vec<_>>(),
+    ));
     let effective_known_hosts = hop.known_hosts.as_deref().unwrap_or(known_hosts).to_owned();
     let handler = Client {
         host: hop.host.clone(),
@@ -723,13 +911,13 @@ where
         known_hosts: effective_known_hosts,
         host_key_policy: hop.host_key_policy,
         issue: issue.clone(),
-        remote_forwards: hop.forwards.iter().filter(|f| f.direction == ForwardDirection::Remote).cloned().collect(),
+        remote_forwards: remote_forwards.clone(),
     };
     let result = match stream {
         None => client::connect(config, (hop.host.as_str(), hop.port), handler).await,
         Some(s) => client::connect_stream(config, s, handler).await,
     };
-    result.map_err(|e| match issue.lock().take() {
+    result.map(|handle| (handle, remote_forwards)).map_err(|e| match issue.lock().take() {
         Some(HostKeyIssue::Unknown(key)) => ConnectError::UnknownHostKey(Box::new(UnknownHostKey {
             host: hop.host.clone(),
             port: hop.port,
@@ -782,37 +970,117 @@ async fn rsa_hash(handle: &Handle<Client>) -> Option<HashAlg> {
     handle.best_supported_rsa_hash().await.ok().flatten().flatten()
 }
 
-async fn with_key(handle: &mut Handle<Client>, user: &str, key: keys::PrivateKey) -> IdeResult<bool> {
+async fn with_key(handle: &mut Handle<Client>, user: &str, key: keys::PrivateKey) -> IdeResult<client::AuthResult> {
     let key = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash(handle).await);
-    let r = handle.authenticate_publickey(user, key).await.map_err(|e| io(e.to_string()))?;
-    Ok(r.success())
+    handle.authenticate_publickey(user, key).await.map_err(|e| io(e.to_string()))
+}
+
+fn auth_progress(result: &client::AuthResult) -> bool {
+    matches!(result, client::AuthResult::Success | client::AuthResult::Failure { partial_success: true, .. })
+}
+
+/// What the agent's identities did: accepted (including partial success), or these keys refused.
+enum AgentAuth {
+    Accepted(client::AuthResult),
+    Refused(Vec<PublicKey>),
 }
 
 /// Every identity of the running SSH agent, until one is accepted.
-async fn with_agent(handle: &mut Handle<Client>, hop: &Hop) -> bool {
+async fn with_agent(handle: &mut Handle<Client>, hop: &Hop) -> AgentAuth {
     let user = hop.user.as_str();
-    let Some(socket) = hop.agent.socket() else { return false };
+    let mut refused = Vec::new();
+    let Some(socket) = hop.agent.socket() else { return AgentAuth::Refused(refused) };
     #[cfg(unix)]
     let agent = keys::agent::client::AgentClient::connect_uds(socket).await;
     #[cfg(windows)]
     let agent = keys::agent::client::AgentClient::connect_named_pipe(socket).await;
-    let Ok(mut agent) = agent else { return false };
-    let Ok(identities) = agent.request_identities().await else { return false };
+    let Ok(mut agent) = agent else { return AgentAuth::Refused(refused) };
+    let Ok(identities) = agent.request_identities().await else { return AgentAuth::Refused(refused) };
     let hash = rsa_hash(handle).await;
     for id in identities {
         let ok = match id {
             keys::agent::AgentIdentity::PublicKey { key, .. } => {
-                handle.authenticate_publickey_with(user, key, hash, &mut agent).await.map(|r| r.success())
+                refused.push(key.clone());
+                handle.authenticate_publickey_with(user, key, hash, &mut agent).await
             }
             keys::agent::AgentIdentity::Certificate { certificate, .. } => {
-                handle.authenticate_certificate_with(user, certificate, hash, &mut agent).await.map(|r| r.success())
+                handle.authenticate_certificate_with(user, certificate, hash, &mut agent).await
             }
         };
-        if ok.unwrap_or(false) {
-            return true;
+        if let Ok(result) = ok
+            && auth_progress(&result)
+        {
+            return AgentAuth::Accepted(result);
         }
     }
-    false
+    AgentAuth::Refused(refused)
+}
+
+/// The public key of identity file `path`, read without its passphrase: an OpenSSH key file keeps
+/// it in the clear, an older PEM key has it in `<path>.pub`.
+fn identity_public_key(path: &Path) -> Option<PublicKey> {
+    if let Some(key) = std::fs::read(path).ok().and_then(|text| keys::PrivateKey::from_openssh(text).ok()) {
+        return Some(key.public_key().clone());
+    }
+    let mut public = path.as_os_str().to_owned();
+    public.push(".pub");
+    keys::load_public_key(PathBuf::from(public)).ok()
+}
+
+/// Whether the agent already offered (and the server refused) the key of identity file `path`:
+/// `ssh` doesn't try such a key again, so a few keys don't use up the server's `MaxAuthTries`.
+pub(crate) fn offered_by_agent(path: &Path, refused: &[PublicKey]) -> bool {
+    identity_public_key(path).is_some_and(|key| refused.iter().any(|r| r.key_data() == key.key_data()))
+}
+
+/// An encrypted identity file after trying to open it.
+enum Unlocked {
+    Key(Box<keys::PrivateKey>),
+    /// The user cancelled or gave a wrong passphrase three times: on to the next key.
+    Skipped,
+    /// No passphrase is known and nobody can be asked.
+    Locked,
+}
+
+/// Opens encrypted identity file `path` with a known passphrase (or `secret`), else asks for it.
+/// With `keychain` (`UseKeychain yes` on macOS), the passphrase `ssh` saved in the login Keychain
+/// is tried before asking.
+async fn unlock(
+    path: &Path,
+    secret: Option<&str>,
+    keychain: bool,
+    keys: Option<&dyn KeyPassphrases>,
+    waited: &UserWait,
+) -> Unlocked {
+    let known = keys.map(|k| k.known(path)).unwrap_or_default();
+    let opened = |passphrase: &str| {
+        let key = load_key(path, Some(passphrase)).ok()?;
+        if let Some(keys) = keys {
+            keys.unlocked(path, passphrase, false);
+        }
+        Some(Unlocked::Key(Box::new(key)))
+    };
+    if let Some(found) = known.iter().map(String::as_str).chain(secret).find_map(opened) {
+        return found;
+    }
+    if keychain {
+        // macOS may ask the user to allow reading `ssh`'s item: that wait isn't connect time.
+        let key = path.to_owned();
+        let read = tokio::task::spawn_blocking(move || crate::secrets::openssh_keychain_passphrase(&key));
+        if let Some(found) = waited.answer(read).await.ok().flatten().as_deref().and_then(opened) {
+            return found;
+        }
+    }
+    let Some(keys) = keys else { return Unlocked::Locked };
+    for attempt in 0..PASSPHRASE_TRIES {
+        let Some(question) = keys.ask(path, attempt > 0) else { return Unlocked::Locked };
+        let Some((passphrase, save)) = waited.answer(question).await else { return Unlocked::Skipped };
+        if let Ok(key) = load_key(path, Some(&passphrase)) {
+            keys.unlocked(path, &passphrase, save);
+            return Unlocked::Key(Box::new(key));
+        }
+    }
+    Unlocked::Skipped
 }
 
 async fn authenticate(
@@ -821,7 +1089,9 @@ async fn authenticate(
     mode: SshAuth,
     key_file: &str,
     secret: Option<&str>,
-) -> IdeResult<()> {
+    passphrases: Option<&dyn KeyPassphrases>,
+    waited: &UserWait,
+) -> IdeResult<client::AuthResult> {
     let user = hop.user.as_str();
     let failed = || denied(format!("SSH authentication failed for {}", hop.label()));
     match mode {
@@ -829,8 +1099,7 @@ async fn authenticate(
             let Some(password) = secret else {
                 return Err(denied(format!("SSH password required for {}", hop.label())));
             };
-            let r = handle.authenticate_password(user, password).await.map_err(|e| io(e.to_string()))?;
-            if r.success() { Ok(()) } else { Err(failed()) }
+            handle.authenticate_password(user, password).await.map_err(|e| io(e.to_string()))
         }
         SshAuth::KeyPair => {
             if key_file.trim().is_empty() {
@@ -838,15 +1107,18 @@ async fn authenticate(
             }
             let path = expand(key_file.trim());
             let key = load_key(&path, secret)?;
-            if with_key(handle, user, key).await? { Ok(()) } else { Err(failed()) }
+            with_key(handle, user, key).await
         }
         SshAuth::OpenSsh => {
-            if handle.authenticate_none(user).await.map(|r| r.success()).unwrap_or(false) {
-                return Ok(());
+            if let Ok(result) = handle.authenticate_none(user).await
+                && auth_progress(&result)
+            {
+                return Ok(result);
             }
-            if with_agent(handle, hop).await {
-                return Ok(());
-            }
+            let refused = match with_agent(handle, hop).await {
+                AgentAuth::Accepted(result) => return Ok(result),
+                AgentAuth::Refused(keys) => keys,
+            };
             let files: Vec<PathBuf> = if hop.identity_files.is_empty() {
                 home().map(|h| DEFAULT_IDENTITIES.iter().map(|n| h.join(".ssh").join(n)).collect()).unwrap_or_default()
             } else {
@@ -854,14 +1126,31 @@ async fn authenticate(
             };
             let mut locked: Option<PathBuf> = None;
             for path in files.iter().filter(|p| p.is_file()) {
-                match load_key(path, secret) {
-                    Ok(key) => {
-                        if with_key(handle, user, key).await? {
-                            return Ok(());
+                if offered_by_agent(path, &refused) {
+                    continue;
+                }
+                let key = match load_key(path, None) {
+                    Ok(key) => key,
+                    Err(e) if e.kind == ErrorKind::PermissionDenied => {
+                        // Each encrypted key is opened (or asked for) in turn; a skipped one moves on.
+                        let keychain = hop.use_keychain && cfg!(target_os = "macos");
+                        match unlock(path, secret, keychain, passphrases, waited).await {
+                            Unlocked::Key(key) => *key,
+                            Unlocked::Skipped => continue,
+                            Unlocked::Locked => {
+                                locked = locked.or(Some(path.clone()));
+                                continue;
+                            }
                         }
                     }
-                    Err(e) if e.kind == ErrorKind::PermissionDenied => locked = locked.or(Some(path.clone())),
-                    Err(e) => tracing::warn!("SSH key {}: {}", path.display(), e.message),
+                    Err(e) => {
+                        tracing::warn!("SSH key {}: {}", path.display(), e.message);
+                        continue;
+                    }
+                };
+                let result = with_key(handle, user, key).await?;
+                if auth_progress(&result) {
+                    return Ok(result);
                 }
             }
             match locked {
@@ -884,5 +1173,63 @@ fn load_key(path: &Path, passphrase: Option<&str>) -> IdeResult<keys::PrivateKey
             Err(denied(format!("cannot decrypt SSH key {} (wrong passphrase?): {e}", path.display())))
         }
         Err(e) => Err(IdeError::invalid(format!("cannot read SSH key {}: {e}", path.display()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ssh").join(name)
+    }
+
+    #[test]
+    fn identity_files_the_agent_offered_are_recognised_without_their_passphrase() {
+        let client = keys::load_secret_key(fixture("client"), None).unwrap().public_key().clone();
+        // An encrypted OpenSSH key file keeps its public key in the clear.
+        assert!(offered_by_agent(&fixture("client-locked"), std::slice::from_ref(&client)));
+        assert!(offered_by_agent(&fixture("client"), std::slice::from_ref(&client)));
+        assert!(!offered_by_agent(&fixture("locked"), &[client]));
+        assert!(!offered_by_agent(&fixture("client-locked"), &[]));
+    }
+
+    #[test]
+    fn a_pem_key_is_recognised_by_its_pub_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = keys::load_secret_key(fixture("client"), None).unwrap().public_key().clone();
+        let key = dir.path().join("id_rsa");
+        std::fs::write(&key, "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n").unwrap();
+        assert!(!offered_by_agent(&key, std::slice::from_ref(&client)));
+        std::fs::write(dir.path().join("id_rsa.pub"), client.to_openssh().unwrap()).unwrap();
+        assert!(offered_by_agent(&key, &[client]));
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_user_does_not_count_towards_the_connect_timeout() {
+        let waited = UserWait::default();
+        let start = Instant::now();
+        assert_eq!(waited.deadline(start), Some(start + CONNECT_TIMEOUT));
+        let answered = waited
+            .answer(async {
+                assert_eq!(waited.deadline(start), None, "no deadline while the user is asked");
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            })
+            .await;
+        assert_eq!(answered, ());
+        assert!(waited.deadline(start).unwrap() >= start + CONNECT_TIMEOUT + Duration::from_millis(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn user_wait_preserves_the_remaining_connection_budget() {
+        let waited = UserWait::default();
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        waited.answer(tokio::time::sleep(Duration::from_secs(120))).await;
+        let deadline = waited.deadline(start).unwrap();
+        assert!(deadline > Instant::now() + Duration::from_secs(24));
+        assert!(deadline <= Instant::now() + Duration::from_secs(25));
+        tokio::time::sleep(Duration::from_secs(26)).await;
+        assert!(deadline <= Instant::now());
     }
 }

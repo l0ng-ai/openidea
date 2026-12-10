@@ -57,7 +57,14 @@ for (const route of ["event", "menu", "menu unsupported", "menu rejected"]) {
       expected: "[](../folder/a%20b.txt)",
     },
     { name: "no document path", path: "", paths: ["/p/file.txt"], expected: "/p/file.txt" },
-    { name: "non-Markdown", path: "/p/a.ts", paths: ["/p/file.txt"], expected: "/p/file.txt" },
+    // #9027: a copied file is pasted as its name, not its absolute path.
+    { name: "non-Markdown", path: "/p/a.ts", paths: ["/p/file.txt"], expected: "file.txt" },
+    {
+      name: "non-Markdown with several files",
+      path: "/p/a.ts",
+      paths: ["/p/a.txt", "C:\\p\\folder", "C:\\p\\中文 文件.txt"],
+      expected: "a.txt\nfolder\n中文 文件.txt",
+    },
     {
       name: "remote window with client file paths",
       remote: true,

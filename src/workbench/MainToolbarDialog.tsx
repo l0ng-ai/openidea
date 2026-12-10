@@ -14,6 +14,7 @@ import {
   defaultToolbar,
   entryAction,
   useMainToolbarSettings,
+  widgetIcon,
   widgetTitle,
   TOOLBAR_SIDES,
   type ToolbarLayout,
@@ -184,7 +185,7 @@ function CustomizeDialog({ onClose }: { onClose: () => void }) {
                 renderItem={(id) => (
                   <div className={styles.row}>
                     <Icon
-                      name={isActionEntry(id) ? (allActionIcon(id) ?? "run") : "main-menu"}
+                      name={isActionEntry(id) ? (allActionIcon(id) ?? "run") : widgetIcon(id, items)}
                       size={14}
                       className={styles.rowIcon}
                     />
@@ -210,7 +211,12 @@ function AddPicker({ hidden, present, onPick }: { hidden: string[]; present: str
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const candidates = useMemo(() => {
-    const widgets = hidden.map((id) => ({ id, label: widgetTitle(id, items), detail: "Widget", icon: "main-menu" }));
+    const widgets = hidden.map((id) => ({
+      id,
+      label: widgetTitle(id, items),
+      detail: "Widget",
+      icon: widgetIcon(id, items),
+    }));
     const actions = allActions()
       .filter((a) => !a.hidden && a.icon && !present.includes(`${ACTION_PREFIX}${a.id}`))
       .map((a) => ({ id: `${ACTION_PREFIX}${a.id}`, label: a.title, detail: a.category ?? "", icon: a.icon! }))

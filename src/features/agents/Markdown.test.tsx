@@ -2,7 +2,9 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { resetMermaidForTests } from "../viewers/markdown/mermaid";
+import { hostedSvg } from "../viewers/markdown/diagramHost";
 import { StrictMode } from "react";
+import { registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import type { SymbolMatch } from "@/platform/ipc";
 import { Markdown, markdownBlocks, markdownHtml } from "./Markdown";
@@ -27,6 +29,10 @@ vi.mock("@/ui", async (importOriginal) => ({
 const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }));
 vi.mock("mermaid", () => ({
   default: { initialize: mermaid.initialize, render: mermaid.render },
+}));
+// jsdom runs no module scripts in frames: Mermaid draws in this document.
+vi.mock("@/features/viewers/markdown/mermaidRealm", () => ({
+  loadMermaidRealm: async () => ({ mermaid: (await import("mermaid")).default, document }),
 }));
 
 const DIAGRAM = "flowchart TD\n    A-->B";
@@ -304,6 +310,37 @@ it("drops a reply attribute that names another host, so nothing fetches on rende
 });
 
 describe("mermaid diagrams in a reply", () => {
+  it.each(["````", "~~~~"])("waits for a matching %s fence even when the partial diagram is valid", async (fence) => {
+    const start = `> ${fence}mermaid\n> ${DIAGRAM.replaceAll("\n", "\n> ")}`;
+    const reply = (text: string) => <Markdown text={text} streaming cwd="/repo" />;
+    const { container, rerender } = render(reply(start));
+    for (const tail of ["", "[", "[label]", `[label]\n> ${fence.slice(1)}`]) {
+      rerender(reply(start + tail));
+      expect(container.querySelector("[data-mermaid]")).toBeNull();
+    }
+    await act(async () => {});
+    expect(mermaid.render).not.toHaveBeenCalled();
+    const closed = `${start}[label]\n> ${fence}${fence[0]}`;
+    rerender(reply(closed));
+    await waitFor(() => expect(hostedSvg(container)).not.toBeNull());
+    rerender(reply(closed + "\n\nMore text"));
+    await act(async () => {});
+    expect(mermaid.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps interrupted source copyable and reports a syntax error only for a closed diagram", async () => {
+    mermaid.render.mockRejectedValue(new Error("Invalid diagram"));
+    const partial = "```mermaid\nflowchart LR\nA --> B[";
+    const { rerender } = render(<Markdown text={partial} streaming cwd="/repo" />);
+    rerender(<Markdown text={partial} cwd="/repo" />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Code" }));
+    expect(copyText).toHaveBeenCalledWith("flowchart LR\nA --> B[");
+    await act(async () => {});
+    expect(mermaid.render).not.toHaveBeenCalled();
+    rerender(<Markdown text={partial + "\n```"} streaming cwd="/repo" />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid diagram");
+  });
+
   it("renders the fence as a placeholder holding the source, then draws the diagram", async () => {
     const { container } = render(
       <Markdown text={`Before\n\n${FENCE}\n\n\`\`\`ts\nconst a = 1;\n\`\`\``} cwd="/repo" />,
@@ -312,7 +349,7 @@ describe("mermaid diagrams in a reply", () => {
     expect(block.querySelector("code.language-mermaid")!.textContent).toBe(DIAGRAM);
     expect(container.querySelector("code.language-ts")).not.toBeNull();
     await waitFor(() => expect(block).toHaveAttribute("data-mermaid-state", "ok"));
-    expect(block.querySelector(".mermaid-output svg")).not.toBeNull();
+    expect(hostedSvg(block)).not.toBeNull();
     // Temporary nodes mermaid leaves under <body> are removed.
     expect(document.body.querySelector(":scope > [id^='d']")).toBeNull();
   });
@@ -325,8 +362,10 @@ describe("mermaid diagrams in a reply", () => {
     const two = render(<Markdown text={FENCE} cwd="/repo" />);
     await waitFor(() => expect(two.container.querySelector("[data-mermaid-state='ok']")).not.toBeNull());
     expect(mermaid.render).toHaveBeenCalledTimes(1);
-    const idsOf = (root: HTMLElement) =>
-      [...root.querySelectorAll("svg[id], svg [id]")].map((el) => el.getAttribute("id"));
+    const idsOf = (root: HTMLElement) => {
+      const svg = hostedSvg(root)!;
+      return [svg, ...svg.querySelectorAll("[id]")].map((el) => el.getAttribute("id"));
+    };
     const idsOne = idsOf(one.container);
     const idsTwo = idsOf(two.container);
     expect(idsOne).toHaveLength(2);
@@ -334,7 +373,7 @@ describe("mermaid diagrams in a reply", () => {
     expect(idsOne.filter((id) => idsTwo.includes(id))).toEqual([]);
     // Every marker reference and scoped `<style>` selector resolves inside its own copy.
     for (const root of [one.container, two.container]) {
-      const svg = root.querySelector(".mermaid-output svg")!;
+      const svg = hostedSvg(root)!;
       const ref = svg.querySelector("[marker-end]")!.getAttribute("marker-end")!;
       expect(new Set(idsOf(root)).has(/url\(#(.+)\)/.exec(ref)![1]!)).toBe(true);
       expect(svg.querySelector("style")!.textContent).toContain(
@@ -502,5 +541,198 @@ describe("symbol links", () => {
     });
     const { container } = render(<Markdown text={"Open `Config.load`."} cwd="/repo/three" />);
     await waitFor(() => expect(code(container, "Config.load").dataset.path).toBe("/repo/three/Config.load"));
+  });
+
+  it("shares one IntersectionObserver across Markdown blocks and observes containers instead of inline code spans", async () => {
+    const instances: Array<{
+      callback: IntersectionObserverCallback;
+      observed: Element[];
+      unobserved: Element[];
+      disconnected: boolean;
+    }> = [];
+    class FakeIntersectionObserver {
+      private record;
+      constructor(callback: IntersectionObserverCallback) {
+        this.record = { callback, observed: [] as Element[], unobserved: [] as Element[], disconnected: false };
+        instances.push(this.record);
+      }
+      observe(target: Element) {
+        this.record.observed.push(target);
+      }
+      unobserve(target: Element) {
+        this.record.unobserved.push(target);
+      }
+      disconnect() {
+        this.record.disconnected = true;
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    try {
+      const { container, unmount } = render(
+        <>
+          <Markdown text={"Check `FooView`, `BarView`, and `StreamView`."} cwd="/repo" />
+          <Markdown text={"Then inspect `SinkView` and `FooView`."} cwd="/repo" />
+        </>,
+      );
+      await waitFor(() => expect(instances).toHaveLength(1));
+      await waitFor(() => expect(instances[0]!.observed).toHaveLength(2));
+      // Only the two Markdown block containers are observed, not the five inline <code> spans.
+      expect(instances[0]!.observed.every((el) => el.tagName === "DIV")).toBe(true);
+      expect(lookups).toHaveLength(0);
+
+      // Reveal the first block: its symbols resolve in one lookup and the block is unobserved.
+      const firstBlock = instances[0]!.observed[0]!;
+      act(() => {
+        instances[0]!.callback(
+          [{ target: firstBlock, isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+      await waitFor(() => expect(code(container, "FooView").dataset.path).toBe("/repo/src/view.ts"));
+      expect(instances[0]!.unobserved).toContain(firstBlock);
+      expect(instances[0]!.disconnected).toBe(false);
+
+      // Reveal the second block: observer disconnects once no blocks remain.
+      const secondBlock = instances[0]!.observed[1]!;
+      act(() => {
+        instances[0]!.callback(
+          [{ target: secondBlock, isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+      await waitFor(() => expect(instances[0]!.disconnected).toBe(true));
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("inline semantic entities", () => {
+  it("adds a leading file-type icon and hover preview metadata to file links", () => {
+    const { container } = render(<Markdown text={"See [resolve.rs](src/resolve.rs:12)"} cwd="/repo" />);
+    const link = container.querySelector<HTMLAnchorElement>("a[href]");
+    expect(link).not.toBeNull();
+    expect(link!.querySelector("svg")).not.toBeNull();
+    expect(link!.dataset.refPath).toBe("/repo/src/resolve.rs");
+    expect(link!.dataset.refRel).toBe("src/resolve.rs");
+    expect(link!.dataset.refLines).toBe("12");
+  });
+
+  it("renders GitHub PR and Issue URLs as inline status links with icons", () => {
+    const { container } = render(
+      <Markdown
+        text={
+          "PR: [#5359](https://github.com/l0ng-ai/openidea/pull/5359) · Issue: [#12](https://github.com/l0ng-ai/openidea/issues/12)"
+        }
+        cwd="/repo"
+      />,
+    );
+    const links = [...container.querySelectorAll<HTMLAnchorElement>("a[data-gh-kind]")];
+    expect(links).toHaveLength(2);
+    expect(links[0]!.dataset.ghKind).toBe("pr");
+    expect(links[0]!.dataset.ghNumber).toBe("5359");
+    expect(links[0]!.querySelector("svg")).not.toBeNull();
+    expect(links[1]!.dataset.ghKind).toBe("issue");
+    expect(links[1]!.dataset.ghNumber).toBe("12");
+    expect(links[1]!.querySelector("svg")).not.toBeNull();
+  });
+
+  it("refreshes stale GitHub pills in an unchanged block while another block streams", async () => {
+    const probe = vi
+      .fn()
+      .mockReturnValueOnce(JSON.stringify({ state: "open", draft: true, title: "Draft" }))
+      .mockReturnValue(JSON.stringify({ state: "open", draft: false, title: "Ready" }));
+    mockIPC((cmd) => (cmd === "gh_api" ? probe() : null));
+    vi.useFakeTimers();
+    try {
+      const prefix = "[#8749](https://github.com/example/repo/pull/8749)\n\n";
+      const { rerender } = render(<Markdown text={prefix + "Streaming"} streaming cwd="/repo" />);
+      await act(async () => {});
+      const pill = screen.getByRole("link", { name: "#8749" });
+      expect(pill).toHaveAttribute("data-gh-state", "draft");
+
+      vi.advanceTimersByTime(60_000);
+      rerender(<Markdown text={prefix + "Streaming more"} streaming cwd="/repo" />);
+      rerender(<Markdown text={prefix + "Streaming more text"} streaming cwd="/repo" />);
+      await act(async () => {});
+      expect(screen.getByRole("link", { name: "#8749" })).toBe(pill);
+      expect(pill).toHaveAttribute("data-gh-state", "open");
+      expect(pill).toHaveAttribute("title", expect.stringContaining("Ready"));
+      expect(probe).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders commit SHAs as clickable chips with a commit icon", () => {
+    const { container } = render(
+      <Markdown text={"Latest commit: `961301da6` (not `1234567` or `deadbeef`)."} cwd="/repo" />,
+    );
+    const chips = [...container.querySelectorAll<HTMLElement>("code[data-commit-sha]")];
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.dataset.commitSha).toBe("961301da6");
+    expect(chips[0]!.querySelector("svg")).not.toBeNull();
+  });
+
+  it("opens same-repo canonical PR/Issue links natively and falls back to exact URLs for deep links", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "vcs_remotes") {
+        return [{ name: "origin", url: "https://github.com/l0ng-ai/openidea.git", resolvedUrl: null }];
+      }
+      return null;
+    });
+    const showPr = vi.fn();
+    const showIssue = vi.fn();
+    const disposePr = registerAction({ id: "github.pullRequest.show", title: "View Pull Request", run: showPr });
+    const disposeIssue = registerAction({ id: "github.issue.show", title: "View Issue", run: showIssue });
+    try {
+      const { container } = render(
+        <Markdown
+          text={[
+            "[#42](https://github.com/l0ng-ai/openidea/pull/42)",
+            "[#42 files](https://github.com/l0ng-ai/openidea/pull/42/files)",
+            "[#42 comment](https://github.com/l0ng-ai/openidea/pull/42#discussion_r123)",
+            "[#12](https://github.com/l0ng-ai/openidea/issues/12)",
+            "[#12 comment](https://github.com/l0ng-ai/openidea/issues/12#issuecomment-456)",
+          ].join(" ")}
+          cwd="/repo"
+        />,
+      );
+      const links = [...container.querySelectorAll<HTMLAnchorElement>("a[data-gh-kind]")];
+      expect(links).toHaveLength(5);
+
+      fireEvent.click(links[0]!);
+      await waitFor(() => expect(showPr).toHaveBeenCalledTimes(1));
+      expect(showPr.mock.calls[0]![0]).toMatchObject({ arg: 42 });
+      expect(openExternalUrl).not.toHaveBeenCalled();
+
+      fireEvent.click(links[1]!);
+      await waitFor(() =>
+        expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/l0ng-ai/openidea/pull/42/files"),
+      );
+      expect(showPr).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(links[2]!);
+      await waitFor(() =>
+        expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/l0ng-ai/openidea/pull/42#discussion_r123"),
+      );
+      expect(showPr).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(links[3]!);
+      await waitFor(() => expect(showIssue).toHaveBeenCalledTimes(1));
+      expect(showIssue.mock.calls[0]![0]).toMatchObject({
+        arg: { number: 12, fallbackUrl: "https://github.com/l0ng-ai/openidea/issues/12" },
+      });
+
+      fireEvent.click(links[4]!);
+      await waitFor(() =>
+        expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/l0ng-ai/openidea/issues/12#issuecomment-456"),
+      );
+      expect(showIssue).toHaveBeenCalledTimes(1);
+    } finally {
+      disposePr();
+      disposeIssue();
+    }
   });
 });

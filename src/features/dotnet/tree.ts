@@ -9,8 +9,7 @@
  * registers while the model is empty. The scan starts only when the file index
  * shows .NET files (a cheap index lookup, retried once indexing finishes), so a
  * workspace without .NET pays nothing on open. Discovery states (#5635 item 4)
- * ride on one placeholder root's grey detail text — scanning while the shared
- * scan runs, the failure after it failed; idle and empty means no root at all.
+ * appear only for indexed solutions or projects directly in a content root.
  */
 import type { DotnetProject, DotnetSolution, DotnetWorkspace } from "@/platform/dotnet";
 import { tx } from "@/platform/i18n";
@@ -196,15 +195,15 @@ export function treeRoots(
     error: string;
   },
   contentRoots: readonly string[],
+  candidates: readonly string[],
 ): ProjectViewRootContribution[] {
+  const topLevel = (path: string) => contentRoots.includes(dirname(path));
   if (!model.projects.length && !model.solutions.length) {
+    if (!candidates.some(topLevel)) return [];
     if (busy) return [stateRoot(tx`Scanning…`)];
     if (error) return [stateRoot(tx`Scan failed`)];
     return [];
   }
-  // Only a solution or project file directly in a content root is the project itself and earns a
-  // node above the folder. Nested ones (a .NET part of a larger repository) stay in their folders.
-  const topLevel = (path: string) => contentRoots.includes(dirname(path));
   const projectName = (path: string) => model.projects.find((p) => p.path === path)?.name ?? solutionName(path);
   const projectEntry = (path: string): ProjectViewRootEntry => {
     const children = dependencies(
@@ -252,17 +251,21 @@ const contentRoots = (project: ProjectInfo | null): string[] =>
 export function activateTree(): () => void {
   let disposals: (() => void)[] = [];
   let shown = "";
-  // An empty index while it was still building: one retry when indexing finishes.
+  let candidates: string[] = [];
+  let lookup = 0;
+  // A partial index can contain nested projects before it contains a top-level solution.
   let retryWhenIndexed = false;
   const clear = () => {
     const prev = disposals;
     disposals = [];
     shown = "";
+    candidates = [];
+    lookup++;
     retryWhenIndexed = false;
     prev.reverse().forEach((d) => d());
   };
   const sync = () => {
-    const roots = treeRoots(useDotnet.getState(), contentRoots(useProject.getState().project));
+    const roots = treeRoots(useDotnet.getState(), contentRoots(useProject.getState().project), candidates);
     const key = JSON.stringify(roots);
     if (key === shown) return;
     shown = key;
@@ -280,14 +283,18 @@ export function activateTree(): () => void {
    */
   const scanIfDotnet = async () => {
     // Armed first: an index pass that settles while this check runs asks again.
+    const current = ++lookup;
     retryWhenIndexed = true;
     try {
       const status = await call(commands.indexStatus());
-      const dotnet = (await dotnetCandidates()).length > 0;
+      const hits = await dotnetCandidates();
+      if (current !== lookup) return;
+      candidates = hits;
+      sync();
       // Settled before the lookup, so its answer is final. An empty index that isn't indexing
       // belongs to a project that just opened, before its first index pass started.
-      if (dotnet || (!status.indexing && status.files > 0)) retryWhenIndexed = false;
-      if (dotnet) void ensureDotnetModel();
+      if (!status.indexing && status.files > 0) retryWhenIndexed = false;
+      if (hits.length) void ensureDotnetModel();
     } catch {
       // No index to ask yet: the armed retry asks again once it settles.
     }

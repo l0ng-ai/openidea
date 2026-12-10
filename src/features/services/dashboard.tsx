@@ -23,7 +23,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { tx, useTx, useTxTemplate } from "@/platform/i18n";
 import { Button, EmptyState, Icon, IconButton, Spinner, T } from "@/ui";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
-import { notifications, useToolWindowShown } from "@/workbench/contributions";
+import { notifications, usePaneShown } from "@/workbench/contributions";
 import {
   containersInNetwork,
   containersUsingImage,
@@ -937,7 +937,7 @@ function useLiveContainerStats(
   byId: Record<string, DockerContainerStats>;
   loading: boolean;
 } {
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   const statsScope = `${conn}\0${runningIdsKey}`;
   const [statsState, setStatsState] = useState<{
     conn: string;
@@ -1015,7 +1015,7 @@ function useLiveVolumeSizes(
   byName: Record<string, string>;
   loading: boolean;
 } {
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   const fullScope = `${conn}\0${scopeKey}`;
   const [sizeState, setSizeState] = useState<{
     conn: string;

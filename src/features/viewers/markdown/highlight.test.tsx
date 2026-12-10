@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setSearchQuery } from "@codemirror/search";
 import { _addEditor, _removeEditor, editorContributions, type EditorDocContext } from "@/editor/api";
 import { findExtension, findNext, findPrevious, makeQuery, setFindOpen, type FindOptions } from "@/editor/core/cm/find";
+import { EditorShownProvider } from "@/workbench/contributions";
 import { fontZoom } from "@/editor/core/cm/prefs";
 import { seedFind, useFindOptions, useFindSessions, type FindTarget } from "@/editor/core/view/FindBar";
 import { FIND_CURRENT_HIGHLIGHT, FIND_HIGHLIGHT, SELECTION_MATCH_HIGHLIGHT, previewSelectionOf } from "./highlight";
@@ -49,7 +50,7 @@ describe("Markdown preview search & selection highlights", () => {
 
   beforeEach(() => {
     disposers.push(registerMarkdownLiveSource());
-    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
+    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "split" } })));
   });
 
   afterEach(() => {
@@ -105,6 +106,31 @@ describe("Markdown preview search & selection highlights", () => {
     });
     expect(highlightTexts(FIND_CURRENT_HIGHLIGHT)).toEqual([]);
     expect(highlightTexts(FIND_HIGHLIGHT)).toEqual([]);
+  });
+
+  it("withdraws a hidden tab's find highlights and restores them on return", () => {
+    openEditor("find this word twice: word");
+    const pane = (shown: boolean) => (
+      <EditorShownProvider value={shown}>
+        <MarkdownEditor path={path} tabId="t">
+          <div />
+        </MarkdownEditor>
+      </EditorShownProvider>
+    );
+    const { rerender } = render(pane(true));
+    act(() => {
+      view.dispatch({
+        effects: [setFindOpen.of(true), setSearchQuery.of(makeQuery({ ...defaultFindOptions, search: "word" }))],
+      });
+      findNext(view);
+    });
+    expect(highlightTexts(FIND_CURRENT_HIGHLIGHT)).toEqual(["word"]);
+    rerender(pane(false));
+    expect(CSS.highlights.has(FIND_CURRENT_HIGHLIGHT)).toBe(false);
+    expect(CSS.highlights.has(FIND_HIGHLIGHT)).toBe(false);
+    rerender(pane(true));
+    expect(highlightTexts(FIND_CURRENT_HIGHLIGHT)).toEqual(["word"]);
+    expect(highlightTexts(FIND_HIGHLIGHT)).toEqual(["word"]);
   });
 
   it("honours Match Case, Words and Regex options and spans inline markup", () => {
@@ -327,4 +353,31 @@ describe("a word selected in the preview", () => {
       root.remove();
     }
   });
+
+  it.each(["forward", "backward"])(
+    "preserves the direction of a %s drag through a word boundary (#8771)",
+    (direction) => {
+      const root = document.createElement("div");
+      root.innerHTML = "<p>Manage <strong>Order</strong> items</p>";
+      document.body.append(root);
+      try {
+        const strong = root.querySelector("strong")!.firstChild!;
+        const after = root.querySelector("strong")!.nextSibling!;
+        const sel = window.getSelection()!;
+        const backward = direction === "backward";
+        if (backward) sel.setBaseAndExtent(after, 1, strong, 0);
+        else sel.setBaseAndExtent(strong, 0, after, 1);
+        const clear = vi.spyOn(sel, "removeAllRanges");
+        expect(previewSelectionOf(root)?.text).toBe("Order");
+        // Clearing the ranges mid-drag drops the selection WebKit is dragging out.
+        expect(clear).not.toHaveBeenCalled();
+        expect(sel.toString()).toBe("Order");
+        expect([sel.anchorNode, sel.anchorOffset]).toEqual([backward ? after : strong, 0]);
+        expect([sel.focusNode, sel.focusOffset]).toEqual([backward ? strong : after, 0]);
+        clear.mockRestore();
+      } finally {
+        root.remove();
+      }
+    },
+  );
 });

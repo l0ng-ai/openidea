@@ -614,6 +614,9 @@ test("the Paths filter replaces the repository filter and can be cleared from ov
   const acme = page.getByRole("menuitemcheckbox", { name: "acme-api" });
   await expect(acme).toHaveAttribute("aria-checked", "true");
   await acme.click();
+  // The menu stays open on a repository row; Escape closes it before the toolbar is used again.
+  await expect(acme).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
   await overflow.click();
   await page.getByRole("menuitem", { name: "Paths: tools", exact: true }).click();
   await expect(acme).toHaveAttribute("aria-checked", "false");

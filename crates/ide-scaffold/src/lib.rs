@@ -4,6 +4,7 @@
 //! builds, in any combination. See `engine` for how a project is created.
 
 mod catalog;
+mod dotnet_new;
 mod engine;
 mod model;
 mod providers;

@@ -2,7 +2,7 @@
  * Embedded languages in Java annotation strings, as IntelliJ IDEA Ultimate's Spring support
  * injects them: JPQL (SQL with `nativeQuery = true`) in Spring Data JPA's `@Query`, SpEL in `@PreAuthorize`, `@Cacheable(key = …)`
  * and the like, and SpEL `#{…}` with property placeholders `${…}` in `@Value` and
- * `@ConditionalOnExpression`.
+ * `@ConditionalOnExpression`; and SQL in MyBatis's `@Select` / `@Insert` / `@Update` / `@Delete`.
  *
  * An annotation counts only by its resolved name: written fully qualified, or by a simple name the file
  * imports (the class itself or its package with `.*`), so a project's own `@Query` keeps a plain string.
@@ -20,10 +20,12 @@ import {
 } from "@lezer/common";
 import { SQLDialect, StandardSQL } from "@codemirror/lang-sql";
 
-type Embedded = "SQL" | "SpEL" | "SpEL template";
+/** `SQL`: JPQL unless `nativeQuery = true`; `Native SQL`: always SQL. */
+type Embedded = "SQL" | "Native SQL" | "SpEL" | "SpEL template";
 
 const PREPOST = "org.springframework.security.access.prepost.";
 const CACHE = "org.springframework.cache.annotation.";
+const MYBATIS = "org.apache.ibatis.annotations.";
 const CACHE_ATTRIBUTES = {
   key: "SpEL",
   condition: "SpEL",
@@ -49,6 +51,11 @@ const INJECTIONS: Record<string, Record<string, Embedded>> = {
   [`${CACHE}Cacheable`]: CACHE_ATTRIBUTES,
   [`${CACHE}CachePut`]: CACHE_ATTRIBUTES,
   [`${CACHE}CacheEvict`]: CACHE_ATTRIBUTES,
+  // MyBatis mapper statements; a `<script>` one is dynamic SQL in XML, left as a string.
+  [`${MYBATIS}Select`]: { value: "Native SQL" },
+  [`${MYBATIS}Insert`]: { value: "Native SQL" },
+  [`${MYBATIS}Update`]: { value: "Native SQL" },
+  [`${MYBATIS}Delete`]: { value: "Native SQL" },
 };
 
 const SIMPLE_NAMES = new Set(Object.keys(INJECTIONS).map((name) => name.slice(name.lastIndexOf(".") + 1)));
@@ -79,7 +86,12 @@ function annotationClass(annotation: SyntaxNode, input: Input): string | null {
 /** The string literals of an attribute value: one literal, or several joined with `+`. */
 function literals(value: SyntaxNode, out: SyntaxNode[] = []): SyntaxNode[] {
   if (value.name === "StringLiteral" || value.name === "TextBlock") out.push(value);
-  else if (value.name === "BinaryExpression" || value.name === "ParenthesizedExpression")
+  // An array value (`{"select …", "from …"}`, MyBatis's `String[]`) is one statement in parts.
+  else if (
+    value.name === "BinaryExpression" ||
+    value.name === "ParenthesizedExpression" ||
+    value.name === "ElementValueArrayInitializer"
+  )
     for (let child = value.firstChild; child; child = child.nextSibling) literals(child, out);
   return out;
 }
@@ -239,8 +251,10 @@ export function javaInjection() {
     const overlay: { from: number; to: number }[] = [];
     for (const literal of literals(value)) contentRanges(literal, input, overlay);
     if (!overlay.length) return null;
+    if (language === "Native SQL" && /^\s*<script>/.test(input.read(overlay[0]!.from, overlay[0]!.to))) return null;
     parsers ??= {
       SQL: StandardSQL.language.parser,
+      "Native SQL": StandardSQL.language.parser,
       JPQL: SQLDialect.define({ keywords: JPQL_KEYWORDS, types: "", builtin: "" }).language.parser,
       SpEL: spel(false),
       "SpEL template": spel(true),

@@ -1,0 +1,104 @@
+.machines,
+.machine,
+.machineBody {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+}
+
+.machines {
+  row-gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.machineHead {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.machineName {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.handle {
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.status {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.machineBody {
+  row-gap: var(--space-1);
+  margin-block-start: var(--space-2);
+  margin-inline-start: calc(var(--space-4) + var(--space-2));
+}
+
+.agents {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fill, minmax(min(10em, 100%), 1fr));
+  justify-items: start;
+  align-items: center;
+  gap: var(--space-1-5) var(--space-3);
+}
+
+.agentName {
+  color: var(--fg);
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+
+.hint {
+  margin: var(--space-2) 0 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.field {
+  width: min(320px, 100%);
+}
+
+.repoPicker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.repoPicker input {
+  min-width: 0;
+}
+
+.repoPicker button {
+  flex: none;
+}

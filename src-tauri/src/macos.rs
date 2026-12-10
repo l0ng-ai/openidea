@@ -1,102 +1,25 @@
 //! macOS project tabs: native window tab groups behind the page's own tab bar.
-use crate::background_tab::{self, Return};
 use crate::windows::{Launch, WindowsState};
 use ide_core::{IdeError, IdeResult};
 use ide_workspace::window_groups::{TabbingPreference, should_group_new_project};
 use objc2::{
     MainThreadMarker, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel},
+    runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
     sel,
 };
 use objc2_app_kit::{
     NSAnimationContext, NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow,
     NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWindowUserTabbingPreference,
 };
-use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSRange, NSRect};
+use objc2_foundation::{NSObjectProtocol, NSRange, NSRect};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
-    ffi::{CStr, c_void},
+    ffi::CStr,
     sync::{OnceLock, mpsc::SyncSender},
     time::Duration,
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
-
-/// WebKit frees a page's graphics 10 s and its caches 2 min after the page leaves its window.
-const DETACH_BACKGROUND_TAB_AFTER: Duration = Duration::from_secs(30);
-
-enum Background<V> {
-    Pending(u64),
-    Detached(V),
-}
-
-struct BackgroundTabs<V> {
-    next: u64,
-    tabs: HashMap<String, Background<V>>,
-}
-
-impl<V> Default for BackgroundTabs<V> {
-    fn default() -> Self {
-        Self { next: 0, tabs: HashMap::new() }
-    }
-}
-
-impl<V> BackgroundTabs<V> {
-    /// None when the label already has an entry: a repeated select must not restart the clock.
-    fn schedule(&mut self, label: &str) -> Option<u64> {
-        if self.tabs.contains_key(label) {
-            return None;
-        }
-        self.next += 1;
-        self.tabs.insert(label.to_string(), Background::Pending(self.next));
-        Some(self.next)
-    }
-
-    fn due(&self, label: &str, generation: u64) -> bool {
-        matches!(self.tabs.get(label), Some(Background::Pending(g)) if *g == generation)
-    }
-
-    fn detached(&mut self, label: &str, view: V) {
-        self.tabs.insert(label.to_string(), Background::Detached(view));
-    }
-
-    fn cancel(&mut self, label: &str) {
-        self.tabs.remove(label);
-    }
-
-    fn view(&self, label: &str) -> Option<&V> {
-        match self.tabs.get(label) {
-            Some(Background::Detached(view)) => Some(view),
-            _ => None,
-        }
-    }
-
-    /// Also cancels a pending detach.
-    fn attach(&mut self, label: &str) -> Option<V> {
-        match self.tabs.remove(label) {
-            Some(Background::Detached(view)) => Some(view),
-            _ => None,
-        }
-    }
-}
-
-struct DetachedView {
-    view: Retained<NSView>,
-    observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
-}
-
-impl Drop for DetachedView {
-    fn drop(&mut self) {
-        for observer in &self.observers {
-            unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer.as_ref()) };
-        }
-    }
-}
-
-thread_local! {
-    static BACKGROUND: RefCell<BackgroundTabs<DetachedView>> = RefCell::new(BackgroundTabs::default());
-}
 
 fn tabbing_preference(app: &AppHandle) -> IdeResult<TabbingPreference> {
     fn read(mtm: MainThreadMarker) -> TabbingPreference {
@@ -152,6 +75,18 @@ fn on_main<R: Send + 'static>(window: &WebviewWindow, f: impl FnOnce() -> R + Se
     rx.recv().map_err(|_| tauri::Error::FailedToReceiveMessage)
 }
 
+/// Starts macOS Dictation in `window`'s focused text field: the Edit menu's Start Dictation,
+/// sent to the key window's first responder (the web view, which hands the text to the page).
+pub fn start_dictation(window: &WebviewWindow) -> IdeResult<()> {
+    let handled = on_main(window, || {
+        let mtm = MainThreadMarker::new().expect("AppKit main thread");
+        // SAFETY: `startDictation:` takes a sender, and nil is accepted for it.
+        unsafe { NSApplication::sharedApplication(mtm).sendAction_to_from(sel!(startDictation:), None, None) }
+    })
+    .map_err(|e| IdeError::internal(e.to_string()))?;
+    if handled { Ok(()) } else { Err(IdeError::unavailable("no text field accepts dictation")) }
+}
+
 /// Project tabs are native window tabs, so a group shares one frame and enters full screen as one
 /// window, with the system's window buttons on whichever tab is shown. The tab bar is the page's
 /// own; AppKit's is hidden, and windows never join a tab group on their own.
@@ -180,117 +115,7 @@ fn same_group(a: &NSWindow, b: &NSWindow) -> bool {
     }
 }
 
-fn schedule_detach(window: &WebviewWindow) {
-    // The debug-only MCP bridge calls `with_webview` directly, which panics on a detached view.
-    if cfg!(debug_assertions) {
-        return;
-    }
-    let Some(generation) = BACKGROUND.with_borrow_mut(|tabs| tabs.schedule(window.label())) else { return };
-    let target = window.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(DETACH_BACKGROUND_TAB_AFTER).await;
-        let window = target.clone();
-        let _ = window.run_on_main_thread(move || detach_if_background(&target, generation));
-    });
-}
-
-fn detach_if_background(window: &WebviewWindow, generation: u64) {
-    if !BACKGROUND.with_borrow(|tabs| tabs.due(window.label(), generation)) {
-        return;
-    }
-    // Selecting a peer for its close dialog can schedule another detach. Keep this
-    // page attached until its own close guard has answered.
-    if window.state::<WindowsState>().is_closing(window.label()) {
-        BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
-        return;
-    }
-    // Keep an opening tab attached while its launch or remote backend install finishes
-    // in the background; check again later so it still reclaims memory once open.
-    if window.state::<WindowsState>().is_opening(window.label())
-        || window.try_state::<crate::state::AppState>().is_some_and(|s| s.remote_dev.is_connecting(window.label()))
-    {
-        BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
-        schedule_detach(window);
-        return;
-    }
-    let Some(native) = native(window) else { return };
-    // A visible window is never a background tab.
-    if native.occlusionState().contains(NSWindowOcclusionState::Visible) {
-        BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
-        return;
-    }
-    // An inactive app's full-screen group can be mid-transition, where AppKit has crashed (#6937): wait for activation.
-    let inactive = MainThreadMarker::new().is_some_and(|mtm| !NSApplication::sharedApplication(mtm).isActive());
-    if inactive && native.styleMask().contains(NSWindowStyleMask::FullScreen) {
-        BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
-        schedule_detach(window);
-        return;
-    }
-    let view = (|| {
-        let group = native.tabGroup()?;
-        let selected = group.selectedWindow()?;
-        let background = group.windows().count() > 1
-            && !std::ptr::eq(Retained::as_ptr(&selected), native)
-            && native.attachedSheet().is_none();
-        background.then(|| background_tab::web_view(native)).flatten()
-    })();
-    let Some(view) = view else {
-        BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
-        return;
-    };
-    view.removeFromSuperview();
-    let target = window.clone();
-    let observers = background_tab::on_return(native, move |why| {
-        attach_for(&target, if why == Return::Key { "key" } else { "visible" }, true)
-    });
-    BACKGROUND.with_borrow_mut(|tabs| tabs.detached(window.label(), DetachedView { view, observers }));
-}
-
-/// Puts a detached web view back and cancels a pending detach.
-pub fn attach(window: &WebviewWindow) {
-    attach_for(window, "select", false);
-}
-
-fn attach_for(window: &WebviewWindow, reason: &str, from_observer: bool) {
-    let Some(detached) = BACKGROUND.with_borrow_mut(|tabs| tabs.attach(window.label())) else {
-        return;
-    };
-    if let Some(native) = native(window) {
-        background_tab::put_back(native, &detached.view);
-        tracing::debug!(label = window.label(), reason, "re-attached background tab web view");
-    }
-    if from_observer {
-        // Dropping removes the observer whose block is running; wait until the post returns.
-        let detached = Cell::new(Some(detached));
-        let block = block2::RcBlock::new(move || drop(detached.take()));
-        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
-    }
-}
-
-/// Calls `f` on the main thread with the window's `WKWebView`, attached or not.
-/// tauri's webview size/position APIs (`core:webview:default` grants `webview_size`/`webview_position`) unwrap
-/// `superview()` in wry and are not safe while a tab is detached.
-pub fn with_web_view(window: &WebviewWindow, f: impl FnOnce(*mut c_void) + Send + 'static) -> tauri::Result<()> {
-    let target = window.clone();
-    window.run_on_main_thread(move || {
-        // On the main thread tauri handles with_webview synchronously, so the tab cannot be detached between
-        // the check and the call; wry's with_webview panics on a windowless view.
-        let detached = BACKGROUND.with_borrow(|tabs| tabs.view(target.label()).map(|d| Retained::as_ptr(&d.view)));
-        match detached {
-            Some(view) => f(view as *mut c_void),
-            None => {
-                #[allow(clippy::disallowed_methods)]
-                let _ = target.with_webview(move |w| f(w.inner()));
-            }
-        }
-    })
-}
-
-pub fn forget_background(label: &str) {
-    BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(label));
-}
-
-/// Upper bound on waiting for an occluded or freshly re-attached WKWebView to commit a GPU frame
+/// Upper bound on waiting for an occluded WKWebView to commit a GPU frame
 /// before swapping tabs, so a busy WebContent process never makes tab switching feel stuck.
 const TAB_PREWARM_TIMEOUT: Duration = Duration::from_millis(80);
 
@@ -354,6 +179,11 @@ fn frames_differ(a: NSRect, b: NSRect) -> bool {
         || a.size.height != b.size.height
 }
 
+fn web_view(window: &NSWindow) -> Option<Retained<NSView>> {
+    let class = AnyClass::get(c"WKWebView")?;
+    window.contentView()?.subviews().iter().find(|view| view.isKindOfClass(class))
+}
+
 fn webview_supports_prewarm(webview: &NSView) -> bool {
     unsafe {
         let has_setter: bool = msg_send![webview, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)];
@@ -380,6 +210,18 @@ fn cancel_pending_tab_switch() {
     }
 }
 
+/// Makes the window's WKWebView first responder on the AppKit main thread so a newly shown
+/// or focused window accepts keyboard input immediately without an extra click.
+pub fn focus_webview(window: &WebviewWindow) {
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Some(native) = native(&target) else { return };
+        if let Some(view) = web_view(native) {
+            native.makeFirstResponder(Some(&view));
+        }
+    });
+}
+
 fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, target: &WebviewWindow) -> bool {
     let Some(shown) = native(target) else {
         tracing::debug!(target = target.label(), "cannot sync native tab group without the target window");
@@ -402,7 +244,6 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
                 anchor_window.addTabbedWindow_ordered(window, NSWindowOrderingMode::Above);
             }
         }
-        attach(target);
         if let Some(group) = shown.tabGroup()
             && group
                 .selectedWindow()
@@ -415,10 +256,10 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         if !shown.isKeyWindow() {
             shown.makeKeyAndOrderFront(None);
         }
+        if let Some(view) = web_view(shown) {
+            shown.makeFirstResponder(Some(&view));
+        }
         for member in members {
-            if member.label() != target.label() {
-                schedule_detach(member);
-            }
             if let Some(window) = native(member) {
                 hide_tab_bar(window);
             }
@@ -443,11 +284,8 @@ fn complete_pending_tab_switch(
 
 /// Adds `members` to the existing anchor's native tab group and shows `selected`.
 ///
-/// Inactive macOS tabs are occluded (and detached after `DETACH_BACKGROUND_TAB_AFTER`), so WebKit
-/// suspends compositing and frees or marks their GPU backing stores volatile. When switching to an
-/// occluded tab from off the main thread, re-attach and temporarily wake its WKWebView, waiting for
-/// one presentation commit (bounded by `TAB_PREWARM_TIMEOUT`) before swapping windows so the
-/// incoming tab paints complete on the first visible frame.
+/// Background project tabs keep their web views attached. Before showing an occluded tab,
+/// give WebKit a bounded wait to present its next frame at the incoming window size.
 pub fn sync_tab_group(
     members: Vec<WebviewWindow>,
     anchor: &WebviewWindow,
@@ -486,8 +324,8 @@ pub fn sync_tab_group(
         let all_grouped = members_for_setup.iter().all(|m| native(m).is_some_and(|w| same_group(anchor_window, w)));
         let occluded = !shown.occlusionState().contains(NSWindowOcclusionState::Visible);
         if anchor_for_setup.label() != target_for_setup.label() && all_grouped && occluded {
-            // Match the currently visible tab's frame first (outside native fullscreen) so both
-            // re-attached views and WebKit's pre-warm render at the exact post-swap size.
+            // Match the currently visible tab's frame first (outside native fullscreen) so WebKit
+            // pre-warms the tab at its post-swap size.
             let reference = shown.tabGroup().and_then(|group| group.selectedWindow());
             let reference_window: &NSWindow = reference.as_deref().unwrap_or(anchor_window);
             let in_fullscreen = reference_window.styleMask().contains(NSWindowStyleMask::FullScreen)
@@ -497,8 +335,7 @@ pub fn sync_tab_group(
                 shown.setFrame_display(reference_frame, false);
             }
 
-            attach(&target_for_setup);
-            if let Some(webview) = background_tab::web_view(shown)
+            if let Some(webview) = web_view(shown)
                 && webview_supports_prewarm(&webview)
             {
                 let generation = next_switch_generation();
@@ -558,7 +395,6 @@ pub fn move_tab_to_new_window(window: &WebviewWindow) -> tauri::Result<()> {
     on_main(window, move || {
         cancel_pending_tab_switch();
         let Some(native) = native(&target) else { return };
-        attach(&target);
         if native.tabbedWindows().is_some_and(|tabs| tabs.count() > 1) {
             native.moveTabToNewWindow(None);
         }
@@ -819,8 +655,8 @@ fn patch_webview_class_key_handlers(webview_cls: &AnyClass) -> bool {
 /// (such as `⌘/`) do not leave stray `/` or `、` characters at the caret.
 pub fn install_webview_key_handlers(window: &WebviewWindow) {
     let _ = APP.set(window.app_handle().clone());
-    let _ = with_web_view(window, |webview| unsafe {
-        let ptr = webview.cast::<AnyObject>();
+    let _ = window.with_webview(|webview| unsafe {
+        let ptr = webview.inner().cast::<AnyObject>();
         if !ptr.is_null() {
             patch_webview_class_key_handlers((*ptr).class());
         }
@@ -847,8 +683,8 @@ pub fn native_modal_open() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        BackgroundTabs, KVK_ANSI_GRAVE, PendingTabSwitch, frames_differ, native_window_cycle_action,
-        patch_webview_class_key_handlers, should_drop_webview_insert_text,
+        KVK_ANSI_GRAVE, PendingTabSwitch, frames_differ, native_window_cycle_action, patch_webview_class_key_handlers,
+        should_drop_webview_insert_text,
     };
     use objc2::runtime::AnyClass;
     use objc2_app_kit::NSEventModifierFlags;
@@ -985,53 +821,5 @@ mod tests {
         PendingTabSwitch::take_matching(&mut slot, 2).unwrap().finish(|w| restored.push(*w));
         assert_eq!(restored, vec!["tab-b", "tab-c"]);
         assert!(rx2.try_recv().is_ok());
-    }
-
-    #[test]
-    fn repeated_schedule_keeps_the_first_generation() {
-        let mut tabs = BackgroundTabs::<u32>::default();
-        let first = tabs.schedule("a").unwrap();
-        assert_eq!(tabs.schedule("a"), None);
-        assert!(tabs.due("a", first));
-    }
-
-    #[test]
-    fn attach_cancels_a_pending_detach() {
-        let mut tabs = BackgroundTabs::<u32>::default();
-        let generation = tabs.schedule("a").unwrap();
-        assert_eq!(tabs.attach("a"), None);
-        assert!(!tabs.due("a", generation));
-    }
-
-    #[test]
-    fn stale_generation_is_not_due_after_reschedule() {
-        let mut tabs = BackgroundTabs::<u32>::default();
-        let stale = tabs.schedule("a").unwrap();
-        tabs.attach("a");
-        let fresh = tabs.schedule("a").unwrap();
-        assert_ne!(stale, fresh);
-        assert!(!tabs.due("a", stale));
-        assert!(tabs.due("a", fresh));
-    }
-
-    #[test]
-    fn view_is_only_there_while_detached() {
-        let mut tabs = BackgroundTabs::<&'static str>::default();
-        tabs.schedule("a").unwrap();
-        assert_eq!(tabs.view("a"), None);
-        tabs.detached("a", "view");
-        assert_eq!(tabs.view("a"), Some(&"view"));
-        tabs.attach("a");
-        assert_eq!(tabs.view("a"), None);
-    }
-
-    #[test]
-    fn attach_returns_the_detached_view_once() {
-        let mut tabs = BackgroundTabs::<&'static str>::default();
-        let generation = tabs.schedule("a").unwrap();
-        tabs.detached("a", "view");
-        assert!(!tabs.due("a", generation));
-        assert_eq!(tabs.attach("a"), Some("view"));
-        assert_eq!(tabs.attach("a"), None);
     }
 }

@@ -11,12 +11,14 @@
   min-height: 0;
   overflow: auto;
   outline: none;
-  padding: 0 var(--tree-inset, 12px);
+  /* The right padding narrows while the vertical scrollbar shows; tint bands end at it. */
+  --tree-inset-end: var(--tree-inset, 12px);
+  padding: 0 var(--tree-inset-end) 0 var(--tree-inset, 12px);
 }
 /* The thumb is translucent, so rows, including rows wider than the tree, must end where it is
    painted: the 10px track minus the thumb's 2px border (Scrollbar.module.css). */
 .tree[data-scrollbar-shown] {
-  padding-right: 8px;
+  --tree-inset-end: 8px;
   clip-path: inset(0 8px 0 0);
 }
 .tree::-webkit-scrollbar {
@@ -83,7 +85,7 @@
 .tinted::before {
   content: "";
   position: absolute;
-  inset: 0 calc(-1 * var(--tree-inset, 12px));
+  inset: 0 calc(-1 * var(--tree-inset-end, var(--tree-inset, 12px))) 0 calc(-1 * var(--tree-inset, 12px));
   z-index: -1;
   background: color-mix(in srgb, var(--row-tint) var(--row-tint-strength, var(--file-tint-strength, 14%)), transparent);
   pointer-events: none;

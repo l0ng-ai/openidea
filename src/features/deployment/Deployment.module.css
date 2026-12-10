@@ -50,6 +50,30 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pathBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 6px 4px;
+}
+.homeButton {
+  min-width: 22px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+}
+.pathInput {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  font-size: var(--fs-small);
+}
+.emptyActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-1);
+}
 .treeHost {
   flex: 1;
   min-height: 0;

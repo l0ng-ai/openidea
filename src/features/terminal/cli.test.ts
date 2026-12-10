@@ -18,7 +18,14 @@ import {
 
 const tabs = vi.hoisted(() => ({
   state: {
-    tabs: [] as { id: string; name?: string; customName?: string | null; shell?: string | null; session: string }[],
+    tabs: [] as {
+      id: string;
+      name?: string;
+      generatedName?: boolean;
+      customName?: string | null;
+      shell?: string | null;
+      session: string;
+    }[],
     activeTab: null as string | null,
     sessions: {} as Record<string, unknown>,
   },
@@ -94,7 +101,7 @@ describe("Move to Editor", () => {
   it("hands the running session to a new editor tab named like the terminal tab", async () => {
     tabs.state.tabs = [
       { id: "t1", session: "s1" },
-      { id: "t2", session: "s2" },
+      { id: "t2", session: "s2", name: "Local (2)", generatedName: true },
     ];
     runtime.detachTab.mockImplementation((id: string) => {
       tabs.state.tabs = tabs.state.tabs.filter((t) => t.id !== id);
@@ -104,7 +111,13 @@ describe("Move to Editor", () => {
     expect(runtime.detachTab).toHaveBeenCalledExactlyOnceWith("t2");
     const input = editor.openInput.mock.calls[0]?.[0] as { kind: string; key: string; data: unknown };
     expect(input.kind).toBe("cli");
-    expect(input.data).toEqual({ name: "Local (2)", command: "", cwd: "/repo/app" });
+    expect(input.data).toEqual({
+      name: "Local (2)",
+      baseName: "Local (2)",
+      generatedName: true,
+      command: "",
+      cwd: "/repo/app",
+    });
     expect(runtime.adoptCli).toHaveBeenCalledExactlyOnceWith(input.key, session);
     // The session belongs to the tab before it mounts, so it attaches instead of showing Start.
     expect(runtime.adoptCli.mock.invocationCallOrder[0]).toBeLessThan(editor.openInput.mock.invocationCallOrder[0]!);
@@ -240,7 +253,9 @@ describe("Move to Terminal", () => {
   });
 
   it("moves a live editor terminal back to Terminal and preserves custom rename and shell", async () => {
-    tabs.state.tabs = [{ id: "t1", name: "Local", customName: "Tests", shell: "/bin/fish", session: "s1" }];
+    tabs.state.tabs = [
+      { id: "t1", name: "Local", generatedName: false, customName: "Tests", shell: "/bin/fish", session: "s1" },
+    ];
     runtime.tabTitle.mockReturnValueOnce("Tests");
     runtime.detachTab.mockImplementationOnce(() => session);
     await moveTerminalToEditor("t1");
@@ -254,7 +269,7 @@ describe("Move to Terminal", () => {
     expect(editor.closeInput).toHaveBeenCalledWith(moved.key);
     expect(runtime.adoptTab).toHaveBeenCalledWith(
       session,
-      { name: "Local", customName: "Tests", shell: "/bin/fish" },
+      { name: "Local", generatedName: false, customName: "Tests", shell: "/bin/fish" },
       { group: "g2", index: 0 },
     );
     expect(toolWindows.show).toHaveBeenCalledWith("terminal", true);

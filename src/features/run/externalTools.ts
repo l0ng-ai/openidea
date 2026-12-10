@@ -10,7 +10,8 @@ import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { onWorkflowSettingsChange, workflowSettings, type ExternalToolValid } from "@/platform/workflowSettings";
 import { isVirtualUri } from "@/platform/virtualDocs";
-import { notifications, projectViewContextLead } from "@/workbench/contributions";
+import type { MenuItem } from "@/ui";
+import { notifications, projectViewContextLead, registerMenuGroup } from "@/workbench/contributions";
 import { promptValue } from "./dialogs";
 import { startRun, useRun } from "./store";
 
@@ -186,8 +187,31 @@ function toolActions(tools: readonly ExternalToolValid[]): Action[] {
     }));
 }
 
-/** Keeps one action per enabled tool registered. */
+/**
+ * The editor and Project view context menus' External Tools: one submenu per tool group (the
+ * default group is "External Tools"), each running its tool against the menu's file.
+ */
+export function externalToolMenuItems(tools: readonly ExternalToolValid[]): MenuItem[] {
+  const groups = new Map<string, MenuItem[]>();
+  for (const t of tools) {
+    if (!t.enabled) continue;
+    const group = t.group || "External Tools";
+    const items = groups.get(group) ?? [];
+    items.push({ kind: "action", action: `externalTools.${t.id}` });
+    groups.set(group, items);
+  }
+  // A custom group name is the user's own text; the default one is translated.
+  return [...groups].map(([label, submenu]) => ({ label, submenu, verbatim: label !== "External Tools" }));
+}
+
+/** Keeps one action per enabled tool registered, and lists them in the context menus. */
 export function registerExternalTools(): () => void {
+  const disposeMenu = registerMenuGroup({
+    id: "externalTools",
+    menus: ["editor", "projectView"],
+    order: 85,
+    items: () => externalToolMenuItems(workflowSettings().externalTools),
+  });
   let dispose = registerActions(toolActions(workflowSettings().externalTools));
   const unsub = onWorkflowSettingsChange(
     (s) => s.externalTools,
@@ -199,5 +223,6 @@ export function registerExternalTools(): () => void {
   return () => {
     unsub();
     dispose();
+    disposeMenu();
   };
 }

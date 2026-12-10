@@ -1,3 +1,4 @@
+import { EditorView, tooltips } from "@codemirror/view";
 import { MOVE_TO_FILE_COMMAND, moveToFile } from "./typescriptCommands";
 import { chooseRoslynAction, ROSLYN_NESTED_COMMAND } from "./roslynActions";
 import { serverCodeLenses } from "./serverCodeLens";
@@ -10,29 +11,31 @@ import { serverCodeLenses } from "./serverCodeLens";
  */
 import { historyGroupExtension } from "./historyGroup";
 import type { Extension } from "@codemirror/state";
-import { registerEditorContribution, type EditorDocContext } from "@/editor/api";
+import { registerEditorContribution, type EditorDocContext, type WorkingCopyResolver } from "@/editor/api";
 import {
   registerEditorBanner,
   registerOverlay,
   registerStatusItem,
   registerToolWindow,
 } from "@/workbench/contributions";
-import { lspDoc } from "./lsp";
+import { lspDoc, workingCopyTarget } from "./lsp";
 import { hintExtension } from "./hint";
 import { completionExtension } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
 import { hoverExtension } from "./hover";
 import { parameterTabKeys, signatureExtension } from "./signature";
-import { navigationExtension } from "./navigation";
+import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
 import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
 import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
+import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
+import { docCommentStubExtension } from "./docCommentStub";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
 import { installAvailabilityEvents } from "./availability";
@@ -85,9 +88,11 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     inlineCompletionExtension(),
     semanticExtension(ctx),
     usagesLensExtension(),
+    implementationsLens(),
     ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
+    ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
     importsOnPasteExtension(),
     unresolvedReferences(),
     syntaxErrorsExtension(),
@@ -125,6 +130,41 @@ export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
   return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
 }
 
+/** A pane showing a past revision: ⌘/Ctrl-click and the navigation actions continue in the working copy. */
+export function revisionLspExtensions(target: WorkingCopyResolver): Extension[] {
+  return [workingCopyTarget.of(target), workingCopyNavigation()];
+}
+
+/** Above the dialog (`--z-dialog`), as a popup opened from it. */
+const findPreviewTooltipLayer = EditorView.theme({ ".cm-tooltip": { zIndex: "var(--z-popup)" } });
+
+/**
+ * The Find in Files dialog's source editor: quick docs on hover and ⌘/Ctrl-click to the
+ * declaration, as in an editor tab. Its tooltips live under the body so the dialog doesn't clip them.
+ */
+function findPreviewLspExtensions(ctx: EditorDocContext): Extension {
+  return [diffLspExtensions(ctx), tooltips({ parent: document.body }), findPreviewTooltipLayer];
+}
+
+/**
+ * A window that shows diffs without editor tabs (Show Diff in New Window, comparisons): the
+ * diff panes' language features (`diffLspExtensions`) and the popups their quick docs open.
+ */
+export function activateDiffLsp(): () => void {
+  const disposers = [
+    installAvailabilityEvents(),
+    // These windows have no editor tabs, so only the diff panes get extensions.
+    registerEditorContribution({
+      id: "lsp",
+      order: 50,
+      extensions: () => [],
+      diffExtensions: diffLspExtensions,
+    }),
+    registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
+  ];
+  return () => disposers.reverse().forEach((d) => d());
+}
+
 export function activate(): () => void {
   const disposers = [
     installDiagnosticsEvents(),
@@ -136,6 +176,8 @@ export function activate(): () => void {
       extensions: lspExtensions,
       cellExtensions: cellLspExtensions,
       diffExtensions: diffLspExtensions,
+      revisionExtensions: revisionLspExtensions,
+      findPreviewExtensions: findPreviewLspExtensions,
     }),
     // After the run icons (order 55), as their own gutter column.
     registerEditorContribution({ id: "lsp.lineMarkers", order: 56, extensions: implementationGutter }),

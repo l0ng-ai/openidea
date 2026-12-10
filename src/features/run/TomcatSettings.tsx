@@ -590,7 +590,8 @@ export function TomcatSettings({
                     <Input
                       mono
                       aria-label="HTTP port"
-                      value={config.params?.httpPort ?? "8080"}
+                      value={config.params?.httpPort ?? ""}
+                      placeholder="8080"
                       onChange={(e) => setParams({ httpPort: e.target.value })}
                     />
                   </div>
