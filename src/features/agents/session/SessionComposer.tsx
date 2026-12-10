@@ -650,17 +650,19 @@ export function SessionComposer({
   );
   // Only a running turn of an agent that takes messages mid-turn can be steered: otherwise
   // "now" would cancel the turn, so the message waits for it instead.
-  const steers =
+  const canSteer =
     !changingAgent &&
-    whileRunning === "steer" &&
     !!task.capabilities?.steer &&
     task.status === "running" &&
     (composer.images.length === 0 || !!task.capabilities.images);
+  const steers = canSteer && whileRunning === "steer";
   const canAlternate = busy && !changingAgent && (whileRunning === "queue" || steers);
   const altHeld = useAlternateModifier(canAlternate && hasDraft, sendWith);
   const defaultNow = steers;
   const effectiveNow = busy && canAlternate ? defaultNow !== altHeld : false;
-  const submitLabel = !busy ? "Send" : effectiveNow ? (steers ? "Steer" : "Send now") : "Queue";
+  // Sending now steers whenever the agent can take the message mid-turn (the backend tries
+  // that first), so the alternate action of queue mode is named after what it does.
+  const submitLabel = !busy ? "Send" : effectiveNow ? (canSteer ? "Steer" : "Send now") : "Queue";
   const primaryKey = sendWith === "enter" ? "↵" : isMacHost() ? "⌘↵" : "Ctrl+↵";
   const alternateKey = sendWith === "enter" ? (isMacHost() ? "⌘↵" : "Ctrl+↵") : isMacHost() ? "⌘⇧↵" : "Ctrl+Shift+↵";
   // When holding the alternate modifier, the other action is triggered by releasing back to the primary shortcut.
@@ -670,10 +672,10 @@ export function SessionComposer({
     : !canAlternate
       ? tx("Queue")
       : effectiveNow
-        ? steers
+        ? canSteer
           ? tx`Steer (${altShortcut} to queue)`
           : tx`Send now (${altShortcut} to queue)`
-        : steers
+        : canSteer
           ? tx`Queue (${altShortcut} to steer)`
           : tx`Queue (${altShortcut} to send now)`;
   const onStop = () => {
@@ -827,9 +829,13 @@ export function SessionComposer({
                 ? "Send into the agent's turn"
                 : whileRunning === "steer"
                   ? "Queue a message for when the agent is done"
-                  : sendWith === "enter"
-                    ? "Queue a message for when the agent is done (⌘↵ sends it now)"
-                    : "Queue a message for when the agent is done (⌘⇧↵ sends it now)"
+                  : canSteer
+                    ? sendWith === "enter"
+                      ? "Queue a message for when the agent is done (⌘↵ sends it into the turn)"
+                      : "Queue a message for when the agent is done (⌘⇧↵ sends it into the turn)"
+                    : sendWith === "enter"
+                      ? "Queue a message for when the agent is done (⌘↵ sends it now)"
+                      : "Queue a message for when the agent is done (⌘⇧↵ sends it now)"
         }
         root={task.cwd}
         projectRoot={task.projectRoot ?? project?.root ?? task.cwd}
