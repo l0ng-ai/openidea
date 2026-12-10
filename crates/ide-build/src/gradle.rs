@@ -723,8 +723,10 @@ fn is_dependency_configuration(name: &str) -> bool {
 }
 
 /// `(group, artifact, version)` of the external dependencies a build script declares:
-/// `implementation 'g:a:v'`, `api("g:a:v:classifier@jar")`, and the map notation
-/// `implementation group: 'g', name: 'a', version: 'v'` (Groovy) / `group = "g", …` (Kotlin).
+/// `implementation 'g:a:v'`, `api("g:a:v:classifier@jar")`, the map notation
+/// `implementation group: 'g', name: 'a', version: 'v'` (Groovy) / `group = "g", …` (Kotlin),
+/// and whole-statement references into an `ext` map from an applied script
+/// (`compile libraries.exampleCommon`, see [`assigned_map`]).
 /// Versions written as `${gsonVersion}` are filled in from `properties` (`ext` values, see
 /// [`script_properties`]); ranges, unknown names and catalog aliases (`libs.x`) are skipped.
 pub fn script_dependencies(text: &str, properties: &BTreeMap<String, String>) -> Vec<(String, String, String)> {
@@ -750,7 +752,21 @@ pub fn script_dependencies(text: &str, properties: &BTreeMap<String, String>) ->
                 let mut parts = l.split(':');
                 Some((parts.next()?.to_owned(), parts.next()?.to_owned(), parts.next()?.to_owned()))
             }),
-        };
+        }
+        .or_else(|| {
+            // `compile libraries.exampleCommon`: the whole statement references an entry of
+            // an `ext` map from an applied script (a shared libraries.gradle). The entry
+            // holds the full coordinate, its versions interpolated from the sibling entries.
+            let name = rest.trim_start();
+            if name.is_empty() || name.contains([' ', '\t', '(', '"', '\'']) || !name.contains('.') {
+                return None;
+            }
+            let value =
+                properties.get(name).or_else(|| name.rsplit('.').next().and_then(|last| properties.get(last)))?;
+            let value = interpolate(&value, properties);
+            let mut parts = value.split('@').next().unwrap_or(&value).split(':');
+            Some((parts.next()?.to_owned(), parts.next()?.to_owned(), parts.next()?.to_owned()))
+        });
         if let Some((g, a, v)) = coordinate {
             let v = interpolate(&v, properties);
             let plain = |s: &str| {
@@ -851,6 +867,14 @@ pub fn script_properties(text: &str) -> BTreeMap<String, String> {
                 && !name.is_empty()
             {
                 out.insert(name.to_owned(), value);
+            } else if !name.is_empty()
+                && let Some(entries) = assigned_map(rest)
+            {
+                // `ext.versions = [ springBoot : '2.0.8', … ]`: entries are stored as
+                // `<map>.<key>` so a `${versions.springBoot}` reference finds them.
+                for (key, value) in entries {
+                    out.insert(format!("{name}.{key}"), value);
+                }
             }
         } else if let Some(rest) = rest.strip_prefix('[')
             && let Some((name, used)) = literal(rest.trim_start())
@@ -1036,6 +1060,48 @@ fn assigned_literal(text: &str) -> Option<String> {
     // Do not turn a computed value (`'1.' + suffix`) into a concrete version.
     let tail = rest[used..].trim_start_matches([' ', '\t', '\r']);
     (tail.is_empty() || tail.starts_with(['\n', ';', '}'])).then_some(value)
+}
+
+/// The entries of a Groovy map literal (`= [ key : 'value', … ]`), each `key` paired with
+/// the first quoted literal of its entry (`dependencies.create("g:a:v") { … }` included).
+fn assigned_map(text: &str) -> Option<Vec<(String, String)>> {
+    let rest = text.trim_start().strip_prefix('=')?.trim_start();
+    let inner = rest.strip_prefix('[')?;
+    let mut depth = 0usize;
+    let mut end = None;
+    let mut chars = inner.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        match c {
+            '"' | '\'' => {
+                while let Some((_, skipped)) = chars.next() {
+                    if skipped == c {
+                        break;
+                    }
+                }
+            }
+            '[' => depth += 1,
+            ']' => {
+                if depth == 0 {
+                    // Closes the map itself; nested `]` (array-valued entries) just unwind.
+                    end = Some(index);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let inner = &inner[..end?];
+    let mut out = Vec::new();
+    for statement in statements(inner) {
+        let (name, rest) = identifier(statement.trim_start());
+        if name.is_empty() {
+            continue;
+        }
+        let Some(value) = literals(rest).into_iter().next() else { continue };
+        out.push((name.to_owned(), value));
+    }
+    Some(out)
 }
 
 /// The quoted string at the start of `s`, and how many bytes it spans.
@@ -1483,6 +1549,45 @@ dependencies {
                 "{declaration}"
             );
         }
+    }
+
+    #[test]
+    fn resolves_a_dependency_declared_through_an_ext_map_reference() {
+        let script = r#"
+            ext.versions = [
+                springBoot : '2.0.8.RELEASE',
+                exampleCommon : '1.0.30-SNAPSHOT',
+            ]
+
+            ext.libraries = [
+                exampleCommon : "com.example:example-common:${versions.exampleCommon}",
+                springWeb : "org.springframework:spring-web:${versions.springBoot}",
+                poi : ["org.example:easypoi-base:${versions.springBoot}",
+                    "org.example:easypoi-web:${versions.springBoot}"],
+                flextable : dependencies.create("com.example:internal-flextable:0.2.8-SNAPSHOT") {
+                    exclude group: 'org.apache.tomcat.embed', module: 'tomcat-embed-core'
+                    force = true
+                },
+            ]
+
+            dependencies {
+                compile libraries.exampleCommon
+                compile libraries.springWeb
+                compile libraries.poi
+                compile libraries.flextable
+                compile 'org.apache.commons:commons-collections4:4.1'
+            }
+        "#;
+        assert_eq!(
+            script_dependencies(script, &script_properties(script)),
+            [
+                ("com.example".into(), "example-common".into(), "1.0.30-SNAPSHOT".into()),
+                ("org.springframework".into(), "spring-web".into(), "2.0.8.RELEASE".into()),
+                ("org.example".into(), "easypoi-base".into(), "2.0.8.RELEASE".into()),
+                ("com.example".into(), "internal-flextable".into(), "0.2.8-SNAPSHOT".into()),
+                ("org.apache.commons".into(), "commons-collections4".into(), "4.1".into())
+            ]
+        );
     }
 
     #[test]
