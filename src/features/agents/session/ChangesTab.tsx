@@ -86,7 +86,7 @@ export function useChangesRefresh(id: string) {
   useEffect(() => {
     if (!connected) return;
     return onIdeEvent("vcsChanged", (e) => {
-      if (!refreshRoot || !isSameOrInside(refreshRoot, e.root)) return;
+      if (!refreshRoot || (!isSameOrInside(refreshRoot, e.root) && !isSameOrInside(e.root, refreshRoot))) return;
       scheduleChanges(id);
     });
   }, [id, connected, refreshRoot]);

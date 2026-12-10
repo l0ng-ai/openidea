@@ -316,25 +316,38 @@ impl ProjectIndex {
     /// Unlike interactive fuzzy search, this must not truncate candidates before package matching.
     pub fn files_named(&self, name: &str) -> Vec<PathBuf> {
         let data = self.shared.data.read();
-        let mut files: Vec<_> = data.files.iter().flatten().filter(|file| file.name() == name).collect();
+        let mut files: Vec<_> =
+            data.slots_named(name).iter().filter_map(|&slot| data.files[slot as usize].as_ref()).collect();
         files.sort_by(|a, b| a.rel.len().cmp(&b.rel.len()).then_with(|| a.rel.cmp(&b.rel)));
         files.into_iter().map(|file| file.path.clone()).collect()
     }
 
-    /// Find exact basenames across the indexed workspace in a single pass.
+    /// Find exact basenames across the indexed workspace in O(matches) via the basename index.
     pub fn files_with_names(&self, names: &HashSet<&OsStr>) -> Vec<PathBuf> {
         if names.is_empty() {
             return Vec::new();
         }
-        self.shared
-            .data
-            .read()
-            .files
-            .iter()
-            .flatten()
-            .filter(|file| !file.ignored && file.path.file_name().is_some_and(|name| names.contains(name)))
-            .map(|file| file.path.clone())
-            .collect()
+        let data = self.shared.data.read();
+        let mut out = Vec::new();
+        for &name in names {
+            let Some(name_str) = name.to_str() else {
+                return data
+                    .files
+                    .iter()
+                    .flatten()
+                    .filter(|file| !file.ignored && file.path.file_name().is_some_and(|n| names.contains(n)))
+                    .map(|file| file.path.clone())
+                    .collect();
+            };
+            for &slot in data.slots_named(name_str) {
+                if let Some(file) = data.files[slot as usize].as_ref()
+                    && !file.ignored
+                {
+                    out.push(file.path.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Exact folder names in the project scope, including empty folders absent from file search.
