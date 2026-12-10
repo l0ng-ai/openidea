@@ -6606,7 +6606,7 @@ async fn a_turn_records_the_summary_of_what_it_changed() {
             })
             .collect();
         assert_eq!(users.iter().filter(|s| s.is_some()).count(), 1, "{isolation:?}: {users:?}");
-        mgr.delete(&task.id, true).await.unwrap();
+        mgr.delete(&task.id, true, false).await.unwrap();
     }
 }
 
