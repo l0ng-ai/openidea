@@ -57,7 +57,8 @@ import { ChangeSet } from "@codemirror/state";
 import { tx } from "@/platform/i18n";
 
 /** Editor actions apply to the active text editor unless a tool window or popup owns the keyboard. */
-export const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+/** The editor tab, or a popup run on it (Find Action); not while a preview has focus (its keys are its own). */
+export const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /**
  * Languages whose servers (or, for Python, the editor itself) offer Generate (constructors,
@@ -398,11 +399,16 @@ export function registerLspActions(): () => void {
     editorAction("code.applyQuickFix", "Apply Quick Fix", "Code", applyQuickFix, {
       keywords: ["fix error", "problem", "lightbulb"],
     }),
-    // Also in a merge result, which is formatted as the file it will be.
+    // Also in a diff or a preview (Find in Files): the editable side of a file, and a merge result,
+    // which is formatted as the file it will be. On a read-only side it says so instead of doing nothing.
     alsoInDiff(
       editorAction("code.reformat", "Reformat Code", "Code", reformat, { keywords: ["format", "prettier"] }),
-      reformat,
-      (view) => !view.state.readOnly && view.state.facet(formatAsFile) !== null,
+      (view) => {
+        const doc = docOf(view);
+        const editable = doc ? !doc.readOnly : !view.state.readOnly && view.state.facet(formatAsFile) !== null;
+        return editable ? reformat(view) : showHint(view, "This view is read-only");
+      },
+      () => true,
     ),
     editorAction(
       "code.reformatWithPrettier",
