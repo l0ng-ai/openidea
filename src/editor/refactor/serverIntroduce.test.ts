@@ -79,6 +79,19 @@ describe("introducedName", () => {
     const after2 = "    Map<String, List<String>> map = new HashMap<>();\n";
     expect(introducedName("    new HashMap<>();\n", after2)?.name).toBe("map");
   });
+
+  it("does not take a comparison's `<` for type arguments", () => {
+    // The new method's declaration follows `n < 3`: it is still found.
+    const before = "  void f(int n) {\n    print(n * 2);\n    if (n < 3) return;\n  }\n";
+    const after =
+      "  void f(int n) {\n    extracted(n);\n    if (n < 3) return;\n  }\n\n" +
+      "  private void extracted(int n) {\n    print(n * 2);\n  }\n";
+    const found = introducedName(before, after)!;
+    expect(found.name).toBe("extracted");
+    expect(spansText(after, found.spans)).toEqual(["extracted", "extracted"]);
+    // A `.var` on a comparison: the declared name, not the operand after `<`.
+    expect(introducedName("    a < b;\n", "    boolean less = a < b;\n")?.name).toBe("less");
+  });
 });
 
 describe("occurrenceVariants", () => {
