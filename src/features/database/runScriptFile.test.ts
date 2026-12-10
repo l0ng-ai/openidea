@@ -134,7 +134,7 @@ describe("Run SQL Script on a selection", () => {
       {
         level: "warning",
         title: "Script finished: 1 statement on 2 databases.",
-        emphasis: "1 statement failed.",
+        body: "1 statement failed.",
       },
     ]);
   });
@@ -172,7 +172,7 @@ describe("Run SQL Script on a selection", () => {
       {
         level: "warning",
         title: "Script finished: 0 statements on 2 databases.",
-        emphasis: "syntax error at line 3",
+        body: "syntax error at line 3",
       },
     ]);
   });

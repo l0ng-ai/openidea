@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTxTemplate, VerbatimTextContext } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { EmptyState, Toast, T } from "@/ui";
@@ -58,20 +58,9 @@ function useShownText() {
     const own = n.actions?.length ?? 0;
     return {
       title: given(n.title),
-      emphasis: n.emphasis ? given(n.emphasis) : undefined,
       actions: notificationActions(n).map((a, i) => ({ ...a, label: i < own ? given(a.label) : txt(a.label) })),
     };
   };
-}
-
-/** A title may carry an emphasised extra sentence; render it in <strong> after the title. */
-function shownTitle(shown: { title: string; emphasis?: string }): ReactNode {
-  if (!shown.emphasis) return shown.title;
-  return (
-    <>
-      {shown.title} <strong>{shown.emphasis}</strong>
-    </>
-  );
 }
 
 function Balloon({ n }: { n: IdeNotification }) {
@@ -96,7 +85,7 @@ function Balloon({ n }: { n: IdeNotification }) {
       <Toast
         className={styles.balloon}
         level={n.level}
-        title={shownTitle(shown)}
+        title={shown.title}
         body={n.body}
         actions={shown.actions.map((a) => ({
           label: a.label,
@@ -174,7 +163,7 @@ export function NotificationsToolWindow() {
                     <Toast
                       variant="history"
                       level={n.level}
-                      title={shownTitle(shown)}
+                      title={shown.title}
                       body={n.body}
                       meta={<time dateTime={new Date(n.time).toISOString()}>{timeLabel(n.time)}</time>}
                       actions={shown.actions}

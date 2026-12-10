@@ -5965,7 +5965,7 @@
   "Script finished: {ran} statement on {databases} databases.": "Script terminé : {ran} instruction sur {databases} bases de données.",
   "Script finished: {ran} statements on {databases} databases.": "Script terminé : {ran} instructions sur {databases} bases de données.",
   "{failedQueries} statement failed.": "Échec de {failedQueries} instruction.",
-  "{failedQueries} statements failed.": "Échec de {failedQueries} instructions."
+  "{failedQueries} statements failed.": "Échec de {failedQueries} instructions.",
   "Compare Structure…": "Comparer la structure…",
   "Cannot generate the SQL script": "Impossible de générer le script SQL",
   "Database…": "Base de données…",

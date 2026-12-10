@@ -327,7 +327,7 @@ interface ScriptOutcome {
   failed: number;
   /** True when anything went wrong on this database, so it counts as failed in the summary. */
   databaseFailed: boolean;
-  /** Why the database failed before running anything (a parse error): the balloon's emphasis sentence. */
+  /** Why the database failed before running anything (a parse error): shown as the balloon's body. */
   error?: string;
 }
 
@@ -403,13 +403,13 @@ async function runScriptFile(ids: string[]) {
   if (failedQueries) log("error", `${statements(failedQueries)} failed.`);
   // The catalog holds one entry per singular/plural variant; the built strings
   // below select them, and txTemplate translates each sentence separately.
-  // The failed count rides the balloon's emphasis field instead of title markup.
+  // The failed count (or the parse error) is the balloon's body.
   const success = `Script finished: ${ran} ${ran === 1 ? "statement" : "statements"} on ${ids.length} ${ids.length === 1 ? "database" : "databases"}.`;
   const failedText = `${failedQueries} ${failedQueries === 1 ? "statement" : "statements"} failed.`;
   notifications().notify({
     level: failedDatabases ? "warning" : "info",
     title: txTemplate(success),
-    emphasis: failedQueries ? txTemplate(failedText) : outcomes.find((o) => o.error)?.error,
+    body: failedQueries ? txTemplate(failedText) : outcomes.find((o) => o.error)?.error,
   });
 }
 

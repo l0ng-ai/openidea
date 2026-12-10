@@ -20,8 +20,6 @@ export interface IdeNotification {
   read: boolean;
   /** Text shown as written (see `NotificationService.notify`). */
   verbatim?: boolean;
-  /** An extra sentence rendered in emphasis after the title (the run-script balloon's failed count). */
-  emphasis?: string;
   /** Currently shown as a balloon. */
   balloon: boolean;
   sticky: boolean;
@@ -194,7 +192,6 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     body: n.body,
     actions: n.actions,
     verbatim: n.verbatim,
-    emphasis: n.emphasis,
     time: Date.now(),
     read: false,
     balloon,
