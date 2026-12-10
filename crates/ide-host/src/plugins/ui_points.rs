@@ -1523,6 +1523,7 @@ pub(super) fn web_tab(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
     {
         return Err(format!("{what}: duplicate web tab id"));
     }
+    // `CLONE_SOURCES` keys are namespaced as `cloneSources/<id>` and cannot collide.
     for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES] {
         if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
             return Err(format!("{what}: {point} already declares the same id"));

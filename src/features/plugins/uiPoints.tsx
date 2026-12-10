@@ -987,7 +987,7 @@ function projectWebTab(pluginId: string, decl: WebTabDecl): () => void {
     disposed = true;
     unregisterIcon();
     reg.dispose();
-    clearWebTabs(pluginId);
+    clearWebTabs(pluginId, decl.id);
   };
 }
 

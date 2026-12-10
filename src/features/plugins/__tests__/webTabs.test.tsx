@@ -474,4 +474,41 @@ describe("plugin webTabs (API 1.23)", () => {
     );
     expect(await screen.findByTitle("#ephemeral")).toBeInTheDocument();
   });
+
+  it("clearWebTabs scoped by tabId preserves sibling webTab declarations of the same plugin", () => {
+    const { plugin } = setupWebTabPlugin();
+    handleRuntimeEvent({
+      type: "openWebTab",
+      pluginId: plugin.id,
+      tab: {
+        tabId: "conversation",
+        key: "ch:1",
+        title: "#one",
+        icon: null,
+        params: null,
+        badge: null,
+        badgeTooltip: null,
+        focus: true,
+        placement: "active",
+      },
+    });
+    handleRuntimeEvent({
+      type: "openWebTab",
+      pluginId: plugin.id,
+      tab: {
+        tabId: "thread",
+        key: "th:1:2",
+        title: "Thread",
+        icon: null,
+        params: null,
+        badge: null,
+        badgeTooltip: null,
+        focus: true,
+        placement: "active",
+      },
+    });
+    clearWebTabs(plugin.id, "conversation");
+    expect(useWebTabs.getState().tabs[webTabInputKey(plugin.id, "conversation", "ch:1")]).toBeUndefined();
+    expect(useWebTabs.getState().tabs[webTabInputKey(plugin.id, "thread", "th:1:2")]).toBeDefined();
+  });
 });

@@ -203,7 +203,7 @@ export function removeWebTab(inputKey: string) {
   pendingTabMessages.delete(inputKey);
 }
 
-export function clearWebTabs(pluginId?: string) {
+export function clearWebTabs(pluginId?: string, tabId?: string) {
   if (!pluginId) {
     useWebTabs.setState((s) => (Object.keys(s.tabs).length ? { tabs: {} } : s));
     pendingTabMessages.clear();
@@ -213,7 +213,7 @@ export function clearWebTabs(pluginId?: string) {
     let changed = false;
     const tabs: Record<string, WebTabState> = {};
     for (const [k, v] of Object.entries(s.tabs)) {
-      if (v.pluginId === pluginId) {
+      if (v.pluginId === pluginId && (!tabId || v.tabId === tabId)) {
         changed = true;
         pendingTabMessages.delete(k);
       } else {
@@ -254,7 +254,10 @@ export function deliverWebTabMessage(pluginId: string, tabId: string, key: strin
   const queue = (pendingTabMessages.get(inputKey) ?? []).filter(
     (entry) => now - entry.at <= PENDING_TAB_MESSAGE_TTL_MS,
   );
-  if (queue.length >= MAX_PENDING_TAB_MESSAGES) queue.shift();
+  if (queue.length >= MAX_PENDING_TAB_MESSAGES) {
+    queue.shift();
+    console.debug(`plugin ${pluginId}: dropped oldest buffered message for web tab ${tabId}/${key}`);
+  }
   queue.push({ message, at: now });
   pendingTabMessages.set(inputKey, queue);
 }

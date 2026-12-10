@@ -3146,8 +3146,10 @@ a duplicate. `TabPlacement` supports `Active`, `SplitRight`, and `SplitBottom`;
 `Danger`, `Success`, or `None`) in the tab strip. Inside the tab page
 (`?openidea=web-tab`), `openidea.tab` provides `get()` (`{ tabId, key, title,
 params, visible }`), `onChange(fn)`, and `close()`, and `openidea.postMessage`
-/ `onMessage` route strictly to that tab's `key` (`ViewEvent::tab_message`,
-`ViewEvent::tab_visibility`, `ViewEvent::tab_closed`).
+/ `onMessage` route strictly to that tab's `key` (arriving as
+`ViewEvent::tab_message` rather than broadcast `ViewEvent::Message`, alongside
+`ViewEvent::tab_visibility` and `ViewEvent::tab_closed`). Built-in icon names
+that are not recognized by the IDE fall back to the default `plugin` icon.
 
 #### Custom run configuration forms
 
