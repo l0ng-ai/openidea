@@ -1,4 +1,5 @@
 /** Agent tasks of the open project, mirrored from `ide-agent` through `agentSubscribe`. */
+import { phoneServes } from "@/phone/route";
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type {
@@ -99,7 +100,7 @@ import {
   type SessionLocation,
   type StashedPrompt,
 } from "./storePersistence";
-import { sessionLocation, useAgents, type AgentsState } from "./storeState";
+import { sessionLocation, useAgents, type AgentsState, type ConversationPreview } from "./storeState";
 
 export {
   HOME,
@@ -378,6 +379,53 @@ function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: 
   });
 }
 
+// Restores for sends still waiting for their acknowledgement; a disconnect runs them.
+const pendingRestores = new Set<() => void>();
+
+/**
+ * Clears the submitted composer before its acknowledgement arrives, so the prompt leaves the
+ * input at once even over a slow (remote) connection. `restore` puts it back (above anything
+ * typed meanwhile) when the send fails or the connection changes; `settle` keeps it cleared.
+ */
+function takeSubmittedComposer(key: string, submitted: ComposerDraft) {
+  const before = useAgents.getState();
+  if (before.composers.get(key) !== submitted) return { restore: () => {}, settle: () => {} };
+  const queuedEdit = before.queuedEdits.get(key);
+  clearSubmittedComposer(key, submitted, generation);
+  const replacement = useAgents.getState().composers.get(key);
+  let done = false;
+  const settle = () => {
+    done = true;
+    pendingRestores.delete(restore);
+  };
+  const restore = () => {
+    if (done) return;
+    settle();
+    useAgents.setState((s) => {
+      const current = s.composers.get(key);
+      if (!current) return s;
+      const restored =
+        current === replacement
+          ? submitted
+          : {
+              ...current,
+              ...prependImagePrompt(current, submitted),
+              files: [
+                ...submitted.files,
+                ...current.files.filter((f) => !submitted.files.some((g) => g.path === f.path)),
+              ],
+            };
+      const composers = new Map(s.composers).set(key, restored);
+      saveComposerDraftsImmediate(composers);
+      const queuedEdits =
+        queuedEdit && !s.queuedEdits.has(key) ? new Map(s.queuedEdits).set(key, queuedEdit) : s.queuedEdits;
+      return { composers, queuedEdits };
+    });
+  };
+  pendingRestores.add(restore);
+  return { restore, settle };
+}
+
 /** Session tabs on screen; a task can be shown in more than one split. */
 const visible = new Map<string, number>();
 const windowFocused = () => document.visibilityState !== "hidden" && document.hasFocus();
@@ -571,23 +619,37 @@ async function refreshProviderModels(
   }
 }
 
+async function subscribeTasks(channel: Channel<AgentEvent>) {
+  if (phoneServes("agent_subscribe_mobile") && typeof DecompressionStream !== "undefined") {
+    try {
+      const snapshot = await call(commands.agentSubscribeMobile(channel, windowLabel()));
+      const [tasks, commandsByIndex, indices] =
+        await decodeSnapshot<[AgentTask[], AgentCommand[], number[][]]>(snapshot);
+      for (const [i, task] of tasks.entries()) task.commands = indices[i]!.map((id) => commandsByIndex[id]!);
+      return tasks;
+    } catch (error) {
+      if (
+        !(error instanceof Error && error.message.includes("command agent_subscribe_mobile is not available remotely"))
+      )
+        throw error;
+    }
+  }
+  return call(commands.agentSubscribe(channel, windowLabel()));
+}
+
 /** Subscribes this window to the project's agents (again after the project changed). */
 export async function connect(): Promise<void> {
   if (!isTauri()) return;
+  for (const restore of [...pendingRestores]) restore();
   const gen = ++generation;
   clearChangeRefreshes();
   const channel = new Channel<AgentEvent>();
   channel.onmessage = (e) => {
     if (gen === generation) onEvent(e);
   };
-  let tasks: AgentTask[], providers: AgentProvider[];
+  let tasks: AgentTask[];
   try {
-    [tasks, providers] = await Promise.all([
-      call(commands.agentSubscribe(channel, windowLabel())),
-      useProject.getState().project?.trusted === false
-        ? Promise.resolve([] as AgentProvider[])
-        : call(commands.agentProviders()),
-    ]);
+    tasks = await subscribeTasks(channel);
   } catch (e) {
     if (gen === generation)
       useAgents.setState({
@@ -620,10 +682,13 @@ export async function connect(): Promise<void> {
     changes: new Map(),
     groupedChanges: new Map(),
     turnChanges: new Map(),
-    providers,
+    // The previous list stays until the refresh below replaces it, so pickers don't flash empty.
+    ...(useProject.getState().project?.trusted === false ? { providers: [] } : {}),
     organizeRoot,
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
+  // The task list is usable while the host discovers installed providers.
+  const providersReady = useProject.getState().project?.trusted !== false ? refreshProviders() : undefined;
   notifyTabTitlesChanged();
   void loadSwarms();
   if (
@@ -655,6 +720,7 @@ export async function connect(): Promise<void> {
       // oxlint-disable-next-line no-await-in-loop -- closeInput takes a tabs-state snapshot and may await guarded/busy closes; parallel closes could stack prompts/evictions
       await editors.closeInput?.(t.input.key);
   }
+  await providersReady;
 }
 
 type EntryEvent = Extract<AgentEvent, { type: "entry" | "append" | "toolOutput" }>;
@@ -830,6 +896,7 @@ export function releaseClosedTaskCache(taskId: string) {
 }
 
 export function disconnect() {
+  for (const restore of [...pendingRestores]) restore();
   generation++;
   arrivedWhileLoading.clear();
   modelFlights.clear();
@@ -1009,18 +1076,54 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
   });
 }
 
+async function decodeSnapshot<T>(encoded: string): Promise<T> {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  const stream = new Response(bytes).body!.pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).json();
+}
+
+async function readConversation(
+  task: string,
+  subagent: string | null,
+  preview: (snippets: ConversationPreview) => boolean,
+) {
+  if (phoneServes("agent_entries_mobile") && typeof DecompressionStream !== "undefined") {
+    try {
+      let history = await call(commands.agentEntriesMobile(task, subagent, true));
+      if (history.kind === "recent") {
+        if (!preview(history.data)) return [];
+        history = await call(commands.agentEntriesMobile(task, subagent, false));
+      }
+      if (history.kind !== "gzip") throw new Error(tx("Unknown error"));
+      return await decodeSnapshot<AgentEntry[]>(history.data);
+    } catch (error) {
+      // A newer desktop may forward this window to an older SSH backend.
+      if (!(error instanceof Error && error.message.includes("command agent_entries_mobile is not available remotely")))
+        throw error;
+    }
+  }
+  return call(commands.agentEntries(task, subagent));
+}
+
 /** Loads the entries of the task's conversation, or of its subagent `subagent`'s. */
 export async function loadEntries(task: string, subagent: string | null = null): Promise<void> {
   const key = entriesKey(task, subagent);
   if (useAgents.getState().entryLoads.get(key)?.error === null) return;
-  const load = { error: null };
+  let load: { error: null; preview?: ConversationPreview } = { error: null };
   useAgents.setState((s) => ({
     entryLoads: new Map(s.entryLoads).set(key, load),
   }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const entries = await Promise.race([
-      call(commands.agentEntries(task, subagent)),
+      readConversation(task, subagent, (preview) => {
+        if (useAgents.getState().entryLoads.get(key) !== load) return false;
+        load = { error: null, preview };
+        useAgents.setState((s) => ({ entryLoads: new Map(s.entryLoads).set(key, load) }));
+        return true;
+      }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(tx("Loading the conversation timed out. Try again."))), 35_000);
       }),
@@ -2112,14 +2215,17 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   const started = generation;
   const prompt = promptOf(task, composer);
   const clearPreview = previewSubmittedPrompt(task, prompt);
+  const taken = takeSubmittedComposer(task, composer);
   try {
     await call(commands.agentPrompt(task, prompt, now));
   } catch (error) {
     clearPreview?.();
+    taken.restore();
     throw error;
   }
+  if (generation !== started) return taken.restore();
+  taken.settle();
   submittedDrafts.set(task, { draft: composer, prompt });
-  clearSubmittedComposer(task, composer, started);
 }
 
 /** Moves the caret to the end of composer `key`. */

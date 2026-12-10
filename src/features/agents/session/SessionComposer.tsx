@@ -50,7 +50,14 @@ import {
   useAutomations,
   useAutomationsSync,
 } from "../automationsModel";
-import { canSend, emptyDraft, isPerModelOption, retryParts, type ComposerDraft } from "../composerModel";
+import {
+  canSend,
+  emptyDraft,
+  isPerModelOption,
+  queuedPromptText,
+  retryParts,
+  type ComposerDraft,
+} from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerIcon } from "../model";
@@ -598,7 +605,7 @@ export function SessionComposer({
   const configChange = useRef<{ loadingModel: boolean } | null>(null);
   const [configuring, setConfiguring] = useState<typeof configChange.current>(null);
   const addContextRef = useRef<HTMLButtonElement>(null);
-  const addAnchor: PickerAnchor = { button: addContextRef, placement: "top-start" };
+  const addAnchor: PickerAnchor = { button: addContextRef, placement: "bottom-start" };
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryRequest, setMemoryRequest] = useState<{ count: number; anchor: PickerAnchor } | null>(null);
@@ -977,7 +984,7 @@ export function SessionComposer({
             <ComposerContextMeter
               task={task}
               onOpenMemory={
-                task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "top-end" })
+                task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "bottom-end" })
               }
             />
             {showSubmitButton && (
@@ -985,7 +992,7 @@ export function SessionComposer({
                 label={submitLabel}
                 tooltip={submitTooltip}
                 pending={sending}
-                variant={busy && !effectiveNow ? "secondary" : "primary"}
+                variant={submitLabel === "Queue" ? "ghost" : "primary"}
                 disabled={submitDisabled}
                 onClick={() => {
                   if (stopPhase === "landed") return;
@@ -1076,10 +1083,16 @@ function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBac
 }
 
 function Queue({ task }: { task: AgentTask }) {
+  const project = useProject((s) => s.project);
+  const roots = {
+    root: task.cwd,
+    projectRoot: task.projectRoot ?? project?.root ?? task.cwd,
+    members: project?.workspace?.projects,
+  };
   return (
     <div className={styles.queue} aria-label={tx("Queued messages")}>
       {task.queue.map((q) => (
-        <QueueRow key={q.id} task={task.id} item={q} />
+        <QueueRow key={q.id} task={task.id} item={q} text={queuedPromptText(q.prompt, roots)} />
       ))}
     </div>
   );
@@ -1118,15 +1131,11 @@ function QueuedEditBanner({ taskId, hasStashed }: { taskId: string; hasStashed: 
   );
 }
 
-function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
-  const tx = useTx();
+function QueueRow({ task, item, text }: { task: string; item: AgentQueued; text: string }) {
   const [pending, setPending] = useState(false);
   const target = useAgents(
     (s) => s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider,
   );
-  const fileCount = item.prompt.files.length;
-  const imageCount = item.prompt.images.length;
-  const attachmentCount = fileCount + imageCount;
   async function run(action: (task: string, queued: string) => Promise<unknown>) {
     if (pending) return;
     setPending(true);
@@ -1143,20 +1152,9 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
   return (
     <div className={styles.queued}>
       <Icon name="pause" size={12} className={clsx(styles.muted, styles.queuedIcon)} />
-      <span className={styles.queuedBody}>
-        <span className={styles.queuedText} title={item.prompt.text}>
-          {target && <strong>{target} · </strong>}
-          {item.prompt.text || <T>Image</T>}
-        </span>
-        {attachmentCount > 0 && (
-          <span
-            className={styles.queuedAttachments}
-            aria-label={attachmentCount === 1 ? tx("1 attachment") : tx`${attachmentCount} attachments`}
-          >
-            <Icon name="paperclip" size={11} />
-            {attachmentCount}
-          </span>
-        )}
+      <span className={styles.queuedText} title={text || undefined}>
+        {target && <strong>{text ? `${target} · ` : target}</strong>}
+        {text || (!target && <T>Queued</T>)}
       </span>
       <span className={styles.queuedActions}>
         <IconButton icon="arrow-up" title="Send now" disabled={pending} onClick={() => void run(sendQueuedNow)} />

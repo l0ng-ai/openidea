@@ -98,6 +98,8 @@ pub struct NewMember {
     pub provider: Option<String>,
     /// The model's value; the agent's default when absent.
     pub model: Option<String>,
+    /// The thinking effort's value (`low`, `high`…); the agent's default when absent.
+    pub effort: Option<String>,
     pub workspace: SwarmWorkspace,
     /// Where it runs: [`LOCAL_HANDLE`], a machine's handle, or anywhere with room (`None`).
     pub machine: Option<String>,
@@ -115,6 +117,8 @@ pub struct SwarmMember {
     pub provider: String,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     #[serde(default)]
     pub workspace: SwarmWorkspace,
     #[serde(default)]
@@ -362,7 +366,7 @@ back to the author by name; the author fixes them.
 4. A member's `agent` and `model` default to yours, and it runs on this computer, or where there \
 is room when this one is full (`machine` \"auto\"): this computer, or another machine the user turned on for swarms. When the user names an \
 agent, a model or a machine for a piece (\"@codex\", \"on Sonnet\", \"@build-01\"), set `agent`, \
-`model` or `machine` on that member; `swarm{action:\"agents\"}` lists what you can use. A machine \
+`model`, `effort` or `machine` on that member; `swarm{action:\"agents\"}` lists what you can use. A machine \
 specified by the user must be respected. If starting there fails, report why and ask before changing machines. Each machine runs only so many members at once: the others wait for a free place and start by themselves.
 5. Use swarm{action:\"track\",items:[...]} to record the assignments. Give each outcome a stable id, a thread (workstream), an owner, title and state. Update these same ids on handoffs, reviews, blockers and verified completion. For blocked work, name the dependency in waitingOn if a member can unblock it; leave waitingOn empty when only the user or an external event can help. Tell the user in one or two lines who is doing what, then end your turn.
 
@@ -911,6 +915,7 @@ impl AgentManager {
                 task: None,
                 provider: req.provider.clone(),
                 model: None,
+                effort: None,
                 workspace: SwarmWorkspace::Shared,
                 owns: String::new(),
                 brief_seq: None,
@@ -1151,7 +1156,13 @@ impl AgentManager {
 
     /// The settings a new member starts with: its model, and the coordinator's approvals, so
     /// members work unattended exactly as far as the user let the coordinator.
-    fn member_config(&self, provider: &str, model: Option<&str>, coordinator: &AgentTask) -> Vec<AgentConfigChoice> {
+    fn member_config(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        coordinator: &AgentTask,
+    ) -> Vec<AgentConfigChoice> {
         let known = self.shared.known_config(provider);
         // Settings › Agents › Swarm may name the model members of this agent start with.
         let preset = self.swarm_settings().member_models.get(provider).cloned();
@@ -1165,6 +1176,14 @@ impl AgentManager {
             })
             .into_iter()
             .collect();
+        // Efforts are per model: look in the settings the chosen model brings.
+        let preset_effort = self.swarm_settings().member_efforts.get(provider).cloned();
+        if let Some(effort) = effort.or(preset_effort.as_deref()).map(str::trim).filter(|v| !v.is_empty())
+            && let Some(option) = self.shared.session_config(provider, &choices).iter().find(|o| is_effort_option(o))
+            && option.values.iter().any(|v| v.value == effort)
+        {
+            choices.push(AgentConfigChoice { id: option.id.clone(), value: effort.to_owned() });
+        }
         if provider == coordinator.provider {
             for option in coordinator.config.iter().filter(|o| crate::config::is_approval_option(o)) {
                 if let Some(value) = &option.current {
@@ -1221,6 +1240,7 @@ impl AgentManager {
                 task: None,
                 provider: provider.clone(),
                 model: m.model.clone(),
+                effort: m.effort.clone(),
                 workspace: m.workspace,
                 owns: m.owns.clone(),
                 brief_seq: None,
@@ -1318,7 +1338,8 @@ impl AgentManager {
         title: String,
         machine: Option<crate::machines::Machine>,
     ) -> IdeResult<AgentTask> {
-        let config = self.member_config(&member.provider, member.model.as_deref(), coordinator);
+        let config =
+            self.member_config(&member.provider, member.model.as_deref(), member.effort.as_deref(), coordinator);
         let in_worktree = adder.isolation == Isolation::Worktree;
         let root = coordinator.project_root.clone().map_or_else(|| self.shared.paths.project_root.clone(), |p| p.0);
         // Without Git every member shares the project's folder.
@@ -2018,10 +2039,11 @@ impl AgentManager {
                 branch.push_str(&format!(", on {label}"));
             }
             lines.push(format!(
-                "- {} ({}{}{}): {state}; read up to #{}, last post #{}",
+                "- {} ({}{}{}{}): {state}; read up to #{}, last post #{}",
                 m.name,
                 m.provider,
                 m.model.as_deref().map(|x| format!(" · {x}")).unwrap_or_default(),
+                m.effort.as_deref().map(|x| format!(" · effort {x}")).unwrap_or_default(),
                 branch,
                 m.read_seq,
                 m.post_seq
@@ -2048,7 +2070,15 @@ impl AgentManager {
                 .map(|o| o.values.iter().map(|v| v.value.clone()).collect())
                 .unwrap_or_default();
             let models = if models.is_empty() { String::new() } else { format!("; models: {}", models.join(", ")) };
-            lines.push(format!("- {} ({}){models}", p.id, p.name));
+            let efforts: Vec<String> = self
+                .shared
+                .session_config(&p.id, &[])
+                .iter()
+                .find(|o| is_effort_option(o))
+                .map(|o| o.values.iter().map(|v| v.value.clone()).collect())
+                .unwrap_or_default();
+            let efforts = if efforts.is_empty() { String::new() } else { format!("; efforts: {}", efforts.join(", ")) };
+            lines.push(format!("- {} ({}){models}{efforts}", p.id, p.name));
         }
         let settings = self.swarm_settings();
         let busy = self.busy_by_machine();
@@ -2166,11 +2196,15 @@ pub(crate) fn fill_branch(preface: &str, branch: Option<&str>) -> String {
     preface.replace(BRANCH_PLACEHOLDER, branch.unwrap_or("your branch"))
 }
 
+/// The option that sets how hard the agent thinks.
+fn is_effort_option(o: &crate::AgentConfigOption) -> bool {
+    o.category.as_deref() == Some("thought_level") || matches!(o.id.as_str(), "effort" | "reasoning_effort")
+}
+
 fn parse_members(args: &Value) -> IdeResult<Vec<NewMember>> {
-    let list = args
-        .get("members")
-        .and_then(Value::as_array)
-        .ok_or_else(|| IdeError::invalid("`members` is required: [{name, owns, brief, agent?, model?, workspace?}]"))?;
+    let list = args.get("members").and_then(Value::as_array).ok_or_else(|| {
+        IdeError::invalid("`members` is required: [{name, owns, brief, agent?, model?, effort?, workspace?}]")
+    })?;
     list.iter()
         .map(|m| {
             let s = |k: &str| m.get(k).and_then(Value::as_str).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
@@ -2188,6 +2222,7 @@ fn parse_members(args: &Value) -> IdeResult<Vec<NewMember>> {
                 brief: s("brief").unwrap_or_default(),
                 provider: s("agent").or_else(|| s("provider")),
                 model: s("model"),
+                effort: s("effort"),
                 workspace,
                 machine: s("machine"),
             })
@@ -2205,6 +2240,7 @@ pub fn tool_schemas() -> Vec<(&'static str, &'static str, Value, bool)> {
             "brief": { "type": "string", "description": "Everything the member knows about its job: what it owns, what it must not touch, the facts it needs, what done means and whom to tell" },
             "agent": { "type": "string", "description": "Agent id from swarm{action:\"agents\"}; your own agent when omitted" },
             "model": { "type": "string", "description": "Model for that agent; its default when omitted" },
+            "effort": { "type": "string", "description": "Thinking effort for that agent, such as low, medium, high; its default when omitted. Set it only when the user asks for one" },
             "workspace": { "type": "string", "enum": ["own", "shared", "scratch"], "description": "scratch: a private folder with no Git transfer for web research and tasks independent of the project; own: a worktree on its own branch (members who change files, the default); shared: the coordinator's folder (readers and reviewers)" },
             "machine": { "type": "string", "description": "Where it runs: this-computer, a machine from swarm{action:\"agents\"}, or auto (the default: this computer while it has room, else the machine with the most room)" }
         },
@@ -2279,6 +2315,7 @@ mod tests {
             task: Some(format!("task-{name}")),
             provider: "claude".into(),
             model: None,
+            effort: None,
             workspace: SwarmWorkspace::Own,
             owns: String::new(),
             brief_seq: None,
@@ -2407,7 +2444,7 @@ mod tests {
     fn members_parse_from_the_tool_arguments() {
         let args = json!({ "members": [
             { "name": "API", "brief": "build", "agent": "codex", "workspace": "worktree" },
-            { "name": "reviewer", "brief": "review", "workspace": "shared", "model": "opus" }
+            { "name": "reviewer", "brief": "review", "workspace": "shared", "model": "opus", "effort": "high" }
         ]});
         let members = parse_members(&args).unwrap();
         assert_eq!(members[0].name, "api");
@@ -2415,6 +2452,8 @@ mod tests {
         assert_eq!(members[0].workspace, SwarmWorkspace::Own);
         assert_eq!(members[1].workspace, SwarmWorkspace::Shared);
         assert_eq!(members[1].model.as_deref(), Some("opus"));
+        assert_eq!(members[1].effort.as_deref(), Some("high"));
+        assert_eq!(members[0].effort, None);
         assert!(parse_members(&json!({ "members": [{ "name": "a", "brief": "b", "workspace": "cloud" }] })).is_err());
     }
 

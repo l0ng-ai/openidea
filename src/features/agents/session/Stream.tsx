@@ -36,6 +36,7 @@ import { agentIcon, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
+import { AgentReply } from "../AgentReply";
 import { FindBar } from "./FindBar";
 import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry, UserMessage } from "./messages";
@@ -397,11 +398,17 @@ export function Stream({
   useSelectionBoundary(ref);
   const [openFolds] = useState(() => new Map<string, boolean>());
   const key = entriesKey(task.id, subagent?.id ?? null);
+  const preview = useAgents((s) => s.entryLoads.get(key)?.preview);
   const positions = useAgents.getState().scrollPositions;
   const position = useRef(positions.get(key) ?? { top: 0, stick: true });
   const restored = useRef(false);
   const pending = useAgents((s) => (subagent ? undefined : s.pendingPrompts.get(task.id)));
   const previousPending = useRef(pending);
+  useLayoutEffect(() => {
+    if (preview && !entries && visible && ref.current && position.current.stick) {
+      ref.current.scrollTop = ref.current.scrollHeight;
+    }
+  }, [preview, entries, visible]);
   const previousLength = useRef(entries?.length ?? 0);
   /** Scrolled away from the end: offer one click back to the latest message. */
   const [away, setAway] = useState(false);
@@ -1331,7 +1338,21 @@ export function Stream({
               </div>
             )}
             {entries === null ? (
-              !loadError && <Spinner />
+              !loadError &&
+              (preview?.length ? (
+                preview.map(({ user, text }, index) => (
+                  // oxlint-disable-next-line react/no-array-index-key -- a preview is a fixed snapshot and messages can repeat.
+                  <div key={index} className={styles.conversationRow} data-message>
+                    {user ? (
+                      <div className={styles.user}>{text}</div>
+                    ) : (
+                      <AgentReply text={text} cwd={task.cwd} actions={false} />
+                    )}
+                  </div>
+                ))
+              ) : (
+                <Spinner />
+              ))
             ) : entries.length === 0 && !busy && !loadError && !pending ? (
               <EmptyState title="No conversation history" />
             ) : (

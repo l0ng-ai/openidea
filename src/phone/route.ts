@@ -32,6 +32,11 @@ function runsOnPhone(cmd: string): boolean {
 }
 
 let served = new Set<string>();
+let activeSession: PhoneSession | undefined;
+
+export function phoneServes(command: string): boolean {
+  return served.has(command);
+}
 
 async function desktopInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<unknown> {
   const { json, channels } = encodeArgs(args);
@@ -41,15 +46,41 @@ async function desktopInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOpt
   return JSON.parse(result);
 }
 
+// Discovery can return megabytes on the same connection as the visible task list.
+const discoveryCommands = new Set(["find_files", "find_files_named", "run_configs", "vcs_branches", "vcs_remotes"]);
+
 /** Sends this window's commands to the desktop of `session` from now on. */
 export function routeToDesktop(session: PhoneSession) {
+  activeSession = session;
   served = new Set(session.commands);
+  let subscription: Promise<void> | undefined;
+  let projectVersion = 0;
   const route: InvokeRoute = (cmd, args, options) => {
     if (runsOnPhone(cmd)) return null;
     if (!served.has(cmd)) {
       return Promise.reject({ kind: "unavailable", message: tx`${cmd} is not available on the phone`, data: null });
     }
-    return desktopInvoke(cmd, args, options);
+    if (cmd === "open_project" || cmd === "close_project") {
+      projectVersion++;
+      subscription = undefined;
+    }
+    if (discoveryCommands.has(cmd)) {
+      const version = projectVersion;
+      // Project listeners all run synchronously. Let the subscription start even if its listener runs last.
+      return Promise.resolve().then(async () => {
+        await subscription;
+        if (version !== projectVersion || activeSession !== session)
+          throw { kind: "cancelled", message: "Project changed", data: null };
+        return desktopInvoke(cmd, args, options);
+      });
+    }
+    const request = desktopInvoke(cmd, args, options);
+    if (cmd === "agent_subscribe" || cmd === "agent_subscribe_mobile")
+      subscription = request.then(
+        () => {},
+        () => {},
+      );
+    return request;
   };
   // The phone's own backend only pairs and forwards: "this machine" is the desktop too.
   setInvokeRoute(route);

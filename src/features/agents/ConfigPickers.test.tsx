@@ -2,7 +2,13 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption } from "@/bindings";
 import { useI18n } from "@/platform/i18n";
-import { ConfigPickers, computeOverflowLayout, configPickerOptions, isLongModelList } from "./ConfigPickers";
+import {
+  ComposerConfigPickers,
+  ConfigPickers,
+  computeOverflowLayout,
+  configPickerOptions,
+  isLongModelList,
+} from "./ConfigPickers";
 import { useAgents } from "./store";
 
 beforeEach(() => {
@@ -653,7 +659,7 @@ describe("model settings", () => {
     expect(onChange).toHaveBeenLastCalledWith("model", "gpt-6-sol");
   });
 
-  it("shows compact subscription usage limits inside the model popup when reported", () => {
+  it("omits reported usage limits from the model popup", () => {
     useAgents.setState({
       limits: new Map([
         [
@@ -665,11 +671,20 @@ describe("model settings", () => {
         ],
       ]),
     });
-    render(<ConfigPickers config={copilotConfig()} provider="claude" onChange={vi.fn()} />);
+    render(
+      <ComposerConfigPickers
+        agentName="Claude Code"
+        agentPicker={() => null}
+        config={copilotConfig()}
+        provider="claude"
+        onChange={vi.fn()}
+        modelRefresh={{ refreshing: false, retryAtMs: null, error: null, onRefresh: vi.fn() }}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Model" }));
-    const limits = screen.getByLabelText("Usage limits");
-    expect(within(limits).getByText("42%")).toBeVisible();
-    expect(within(limits).getByText("85%")).toBeVisible();
+    const popup = within(screen.getByRole("dialog", { name: "Model" }));
+    expect(popup.queryByLabelText("Usage limits")).not.toBeInTheDocument();
+    expect(popup.getByRole("button", { name: "Refresh models" })).toBeEnabled();
   });
 
   it("treats Cursor context option id as Context Size in chip summary and popup", () => {

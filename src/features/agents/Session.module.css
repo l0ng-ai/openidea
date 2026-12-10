@@ -1391,14 +1391,9 @@
 .queuedIcon {
   flex: none;
 }
-.queuedBody {
+.queuedText {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
-}
-.queuedText {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1406,14 +1401,6 @@
   line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.queuedAttachments {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0-5);
-  color: var(--fg-muted);
-  font-size: var(--fs-tiny, 11px);
-  font-variant-numeric: tabular-nums;
 }
 .queuedActions {
   flex: none;
