@@ -65,7 +65,17 @@ import { executeAction } from "@/platform/actions";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { fileIconName } from "@/ui";
-import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
+import {
+  NO_SERVER,
+  debounce,
+  docOf,
+  isUnavailable,
+  lspDoc,
+  lspRequest,
+  reportLspError,
+  viaWorkingCopy,
+  workingCopyTarget,
+} from "./lsp";
 import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./positions";
 import { componentRegistration, tagNameAt } from "./vueComponentRegistration";
 import { revealJavaPackage } from "./javaPackageNavigation";
@@ -491,7 +501,9 @@ const latestGesture = new WeakMap<EditorView, number>();
 const pendingGestureHints = new WeakMap<EditorView, () => void>();
 let gestures = 0;
 
-export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number) {
+export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number): Promise<void> {
+  if (!docOf(view) && view.state.facet(workingCopyTarget))
+    return viaWorkingCopy(view, at ?? view.state.selection.main.head, (v) => gotoTargets(v, kind));
   // Navigating closes the hover popups (quick documentation, problems), as IntelliJ hides its
   // hints: a diff's popups live under `document.body` and would stay over the target's tab.
   if (hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips });
@@ -1957,6 +1969,26 @@ const highlightPlugin = ViewPlugin.fromClass(
     }
   },
 );
+
+/** ⌘/Ctrl-click in a revision pane (no document, so no link plugin): the same gesture as in an editor. */
+export function workingCopyNavigation(): Extension {
+  return EditorView.domEventHandlers({
+    mousedown(e, view) {
+      if (e.button !== 0 || isAddCaretGesture(e) || isRectangularSelectionGesture(e) || !isNavigationHoverGesture(e))
+        return false;
+      // The actions are enabled only once this pane has focus, so the click focuses it first.
+      if (!view.hasFocus) placeCaretAndFocus(view, e);
+      if (
+        dispatchMouseShortcut(e, () => placeCaretAndFocus(view, e) != null) ||
+        (isNavigationGesture(e) && navigateFromPointer(view, e))
+      ) {
+        e.preventDefault();
+        return true;
+      }
+      return false;
+    },
+  });
+}
 
 export function navigationExtension(): Extension {
   return [

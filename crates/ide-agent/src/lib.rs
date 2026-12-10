@@ -218,6 +218,10 @@ pub(crate) const WARNING_NOTIFICATION: &str = "_openidea/warning";
 const MAX_EMBED: u64 = 256 * 1024;
 /// How long a probe waits for the agent to answer `initialize`.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the session import waits for an ACP agent to start and list its sessions.
+const SESSION_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Pages of `session/list` read from one agent.
+const SESSION_LIST_PAGES: usize = 10;
 /// How long deleting a task waits for its agent to exit before removing the worktree.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// Change lists can each open several Git pipes; leave room for interactive VCS operations.
@@ -342,7 +346,11 @@ struct CopilotBinaryKey {
 
 type TaskRegistry = RwLock<HashMap<String, Arc<Task>>>;
 
+/// A [`AgentManager::providers`] listing in progress, which later callers wait for.
+type ProvidersFlight = Arc<(Mutex<Option<Vec<AgentProvider>>>, parking_lot::Condvar)>;
+
 struct Shared {
+    providers_flight: Mutex<Option<ProvidersFlight>>,
     paths: AgentPaths,
     runtime: tokio::runtime::Handle,
     connector: Connector,
@@ -376,6 +384,11 @@ struct Shared {
     providers: RwLock<Vec<provider::ProviderSpec>>,
     /// Last probe of each provider.
     probes: Mutex<HashMap<String, AgentProbe>>,
+    /// ACP agents that answered `initialize` without `session/list` + `session/load`: the session
+    /// import doesn't start them again.
+    no_session_list: Mutex<HashSet<String>>,
+    /// What the ACP agents listed last (`session/list`), which an import picks from.
+    listed_sessions: Mutex<Vec<ExternalSession>>,
     /// `type: "terminal"` login arguments reported during `initialize`, by provider id.
     terminal_auth_args: RwLock<HashMap<String, Vec<String>>>,
     /// Copilot CLI installs where `--headless` failed and fell back to `--acp`.
@@ -1257,6 +1270,7 @@ impl AgentManager {
         let known = paths.catalogs.store(&paths.models_file);
         let providers = RwLock::new(paths.provider_specs());
         let shared = Arc::new(Shared {
+            providers_flight: Mutex::new(None),
             paths,
             runtime,
             connector,
@@ -1285,6 +1299,8 @@ impl AgentManager {
             known,
             providers,
             probes: Mutex::new(HashMap::new()),
+            no_session_list: Mutex::default(),
+            listed_sessions: Mutex::default(),
             terminal_auth_args: RwLock::new(HashMap::new()),
             copilot_acp_fallback: Mutex::new(HashSet::new()),
             idle_release_ms: AtomicU64::new(IDLE_RELEASE.as_millis() as u64),
@@ -1436,7 +1452,47 @@ impl AgentManager {
     }
 
     /// The agents (custom ones re-read), whether each is installed, and what they offered last time.
+    /// Callers that ask while a listing runs share it: each one resolves every agent's
+    /// programs on `PATH`, and windows ask together (a project opening, a phone joining).
     pub fn providers(&self) -> Vec<AgentProvider> {
+        let (flight, leader) = {
+            let mut running = self.shared.providers_flight.lock();
+            match running.as_ref() {
+                Some(flight) => (flight.clone(), false),
+                None => {
+                    let flight: ProvidersFlight = Arc::default();
+                    *running = Some(flight.clone());
+                    (flight, true)
+                }
+            }
+        };
+        let (result, done) = &*flight;
+        if !leader {
+            let mut result = result.lock();
+            while result.is_none() {
+                done.wait(&mut result);
+            }
+            return result.clone().unwrap_or_default();
+        }
+        struct Finish<'a>(&'a Shared, &'a ProvidersFlight);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                let mut result = self.1.0.lock();
+                // A listing that panicked leaves the waiters an empty list rather than waiting forever.
+                result.get_or_insert_with(Vec::new);
+                self.1.1.notify_all();
+                drop(result);
+                self.0.providers_flight.lock().take();
+            }
+        }
+        let finish = Finish(&self.shared, &flight);
+        let providers = ide_core::process::with_lookup_cache(|| self.list_providers());
+        *result.lock() = Some(providers.clone());
+        drop(finish);
+        providers
+    }
+
+    fn list_providers(&self) -> Vec<AgentProvider> {
         let specs = self.shared.paths.provider_specs();
         {
             let mut prev = self.shared.providers.write();
@@ -1769,6 +1825,78 @@ impl AgentManager {
         out
     }
 
+    /// Sessions of this project that ACP agents list themselves (`session/list`) and can load
+    /// again (`session/load`), for the agents the transcript scanners of [`Self::external_sessions`]
+    /// don't cover; none a task holds yet. Starts each such agent for its listing.
+    pub async fn listed_sessions(&self) -> Vec<ExternalSession> {
+        let mut out = Vec::new();
+        for spec in self.session_list_agents() {
+            out.extend(self.list_agent_sessions(&spec).await);
+        }
+        let known = self.imported_session_ids();
+        out.retain(|s| !known.contains(&s.session_id));
+        self.shared.listed_sessions.lock().clone_from(&out);
+        out
+    }
+
+    /// The ACP agents [`Self::listed_sessions`] asks: installed, not covered by a transcript
+    /// scanner, and not known to lack `session/list`. One launched through a package runner
+    /// (`npx`, `uvx`) is asked only once this project used or probed it, so listing never
+    /// downloads an agent.
+    fn session_list_agents(&self) -> Vec<provider::ProviderSpec> {
+        let used: HashSet<String> = self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
+        let probed: HashSet<String> = self.shared.probes.lock().keys().cloned().collect();
+        let unsupported = self.shared.no_session_list.lock().clone();
+        self.shared
+            .providers
+            .read()
+            .iter()
+            .filter(|p| {
+                p.driver == provider::Driver::Acp
+                    && !RECORDED_SESSION_AGENTS.contains(&p.base_id())
+                    && !unsupported.contains(&p.id)
+                    && (used.contains(&p.id)
+                        || probed.contains(&p.id)
+                        || (!provider::is_unlisted(p)
+                            && !provider::uses_package_runner(&p.command)
+                            && provider::installed_with_env(p.executable(), &p.env)))
+            })
+            .cloned()
+            .collect()
+    }
+
+    async fn list_agent_sessions(&self, spec: &provider::ProviderSpec) -> Vec<ExternalSession> {
+        let root = self.shared.paths.project_root.clone();
+        let launch = {
+            let (spec, cwd) = (spec.clone(), root.clone());
+            match tokio::task::spawn_blocking(move || spec.resolve_for_launch(&cwd).prepare_node(&cwd)).await {
+                Ok(Ok(launch)) => launch,
+                _ => return Vec::new(),
+            }
+        };
+        let peer = match (self.shared.connector)(&launch, &root, Arc::new(ide_jsonrpc::NoopHandler), Box::new(|_| {})) {
+            Ok(peer) => peer,
+            Err(e) => {
+                tracing::debug!("listing {} sessions: {e}", spec.id);
+                return Vec::new();
+            }
+        };
+        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, &root)).await;
+        peer.kill();
+        match listed {
+            Ok(Ok(Some(sessions))) => sessions,
+            Ok(Ok(None)) => {
+                self.shared.no_session_list.lock().insert(spec.id.clone());
+                Vec::new()
+            }
+            Ok(Err(e)) => {
+                tracing::debug!("listing {} sessions: {e}", spec.id);
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// The files the CLI of `provider` (or of the built-in agent it is an instance of) keeps of
     /// `session`; none for agents whose sessions live elsewhere.
     fn agent_session_files(&self, provider: &str, session: &str, cwd: &Path) -> Vec<PathBuf> {
@@ -1788,18 +1916,25 @@ impl AgentManager {
 
     /// Imports an external session as a task, loading it in the background to show its history (#312).
     pub fn import_session(&self, provider: &str, session_id: &str) -> IdeResult<AgentTask> {
-        if !RECORDED_SESSION_AGENTS.contains(&provider) {
+        let listed = self.shared.listed_sessions.lock().iter().any(|s| s.provider == provider);
+        if !RECORDED_SESSION_AGENTS.contains(&provider) && !listed {
             return Err(IdeError::invalid(format!("cannot import {provider} sessions")));
         }
         let spec = self.shared.spec(provider).ok_or_else(|| IdeError::invalid(format!("unknown agent {provider}")))?;
         if self.imported_session_ids().contains(session_id) {
             return Err(IdeError::invalid("that session is already a task"));
         }
-        let found = self
-            .external_sessions()
-            .into_iter()
-            .find(|s| s.provider == provider && s.session_id == session_id)
-            .ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
+        let found = if listed {
+            self.shared
+                .listed_sessions
+                .lock()
+                .iter()
+                .find(|s| s.provider == provider && s.session_id == session_id)
+                .cloned()
+        } else {
+            self.external_sessions().into_iter().find(|s| s.provider == provider && s.session_id == session_id)
+        };
+        let found = found.ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
         let root = self.shared.paths.project_root.clone();
         let cwd = found.cwd.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| root.clone());
         let config = self.shared.known_config(&spec.id);
@@ -2263,9 +2398,6 @@ impl AgentManager {
             return Err(IdeError::invalid(format!(
                 "at most {MAX_BATCH_TARGETS} parallel attempts can be started at once"
             )));
-        }
-        if (req.targets.len() > 1 || req.judge.is_some()) && req.isolation != Isolation::Worktree {
-            return Err(IdeError::invalid("comparing multiple models requires worktree isolation in a Git repository"));
         }
         let mut prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
         prompt.target_config.clear();
@@ -9250,13 +9382,12 @@ async fn start_judge_task(
     let judge_label = judge_disambig.into_iter().next().map(|(l, _)| l).unwrap_or_else(|| spec.name.clone());
 
     let id = uuid::Uuid::new_v4().simple().to_string();
-    // The Judge only reads: it gets its own worktree at the shared base and never the checkout.
-    let Some(base_sha) =
-        first_task.base_commit.clone().filter(|_| first_task.isolation == Isolation::Worktree && git_enabled(shared))
-    else {
-        return Err(IdeError::invalid("a judge needs the attempts to run in worktrees of a Git repository"));
-    };
-    let (judge_cwd, judge_branch, judge_base, judge_base_commit) = {
+    // The Judge only reads: with worktree attempts it gets its own worktree at the shared base; with
+    // local attempts it reads the checkout they shared.
+    let worktree_base =
+        first_task.base_commit.clone().filter(|_| first_task.isolation == Isolation::Worktree && git_enabled(shared));
+    let judge_isolation = if worktree_base.is_some() { Isolation::Worktree } else { Isolation::Local };
+    let (judge_cwd, judge_branch, judge_base, judge_base_commit) = if let Some(base_sha) = worktree_base {
         let base_label = first_task.base.clone().unwrap_or_else(|| base_sha.clone());
         let dir = shared.paths.worktrees_dir.clone();
         let r = root.clone();
@@ -9277,6 +9408,8 @@ async fn start_judge_task(
         })
         .await?;
         (created.cwd, Some(created.branch), Some(created.base), Some(created.base_commit))
+    } else {
+        (first_task.cwd.0.clone(), None, first_task.base.clone(), first_task.base_commit.clone())
     };
 
     let mut mcp_overrides = target.mcp_overrides;
@@ -9291,7 +9424,7 @@ async fn start_judge_task(
         provider: spec.id.clone(),
         model: model_of(&config),
         status: AgentStatus::Starting,
-        isolation: Isolation::Worktree,
+        isolation: judge_isolation,
         cwd: IpcPath(judge_cwd),
         branch: judge_branch,
         base: judge_base,
@@ -9463,6 +9596,64 @@ async fn read_changes<T: Send + 'static>(
         f()
     })
     .await
+}
+
+/// The sessions `peer` lists for `root` (`session/list`, following its cursor), or `None` when
+/// the agent can't list sessions or load one again.
+async fn list_sessions(peer: &Peer, provider: &str, root: &Path) -> Result<Option<Vec<ExternalSession>>, RpcError> {
+    let reply = peer.request::<_, Value>("initialize", acp::initialize_params(&client_info()), None).await?;
+    let init = acp::Negotiated::from_initialize(&reply);
+    if !init.session("list") || !init.load_session() {
+        return Ok(None);
+    }
+    // Agents may match `cwd` as a string: pass the project root as it is spelled.
+    let cwd = root.to_string_lossy().into_owned();
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..SESSION_LIST_PAGES {
+        let mut params = json!({ "cwd": cwd });
+        if let Some(c) = &cursor {
+            params["cursor"] = json!(c);
+        }
+        let page = peer.request::<_, Value>("session/list", params, None).await?;
+        out.extend(
+            page.get("sessions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|s| listed_session(provider, root, s)),
+        );
+        cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(Some(out))
+}
+
+/// One `session/list` entry as an importable session, when it ran in `root` or below.
+fn listed_session(provider: &str, root: &Path, session: &Value) -> Option<ExternalSession> {
+    let session_id = session.get("sessionId").and_then(Value::as_str).filter(|id| !id.is_empty())?;
+    let cwd = session.get("cwd").and_then(Value::as_str);
+    if cwd.is_some_and(|cwd| !Path::new(cwd).starts_with(root)) {
+        return None;
+    }
+    let title =
+        session.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).unwrap_or(session_id);
+    let updated_ms = session
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .and_then(|t| automation::parse_iso_timestamp_ms(t).ok())
+        .unwrap_or(0.0);
+    Some(ExternalSession {
+        provider: provider.to_owned(),
+        session_id: session_id.to_owned(),
+        title: title.to_owned(),
+        cwd: cwd.map(str::to_owned),
+        updated_ms,
+        in_use: false,
+        forkable: false,
+    })
 }
 
 #[cfg(test)]

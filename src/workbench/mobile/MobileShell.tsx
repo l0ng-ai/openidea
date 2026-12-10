@@ -39,6 +39,7 @@ import {
   useMobileTabs,
   type TabSlot,
 } from "./tabs";
+import { startDeferredFeatures } from "./deferredFeatures";
 import styles from "./MobileShell.module.css";
 
 interface Tab {
@@ -266,12 +267,19 @@ export function MobileShell() {
   if (current && windows.has(current) && !visited.includes(current)) setVisited([...visited, current]);
 
   useEffect(() => installMobileShellFollow(), []);
+  const pinned = useMobileTabs((s) => s.tabs);
+  // Tool windows on the bar or on screen; More needs them all.
+  const wanted = [page, ...pinned].filter((t) => t.startsWith("tool:")).map((t) => t.slice("tool:".length));
+  const wantedKey = page === "more" ? null : wanted.join(" ");
+  useEffect(() => {
+    if (wantedKey === null) startDeferredFeatures();
+    else for (const id of wantedKey.split(" ").filter(Boolean)) startDeferredFeatures(id);
+  }, [wantedKey]);
 
   const titled = (id: string, fallback: string) => {
     const tw = windows.get(id);
     return tw ? toolWindowTitle(tw) : tx(fallback);
   };
-  const pinned = useMobileTabs((s) => s.tabs);
   const unavailable = useToolWindowAvailability((s) => s.unavailable);
   const usage = useMobileTabs((s) => s.usage);
   const destinations: Destination[] = [

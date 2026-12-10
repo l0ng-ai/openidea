@@ -33,6 +33,9 @@ pub struct ExternalSession {
     /// Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
     /// apps write the same session, so forking a copy is the safe choice.
     pub in_use: bool,
+    /// Forking copies its transcript into a new session; a session an ACP agent lists
+    /// (`session/list`) can only be imported.
+    pub forkable: bool,
 }
 
 /// Modification time of `path` in ms, else 0.
@@ -131,6 +134,7 @@ pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
                 cwd,
                 updated_ms: mtime(&path),
                 in_use: false,
+                forkable: true,
             });
         }
     }
@@ -202,6 +206,7 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
         cwd,
         updated_ms: mtime(path),
         in_use: false,
+        forkable: true,
     })
 }
 
@@ -476,6 +481,7 @@ pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
             cwd,
             updated_ms: if updated_ms > 0.0 { updated_ms } else { mtime(&path) },
             in_use: false,
+            forkable: true,
         });
     }
     // Files not in the index (older installs): streamed once each; `messages` is skipped
@@ -511,6 +517,7 @@ pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
             cwd,
             updated_ms: mtime(&path),
             in_use: false,
+            forkable: true,
         });
     }
     out
@@ -824,6 +831,7 @@ pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, root: &Path) -
                 cwd,
                 updated_ms: mtime(&events),
                 in_use: copilot_session_in_use(&dir),
+                forkable: true,
             };
             Some((session, cli_user_named))
         })

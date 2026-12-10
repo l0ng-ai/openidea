@@ -87,6 +87,48 @@ describe("in-place rename", () => {
     expect(commit).toHaveBeenCalledWith("bar");
     expect(inplaceRenameActive(view.state)).toBe(false);
   });
+
+  it("leaves the caret at the statement end after a postfix-style commit", () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "let foo = 1; foo + foo;",
+        extensions: [inplaceRenameExtension()],
+      }),
+    });
+    views.push(view);
+    startInplaceRename(view, {
+      primary: { from: 4, to: 7 },
+      others: [
+        { from: 13, to: 16 },
+        { from: 19, to: 22 },
+      ],
+      hint: "",
+      caretAfterCommit: true,
+      commit: vi.fn(),
+      dialog: vi.fn(),
+    });
+    type(view, 4, 7, "count");
+    endInplaceRename(view, "commit");
+    // The first statement's semicolon is at 11; the caret lands right after it.
+    expect(view.state.selection.main.head).toBe(12);
+  });
+
+  it("skips semicolons inside string literals when moving past the statement", () => {
+    const doc = 'let foo = f(";"); foo;';
+    const view = new EditorView({ state: EditorState.create({ doc, extensions: [inplaceRenameExtension()] }) });
+    views.push(view);
+    startInplaceRename(view, {
+      primary: { from: 4, to: 7 },
+      others: [{ from: 18, to: 21 }],
+      hint: "",
+      caretAfterCommit: true,
+      commit: vi.fn(),
+      dialog: vi.fn(),
+    });
+    type(view, 4, 7, "bar");
+    endInplaceRename(view, "commit");
+    expect(view.state.selection.main.head).toBe(view.state.doc.toString().indexOf("); ") + 2);
+  });
 });
 
 describe("in-place rename edits elsewhere", () => {

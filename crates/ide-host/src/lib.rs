@@ -393,8 +393,11 @@ impl Host {
         host.apply_added_jdks();
         host.apply_git_executable();
         // Before any project starts jdtls; the deleting itself can take a while.
-        let unused =
-            ide_sdk::jdtls_workspaces::take_unused(&host.local_data_dir, ide_sdk::jdtls_workspaces::UNUSED_FOR);
+        let unused = ide_sdk::jdtls_workspaces::take_unused(
+            &host.local_data_dir,
+            ide_sdk::jdtls_workspaces::UNUSED_FOR,
+            ide_sdk::jdtls_workspaces::MAX_KEPT,
+        );
         if !unused.is_empty() {
             std::thread::spawn(move || ide_sdk::jdtls_workspaces::remove(unused));
         }
@@ -924,6 +927,11 @@ impl Host {
     /// is fetched from public package registries the user's tools weren't pointed at.
     pub fn configured_registries_only(&self) -> bool {
         self.global_settings.effective().tool_downloads.configured_registries_only
+    }
+
+    /// Tools › Download sources.
+    pub fn tool_downloads(&self) -> ide_core::settings::ToolDownloadSettings {
+        self.global_settings.effective().tool_downloads.clone()
     }
 
     pub fn begin_project_request(&self, window: &str, id: RequestId) -> CancellationToken {
