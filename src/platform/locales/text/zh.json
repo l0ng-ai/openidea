@@ -5443,8 +5443,6 @@
   "Exit model comparison": "退出模型对比",
   "Run {length} Attempts": "运行 {length} 个方案",
   "one worktree per attempt": "每个方案使用独立工作树",
-  "Comparing models requires a Git repository so each attempt runs in its own worktree.": "对比模型需要 Git 仓库，以便每个方案在独立工作树中运行。",
-  "Choose New worktree to run multiple attempts in parallel.": "请选择新建工作树以并行运行多个方案。",
   "Accepted": "已采纳",
   "Open Attempt": "打开此方案会话",
   "View attempt changes": "查看此方案更改",

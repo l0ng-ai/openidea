@@ -2264,9 +2264,6 @@ impl AgentManager {
                 "at most {MAX_BATCH_TARGETS} parallel attempts can be started at once"
             )));
         }
-        if (req.targets.len() > 1 || req.judge.is_some()) && req.isolation != Isolation::Worktree {
-            return Err(IdeError::invalid("comparing multiple models requires worktree isolation in a Git repository"));
-        }
         let mut prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
         prompt.target_config.clear();
         prompt.target_provider = None;
@@ -9250,13 +9247,12 @@ async fn start_judge_task(
     let judge_label = judge_disambig.into_iter().next().map(|(l, _)| l).unwrap_or_else(|| spec.name.clone());
 
     let id = uuid::Uuid::new_v4().simple().to_string();
-    // The Judge only reads: it gets its own worktree at the shared base and never the checkout.
-    let Some(base_sha) =
-        first_task.base_commit.clone().filter(|_| first_task.isolation == Isolation::Worktree && git_enabled(shared))
-    else {
-        return Err(IdeError::invalid("a judge needs the attempts to run in worktrees of a Git repository"));
-    };
-    let (judge_cwd, judge_branch, judge_base, judge_base_commit) = {
+    // The Judge only reads: with worktree attempts it gets its own worktree at the shared base; with
+    // local attempts it reads the checkout they shared.
+    let worktree_base =
+        first_task.base_commit.clone().filter(|_| first_task.isolation == Isolation::Worktree && git_enabled(shared));
+    let judge_isolation = if worktree_base.is_some() { Isolation::Worktree } else { Isolation::Local };
+    let (judge_cwd, judge_branch, judge_base, judge_base_commit) = if let Some(base_sha) = worktree_base {
         let base_label = first_task.base.clone().unwrap_or_else(|| base_sha.clone());
         let dir = shared.paths.worktrees_dir.clone();
         let r = root.clone();
@@ -9277,6 +9273,8 @@ async fn start_judge_task(
         })
         .await?;
         (created.cwd, Some(created.branch), Some(created.base), Some(created.base_commit))
+    } else {
+        (first_task.cwd.0.clone(), None, first_task.base.clone(), first_task.base_commit.clone())
     };
 
     let mut mcp_overrides = target.mcp_overrides;
@@ -9291,7 +9289,7 @@ async fn start_judge_task(
         provider: spec.id.clone(),
         model: model_of(&config),
         status: AgentStatus::Starting,
-        isolation: Isolation::Worktree,
+        isolation: judge_isolation,
         cwd: IpcPath(judge_cwd),
         branch: judge_branch,
         base: judge_base,

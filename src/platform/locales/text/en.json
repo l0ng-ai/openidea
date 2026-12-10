@@ -4066,8 +4066,6 @@
   "Exit model comparison": "Exit model comparison",
   "Run {length} Attempts": "Run {length} Attempts",
   "one worktree per attempt": "one worktree per attempt",
-  "Comparing models requires a Git repository so each attempt runs in its own worktree.": "Comparing models requires a Git repository so each attempt runs in its own worktree.",
-  "Choose New worktree to run multiple attempts in parallel.": "Choose New worktree to run multiple attempts in parallel.",
   "Accepted": "Accepted",
   "Open Attempt": "Open Attempt",
   "View attempt changes": "View attempt changes",
