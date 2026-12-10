@@ -154,6 +154,18 @@ describe("Show Usages popup", () => {
     });
   });
 
+  it("Open in Find Window hands over the usages of the chosen file set", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useUsageFileSets.setState({ "/p": "test" });
+    useProjectRoots.setState({ root: "/p", detected: [{ path: "a.ts", kind: "test", detectedFrom: null }] });
+    open();
+    showUsageResults.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Open in Find Tool Window" }));
+    const sent = showUsageResults.mock.calls[0]![0] as { locations: { path: string }[]; classified: unknown[] };
+    expect(sent.locations.map((l) => l.path)).toEqual(["/p/a.ts", "/p/a.ts"]);
+    expect(sent.classified).toHaveLength(2);
+  });
+
   it("recalculates size from results instead of locking future popups to saved width", () => {
     localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 900, h: 720 }));
     try {
@@ -682,12 +694,16 @@ it("jumps to the only usage in the chosen file set and gives the no-usages hint 
   referenceResponse.mockResolvedValueOnce({ locations: [main, test], incomplete: null, librariesSkipped: true });
   await showUsagesPopup();
   expect(useUsagesPopup.getState().open).toBe(false);
-  expect(calls.slice(before)[0]).toBe("open /p/src/test/java/ATest.java:4");
+  expect(calls.slice(before)).toEqual([
+    "open /p/src/test/java/ATest.java:4",
+    "hint Only one usage in Project Test Files",
+  ]);
+  act(() => dismissUsagesPopup());
   before = calls.length;
   referenceResponse.mockResolvedValueOnce({ locations: [main], incomplete: null, librariesSkipped: true });
   await showUsagesPopup();
   expect(useUsagesPopup.getState().open).toBe(false);
-  expect(calls.slice(before)).toEqual([expect.stringContaining("hint No usages found in Project Files")]);
+  expect(calls.slice(before)).toEqual(["hint No usages found in Project Test Files"]);
 });
 
 it("discards a pending response after the current popup is dismissed", async () => {

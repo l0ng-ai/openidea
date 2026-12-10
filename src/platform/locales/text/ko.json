@@ -1466,6 +1466,8 @@
   "Older output is discarded": "이전 출력은 삭제됩니다",
   "Only in comments": "주석에서만",
   "Only one usage in Project Files": "프로젝트 파일에 사용 위치가 하나뿐입니다",
+  "Only one usage in Project Production Files": "프로젝트 프로덕션 파일에 사용 위치가 하나뿐입니다",
+  "Only one usage in Project Test Files": "프로젝트 테스트 파일에 사용 위치가 하나뿐입니다",
   "Open": "열기",
   "Open Diff": "Diff 열기",
   "Open File": "파일 열기",

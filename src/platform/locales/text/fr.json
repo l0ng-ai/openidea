@@ -1374,6 +1374,8 @@
   "Older output is discarded": "La sortie la plus ancienne est supprimée",
   "Only in comments": "Uniquement dans les commentaires",
   "Only one usage in Project Files": "Une seule utilisation dans les fichiers du projet",
+  "Only one usage in Project Production Files": "Une seule utilisation dans les fichiers de production du projet",
+  "Only one usage in Project Test Files": "Une seule utilisation dans les fichiers de test du projet",
   "Open": "Ouvrir",
   "Open Diff": "Ouvrir le diff",
   "Open File": "Ouvrir le fichier",

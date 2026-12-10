@@ -607,11 +607,12 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     const scope = searchedScope(libraries, librariesSkipped, widenable);
     popupTarget = { c, widenable: widenable || scope !== null, hintUntil: 0 };
     const fileSet = currentUsageFileSet(scope);
+    const roots = currentRoots();
     const inSet =
       fileSet === "all"
         ? groups
         : groups
-            .map((g) => ({ ...g, usages: filterUsageAccess(g.usages, ALL_ACCESS, fileSet, currentRoots()) }))
+            .map((g) => ({ ...g, usages: filterUsageAccess(g.usages, ALL_ACCESS, fileSet, roots) }))
             .filter((g) => g.usages.length > 0);
     const total = usageCount(inSet);
     if (shown || reopened || total > 1) {
@@ -622,12 +623,14 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     }
     if (early) useUsagesPopup.setState({ open: false, loading: false });
     // As in IDEA, the hint offers to widen the search, which Show Usages does while it shows.
-    const widen = scope === "project" && again !== "";
+    const widen = scope === "project" && again !== "" && fileSet === "all";
     if (widen) popupTarget.hintUntil = Date.now() + HINT_MS;
     // The count and scope, for tests: the hint is the whole answer.
     const counted: Record<string, string> = scope ? { usages: String(total), scope } : { usages: String(total) };
     if (!total) {
-      if (widen)
+      if (fileSet === "production") hint("No usages found in Project Production Files", "info", counted, c.view);
+      else if (fileSet === "test") hint("No usages found in Project Test Files", "info", counted, c.view);
+      else if (widen)
         hint(
           `No usages found in Project Files. Press ${again} again to search in 'Project and Libraries'`,
           "info",
@@ -644,7 +647,9 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     // IDEA jumps to the only usage and says so in the target editor.
     const u = inSet[0]!.usages[0]!;
     await openLocation(u.path, u.line, u.col);
-    if (widen)
+    if (fileSet === "production") hint("Only one usage in Project Production Files", "info", counted);
+    else if (fileSet === "test") hint("Only one usage in Project Test Files", "info", counted);
+    else if (widen)
       hint(
         `Only one usage in Project Files. Press ${again} again to search in 'Project and Libraries'`,
         "info",

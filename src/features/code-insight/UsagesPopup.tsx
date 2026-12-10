@@ -370,11 +370,20 @@ function UsagesPopupInner() {
   };
   const openInFindWindow = () => {
     close();
+    const handed =
+      fileSet === "all"
+        ? groups
+        : groups
+            .map((g) => ({
+              ...g,
+              usages: filterUsageAccess(g.usages, { read: true, write: true, imports: true }, fileSet, roots),
+            }))
+            .filter((g) => g.usages.length > 0);
     void showUsageResults({
       symbol,
       note,
-      locations: usageLocations(groups),
-      classified: groups.flatMap((g) =>
+      locations: usageLocations(handed),
+      classified: handed.flatMap((g) =>
         g.usages.map((u) => ({
           location: usageLocations([{ path: g.path, usages: [u] }])[0]!,
           kind: u.kind ?? "unknown",

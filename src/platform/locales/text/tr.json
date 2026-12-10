@@ -4112,6 +4112,8 @@
   "Older output is discarded": "Eski çıktı atılır",
   "Only in comments": "Yalnızca yorumlarda",
   "Only one usage in Project Files": "Proje Dosyalarında yalnızca bir kullanım var",
+  "Only one usage in Project Production Files": "Proje Üretim Dosyalarında yalnızca bir kullanım var",
+  "Only one usage in Project Test Files": "Proje Test Dosyalarında yalnızca bir kullanım var",
   "Open": "Aç",
   "Open Diff": "Farkı Aç",
   "Open File": "Dosya Aç",

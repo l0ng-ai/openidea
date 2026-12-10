@@ -1418,6 +1418,8 @@
   "Older output is discarded": "A saída mais antiga é descartada",
   "Only in comments": "Apenas em comentários",
   "Only one usage in Project Files": "Apenas um uso nos arquivos do projeto",
+  "Only one usage in Project Production Files": "Apenas um uso nos arquivos de produção do projeto",
+  "Only one usage in Project Test Files": "Apenas um uso nos arquivos de teste do projeto",
   "Open": "Abrir",
   "Open Diff": "Abrir diff",
   "Open File": "Abrir arquivo",

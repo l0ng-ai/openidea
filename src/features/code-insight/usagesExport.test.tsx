@@ -246,6 +246,7 @@ describe("scope row", () => {
         { path: "/p/src/main/java/A.java", usages: [usage("/p/src/main/java/A.java", 1, "total()")] },
         { path: "/p/src/test/java/ATest.java", usages: [usage("/p/src/test/java/ATest.java", 2, "total()")] },
       ],
+      rerun: () => {},
       ...over,
     });
   const choose = (name: string) => {
@@ -281,6 +282,19 @@ describe("scope row", () => {
     choose("Project Test Files");
     expect(searchProject).toHaveBeenCalledTimes(1);
     expect(useUsageFileSets.getState()).toEqual({ "/p": "test" });
+    view.unmount();
+  });
+
+  it("does not limit or label result-only searches such as Safe Delete's usages", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({ root: "/p", detected: [...roots] });
+    useUsageFileSets.setState({ "/p": "production" });
+    show(scoped({ rerun: null, scope: undefined }));
+    const view = render(<UsagesView />);
+    expect(screen.queryByRole("button", { name: "Scope" })).toBeNull();
+    expect(files()).toHaveLength(2);
+    expect(canExportUsages()).toBe(true);
+    expect(usagesReportText(scoped({ rerun: null }), "/p", ALL, new Set())).toContain("ATest.java");
     view.unmount();
   });
 

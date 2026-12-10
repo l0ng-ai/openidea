@@ -186,13 +186,16 @@ function exportedGroups(
     .filter((g) => g.usages.length > 0);
 }
 
+/** The file set a search is limited to; result-only searches (Safe Delete's usages) have none. */
+const setOf = (search: UsageSearch) => (search.rerun === null ? "all" : currentUsageFileSet(search.scope));
+
 /** Export to Text File: the tree as shown (access filter applied), indented four spaces a level, without excluded usages. */
 export function usagesReportText(
   search: UsageSearch,
   root: string,
   options: UsageAccessOptions,
   excluded: ReadonlySet<string>,
-  fileSet: ProjectFileSet = currentUsageFileSet(search.scope),
+  fileSet: ProjectFileSet = setOf(search),
   roots: readonly RootFolder[] = currentRoots(),
 ): string {
   const files = exportedGroups(search.groups, options, fileSet, roots, excluded);
@@ -219,13 +222,8 @@ export function canExportUsages(): boolean {
   return (
     !!search &&
     !search.loading &&
-    exportedGroups(
-      search.groups,
-      useUsageAccessOptions.getState(),
-      currentUsageFileSet(search.scope),
-      currentRoots(),
-      excludedIn(search),
-    ).length > 0
+    exportedGroups(search.groups, useUsageAccessOptions.getState(), setOf(search), currentRoots(), excludedIn(search))
+      .length > 0
   );
 }
 
@@ -270,7 +268,8 @@ export function UsagesView() {
     keys: new Set(),
   });
   const accessOptions = useUsageAccessOptions();
-  const fileSet = useUsageFileSet(search?.scope);
+  const storedSet = useUsageFileSet(search?.scope);
+  const fileSet = search?.rerun === null ? "all" : storedSet;
   const effectiveRoots = useEffectiveRoots();
   const allUsages = useMemo(() => search?.groups.flatMap((g) => g.usages) ?? [], [search?.groups]);
   const files = useMemo<Node[]>(
@@ -415,7 +414,7 @@ export function UsagesView() {
         />
       </div>
       <div className={styles.body} onKeyDown={onKeyDown}>
-        {!search.error && (
+        {!search.error && search.rerun !== null && (
           <div className={styles.summary}>
             <label htmlFor="usages-scope">
               <T>Scope</T>
