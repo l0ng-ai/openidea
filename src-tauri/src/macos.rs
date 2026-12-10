@@ -75,6 +75,18 @@ fn on_main<R: Send + 'static>(window: &WebviewWindow, f: impl FnOnce() -> R + Se
     rx.recv().map_err(|_| tauri::Error::FailedToReceiveMessage)
 }
 
+/// Starts macOS Dictation in `window`'s focused text field: the Edit menu's Start Dictation,
+/// sent to the key window's first responder (the web view, which hands the text to the page).
+pub fn start_dictation(window: &WebviewWindow) -> IdeResult<()> {
+    let handled = on_main(window, || {
+        let mtm = MainThreadMarker::new().expect("AppKit main thread");
+        // SAFETY: `startDictation:` takes a sender, and nil is accepted for it.
+        unsafe { NSApplication::sharedApplication(mtm).sendAction_to_from(sel!(startDictation:), None, None) }
+    })
+    .map_err(|e| IdeError::internal(e.to_string()))?;
+    if handled { Ok(()) } else { Err(IdeError::unavailable("no text field accepts dictation")) }
+}
+
 /// Project tabs are native window tabs, so a group shares one frame and enters full screen as one
 /// window, with the system's window buttons on whichever tab is shown. The tab bar is the page's
 /// own; AppKit's is hidden, and windows never join a tab group on their own.

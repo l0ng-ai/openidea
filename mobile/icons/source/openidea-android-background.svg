@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><defs><linearGradient id="tile" x2="85%" y2="100%">
+      <stop stop-color="#2c396d"/>
+      <stop offset=".48" stop-color="#141839"/>
+      <stop offset=".78" stop-color="#0f1339"/>
+      <stop offset="1" stop-color="#191948"/>
+    </linearGradient></defs><rect width="512" height="512" fill="url(#tile)"/></svg>

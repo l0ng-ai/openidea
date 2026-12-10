@@ -76,9 +76,10 @@
   flex: 1;
   min-height: 0;
 }
-/* Long repository lists shrink before the branch name. */
+/* Long repository lists shrink before the branch name. The factor keeps the name's share of the
+   shrinking under a layout unit, as in the plugin views: a fraction of a pixel ends it with an ellipsis. */
 .mergedBranchTree {
-  --tree-detail-flex-shrink: 1000;
+  --tree-detail-flex-shrink: 1000000000;
 }
 .branchRepos {
   margin-left: var(--space-1-5);
@@ -900,6 +901,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-secondary);
+}
+.colRepository > .repositoryColor {
+  margin-left: 0;
+  vertical-align: -1px;
+}
+/* The Tree's 16px icon is followed by a 2px gap. */
+.branchTree .repositoryColor {
+  margin-right: 5px;
 }
 .shallowHistory {
   display: flex;

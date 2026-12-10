@@ -140,7 +140,6 @@
   min-width: 3ch;
   text-align: end;
 }
-/* Pin and Archive appear in place of the age while the pointer is on the row. */
 .rowActions {
   display: none;
   flex: none;
@@ -172,7 +171,7 @@
   display: grid;
   place-items: center;
 }
-/* Only the timestamp and pin share this slot. Other actions appear on the title side. */
+/* Reserve the same trailing slot for the timestamp and Archive. */
 .rowEnd {
   width: max(var(--task-age-width), var(--h-control-small));
   font-size: var(--fs-small);
@@ -183,8 +182,8 @@
   margin: 0;
   padding: 0;
 }
-.row:hover .rowEnd .age,
-.rowTail:focus-within .age {
+.row:hover .rowEnd .rowActions + .age,
+.rowTail:focus-within .rowEnd .rowActions + .age {
   display: none;
 }
 .rowTail:focus-within .rowActions:not(:empty) {

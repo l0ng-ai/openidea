@@ -356,6 +356,7 @@ pub fn completion_item(conv: &Conv, path: &Path, item: lsp::CompletionItem, serv
         command: None,
         data: None,
         server,
+        distance: None,
     };
     overlay_completion(conv, path, &mut out, item, true);
     out
@@ -872,6 +873,7 @@ pub fn document_symbols(conv: &Conv, path: &Path, r: lsp::DocumentSymbolResponse
                         visibility: None,
                         implements: None,
                         self_type: None,
+                        flavor: None,
                     }
                 })
                 .collect();
@@ -893,6 +895,7 @@ fn document_symbol(conv: &Conv, path: &Path, s: lsp::DocumentSymbol) -> OutlineI
         visibility: None,
         implements: None,
         self_type: None,
+        flavor: None,
     }
 }
 

@@ -32,7 +32,105 @@ pub(crate) fn status(r: &Repo) -> IdeResult<Vec<FileStatus>> {
             cli_status(r, &ignored)
         })?
     };
-    Ok(collect(r, &ignored, map, conflicts))
+    Ok(drop_line_ending_only(r, collect(r, &ignored, map, conflicts)))
+}
+
+/// Drops working-tree entries whose only difference from the index is the line endings: their
+/// size changed, so `git status` lists them, while `git diff` is empty and `git add` leaves the
+/// index untouched, because the clean conversion writes the same text back. The Commit view
+/// would offer a change that commits nothing (#9342).
+///
+/// A candidate is a modified file with a CR in it whose text, with CRLF read as LF, is the
+/// index's blob; only those are put to one `git diff --numstat`, which applies the repository's
+/// attributes and filters to decide. Without a candidate (the usual case, even with many edits)
+/// no process runs. Restricted Mode skips the check, as the comparison runs the clean filters.
+fn drop_line_ending_only(r: &Repo, rows: Vec<FileStatus>) -> Vec<FileStatus> {
+    if !crate::execution_allowed() {
+        return rows;
+    }
+    let candidates = line_ending_candidates(r, &rows);
+    if candidates.is_empty() {
+        return rows;
+    }
+    let mut args = vec![
+        // The comparison must not refresh and write the index: that write is not ours to the
+        // watcher and would schedule another refresh (#4792).
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "--literal-pathspecs",
+        "diff",
+        "--numstat",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=all",
+        "--",
+    ];
+    args.extend(candidates.iter().map(String::as_str));
+    let out = match crate::cli::run_raw_env(r.root(), &args, None, &read_only()) {
+        Ok(out) if out.code == Some(0) => out,
+        _ => return rows,
+    };
+    let differs: HashSet<String> = out
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|record| {
+            let text = std::str::from_utf8(record).ok()?;
+            let mut fields = text.splitn(3, '\t');
+            fields.next()?;
+            fields.next()?;
+            fields.next().map(str::to_owned)
+        })
+        .collect();
+    rows.into_iter()
+        .filter_map(|mut row| {
+            if !candidates.contains(&row.rel_path) || differs.contains(&row.rel_path) {
+                return Some(row);
+            }
+            // A partially staged file keeps its staged side; only the worktree side goes.
+            row.unstaged = None;
+            row.staged.is_some().then_some(row)
+        })
+        .collect()
+}
+
+/// The worktree-modified rows whose file, with CRLF read as LF, hashes to the index entry's blob.
+fn line_ending_candidates(r: &Repo, rows: &[FileStatus]) -> HashSet<String> {
+    let modified: Vec<&FileStatus> = rows.iter().filter(|f| f.unstaged == Some(ChangeKind::Modified)).collect();
+    if modified.is_empty() {
+        return HashSet::new();
+    }
+    let Ok(repo) = r.gix() else { return HashSet::new() };
+    let Ok(index) = repo.index_or_empty() else { return HashSet::new() };
+    modified
+        .into_iter()
+        .filter(|row| {
+            let Some(entry) = index.entry_by_path_and_stage(
+                gix::bstr::BStr::new(row.rel_path.as_bytes()),
+                gix::index::entry::Stage::Unconflicted,
+            ) else {
+                return false;
+            };
+            if !matches!(entry.mode, gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE) {
+                return false;
+            }
+            let Ok(bytes) = std::fs::read(r.root().join(&row.rel_path)) else { return false };
+            if !bytes.contains(&b'\r') {
+                return false;
+            }
+            let mut text = Vec::with_capacity(bytes.len());
+            let mut iter = bytes.iter().peekable();
+            while let Some(&byte) = iter.next() {
+                if byte == b'\r' && iter.peek() == Some(&&b'\n') {
+                    continue;
+                }
+                text.push(byte);
+            }
+            gix::objs::compute_hash(entry.id.kind(), gix::objs::Kind::Blob, &text).is_ok_and(|id| id == entry.id)
+        })
+        .map(|row| row.rel_path.clone())
+        .collect()
 }
 
 /// Git-ignored working-tree entries, with ignored directories reported as one entry each.
@@ -86,7 +184,7 @@ pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStat
     // in-process pathspec matched nothing for a plain relative path here, and a silent empty
     // answer is worse than the ~40 ms a `git` process costs on Windows.
     let (map, conflicts) = cli_status_paths(r, &ignored, &patterns)?;
-    Ok(collect(r, &ignored, map, conflicts))
+    Ok(drop_line_ending_only(r, collect(r, &ignored, map, conflicts)))
 }
 
 fn collect(
@@ -722,5 +820,46 @@ mod tests {
         repo.set_execution_allowed(true);
         repo.status_paths(&paths).unwrap();
         assert!(marker.exists(), "control: git status did not run the filter");
+    }
+
+    /// #9342: a worktree file whose text differs from the index only in line endings is listed by
+    /// `git status` (its size changed) while `git add` commits nothing, so the Commit view must not
+    /// offer it. A real edit next to it stays listed.
+    #[test]
+    fn a_line_ending_only_change_is_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        git(dir, &["config", "core.autocrlf", "false"]);
+        std::fs::write(dir.join(".gitattributes"), "*.js text eol=lf\n").unwrap();
+        std::fs::write(dir.join("crlf.js"), "const a = 1;\nexport default a;\n").unwrap();
+        std::fs::write(dir.join("raw.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("edited.js"), "const b = 1;\nexport default b;\n").unwrap();
+        commit_all(dir, "base");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        // Same text, CRLF on disk, next to a real edit under the same attribute.
+        std::fs::write(dir.join("crlf.js"), "const a = 1;\r\nexport default a;\r\n").unwrap();
+        std::fs::write(dir.join("edited.js"), "const b = 2;\r\nexport default b;\r\n").unwrap();
+        // No `text` attribute: `git add` would store the CRLF, so this is a real change.
+        std::fs::write(dir.join("raw.txt"), "one\r\ntwo\r\n").unwrap();
+
+        let repo = Repo::discover(dir).unwrap().expect("repository found");
+        repo.set_execution_allowed(true);
+        let listed: Vec<String> = repo.status().unwrap().into_iter().map(|f| f.rel_path).collect();
+        assert_eq!(listed, ["edited.js", "raw.txt"], "the real edits are listed");
+        let scoped: Vec<String> =
+            repo.status_paths(&[repo.root().join("crlf.js")]).unwrap().into_iter().map(|f| f.rel_path).collect();
+        assert!(scoped.is_empty(), "the scoped read agrees");
+        // Control: the line-ending-only file really would commit nothing.
+        git(dir, &["add", "crlf.js"]);
+        let after = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "core.autocrlf=false", "status", "--porcelain", "--", "crlf.js"])
+            .output()
+            .unwrap();
+        assert!(after.stdout.is_empty(), "git add changed nothing: {}", String::from_utf8_lossy(&after.stdout));
     }
 }

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Builds the repository's plugins: Rust code into WebAssembly components
+# Builds the repository's plugin fixtures (crates/ide-plugin/tests/fixtures/)
+# or any plugin folder: Rust code into WebAssembly components
 # (wasm32-wasip2 emits a component directly; no cargo-component / wasm-tools),
 # and web pages (`web-src/`, a Vite project) into `web/`.
 #
-#   plugins/build.sh                 # every plugin with code or a web page
-#   plugins/build.sh official/csv-editor  # one plugin (a path under plugins/, or any path)
+#   plugins/build.sh                 # every fixture with code or a web page
+#   plugins/build.sh crates/ide-plugin/tests/fixtures/hello  # one plugin (any path)
 #   plugins/build.sh --check [...]   # change nothing tracked; fail if a checked-in
 #                                    # component is stale or a plugin doesn't build (CI)
 #
@@ -131,7 +132,7 @@ if [ $# -gt 0 ]; then
   done
 else
   # Every component (plugin.toml + Cargo.toml) and web page (plugin.toml + web-src/).
-  for manifest in "$here"/official/*/plugin.toml "$repo"/crates/ide-plugin/tests/fixtures/*/plugin.toml; do
+  for manifest in "$repo"/crates/ide-plugin/tests/fixtures/*/plugin.toml; do
     dir="$(dirname "$manifest")"
     if [ -f "$dir/Cargo.toml" ] || [ -f "$dir/web-src/package.json" ]; then build "$dir"; fi
   done

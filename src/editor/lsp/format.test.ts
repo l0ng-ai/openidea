@@ -14,9 +14,10 @@ import {
 import { indentExtension } from "@/editor/core/cm/setup";
 import { commands, IpcError } from "@/platform/ipc";
 import type { TextEdit } from "@/bindings";
-import { dedentsToColumnZero, formatDocument, formatOptionsOf, formattedLines } from "./format";
+import { dedentsToColumnZero, formatAsFile, formatDocument, formatOptionsOf, formattedLines } from "./format";
 import { formatsOnSave, registerFormatOnSave, ruffFixesOnSave } from "./actions";
 import * as lsp from "./lsp";
+import { setInvokeRoute } from "@/platform/tauriCore";
 
 const ruffFix = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", async (original) => {
@@ -450,5 +451,49 @@ describe("a document edited while the formatter runs", () => {
       await Promise.allSettled([pending]);
       view.destroy();
     }
+  });
+});
+
+describe("Reformat Code in a view shown as a file (a merge result)", () => {
+  const text = "class A {\nint x;\n}\n";
+  const edit: TextEdit = {
+    range: { start: { line: 1, col: 0 }, end: { line: 1, col: 0 } },
+    new_text: "    ",
+  };
+  const viewOf = (extensions: Parameters<typeof EditorState.create>[0] = {}) =>
+    new EditorView({ state: EditorState.create({ doc: text, ...extensions }) });
+
+  // Requests are sent as in the app (the commands themselves are mocked).
+  beforeEach(() => setInvokeRoute(() => null));
+  afterEach(() => {
+    setInvokeRoute(null);
+    vi.restoreAllMocks();
+  });
+
+  it("formats the text as a snapshot of that file", async () => {
+    const formatText = vi.spyOn(commands, "lspFormatText").mockResolvedValue({ status: "ok", data: [edit] });
+    const view = viewOf({ extensions: formatAsFile.of("/p/A.java") });
+    const result = await formatDocument(view, { explicit: true });
+    expect(formatText).toHaveBeenCalledWith("/p/A.java", text, expect.objectContaining({ insertSpaces: true }));
+    expect(result.applied).toBe(true);
+    expect(view.state.doc.toString()).toBe("class A {\n    int x;\n}\n");
+    view.destroy();
+  });
+
+  it("keeps only the edits in the selection", async () => {
+    vi.spyOn(commands, "lspFormatText").mockResolvedValue({ status: "ok", data: [edit] });
+    const view = viewOf({ extensions: formatAsFile.of("/p/A.java"), selection: { anchor: 0, head: 5 } });
+    expect((await formatDocument(view, { explicit: true })).applied).toBe(false);
+    expect(view.state.doc.toString()).toBe(text);
+    view.destroy();
+  });
+
+  it("leaves a read-only view and a view of no file alone", async () => {
+    const formatText = vi.spyOn(commands, "lspFormatText");
+    const views = [viewOf({ extensions: [formatAsFile.of("/p/A.java"), EditorState.readOnly.of(true)] }), viewOf()];
+    const results = await Promise.all(views.map((view) => formatDocument(view, { explicit: true })));
+    expect(results.map((r) => r.applied)).toEqual([false, false]);
+    views.forEach((view) => view.destroy());
+    expect(formatText).not.toHaveBeenCalled();
   });
 });

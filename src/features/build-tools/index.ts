@@ -35,6 +35,7 @@ import {
   gradleChildren,
   gradleRoots,
   mavenChildren,
+  mavenGoalConfig,
   mavenRoots,
   mavenPomAtPath,
   gradleProjectKey,
@@ -42,6 +43,7 @@ import {
 import {
   ANALYZER_KIND,
   addProjects,
+  createRunConfig,
   importModuleFromExistingSources,
   linkedByUser,
   linkGradleProjects,
@@ -56,6 +58,7 @@ import {
   noteIdeSave,
   openAnalyzer,
   resetBuild,
+  runConfig,
   setExpanded,
   setCurrentProject,
   generateSources,
@@ -426,6 +429,49 @@ export function activate(): () => void {
         when: MAVEN_WHEN,
         keywords: ["maven", "mvn", "goal", "run anything"],
         run: () => openExecute("maven"),
+      },
+      {
+        id: "maven.pluginRun",
+        title: "Run Plugin Maven Goal",
+        category: "Maven",
+        hidden: true,
+        when: MAVEN_WHEN,
+        run: async ({ arg }) => {
+          const req = arg as {
+            pom?: unknown;
+            goals?: unknown;
+            debug?: unknown;
+            name?: unknown;
+            saveConfiguration?: unknown;
+          } | null;
+          if (!req || typeof req.pom !== "string" || !Array.isArray(req.goals)) {
+            throw new Error("Invalid Maven run request");
+          }
+          const goals = req.goals.filter((g): g is string => typeof g === "string" && g.trim().length > 0);
+          if (!goals.length) throw new Error("Maven goals must not be empty");
+          const { model, settings } = useBuild.getState();
+          const maven = model?.maven;
+          const normPom = (p: string) =>
+            p
+              .replace(/\\/g, "/")
+              .replace(/^(\.\/)+/, "")
+              .replace(/\/+$/, "");
+          const wantedPom = normPom(req.pom);
+          const fallbackRoot = useProject.getState().project?.root ?? "";
+          const project = maven?.projects.find((p) => {
+            if (normPom(p.pom) === wantedPom) return true;
+            const base = normPom(p.projectRoot ?? fallbackRoot);
+            return Boolean(base && normPom(`${base}/${p.pom}`) === wantedPom);
+          });
+          if (!maven || !project) throw new Error(`Maven module not found: ${req.pom}`);
+          const config = mavenGoalConfig(project, goals, maven, settings.maven);
+          if (typeof req.name === "string" && req.name.trim()) config.name = req.name.trim();
+          if (req.saveConfiguration === true) {
+            await createRunConfig(config);
+          } else {
+            runConfig(config, req.debug === true ? "debug" : "run");
+          }
+        },
       },
       {
         id: "maven.analyzeDependencies",

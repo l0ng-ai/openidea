@@ -206,6 +206,19 @@ impl StructureService {
         }
     }
 
+    /// Every local declaration visible at `pos`, nearest scope first.
+    ///
+    /// Completion ranks candidates by how near their declaration is; `locals` answers for one
+    /// identifier the document already holds, so it cannot serve names not yet typed.
+    pub fn scope_declarations(
+        &self,
+        snap: &Snapshot,
+        pos: Pos,
+        cancel: &CancellationToken,
+    ) -> StructureResult<Vec<LocalSymbol>> {
+        self.run(snap, cancel, |cx| locals::scope_declarations(cx, pos))
+    }
+
     /// Scope analysis for the identifier at `pos` (`locals.scm`).
     pub fn locals(&self, snap: &Snapshot, pos: Pos, cancel: &CancellationToken) -> StructureResult<Locals> {
         let byte = Lines::new(snap.text).byte(pos);

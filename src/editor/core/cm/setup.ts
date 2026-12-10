@@ -3,6 +3,7 @@
  * parts that change at runtime (language, settings, contributions).
  */
 import { Compartment, EditorState, Facet, Prec, type StateEffect, type Extension, type Range } from "@codemirror/state";
+import { touchReadMode } from "./touchReadMode";
 import {
   Decoration,
   EditorView,
@@ -239,6 +240,9 @@ function renderMatch(match: MatchResult, state: EditorState): readonly Range<Dec
   return out;
 }
 
+/** Matching-bracket highlight alone, for panes that lack the editor's scope preview (VCS viewers). */
+export const braceMatching: Extension = bracketMatching({ renderMatch });
+
 export function heavyExtension(
   docLength: number,
   settings?: EditorSettings,
@@ -248,7 +252,7 @@ export function heavyExtension(
   const prefs = prefsOf(settings);
   const appearance = effectiveAppearance(prefs, settings?.showWhitespace, appearanceOverride);
   return [
-    prefs.codeEditing.highlightBraces ? [bracketMatching({ renderMatch }), scopeContext] : [],
+    prefs.codeEditing.highlightBraces ? [braceMatching, scopeContext] : [],
     appearance.indentGuides
       ? prefs.appearance.rainbowIndentGuides
         ? prefs.appearance.rainbowIndentGuidesFill
@@ -463,6 +467,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     compartments.comments.of(commentTokens(o.info, o.ctx.language)),
     compartments.indent.of(indentExtension(o.indent ?? effectiveIndent(o.settings, o.info), o.formatIndent)),
     compartments.readOnly.of(readOnlyExtension(o.ctx.readOnly)),
+    touchReadMode,
     compartments.wrap.of(wrapExtension(o.settings, o.ctx.path, o.wrapOverride)),
     compartments.sticky.of(stickyExtension(o.settings, o.ctx.language)),
     compartments.heavy.of(heavyExtension(o.docLength, o.settings)),

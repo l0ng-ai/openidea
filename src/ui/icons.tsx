@@ -82,6 +82,7 @@ const ICONS = {
   "folder-source": "nodes/sourceRoot",
   "folder-test": "nodes/testRoot",
   "folder-resources": "nodes/resourcesRoot",
+  "folder-web": "openidea/nodes/webRoot",
   "folder-test-resources": "openidea/nodes/testResourcesRoot",
   "folder-excluded": "nodes/excludeRoot",
   "folder-library": "nodes/libraryFolder",
@@ -99,6 +100,11 @@ const ICONS = {
   "runnable-mark": "nodes/runnableMark",
   "symlink-mark": "nodes/symlink",
   "kotlin-object": "kotlin/objectKotlin",
+  "kotlin-class": "kotlin/classKotlin",
+  "kotlin-class-abstract": "kotlin/abstractClassKotlin",
+  "kotlin-interface": "kotlin/interfaceKotlin",
+  "kotlin-enum": "kotlin/enumKotlin",
+  "kotlin-annotation": "kotlin/annotationKotlin",
   "spring-config": "openidea/runConfigurations/springBoot",
   "spring-config-yaml": "openidea/runConfigurations/springBoot",
   "spring-config-properties": "openidea/runConfigurations/springBoot",
@@ -118,7 +124,10 @@ const ICONS = {
   "file-pdf": "openidea/fileTypes/pdf",
   "file-image": "fileTypes/image",
   paperclip: "openidea/general/paperclip",
+  scale: "openidea/general/scale",
   image: "openidea/general/image",
+  speaker: "openidea/general/speaker",
+  microphone: "openidea/general/microphone",
   "file-config": "fileTypes/config",
   "file-python": "fileTypes/python",
   "file-jupyter": "fileTypes/jupyter",
@@ -433,6 +442,7 @@ const ICONS = {
   "bulb-fix": "codeInsight/quickfixBulb",
   skills: "openidea/agents/skills",
   memory: "openidea/agents/memory",
+  swarm: "openidea/agents/swarm",
   package: "nodes/package",
   plugin: "nodes/plugin",
   "soft-wrap": "general/softWrap",
@@ -489,6 +499,7 @@ const ICONS = {
   artifact: "openidea/general/artifact",
   web: "openidea/general/web",
   remote: "openidea/general/remote",
+  mobile: "openidea/general/mobile",
   "file-new": "openidea/general/newFile",
   "browser-chrome": "openidea/browsers/chrome",
   "browser-chromium": "openidea/browsers/chromium",
@@ -719,6 +730,12 @@ export type SymbolKind =
   | "package"
   | "type"
   | "annotation"
+  | "kotlin-class"
+  | "kotlin-class-abstract"
+  | "kotlin-interface"
+  | "kotlin-enum"
+  | "kotlin-annotation"
+  | "kotlin-object"
   | "keyword"
   | "snippet"
   | "file"
@@ -743,6 +760,12 @@ const SYMBOL_ICONS: Partial<Record<SymbolKind, string>> = {
   package: "nodes/package",
   type: "nodes/type",
   annotation: "nodes/annotation",
+  "kotlin-class": "kotlin/classKotlin",
+  "kotlin-class-abstract": "kotlin/abstractClassKotlin",
+  "kotlin-interface": "kotlin/interfaceKotlin",
+  "kotlin-enum": "kotlin/enumKotlin",
+  "kotlin-annotation": "kotlin/annotationKotlin",
+  "kotlin-object": "kotlin/objectKotlin",
   snippet: "nodes/template",
   file: "fileTypes/text",
   text: "fileTypes/text",
@@ -1160,6 +1183,12 @@ const SYMBOL_LETTERS: Record<SymbolKind, string> = {
   package: "P",
   type: "T",
   annotation: "@",
+  "kotlin-class": "C",
+  "kotlin-class-abstract": "C",
+  "kotlin-interface": "I",
+  "kotlin-enum": "E",
+  "kotlin-annotation": "@",
+  "kotlin-object": "O",
   keyword: "k",
   snippet: "~",
   file: "F",
@@ -1296,7 +1325,7 @@ const EXT_ICONS = table({
   "file-sass": "sass",
   "file-scss": "scss",
   "file-xml":
-    "xml xsl xslt plist entitlements xcprivacy csproj fsproj vbproj props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
+    "xml xsl xslt plist entitlements xcprivacy csproj fsproj vbproj esproj sqlproj vcxproj dcproj shproj proj slnx props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
     "xliff xlf storyboard xib tld pom",
   "file-xsd": "xsd",
   "file-shell": "sh bash zsh ksh ash dash bats fish command",
@@ -1304,7 +1333,7 @@ const EXT_ICONS = table({
   "file-windows": "bat cmd exe",
   "file-sql": "sql ddl dml psql pgsql mysql",
   "file-graphql": "graphql graphqls gql",
-  "file-proto": "proto",
+  "file-proto": "proto txtpb textproto pbtxt textpb",
   "file-image": "png jpg jpeg gif svg webp ico icns bmp tif tiff avif",
   "file-archive": "zip tar gz tgz bz2 xz zst 7z rar jar war whl egg",
   "file-config": "ini cfg conf cnf inf reg url desktop service socket timer config xcconfig",
@@ -1454,6 +1483,7 @@ export type FolderKind =
   | "source"
   | "test"
   | "resources"
+  | "web"
   | "testResources"
   | "excluded"
   | "library"
@@ -1474,6 +1504,8 @@ export function folderIconName(kind: FolderKind = "plain"): IconName {
       return "folder-test";
     case "resources":
       return "folder-resources";
+    case "web":
+      return "folder-web";
     case "testResources":
       return "folder-test-resources";
     case "excluded":

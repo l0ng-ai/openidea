@@ -978,3 +978,6 @@
   padding: max(0px, calc((var(--h-field) - 1.4em) / 2)) 0 0;
   list-style: none;
 }
+.sideItem.moduleFacet {
+  padding-inline-start: calc(var(--space-4) + var(--space-2));
+}

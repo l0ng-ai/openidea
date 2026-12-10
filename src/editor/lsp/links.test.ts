@@ -76,6 +76,19 @@ describe("text references", () => {
     });
   });
 
+  it("reads a JSP context path expression as the web root, without the query", () => {
+    const line = (src: string) => textReference(...(Object.values(at(src)) as [Text, number]));
+    expect(
+      line('<script src="${pageContext.request.contextPath }/resource/js/el/te|st.js?version=<%=version%>"></script>'),
+    ).toMatchObject({ kind: "path", value: "/resource/js/el/test.js", from: 48, to: 71 });
+    expect(line('<link href="<%= request.getContextPath() %>/css/si|te.css">')).toMatchObject({
+      value: "/css/site.css",
+    });
+    // On the expression itself, or a context path not followed by a path: no file.
+    expect(line('<script src="${pageContext.req|uest.contextPath}/js/a.js">')).toBeNull();
+    expect(line('<a href="${pageContext.request.context|Path}">')).toBeNull();
+  });
+
   it("finds Markdown link targets and unquoted CSS urls", () => {
     let { text, offset } = at("See [theme](css/the|me.css#L1) now");
     expect(textReference(text, offset)).toMatchObject({ kind: "path", value: "css/theme.css#L1" });

@@ -1,6 +1,6 @@
 import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
 import { executeAction } from "@/platform/actions";
-import { tx, useTx } from "@/platform/i18n";
+import { formatMessage, tx, useTx } from "@/platform/i18n";
 import {
   Button,
   copyMenuFor,
@@ -26,13 +26,14 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
 import { ImageStrip } from "../ImageStrip";
 import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
 import { agentIcon, useAgents } from "../store";
+import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
@@ -51,26 +52,54 @@ import { WorkingRow } from "./WorkingRow";
  * A new width lays them out again once it settles; Find in Conversation (`enabled` false) needs
  * every row laid out.
  */
+function unmarkRow(row: Element) {
+  row.removeAttribute("data-measured");
+  (row as HTMLElement).style.removeProperty("--row-height");
+}
+
+function unmarkMeasuredRows(el: HTMLElement) {
+  for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}[data-measured]`)) {
+    unmarkRow(row);
+  }
+}
+
+/**
+ * Records each unmarked row's laid-out height before enabling `content-visibility: auto`.
+ * WebKit can skip recording a last-remembered size for off-screen rows (e.g. prepended batches)
+ * and otherwise falls back to `120px`, shifting `scrollHeight` above the viewport.
+ */
+function markUnmeasuredRows(el: HTMLElement) {
+  const rows = [...el.querySelectorAll<HTMLElement>(`:scope > .${styles.conversationRow}:not([data-measured])`)];
+  if (!rows.length) return;
+  const heights = rows.map((row) => Math.round(row.getBoundingClientRect().height));
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    const height = heights[i]!;
+    if (height > 0) row.style.setProperty("--row-height", `${height}px`);
+    row.setAttribute("data-measured", "");
+  }
+}
+
 function useOffscreenRows(
   ref: RefObject<HTMLElement | null>,
   visible: boolean,
   enabled: boolean,
   fitWindowWidth: boolean,
   fontZoom: number,
+  onRemeasure?: () => void,
 ) {
   // The container width, column mode and font zoom the marked rows were laid out at.
   const measured = useRef<{ width: number; fitWindowWidth: boolean; fontZoom: number } | null>(null);
+  const onRemeasureRef = useRef(onRemeasure);
+  useLayoutEffect(() => {
+    onRemeasureRef.current = onRemeasure;
+  });
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const unmark = () => {
-      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}[data-measured]`)) {
-        row.removeAttribute("data-measured");
-      }
-    };
     if (!enabled) {
       measured.current = null;
-      unmark();
+      unmarkMeasuredRows(el);
       return;
     }
     if (!visible) return;
@@ -81,7 +110,7 @@ function useOffscreenRows(
     )
       return;
     measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
-    unmark();
+    unmarkMeasuredRows(el);
   }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
   const visibleRef = useRef(visible);
   useLayoutEffect(() => {
@@ -92,11 +121,6 @@ function useOffscreenRows(
     if (!el || !enabled) return;
     let frame = 0;
     let timer: number | undefined;
-    const unmark = () => {
-      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}[data-measured]`)) {
-        row.removeAttribute("data-measured");
-      }
-    };
     const mark = () => {
       if (!visibleRef.current) return;
       cancelAnimationFrame(frame);
@@ -105,22 +129,21 @@ function useOffscreenRows(
         if (!visibleRef.current) return;
         frame = requestAnimationFrame(() => {
           if (!visibleRef.current) return;
-          for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-measured])`)) {
-            row.setAttribute("data-measured", "");
-          }
+          markUnmeasuredRows(el);
         });
       });
     };
     const remeasure = () => {
-      if (!visibleRef.current) return;
+      if (!visibleRef.current || el.ownerDocument.visibilityState === "hidden") return false;
       if (
         measured.current?.width === el.clientWidth &&
         measured.current.fitWindowWidth === fitWindowWidth &&
         measured.current.fontZoom === fontZoom
       )
-        return;
+        return false;
       measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
-      unmark();
+      unmarkMeasuredRows(el);
+      return true;
     };
     // Rows within a viewport of the view always render. WebKit on macOS can keep a row that
     // scrolled into view skipped after the offset moved without a user scroll (following the end
@@ -168,23 +191,30 @@ function useOffscreenRows(
     // Earlier rows load in front of the first one shown, which then loses its author header while
     // it may be off-screen: lay it out again, or it keeps the height it had with the header.
     const authors = new MutationObserver((records) => {
-      for (const { target } of records)
-        if (target.parentNode === el) (target as Element).removeAttribute("data-measured");
+      for (const { target } of records) if (target.parentNode === el) unmarkRow(target as Element);
       mark();
     });
     authors.observe(el, { subtree: true, attributes: true, attributeFilter: ["data-author"] });
     const resize = new ResizeObserver(() => {
-      if (!visibleRef.current) return;
+      if (!visibleRef.current || el.ownerDocument.visibilityState === "hidden") return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        remeasure();
+        if (remeasure()) onRemeasureRef.current?.();
         mark();
       }, 200);
     });
     resize.observe(el);
+    const doc = el.ownerDocument;
+    const onVisibilityChange = () => {
+      if (doc.visibilityState !== "visible" || !visibleRef.current) return;
+      if (remeasure()) onRemeasureRef.current?.();
+      mark();
+    };
+    doc.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
+      doc.removeEventListener("visibilitychange", onVisibilityChange);
       rows.disconnect();
       near?.disconnect();
       for (const row of watched) row.removeAttribute("data-near");
@@ -197,9 +227,7 @@ function useOffscreenRows(
     if (!el || !enabled || !visible) return;
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-measured])`)) {
-          row.setAttribute("data-measured", "");
-        }
+        markUnmeasuredRows(el);
       });
     });
     return () => cancelAnimationFrame(frame);
@@ -281,6 +309,13 @@ interface StreamProps {
 
 /** Entries rendered at a time when a conversation opens at its end. */
 const ENTRY_BATCH = 40;
+/**
+ * Ceiling on background history preloading while following the end. Larger multi-thousand-entry
+ * conversations stop once this tail budget is mounted (provided the viewport is already filled)
+ * and load earlier batches on demand when scrolling up, jumping via the turn rail, or searching.
+ */
+const BACKGROUND_LOAD_MAX_ENTRIES = 600;
+const BACKGROUND_LOAD_MAX_ROWS = 240;
 /** How long a conversation stays behind other tabs before it drops the entries painted above its tail. */
 const HIDDEN_TRIM_MS = 30_000;
 
@@ -374,21 +409,33 @@ export function Stream({
   // reopening a long conversation paints at once. A kept offset needs them all.
   const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
   const start = finding || !entries ? 0 : historyStart(entries, shown);
-  // A send requests the latest reply until the reader navigates the conversation again.
+  // A cold open or send requests the latest reply until the reader navigates the conversation.
   // WebKit can clamp the offset and restore the content height before delivering a scroll event.
-  const followingSend = useRef(false);
+  const followRequest = useRef<"open" | "send" | null>(entries === null && position.current.stick ? "open" : null);
   const latest = useRef({ entries, start, visible, finding });
+  const paintedRowCount = useRef(0);
   useLayoutEffect(() => {
     latest.current = { entries, start, visible, finding };
-    if (finding || !visible) followingSend.current = false;
+    if (finding || !visible) followRequest.current = null;
   });
+  const canAutoLoadMore = useCallback(() => {
+    const el = ref.current;
+    const { entries: list, start: currentStart } = latest.current;
+    if (!list || currentStart <= 0) return false;
+    if (el && el.clientHeight > 0 && el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) return true;
+    return (
+      list.length - currentStart < BACKGROUND_LOAD_MAX_ENTRIES && paintedRowCount.current < BACKGROUND_LOAD_MAX_ROWS
+    );
+  }, []);
   const dragging = useRef(false);
+  /** True only when the pointer went down on the scroll container itself (e.g. its scrollbar), not message text. */
+  const scrollbarDragging = useRef(false);
   // Outside an explicit follow request, an offset change at the same height can come from
   // the native scrollbar. Recent input also counts when the content is resizing.
   const userScrolled = useRef(-Infinity);
   const seenHeight = useRef({ content: 0, view: 0 });
   const markUserScroll = useCallback(() => {
-    followingSend.current = false;
+    followRequest.current = null;
     userScrolled.current = performance.now();
   }, []);
   const touchY = useRef<number | null>(null);
@@ -423,13 +470,13 @@ export function Stream({
   }, []);
   // Earlier entries are prepended above the view: remember where the first painted row is
   // so the content stays put and the scrollbar doesn't jump under the pointer.
-  const anchor = useRef<{ el: Element; top: number } | null>(null);
+  const anchor = useRef<{ el: Element; top: number; start: number } | null>(null);
   const loadEarlier = useCallback(() => {
     const el = ref.current;
     const { start: currentStart, visible: isVisible } = latest.current;
     if (!isVisible || !el || currentStart <= 0 || dragging.current || anchor.current) return;
     const first = el.firstElementChild;
-    if (!position.current.stick && first) anchor.current = { el: first, top: first.getBoundingClientRect().top };
+    if (first) anchor.current = { el: first, top: first.getBoundingClientRect().top, start: currentStart };
     startTransition(() => setShown((n) => nextShownBatch(latest.current.entries, n)));
   }, []);
   const loadTimer = useRef<number | null>(null);
@@ -445,6 +492,7 @@ export function Stream({
     const down = (event: PointerEvent) => {
       if (!ref.current?.contains(event.target as Node) || isInteractiveTarget(event.target)) return;
       dragging.current = true;
+      scrollbarDragging.current = event.target === ref.current;
       if (loadTimer.current !== null) {
         window.clearTimeout(loadTimer.current);
         loadTimer.current = null;
@@ -453,9 +501,12 @@ export function Stream({
     const up = () => {
       if (!dragging.current) return;
       dragging.current = false;
+      scrollbarDragging.current = false;
       if (
         ref.current &&
-        (position.current.stick || ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)
+        ((position.current.stick && canAutoLoadMore()) ||
+          ref.current.scrollHeight <= ref.current.clientHeight ||
+          ref.current.scrollTop < 120)
       )
         loadWhenStill();
     };
@@ -473,19 +524,19 @@ export function Stream({
         loadTimer.current = null;
       }
     };
-  }, [loadWhenStill]);
+  }, [canAutoLoadMore, loadWhenStill]);
   useEffect(() => {
-    // Following the end, paint the rest in the background. A user who scrolled away
-    // gets them only after stopping near the top (`loadWhenStill`), or when folded rows
-    // do not yet fill the viewport, so the scrollbar is not resized mid-drag. A hidden
-    // tab paints nothing more.
+    // Following the end, paint earlier batches in the background up to the tail budget (or
+    // until folded rows fill the viewport). A user who scrolled away gets earlier entries only
+    // after stopping near the top (`loadWhenStill`), or when folded rows do not yet fill the
+    // viewport, so the scrollbar is not resized mid-drag. A hidden tab paints nothing more.
     if (!visible || start <= 0 || dragging.current) return;
     if (position.current.stick) {
-      startTransition(() => setShown((n) => nextShownBatch(latest.current.entries, n)));
+      if (canAutoLoadMore()) loadEarlier();
     } else if (ref.current && (ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)) {
       loadWhenStill();
     }
-  }, [loadWhenStill, start, visible]);
+  }, [canAutoLoadMore, loadEarlier, loadWhenStill, start, visible]);
   useEffect(() => {
     // A conversation read to its end gives back the history painted above its recent entries
     // once it stays behind other tabs: a few kept-alive tabs would otherwise hold every turn
@@ -506,7 +557,6 @@ export function Stream({
     return () => window.clearTimeout(timer);
   }, [visible]);
   const { toolCalls, fitWindowWidth } = useAgentSettings();
-  useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom);
   const setSlack = useCallback((px: number) => {
     slack.current = px;
     if (px) ref.current?.style.setProperty("--stream-slack", `${px}px`);
@@ -531,44 +581,76 @@ export function Stream({
     height: number;
     scrollTop: number;
   } | null>(null);
-  const holdShownRow = useCallback(() => {
-    const el = ref.current;
-    if (!el) return;
-    const held = shownRow.current;
-    shownRow.current = null;
-    if (position.current.stick || !latest.current.visible) return;
-    if (held?.row.isConnected && !dragging.current) {
-      // Content that got shorter below clamps the offset to the new end; check before `trimSlack`
-      // shrinks `scrollHeight` on an upward user scroll.
-      const preTrimMaxScroll = el.scrollHeight - el.clientHeight;
-      const clamped =
-        preTrimMaxScroll < held.scrollTop - 0.5 &&
-        el.scrollTop < held.scrollTop &&
-        el.scrollTop >= preTrimMaxScroll - 1;
-      if (el.scrollTop === held.scrollTop || clamped) {
-        const box = held.row.getBoundingClientRect();
-        const padTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
-        const collapsedPastTop = held.top < 0 && box.height < held.height - 0.5 && held.top + box.height <= padTop;
-        const desiredTop = collapsedPastTop ? padTop : held.top;
-        const moved = box.top - el.getBoundingClientRect().top - desiredTop;
-        if (Math.abs(moved) >= 1) {
-          const maxContentScroll = Math.max(0, el.scrollHeight - slack.current - el.clientHeight);
-          const rawTarget = Math.max(0, el.scrollTop + moved);
-          const target = collapsedPastTop ? Math.min(rawTarget, maxContentScroll) : rawTarget;
-          const short = Math.ceil(target + el.clientHeight - el.scrollHeight);
-          if (short > 0) setSlack(slack.current + short);
-          el.scrollTop = target;
-          position.current = { top: el.scrollTop, stick: false };
-          positions.set(key, position.current);
+  const holdShownRow = useCallback(
+    (force = false) => {
+      const el = ref.current;
+      if (!el) return;
+      if (position.current.stick) {
+        shownRow.current = null;
+        return;
+      }
+      // Keep the anchor across hidden tabs and occluded native window tabs so any height change
+      // while hidden (e.g. a resize or folded row) restores the same visible row on return.
+      if (!latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
+      const held = shownRow.current;
+      shownRow.current = null;
+      if (held?.row.isConnected && !dragging.current) {
+        // Content that got shorter below clamps the offset to the new end; check before `trimSlack`
+        // shrinks `scrollHeight` on an upward user scroll.
+        const preTrimMaxScroll = el.scrollHeight - el.clientHeight;
+        const clamped =
+          preTrimMaxScroll < held.scrollTop - 0.5 &&
+          el.scrollTop < held.scrollTop &&
+          el.scrollTop >= preTrimMaxScroll - 1;
+        if (force || el.scrollTop === held.scrollTop || clamped) {
+          const box = held.row.getBoundingClientRect();
+          const padTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
+          const collapsedPastTop = held.top < 0 && box.height < held.height - 0.5 && held.top + box.height <= padTop;
+          const desiredTop = collapsedPastTop ? padTop : held.top;
+          const moved = box.top - el.getBoundingClientRect().top - desiredTop;
+          if (Math.abs(moved) >= 1) {
+            const maxContentScroll = Math.max(0, el.scrollHeight - slack.current - el.clientHeight);
+            const rawTarget = Math.max(0, el.scrollTop + moved);
+            const target = collapsedPastTop ? Math.min(rawTarget, maxContentScroll) : rawTarget;
+            const short = Math.ceil(target + el.clientHeight - el.scrollHeight);
+            if (short > 0) setSlack(slack.current + short);
+            el.scrollTop = target;
+            position.current = { top: el.scrollTop, stick: false };
+            positions.set(key, position.current);
+          }
         }
       }
-    }
-    // Rows that grew back below, or an upward scroll, take the room left for them.
-    trimSlack();
-    updateJumpVisibility(el);
-    const shown = firstShownRow(el);
-    shownRow.current = shown && { ...shown, scrollTop: el.scrollTop };
-  }, [key, positions, setSlack, trimSlack, updateJumpVisibility]);
+      // Rows that grew back below, or an upward scroll, take the room left for them.
+      trimSlack();
+      updateJumpVisibility(el);
+      const shown = firstShownRow(el);
+      shownRow.current = shown && { ...shown, scrollTop: el.scrollTop };
+    },
+    [key, positions, setSlack, trimSlack, updateJumpVisibility],
+  );
+  /** Re-anchor or follow the end after returning from a hidden tab, occluded window tab, or debounced remeasure. */
+  const restoreOnReveal = useCallback(
+    (resetSeenHeight = false) => {
+      const el = ref.current;
+      if (!el || !latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
+      if (resetSeenHeight) seenHeight.current = { content: 0, view: 0 };
+      if (position.current.stick) {
+        if (!dragging.current && slack.current === 0) {
+          scrollStreamTo(el, el.scrollHeight);
+          position.current = { top: el.scrollTop, stick: true };
+          positions.set(key, position.current);
+        }
+        updateJumpVisibility(el);
+      } else {
+        if (!shownRow.current?.row.isConnected && Math.abs(el.scrollTop - position.current.top) >= 1) {
+          scrollStreamTo(el, position.current.top);
+        }
+        holdShownRow(true);
+      }
+    },
+    [holdShownRow, key, positions, updateJumpVisibility],
+  );
+  useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom, restoreOnReveal);
   /** Take the row at the top of the view again, after a scroll that is meant. */
   const takeShownRow = useCallback(() => {
     shownRow.current = null;
@@ -594,7 +676,7 @@ export function Stream({
   /** A diagram that drew after the last streamed chunk grows the conversation: keep following. */
   const onDiagramDrawn = useCallback(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
     if (position.current.stick && !dragging.current && slack.current === 0) {
       scrollStreamTo(el, el.scrollHeight);
       position.current = { top: el.scrollTop, stick: true };
@@ -605,6 +687,7 @@ export function Stream({
     const el = ref.current;
     if (!el || entries === null || !visible) return;
     const truncated = entries.length < previousLength.current;
+    const appended = entries.length - previousLength.current;
     // A message the user just sent: back to the end, where it shows, wherever they had scrolled.
     const sent =
       (pending && pending !== previousPending.current) ||
@@ -615,7 +698,7 @@ export function Stream({
     previousPending.current = pending;
     previousLength.current = entries.length;
     if (sent) {
-      followingSend.current = !latest.current.finding;
+      followRequest.current = latest.current.finding ? null : "send";
       scrollingUp.current = false;
       if (slack.current !== 0) setSlack(0);
       if (!position.current.stick) {
@@ -624,6 +707,9 @@ export function Stream({
         setAway(false);
       }
       return;
+    }
+    if (appended > 0 && !position.current.stick && latest.current.start > 0) {
+      setShown((n) => (Number.isFinite(n) ? n + appended : n));
     }
     if ((truncated || entries.length === 0) && el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
       scrollingUp.current = false;
@@ -661,11 +747,41 @@ export function Stream({
     const scroller = ref.current;
     const from = anchor.current;
     if (!scroller || !from) return;
+    if (!from.el.isConnected || start > from.start) {
+      anchor.current = null;
+      return;
+    }
+    // Keep the anchor alive across urgent renders that commit before the `startTransition` prepend.
+    if (start === from.start) {
+      from.top = from.el.getBoundingClientRect().top;
+      return;
+    }
     anchor.current = null;
-    if (position.current.stick || !from.el.isConnected) return;
-    scroller.scrollTop += from.el.getBoundingClientRect().top - from.top;
+    if (position.current.stick && !dragging.current) return;
+    const delta = from.el.getBoundingClientRect().top - from.top;
+    if (Math.abs(delta) >= 0.5) {
+      scroller.scrollTop += delta;
+      position.current = { ...position.current, top: scroller.scrollTop };
+      positions.set(key, position.current);
+    }
     updateJumpVisibility(scroller);
   });
+  const wasVisible = useRef(visible);
+  useLayoutEffect(() => {
+    const revealed = !wasVisible.current && visible;
+    wasVisible.current = visible;
+    if (revealed) restoreOnReveal(true);
+  }, [visible, restoreOnReveal]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const doc = el.ownerDocument;
+    const onVisibilityChange = () => {
+      if (doc.visibilityState === "visible") restoreOnReveal(true);
+    };
+    doc.addEventListener("visibilitychange", onVisibilityChange);
+    return () => doc.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [restoreOnReveal]);
   useLayoutEffect(() => {
     holdShownRow();
   });
@@ -677,9 +793,10 @@ export function Stream({
   const followGrowth = useCallback(() => {
     const el = ref.current;
     const { visible: isVisible, finding: isFinding } = latest.current;
-    if (!el || !isVisible || isFinding || !position.current.stick) return;
+    if (!el || !isVisible || el.ownerDocument.visibilityState === "hidden" || isFinding || !position.current.stick)
+      return;
     if (dragging.current || scrollingUp.current || slack.current !== 0) return;
-    if (!followingSend.current && el.scrollTop !== position.current.top) return;
+    if (followRequest.current !== "send" && el.scrollTop !== position.current.top) return;
     if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) return;
     scrollStreamTo(el, el.scrollHeight);
     position.current = { top: el.scrollTop, stick: true };
@@ -692,6 +809,7 @@ export function Stream({
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const resize = new ResizeObserver(() => {
+      if (!latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
       holdShownRow();
       followGrowth();
     });
@@ -717,6 +835,7 @@ export function Stream({
     const el = ref.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
+      if (!latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
       trimSlack();
       if (position.current.stick && !dragging.current && slack.current === 0) {
         scrollStreamTo(el, el.scrollHeight);
@@ -727,7 +846,11 @@ export function Stream({
     observer.observe(el);
     return () => {
       observer.disconnect();
-      if (restored.current) positions.set(key, { ...position.current, top: el.scrollTop });
+      if (restored.current) {
+        const top =
+          latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : position.current.top;
+        positions.set(key, { ...position.current, top });
+      }
     };
   }, [key, loadWhenStill, positions, trimSlack, updateJumpVisibility]);
   /**
@@ -821,6 +944,18 @@ export function Stream({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
     [entries, revision, subagent],
   );
+  const swarm = useSwarm(!subagent && task.swarm?.member === "coordinator" ? task.swarm.swarmId : null);
+  const board = useBoard(swarm?.id);
+  const swarmId = swarm?.id;
+  const teamFormed = !!swarm && swarm.members.length > 1;
+  useEffect(() => {
+    if (visible && swarmId && teamFormed && !board) void loadBoard(swarmId).catch(() => {});
+  }, [visible, swarmId, teamFormed, board]);
+  const briefReply = useMemo(
+    () => (swarm && board && replies ? swarmBriefReply(swarm, board, replies) : undefined),
+    [swarm, board, replies],
+  );
+  const members = swarm?.members.filter((member) => member.name !== "coordinator" && !member.removed).length ?? 0;
   const times = useMemo(
     () => (entries && !subagent ? replyTimes(entries) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
@@ -840,6 +975,7 @@ export function Stream({
     return conversationRows(entries, start, toolCalls === "grouped");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
   }, [entries, revision, start, toolCalls]);
+  paintedRowCount.current = rows.length;
   const authorHeaders = useMemo(() => {
     const headers = new Set<number>();
     const byAgent = (row: ConversationRow) =>
@@ -916,21 +1052,27 @@ export function Stream({
     [rowTask, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
   );
   const providers = useAgents((s) => s.providers);
+  // Build markers from all entries so the turn rail still represents the whole conversation
+  // when background preloading stops before entry 0.
   const userTurns = useMemo<TurnMarker[]>(() => {
+    if (!entries) return [];
     const list: TurnMarker[] = [];
-    for (const row of rows) {
-      if (row.kind === "entry" && row.entry.type === "user" && !row.entry.steered) {
-        const clean = row.entry.text.trim().replace(/\s+/g, " ");
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      if (entry.type === "user" && !entry.steered) {
+        const clean = entry.text.trim().replace(/\s+/g, " ");
         list.push({
-          rowIndex: row.index,
+          rowIndex: i,
           turnNumber: list.length + 1,
           preview: clean.length > 80 ? `${clean.slice(0, 79)}…` : clean,
         });
       }
     }
     return list;
-  }, [rows]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
+  }, [entries, revision]);
   const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
+  const pendingTurnJump = useRef<number | null>(null);
   const effectiveActiveTurn =
     activeTurnRow !== null && userTurns.some((t) => t.rowIndex === activeTurnRow)
       ? activeTurnRow
@@ -944,8 +1086,10 @@ export function Stream({
         return;
       }
       const threshold = el.scrollTop + 64;
-      let current = userTurns[0]!.rowIndex;
-      for (const node of el.querySelectorAll<HTMLElement>(":scope > [data-turn-row]")) {
+      const nodes = el.querySelectorAll<HTMLElement>(":scope > [data-turn-row]");
+      const firstPainted = nodes[0] ? Number(nodes[0].getAttribute("data-turn-row")) : NaN;
+      let current = Number.isFinite(firstPainted) ? firstPainted : userTurns[0]!.rowIndex;
+      for (const node of nodes) {
         const top = node.offsetParent === el ? node.offsetTop : node.offsetTop - el.offsetTop;
         if (top <= threshold) {
           const idx = Number(node.getAttribute("data-turn-row"));
@@ -963,7 +1107,19 @@ export function Stream({
       const el = ref.current;
       if (!el) return;
       const node = el.querySelector<HTMLElement>(`:scope > [data-turn-row="${rowIndex}"]`);
-      if (!node) return;
+      if (!node) {
+        const total = latest.current.entries?.length ?? 0;
+        if (rowIndex < 0 || rowIndex >= total) return;
+        markUserScroll();
+        scrollingUp.current = false;
+        pendingTurnJump.current = rowIndex;
+        position.current = { top: el.scrollTop, stick: false };
+        positions.set(key, position.current);
+        shownRow.current = null;
+        setShown((n) => Math.max(n, total - rowIndex + ENTRY_BATCH));
+        return;
+      }
+      pendingTurnJump.current = null;
       markUserScroll();
       scrollingUp.current = false;
       const top = node.offsetParent === el ? node.offsetTop : node.offsetTop - el.offsetTop;
@@ -977,6 +1133,13 @@ export function Stream({
     },
     [key, markUserScroll, positions, updateJumpVisibility],
   );
+  useLayoutEffect(() => {
+    const target = pendingTurnJump.current;
+    if (target === null) return;
+    if (ref.current?.querySelector(`:scope > [data-turn-row="${target}"]`)) {
+      jumpToTurn(target);
+    }
+  }, [jumpToTurn, start]);
   // Switching tabs changes visibility without changing the conversation rows.
   const renderedRows = useMemo(
     () =>
@@ -1006,6 +1169,7 @@ export function Stream({
               </div>
             )}
             {renderConversationRow(row)}
+            {swarmId && row.index === briefReply && <SwarmReplyLink swarmId={swarmId} members={members} />}
             {images.length > 0 && (
               <div className={styles.toolImages}>
                 <ImageStrip images={images} />
@@ -1023,6 +1187,9 @@ export function Stream({
       task.provider,
       providers,
       renderConversationRow,
+      swarmId,
+      briefReply,
+      members,
     ],
   );
   return (
@@ -1036,7 +1203,7 @@ export function Stream({
             className={clsx(styles.stream, selectableText)}
             tabIndex={-1}
             onFocusCapture={() => {
-              followingSend.current = false;
+              followRequest.current = null;
             }}
             onTouchStart={(e) => {
               touchY.current = e.touches.length === 1 ? e.touches[0]!.clientY : null;
@@ -1049,21 +1216,30 @@ export function Stream({
               touchY.current = y;
             }}
             onKeyDown={(e) => {
-              markUserScroll();
-              if (e.defaultPrevented || (e.target as Element).closest("input, textarea, [contenteditable]")) return;
-              if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey))
+              if (
+                e.defaultPrevented ||
+                e.metaKey ||
+                e.ctrlKey ||
+                e.altKey ||
+                (e.target as Element).closest("input, textarea, [contenteditable]")
+              )
+                return;
+              if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey)) {
+                markUserScroll();
                 stopFollowing(e.target);
-              else if (
+              } else if (
                 e.key === "ArrowDown" ||
                 e.key === "PageDown" ||
                 e.key === "End" ||
                 (e.key === " " && !e.shiftKey && !isInteractiveTarget(e.target))
-              )
+              ) {
+                markUserScroll();
                 scrollTowardEnd(e.target);
+              }
             }}
             onPointerDown={(e) => {
               if (isInteractiveTarget(e.target)) return;
-              markUserScroll();
+              if (e.target === e.currentTarget) markUserScroll();
               scrollingUp.current = false;
             }}
             onMouseDown={(e) => {
@@ -1075,6 +1251,10 @@ export function Stream({
             }}
             onScroll={(e) => {
               const el = e.currentTarget;
+              if (!latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
+              if (anchor.current && anchor.current.el.isConnected) {
+                anchor.current.top = anchor.current.el.getBoundingClientRect().top;
+              }
               const contentHeight = el.scrollHeight - slack.current;
               const laidOut =
                 contentHeight !== seenHeight.current.content || el.clientHeight !== seenHeight.current.view;
@@ -1083,17 +1263,22 @@ export function Stream({
                 view: el.clientHeight,
               };
               const byUser =
-                dragging.current ||
-                (!followingSend.current && (performance.now() - userScrolled.current < 500 || !laidOut));
+                scrollbarDragging.current ||
+                (!followRequest.current && (performance.now() - userScrolled.current < 500 || !laidOut));
+              const wasStick = position.current.stick;
               const movedDown = el.scrollTop > position.current.top;
-              const stayedAtEnd = position.current.stick && el.scrollTop === position.current.top;
-              if (!position.current.stick) holdShownRow();
+              const stayedAtEnd =
+                wasStick &&
+                (el.scrollTop === position.current.top ||
+                  (!scrollbarDragging.current &&
+                    performance.now() - userScrolled.current >= 500 &&
+                    Math.abs(el.scrollTop - position.current.top) <= 1));
+              if (!wasStick) holdShownRow();
               trimSlack();
               // A small downward adjustment near the end still belongs to the reader.
               // Allow for rounding only when deciding whether to resume following.
               const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
-              const stick =
-                (atEnd && !scrollingUp.current && (movedDown || stayedAtEnd)) || (position.current.stick && !byUser);
+              const stick = (atEnd && !scrollingUp.current && (movedDown || stayedAtEnd)) || (wasStick && !byUser);
               // Still following: back to the end the offset was moved away from.
               if (stick && !atEnd && !dragging.current && slack.current === 0) scrollStreamTo(el, el.scrollHeight);
               if (stick) shownRow.current = null;
@@ -1105,6 +1290,8 @@ export function Stream({
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
               if (!position.current.stick && el.scrollTop < 120 && !dragging.current) loadWhenStill();
+              else if (position.current.stick && !wasStick && start > 0 && !dragging.current && canAutoLoadMore())
+                loadWhenStill();
               if (!position.current.stick && shownRow.current === null) takeShownRow();
             }}
             // Copy, plus Quote for a selection: replies to it in the composer.
@@ -1226,5 +1413,21 @@ function JumpToLatest({ onJump }: { onJump: () => void }) {
       action="agents.jumpToLatest"
       actionArg={{ onJump }}
     />
+  );
+}
+
+function SwarmReplyLink({ swarmId, members }: { swarmId: string; members: number }) {
+  const tx = useTx();
+  return (
+    <Button
+      className={styles.swarmReplyLink}
+      size="small"
+      icon="swarm"
+      onClick={() => void executeAction("agents.openSwarm", swarmId)}
+    >
+      {members === 1
+        ? tx("View Swarm · 1 member")
+        : formatMessage(tx("View Swarm · {count} members"), { count: members })}
+    </Button>
   );
 }

@@ -35,6 +35,8 @@ import {
 import { editorPrefs } from "@/platform/editorSettings";
 import { validateProjectStructure } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
+import { webResourceRoots } from "@/platform/projectFacets";
 import { isConfiguredLibraryDirectory } from "./addLibrary";
 import { ipcPath } from "@/platform/paths";
 import { projectLocation } from "@/platform/remote";
@@ -287,6 +289,8 @@ let memo: {
   mode: ViewMode;
   files: readonly string[] | null;
   extras: ReadonlyMap<string, ProjectViewRootContribution>;
+  facets: unknown;
+  attached: unknown;
   model: TreeModel;
 } | null = null;
 
@@ -309,6 +313,8 @@ function treeOptions(s: ProjectTreeState): TreeOptions {
 
 function selectNativeModel(s: ProjectTreeState): TreeModel {
   const files = filesOf(s);
+  const facets = useProject.getState().settings?.projectStructure?.facets;
+  const attached = useProjectRoots.getState().attached;
   if (
     memo &&
     memo.unity === s.unity &&
@@ -324,13 +330,20 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memo.editing === s.editing &&
     memo.mode === s.mode &&
     memo.files === files &&
+    memo.facets === facets &&
+    memo.attached === attached &&
     memo.extras === useProjectViewRoots.getState().roots
   )
     return memo.model;
   const placeholder: Placeholder | null =
     s.editing?.kind === "new" ? { parent: s.editing.parent, kind: s.editing.nodeKind } : null;
   const extras = useProjectViewRoots.getState().roots;
-  const options = treeOptions(s);
+  let options = treeOptions(s);
+  const webRoots = [
+    ...(s.root && facets ? webResourceRoots(s.root, facets) : []),
+    ...attached.flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
+  ];
+  if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
   const contributed = projectViewRoots(extras);
   const memberRoots = s.members
     ?.map((path) => ({ path, label: s.memberNames[path] ?? nameOf(path), icon: "" }))
@@ -412,6 +425,8 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     editing: s.editing,
     mode: s.mode,
     files,
+    facets,
+    attached,
     extras,
     model,
   };

@@ -1,10 +1,11 @@
 import type { AgentTask } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { executeActionFrom, type Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { confirm, showError } from "@/workbench/messages";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
-import { canForkTask, isBusy, isInterrupted, isWaitingForNetwork } from "./model";
+import { canForkTask, CHANGES_KIND, isBusy, isInterrupted, isWaitingForNetwork, SESSION_KIND } from "./model";
 import { groupNameError, type OrganizeGroup } from "./organize";
 import {
   archiveTask,
@@ -22,6 +23,7 @@ import {
   dockTask,
   forkTask,
   loadEntries,
+  openComparison,
   openTask,
   openTaskInEditorLocation,
   renameTask,
@@ -33,9 +35,12 @@ import {
   updateComposer,
   focusComposer,
 } from "./store";
-import { inputSession } from "./sessionFocus";
+import { focusedSession, inputSession, onSessionFocusChange } from "./sessionFocus";
 import { confirmDeleteTasks } from "./deleteTasksDialog";
-import { focusedTaskListSelection } from "./taskListFocus";
+import { focusedTaskListSelection, onTaskListSelectionChange } from "./taskListFocus";
+import { clearContext, setContext } from "@/platform/context";
+import { maybeEditorService } from "@/workbench/contributions";
+import { comparisonBatchIdFromKey } from "./compareModel";
 import {
   defaultAutomationsBackend,
   openAutomationDialog,
@@ -48,11 +53,17 @@ import {
 export function useAgentsHeaderMenu(): MenuItem[] {
   const location = useAgents((s) => s.sessionLocation);
   const runFilter = useAutomations((s) => s.automatedRunFilter);
+  // A phone shows conversations on its Agents page only (`sessionLocation()`).
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   return [
     // A radio pair: check marks only, no action icons beside them.
-    { kind: "action", action: "agents.useToolWindow", icon: "", checked: location === "toolWindow" },
-    { kind: "action", action: "agents.useEditor", icon: "", checked: location === "editor" },
-    { kind: "separator" },
+    ...(phone
+      ? []
+      : ([
+          { kind: "action", action: "agents.useToolWindow", icon: "", checked: location === "toolWindow" },
+          { kind: "action", action: "agents.useEditor", icon: "", checked: location === "editor" },
+          { kind: "separator" },
+        ] satisfies MenuItem[])),
     { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
     {
       kind: "item",
@@ -145,6 +156,15 @@ async function promptRenameGroup(group: string) {
     validate: (v) => groupNameError(v, taskGroups(), current.name),
   });
   if (name !== null) renameTaskGroup(group, name.trim());
+}
+
+/** Persists a session's name. A blank name restores the automatic title. */
+export async function commitSessionTitle(taskId: string, title: string): Promise<void> {
+  try {
+    await renameTask(taskId, title);
+  } catch (e: unknown) {
+    await showError(tx("Couldn't rename the task"), String(e));
+  }
 }
 
 async function confirmRemoveGroup(group: string) {
@@ -320,6 +340,7 @@ export const taskActions: Action[] = [
   },
   {
     id: "agents.useToolWindow",
+    when: "formFactor != 'phone'",
     title: "Chat in Tool Window",
     category: "Agents",
     icon: "open-in-tool-window",
@@ -327,6 +348,7 @@ export const taskActions: Action[] = [
   },
   {
     id: "agents.useEditor",
+    when: "formFactor != 'phone'",
     title: "Chat in Editor",
     category: "Agents",
     icon: "editor-only",
@@ -385,8 +407,7 @@ export const taskActions: Action[] = [
         initial: task.title,
         okLabel: "Rename",
       });
-      if (title !== null)
-        await renameTask(task.id, title).catch((e: unknown) => showError(tx("Couldn't rename the task"), String(e)));
+      if (title !== null) await commitSessionTitle(task.id, title);
     },
   },
   {
@@ -538,7 +559,68 @@ export const taskActions: Action[] = [
       if (typeof arg === "string") return confirmRemoveGroup(arg);
     },
   },
+  {
+    id: "agents.openComparison",
+    title: "Open Model Comparison",
+    category: "Agents",
+    icon: "scale",
+    when: "projectOpen && agentComparisonAvailable",
+    run: ({ arg }) => {
+      const batchId = typeof arg === "string" && arg ? arg : activeComparisonBatchId();
+      if (batchId) openComparison(batchId);
+    },
+  },
 ];
+
+/** Resolves the comparison `batchId` associated with the focused task list selection or active task view. */
+export function activeComparisonBatchId(): string | null {
+  const tasks = useAgents.getState().tasks;
+  const listKeys = focusedTaskListSelection();
+  if (listKeys.length > 0) {
+    const batchIds = new Set<string>();
+    for (const key of listKeys) {
+      const rowBatch = comparisonBatchIdFromKey(key);
+      if (rowBatch) {
+        batchIds.add(rowBatch);
+      } else {
+        const bid = tasks.get(key)?.batch?.id;
+        if (bid) batchIds.add(bid);
+      }
+    }
+    if (batchIds.size === 1) return [...batchIds][0]!;
+  }
+  const activeInput = maybeEditorService()?.activeInput?.();
+  if (activeInput?.kind === SESSION_KIND || activeInput?.kind === CHANGES_KIND) {
+    const taskId = (activeInput.data as { task?: string } | undefined)?.task;
+    const bid = taskId ? tasks.get(taskId)?.batch?.id : undefined;
+    if (bid) return bid;
+  }
+  const focusedId = focusedSession()?.taskId ?? inputSession()?.taskId ?? useAgents.getState().docked;
+  if (focusedId) {
+    const bid = tasks.get(focusedId)?.batch?.id;
+    if (bid) return bid;
+  }
+  return null;
+}
+
+/** Keeps the `agentComparisonAvailable` context key synchronized with the active task / selection. */
+export function trackComparisonAvailability(): () => void {
+  const update = () => setContext("agentComparisonAvailable", activeComparisonBatchId() !== null);
+  update();
+  const unsubStore = useAgents.subscribe((s, prev) => {
+    if (s.tasks !== prev.tasks || s.docked !== prev.docked) update();
+  });
+  const unsubEditor = maybeEditorService()?.onActiveInputChange?.(update) ?? (() => {});
+  const unsubFocus = onSessionFocusChange(update);
+  const unsubList = onTaskListSelectionChange(update);
+  return () => {
+    unsubStore();
+    unsubEditor();
+    unsubFocus();
+    unsubList();
+    clearContext("agentComparisonAvailable");
+  };
+}
 
 /**
  * The task rows' menu. `below` lists the tasks under a single selected one in its section,
@@ -557,7 +639,21 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
     !multiple && task.automation
       ? useAutomations.getState().snapshot.automations.find((a) => a.id === task.automation!.automationId)
       : undefined;
+  const batchIds = new Set(tasks.map((t) => t.batch?.id).filter((id): id is string => !!id));
+  const sharedBatchId = batchIds.size === 1 ? [...batchIds][0] : undefined;
   return [
+    ...(sharedBatchId
+      ? ([
+          {
+            kind: "item",
+            id: "comparison:open",
+            label: "Open Model Comparison",
+            icon: "scale",
+            run: () => openComparison(sharedBatchId),
+          },
+          { kind: "separator" },
+        ] satisfies MenuItem[])
+      : []),
     ...(interrupted.length
       ? ([
           {

@@ -8,7 +8,7 @@ import { activateWorkbench } from "./workbench/activate";
 import { installFullscreenEscapeGuard } from "./workbench/fullscreenEscape";
 import { Workbench } from "./workbench/Workbench";
 
-export async function bootWorkbenchWindow(): Promise<void> {
+export async function initializeWorkbenchWindow() {
   if (isTauri()) {
     try {
       await loadSettings();
@@ -34,5 +34,9 @@ export async function bootWorkbenchWindow(): Promise<void> {
   // that must run before the global dispatcher.
   activateFeatures();
   installKeyboardDispatcher();
-  mountWindowRoot(Workbench, { prefetchLazy: true });
+  return Workbench;
+}
+
+export async function bootWorkbenchWindow(): Promise<void> {
+  mountWindowRoot(await initializeWorkbenchWindow(), { prefetchLazy: true });
 }

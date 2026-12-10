@@ -47,7 +47,11 @@ import { getContext, setContext } from "@/platform/context";
 import { _emitEditorEvent } from "@/editor/api";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { notifyBuildCompleted } from "@/workbench/contributions";
+import {
+  notifyBuildCompleted,
+  onJavaClassesRedefined,
+  type JavaClassesRedefinedEvent,
+} from "@/workbench/contributions";
 import {
   cancelHotSwapBuild,
   hotSwapMenuItems,
@@ -421,6 +425,55 @@ describe("HotSwap", () => {
     expect(hotSwapMessage(3, ["boom"])).toMatchObject({ level: "error", body: "boom" });
   });
 
+  it("reports what a reload redefined to java-classes-redefined listeners", async () => {
+    const seen: JavaClassesRedefinedEvent[] = [];
+    const off = onJavaClassesRedefined((e) => seen.push(e));
+    try {
+      await reloadChangedClasses();
+      expect(seen).toEqual([{ session: "1", config: null, classes: ["com.x.A", "com.x.B"], error: null }]);
+
+      const refused = "Failed to redefine classes: add method not implemented";
+      ipc.debugRedefineClasses.mockImplementation(() => ipc.ok({ changedClasses: [], errorMessage: refused }));
+      await reloadChangedClasses(false);
+      expect(seen.at(-1)).toEqual({ session: "1", config: null, classes: [], error: refused });
+
+      // Nothing new, but the refused change is still not in the JVM: reported again, as to the user.
+      ipc.debugRedefineClasses.mockImplementation(() => ipc.ok({ changedClasses: [], errorMessage: null }));
+      await reloadChangedClasses(false);
+      expect(seen).toHaveLength(3);
+      expect(seen.at(-1)).toEqual({ session: "1", config: null, classes: [], error: refused });
+    } finally {
+      off();
+    }
+
+    // A failed build reloads nothing and tells plugins nothing.
+    ipc.javaBuildWorkspace.mockResolvedValueOnce({ status: "ok", data: "failed" });
+    await reloadChangedClasses();
+    expect(seen).toHaveLength(3);
+  });
+
+  it("reports each debug session's reload on its own, with its run configuration", async () => {
+    const seen: JavaClassesRedefinedEvent[] = [];
+    const off = onJavaClassesRedefined((e) => seen.push(e));
+    const withConfig = (id: number, config: string): DebugSession => ({
+      ...session(id, true),
+      runConfig: { id: config } as DebugSession["runConfig"],
+    });
+    useDebug.setState({ sessions: { 1: withConfig(1, "orders"), 3: withConfig(3, "billing") }, active: 1 });
+    ipc.debugRedefineClasses
+      .mockImplementationOnce(() => ipc.ok({ changedClasses: ["com.orders.A"], errorMessage: null }))
+      .mockImplementationOnce(() => ipc.ok({ changedClasses: ["com.billing.B"], errorMessage: null }));
+    try {
+      await reloadChangedClasses(false);
+      expect(seen).toEqual([
+        { session: "1", config: "orders", classes: ["com.orders.A"], error: null },
+        { session: "3", config: "billing", classes: ["com.billing.B"], error: null },
+      ]);
+    } finally {
+      off();
+    }
+  });
+
   it.each([0, 1, 3])("reports obsolete methods as a reload warning even with %s returned classes", (changed) => {
     expect(hotSwapMessage(changed, ["JVM contains obsolete methods"])).toMatchObject({
       level: "warning",
@@ -440,6 +493,59 @@ describe("HotSwap", () => {
     for (const errors of [[failure], ["JVM contains obsolete methods", failure]]) {
       expect(hotSwapMessage(1, errors)).toMatchObject({ level: "error", title: "Hot Swap failed" });
     }
+  });
+
+  it("reports a refused redefine again on reloads that find the classes dropped", async () => {
+    const refused = "redefineClasses failed: Failed to redefine classes: add method not implemented";
+    const refuse = () => Promise.reject(new IpcError({ kind: "invalidInput", message: refused }));
+    const empty = () => ipc.ok({ changedClasses: [], errorMessage: null });
+    const upToDate = { level: "info", title: "Loaded classes are up to date. Nothing to reload." };
+    // Maven, Gradle and Tomcat sessions attach: no launch to rerun.
+    const live = { ...session(1, true), launch: null };
+    useDebug.setState({ sessions: { 1: live }, active: 1 });
+    ipc.debugRedefineClasses.mockImplementation(empty);
+
+    ipc.debugRedefineClasses.mockImplementationOnce(refuse);
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject({ level: "error", title: "Hot Swap failed", body: refused });
+    // An Update Application's reload right after it: java-debug dropped the refused classes.
+    await reloadChangedClasses(false);
+    await reloadChangedClasses(true, undefined, false, true);
+    expect(notes.at(-1)).toMatchObject({ level: "error", title: "Hot Swap failed", body: refused });
+
+    // Classes reloaded since: the refusal is over.
+    ipc.debugRedefineClasses.mockImplementationOnce(() => ipc.ok({ changedClasses: ["com.x.A"], errorMessage: null }));
+    await reloadChangedClasses(false);
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject(upToDate);
+
+    // A timeout leaves the outcome unknown.
+    ipc.debugRedefineClasses.mockImplementationOnce(() =>
+      Promise.reject(
+        new IpcError({ kind: "protocol", message: "debug adapter did not answer `redefineClasses` in time" }),
+      ),
+    );
+    await reloadChangedClasses(false);
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject(upToDate);
+
+    // Another backend's session that got the same id: the old one went with the reset.
+    ipc.debugRedefineClasses.mockImplementationOnce(refuse);
+    await reloadChangedClasses(false);
+    useDebug.setState({ sessions: {}, active: null });
+    useDebug.setState({ sessions: { 1: { ...live } }, active: 1 });
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject(upToDate);
+
+    // Its refusal arrives only after the switch.
+    ipc.debugRedefineClasses.mockImplementationOnce(async () => {
+      useDebug.setState({ sessions: {}, active: null });
+      useDebug.setState({ sessions: { 1: { ...live } }, active: 1 });
+      return refuse();
+    });
+    await reloadChangedClasses(false);
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject(upToDate);
   });
 
   it("points a refused structural change to Enhanced class redefinition when the configuration has it off", async () => {

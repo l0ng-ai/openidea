@@ -157,13 +157,31 @@ fn report_says_what_was_skipped() {
         missing: vec!["Lib.pdb".into()],
         offline: true,
         read_only: [PathBuf::from("/usr/share/dotnet/shared/Microsoft.NETCore.App/9.0.0")].into(),
+        no_decompiler: true,
+        ..Default::default()
     };
     let text = report_lines(&report).concat();
     assert!(text.contains("Loaded symbols for 2 assemblies"));
-    assert!(text.contains("No symbols on the symbol servers for Lib.pdb"));
+    assert!(text.contains("No symbols on the symbol servers for Lib.pdb: their code is stepped over"));
+    assert!(text.contains("Install ILSpy (ilspycmd, Settings"));
     assert!(text.contains("offline"));
     assert!(text.contains("read-only .NET install"));
     assert!(report_lines(&PrefetchReport::default()).is_empty());
+
+    let report = PrefetchReport {
+        missing: vec!["Lib.pdb".into()],
+        decompiled: vec!["Lib.dll".into()],
+        not_decompiled: vec!["Odd.dll".into()],
+        ..Default::default()
+    };
+    let text = report_lines(&report).concat();
+    assert!(
+        text.contains("No symbols on the symbol servers for Lib.pdb. Those not decompiled below are stepped over.\n"),
+        "{text}"
+    );
+    assert!(text.contains("Decompiled Lib.dll with ILSpy"), "{text}");
+    assert!(text.contains("ILSpy couldn't decompile Odd.dll"), "{text}");
+    assert!(!text.contains("Install ILSpy"), "{text}");
 }
 
 // --- HTTP -------------------------------------------------------------------------------
@@ -292,6 +310,7 @@ async fn symbols_come_from_the_servers_with_the_checksum_and_are_cached() {
     assert_eq!(found.len(), 2, "{found:?}");
     let report = place_symbols(&http(), cache.path(), &[&format!("{base}/none"), &base], found).await;
     assert_eq!((report.loaded, report.missing.clone(), report.offline), (1, vec!["Nop.pdb".to_owned()], false));
+    assert_eq!(report.unplaced, vec![app.path().join("Nop.dll")]);
     assert_eq!(std::fs::read(app.path().join("Lib.pdb")).unwrap(), pdb_bytes());
 
     // Second launch, offline: Lib comes from the cache, Nop's miss is remembered.
@@ -310,6 +329,7 @@ async fn offline_stops_asking_and_says_so() {
     let found = targets(&app.path().join("app.dll"), &[], cache.path());
     let report = place_symbols(&http(), cache.path(), &[&closed_port().await], found).await;
     assert_eq!((report.loaded, report.missing.len(), report.offline), (0, 0, true));
+    assert_eq!(report.unplaced, vec![app.path().join("Lib.dll")], "offline: left to ILSpy");
     assert!(!app.path().join("Lib.pdb").exists());
 }
 
@@ -367,4 +387,89 @@ async fn just_my_code_takes_back_only_the_symbols_it_placed() {
     let found = targets(&app.path().join("app.dll"), &[], cache.path());
     let report = place_symbols(&http(), cache.path(), &[&closed_port().await], found).await;
     assert_eq!((report.loaded, report.offline), (1, false));
+}
+
+// --- decompiled -------------------------------------------------------------------------
+
+#[test]
+fn decompiled_document_names_stay_inside_their_folder() {
+    let root = Path::new("/c/dotnet-decompiled/lib.pdb/KEY");
+    assert_eq!(relative_inside(root, "Ext/Calc.cs"), Some(root.join("Ext").join("Calc.cs")));
+    assert_eq!(relative_inside(root, "Ext\\Calc.cs"), Some(root.join("Ext").join("Calc.cs")));
+    for bad in ["/etc/passwd", "../x.cs", "Ext/../../x.cs", "C:/x.cs", ""] {
+        assert_eq!(relative_inside(root, bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_breakpoint_in_a_decompiled_file_goes_by_its_document_name() {
+    set_cache_root(std::env::temp_dir().join("openidea-dotnet-symbols-tests"));
+    let cache = cache_root().unwrap();
+    let file = cache.join("dotnet-decompiled/lib.pdb/0A1BFFFFFFFF/Ext/Calc.cs");
+    assert_eq!(breakpoint_document(&file), Some(PathBuf::from("Ext/Calc.cs")));
+    assert_eq!(breakpoint_document(&cache.join("dotnet-decompiled/lib.pdb/0A1BFFFFFFFF")), None);
+    assert_eq!(breakpoint_document(Path::new("/proj/Ext/Calc.cs")), None);
+}
+
+/// A stand-in for `ilspycmd -genpdb -o <dir> <dll>`: writes `<dir>/Lib.pdb` and counts its runs.
+#[cfg(unix)]
+fn fake_ilspy(dir: &Path, ok: bool) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("ilspycmd");
+    let body = if ok {
+        format!("#!/bin/sh\necho run >> '{}/runs'\nprintf 'BSJB-generated' > \"$3/Lib.pdb\"\n", dir.display())
+    } else {
+        "#!/bin/sh\necho 'bad image' >&2\nexit 1\n".to_owned()
+    };
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ilspy_pdbs_are_generated_once_and_placed() {
+    let (cache, app, tools) =
+        (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dll = app.path().join("Lib.dll");
+    std::fs::write(&dll, portable_dll()).unwrap();
+    let ilspy = fake_ilspy(tools.path(), true);
+    for _ in 0..2 {
+        let mut report = PrefetchReport::default();
+        place_decompiled(&ilspy, cache.path(), vec![dll.clone()], DECOMPILE_TIMEOUT, &mut report).await;
+        assert_eq!(
+            (report.decompiled.clone(), report.placed.clone()),
+            (vec!["Lib.dll".to_owned()], vec![app.path().join("Lib.pdb")])
+        );
+        assert_eq!(std::fs::read(app.path().join("Lib.pdb")).unwrap(), b"BSJB-generated");
+        std::fs::remove_file(app.path().join("Lib.pdb")).unwrap();
+    }
+    let runs = std::fs::read_to_string(tools.path().join("runs")).unwrap();
+    assert_eq!(runs.lines().count(), 1, "the second launch uses the cached PDB");
+
+    let failing = fake_ilspy(tools.path(), false);
+    let other = tempfile::tempdir().unwrap();
+    let mut report = PrefetchReport::default();
+    place_decompiled(&failing, other.path(), vec![dll.clone()], DECOMPILE_TIMEOUT, &mut report).await;
+    assert_eq!((report.decompiled.len(), report.not_decompiled.clone()), (0, vec!["Lib.dll".to_owned()]));
+    assert!(!app.path().join("Lib.pdb").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_ilspy_that_hangs_is_given_up_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let (cache, app, tools) =
+        (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dll = app.path().join("Lib.dll");
+    std::fs::write(&dll, portable_dll()).unwrap();
+    let hang = tools.path().join("ilspycmd");
+    std::fs::write(&hang, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    let mut report = PrefetchReport::default();
+    place_decompiled(&hang, cache.path(), vec![dll], Duration::from_millis(300), &mut report).await;
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    assert_eq!((report.decompiled.len(), report.not_decompiled.clone()), (0, vec!["Lib.dll".to_owned()]));
+    assert!(report.placed.is_empty() && !app.path().join("Lib.pdb").exists());
 }

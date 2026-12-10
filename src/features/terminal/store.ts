@@ -15,7 +15,7 @@ import { confirm } from "@/workbench/messages";
 import { CLI_KIND, cliData } from "./cli";
 import { completionAlert, completionPrefs, raiseCompletionNotification, type CompletionInfo } from "./completion";
 import { readStored, writeStored, type StoredTerminals } from "./persist";
-import { TerminalSession, type SessionOptions, type SessionSnapshot } from "./session";
+import { TerminalSession, type Dispose, type SessionOptions, type SessionSnapshot } from "./session";
 
 export type SplitOrientation = "horizontal" | "vertical";
 
@@ -161,7 +161,7 @@ function createSession(
   return session;
 }
 
-function disposeSession(key: string, kill = true) {
+function disposeSession(key: string, kill: Dispose = true) {
   const session = sessions.get(key);
   const focus = document.activeElement;
   // Removing the focused pane fires no blur, so `terminalFocus` would stay set (⌘T would keep
@@ -482,7 +482,7 @@ export function requestCloseSession(key: string): Promise<boolean> {
   return tab ? requestCloseTab(tab.id) : Promise.resolve(false);
 }
 
-export function closeAll(kill = true) {
+export function closeAll(kill: Dispose = true) {
   for (const t of useTerminals.getState().tabs) disposeSession(t.session, kill);
   useTerminals.setState({ tabs: [], layout: newGroupId(), selected: {}, activeTab: null, sessions: {} });
 }
@@ -851,16 +851,8 @@ function restore(saved: StoredTerminals, root: string, remote: boolean) {
   for (const session of toAttach) void session.start();
 }
 
-/** Adopts any live PTYs on a remote daemon that were not already claimed by a saved tab or CLI editor tab. */
-async function reconcileRemoteTerminals(scope: string, root: string) {
-  if (!isTauri()) return;
-  let live: TerminalSessionInfo[];
-  try {
-    live = await commands.termList();
-  } catch {
-    return;
-  }
-  if (boundScope !== scope || !live.length) return;
+/** Terminal ids this window already shows: in a tab or in a CLI editor tab. */
+function claimedTerminals(): Set<number> {
   const claimed = new Set<number>();
   for (const s of sessions.values()) {
     const id = s.persistedTerminalId ?? s.state.terminalId;
@@ -872,33 +864,58 @@ async function reconcileRemoteTerminals(scope: string, root: string) {
       if (tid != null) claimed.add(tid);
     }
   }
-  const unclaimed = live.filter((info) => !claimed.has(info.id));
-  if (!unclaimed.length) return;
-  for (const info of unclaimed) {
-    const session = createSession(info.cwd || root, undefined, root, info.id);
-    const { tabs, layout, activeTab } = useTerminals.getState();
-    const tab: TerminalTab = {
-      id: `t${seq}`,
-      ...defaultTabName(info.title || undefined),
-      customName: null,
-      shell: null,
-      session: session.key,
-      group: tabs.find((t) => t.id === activeTab)?.group ?? layoutGroups(layout)[0]!,
-    };
-    useTerminals.setState((s) => ({
-      tabs: [...s.tabs, tab],
-      sessions: { ...s.sessions, [session.key]: session.state },
-      selected: { ...s.selected, [tab.group]: s.selected[tab.group] ?? tab.id },
-      activeTab: s.activeTab ?? tab.id,
-    }));
-    void session.start();
-  }
+  return claimed;
 }
 
-let pendingRemoteRestore: Promise<void> | null = null;
+/** Shows live PTY `info` of the project in a new tab, attached to it. */
+function adopt(info: { id: number; title: string; cwd?: string }, root: string) {
+  const session = createSession(info.cwd || root, undefined, root, info.id);
+  const { tabs, layout, activeTab } = useTerminals.getState();
+  const tab: TerminalTab = {
+    id: `t${seq}`,
+    ...defaultTabName(info.title || undefined),
+    customName: null,
+    shell: null,
+    session: session.key,
+    group: tabs.find((t) => t.id === activeTab)?.group ?? layoutGroups(layout)[0]!,
+  };
+  useTerminals.setState((s) => ({
+    tabs: [...s.tabs, tab],
+    sessions: { ...s.sessions, [session.key]: session.state },
+    selected: { ...s.selected, [tab.group]: s.selected[tab.group] ?? tab.id },
+    activeTab: s.activeTab ?? tab.id,
+  }));
+  void session.start();
+}
+
+/**
+ * Adopts the project's live PTYs no tab here shows: a remote daemon's after a reconnect, and those
+ * the project's other windows opened (a desktop's and a paired phone's share the project).
+ */
+async function reconcileLiveTerminals(scope: string, root: string, remote: boolean) {
+  if (!isTauri()) return;
+  let live: TerminalSessionInfo[];
+  try {
+    live = await commands.termList();
+  } catch {
+    return;
+  }
+  if (boundScope !== scope || !live.length) return;
+  const claimed = claimedTerminals();
+  // A local window lists its own PTYs as shown: those it restores itself.
+  for (const info of live) if (!claimed.has(info.id) && (remote || !info.shown)) adopt(info, root);
+}
+
+/** Another window of the project opened terminal `id`: show it here too. */
+export function adoptTerminal(id: number, title: string) {
+  if (!boundScope || !boundProject || claimedTerminals().has(id)) return;
+  adopt({ id, title }, boundProject);
+}
+
+let pendingRestore: Promise<void> | null = null;
 
 export function waitForTerminalRestore(): Promise<void> {
-  return pendingRemoteRestore ?? Promise.resolve();
+  return pendingRestore ?? Promise.resolve();
 }
 
 /**
@@ -914,20 +931,20 @@ export function syncTerminalProject(root: string | null, scope: string | null = 
   boundProject = root;
   boundScope = scope;
   boundRemote = nextRemote;
-  pendingRemoteRestore = null;
+  pendingRestore = null;
   try {
-    closeAll(!wasRemote);
+    closeAll(wasRemote ? false : "release");
     if (!root || !scope) return;
     const saved = readStored(scope);
     if (saved?.tabs.length) restore(saved, root, nextRemote);
   } finally {
     restoring = false;
   }
-  if (nextRemote && scope && root) {
-    const p = reconcileRemoteTerminals(scope, root).finally(() => {
-      if (pendingRemoteRestore === p) pendingRemoteRestore = null;
+  if (scope && root) {
+    const p = reconcileLiveTerminals(scope, root, nextRemote).finally(() => {
+      if (pendingRestore === p) pendingRestore = null;
     });
-    pendingRemoteRestore = p;
+    pendingRestore = p;
   }
 }
 
@@ -940,7 +957,7 @@ export function unbindTerminals() {
   boundScope = null;
   boundRemote = false;
   try {
-    closeAll(!wasRemote);
+    closeAll(wasRemote ? false : "release");
   } finally {
     restoring = false;
   }
