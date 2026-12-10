@@ -368,14 +368,18 @@ pub(super) async fn prepare(
     let args = javac_args(&out, libraries, &source_path, &encoding, &file);
 
     let class = class_name(&file, package.as_deref());
-    let cwd = file.parent().map(Path::to_path_buf).unwrap_or(cwd);
-    let javac_args = args;
+    // Windows hands javac its command line in the ANSI code page, which loses characters it
+    // cannot hold (Chinese on an English system). So the arguments go through a UTF-8
+    // argument file, named relative to the working directory, which has no such limit.
+    std::fs::write(out.join(ARG_FILE), arg_file(&args))
+        .map_err(|e| IdeError::internal(format!("Cannot write the javac argument file ({e})")))?;
+    let cwd = out.clone();
     let javac_program = javac.clone();
     let compiled = tokio::time::timeout(
         COMPILE_TIMEOUT,
         tokio::task::spawn_blocking(move || {
             let mut command = Command::new(&javac_program);
-            command.args(&javac_args).current_dir(&cwd).stdin(Stdio::null());
+            command.args(["-J-Dfile.encoding=UTF-8", &format!("@{ARG_FILE}")]).current_dir(&cwd).stdin(Stdio::null());
             // A release build is a GUI process: without CREATE_NO_WINDOW, Windows opens a
             // console window for javac (a dev build shares its launcher's console instead).
             ide_core::process::prepare(&mut command).output()
@@ -426,6 +430,13 @@ pub(super) async fn prepare(
     config.command = java.to_string_lossy().into_owned();
     config.args = rewritten;
     Ok(())
+}
+
+const ARG_FILE: &str = "javac.args";
+
+/// One quoted argument per line; both javac tokenizers (JDK 8 and 9+) unescape `\` and `\"`.
+fn arg_file(args: &[String]) -> String {
+    args.iter().map(|arg| format!("\"{}\"\n", arg.replace('\\', "\\\\").replace('"', "\\\""))).collect()
 }
 
 fn with_newline(mut text: String) -> String {
@@ -543,10 +554,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let Some(jdk) = java_jdk(dir.path(), None, &settings).filter(|jdk| jdk.major >= 11) else { return };
         // "中文" in both encodings; the program prints code points, so the console's
-        // encoding plays no part.
+        // encoding plays no part. No ANSI code page holds both scripts of the GBK folder,
+        // so on Windows javac only reads that path from its argument file.
         let utf8_option = (jdk.major < 18).then_some("-Dfile.encoding=UTF-8");
         for (folder, literal, option) in
-            [("utf8", "中文".as_bytes(), utf8_option), ("中文 gbk", b"\xd6\xd0\xce\xc4".as_slice(), Some("-cp"))]
+            [("utf8", "中文".as_bytes(), utf8_option), ("中文 한글 gbk", b"\xd6\xd0\xce\xc4".as_slice(), Some("-cp"))]
         {
             let file = dir.path().join(folder).join("Hi.java");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
