@@ -806,6 +806,21 @@ pub trait HostApi: Send + Sync {
     /// Opens a log tab `key` in `client`'s window following `log` (already
     /// checked against the plugin's grants and limits).
     fn open_log_tab(&self, client: &str, key: String, title: String, log: ServiceLog) -> Result<(), HostError>;
+    /// Opens or focuses a plugin web tab in `client`'s window (API 1.23).
+    fn open_web_tab(&self, client: &str, tab: crate::WebTab) -> Result<(), HostError>;
+    /// Updates an open web tab's title, icon, params, or trailing badge (API 1.23).
+    fn update_web_tab(
+        &self,
+        client: Option<&str>,
+        tab_id: &str,
+        key: &str,
+        patch: crate::WebTabPatch,
+    ) -> Result<(), HostError>;
+    /// Closes an open web tab in `client`'s window (API 1.23).
+    fn close_web_tab(&self, client: &str, tab_id: &str, key: &str) -> Result<(), HostError>;
+    /// Sends a message to a specific web tab instance `(tab_id, key)` (API 1.23).
+    fn post_tab_message(&self, client: Option<&str>, tab_id: &str, key: &str, message: String)
+    -> Result<(), HostError>;
     /// The IDE's UI language as a BCP 47 tag.
     fn locale(&self) -> String;
     /// A setting of the plugin as JSON (project over global over the schema default).
@@ -3183,6 +3198,18 @@ fn event_to_wit_view(e: ViewEvent) -> wit_vt::ViewEvent {
             data: format!(r#"{{"column":{column},"descending":{descending}}}"#),
         }),
         ViewEvent::Closed => W::Other(wit_types::Extension { kind: "closed".into(), data: "{}".into() }),
+        ViewEvent::TabMessage { key, text } => W::Other(wit_types::Extension {
+            kind: "tab-message".into(),
+            data: serde_json::json!({ "key": key, "text": text }).to_string(),
+        }),
+        ViewEvent::TabVisibility { key, visible } => W::Other(wit_types::Extension {
+            kind: "tab-visibility".into(),
+            data: serde_json::json!({ "key": key, "visible": visible }).to_string(),
+        }),
+        ViewEvent::TabClosed { key } => W::Other(wit_types::Extension {
+            kind: "tab-closed".into(),
+            data: serde_json::json!({ "key": key }).to_string(),
+        }),
     }
 }
 
@@ -3701,6 +3728,59 @@ mod tests {
     fn a_closed_dialog_leaves_as_an_other_event() {
         let wit_vt::ViewEvent::Other(extension) = event_to_wit_view(ViewEvent::Closed) else { panic!("other") };
         assert_eq!((extension.kind.as_str(), extension.data.as_str()), ("closed", "{}"));
+    }
+
+    #[test]
+    fn web_tab_events_leave_as_other_events() {
+        let wit_vt::ViewEvent::Other(msg) =
+            event_to_wit_view(ViewEvent::TabMessage { key: "ch:C123".into(), text: "hi \"there\"\n".into() })
+        else {
+            panic!("other");
+        };
+        assert_eq!(msg.kind, "tab-message");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&msg.data).unwrap(),
+            serde_json::json!({ "key": "ch:C123", "text": "hi \"there\"\n" })
+        );
+
+        let wit_vt::ViewEvent::Other(vis) =
+            event_to_wit_view(ViewEvent::TabVisibility { key: "ch:C123".into(), visible: true })
+        else {
+            panic!("other");
+        };
+        assert_eq!(vis.kind, "tab-visibility");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&vis.data).unwrap(),
+            serde_json::json!({ "key": "ch:C123", "visible": true })
+        );
+
+        let wit_vt::ViewEvent::Other(closed) = event_to_wit_view(ViewEvent::TabClosed { key: "ch:C123".into() }) else {
+            panic!("other");
+        };
+        assert_eq!(closed.kind, "tab-closed");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&closed.data).unwrap(),
+            serde_json::json!({ "key": "ch:C123" })
+        );
+
+        // Validation guards on tab_id, key, title, and patch fields.
+        let bad_id = crate::WebTab {
+            tab_id: "x".repeat(65),
+            key: "ch:1".into(),
+            title: "#a".into(),
+            icon: None,
+            params: None,
+            badge: None,
+            badge_tooltip: None,
+            focus: true,
+            placement: crate::TabPlacement::Active,
+        };
+        assert!(crate::validate_web_tab(&bad_id).unwrap_err().contains("1–64"));
+        assert!(crate::validate_web_tab_key("bad\nkey").is_err());
+        assert!(
+            crate::validate_web_tab_patch(&crate::WebTabPatch { title: Some("  ".into()), ..Default::default() })
+                .is_err()
+        );
     }
 
     #[test]

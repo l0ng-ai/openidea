@@ -25,6 +25,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
+/// A `--version` that hangs (a wrapper waiting on a lock or a prompt) must not stall agent loading.
+/// Generous: Node-based CLIs and a binary's first run after install (macOS assesses it) can take
+/// over a second.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct VersionCacheKey {
@@ -146,7 +150,26 @@ fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
 fn version_of(program: &Path) -> Option<Vec<u64>> {
     let mut cmd = std::process::Command::new(program);
     ide_core::process::prepare(&mut cmd);
-    let out = cmd.arg("--version").envs(ide_core::process::shell_env()).output().ok()?;
+    let mut child = ide_core::process::own_group(&mut cmd)
+        .arg("--version")
+        .envs(ide_core::process::shell_env())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                ide_core::process::kill_tree(&mut child);
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
     parse_version(&ide_core::output_encoding::decode_tool_output(&out.stdout))
 }
 
@@ -299,5 +322,29 @@ mod tests {
         });
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 1);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn newest_install_ignores_a_version_probe_that_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let slow = dir.path().join("slow");
+        let fast = dir.path().join("fast");
+        for path in [&slow, &fast] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let slow_agent = slow.join("agent");
+        std::fs::write(&slow_agent, "#!/bin/sh\nsleep 30\necho 9.9.9\n").unwrap();
+        std::fs::set_permissions(&slow_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fast_agent = fast.join("agent");
+        std::fs::write(&fast_agent, "#!/bin/sh\necho 2.10.0\n").unwrap();
+        std::fs::set_permissions(&fast_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let search = std::env::join_paths([&slow, &fast]).unwrap();
+        let start = Instant::now();
+        assert_eq!(newest_install_in("agent", &search), fast_agent.to_string_lossy());
+        assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(5));
     }
 }

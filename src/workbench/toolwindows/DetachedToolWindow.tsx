@@ -1,9 +1,12 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Webview } from "@tauri-apps/api/webview";
 import { Window as NativeWindow } from "@tauri-apps/api/window";
 import { TauriEvent } from "@tauri-apps/api/event";
 import { windowLabel } from "@/platform/auxWindow";
 import { createPortal } from "react-dom";
 import { installKeyboardDispatcher } from "@/platform/keymap";
+import { useProject } from "@/platform/project";
+import { clampZoom } from "@/platform/zoom";
 import { tx } from "@/platform/i18n";
 import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
 import { TooltipHost } from "@/ui/Tooltip";
@@ -66,6 +69,11 @@ export function ToolWindowSurface({
     return el;
   });
   const [doc, setDoc] = useState(document);
+  const [webview, setWebview] = useState<Webview | null>(null);
+  const zoom = useProject((s) => (webview ? clampZoom(s.settings?.appearance?.zoom) : 100));
+  useLayoutEffect(() => {
+    if (webview) void webview.setZoom(zoom / 100).catch((e) => console.warn("cannot set tool window zoom", e));
+  }, [webview, zoom]);
   const popup = useRef<Window | null>(null);
   const request = useToolWindowLayout((s) => s.focusRequest);
   const scope = useToolWindowLayout((s) => s.scope);
@@ -101,9 +109,8 @@ export function ToolWindowSurface({
       );
     let live = true;
     const owner = windowLabel();
-    const native = owner
-      ? NativeWindow.getByLabel(`toolwindow-${owner}-${serial}`).catch(() => null)
-      : Promise.resolve(null);
+    const label = owner && `toolwindow-${owner}-${serial}`;
+    const native = label ? NativeWindow.getByLabel(label).catch(() => null) : Promise.resolve(null);
     const stopClosed = native.then((w) =>
       live && w
         ? w.once(TauriEvent.WINDOW_DESTROYED, () => {
@@ -131,6 +138,13 @@ export function ToolWindowSurface({
       }
       window.clearInterval(timer);
       const docRoot = child.document;
+      if (label) {
+        void Webview.getByLabel(label)
+          .then((w) => {
+            if (live) setWebview(w);
+          })
+          .catch((e) => console.warn("cannot find tool window webview", e));
+      }
       const stopStyles = shareStyles(docRoot);
       const unregister = registerPopupDocument(docRoot);
       const stopKeys = installKeyboardDispatcher(child);
@@ -161,6 +175,7 @@ export function ToolWindowSurface({
       window.removeEventListener("pagehide", closeChild);
       dispose?.();
       home.append(surface);
+      setWebview(null);
       setDoc(document);
       popup.current = null;
       closeChild();

@@ -475,6 +475,8 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
   const [active, setActive] = useState(-1);
   const [value, setValue] = useState(options.defaultPath || root || "");
   const [selected, setSelected] = useState<string[]>([]);
+  // What was typed after the last separator: the list shows only the names starting with it.
+  const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -491,7 +493,8 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
         options.filters.some(({ extensions }) =>
           extensions.some((ext) => ext === "*" || entry.name.toLowerCase().endsWith(`.${ext.toLowerCase()}`)),
         )));
-  const visit = async (path: string, filename = "") => {
+  /** Lists `path`; `typing`: the folder of what is being typed, which stays in the field. */
+  const visit = async (path: string, filename = "", typing = false) => {
     const id = ++request.current;
     setLoading(true);
     try {
@@ -503,11 +506,15 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
       setDir(path);
       setEntries(shown);
       setActive(-1);
-      setValue(filename ? inDir(path, filename) : path);
+      if (!typing) {
+        setValue(filename ? inDir(path, filename) : path);
+        setTyped("");
+      }
       setError(null);
       return true;
     } catch (e) {
-      if (id === request.current) setError(e instanceof Error ? e.message : String(e));
+      // A folder that doesn't exist (yet) while typing is not an error: OK says so.
+      if (id === request.current && !typing) setError(e instanceof Error ? e.message : String(e));
       return false;
     } finally {
       if (id === request.current) setLoading(false);
@@ -566,6 +573,28 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
       setSubmitting(false);
     }
   };
+  /** Typing a path opens the folder it names and narrows the list to what follows the last `/`. */
+  const type = (text: string) => {
+    setValue(text);
+    setError(null);
+    setActive(-1);
+    const path = ipcPath(text);
+    const cut = path.lastIndexOf("/");
+    if (cut < 0) {
+      // A bare name is looked for in the folder shown.
+      setTyped(options.save ? "" : path);
+      return;
+    }
+    setTyped(options.save ? "" : path.slice(cut + 1));
+    const folder = path.slice(0, cut + 1);
+    const target = /^(?:\/|[A-Za-z]:\/)$/.test(folder) ? folder : folder.slice(0, -1);
+    const absolute = isAbsolute(target) ? target : dir ? inDir(dir, target) : null;
+    if (absolute && ipcPath(absolute) !== ipcPath(dir ?? "")) void visit(absolute, "", true);
+  };
+  const shown = useMemo(() => {
+    const prefix = typed.toLowerCase();
+    return prefix ? entries.filter((e) => e.name.toLowerCase().startsWith(prefix)) : entries;
+  }, [entries, typed]);
   const up = dir === null ? null : parentPath(dir);
   const touch = useFormFactor((s) => s.touch);
 
@@ -606,19 +635,16 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
             aria-label={title}
             value={value}
             invalid={!!error}
-            onChange={(e) => {
-              setValue(e.target.value);
-              setError(null);
-            }}
+            onChange={(e) => type(e.target.value)}
           />
         </div>
         <List
-          items={entries}
+          items={shown}
           getKey={(e) => e.path}
           activeIndex={active}
           onActiveChange={(i) => {
             setActive(i);
-            const entry = entries[i];
+            const entry = shown[i];
             if (entry && (!options.save || !isDir(entry))) setValue(entry.path);
           }}
           // A click selects; a double click or Enter opens the folder or chooses the file. A tap
@@ -628,7 +654,7 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
           aria-label={dir ?? title}
           empty={
             <div className={styles.hint}>
-              <T>{loading ? "Loading…" : "Empty folder"}</T>
+              <T>{loading ? "Loading…" : typed ? "Nothing matches the filter" : "Empty folder"}</T>
             </div>
           }
           renderItem={(entry, state) => (

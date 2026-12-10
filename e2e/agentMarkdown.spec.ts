@@ -454,6 +454,11 @@ test("copies a reply link's address from its context menu and keeps Copy for the
 });
 
 test("keeps latest reply actions visible and quotes into the draft without shifting content", async ({ page }) => {
+  // Read Aloud shows only when the system has a voice, and headless Linux Chromium has none.
+  await page.addInitScript(() => {
+    const voice = { name: "Test Voice", lang: "en-US", voiceURI: "Test Voice", default: true, localService: true };
+    speechSynthesis.getVoices = () => [voice as SpeechSynthesisVoice];
+  });
   const reply = await openReply(page, REPLY);
   const copy = page.getByRole("button", { name: "Copy Markdown", exact: true });
   const actions = copy.locator("..");
@@ -893,7 +898,7 @@ for (const theme of ["dark", "light"] as const) {
           return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
         };
         return els.map((el) => {
-          const bar = document.getElementById(el.id.replace(/-text$/, ""))!;
+          const bar = (el.getRootNode() as ShadowRoot).getElementById(el.id.replace(/-text$/, ""))!;
           const fg = luminance(getComputedStyle(el).fill);
           const bg = luminance(getComputedStyle(bar).fill);
           return {
@@ -1203,7 +1208,7 @@ test("aligns Mermaid diagrams in replies to their container align attribute", as
   const offsets = await outputs.evaluateAll((els) =>
     els.map((out) => {
       const outRect = out.getBoundingClientRect();
-      const svgRect = out.querySelector("svg")!.getBoundingClientRect();
+      const svgRect = out.querySelector(".mermaid-drawing")!.shadowRoot!.querySelector("svg")!.getBoundingClientRect();
       return {
         leftGap: svgRect.left - outRect.left,
         rightGap: outRect.right - svgRect.right,

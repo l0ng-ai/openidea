@@ -1049,7 +1049,9 @@ pub fn artifact_is_current(root: &Path, base: &Path, config: &RunConfig, modules
     let recorded = fs::read_to_string(base.join("artifact-path.txt")).ok().map(|s| PathBuf::from(s.trim()));
     let war = match recorded.filter(|_| id_matches) {
         Some(war) if (war.is_file() && is_war(&war)) || war.is_dir() => war,
-        _ => match find_built_war(root, Some(&module)) {
+        // Deployment uses the matching record. Rebuild it instead of checking an unrelated WAR.
+        Some(_) => return false,
+        None => match find_built_war(root, Some(&module)) {
             Some(war) => war,
             None => return false,
         },
@@ -1905,6 +1907,29 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&source, "class App { int changed; }").unwrap();
         assert!(!artifact_is_current(root, &base, &c, &[]));
+    }
+
+    #[test]
+    fn an_invalid_recorded_artifact_requires_a_build_even_if_another_war_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let target = root.join("web/target");
+        fs::create_dir_all(&target).unwrap();
+        let war = target.join("app.war");
+        archive(&war, &[("index.html", "built")]);
+        let jar = target.join("app.jar");
+        fs::write(&jar, "").unwrap();
+        let base = root.join("cache");
+        fs::create_dir(&base).unwrap();
+        let mut c = config();
+        c.extras.params.insert("artifact".into(), "maven:web/pom.xml".into());
+        fs::write(base.join("artifact-id.txt"), "maven:web/pom.xml").unwrap();
+        for path in [jar, target.join("missing.war")] {
+            fs::write(base.join("artifact-path.txt"), path.to_str().unwrap()).unwrap();
+            assert!(!artifact_is_current(root, &base, &c, &[]));
+        }
+        fs::write(base.join("artifact-path.txt"), war.to_str().unwrap()).unwrap();
+        assert!(artifact_is_current(root, &base, &c, &[]));
     }
 
     #[test]

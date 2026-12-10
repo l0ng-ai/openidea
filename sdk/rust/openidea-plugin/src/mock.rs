@@ -224,6 +224,10 @@ struct State {
     terminal_writes: Vec<(String, String)>,
     content_tabs: BTreeMap<String, crate::ContentTab>,
     content_replies: Vec<(String, crate::ContentTabReply)>,
+    web_tabs: BTreeMap<(String, String), crate::views::WebTab>,
+    web_tab_updates: Vec<(String, String, crate::views::WebTabPatch)>,
+    closed_web_tabs: Vec<(String, String)>,
+    tab_messages: Vec<(String, String, String)>,
     diffs: Vec<(crate::FileDiff, Option<String>)>,
     revision_comparisons: Vec<RevisionComparison>,
     database_sources: BTreeMap<(String, String), PluginDataSource>,
@@ -936,6 +940,26 @@ impl MockHost {
     /// `(view, message)` the plugin posted to its views' frames.
     pub fn view_messages(&self) -> Vec<(String, String)> {
         self.state.borrow().view_messages.clone()
+    }
+
+    /// Open plugin web tabs keyed by `(tab_id, key)` (`host::open_web_tab`, API 1.23).
+    pub fn web_tabs(&self) -> BTreeMap<(String, String), crate::views::WebTab> {
+        self.state.borrow().web_tabs.clone()
+    }
+
+    /// `(tab_id, key, patch)` calls recorded by `host::update_web_tab` (API 1.23).
+    pub fn web_tab_updates(&self) -> Vec<(String, String, crate::views::WebTabPatch)> {
+        self.state.borrow().web_tab_updates.clone()
+    }
+
+    /// `(tab_id, key)` calls recorded by `host::close_web_tab` (API 1.23).
+    pub fn closed_web_tabs(&self) -> Vec<(String, String)> {
+        self.state.borrow().closed_web_tabs.clone()
+    }
+
+    /// `(tab_id, key, message)` calls recorded by `host::post_tab_message` (API 1.23).
+    pub fn tab_messages(&self) -> Vec<(String, String, String)> {
+        self.state.borrow().tab_messages.clone()
     }
 
     pub fn opened_locations(&self) -> Vec<(String, u32, u32)> {
@@ -3722,6 +3746,98 @@ pub mod current {
         }
         with(|s| {
             s.content_tabs.insert(tab.key.clone(), tab.clone());
+        });
+        Ok(())
+    }
+
+    pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
+        if tab.tab_id.trim().is_empty()
+            || tab.tab_id.len() > 64
+            || tab.tab_id.chars().any(char::is_control)
+            || tab.key.trim().is_empty()
+            || tab.key.len() > 128
+            || tab.key.chars().any(char::is_control)
+            || tab.title.trim().is_empty()
+            || tab.title.len() > 256
+            || tab.title.chars().any(char::is_control)
+            || tab
+                .icon
+                .as_deref()
+                .is_some_and(|i| i.trim().is_empty() || i.len() > 128 || i.chars().any(char::is_control))
+            || tab.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
+            || tab
+                .badge_tooltip
+                .as_deref()
+                .is_some_and(|t| t.trim().is_empty() || t.len() > 128 || t.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid("invalid web tab".into()));
+        }
+        with(|s| {
+            s.web_tabs.insert((tab.tab_id.clone(), tab.key.clone()), tab.clone());
+        });
+        Ok(())
+    }
+
+    pub fn update_web_tab(tab_id: &str, key: &str, patch: &crate::views::WebTabPatch) -> Result<(), Error> {
+        if tab_id.trim().is_empty()
+            || key.trim().is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+            || patch
+                .title
+                .as_deref()
+                .is_some_and(|t| t.trim().is_empty() || t.len() > 256 || t.chars().any(char::is_control))
+            || patch.icon.as_deref().is_some_and(|i| i.len() > 128 || i.chars().any(char::is_control))
+            || patch.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
+            || patch.badge_tooltip.as_deref().is_some_and(|t| t.len() > 128 || t.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid("invalid web tab patch".into()));
+        }
+        with(|s| {
+            s.web_tab_updates.push((tab_id.to_owned(), key.to_owned(), patch.clone()));
+            if let Some(tab) = s.web_tabs.get_mut(&(tab_id.to_owned(), key.to_owned())) {
+                if let Some(title) = &patch.title {
+                    tab.title = title.clone();
+                }
+                if let Some(icon) = &patch.icon {
+                    tab.icon = if icon.is_empty() { None } else { Some(icon.clone()) };
+                }
+                if let Some(params) = &patch.params {
+                    tab.params = if params.is_empty() { None } else { Some(params.clone()) };
+                }
+                if let Some(badge) = patch.badge {
+                    tab.badge = Some(badge);
+                }
+                if let Some(tooltip) = &patch.badge_tooltip {
+                    tab.badge_tooltip = if tooltip.is_empty() { None } else { Some(tooltip.clone()) };
+                }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {
+        if tab_id.trim().is_empty() || key.trim().is_empty() || key.len() > 128 || key.chars().any(char::is_control) {
+            return Err(Error::Invalid("invalid web tab key".into()));
+        }
+        with(|s| {
+            s.web_tabs.remove(&(tab_id.to_owned(), key.to_owned()));
+            s.closed_web_tabs.push((tab_id.to_owned(), key.to_owned()));
+        });
+        Ok(())
+    }
+
+    pub fn post_tab_message(tab_id: &str, key: &str, message: &str) -> Result<(), Error> {
+        if tab_id.trim().is_empty()
+            || key.trim().is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+            || message.len() > (8 << 20)
+        {
+            return Err(Error::Invalid("invalid tab message".into()));
+        }
+        with(|s| {
+            s.tab_messages.push((tab_id.to_owned(), key.to_owned(), message.to_owned()));
         });
         Ok(())
     }

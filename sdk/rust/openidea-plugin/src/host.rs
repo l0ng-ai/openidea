@@ -1517,6 +1517,59 @@ mod imp {
         wit::views::open_location(path, line, column).map_err(error)
     }
 
+    fn tab_badge_to(badge: crate::views::TabBadge) -> wit::views::TabBadge {
+        match badge {
+            crate::views::TabBadge::None => wit::views::TabBadge::None,
+            crate::views::TabBadge::Neutral => wit::views::TabBadge::Neutral,
+            crate::views::TabBadge::Accent => wit::views::TabBadge::Accent,
+            crate::views::TabBadge::Warning => wit::views::TabBadge::Warning,
+            crate::views::TabBadge::Danger => wit::views::TabBadge::Danger,
+            crate::views::TabBadge::Success => wit::views::TabBadge::Success,
+        }
+    }
+
+    fn tab_placement_to(placement: crate::views::TabPlacement) -> wit::views::TabPlacement {
+        match placement {
+            crate::views::TabPlacement::Active => wit::views::TabPlacement::Active,
+            crate::views::TabPlacement::SplitRight => wit::views::TabPlacement::SplitRight,
+            crate::views::TabPlacement::SplitBottom => wit::views::TabPlacement::SplitBottom,
+        }
+    }
+
+    pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
+        let tab = wit::views::WebTab {
+            tab_id: tab.tab_id.clone(),
+            key: tab.key.clone(),
+            title: tab.title.clone(),
+            icon: tab.icon.clone(),
+            params: tab.params.clone(),
+            badge: tab.badge.map(tab_badge_to),
+            badge_tooltip: tab.badge_tooltip.clone(),
+            focus: tab.focus,
+            placement: tab_placement_to(tab.placement),
+        };
+        wit::views::open_web_tab(&tab).map_err(error)
+    }
+
+    pub fn update_web_tab(tab_id: &str, key: &str, patch: &crate::views::WebTabPatch) -> Result<(), Error> {
+        let patch = wit::views::WebTabPatch {
+            title: patch.title.clone(),
+            icon: patch.icon.clone(),
+            params: patch.params.clone(),
+            badge: patch.badge.map(tab_badge_to),
+            badge_tooltip: patch.badge_tooltip.clone(),
+        };
+        wit::views::update_web_tab(tab_id, key, &patch).map_err(error)
+    }
+
+    pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {
+        wit::views::close_web_tab(tab_id, key).map_err(error)
+    }
+
+    pub fn post_tab_message(tab_id: &str, key: &str, message: &str) -> Result<(), Error> {
+        wit::views::post_tab_message(tab_id, key, message).map_err(error)
+    }
+
     pub fn setting(key: &str) -> Option<String> {
         wit::settings::get(key)
     }
@@ -2981,6 +3034,22 @@ pub fn write_terminal(key: &str, text: &str) -> Result<(), Error> {
 /// Opens a content editor through the existing content-tab protocol.
 pub fn open_content_tab(tab: &crate::ContentTab) -> Result<(), Error> {
     imp::open_content_tab(tab)
+}
+/// Opens or focuses a plugin web editor tab declared under `[[contributes.webTabs]]` (API 1.23).
+pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
+    imp::open_web_tab(tab)
+}
+/// Updates an open plugin web tab's title, icon, params, or trailing badge (API 1.23).
+pub fn update_web_tab(tab_id: &str, key: &str, patch: &crate::views::WebTabPatch) -> Result<(), Error> {
+    imp::update_web_tab(tab_id, key, patch)
+}
+/// Closes an open plugin web tab by key in the invoking window (API 1.23).
+pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {
+    imp::close_web_tab(tab_id, key)
+}
+/// Sends a message to a specific web tab instance `(tab_id, key)` (API 1.23).
+pub fn post_tab_message(tab_id: &str, key: &str, message: &str) -> Result<(), Error> {
+    imp::post_tab_message(tab_id, key, message)
 }
 /// Replies to a content-tab-action event in its originating window.
 pub fn reply_content_tab(request: &str, reply: &crate::ContentTabReply) -> Result<(), Error> {

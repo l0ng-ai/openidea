@@ -3,10 +3,21 @@
 use crate::model::{AgentChange, AgentChanges, AgentCommit};
 use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_vcs::{ChangeKind, LogQuery, Repo};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, UNIX_EPOCH};
+
+/// Serializes slug selection and `git worktree add` per canonical repository root so concurrent
+/// parallel task launches never collide on branch/directory names or `.git/config.lock`.
+static WORKTREE_REPO_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn repo_worktree_lock(canon_repo: &Path) -> Arc<Mutex<()>> {
+    WORKTREE_REPO_LOCKS.lock().entry(canon_repo.to_path_buf()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+}
 
 pub(crate) struct Created {
     #[cfg_attr(not(test), allow(dead_code))]
@@ -185,6 +196,27 @@ pub(crate) fn create(project_root: &Path, worktrees_dir: &Path, title: &str, bas
     create_for_task(project_root, worktrees_dir, "", title, base)
 }
 
+/// Resolves `base` (or `HEAD` when absent) into `(base_label, commit_sha)`.
+pub(crate) fn resolve_base(project_root: &Path, base: Option<&str>) -> IdeResult<(String, String)> {
+    let repo = repo_at(project_root)?;
+    match base.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(b) => {
+            let commit =
+                repo.merge_base(b, b)?.ok_or_else(|| IdeError::not_found(format!("no branch or revision {b}")))?;
+            Ok((b.to_owned(), commit))
+        }
+        None => head_of(project_root),
+    }
+}
+
+pub(crate) struct CreateWorktreeOptions<'a> {
+    pub task_id: &'a str,
+    pub title: &'a str,
+    pub slug_suffix: Option<&'a str>,
+    pub base: Option<&'a str>,
+    pub resolved_base: Option<(&'a str, &'a str)>,
+}
+
 /// `git worktree add -b agent/<slug> <dir>/<slug> <base>`.
 /// Records an ownership marker in the linked worktree's private `git_dir` and preserves any
 /// project-relative subdirectory inside `project_root` when `project_root` is below `repo.root()`.
@@ -194,6 +226,18 @@ pub(crate) fn create_for_task(
     task_id: &str,
     title: &str,
     base: Option<&str>,
+) -> IdeResult<Created> {
+    create_for_task_with_options(
+        project_root,
+        worktrees_dir,
+        CreateWorktreeOptions { task_id, title, slug_suffix: None, base, resolved_base: None },
+    )
+}
+
+pub(crate) fn create_for_task_with_options(
+    project_root: &Path,
+    worktrees_dir: &Path,
+    opts: CreateWorktreeOptions<'_>,
 ) -> IdeResult<Created> {
     let repo = repo_at(project_root)?;
     let canon_repo = dunce::canonicalize(repo.root())?;
@@ -212,20 +256,21 @@ pub(crate) fn create_for_task(
     } else {
         PathBuf::new()
     };
-    let (base, base_commit) = match base.map(str::trim).filter(|b| !b.is_empty()) {
-        Some(b) => {
-            let commit =
-                repo.merge_base(b, b)?.ok_or_else(|| IdeError::not_found(format!("no branch or revision {b}")))?;
-            (b.to_owned(), commit)
-        }
-        None => head_of(project_root)?,
+    let (base, base_commit) = match opts.resolved_base {
+        Some((b, c)) => (b.to_owned(), c.to_owned()),
+        None => resolve_base(project_root, opts.base)?,
     };
+
+    let repo_lock = repo_worktree_lock(&canon_repo);
+    let _guard = repo_lock.lock();
+
     std::fs::create_dir_all(worktrees_dir).map_err(|e| IdeError::internal(e.to_string()))?;
     let branch_exists = |s: &str| {
         let r = format!("refs/heads/agent/{s}");
         repo.merge_base(&r, &r).ok().flatten().is_some()
     };
-    let slug = unique_slug(&slugify(title), |s| worktrees_dir.join(s).exists() || branch_exists(s));
+    let base_slug = slugify_with_suffix(opts.title, opts.slug_suffix);
+    let slug = unique_slug(&base_slug, |s| worktrees_dir.join(s).exists() || branch_exists(s));
     let path = worktrees_dir.join(&slug);
     let branch = format!("agent/{slug}");
     repo.add_worktree(&path, &base_commit, Some(&branch))?;
@@ -257,7 +302,7 @@ pub(crate) fn create_for_task(
     }
     let marker = WorktreeOwnership {
         owner: OWNERSHIP_TAG.to_owned(),
-        task_id: task_id.to_owned(),
+        task_id: opts.task_id.to_owned(),
         worktree_root: canon_wt.clone(),
         repo_root: canon_repo,
     };
@@ -267,6 +312,10 @@ pub(crate) fn create_for_task(
     {
         let _ = repo.remove_worktree(&path, false);
         return Err(e);
+    }
+
+    if let Err(e) = repo.copy_worktree_config(&canon_wt) {
+        tracing::warn!("copying .worktreeinclude into {}: {e}", canon_wt.display());
     }
 
     let raw_cwd = if rel_subdir.as_os_str().is_empty() { canon_wt.clone() } else { canon_wt.join(&rel_subdir) };
@@ -908,16 +957,89 @@ impl Confined {
     }
 }
 
+/// Ledger entry for one path actually written or deleted on disk by [`accept_with_ledger`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AppliedFileRecord {
+    /// BLAKE3 hex digest of the bytes written at `rel` (`None` when `Accept` deleted `rel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+    /// File name under `store_dir/{task_id}.applied/` holding the exact pre-accept bytes
+    /// replaced by `Accept` (`None` when `rel` was absent before `Accept` ran).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_blob: Option<String>,
+    /// Original spelling on a case-insensitive disk when `Accept` performed a case-only rename
+    /// (`old` -> `rel`) in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from_case: Option<String>,
+}
+
+fn blake3_hex(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+fn digest_of(bytes: Option<&[u8]>) -> Option<String> {
+    bytes.map(blake3_hex)
+}
+
+fn save_replaced_blob(applied_dir: Option<&Path>, prior: Option<&[u8]>) -> IdeResult<Option<String>> {
+    let Some(bytes) = prior else { return Ok(None) };
+    let name = blake3_hex(bytes);
+    if let Some(dir) = applied_dir {
+        let dest = dir.join(&name);
+        if !dest.is_file() {
+            std::fs::create_dir_all(dir)?;
+            std::fs::write(&dest, bytes)?;
+        }
+    }
+    Ok(Some(name))
+}
+
+/// Canonical local checkout root that [`accept`] writes into for `root`.
+pub(crate) fn local_checkout_root(root: &Path) -> PathBuf {
+    let raw = discover(root).ok().flatten().map_or_else(|| root.to_path_buf(), |r| r.root().to_path_buf());
+    dunce::canonicalize(&raw).unwrap_or(raw)
+}
+
+fn prune_empty_parents(path: &Path, stop_at: &Path) {
+    let mut current = path.parent();
+    while let Some(dir) = current {
+        if dir == stop_at || !dir.starts_with(stop_at) {
+            break;
+        }
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        current = dir.parent();
+    }
+}
+
 /// Copies the task's `changes` (against `base`) from the worktree `cwd` into the
 /// local checkout `root`, uncommitted: the user reviews and commits them with the
 /// VCS tools. Files the checkout changed itself are left alone and reported, so
 /// accepting never destroys the user's own edits. Returns accepted and skipped paths.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn accept(
     root: &Path,
     cwd: &Path,
     base: &str,
     changes: &[AgentChange],
 ) -> IdeResult<crate::AgentAcceptOutcome> {
+    Ok(accept_with_ledger(root, cwd, base, changes, None, &BTreeMap::new())?.0)
+}
+
+/// Like [`accept`], and also records **only** the repo-relative paths `Accept` actually modified,
+/// created, deleted, or renamed on `local_root`, together with the exact bytes it replaced in
+/// `applied_dir`, so [`unaccept`] restores those exact bytes (including CRLF line endings) and
+/// never touches files `Accept` left alone.
+pub(crate) fn accept_with_ledger(
+    root: &Path,
+    cwd: &Path,
+    base: &str,
+    changes: &[AgentChange],
+    applied_dir: Option<&Path>,
+    prev_applied: &BTreeMap<String, AppliedFileRecord>,
+) -> IdeResult<(crate::AgentAcceptOutcome, BTreeMap<String, AppliedFileRecord>)> {
     let repo = repo_at(cwd)?;
     // Change paths are repository-relative, and the task's project may be a folder inside it.
     let local = discover(root)?;
@@ -929,15 +1051,20 @@ pub(crate) fn accept(
     let copyable = |rel: &str| task_side.allows(rel) && checkout_side.allows(rel);
     let renamed_from: BTreeMap<String, String> =
         repo.diff_with_worktree(base)?.into_iter().filter_map(|f| Some((f.path, f.old_path?))).collect();
-    // The task's version of one path of the checkout (`Some(None)`: absent there), or `None` when
+    type TargetBytes = (Option<Vec<u8>>, Option<Vec<u8>>);
+    // Returns `Some((task_bytes, prior_local_bytes))` when `rel` may be updated, or `None` when
     // the checkout changed it itself.
-    let target = |rel: &str| -> IdeResult<Option<Option<Vec<u8>>>> {
+    let target = |rel: &str| -> IdeResult<Option<TargetBytes>> {
         let in_task = repo.root().join(rel);
         let current = std::fs::read(&in_task).ok();
         // A file there that can't be read is the checkout's own: never written over.
         let Some(local_bytes) = existing(&local_root.join(rel)) else { return Ok(None) };
         if local_bytes == current {
-            return Ok(Some(current));
+            return Ok(Some((current, local_bytes)));
+        }
+        // Re-accepting the same task after a follow-up turn may update a path it wrote earlier.
+        if prev_applied.get(rel).is_some_and(|rec| rec.written == digest_of(local_bytes.as_deref())) {
+            return Ok(Some((current, local_bytes)));
         }
         let base_bytes = repo.file_bytes_at(&in_task, Some(base))?;
         // The checkout may hold the committed LF text with CRLF line ends (`core.autocrlf`).
@@ -945,14 +1072,25 @@ pub(crate) fn accept(
             (Some(now), Some(at_base)) => now == at_base || crlf_to_lf(now) == *at_base,
             (now, at_base) => now == at_base,
         };
-        Ok(unchanged.then_some(current))
+        Ok(unchanged.then_some((current, local_bytes)))
     };
-    // Puts `bytes` (`None`: nothing) at `rel` of the checkout.
-    let write = |rel: &str, bytes: Option<Vec<u8>>| -> IdeResult<()> {
-        let local = local_root.join(rel);
-        if std::fs::read(&local).ok() == bytes {
+    let mut ledger: BTreeMap<String, AppliedFileRecord> = BTreeMap::new();
+    // Puts `bytes` (`None`: nothing) at `rel` of the checkout. Only records `rel` in `ledger`
+    // when the file on disk actually changed!
+    let write = |ledger: &mut BTreeMap<String, AppliedFileRecord>,
+                 rel: &str,
+                 bytes: Option<Vec<u8>>,
+                 prior: Option<Vec<u8>>|
+     -> IdeResult<()> {
+        if prior == bytes {
             return Ok(());
         }
+        let replaced_blob = match prev_applied.get(rel).filter(|rec| rec.written == digest_of(prior.as_deref())) {
+            Some(rec) => rec.replaced_blob.clone(),
+            None => save_replaced_blob(applied_dir, prior.as_deref())?,
+        };
+        let digest = digest_of(bytes.as_deref());
+        let local = local_root.join(rel);
         match bytes {
             Some(bytes) => {
                 if let Some(parent) = local.parent() {
@@ -962,16 +1100,11 @@ pub(crate) fn accept(
             }
             None => match std::fs::remove_file(&local) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
+                _ => prune_empty_parents(&local, &local_root),
             },
         }
+        ledger.insert(rel.to_owned(), AppliedFileRecord { written: digest, replaced_blob, renamed_from_case: None });
         Ok(())
-    };
-    // Brings one path of the checkout to the task's version, unless the checkout changed it itself.
-    let apply = |rel: &str| -> IdeResult<bool> {
-        let Some(bytes) = target(rel)? else { return Ok(false) };
-        write(rel, bytes)?;
-        Ok(true)
     };
     let mut accepted = Vec::with_capacity(changes.len());
     let mut skipped = Vec::new();
@@ -994,50 +1127,253 @@ pub(crate) fn accept(
             continue;
         }
         // A case-only rename (`a.txt` → `A.txt`). Where the disk resolves both
-        // spellings to one file it is renamed in place and `apply` then refreshes
-        // the content. On a case-sensitive disk the two names are different files:
-        // both are checked before either changes — the old one must be the file the
-        // checkout had, the new one absent or already the task's — then the task's
-        // version lands at the new name before the old one goes.
+        // spellings to one file it is renamed in place and refreshed with the task's bytes.
         let case_only =
             old.is_some_and(|o| o != &change.rel_path && o.to_lowercase() == change.rel_path.to_lowercase());
         if case_only {
             let old = old.expect("case_only implies a rename source");
             let (old_path, new_path) = (local_root.join(old), local_root.join(&change.rel_path));
             if same_file(&old_path, &new_path) {
+                let prior_pair = match target(old)? {
+                    Some(pair) => Some(pair),
+                    None => target(&change.rel_path)?,
+                };
+                let Some((_, prior_bytes)) = prior_pair else {
+                    skipped.push(skip(&change.rel_path));
+                    continue;
+                };
+                let replaced_blob = save_replaced_blob(applied_dir, prior_bytes.as_deref())?;
                 std::fs::rename(&old_path, &new_path)?;
+                let task_bytes = std::fs::read(repo.root().join(&change.rel_path)).ok();
+                let digest = digest_of(task_bytes.as_deref());
+                if prior_bytes != task_bytes {
+                    match task_bytes {
+                        Some(bytes) => std::fs::write(&new_path, bytes)?,
+                        None => {
+                            let _ = std::fs::remove_file(&new_path);
+                        }
+                    }
+                }
+                ledger.insert(
+                    change.rel_path.clone(),
+                    AppliedFileRecord { written: digest, replaced_blob, renamed_from_case: Some(old.clone()) },
+                );
+                accepted.push(change.rel_path.clone());
+                continue;
             } else {
-                let Some(old_target) = target(old)? else {
+                let Some((old_target, old_prior)) = target(old)? else {
                     skipped.push(skip(old));
                     continue;
                 };
                 let task_bytes = std::fs::read(repo.root().join(&change.rel_path)).ok();
-                let at_new = existing(&new_path);
-                if at_new.as_ref().is_none_or(|at_new| at_new.is_some() && *at_new != task_bytes) {
+                let Some(at_new) = existing(&new_path) else {
+                    skipped.push(skip(&change.rel_path));
+                    continue;
+                };
+                if at_new.is_some() && at_new != task_bytes {
                     skipped.push(skip(&change.rel_path));
                     continue;
                 }
-                write(&change.rel_path, task_bytes)?;
-                write(old, old_target)?;
+                write(&mut ledger, &change.rel_path, task_bytes, at_new)?;
+                write(&mut ledger, old, old_target, old_prior)?;
                 accepted.push(change.rel_path.clone());
                 continue;
             }
         }
-        if !apply(&change.rel_path)? {
+        let Some((bytes, prior)) = target(&change.rel_path)? else {
             skipped.push(skip(&change.rel_path));
             continue;
-        }
+        };
+        write(&mut ledger, &change.rel_path, bytes, prior)?;
         accepted.push(change.rel_path.clone());
         // A rename also takes the file away from its old path (a case-only rename
         // is handled above).
-        if !case_only
-            && let Some(old) = old
-            && !apply(old)?
-        {
-            skipped.push(skip(old));
+        if !case_only && let Some(old) = old {
+            match target(old)? {
+                Some((old_bytes, old_prior)) => write(&mut ledger, old, old_bytes, old_prior)?,
+                None => skipped.push(skip(old)),
+            }
         }
     }
-    Ok(crate::AgentAcceptOutcome { accepted, skipped })
+    Ok((crate::AgentAcceptOutcome { accepted, skipped }, ledger))
+}
+
+/// Reverts only the files recorded in `applied` back to the exact bytes stored in `applied_dir`
+/// when [`accept_with_ledger`] replaced them, leaving untouched any file edited afterwards.
+pub(crate) fn unaccept(
+    root: &Path,
+    applied_dir: &Path,
+    applied: &BTreeMap<String, AppliedFileRecord>,
+) -> IdeResult<crate::AgentAcceptOutcome> {
+    if applied.is_empty() {
+        return Ok(crate::AgentAcceptOutcome { accepted: Vec::new(), skipped: Vec::new() });
+    }
+    let local = discover(root)?;
+    let local_root = local.as_ref().map_or_else(|| root.to_path_buf(), |r| r.root().to_path_buf());
+    let checkout_side = Confined::new(&local_root, local.as_ref())?;
+    let mut reverted = Vec::with_capacity(applied.len());
+    let mut skipped = Vec::new();
+    let skip = |path: &str| crate::AgentAcceptSkipped {
+        path: path.to_owned(),
+        reason: "the checkout has changes of its own to it; revert it by hand".to_owned(),
+    };
+    let refuse = |path: &str| crate::AgentAcceptSkipped {
+        path: path.to_owned(),
+        reason: "it leads into git's own files or through a link, so it is not touched".to_owned(),
+    };
+
+    let write_exact = |rel: &str, bytes: Option<Vec<u8>>| -> IdeResult<()> {
+        let local_path = local_root.join(rel);
+        if std::fs::read(&local_path).ok() == bytes {
+            return Ok(());
+        }
+        match bytes {
+            Some(bytes) => {
+                if let Some(parent) = local_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&local_path, bytes)?;
+            }
+            None => match std::fs::remove_file(&local_path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => prune_empty_parents(&local_path, &local_root),
+            },
+        }
+        Ok(())
+    };
+
+    let load_replaced = |rec: &AppliedFileRecord| -> IdeResult<Option<Vec<u8>>> {
+        match rec.replaced_blob.as_deref() {
+            None => Ok(None),
+            Some(blob) => {
+                if blob.contains(['/', '\\', '.']) {
+                    return Err(IdeError::invalid("invalid applied backup blob name"));
+                }
+                let path = applied_dir.join(blob);
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| IdeError::internal(format!("missing pre-accept backup {}: {e}", path.display())))?;
+                Ok(Some(bytes))
+            }
+        }
+    };
+
+    for (rel, rec) in applied {
+        if !checkout_side.allows(rel) {
+            skipped.push(refuse(rel));
+            continue;
+        }
+        if let Some(old) = rec.renamed_from_case.as_deref() {
+            if !checkout_side.allows(old) {
+                skipped.push(refuse(rel));
+                continue;
+            }
+            let (old_path, new_path) = (local_root.join(old), local_root.join(rel));
+            let Some(now) = existing(&new_path) else {
+                skipped.push(skip(rel));
+                continue;
+            };
+            if digest_of(now.as_deref()) != rec.written {
+                skipped.push(skip(rel));
+                continue;
+            }
+            let prior_bytes = load_replaced(rec)?;
+            if same_file(&old_path, &new_path) && new_path.exists() {
+                std::fs::rename(&new_path, &old_path)?;
+                write_exact(old, prior_bytes)?;
+            } else {
+                write_exact(rel, None)?;
+                write_exact(old, prior_bytes)?;
+            }
+            reverted.push(rel.clone());
+            continue;
+        }
+
+        let local_path = local_root.join(rel);
+        let Some(local_bytes) = existing(&local_path) else {
+            skipped.push(skip(rel));
+            continue;
+        };
+        if digest_of(local_bytes.as_deref()) != rec.written {
+            skipped.push(skip(rel));
+            continue;
+        }
+        let prior_bytes = load_replaced(rec)?;
+        write_exact(rel, prior_bytes)?;
+        reverted.push(rel.clone());
+    }
+    Ok(crate::AgentAcceptOutcome { accepted: reverted, skipped })
+}
+
+/// Formats a bounded diff summary of a worktree's changes against `base` (up to `max_bytes`)
+/// for an AI Judge evaluation prompt.
+pub(crate) fn diff_summary_for_judge(
+    cwd: &Path,
+    base: &str,
+    before: &BTreeMap<String, Stamp>,
+    max_bytes: usize,
+) -> IdeResult<String> {
+    let Some(repo) = discover(cwd)? else {
+        return Ok("(not a git repository)".to_owned());
+    };
+    let list = without_untouched(changes(cwd, base)?, before);
+    if list.is_empty() {
+        return Ok("(no file changes)".to_owned());
+    }
+    let mut out = String::new();
+    out.push_str(&format!("Changed files ({}):\n", list.len()));
+    for c in &list {
+        out.push_str(&format!("  - {} ({:?}, +{} -{}\n", c.rel_path, c.kind, c.added, c.removed));
+        out.pop();
+        out.push_str(")\n");
+    }
+    out.push('\n');
+    for c in &list {
+        if out.len() >= max_bytes {
+            out.push_str("\n… [diff truncated to fit evaluation budget] …\n");
+            break;
+        }
+        let full = repo.root().join(&c.rel_path);
+        let old_bytes = repo.file_bytes_at(&full, Some(base))?.unwrap_or_default();
+        let new_bytes = std::fs::read(&full).unwrap_or_default();
+        if old_bytes.contains(&0) || new_bytes.contains(&0) {
+            out.push_str(&format!("--- {}\n(binary file)\n\n", c.rel_path));
+            continue;
+        }
+        let old_text = String::from_utf8_lossy(&old_bytes);
+        let new_text = String::from_utf8_lossy(&new_bytes);
+        let new_lines: Vec<&str> = new_text.lines().collect();
+        let hunks = ide_vcs::diff_hunks(&old_text, &new_text);
+        if hunks.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("--- a/{}\n+++ b/{}\n", c.old_path.as_deref().unwrap_or(&c.rel_path), c.rel_path));
+        for h in hunks {
+            if out.len() >= max_bytes {
+                break;
+            }
+            out.push_str(&format!("@@ -{},{} +{},{} @@\n", h.old_start + 1, h.old_lines, h.start + 1, h.lines));
+            for line in h.old_text.lines() {
+                out.push('-');
+                out.push_str(line);
+                out.push('\n');
+                if out.len() >= max_bytes {
+                    break;
+                }
+            }
+            let start = h.start as usize;
+            let end = (start + h.lines as usize).min(new_lines.len());
+            for &line in &new_lines[start..end] {
+                out.push('+');
+                out.push_str(line);
+                out.push('\n');
+                if out.len() >= max_bytes {
+                    break;
+                }
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// Size and modification time of a file, `None` once it is gone.
@@ -1559,6 +1895,36 @@ pub(crate) fn slugify(title: &str) -> String {
     }
     let out = out.trim_matches('-');
     if out.is_empty() { "task".to_owned() } else { out.to_owned() }
+}
+
+pub(crate) fn slugify_with_suffix(title: &str, suffix: Option<&str>) -> String {
+    let base = slugify(title);
+    let Some(raw_suffix) = suffix.map(slugify_unbounded).filter(|s| !s.is_empty()) else {
+        return base;
+    };
+    let suffix = match raw_suffix.get(..raw_suffix.len().min(20)) {
+        Some(s) => s.trim_end_matches('-'),
+        None => raw_suffix.as_str(),
+    };
+    if suffix.is_empty() {
+        return base;
+    }
+    let max_base = 44usize.saturating_sub(suffix.len() + 1).max(12);
+    let trimmed_base = base.get(..base.len().min(max_base)).unwrap_or(&base).trim_end_matches('-');
+    let trimmed_base = if trimmed_base.is_empty() { "task" } else { trimmed_base };
+    format!("{trimmed_base}-{suffix}")
+}
+
+fn slugify_unbounded(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_owned()
 }
 
 fn unique_slug(base: &str, taken: impl Fn(&str) -> bool) -> String {

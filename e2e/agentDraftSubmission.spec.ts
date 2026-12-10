@@ -113,8 +113,15 @@ for (const home of [false, true]) {
             (await import(storePath)).openHome();
           });
         }
-        const expected = edited ? "next unsent prompt" : failure ? "submitted prompt" : "";
-        if (expected) await expect(box).toHaveText(expected);
+        // A failed session send puts the prompt back above anything typed meanwhile.
+        const expected = edited
+          ? !home && failure
+            ? "submitted prompt\nnext unsent prompt"
+            : "next unsent prompt"
+          : failure
+            ? "submitted prompt"
+            : "";
+        if (expected) await expect(box.locator(".cm-line")).toHaveText(expected.split("\n"));
         else await expect(box.locator(".cm-placeholder")).toBeVisible();
         await expect
           .poll(() =>
@@ -197,13 +204,14 @@ test("remote new tasks hide Swarm and submit ordinary prompts even with a saved 
 }) => {
   await prepare(page, true, false);
   const toggle = page.getByRole("button", { name: "Swarm", exact: true });
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    (await import(storePath)).updateDraft({ swarm: true });
+  });
   await expect(toggle).toBeVisible();
   await page.evaluate(async () => {
     const remotePath = "/src/platform/remote.ts";
-    const storePath = "/src/features/agents/store.ts";
     const { enableRemote } = await import(remotePath);
-    const { updateDraft } = await import(storePath);
-    updateDraft({ swarm: true });
     enableRemote({
       target: { kind: "ssh", config: "devbox" },
       root: "/dev/acme-api",

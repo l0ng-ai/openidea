@@ -1188,6 +1188,63 @@ pub enum ViewEvent {
     // A plugin dialog closed (API 1.18): its close button, Escape or its page.
     // Leaves as an `other` view-event, kind `closed`.
     Closed,
+    // A message posted by a specific plugin web tab instance (API 1.23).
+    // Leaves as an `other` view-event, kind `tab-message`.
+    TabMessage { key: String, text: String },
+    // A plugin web tab became visible or hidden in its editor group (API 1.23).
+    // Leaves as an `other` view-event, kind `tab-visibility`.
+    TabVisibility { key: String, visible: bool },
+    // A plugin web tab was closed by the user or plugin (API 1.23).
+    // Leaves as an `other` view-event, kind `tab-closed`.
+    TabClosed { key: String },
+}
+
+/// Trailing status dot tone shown on a plugin web tab (API 1.23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TabBadge {
+    None,
+    Neutral,
+    Accent,
+    Warning,
+    Danger,
+    Success,
+}
+
+/// Where to open a plugin web tab relative to the active editor group (API 1.23).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TabPlacement {
+    #[default]
+    Active,
+    SplitRight,
+    SplitBottom,
+}
+
+/// A plugin-owned web editor tab (`views.open-web-tab`, API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebTab {
+    pub tab_id: String,
+    pub key: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub params: Option<String>,
+    pub badge: Option<TabBadge>,
+    pub badge_tooltip: Option<String>,
+    pub focus: bool,
+    pub placement: TabPlacement,
+}
+
+/// Partial update to an open plugin web tab (`views.update-web-tab`, API 1.23).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebTabPatch {
+    pub title: Option<String>,
+    pub icon: Option<String>,
+    pub params: Option<String>,
+    pub badge: Option<TabBadge>,
+    pub badge_tooltip: Option<String>,
 }
 
 /// A plugin's HTTP route declaration in a project.

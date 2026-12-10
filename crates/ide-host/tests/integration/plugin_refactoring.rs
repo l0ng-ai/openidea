@@ -224,6 +224,7 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         range: ide_core::Range::new(Pos::new(0, 4), Pos::new(0, 5)),
         definition: true,
         bases: Vec::new(),
+        flavor: None,
     };
     plugins
         .index_navigation(

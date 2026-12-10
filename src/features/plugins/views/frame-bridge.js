@@ -15,8 +15,9 @@
  * its requests only from the frames of editor panels. Overlays
  * (`[[contributes.overlays]]`) load theirs with `?openidea=overlay` and get
  * `openidea.overlay` the same way, and dialogs (`[[contributes.dialogs]]`,
- * `?openidea=dialog`) `openidea.dialog`, and run-configuration forms
+ * `?openidea=dialog`) `openidea.dialog`, run-configuration forms
  * (`[[contributes.runConfigTypes]]`, `?openidea=run-config`) `openidea.runConfig`,
+ * keyed web editor tabs (`[[contributes.webTabs]]`, `?openidea=web-tab`) `openidea.tab`,
  * and progress bar skins (`[[contributes.progressBar]]`, `?openidea=progress`)
  * `openidea.progress`.
  */
@@ -26,6 +27,7 @@
   const themeListeners = [];
   const documentListeners = [];
   const runConfigListeners = [];
+  const tabListeners = [];
   const progressListeners = [];
   const editorListeners = {
     target: [],
@@ -40,6 +42,7 @@
   const overlayFrame = /(?:^|[?&])openidea=overlay(?:&|$)/.test(location.search.slice(1));
   const dialogFrame = /(?:^|[?&])openidea=dialog(?:&|$)/.test(location.search.slice(1));
   const runConfigFrame = /(?:^|[?&])openidea=run-config(?:&|$)/.test(location.search.slice(1));
+  const webTabFrame = /(?:^|[?&])openidea=web-tab(?:&|$)/.test(location.search.slice(1));
   const progressFrame = /(?:^|[?&])openidea=progress(?:&|$)/.test(location.search.slice(1));
   const pending = new Map();
   const root = document.documentElement;
@@ -146,6 +149,8 @@
       for (const l of documentListeners) safely(l, m.document);
     } else if (runConfigFrame && m.runConfig && typeof m.runConfig === "object") {
       for (const l of runConfigListeners) safely(l, m.runConfig);
+    } else if (webTabFrame && m.webTab && typeof m.webTab === "object") {
+      for (const l of tabListeners) safely(l, m.webTab);
     } else if (progressFrame && "progress" in m && typeof m.progress === "object") {
       for (const l of [...progressListeners]) safely(l, m.progress);
     } else if (editorPanel && typeof m.editor === "string") {
@@ -238,6 +243,16 @@
     onChange: listen(runConfigListeners),
   });
 
+  /** The keyed web editor tab hosting this page (`[[contributes.webTabs]]`, API 1.23). */
+  const tabApi = Object.freeze({
+    /** `{ tabId, key, title, params, visible }` of this tab. */
+    get: () => call("tab.get"),
+    /** Called when `title`, `params`, or `visible` changes. */
+    onChange: listen(tabListeners),
+    /** Closes this tab. */
+    close: () => call("tab.close"),
+  });
+
   /** The operation this progress skin shows (`[[contributes.progressBar]]`). */
   const progressApi = Object.freeze({
     /** `{ title, message, fraction, done }`: `fraction` is 0..1 or null while the task can't say. */
@@ -257,9 +272,9 @@
   });
 
   window.openidea = Object.freeze({
-    /** To the plugin's code (`ViewEvent::Message`). */
+    /** To the plugin's code (`ViewEvent::Message`, or `ViewEvent::TabMessage` inside a web tab). */
     postMessage: (text) => window.parent.postMessage({ tag: TAG, text: String(text) }, "*"),
-    /** From the plugin's code (`host::post_view_message`). */
+    /** From the plugin's code (`host::post_view_message`, or `host::post_tab_message` inside a web tab). */
     onMessage: (fn) => {
       if (typeof fn === "function") listeners.push(fn);
     },
@@ -285,6 +300,7 @@
     ...(overlayFrame ? { overlay: overlayApi } : {}),
     ...(dialogFrame ? { dialog: Object.freeze({ close: () => call("dialog.close") }) } : {}),
     ...(runConfigFrame ? { runConfig: runConfigApi } : {}),
+    ...(webTabFrame ? { tab: tabApi } : {}),
     ...(progressFrame ? { progress: progressApi } : {}),
   });
 };
