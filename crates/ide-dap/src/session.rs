@@ -1291,7 +1291,10 @@ fn forward_terminal_output(
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => pending.extend_from_slice(&buf[..n]),
+                Ok(n) => {
+                    tracing::debug!(%session, chunk = ?String::from_utf8_lossy(&buf[..n]), "debug terminal output");
+                    pending.extend_from_slice(&buf[..n]);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     #[cfg(unix)]
