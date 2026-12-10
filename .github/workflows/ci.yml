@@ -425,7 +425,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 45
-    runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
+    # ubuntu-latest now resolves to 26.04, where Playwright's --with-deps apt list no longer
+    # resolves (25 'Unable to locate package' errors); pin the E2E shards to 24.04 until
+    # Playwright supports 26.04.
+    runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
