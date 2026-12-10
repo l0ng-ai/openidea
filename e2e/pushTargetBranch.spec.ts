@@ -13,13 +13,14 @@ const OUTGOING = "Apply order-level discounts before calculating checkout taxes"
 
 async function openPushDialog(
   page: Page,
-  { outgoing = false, multi = false, keyboard = false, remote = "origin", tracked = true } = {},
+  { outgoing = false, multi = false, keyboard = false, remote = "origin", tracked = true, sourceBranch = "" } = {},
 ) {
   await stubDesktop(page);
   await page.evaluate(
-    async ({ root, outgoing, multi, keyboard, remote, tracked, subject }) => {
+    async ({ root, outgoing, multi, keyboard, remote, tracked, sourceBranch, subject }) => {
       const h = window.__ipc.handlers;
-      const head = multi ? "feature/refine-checkout-pricing-and-order-summary-for-regional-release" : "main";
+      const head =
+        sourceBranch || (multi ? "feature/refine-checkout-pricing-and-order-summary-for-regional-release" : "main");
       const roots = multi ? [root, `${root}/billing-and-refunds`] : [root];
       h.vcs_roots = () => roots.map((root) => ({ root, operation: null, head, headCommit: "1111111" }));
       h.vcs_branch_info = () => ({
@@ -78,7 +79,7 @@ async function openPushDialog(
       const { executeAction } = await import(/* @vite-ignore */ actionsModule);
       void executeAction("vcs.push");
     },
-    { root: ROOT, outgoing, multi, keyboard, remote, tracked, subject: OUTGOING },
+    { root: ROOT, outgoing, multi, keyboard, remote, tracked, sourceBranch, subject: OUTGOING },
   );
   if (keyboard) await page.keyboard.press("Meta+Shift+k");
   const dialog = page.getByRole("dialog", { name: /Push/ });
@@ -315,13 +316,19 @@ test("in a narrow window the remote keeps its name", async ({ workbench: page })
 test("a multi-repository Push row of a new branch marks it New and keeps the names in full", async ({
   workbench: page,
 }) => {
-  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true, tracked: false });
+  const { dialog } = await openPushDialog(page, {
+    outgoing: true,
+    multi: true,
+    tracked: false,
+    sourceBranch: "feature/order-history-export",
+  });
   for (const name of ["acme-api", "billing-and-refunds"]) {
     const row = dialog.getByRole("treeitem").filter({ has: page.getByRole("checkbox", { name, exact: true }) });
     const hint = row.getByTitle("new remote branch", { exact: true });
     await expect(hint).toHaveText("New");
     for (const part of [
       row.getByTitle(name, { exact: true }),
+      row.getByTitle("feature/order-history-export", { exact: true }),
       row.getByRole("button", { name: `Remote of ${name}` }),
       hint,
     ]) {
