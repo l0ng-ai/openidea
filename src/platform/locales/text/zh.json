@@ -13268,5 +13268,6 @@
   "Move Splitter to Far Left": "将分屏移至最左侧",
   "Move Splitter to Far Right": "将分屏移至最右侧",
   "Move Splitter to Top": "将分屏移至最顶部",
-  "Move Splitter to Bottom": "将分屏移至最底部"
+  "Move Splitter to Bottom": "将分屏移至最底部",
+  "Run Plugin Maven Goal": "运行插件 Maven 目标"
 }
