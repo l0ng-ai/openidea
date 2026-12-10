@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
-import { call, commands, onIdeEvent, type MobileDevice, type MobilePairing } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  onIdeEvent,
+  type MobileDevice,
+  type MobilePairing,
+  type ProvisionableRemote,
+} from "@/platform/ipc";
 import { formatDateTime } from "@/platform/dateFormat";
 import { tx, useTx } from "@/platform/i18n";
 import { Button, copyText, Dialog, Icon, T } from "@/ui";
@@ -10,6 +17,28 @@ import styles from "./PairDialog.module.css";
 export function PairHost() {
   const open = usePairDialog((s) => s.open);
   return open ? <PairDialog /> : null;
+}
+
+function useProvisionableRemotes() {
+  const [remotes, setRemotes] = useState<ProvisionableRemote[]>([]);
+  useEffect(() => {
+    let live = true;
+    void call(commands.mobileProvisionableRemotes())
+      .then((list) => live && setRemotes(list))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  const toggle = (id: string) => {
+    setRemotes((prev) => {
+      const next = prev.map((r) => (r.id === id ? { ...r, selected: !r.selected } : r));
+      const ids = next.filter((r) => r.selected).map((r) => r.id);
+      void call(commands.mobileSetProvisionRemotes(ids)).catch(() => {});
+      return next;
+    });
+  };
+  return { remotes, toggle };
 }
 
 function useDevices(): MobileDevice[] {
@@ -36,6 +65,7 @@ function PairDialog() {
   const [error, setError] = useState<string | null>(null);
   const [left, setLeft] = useState(0);
   const devices = useDevices();
+  const { remotes, toggle: toggleRemote } = useProvisionableRemotes();
 
   const [attempt, setAttempt] = useState(0);
   const newCode = () => {
@@ -121,6 +151,35 @@ function PairDialog() {
             </p>
           </div>
         </div>
+        {remotes.length > 0 && (
+          <>
+            <div className={styles.separator}>
+              <span>
+                <T>Auto-Provision Remotes</T>
+              </span>
+            </div>
+            <p className={styles.provisionHint}>
+              <T>
+                Scanning installs only the phone's own SSH public key onto checked remotes so it connects directly —
+                zero desktop private keys are exported.
+              </T>
+            </p>
+            <ul className={styles.devices} aria-label={t("Auto-Provision Remotes")}>
+              {remotes.map((r) => (
+                <li key={r.id} className={styles.device}>
+                  <label className={styles.remoteToggle}>
+                    <input type="checkbox" checked={r.selected} onChange={() => toggleRemote(r.id)} />
+                    <span className={styles.deviceName}>{r.label}</span>
+                    <span className={styles.deviceMeta}>{`${r.user}@${r.host}:${r.sshPort}`}</span>
+                    <span className={styles.remoteBadge}>
+                      <T>Direct SSH</T>
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         <div className={styles.separator}>
           <span>
             <T>Paired Devices</T>

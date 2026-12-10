@@ -97,3 +97,25 @@
   white-space: nowrap;
   color: var(--fg-muted);
 }
+.provisionHint {
+  margin: 0 0 var(--space-1);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+.remoteToggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  cursor: pointer;
+}
+.remoteBadge {
+  flex: none;
+  padding: 1px var(--space-1-5);
+  border-radius: var(--radius-small);
+  background: var(--bg-feedback-success);
+  color: var(--success);
+  font-size: var(--fs-label-tiny);
+  font-weight: 600;
+}

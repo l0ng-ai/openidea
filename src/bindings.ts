@@ -1579,6 +1579,23 @@ export const commands = {
 	mobileDevices: () => typedError<MobileDevice[], IdeError>(__TAURI_INVOKE("mobile_devices")),
 	/**  Starts accepting phones and gives the pairing code: the current one while it works, else a new one. */
 	mobilePair: () => typedError<MobilePairing, IdeError>(__TAURI_INVOKE("mobile_pair")),
+	/**  Cancels any active mobile pairing listener immediately. */
+	mobilePairCancel: () => typedError<null, IdeError>(__TAURI_INVOKE("mobile_pair_cancel")),
+	/**
+	 *  Starts a single-use, 120-second ephemeral pairing listener and returns the QR code payload
+	 *  and host SSH fingerprint for scanning in OpenIDEA Mobile.
+	 */
+	mobilePairStart: (label: string | null, timeoutSecs: number | null) => typedError<MobilePairSessionInfo, IdeError>(__TAURI_INVOKE("mobile_pair_start", { label, timeoutSecs })),
+	/**  Polls the state of the active or most recent mobile pairing session. */
+	mobilePairStatus: () => typedError<MobilePairStatus, IdeError>(__TAURI_INVOKE("mobile_pair_status")),
+	/**  Lists paired mobile devices recorded in `~/.ssh/authorized_keys`. */
+	mobilePairedDevices: () => typedError<PairedMobileDevice[], IdeError>(__TAURI_INVOKE("mobile_paired_devices")),
+	/**  Lists Desktop's configured SSH remotes available for 1-scan mobile auto-provisioning. */
+	mobileProvisionableRemotes: () => typedError<ProvisionableRemote[], IdeError>(__TAURI_INVOKE("mobile_provisionable_remotes")),
+	/**  Revokes a paired mobile device by removing its labeled entry from `~/.ssh/authorized_keys`. */
+	mobileRevokeDevice: (deviceId: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("mobile_revoke_device", { deviceId })),
+	/**  Saves which SSH remotes should be auto-provisioned when a phone scans Desktop's pairing QR. */
+	mobileSetProvisionRemotes: (ids: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("mobile_set_provision_remotes", { ids })),
 	/**
 	 *  The file whose folder a path typed in `doc` resolves against.
 	 * 
@@ -14563,6 +14580,32 @@ export type MobileDevice = {
 	online: boolean,
 };
 
+export type MobilePairSessionInfo = {
+	sessionId: string,
+	label: string,
+	user: string,
+	sshPort: number,
+	hosts: string[],
+	hostFingerprint: string,
+	pairPort: number,
+	pairUri: string,
+	sshFallbackUri: string,
+	qrSize: number,
+	/**  Packed `'1'` / `'0'` module matrix (`qr_size * qr_size`) for primary 1-scan QR. */
+	qrModules: string,
+	fallbackQrSize: number,
+	/**  Packed `'1'` / `'0'` module matrix for zero-port Tailscale/SSH fallback QR. */
+	fallbackQrModules: string,
+	expiresAtMs: number | null,
+};
+
+export type MobilePairState = { state: "idle" } | { state: "waiting"; expires_at_ms: number | null } | { state: "paired"; device: PairedMobileDevice } | { state: "expired" } | { state: "cancelled" } | { state: "failed"; message: string };
+
+export type MobilePairStatus = {
+	sessionId: string | null,
+	state: MobilePairState,
+};
+
 /**  A pairing code to show as a QR code. */
 export type MobilePairing = {
 	/**  What the QR code holds (`openidea-pair:…`). */
@@ -14951,6 +14994,13 @@ export type OutputChunk = { kind: "stdout"; text: string } | { kind: "stderr"; t
 export type PackageFile = {
 	path: string,
 	text: string,
+};
+
+export type PairedMobileDevice = {
+	id: string,
+	name: string,
+	keyType: string,
+	fingerprint: string,
 };
 
 /**  A file of a partial commit: which of its changes against HEAD to commit. */
@@ -16249,6 +16299,16 @@ export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; mult
  *  plugin reached an HTTPS host its manifest does not list.
  */
 { kind: "netPermission"; host: string; sessionOnly: boolean };
+
+export type ProvisionableRemote = {
+	id: string,
+	label: string,
+	host: string,
+	sshPort: number,
+	user: string,
+	projectCount: number,
+	selected: boolean,
+};
 
 export type ProxyKind = "http" | "socks";
 
