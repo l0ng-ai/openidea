@@ -19,7 +19,7 @@ pub struct SshManager {
     /// Secrets entered this session (not saved, or not yet), by configuration id, and identity
     /// files' passphrases by [`key_passphrase_id`].
     entered: Mutex<HashMap<String, String>>,
-    /// Asks for an identity file's passphrase while connecting (the desktop app's dialog).
+    /// Asks for credentials while connecting (the desktop app's dialog).
     prompt: RwLock<Option<AuthPrompt>>,
     configs: RwLock<Vec<SshConfiguration>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
@@ -127,7 +127,8 @@ impl SshManager {
     }
 
     /// Lets connections ask for the passphrase of each encrypted identity file in turn (OpenSSH
-    /// mode); without it, the first one fails the connection with "passphrase required".
+    /// mode), or an additional server password after public-key authentication.
+    /// Without it, the connection fails with an explicit credential-required error.
     pub fn set_auth_prompt(&self, prompt: AuthPrompt) {
         *self.prompt.write() = Some(prompt);
     }
@@ -264,6 +265,12 @@ impl KeyPassphrases for SshManager {
         Some(prompt(text, true))
     }
 
+    fn ask_password(&self, user: &str, host: &str) -> Option<PromptAnswer> {
+        let prompt = self.prompt.read().clone()?;
+        // A username beginning with "username" must not turn this into a visible login prompt.
+        Some(prompt(format!("Password for {user}@{host}:"), false))
+    }
+
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool) {
         let id = key_passphrase_id(key);
         self.entered.lock().insert(id.clone(), passphrase.to_owned());
@@ -276,6 +283,18 @@ impl KeyPassphrases for SshManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_password_prompt_is_masked_without_offering_to_remember() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SshManager::new(dir.path().join("ssh-passwords.json"));
+        manager.set_auth_prompt(Arc::new(|prompt, remember| {
+            assert_eq!(crate::askpass::classify(&prompt), crate::askpass::AskpassKind::Secret);
+            assert!(!remember);
+            Box::pin(async { None })
+        }));
+        assert!(manager.ask_password("username", "bastion").is_some());
+    }
 
     #[tokio::test]
     async fn key_passphrases_are_asked_for_by_key_and_saved_when_remembered() {
