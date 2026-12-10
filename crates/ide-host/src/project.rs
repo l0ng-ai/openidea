@@ -2303,7 +2303,13 @@ impl Project {
     }
 
     fn search_masks(&self, folders: &[String]) -> Vec<String> {
-        let mut out: Vec<String> = folders.iter().map(|d| format!("{}/**", d.trim_start_matches('/'))).collect();
+        // An excluded path and everything below it: a file can be excluded too (Mark File as ›
+        // Excluded), as the index excludes it.
+        let mut out: Vec<String> = folders
+            .iter()
+            .map(|d| d.trim_start_matches('/'))
+            .flat_map(|d| [format!("{d}/**"), format!("/{d}")])
+            .collect();
         let settings = self.settings.effective();
         let names =
             settings.files.ignored_names.iter().cloned().chain(settings.project_structure.exclude_file_patterns());
