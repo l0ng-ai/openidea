@@ -1,4 +1,6 @@
 {
+  "Cannot find this position in the current file": "Cannot find this position in the current file",
+  "The file could not be opened for navigation": "The file could not be opened for navigation",
   "This view is read-only": "This view is read-only",
   "Mark File as": "Mark File as",
   "Inherit ports and run options from target": "Inherit ports and run options from target",
