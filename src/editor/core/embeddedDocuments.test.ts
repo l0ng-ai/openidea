@@ -212,6 +212,38 @@ it("does not release text typed while the closing window's last save was written
   }
 });
 
+it("does not release text typed during the last save that the backend has not acknowledged yet", async () => {
+  _resetLanguages();
+  const documents = activateEmbeddedDocuments();
+  const backend = ipcBackend as MemoryBackend;
+  const doc = await attachDocument("/p/a.txt");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  const save = backend.save;
+  try {
+    view.dispatch({ changes: { from: 0, insert: "first " } });
+    let typed = false;
+    backend.save = async (...args) => {
+      const saved = await save.apply(backend, args);
+      if (!typed) {
+        typed = true;
+        // Still on its way to the backend when the save returns.
+        backend.latency = 20;
+        view.dispatch({ changes: { from: 0, insert: "second " } });
+      }
+      return saved;
+    };
+    await documents.saveAndHandOff("main", documents.save);
+    expect(backend.files.get("/p/a.txt")).toContain("second first ");
+    expect(documents.dirty()).toBe(false);
+  } finally {
+    backend.save = save;
+    backend.latency = 0;
+    view.destroy();
+    doc.release();
+    await documents.dispose();
+  }
+});
+
 it("closes after saving a file open under two paths, though the other path's document lags behind", async () => {
   _resetLanguages();
   const documents = activateEmbeddedDocuments();
