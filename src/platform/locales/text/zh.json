@@ -13404,5 +13404,13 @@
   "Direct to {0}": "直连 {0}",
   "Via relay to {0}": "经中继连接 {0}",
   "RTT {0} ms": "往返延迟 {0} 毫秒",
-  "Projects and Connections…": "项目与连接…"
+  "Projects and Connections…": "项目与连接…",
+  "A plugin package from openidea-plugin new: a command plugin, a color theme, an icon theme or a language.": "由 openidea-plugin new 生成的插件包：命令插件、配色主题、图标主题或语言。",
+  "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin": "安装插件工具：cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin",
+  "Lowercase parts separated by dots, such as acme.tools.": "用点分隔的小写部分，例如 acme.tools。",
+  "Plugin ID:": "插件 ID:",
+  "Running openidea-plugin new": "正在运行 openidea-plugin new",
+  "OpenIDEA Plugin": "OpenIDEA 插件",
+  "Command plugin (Rust, WebAssembly)": "命令插件（Rust，WebAssembly）",
+  "Icon theme": "图标主题"
 }
