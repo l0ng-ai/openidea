@@ -422,6 +422,7 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
   };
 }
 
+// Keep in sync with `is_sensitive_otlp_header` in `crates/ide-core/src/settings.rs`.
 function isSensitiveOtlpHeader(name: string): boolean {
   const lower = name.trim().toLowerCase();
   return (

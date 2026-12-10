@@ -3326,23 +3326,14 @@ pub async fn agent_session_observability(
 ) -> IdeResult<SessionObservabilityReport> {
     let project = host.project(window)?;
     let snapshot = project.agents.task_observability_snapshot(&task)?;
-    let store_dir = project.agents.store_dir();
-    let persist_index = project.settings.effective().agents.observability.enabled;
     let catalog = build_observability_catalog(host, window).await;
-    blocking_value(move || {
-        let report = ide_agent::build_session_report(&snapshot, &catalog, scope.clone());
-        if persist_index && matches!(scope, ObservabilityScope::Session) {
-            ide_agent::upsert_index_record(&store_dir, &snapshot.task, &report);
-        }
-        report
-    })
-    .await
+    blocking_value(move || ide_agent::build_session_report(&snapshot, &catalog, scope)).await
 }
 
 /// Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
 /// Reliability & Latency Hotspots, and Unified Plugin Impact).
-/// Reuses cached per-task records from `<store_dir>/observability-index.jsonl` when `updated_ms`
-/// matches, snapshotting and recomputing only stale or newly modified tasks.
+/// Reuses cached per-task records from `<store_dir>/observability-index.jsonl` when both
+/// `updated_ms` and the live `catalog_fingerprint` match, snapshotting only stale tasks.
 #[command(trust = always)]
 pub async fn agent_workspace_observability(
     host: &Host,
@@ -3355,6 +3346,9 @@ pub async fn agent_workspace_observability(
     let headers = project.agents.task_observability_headers();
     let use_index = obs_settings.enabled;
 
+    let catalog = build_observability_catalog(host, window).await;
+    let catalog_fp = ide_agent::catalog_fingerprint(&catalog);
+
     let cached = if use_index {
         let dir = store_dir.clone();
         blocking_value(move || ide_agent::load_index_records(&dir)).await.unwrap_or_default()
@@ -3366,7 +3360,9 @@ pub async fn agent_workspace_observability(
     let mut stale_ids = Vec::new();
     for (id, updated_ms) in &headers {
         active_ids.insert(id.clone());
-        let fresh = cached.get(id).is_some_and(|rec| (rec.updated_ms - *updated_ms).abs() < 1.0);
+        let fresh = cached
+            .get(id)
+            .is_some_and(|rec| (rec.updated_ms - *updated_ms).abs() < 1.0 && rec.catalog_fingerprint == catalog_fp);
         if !fresh {
             stale_ids.push(id.clone());
         }
@@ -3374,11 +3370,6 @@ pub async fn agent_workspace_observability(
 
     let stale_snapshots =
         if stale_ids.is_empty() { Vec::new() } else { project.agents.task_observability_snapshots_for(&stale_ids) };
-    let catalog = if stale_snapshots.is_empty() {
-        ObservabilityCatalog::default()
-    } else {
-        build_observability_catalog(host, window).await
-    };
 
     let mut effective_filter = filter;
     if effective_filter.dead_weight_min_sessions.is_none() {
@@ -3393,14 +3384,15 @@ pub async fn agent_workspace_observability(
 
     blocking_value(move || {
         let mut records = cached;
-        let had_deleted = records.keys().any(|id| !active_ids.contains(id));
-        records.retain(|id, _| active_ids.contains(id));
+        let before_len = records.len();
+        records.retain(|id, _| active_ids.contains(id) || store_dir.join(format!("{id}.json")).is_file());
+        let pruned = records.len() != before_len;
         let recomputed = !stale_snapshots.is_empty();
         for snap in &stale_snapshots {
             let report = ide_agent::build_session_report(snap, &catalog, ObservabilityScope::Session);
-            records.insert(snap.task.id.clone(), ide_agent::index_record_of(&snap.task, &report));
+            records.insert(snap.task.id.clone(), ide_agent::index_record_of(&snap.task, &report, &catalog_fp));
         }
-        if use_index && (recomputed || had_deleted) {
+        if use_index && (recomputed || pruned) {
             ide_agent::save_compacted_index(&store_dir, &records);
         }
         let all: Vec<_> = records.into_values().collect();
@@ -3493,12 +3485,11 @@ async fn push_otlp_traces(
                 "Refusing to send sensitive header `{trimmed}` from plaintext settings; use an OTLP collector proxy without embedded credentials"
             ));
         }
-        if let (Ok(name), Ok(val)) = (
-            reqwest::header::HeaderName::from_bytes(trimmed.as_bytes()),
-            reqwest::header::HeaderValue::from_str(v.trim()),
-        ) {
-            req = req.header(name, val);
-        }
+        let name = reqwest::header::HeaderName::from_bytes(trimmed.as_bytes())
+            .map_err(|e| format!("Invalid OTLP header name `{trimmed}`: {e}"))?;
+        let val = reqwest::header::HeaderValue::from_str(v.trim())
+            .map_err(|e| format!("Invalid OTLP header value for `{trimmed}`: {e}"))?;
+        req = req.header(name, val);
     }
     let resp = req.send().await.map_err(|e| ide_http::client::describe(&e.without_url()))?;
     Ok(resp.status().as_u16())

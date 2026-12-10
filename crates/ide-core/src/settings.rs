@@ -247,6 +247,7 @@ impl Default for AgentSettings {
 
 /// Returns `true` when an HTTP header name looks like it carries credentials or secrets and must
 /// not be persisted in plaintext settings files.
+/// Keep in sync with `isSensitiveOtlpHeader` in `src/features/settings/model/schema.ts`.
 pub fn is_sensitive_otlp_header(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     matches!(lower.as_str(), "authorization" | "proxy-authorization" | "cookie" | "set-cookie")
@@ -281,7 +282,8 @@ pub struct AgentObservabilitySettings {
     /// Opt-in OTLP/HTTP JSON traces endpoint (e.g. `http://127.0.0.1:4318/v1/traces`); empty = local only.
     pub otlp_endpoint: String,
     /// Optional non-secret HTTP headers sent with OTLP trace export requests. Secret-bearing header
-    /// names (`Authorization`, `Cookie`, `*token*`, `*secret*`, `*api-key*`, etc.) are rejected.
+    /// names (`Authorization`, `Cookie`, `*token*`, `*secret*`, `*api-key*`, etc.) are stripped on
+    /// load and refused if passed to `push_otlp_traces`.
     #[serde(deserialize_with = "non_secret_otlp_headers")]
     #[specta(type = BTreeMap<String, String>)]
     pub otlp_headers: BTreeMap<String, String>,

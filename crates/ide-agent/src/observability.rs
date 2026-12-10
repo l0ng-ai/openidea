@@ -470,7 +470,9 @@ pub struct WorkspaceObservabilityReport {
     pub otlp_auto_export: bool,
 }
 
-/// Maximum serialized byte size of an OTLP JSON export returned over IPC (2 MiB).
+/// Soft byte budget for an OTLP JSON export returned over IPC (2 MiB).
+/// Note: the first root span is always emitted for valid OTLP structure, and per-span sizes are
+/// estimated before wrapping the outer envelope, so single-task payloads may slightly exceed this cap.
 pub const MAX_OTEL_EXPORT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -489,13 +491,78 @@ pub struct OtelExportResult {
     pub otlp_error: Option<String>,
 }
 
+/// Compact per-tool metrics stored in the workspace observability index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedToolSummary {
+    pub name: String,
+    pub display_name: String,
+    pub category: AgentToolCategory,
+    pub calls: u32,
+    pub failures: u32,
+    pub total_ms: u64,
+    pub p95_ms: u32,
+    pub permission_wait_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<AgentPluginRef>,
+}
+
+/// Compact per-MCP-server metrics stored in the workspace observability index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedServerSummary {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<McpScope>,
+    pub builtin: bool,
+    pub enabled_in_session: bool,
+    pub calls: u32,
+    pub est_schema_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<AgentPluginRef>,
+    #[serde(default)]
+    pub tools: Vec<IndexedToolSummary>,
+}
+
+/// Compact per-skill metrics stored in the workspace observability index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedSkillSummary {
+    pub name: String,
+    pub mode: AgentSkillMode,
+    pub invocations: u32,
+    pub est_tokens: u32,
+}
+
+/// Compact per-plugin metrics stored in the workspace observability index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedPluginSummary {
+    pub id: String,
+    pub name: String,
+    pub ecosystem: AgentPluginEcosystem,
+    pub enabled: bool,
+    pub mcp_calls: u32,
+    pub skill_uses: u32,
+    pub memory_ops: u32,
+    pub failures: u32,
+    pub total_ms: u64,
+    pub attached_mcp_servers: u32,
+    pub attached_skills: u32,
+}
+
 /// Compact local JSONL index entry persisted per task under `<store_dir>/observability-index.jsonl`
 /// and consumed by [`build_workspace_report_from_records`] to avoid re-scanning unchanged tasks.
+/// Keyed on both `updated_ms` and `catalog_fingerprint` so catalog edits invalidate cached rows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObservabilityIndexRecord {
     pub task_id: String,
     pub updated_ms: f64,
+    #[serde(default)]
+    pub catalog_fingerprint: String,
     pub provider: String,
     pub kind: WorkspaceTaskKindFilter,
     pub turns: u32,
@@ -505,22 +572,106 @@ pub struct ObservabilityIndexRecord {
     pub builtin_calls: u32,
     pub failures: u32,
     #[serde(default)]
-    pub mcp_servers: Vec<McpServerUsage>,
+    pub mcp_servers: Vec<IndexedServerSummary>,
     #[serde(default)]
-    pub builtin_tools: Vec<ToolUsageRow>,
+    pub builtin_tools: Vec<IndexedToolSummary>,
     #[serde(default)]
-    pub skills: Vec<SkillUsageRow>,
+    pub skills: Vec<IndexedSkillSummary>,
     #[serde(default)]
-    pub plugins: Vec<PluginUsageRow>,
+    pub plugins: Vec<IndexedPluginSummary>,
 }
 
-/// Builds a compact cacheable [`ObservabilityIndexRecord`] from `task` and its session `report`.
-pub fn index_record_of(task: &AgentTask, report: &SessionObservabilityReport) -> ObservabilityIndexRecord {
+/// Computes a deterministic BLAKE3 fingerprint of the workspace catalog (MCP servers, skills,
+/// memories, Agent Bundles, IDE WASM plugins, and IDE MCP status) so cached index entries
+/// invalidate whenever workspace assets are added, removed, or toggled.
+pub fn catalog_fingerprint(catalog: &ObservabilityCatalog) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"openidea-obs-catalog-v1\0");
+    h.update(&[u8::from(catalog.ide_mcp_enabled)]);
+    h.update(&catalog.ide_mcp_tool_count.to_le_bytes());
+
+    let mut servers: Vec<String> = catalog
+        .mcp_servers
+        .iter()
+        .map(|s| {
+            format!("{}|{:?}|{}|{}|{}", s.name, s.scope, s.enabled, s.unapproved, s.plugin_id.as_deref().unwrap_or(""))
+        })
+        .collect();
+    servers.sort();
+    for s in &servers {
+        h.update(s.as_bytes());
+        h.update(b"\0");
+    }
+
+    let mut skills: Vec<String> = catalog
+        .skills
+        .iter()
+        .map(|s| {
+            format!(
+                "{}|{:?}|{}|{}",
+                s.skill.name,
+                s.mode,
+                s.skill.path.0.to_string_lossy(),
+                s.skill.plugin_id.as_deref().unwrap_or("")
+            )
+        })
+        .collect();
+    skills.sort();
+    for s in &skills {
+        h.update(s.as_bytes());
+        h.update(b"\0");
+    }
+
+    let mut memories: Vec<String> =
+        catalog.memories.entries.iter().map(|m| format!("{}|{}", m.id, m.path.0.to_string_lossy())).collect();
+    memories.sort();
+    for m in &memories {
+        h.update(m.as_bytes());
+        h.update(b"\0");
+    }
+
+    let mut bundles: Vec<String> = catalog
+        .agent_plugins
+        .plugins
+        .iter()
+        .map(|p| format!("{}|{}|{}", p.plugin.id, p.enabled, p.plugin.capabilities.mcp_count))
+        .collect();
+    bundles.sort();
+    for b in &bundles {
+        h.update(b.as_bytes());
+        h.update(b"\0");
+    }
+
+    let mut wasm: Vec<String> = catalog
+        .ide_wasm_plugins
+        .iter()
+        .map(|p| {
+            let mut tools = p.mcp_tools.clone();
+            tools.sort();
+            format!("{}|{}|{}", p.id, p.enabled, tools.join(","))
+        })
+        .collect();
+    wasm.sort();
+    for w in &wasm {
+        h.update(w.as_bytes());
+        h.update(b"\0");
+    }
+
+    h.finalize().to_hex().as_str()[..16].to_owned()
+}
+
+/// Builds a compact cacheable [`ObservabilityIndexRecord`] from `task`, `report`, and `catalog_fp`.
+pub fn index_record_of(
+    task: &AgentTask,
+    report: &SessionObservabilityReport,
+    catalog_fp: &str,
+) -> ObservabilityIndexRecord {
     let ide_mcp_calls: u32 = report.mcp_servers.iter().filter(|s| s.builtin).map(|s| s.calls).sum();
     let ext_mcp_calls: u32 = report.mcp_servers.iter().filter(|s| !s.builtin).map(|s| s.calls).sum();
     ObservabilityIndexRecord {
         task_id: task.id.clone(),
         updated_ms: task.updated_ms,
+        catalog_fingerprint: catalog_fp.to_owned(),
         provider: task.provider.clone(),
         kind: classify_task_kind(task),
         turns: report.turns.len() as u32,
@@ -529,43 +680,119 @@ pub fn index_record_of(task: &AgentTask, report: &SessionObservabilityReport) ->
         ext_mcp_calls,
         builtin_calls: report.kpis.builtin_calls,
         failures: report.kpis.failures,
-        mcp_servers: report.mcp_servers.clone(),
-        builtin_tools: report.builtin_tools.clone(),
-        skills: report.skills.clone(),
-        plugins: report.plugins.clone(),
+        mcp_servers: report
+            .mcp_servers
+            .iter()
+            .map(|s| IndexedServerSummary {
+                name: s.name.clone(),
+                server_id: s.server_id.clone(),
+                scope: s.scope,
+                builtin: s.builtin,
+                enabled_in_session: s.enabled_in_session,
+                calls: s.calls,
+                est_schema_tokens: s.est_schema_tokens,
+                plugin: s.plugin.clone(),
+                tools: s
+                    .tools
+                    .iter()
+                    .map(|t| IndexedToolSummary {
+                        name: t.name.clone(),
+                        display_name: t.display_name.clone(),
+                        category: t.category,
+                        calls: t.calls,
+                        failures: t.failures,
+                        total_ms: t.total_ms,
+                        p95_ms: t.p95_ms,
+                        permission_wait_ms: t.permission_wait_ms,
+                        plugin: t.plugin.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        builtin_tools: report
+            .builtin_tools
+            .iter()
+            .map(|t| IndexedToolSummary {
+                name: t.name.clone(),
+                display_name: t.display_name.clone(),
+                category: t.category,
+                calls: t.calls,
+                failures: t.failures,
+                total_ms: t.total_ms,
+                p95_ms: t.p95_ms,
+                permission_wait_ms: t.permission_wait_ms,
+                plugin: t.plugin.clone(),
+            })
+            .collect(),
+        skills: report
+            .skills
+            .iter()
+            .map(|s| IndexedSkillSummary {
+                name: s.name.clone(),
+                mode: s.mode,
+                invocations: s.invocations,
+                est_tokens: s.est_tokens,
+            })
+            .collect(),
+        plugins: report
+            .plugins
+            .iter()
+            .map(|p| IndexedPluginSummary {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                ecosystem: p.ecosystem,
+                enabled: p.enabled,
+                mcp_calls: p.mcp_calls,
+                skill_uses: p.skill_uses,
+                memory_ops: p.memory_ops,
+                failures: p.failures,
+                total_ms: p.total_ms,
+                attached_mcp_servers: p.attached_mcp_servers,
+                attached_skills: p.attached_skills,
+            })
+            .collect(),
     }
 }
 
-/// Updates one task's entry in `<store_dir>/observability-index.jsonl` and compacts the file
-/// atomically (one line per task, bounded size — never grows append-only forever).
-pub fn upsert_index_record(store_dir: &Path, task: &AgentTask, report: &SessionObservabilityReport) {
-    let mut records = load_index_records(store_dir);
-    records.insert(task.id.clone(), index_record_of(task, report));
-    save_compacted_index(store_dir, &records);
-}
-
-/// Atomically writes one compacted JSONL line per active task into `<store_dir>/observability-index.jsonl`.
+/// Crash-safely writes one compacted JSONL line per active task into
+/// `<store_dir>/observability-index.jsonl` (`create_dir_all` + `sync_all` + atomic `rename`).
 pub fn save_compacted_index(store_dir: &Path, records: &BTreeMap<String, ObservabilityIndexRecord>) {
     use std::io::Write as _;
+    if let Err(err) = std::fs::create_dir_all(store_dir) {
+        tracing::warn!("observability index: failed to create store dir {}: {err}", store_dir.display());
+        return;
+    }
     let path = store_dir.join("observability-index.jsonl");
     let tmp_path = store_dir.join(format!("observability-index.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let Ok(mut file) = std::fs::File::create(&tmp_path) else {
-        return;
-    };
-    for rec in records.values() {
-        if let Ok(line) = serde_json::to_string(rec)
-            && writeln!(file, "{line}").is_err()
-        {
-            let _ = std::fs::remove_file(&tmp_path);
+    let mut file = match std::fs::File::create(&tmp_path) {
+        Ok(f) => f,
+        Err(err) => {
+            tracing::warn!("observability index: failed to create temp file {}: {err}", tmp_path.display());
             return;
         }
+    };
+    for rec in records.values() {
+        match serde_json::to_string(rec) {
+            Ok(line) => {
+                if let Err(err) = writeln!(file, "{line}") {
+                    tracing::warn!("observability index: write failed: {err}");
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return;
+                }
+            }
+            Err(err) => {
+                tracing::warn!("observability index: serialization failed for {}: {err}", rec.task_id);
+            }
+        }
     }
-    if file.flush().is_err() {
+    if let Err(err) = file.flush().and_then(|()| file.sync_all()) {
+        tracing::warn!("observability index: sync failed: {err}");
         let _ = std::fs::remove_file(&tmp_path);
         return;
     }
     drop(file);
-    if std::fs::rename(&tmp_path, &path).is_err() {
+    if let Err(err) = std::fs::rename(&tmp_path, &path) {
+        tracing::warn!("observability index: atomic rename to {} failed: {err}", path.display());
         let _ = std::fs::remove_file(&tmp_path);
     }
 }
@@ -659,20 +886,25 @@ fn percentile_ms(sorted: &[u64], pct: usize) -> u32 {
     sorted[idx].min(u64::from(u32::MAX)) as u32
 }
 
-/// Lexical path normalization (zero filesystem syscalls): collapses `.` and `..` and converts
-/// separators to `/` so already-absolute paths match without hitting `canonicalize`.
+/// Lexical path normalization (zero filesystem syscalls): collapses `.` and internal `..`,
+/// preserves leading `..` on relative paths, and converts separators to `/`.
 fn lexical_path_key(path: &Path) -> String {
     use std::path::Component;
-    let mut out = PathBuf::new();
+    let mut parts: Vec<Component<'_>> = Vec::new();
     for comp in path.components() {
         match comp {
             Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    parts.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => parts.push(Component::ParentDir),
+            },
+            other => parts.push(other),
         }
     }
+    let out: PathBuf = parts.into_iter().collect();
     out.to_string_lossy().replace('\\', "/")
 }
 
@@ -1959,11 +2191,12 @@ pub fn build_workspace_report(
     otlp_configured: bool,
     otlp_auto_export: bool,
 ) -> WorkspaceObservabilityReport {
+    let fp = catalog_fingerprint(catalog);
     let records: Vec<ObservabilityIndexRecord> = snapshots
         .iter()
         .map(|snap| {
             let report = build_session_report(snap, catalog, ObservabilityScope::Session);
-            index_record_of(&snap.task, &report)
+            index_record_of(&snap.task, &report, &fp)
         })
         .collect();
     build_workspace_report_from_records(&records, filter, now_ms, otlp_configured, otlp_auto_export)
@@ -2861,17 +3094,25 @@ mod tests {
         assert_eq!(ws.hotspots[0].failures, 1);
 
         // Compacted local JSONL index round-trip feeds `build_workspace_report_from_records`.
+        let fp = catalog_fingerprint(&catalog);
+        let mut modified_catalog = catalog.clone();
+        modified_catalog.ide_mcp_enabled = false;
+        assert_ne!(fp, catalog_fingerprint(&modified_catalog), "catalog edits must change fingerprint");
+        assert_eq!(lexical_path_key(Path::new("../rel/a/../b")), "../rel/b");
+
         let tmp = tempfile::tempdir().unwrap();
-        upsert_index_record(tmp.path(), &snap.task, &report);
-        upsert_index_record(tmp.path(), &snap.task, &report);
+        let mut index_map = BTreeMap::new();
+        index_map.insert(snap.task.id.clone(), index_record_of(&snap.task, &report, &fp));
+        save_compacted_index(tmp.path(), &index_map);
         let raw_lines = std::fs::read_to_string(tmp.path().join("observability-index.jsonl")).unwrap();
         assert_eq!(raw_lines.lines().count(), 1, "index must compact to one line per task");
         let records = load_index_records(tmp.path());
         let indexed = records.get("t1").unwrap();
+        assert_eq!(indexed.catalog_fingerprint, fp);
         assert_eq!(indexed.total_calls, 3);
         assert_eq!(indexed.ide_mcp_calls, 1);
         assert_eq!(indexed.ext_mcp_calls, 1);
-        assert!(indexed.skills.iter().any(|s| s.name == "verify" && s.state == AssetUsageState::Invoked));
+        assert!(indexed.skills.iter().any(|s| s.name == "verify" && s.invocations == 1));
         let cached_ws = build_workspace_report_from_records(
             &records.into_values().collect::<Vec<_>>(),
             &WorkspaceObservabilityFilter {
