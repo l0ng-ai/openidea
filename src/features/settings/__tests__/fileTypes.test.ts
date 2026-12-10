@@ -3,6 +3,7 @@ import type { LanguageInfo_Serialize as LanguageInfo, Settings } from "@/platfor
 import { useProject } from "@/platform/project";
 import {
   effectivePatterns,
+  validateCustomFileTypes,
   overrideKey,
   removePattern,
   userFileType,
@@ -31,6 +32,30 @@ const shell = lang("shellscript", ["sh"]);
 const langs = [python, groovy, shell];
 
 describe("file type associations", () => {
+  it("validates persisted custom file type keyword groups and comment tokens", () => {
+    expect(
+      validateCustomFileTypes([
+        {
+          id: "custom-file-type-one",
+          name: "  PML2  ",
+          keywords: [["if", "if", 1], ["type"], ["class"], ["meta"]],
+          ignoreCase: true,
+          lineComment: " -- ",
+          blockComment: [" {- ", " -} "],
+        },
+      ]),
+    ).toEqual([
+      {
+        id: "custom-file-type-one",
+        name: "PML2",
+        keywords: [["if"], ["type"], ["class"], ["meta"]],
+        ignoreCase: true,
+        lineComment: "--",
+        blockComment: ["{-", "-}"],
+      },
+    ]);
+  });
+
   it("adds, removes and restores patterns of a language", () => {
     let a = applyPatternEdit({}, langs, python, ["*.py", "*.pyi", "SConstruct", "*.foo"]);
     expect(a).toEqual({ python: { patterns: ["*.foo"], removedPatterns: [], hashbangs: [] } });

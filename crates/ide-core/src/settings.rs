@@ -1666,6 +1666,8 @@ pub struct FileSettings {
     pub local_history_max_mb: u32,
     /// File Types › Recognized File Types: the user's changes, by language id.
     pub file_types: BTreeMap<String, FileTypeAssociation>,
+    /// User-defined lexical file types (project scope).
+    pub custom_file_types: Vec<CustomFileType>,
     /// Override File Type: file (project-relative and `/`-separated, or absolute) → language id.
     pub file_type_overrides: BTreeMap<String, String>,
     /// File Types › Files opened in associated applications: file-name patterns
@@ -1694,6 +1696,17 @@ pub struct FileTypeAssociation {
     pub hashbangs: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomFileType {
+    pub id: String,
+    pub name: String,
+    pub keywords: Vec<Vec<String>>,
+    pub ignore_case: bool,
+    pub line_comment: Option<String>,
+    pub block_comment: Option<(String, String)>,
+}
+
 impl Default for FileSettings {
     fn default() -> Self {
         Self {
@@ -1706,6 +1719,7 @@ impl Default for FileSettings {
             local_history_days: 5,
             local_history_max_mb: 512,
             file_types: BTreeMap::new(),
+            custom_file_types: Vec::new(),
             file_type_overrides: BTreeMap::new(),
             associated_applications: vec![
                 "*.xlsx".into(),

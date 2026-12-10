@@ -20,6 +20,7 @@ import {
   language as languageFacet,
   syntaxTree,
   type StreamParser,
+  type StringStream,
 } from "@codemirror/language";
 import { NodeProp, type SyntaxNode } from "@lezer/common";
 import { styleTags, tags as t } from "@lezer/highlight";
@@ -27,7 +28,7 @@ import { languages as languageData } from "@codemirror/language-data";
 import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
-import { wildcardMatch } from "@/platform/fileTypes";
+import { customFileType, customFileTypeForPath, wildcardMatch, type CustomFileType } from "@/platform/fileTypes";
 import { JS_TAGS } from "./jsTags";
 import { docCommentTags } from "./docCommentTags";
 import type { FencedCodeMode } from "./markdown";
@@ -153,7 +154,7 @@ function foldSelectPart(node: SyntaxNode, state: EditorState) {
   return line.to < node.to && line.number !== state.doc.lineAt(node.to).number ? { from: line.to, to: node.to } : null;
 }
 
-const supports = new Map<string, Promise<LanguageSupport | null>>();
+const supports = new WeakMap<LanguageDescription, Promise<LanguageSupport | null>>();
 
 /** Frontend modes that extend or replace the bundled parsers. */
 const OWN_MODES = [
@@ -459,6 +460,10 @@ const batchLanguageDescription = LanguageDescription.of({
 const BUILTIN_MODES: readonly LanguageDescription[] = [...languageData, batchLanguageDescription];
 
 export function findLanguageDescription(uiMode: string | null, path: string): LanguageDescription | null {
+  if (uiMode?.startsWith("Custom File Type")) {
+    const custom = customFileTypeForPath(path);
+    return custom ? customFileTypeDescription(custom) : null;
+  }
   if (uiMode) {
     const contributed = _languageMode(uiMode) ?? OWN_MODES.find((l) => l.name === uiMode);
     if (contributed) return contributed;
@@ -472,6 +477,84 @@ export function findLanguageDescription(uiMode: string | null, path: string): La
   if (uiMode === null && infos) return null;
   const matched = LanguageDescription.matchFilename(BUILTIN_MODES, path.slice(path.lastIndexOf("/") + 1));
   return OWN_MODES.find((l) => l.name === matched?.name) ?? matched;
+}
+
+const customDescriptions = new Map<string, { key: string; description: LanguageDescription }>();
+
+function customFileTypeDescription(custom: CustomFileType): LanguageDescription {
+  const key = JSON.stringify(custom);
+  const cached = customDescriptions.get(custom.id);
+  if (cached?.key === key) return cached.description;
+  const words = custom.keywords.map(
+    (group) => new Set(group.map((word) => (custom.ignoreCase ? word.toLowerCase() : word))),
+  );
+  const lineComment = custom.lineComment;
+  const block = custom.blockComment;
+  const parser: StreamParser<{ blockComment: boolean; quote: string | null }> = {
+    startState: () => ({ blockComment: false, quote: null }),
+    copyState: (state) => ({ ...state }),
+    token(stream: StringStream, state) {
+      if (state.blockComment) {
+        if (block && stream.skipTo(block[1])) {
+          stream.match(block[1]);
+          state.blockComment = false;
+        } else stream.skipToEnd();
+        return "blockComment";
+      }
+      if (state.quote) {
+        while (!stream.eol()) {
+          const ch = stream.next();
+          if (ch === "\\") stream.next();
+          else if (ch === state.quote) {
+            state.quote = null;
+            break;
+          }
+        }
+        if (stream.eol()) state.quote = null;
+        return "string";
+      }
+      if (lineComment && stream.match(lineComment)) {
+        stream.skipToEnd();
+        return "lineComment";
+      }
+      if (block && stream.match(block[0])) {
+        state.blockComment = true;
+        if (stream.skipTo(block[1])) {
+          stream.match(block[1]);
+          state.blockComment = false;
+        } else stream.skipToEnd();
+        return "blockComment";
+      }
+      const ch = stream.peek();
+      if (ch === "'" || ch === '"') {
+        state.quote = ch;
+        stream.next();
+        return "string";
+      }
+      if (stream.match(/^(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?)/)) return "number";
+      if (stream.match(/^[_$\p{L}][_$\p{L}\p{N}]*/u)) {
+        const word = stream.current();
+        const compared = custom.ignoreCase ? word.toLowerCase() : word;
+        const group = words.findIndex((set) => set.has(compared));
+        return ["keyword", "atom", "typeName", "meta"][group] ?? null;
+      }
+      if (stream.match(/^[-+*/%=<>!&|^~:;,()[\]{}]+/)) return "operator";
+      stream.next();
+      return null;
+    },
+    languageData: {
+      commentTokens: {
+        ...(lineComment ? { line: lineComment } : {}),
+        ...(block ? { block: { open: block[0], close: block[1] } } : {}),
+      },
+    },
+  };
+  const desc = LanguageDescription.of({
+    name: `Custom: ${custom.name}`,
+    support: new LanguageSupport(StreamLanguage.define(parser)),
+  });
+  customDescriptions.set(custom.id, { key, description: desc });
+  return desc;
 }
 
 /**
@@ -544,17 +627,17 @@ function patchedMode(desc: LanguageDescription): FencedCodeMode {
 
 /** Loads (once) the CodeMirror language for `desc`. */
 export function loadSupport(desc: LanguageDescription): Promise<LanguageSupport | null> {
-  let p = supports.get(desc.name);
+  let p = supports.get(desc);
   if (!p) {
     p = desc
       .load()
       .then((support) => patchSupport(desc, support))
       .catch((e) => {
         console.warn(`failed to load language ${desc.name}`, e);
-        supports.delete(desc.name);
+        supports.delete(desc);
         return null;
       });
-    supports.set(desc.name, p);
+    supports.set(desc, p);
   }
   return p;
 }
@@ -894,14 +977,17 @@ export function fallbackIndent(language?: string): Extension {
 /** Comment tokens and fallback indentation from the backend definition, below the mode's own data. */
 export function commentTokens(info: LanguageInfo | undefined, language = info?.id): Extension {
   const lang = language ?? info?.id;
-  const hasComments = !!info && !!(info.lineComment || info.blockComment);
+  const custom = lang?.startsWith("custom-file-type-") ? customFileType(lang) : undefined;
+  const lineComment = custom ? custom.lineComment : info?.lineComment;
+  const blockComment = custom ? custom.blockComment : info?.blockComment;
+  const hasComments = !!(lineComment || blockComment);
   const needsIndent = !!lang && !NO_INDENT_LANGS.has(lang);
   if (!hasComments && !needsIndent) return [];
   const data: Record<string, unknown> = {};
   if (hasComments) {
     const tokens: { line?: string; block?: { open: string; close: string } } = {};
-    if (info!.lineComment) tokens.line = info!.lineComment;
-    if (info!.blockComment) tokens.block = { open: info!.blockComment[0], close: info!.blockComment[1] };
+    if (lineComment) tokens.line = lineComment;
+    if (blockComment) tokens.block = { open: blockComment[0], close: blockComment[1] };
     data.commentTokens = tokens;
   }
   if (needsIndent) data.indentOnInput = /^\s*[}\])]$/;

@@ -1,6 +1,6 @@
 use crate::LanguageConfig;
 use crate::plugin_point::PluginLanguages;
-use ide_core::settings::{FileSettings, FileTypeAssociation};
+use ide_core::settings::{CustomFileType, FileSettings, FileTypeAssociation};
 use ide_core::{IdeError, IdeResult, LanguageId};
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -133,6 +133,8 @@ struct State {
 pub struct FileTypes {
     /// Language id → patterns added to / removed from its definition.
     pub associations: BTreeMap<String, FileTypeAssociation>,
+    /// User-defined types with no semantic language services.
+    pub custom_types: Vec<CustomFileType>,
     /// Absolute path → language id.
     pub overrides: HashMap<PathBuf, LanguageId>,
 }
@@ -150,7 +152,7 @@ impl FileTypes {
                 Some((abs, LanguageId::new(lang.trim())))
             })
             .collect();
-        Self { associations: files.file_types.clone(), overrides }
+        Self { associations: files.file_types.clone(), custom_types: files.custom_file_types.clone(), overrides }
     }
 }
 
@@ -347,6 +349,38 @@ impl LanguageRegistry {
                 cfg.filenames.retain(|n| !base_names.contains(n.as_str()));
                 languages.push(cfg);
             }
+        }
+        for custom in &file_types.custom_types {
+            if custom.id.is_empty()
+                || custom.name.trim().is_empty()
+                || languages.iter().any(|l| l.id.as_str() == custom.id)
+            {
+                continue;
+            }
+            let fingerprint = blake3::hash(format!("{custom:?}").as_bytes()).to_hex().to_string();
+            languages.push(LanguageConfig {
+                id: LanguageId::new(custom.id.clone()),
+                name: custom.name.trim().to_owned(),
+                extensions: Vec::new(),
+                filenames: Vec::new(),
+                first_line: None,
+                line_comment: custom.line_comment.clone().filter(|s| !s.is_empty()),
+                block_comment: custom
+                    .block_comment
+                    .clone()
+                    .filter(|(open, close)| !open.is_empty() && !close.is_empty()),
+                indent: None,
+                ui_mode: Some(format!("Custom File Type:{}", &fingerprint[..8])),
+                framework_ui_modes: Vec::new(),
+                framework_files: Vec::new(),
+                tree_sitter: None,
+                language_servers: Vec::new(),
+                debugger: None,
+                formatter: None,
+                scratch_template: None,
+                rainbow_brackets: Default::default(),
+                editing: Default::default(),
+            });
         }
         let tables = Tables::build(&languages, file_types);
         State { languages, tables, plugins_revision }
@@ -1825,6 +1859,42 @@ mod tests {
         reg.set_file_types(FileTypes::default());
         assert_eq!(detect(&reg, "main.rs"), "rust");
         assert_eq!(detect(&reg, "x.foo"), "plaintext");
+    }
+
+    #[test]
+    fn custom_file_types_register_patterns_and_comment_tokens() {
+        let reg = reg().fork();
+        let id = "custom-file-type-test";
+        let files = FileSettings {
+            custom_file_types: vec![CustomFileType {
+                id: id.into(),
+                name: "Test Format".into(),
+                line_comment: Some("--".into()),
+                block_comment: Some(("{-".into(), "-}".into())),
+                ..Default::default()
+            }],
+            file_types: [(id.into(), assoc(&["*.fmt", "Project.FMT"], &[], &[]))].into(),
+            ..Default::default()
+        };
+
+        reg.set_file_types(FileTypes::from_settings(&files, Some(Path::new("/proj"))));
+        assert_eq!(detect(&reg, "/proj/file.fmt"), id);
+        assert_eq!(detect(&reg, "/proj/Project.FMT"), id);
+        let info = crate::LanguageInfo::from(&reg.get(&LanguageId::new(id)).unwrap());
+        assert_eq!(info.name, "Test Format");
+        assert!(info.ui_mode.as_deref().is_some_and(|mode| mode.starts_with("Custom File Type:")));
+        assert_eq!(info.line_comment.as_deref(), Some("--"));
+        assert_eq!(info.block_comment, Some(("{-".into(), "-}".into())));
+
+        let previous_mode = info.ui_mode;
+        let mut changed = files.clone();
+        changed.custom_file_types[0].keywords = vec![vec!["if".into()]];
+        reg.set_file_types(FileTypes::from_settings(&changed, Some(Path::new("/proj"))));
+        let next_mode = reg.get(&LanguageId::new(id)).unwrap().ui_mode;
+        assert_ne!(previous_mode, next_mode, "custom settings changes refresh open editor modes");
+
+        reg.set_file_types(FileTypes::default());
+        assert_eq!(detect(&reg, "/proj/file.fmt"), "plaintext");
     }
 
     #[test]
