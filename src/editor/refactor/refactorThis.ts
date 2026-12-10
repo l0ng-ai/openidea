@@ -163,7 +163,10 @@ function errorAround(view: EditorView): string | null {
   return error;
 }
 
-/** IDEA's reason for `r` being unavailable, given the server's answer. */
+/**
+ * IDEA's reason for `r` being unavailable, given the server's answer, in the UI language:
+ * [cannotPerform] wraps it in a sentence the hint translates as a whole.
+ */
 export async function unavailableReason(
   view: EditorView,
   r: Refactoring,
@@ -172,16 +175,16 @@ export async function unavailableReason(
 ): Promise<string> {
   const ctx = docOf(view);
   const lang = await languageName(ctx?.language ?? "");
-  if (answer.status === "notReady") return `No language server for ${lang} is running`;
+  if (answer.status === "notReady") return tx`No language server for ${lang} is running`;
   if (answer.status === "error") return answer.message;
   const disabled = actions.find((a) => a.disabledReason && classifyAction(a) === r.id)?.disabledReason;
   if (disabled) return disabled;
   if (r.kind && !kindAdvertised(answer.query.advertisedKinds, r.kind)) {
-    return `The language server for ${lang} doesn't support ${r.label.replace(/…$/, "")}`;
+    return tx`The language server for ${lang} doesn't support ${tx(r.label).replace(/…$/, "")}`;
   }
   const error = errorAround(view);
-  const reason = r.reason(!view.state.selection.main.empty);
-  return error ? `${reason} (fix the error first: ${error})` : reason;
+  const reason = tx(r.reason(!view.state.selection.main.empty));
+  return error ? tx`${reason} (fix the error first: ${error})` : reason;
 }
 
 let menuRun: AbortController | null = null;

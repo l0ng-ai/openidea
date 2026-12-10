@@ -6388,5 +6388,17 @@
   "Move Splitter to Far Right": "Move Splitter to Far Right",
   "Move Splitter to Top": "Move Splitter to Top",
   "Move Splitter to Bottom": "Move Splitter to Bottom",
-  "Run Plugin Maven Goal": "Run Plugin Maven Goal"
+  "Run Plugin Maven Goal": "Run Plugin Maven Goal",
+  "Cannot perform refactoring. {reason}": "Cannot perform refactoring. {reason}",
+  "Caret should be on a symbol": "Caret should be on a symbol",
+  "Caret should be positioned at the name of the function or method to be refactored": "Caret should be positioned at the name of the function or method to be refactored",
+  "Selected block should represent an expression": "Selected block should represent an expression",
+  "Caret should be inside an expression": "Caret should be inside an expression",
+  "Caret should be inside an expression in a class": "Caret should be inside an expression in a class",
+  "Caret should be inside an expression in a function": "Caret should be inside an expression in a function",
+  "Selected block should represent a set of statements or an expression": "Selected block should represent a set of statements or an expression",
+  "Select the code to extract": "Select the code to extract",
+  "No language server for {lang} is running": "No language server for {lang} is running",
+  "The language server for {lang} doesn't support {label}": "The language server for {lang} doesn't support {label}",
+  "{reason} (fix the error first: {error})": "{reason} (fix the error first: {error})"
 }
