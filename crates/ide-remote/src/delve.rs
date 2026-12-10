@@ -203,9 +203,13 @@ pub fn delve_command(program: &str, args: &[String], host: &str, port: u16) -> I
         target,
         "--headless".to_owned(),
         format!("--listen={host}:{port}"),
+        // One client: Delve ends with the debug session, and the run with it.
         "--api-version=2".to_owned(),
-        "--accept-multiclient".to_owned(),
     ];
+    if mode != "exec" {
+        // Built outside the project folder, which may be the project itself (a bind mount).
+        line.push(format!("--output=/tmp/openidea-dlv-{port}"));
+    }
     if !build.is_empty() {
         let flags = build.iter().map(|f| quoted(f)).collect::<IdeResult<Vec<_>>>()?;
         line.push(format!("--build-flags={}", flags.join(" ")));
@@ -233,14 +237,15 @@ mod tests {
         line[4..].iter().map(String::as_str).collect()
     }
 
-    const SERVER: [&str; 4] = ["--headless", "--listen=0.0.0.0:40000", "--api-version=2", "--accept-multiclient"];
+    const SERVER: [&str; 3] = ["--headless", "--listen=0.0.0.0:40000", "--api-version=2"];
+    const OUTPUT: &str = "--output=/tmp/openidea-dlv-40000";
 
     #[test]
     fn go_run_debugs_the_package_with_its_build_flags_and_arguments() {
         let line = delve("go", &["run", "-tags", "integration", "-race", "./cmd/server", "--port", "8080"]).unwrap();
         let mut want = vec!["debug", "./cmd/server"];
         want.extend(SERVER);
-        want.extend(["--build-flags=-tags integration -race", "--", "--port", "8080"]);
+        want.extend([OUTPUT, "--build-flags=-tags integration -race", "--", "--port", "8080"]);
         assert_eq!(dlv(&line), want);
         let line = delve("/usr/local/go/bin/go", &["run", "."]).unwrap();
         assert_eq!(dlv(&line)[..2], ["debug", "."]);
@@ -263,7 +268,15 @@ mod tests {
                 .unwrap();
         let mut want = vec!["test", "./orders"];
         want.extend(SERVER);
-        want.extend(["--build-flags=-tags=it", "--", "-test.v", "-test.run=^TestOrders$", "-test.count=1", "-x"]);
+        want.extend([
+            OUTPUT,
+            "--build-flags=-tags=it",
+            "--",
+            "-test.v",
+            "-test.run=^TestOrders$",
+            "-test.count=1",
+            "-x",
+        ]);
         assert_eq!(dlv(&line), want);
         assert!(delve("go", &["test", "./..."]).unwrap_err().message.contains("one package"));
         assert!(delve("go", &["test", "./a", "./b"]).unwrap_err().message.contains("one package"));

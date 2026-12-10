@@ -1139,7 +1139,7 @@ mod tests {
         let dlv = args.iter().position(|a| a == "dlv").unwrap();
         assert_eq!(
             args[dlv..].join(" "),
-            "dlv debug ./cmd/api --headless --listen=0.0.0.0:41234 --api-version=2 --accept-multiclient -- -v"
+            "dlv debug ./cmd/api --headless --listen=0.0.0.0:41234 --api-version=2 --output=/tmp/openidea-dlv-41234 -- -v"
         );
         let shell = RunConfig { debug_adapter: Some("delve".into()), ..config("go run .", &[]) };
         assert!(debugged(&target, &shell).unwrap_err().message.contains("Go"));
