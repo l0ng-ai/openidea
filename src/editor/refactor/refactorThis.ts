@@ -16,7 +16,7 @@ import { shortcutLabel } from "@/platform/keymap";
 import { whenSynced } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { docOf, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
-import { offsetToPos, offsetsToRange } from "@/editor/lsp/positions";
+import { offsetToPos, offsetsToRange, rangeToOffsets } from "@/editor/lsp/positions";
 import { showHint, showPendingHint } from "@/editor/lsp/hint";
 import { foreground } from "@/editor/lsp/foreground";
 import { caretAnchor, openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
@@ -227,6 +227,7 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
     );
     return;
   }
+  if (EXPRESSION_REFACTORINGS.has(id)) await selectStatementExpression(view);
   // IDEA picks the expression first (and the server then extracts exactly that one).
   if (EXPRESSION_REFACTORINGS.has(id) && view.state.selection.main.empty) {
     if (await chooseExpressionFirst(view, () => runRefactoring(view, id))) return;
@@ -277,6 +278,37 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
     void executeAction("tools.promptInstall", { name: companion.server, refactoring: tx(r.label).replace(/…$/, "") });
   }
   showHint(view, cannotPerform(await unavailableReason(view, r, answer, all)));
+}
+
+/** A selected statement `expr;` or `return expr;`, without its keyword and semicolon. */
+const STATEMENT = /^(\s*(?:return\s+)?)([\s\S]*?)\s*;\s*$/;
+
+/**
+ * IDEA extracts from a selected expression statement or `return` statement the expression in
+ * it; a server is only asked about the expression itself.
+ */
+export async function selectStatementExpression(view: EditorView): Promise<void> {
+  const ctx = docOf(view);
+  const sel = view.state.selection.main;
+  if (!ctx || sel.empty) return;
+  const doc = view.state.doc;
+  const m = STATEMENT.exec(doc.sliceString(sel.from, sel.to));
+  if (!m?.[2]) return;
+  const from = sel.from + m[1]!.length;
+  const to = from + m[2].length;
+  let at;
+  try {
+    at = await structure.expressionAt(ctx.doc, offsetsToRange(doc, from, to));
+  } catch {
+    return;
+  }
+  if (!at.exact || !at.statement || view.state.doc !== doc || !view.state.selection.main.eq(sel)) return;
+  const statement = rangeToOffsets(doc, at.statement.range);
+  const selected = doc.sliceString(sel.from, sel.to);
+  const start = sel.from + (selected.length - selected.trimStart().length);
+  const end = sel.to - (selected.length - selected.trimEnd().length);
+  if (statement.from !== start || statement.to !== end) return;
+  view.dispatch({ selection: { anchor: from, head: to } });
 }
 
 /** Whether Rename (and so Safe Delete) has a symbol to act on at the caret. */
@@ -376,6 +408,7 @@ export async function refactorThis(view: EditorView, rename: (view: EditorView) 
   thisRun?.abort();
   const run = (thisRun = new AbortController());
   await whenSynced(view);
+  await selectStatementExpression(view);
   const state = view.state;
   let items: ListPopupItem[];
   try {
