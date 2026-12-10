@@ -922,6 +922,11 @@ impl Host {
         self.global_settings.effective().tool_downloads.configured_registries_only
     }
 
+    /// Tools › Download sources.
+    pub fn tool_downloads(&self) -> ide_core::settings::ToolDownloadSettings {
+        self.global_settings.effective().tool_downloads.clone()
+    }
+
     pub fn begin_project_request(&self, window: &str, id: RequestId) -> CancellationToken {
         let token = self.begin_project_read_request(window, id);
         if self.project(window).is_ok_and(|p| !p.is_trusted()) {

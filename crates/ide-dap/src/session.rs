@@ -1119,6 +1119,12 @@ fn reap_on_exit(mut child: Box<dyn portable_pty::Child + Send + Sync>, exited: A
     });
 }
 
+/// The argv that runs `argv` in a console whose output code page is UTF-8 (`chcp 65001`):
+/// a Windows pseudo-console decodes what the program writes in that code page, so a JVM
+/// writing UTF-8 (java-analyzer sets it, and logback's `<charset>` ignores `-Dstdout.encoding`
+/// anyway) shows 应用 as 搴旂敤 on a Chinese system (#9059). `None` when `cmd` would read an
+/// argument as syntax: `%` expands, `"` and `^` and `!` escape, and unquoted (no whitespace)
+/// `& | < > ( )` split the line.
 /// `runInTerminal`: starts the debuggee on a pseudo-terminal, as an IDE terminal would (CodeLLDB
 /// starts a launcher that gives the program its terminal, and the program reads input only from
 /// a terminal), forwards its output to the console, and keeps the terminal for typed input.
@@ -1175,16 +1181,6 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
             };
         }
     }
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("failed to start {program}: {e}"))?;
-    // The program joins the session's job, so Stop reaches what it starts (its children),
-    // though only the program itself is the session's child.
-    #[cfg(windows)]
-    if let Some(pid) = child.process_id()
-        && let Some(job) = s.job.lock().as_ref()
-    {
-        job.assign_pid(pid);
-    }
-    drop(pair.slave);
     let reader = pair.master.try_clone_reader().map_err(|e| format!("terminal of {program}: {e}"))?;
     let writer = pair.master.take_writer().map_err(|e| format!("terminal of {program}: {e}"))?;
     let writer = ide_core::input::InputWriter::new(
@@ -1196,13 +1192,18 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
             tracing::warn!("debug input: {e}");
         },
     )
-    .inspect_err(|_| {
-        let _ = child.kill();
-        let _ = child.wait();
-    })
     .map_err(|e| format!("terminal input worker: {e}"))?;
     let writer = Arc::new(writer);
-    let pid = child.process_id();
+    // java-analyzer's JVM writes UTF-8, whatever code page the pseudo-console reads.
+    #[cfg(windows)]
+    let (reader, mute) = {
+        let mute = crate::utf8_console::Mute::new();
+        let switch = s.adapter == crate::adapter::JAVA_ANALYZER
+            && ide_core::output_encoding::console_code_page().is_some()
+            && crate::utf8_console::writes_utf8(&argv);
+        let reader: Box<dyn std::io::Read + Send> = if switch { Box::new(mute.reader(reader)) } else { reader };
+        (reader, switch.then_some(mute))
+    };
     forward_terminal_output(
         s,
         reader,
@@ -1210,6 +1211,21 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
         #[cfg(unix)]
         wait_readable,
     );
+    #[cfg(windows)]
+    if let Some(mute) = mute {
+        mute.switch_to_utf8(&*pair.slave);
+    }
+    let child = pair.slave.spawn_command(cmd).map_err(|e| format!("failed to start {program}: {e}"))?;
+    // The program joins the session's job, so Stop reaches what it starts (its children),
+    // though only the program itself is the session's child.
+    #[cfg(windows)]
+    if let Some(pid) = child.process_id()
+        && let Some(job) = s.job.lock().as_ref()
+    {
+        job.assign_pid(pid);
+    }
+    drop(pair.slave);
+    let pid = child.process_id();
     let killer = child.clone_killer();
     let exited = Arc::new(AtomicBool::new(false));
     reap_on_exit(child, exited.clone());

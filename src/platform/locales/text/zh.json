@@ -10720,7 +10720,7 @@
   "Could not open the editor window": "无法打开编辑器窗口",
   "Download Mirrors": "下载镜像",
   "Mirror prefix for GitHub downloads": "GitHub 下载镜像前缀",
-  "Only downloads from github.com (most language servers, debuggers and plugin packages) are accelerated. Eclipse JDT LS, Open VSX and Maven Central are not affected — reach them through System Settings › HTTP Proxy instead. A public proxy such as https://gh-proxy.com/ works as the prefix.": "仅加速来自 github.com 的下载（多数语言服务器、调试器和插件包）。Eclipse JDT LS、Open VSX 和 Maven Central 不受影响，请改用“系统设置 › HTTP 代理”。可使用 https://gh-proxy.com/ 这类公共代理作为前缀。",
+  "Only downloads from github.com (most language servers, debuggers, plugin packages and coding agents) are accelerated. Eclipse JDT LS, Open VSX and Maven Central are not affected — reach them through System Settings › HTTP Proxy instead. A public proxy such as https://gh-proxy.com/ works as the prefix.": "仅加速来自 github.com 的下载（多数语言服务器、调试器、插件包和编程智能体）。Eclipse JDT LS、Open VSX 和 Maven Central 不受影响，请改用“系统设置 › HTTP 代理”。可使用 https://gh-proxy.com/ 这类公共代理作为前缀。",
   "Formatting": "格式化",
   "Format with gofumpt": "使用 gofumpt 格式化",
   "gopls applies gofumpt's stricter rules on top of gofmt when reformatting.": "重新格式化时，gopls 会在 gofmt 的基础上应用 gofumpt 更严格的规则。",
@@ -12886,6 +12886,8 @@
   "Expand {label}": "展开 {label}",
   "Steer ({altShortcut} to queue)": "立即引导（{altShortcut} 加入队列）",
   "Send now ({altShortcut} to queue)": "立即发送（{altShortcut} 加入队列）",
+  "Queue a message for when the agent is done (⌘↵ sends it into the turn)": "排队一条消息，智能体做完后发送（⌘↵ 立即引导）",
+  "Queue a message for when the agent is done (⌘⇧↵ sends it into the turn)": "排队一条消息，智能体做完后发送（⌘⇧↵ 立即引导）",
   "Queue ({altShortcut} to steer)": "加入队列（{altShortcut} 立即引导）",
   "Queue ({altShortcut} to send now)": "加入队列（{altShortcut} 立即发送）",
   "Edit queued message": "编辑队列中的消息",
@@ -13404,5 +13406,13 @@
   "Direct to {0}": "直连 {0}",
   "Via relay to {0}": "经中继连接 {0}",
   "RTT {0} ms": "往返延迟 {0} 毫秒",
-  "Projects and Connections…": "项目与连接…"
+  "Projects and Connections…": "项目与连接…",
+  "A plugin package from openidea-plugin new: a command plugin, a color theme, an icon theme or a language.": "由 openidea-plugin new 生成的插件包：命令插件、配色主题、图标主题或语言。",
+  "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin": "安装插件工具：cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin",
+  "Lowercase parts separated by dots, such as acme.tools.": "用点分隔的小写部分，例如 acme.tools。",
+  "Plugin ID:": "插件 ID:",
+  "Running openidea-plugin new": "正在运行 openidea-plugin new",
+  "OpenIDEA Plugin": "OpenIDEA 插件",
+  "Command plugin (Rust, WebAssembly)": "命令插件（Rust，WebAssembly）",
+  "Icon theme": "图标主题"
 }

@@ -119,16 +119,17 @@ describe("Java debugging (java-debug through jdtls)", () => {
     });
   });
 
-  it("echoes the equivalent Java command in the Debug console", async () => {
+  it("passes the Java command line to the host, which echoes it with the options it adds", async () => {
     const report = vi.fn();
-    await javaLaunchConfig(app, "/p", {
+    const launch = await javaLaunchConfig(app, "/p", {
       request: 1,
       signal: new AbortController().signal,
       report,
     });
-    expect(report).toHaveBeenCalledWith(
-      '/jdk21/bin/java -Xmx1g -cp /p/target/classes:/m2/a.jar a.Main --port "8081 x"\n',
+    expect(JSON.parse(launch.extraJson ?? "{}").__launchEcho).toBe(
+      '/jdk21/bin/java -Xmx1g -cp /p/target/classes:/m2/a.jar a.Main --port "8081 x"',
     );
+    expect(report).not.toHaveBeenCalledWith(expect.stringContaining("/jdk21/bin/java"));
   });
 
   it("debugs Spring Boot with coloured console output, as Run does", async () => {
@@ -219,6 +220,7 @@ describe("Java debugging (java-debug through jdtls)", () => {
     const l = await javaLaunchConfig(app, "/p");
     expect(l).toMatchObject({ adapter: "java-analyzer", request: "launch", cwd: "/p/api", env: { A: "1" } });
     expect(JSON.parse(l.extraJson!)).toEqual({
+      __launchEcho: '/jdk21/bin/java -Xmx1g -cp /p/target/classes:/m2/a.jar a.Main --port "8081 x"',
       projectRoot: "/p/api",
       mainClass: "a.Main",
       classPaths: ["/p/target/classes", "/m2/a.jar"],
