@@ -107,10 +107,30 @@ fn copy_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
 fn transfer_native_fullscreen(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
     let err = |error: tauri::Error| IdeError::internal(error.to_string());
     to.set_fullscreen(false).map_err(err)?;
-    place_on_monitor(from, to)?;
+    // Moving a window leaves maximized mode, and entering full screen saves the frame that leaving
+    // it returns to: keep a maximized window in place when it is already on `from`'s monitor.
+    if !same_monitor(from, to)? {
+        place_on_monitor(from, to)?;
+    }
+    // On Windows a hidden window stays in full screen without covering anything. Leaving it here
+    // would show `from` restoring to its normal frame, taskbar included, before `to` covers it, and
+    // selecting its tab again would have to transfer full screen back instead of only showing it.
+    #[cfg(not(windows))]
     from.set_fullscreen(false).map_err(err)?;
     to.set_fullscreen(true).map_err(err)?;
+    // tao maximizes a window flagged maximized again when it is shown, over the full-screen frame.
+    // Moving it clears that flag; the frame saved on entering full screen still restores it.
+    #[cfg(windows)]
+    place_on_monitor(from, to)?;
     Ok(())
+}
+
+fn same_monitor(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<bool> {
+    let err = |e: tauri::Error| IdeError::internal(e.to_string());
+    Ok(match (from.current_monitor().map_err(err)?, to.current_monitor().map_err(err)?) {
+        (Some(a), Some(b)) => a.position() == b.position() && a.size() == b.size(),
+        _ => false,
+    })
 }
 
 fn assign_outer_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
@@ -163,6 +183,11 @@ fn sync_member_frames(app: &AppHandle, selected: &str) {
         if to.is_visible().unwrap_or(false) {
             continue;
         }
+        // A peer left in full screen (Windows) gets its frame when its tab is selected: leaving
+        // full screen restores the saved placement, which would show it now.
+        if to.is_fullscreen().unwrap_or(false) {
+            continue;
+        }
         if let Err(error) = copy_frame(&from, &to) {
             tracing::warn!("cannot align window {member} with {selected}: {}", error.message);
         }
@@ -209,7 +234,14 @@ pub(super) fn present(app: &AppHandle, previous: &Group, target: &str, to: &Webv
             window.hide().map_err(err)?;
         }
     }
-    Ok(())
+    // tao queues `show` on the main thread and focuses only a window it already sees as visible, so
+    // the `set_focus` above can be a no-op when called from a command thread. Hiding the focused
+    // full-screen window then leaves keyboard focus on it. Focus again once the queue has run.
+    let to = to.clone();
+    app.run_on_main_thread(move || {
+        let _ = to.set_focus();
+    })
+    .map_err(err)
 }
 
 /// Shows the previously selected member again after a failed selection.
