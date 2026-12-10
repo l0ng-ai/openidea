@@ -742,13 +742,32 @@
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }
+/* The repository name and source branch (up to a share of the row, as a branch name can be very
+   long) take their full width first, as does the short new-branch mark; the remote and target take what
+   is left (down to a minimum), and only then do the names shrink. The target field gives
+   way before the remote (it scrolls). */
+.pushRepoRow > .pushRowTarget {
+  flex: 1 1 0;
+  min-width: min(18ch, 40%);
+  max-width: max-content;
+}
+.pushRepoLabel + .pushSourceBranch {
+  max-width: 33%;
+}
+.pushRowTarget ~ .pushSourceBranch {
+  flex: none;
+}
+/* The remote keeps its full name while the target field still has its minimum beside it. */
+.pushRepoRow .pushRowTarget > button:not(:only-child) {
+  flex-shrink: 0;
+  max-width: min(18ch, calc(100% - 9ch));
+}
 .pushRowTarget {
   --h-field: var(--h-control-small);
   --h-control: var(--h-control-small);
   display: inline-flex;
   align-items: center;
   gap: var(--space-0-5);
-  min-width: 10ch;
   font-size: var(--fs-small);
 }
 .pushTargetControls > button,

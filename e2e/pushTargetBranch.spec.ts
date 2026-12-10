@@ -11,10 +11,13 @@ const HUGE = `feature/wrap-${"x".repeat(140)}`;
 
 const OUTGOING = "Apply order-level discounts before calculating checkout taxes";
 
-async function openPushDialog(page: Page, { outgoing = false, multi = false, keyboard = false } = {}) {
+async function openPushDialog(
+  page: Page,
+  { outgoing = false, multi = false, keyboard = false, remote = "origin", tracked = true } = {},
+) {
   await stubDesktop(page);
   await page.evaluate(
-    async ({ root, outgoing, multi, keyboard, subject }) => {
+    async ({ root, outgoing, multi, keyboard, remote, tracked, subject }) => {
       const h = window.__ipc.handlers;
       const head = multi ? "feature/refine-checkout-pricing-and-order-summary-for-regional-release" : "main";
       const roots = multi ? [root, `${root}/billing-and-refunds`] : [root];
@@ -22,7 +25,7 @@ async function openPushDialog(page: Page, { outgoing = false, multi = false, key
       h.vcs_branch_info = () => ({
         head,
         headCommit: "1111111",
-        upstream: `origin/${head}`,
+        upstream: tracked ? `${remote}/${head}` : null,
         ahead: outgoing ? 1 : 0,
         behind: 0,
         operation: null,
@@ -45,7 +48,7 @@ async function openPushDialog(page: Page, { outgoing = false, multi = false, key
           : [];
       h.vcs_commit_files = () => [{ path: "checkout.ts", oldPath: null, kind: "modified" }];
       h.vcs_has_hook = () => false;
-      h.vcs_remotes = () => [{ name: "origin", url: "git@example.com:acme/api.git" }];
+      h.vcs_remotes = () => [{ name: remote, url: "git@example.com:acme/api.git" }];
       h.vcs_remote = () => null;
       h.vcs_push_target_choices = () => ({ branch: head, destination: null, destinations: [] });
       const branch = (name: string, remote: boolean, upstream: string | null = null) => ({
@@ -75,7 +78,7 @@ async function openPushDialog(page: Page, { outgoing = false, multi = false, key
       const { executeAction } = await import(/* @vite-ignore */ actionsModule);
       void executeAction("vcs.push");
     },
-    { root: ROOT, outgoing, multi, keyboard, subject: OUTGOING },
+    { root: ROOT, outgoing, multi, keyboard, remote, tracked, subject: OUTGOING },
   );
   if (keyboard) await page.keyboard.press("Meta+Shift+k");
   const dialog = page.getByRole("dialog", { name: /Push/ });
@@ -244,6 +247,97 @@ test("Push keeps commit subjects and changed files readable in a narrow window",
       return !!tree && !!message && message.y >= tree.y + tree.height;
     })
     .toBe(true);
+});
+
+test("a multi-repository Push row shows each repository name and remote in full", async ({ workbench: page }) => {
+  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true });
+  for (const name of ["acme-api", "billing-and-refunds"]) {
+    const row = dialog.getByRole("treeitem").filter({ has: page.getByRole("checkbox", { name, exact: true }) });
+    const remote = row.getByRole("button", { name: `Remote of ${name}` });
+    await expect(remote).toHaveText("origin");
+    for (const part of [row.getByTitle(name, { exact: true }), remote]) {
+      // Nothing inside is cut off with an ellipsis.
+      await expect
+        .poll(() =>
+          part.evaluate((el) =>
+            [el, ...el.querySelectorAll("*")].every(
+              (node) => !(node instanceof HTMLElement) || node.scrollWidth <= node.clientWidth + 1,
+            ),
+          ),
+        )
+        .toBe(true);
+    }
+  }
+});
+
+test("a long remote name gives way before the target branch field leaves the row", async ({ workbench: page }) => {
+  for (const width of [1400, 475]) {
+    await page.setViewportSize({ width, height: 900 });
+    const { dialog } = await openPushDialog(page, {
+      outgoing: true,
+      multi: true,
+      remote: "enterprise-upstream-mirror",
+    });
+    for (const name of ["acme-api", "billing-and-refunds"]) {
+      const field = dialog.getByRole("combobox", { name: `Target branch of ${name}` });
+      await expect
+        .poll(() =>
+          field.evaluate((target) => {
+            const row = target.closest('[role="treeitem"]')!.getBoundingClientRect();
+            const bounds = target.getBoundingClientRect();
+            return bounds.width >= 42 && bounds.left >= row.left && bounds.right <= row.right;
+          }),
+        )
+        .toBe(true);
+    }
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+});
+
+test("in a narrow window the remote keeps its name", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 475, height: 900 });
+  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true });
+  for (const name of ["acme-api", "billing-and-refunds"]) {
+    const remote = dialog.getByRole("button", { name: `Remote of ${name}` });
+    await expect
+      .poll(() =>
+        remote.evaluate((el) =>
+          [el, ...el.querySelectorAll("*")].every(
+            (node) => !(node instanceof HTMLElement) || node.scrollWidth <= node.clientWidth + 1,
+          ),
+        ),
+      )
+      .toBe(true);
+  }
+});
+
+test("a multi-repository Push row of a new branch marks it New and keeps the names in full", async ({
+  workbench: page,
+}) => {
+  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true, tracked: false });
+  for (const name of ["acme-api", "billing-and-refunds"]) {
+    const row = dialog.getByRole("treeitem").filter({ has: page.getByRole("checkbox", { name, exact: true }) });
+    const hint = row.getByTitle("new remote branch", { exact: true });
+    await expect(hint).toHaveText("New");
+    for (const part of [
+      row.getByTitle(name, { exact: true }),
+      row.getByRole("button", { name: `Remote of ${name}` }),
+      hint,
+    ]) {
+      await expect
+        .poll(() =>
+          part.evaluate((el) =>
+            [el, ...el.querySelectorAll("*")].every(
+              (node) => !(node instanceof HTMLElement) || node.scrollWidth <= node.clientWidth + 1,
+            ),
+          ),
+        )
+        .toBe(true);
+    }
+    const field = row.getByRole("combobox", { name: `Target branch of ${name}` });
+    await expect.poll(async () => (await field.boundingBox())?.width ?? 0).toBeGreaterThan(42);
+  }
 });
 
 test("Push keeps per-repository targets editable with long source branches", async ({ workbench: page }) => {

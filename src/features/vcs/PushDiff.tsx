@@ -12,6 +12,12 @@ const PUSH_DIFF_SPLIT_KEY = "openidea.vcs.push.diffSplit";
 const PUSH_SIDES_SPLIT_KEY = "openidea.vcs.pushSides";
 const PUSH_STACKED_SPLIT_KEY = "openidea.vcs.push.stackedSplit";
 const SIDE_LAYOUT = { commits: 50, changes: 50 };
+/**
+ * Multi-repository rows carry a name, a branch, a remote and a target: give them the larger side,
+ * saved apart from the single-repository dialog's split.
+ */
+export const MULTI_REPO_SIDES = { layout: { commits: 60, changes: 40 }, storageKey: "openidea.vcs.multiPushSides" };
+const SIDES = { layout: SIDE_LAYOUT, storageKey: PUSH_SIDES_SPLIT_KEY };
 const STACKED_LAYOUT = { commits: 34, changes: 66 };
 
 export function usePushDiff(shownKey: string) {
@@ -28,14 +34,15 @@ interface PushReviewProps {
   onClose: () => void;
   commits: ReactNode;
   changes: ReactNode;
+  sides?: { layout: { commits: number; changes: number }; storageKey: string };
 }
 
-export function PushReview({ diff, onClose, commits, changes }: PushReviewProps) {
+export function PushReview({ diff, onClose, commits, changes, sides = SIDES }: PushReviewProps) {
   const summary = useRef<HTMLDivElement>(null);
   const group = useRef<GroupImperativeHandle>(null);
   const [stacked, setStacked] = useState(false);
   const previous = useRef(stacked);
-  const layout = stacked ? STACKED_LAYOUT : SIDE_LAYOUT;
+  const layout = stacked ? STACKED_LAYOUT : sides.layout;
   useLayoutEffect(() => {
     const el = summary.current;
     if (!el) return;
@@ -59,7 +66,7 @@ export function PushReview({ diff, onClose, commits, changes }: PushReviewProps)
           elementRef={summary}
           groupRef={group}
           orientation={stacked ? "vertical" : "horizontal"}
-          storageKey={stacked ? PUSH_STACKED_SPLIT_KEY : PUSH_SIDES_SPLIT_KEY}
+          storageKey={stacked ? PUSH_STACKED_SPLIT_KEY : sides.storageKey}
           defaultLayout={layout}
           className={styles.pushSides}
         >

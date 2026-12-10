@@ -43,7 +43,7 @@ import {
 import { PushChanges, pushChangesKey } from "./PushChanges";
 import { PushCheckStatus } from "./PushCheckStatus";
 import { PushTagOptions, projectPushStorageKey, usePushTagOptions } from "./PushTagOptions";
-import { PushReview, usePushDiff } from "./PushDiff";
+import { MULTI_REPO_SIDES, PushReview, usePushDiff } from "./PushDiff";
 import {
   PushInspectionBanner,
   pushesCurrentUpstream,
@@ -403,13 +403,15 @@ function RefreshedPushDialog({
       alive = false;
     };
   }, [refreshed, project, onClose]);
+  const isMulti = () =>
+    repositories ? repositories.length > 1 : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
   if (!ready)
     return (
       <Dialog
         open
         title="Push Commits"
         onClose={onClose}
-        width={PUSH_DIALOG_WIDTH}
+        width={isMulti() ? MULTI_PUSH_DIALOG_WIDTH : PUSH_DIALOG_WIDTH}
         minWidth={PUSH_DIALOG_MIN_WIDTH}
         minHeight={340}
         maxHeight={PUSH_DIALOG_MAX_HEIGHT}
@@ -425,10 +427,7 @@ function RefreshedPushDialog({
       </Dialog>
     );
   // Read after the refresh: the repositories and branches are the ones it found.
-  const multi = repositories
-    ? repositories.length > 1
-    : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
-  return multi ? (
+  return isMulti() ? (
     <MultiPushDialog
       only={target.review ? undefined : repo}
       repositories={repositories}
@@ -484,6 +483,8 @@ interface PushNode {
 
 const PUSH_DIALOG_MAX_HEIGHT = 720;
 const PUSH_DIALOG_WIDTH = 800;
+/** Each repository row names the repository, its branch, the remote and the target branch. */
+const MULTI_PUSH_DIALOG_WIDTH = 1000;
 const PUSH_DIALOG_MIN_WIDTH = 420;
 const EMPTY_PUSH_COMMITS: Commit[] = [];
 
@@ -847,7 +848,7 @@ function MultiPushDialog({
       title={only === undefined ? "Push Commits" : tx`Push Commits to ${repoName(only)}`}
       onClose={onClose}
       primaryEnter
-      width={PUSH_DIALOG_WIDTH}
+      width={MULTI_PUSH_DIALOG_WIDTH}
       minWidth={PUSH_DIALOG_MIN_WIDTH}
       minHeight={340}
       maxHeight={PUSH_DIALOG_MAX_HEIGHT}
@@ -895,6 +896,7 @@ function MultiPushDialog({
       <PushReview
         diff={diff}
         onClose={closeDiff}
+        sides={MULTI_REPO_SIDES}
         commits={
           <div
             className={styles.pushTreeWrap}
@@ -1007,7 +1009,7 @@ function MultiPushDialog({
                       />
                       {shownRemoteOf(n.repo) && !n.repo.branch.upstream && !specialTarget(n.repo) && (
                         <span className={styles.pushSourceBranch} title={tx("new remote branch")}>
-                          {tx("new remote branch")}
+                          {tx("New")}
                         </span>
                       )}
                     </span>
