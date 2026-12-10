@@ -251,11 +251,14 @@ pub fn mcp_server_status(host: &Host, window: &str) -> IdeResult<McpServerStatus
 #[command(trust = always)]
 pub fn mcp_server_tools(host: &Host, window: &str) -> IdeResult<ide_agent::McpProbeResult> {
     let started = Instant::now();
+    let disabled = super::disabled_tools(host);
     let tools = super::list_tools_for_window(host, window)
         .into_iter()
-        .map(|tool| ide_agent::McpToolSummary {
+        .map(|(group, tool)| ide_agent::McpToolSummary {
+            disabled: disabled.contains(&tool.name),
             name: tool.name,
             description: (!tool.description.trim().is_empty()).then_some(tool.description),
+            category: Some(group.to_owned()),
         })
         .collect();
     Ok(ide_agent::McpProbeResult {
@@ -380,6 +383,29 @@ mod tests {
         let trusted = mcp_server_tools(&host, "main").unwrap();
         assert_eq!(trusted.tools.len(), without_project.tools.len());
         assert!(trusted.tools.iter().any(|t| t.name == "run_command"));
+
+        // A tool turned off in the settings is still shown there, by its group, but clients
+        // neither see nor run it.
+        host.global_settings
+            .set(
+                ide_workspace::settings::SettingsScope::Global,
+                "mcpServer.disabledTools",
+                serde_json::json!(["run_command"]),
+            )
+            .unwrap();
+        let listed = mcp_server_tools(&host, "main").unwrap();
+        let run = listed.tools.iter().find(|t| t.name == "run_command").unwrap();
+        assert!(run.disabled);
+        assert_eq!(run.category.as_deref(), Some("Run"));
+        assert!(!listed.tools.iter().find(|t| t.name == "search_text").unwrap().disabled);
+        let registry = super::super::Registry::new(host.clone());
+        use ide_mcp::ToolRegistry;
+        let offered = registry.tools(&project_dir).unwrap();
+        assert!(!offered.iter().any(|t| t.name == "run_command"));
+        assert!(offered.iter().any(|t| t.name == "search_text"));
+        let refused =
+            registry.call(&project_dir, "run_command", r#"{"command":"true"}"#, ide_core::CancellationToken::new());
+        assert!(matches!(refused, Err(ide_mcp::ToolCallError::Failed(m)) if m.contains("turned off")));
     }
 }
 

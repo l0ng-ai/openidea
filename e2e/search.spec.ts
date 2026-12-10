@@ -47,6 +47,46 @@ test("Search Everywhere finds a file and opens it", async ({ workbench: page }) 
   await expect(page.getByRole("textbox", { name: `Editor for ${SERVICE}` })).toBeVisible();
 });
 
+test("a trailing slash narrows All and Files to folders and Enter selects the folder", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate((root) => {
+    const folder = "src/commission";
+    const file = `${folder}/LICENSE`;
+    const hit = (rel: string) => ({ path: `${root}/${rel}`, relPath: rel, score: 100, indices: [] });
+    window.__ipc.handlers.find_files = ({ query }) => (file.includes(String(query)) ? [hit(file)] : []);
+    window.__ipc.handlers.find_dirs = ({ query }) =>
+      `${folder}/`.includes(String(query)) ? [{ ...hit(folder), relPath: `${folder}/` }] : [];
+    window.__ipc.handlers.fs_read_dir = ({ path }) =>
+      path === `${root}/src` ? [{ name: "commission", path: `${root}/${folder}`, kind: "dir" }] : [];
+  }, ROOT);
+  await doubleShift(page);
+  const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
+  const input = dialog.getByRole("combobox");
+  const rows = dialog.getByRole("option");
+  await input.fill("/");
+  await expect(rows.filter({ hasText: "/files" })).toBeVisible();
+  await input.fill("commission/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByText("commission", { exact: true })).toBeVisible();
+  await input.press("Backspace");
+  await expect(rows.filter({ hasText: "LICENSE" })).toBeVisible();
+  await input.fill("commission/LIC");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("LICENSE");
+  await dialog.getByRole("tab", { name: "Files", exact: true }).click();
+  await input.fill("src/commission/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByText("commission", { exact: true })).toBeVisible();
+  await dialog.getByRole("tab", { name: "All", exact: true }).click();
+  await input.fill("commission/");
+  await input.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("treeitem", { name: "commission", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
 test("Find in Files streams matches by file and opens the chosen one at its line", async ({ workbench: page }) => {
   const other = await openFromTree(page, "settings.gradle.kts");
   const originalOther = await other.locator(".cm-content").textContent();

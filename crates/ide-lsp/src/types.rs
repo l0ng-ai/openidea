@@ -75,6 +75,11 @@ pub struct CompletionItem {
     #[specta(type = Option<String>)]
     pub data: Option<serde_json::Value>,
     pub server: ServerId,
+    /// How far the candidate's declaration is from the document being edited, when the index
+    /// knows it. The relevance order ranks by this; `None` (a server candidate the index has no
+    /// declaration for) ranks after every known one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -565,11 +570,12 @@ pub enum MoveKind {
     InstanceMethod,
 }
 
-/// One destination Move can go to.
+/// One local destination Move can go to (`newFile`, `field` or `parameter`). Classes and
+/// packages are chosen by the client, so the server does not list them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveDestination {
-    /// `package`, `class`, `newFile`, `field` or `parameter`.
+    /// `newFile`, `field` or `parameter`.
     pub kind: String,
     /// Server-owned identity, passed back unchanged.
     pub id: String,
@@ -595,14 +601,23 @@ pub struct MoveInfo {
     /// The element being moved, as the server renders it.
     pub label: String,
     pub destinations: Vec<MoveDestination>,
+    /// Only a top-level type can be moved to a package.
+    #[serde(default)]
+    #[specta(optional)]
+    pub top_level: bool,
 }
 
-/// A Move destination choice, as the dialog sends it back.
+/// A Move destination choice, as the dialog sends it back. `class` and `package` are
+/// client-chosen; `newFile` carries the name the user typed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveChoice {
     pub kind: String,
     pub id: String,
+    /// New file name for `newFile`; empty for `class` and `package`.
+    #[serde(default)]
+    #[specta(optional)]
+    pub name: String,
 }
 
 /// A parameter in Change Signature: its type, name, the value passed at existing calls when it is

@@ -971,3 +971,12 @@
     min-height: 90px;
   }
 }
+/* A repository's colour square, by default in a 16px icon's place so its row stays aligned with the others. */
+.repoColor {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin: 0 3px;
+  border-radius: 2px;
+}

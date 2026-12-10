@@ -1,5 +1,5 @@
 /**
- * Subversion dialogs, and the tool window's tabs re-exported (`svnIncoming.tsx`, `svnWorkingCopies.tsx`):
+ * Subversion dialogs:
  * - Configure Branches dialog (`SvnConfigureBranchesDialog`)
  * - Compare with Branch dialog (`SvnCompareWithBranchDialog`)
  * - Switch to URL dialog (`SvnSwitchUrlDialog`)
@@ -17,45 +17,18 @@ import { openDialog } from "./dialogs";
 import { errorMessage, logConsole } from "./ops";
 import { saveVcsSettingOrThrow } from "./settingsUi";
 import { notifySvnProjectUpdated, otherSystemLines, refreshNow, repoName, repoOf, rootOfKind } from "./store";
+import {
+  normalizeSvnUrl as normalizeUrl,
+  SVN_DEPTH_OPTIONS,
+  validateSvnRevision as validateOptionalRevision,
+} from "./svnUrls";
 import commonStyles from "./common.module.css";
 import styles from "./svn.module.css";
 
-const EXPLICIT_DEPTH_OPTIONS: readonly SelectOption[] = [
-  { value: "infinity", label: "Infinity (full recursion)" },
-  { value: "immediates", label: "Immediates (direct children)" },
-  { value: "files", label: "Files (direct file children)" },
-  { value: "empty", label: "Empty (target only)" },
-];
-
 const SWITCH_DEPTH_OPTIONS: readonly SelectOption[] = [
   { value: "working", label: "Working copy depth (keep current)" },
-  ...EXPLICIT_DEPTH_OPTIONS,
+  ...SVN_DEPTH_OPTIONS,
 ];
-
-function normalizeUrl(url: string): string {
-  const trimmed = url.trim();
-  const schemeEnd = trimmed.indexOf("://");
-  const minLength = trimmed.startsWith("file:///")
-    ? 8
-    : schemeEnd >= 0
-      ? schemeEnd + 3
-      : trimmed.startsWith("/")
-        ? 1
-        : 0;
-  let end = trimmed.length;
-  while (end > minLength && trimmed[end - 1] === "/") {
-    end -= 1;
-  }
-  return trimmed.slice(0, end);
-}
-
-function validateOptionalRevision(value: string): string | null {
-  const rev = value.trim();
-  if (!rev) return null;
-  if (/^\d+$/.test(rev) || rev.toUpperCase() === "HEAD") return null;
-  if (/^\{\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?Z?\}$/.test(rev)) return null;
-  return "Enter HEAD, a numeric revision, or {YYYY-MM-DD}";
-}
 
 function resolveSvnRepo(repo?: string | null): string | null {
   if (repo) {
@@ -167,15 +140,6 @@ export function openSvnSwitchUrlDialog(repo?: string | null, initialUrl?: string
     <SvnSwitchUrlDialog repo={vcsRoot} targetPath={targetPath} initialUrl={initialUrl} onClose={close} />
   ));
 }
-
-// ---------------------------------------------------------------------------
-// Incoming Panel
-
-// Incoming: `svnIncoming.tsx`.
-export { SvnIncomingPanel } from "./svnIncoming";
-
-// Working Copies Information: `svnWorkingCopies.tsx`.
-export { SvnWorkingCopiesPanel } from "./svnWorkingCopies";
 
 // ---------------------------------------------------------------------------
 // Configure Branches Dialog

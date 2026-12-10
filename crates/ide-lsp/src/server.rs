@@ -960,6 +960,11 @@ impl Server {
         false
     }
 
+    /// Whether a request holds `path` open on some instance.
+    pub fn holds_transient(&self, path: &Path) -> bool {
+        self.transient.lock().get(path).is_some_and(|t| t.holders > 0)
+    }
+
     /// Drops a holder of `path`; true when the caller must send `didClose`
     /// (last holder, same instance, and the user did not open the file meanwhile).
     pub fn release_transient(&self, path: &Path, generation: u64) -> bool {

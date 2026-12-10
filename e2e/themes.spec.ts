@@ -200,3 +200,19 @@ test("Settings › Appearance › Theme previews the highlighted theme until Can
   await expect(html).toHaveAttribute("data-theme", "light");
   await expect(html).not.toHaveAttribute("data-color-theme");
 });
+
+test("a theme plugin's editor colours are selectable under any UI theme", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  const dialog = await settings(page);
+  // The sample theme plugin ("Harbor Night Theme") contributes its theme and its editor colours.
+  await choose(page, "Editor color scheme", "Harbor Night");
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await page.keyboard.press("Escape");
+  // The editor takes the plugin theme's colours, the interface stays on Islands Light.
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("html")).not.toHaveAttribute("data-plugin-theme");
+  await expect(editor).toHaveCSS("background-color", "rgb(20, 23, 28)");
+  const keyword = () =>
+    page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--syn-keyword").trim());
+  await expect.poll(keyword).toBe("#e0a46e");
+});

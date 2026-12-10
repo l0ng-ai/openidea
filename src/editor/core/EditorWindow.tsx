@@ -6,7 +6,7 @@ import clsx from "clsx";
 import { create } from "zustand";
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AUX_CLOSED, EDITOR_READY, type AuxCloseResult, type EditorReadyResult } from "@/platform/auxWindow";
+import { EDITOR_READY, installAuxCloseGuard, type EditorReadyResult } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
 import { t, tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
@@ -76,47 +76,27 @@ export function activateEditorWindow(parent: string): () => void {
   let projectName: string | null = null;
   const native = getCurrentWindow();
   let disposed = false;
-  let closing = false;
-  let stopClose: (() => void) | undefined;
-  void native
-    .onCloseRequested(async (event) => {
-      if (closing) {
-        event.preventDefault();
-        return;
-      }
-      closing = true;
+  const stopClose = installAuxCloseGuard({
+    parent,
+    warnLabel: "editor window",
+    onClose: async () => {
       const models = [...editorController().manager.byId.values()];
-      let closed = false;
-      try {
-        await Promise.all(models.map((model) => model.sync.whenIdle()));
-        closed = await settleUnsaved(models, projectName);
-        if (closed) {
-          for (const model of models) model.dispose();
-          await Promise.all(
-            models.map((model) =>
-              commands.docClose(model.doc).catch((error) => console.warn("cannot release editor document", error)),
-            ),
-          );
-        }
-      } catch (error) {
-        notifications().notify({ level: "error", title: tx("Could not close editor"), body: String(error) });
-      } finally {
-        if (!closed) event.preventDefault();
-        const result: AuxCloseResult = {
-          label: native.label,
-          closed,
-          documents: closed ? models.map((model) => model.doc) : [],
-        };
-        await emitTo(parent, AUX_CLOSED, result).catch((error) =>
-          console.warn("cannot report editor window close", error),
+      await Promise.all(models.map((model) => model.sync.whenIdle()));
+      const closed = await settleUnsaved(models, projectName);
+      if (closed) {
+        for (const model of models) model.dispose();
+        await Promise.all(
+          models.map((model) =>
+            commands.docClose(model.doc).catch((error) => console.warn("cannot release editor document", error)),
+          ),
         );
-        closing = false;
       }
-    })
-    .then((off) => {
-      if (disposed) off();
-      else stopClose = off;
-    });
+      return { closed, documents: models.map((model) => model.doc) };
+    },
+    onError: (error) => {
+      notifications().notify({ level: "error", title: tx("Could not close editor"), body: String(error) });
+    },
+  });
   const onCloseShortcut = (event: KeyboardEvent) => {
     if (isImeKey(event) || isPopupOpen()) return;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w") {
@@ -158,6 +138,10 @@ export function activateEditorWindow(parent: string): () => void {
       useEditorWindow.setState({ path });
       const title = input ? tabTitle(input, useContributions.getState().editorKinds) : basename(path);
       showCaption(`${project.name} — ${title}`);
+      if (!disposed && document.hasFocus()) void native.setFocus().catch(() => {});
+      requestAnimationFrame(() => {
+        if (!disposed) editorService().focus?.();
+      });
       await reportReady(parent, { path, ok: true });
     } catch (error) {
       const message = String(error);
@@ -167,7 +151,7 @@ export function activateEditorWindow(parent: string): () => void {
   })();
   return () => {
     disposed = true;
-    stopClose?.();
+    stopClose();
     window.removeEventListener("keydown", onCloseShortcut, true);
   };
 }

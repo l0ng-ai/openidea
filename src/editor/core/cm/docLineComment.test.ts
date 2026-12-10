@@ -23,6 +23,13 @@ describe("Enter after a documentation line comment", () => {
     expect(enter("/// Summary|", "csharp")).toBe("/// Summary\n/// |");
   });
 
+  it("keeps a split C# documentation line documentation", () => {
+    expect(enter("    /// <summary>|</summary>", "csharp")).toBe("    /// <summary>\n    /// |</summary>");
+    expect(enter("/// two| words", "csharp")).toBe("/// two\n/// |words");
+    expect(enter("//|/ Summary", "csharp")).toBeNull();
+    expect(enter("// no|te", "csharp")).toBeNull();
+  });
+
   it("leaves plain comments, mid-line carets and other languages alone", () => {
     expect(enter("// note|", "rust")).toBeNull();
     expect(enter("//// banner|", "rust")).toBeNull();

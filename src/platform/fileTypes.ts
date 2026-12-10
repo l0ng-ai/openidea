@@ -8,6 +8,17 @@
 import type { LanguageInfo_Serialize as LanguageInfo } from "./ipc";
 import { useProject } from "./project";
 
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif"]);
+
+function extension(path: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+export const isImagePath = (path: string) => IMAGE_EXTENSIONS.has(extension(path));
+export const isSvgPath = (path: string) => extension(path) === "svg";
+
 export interface FileTypeAssociation {
   /** Added file name patterns (`*.foo`, `Jenkinsfile`, `Dockerfile.*`). */
   patterns: string[];

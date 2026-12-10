@@ -1,17 +1,23 @@
 import { describe, expect, it } from "vitest";
 import type { SyncEntry } from "@/platform/ipc";
-import { DEFAULT_DEPLOYMENT, DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
+import { DEFAULT_DEPLOYMENT, DEFAULT_DEPLOYMENT_SERVER, DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import {
   defaultSyncAction,
   initialSyncChoices,
   joinRemote,
   localPathForRemote,
   pathsFromArg,
+  remoteHostTargets,
   remoteName,
   remoteParent,
+  resolveRemoteHostTarget,
   resolveServer,
   sshRemedy,
+  sshTargetId,
   summarizeReport,
+  targetConnection,
+  targetSecretKey,
+  targetSshConfig,
   transferMenuEntries,
   defaultGroup,
   syncChoices,
@@ -230,5 +236,28 @@ describe("remote paths", () => {
     expect(localPathForRemote("/mnt/deploy/a.txt", [])).toBeNull();
     expect(localPathForRemote("/mnt/deploy/../a.txt", mappings)).toBeNull();
     expect(localPathForRemote("/a.txt", [{ local: ROOT, deployment: "/" }])).toBe(`${ROOT}/a.txt`);
+  });
+
+  it("combines Deployment servers and SSH configurations with a host into Remote Host targets", () => {
+    const deployment = {
+      ...DEFAULT_DEPLOYMENT,
+      defaultServer: "staging",
+      servers: [{ ...DEFAULT_DEPLOYMENT_SERVER, id: "staging", name: "Staging", sshConfig: "box" }],
+    };
+    const sshConfigs = [
+      { ...DEFAULT_SSH_CONFIG, id: "box", name: "Prod Box", host: "prod.example", user: "deploy" },
+      { ...DEFAULT_SSH_CONFIG, id: "empty", name: "Incomplete", host: "   " },
+    ];
+    const targets = remoteHostTargets(deployment, sshConfigs);
+    expect(targets.map((t) => [t.kind, t.id, t.label])).toEqual([
+      ["deployment", "staging", "Staging"],
+      ["ssh", sshTargetId("box"), "SSH: Prod Box"],
+    ]);
+    expect(resolveRemoteHostTarget(deployment, sshConfigs, null)?.id).toBe("staging");
+    expect(resolveRemoteHostTarget(DEFAULT_DEPLOYMENT, sshConfigs, null)?.id).toBe(sshTargetId("box"));
+    const sshTarget = resolveRemoteHostTarget(deployment, sshConfigs, sshTargetId("box"))!;
+    expect(targetConnection(sshTarget)).toEqual({ kind: "sftp", ssh: "box" });
+    expect(targetSecretKey(sshTarget)).toBe("box");
+    expect(targetSshConfig(sshTarget)).toBe("box");
   });
 });

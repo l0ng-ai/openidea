@@ -25,7 +25,7 @@ import {
 import {
   SERVICES_WINDOW,
   useServiceProviders,
-  useToolWindowShown,
+  usePaneShown,
   serviceProviders,
   type ServiceProviderContribution,
   type ServiceTreeItem,
@@ -192,7 +192,7 @@ export function ServicesTreeView() {
 
   const Detail = owner?.detail;
   // A hidden tool window stays mounted: drop the pane so a log it follows stops.
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   const add = shortcutLabel("services.addService");
 
   return (

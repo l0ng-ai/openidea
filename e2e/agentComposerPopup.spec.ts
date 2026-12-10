@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import type { EditorView } from "@codemirror/view";
 import type { AgentMemoryCatalog, AgentTask } from "../src/bindings";
 import { expect, test } from "./fixtures";
 
@@ -48,9 +49,9 @@ const task: AgentTask = {
   queue: [],
 };
 
-async function openTask(page: Page, delayFiles = false) {
+async function openTask(page: Page, delayFiles = false, home = false) {
   await page.evaluate(
-    async ({ task, delayFiles }) => {
+    async ({ task, delayFiles, home }) => {
       // Load the workbench modules in Vite's browser realm, not the Playwright runner.
       const storePath = "/src/features/agents/store.ts";
       const ipcPath = "/src/platform/ipc.ts";
@@ -81,9 +82,10 @@ async function openTask(page: Page, delayFiles = false) {
         homeOpen: false,
         sessionLocation: "editor",
       });
-      store.openTask(task.id);
+      if (home) store.openHome();
+      else store.openTask(task.id);
     },
-    { task, delayFiles },
+    { task, delayFiles, home },
   );
   const editor = page.getByRole("textbox", { name: "Message", exact: true });
   await editor.click();
@@ -94,10 +96,16 @@ function geometry(list: Locator) {
   return list.evaluate((list) => {
     const popup = list.closest<HTMLElement>("[data-popup]")!;
     const rect = popup.getBoundingClientRect();
-    const caret = getSelection()!.getRangeAt(0).getBoundingClientRect();
+    // A collapsed native Range can have a zero rect in WebKit; CodeMirror owns the caret.
+    const editor = document.activeElement as HTMLElement & { cmTile: { view: EditorView } };
+    const view = editor.cmTile.view;
+    const selection = view.state.selection.main;
+    const caret = view.coordsAtPos(selection.head, selection.assoc || -1)!;
     const footer = popup.querySelector("span:last-child > kbd")!.getBoundingClientRect();
     return {
       side: rect.bottom <= caret.top ? "above" : rect.top >= caret.bottom ? "below" : "overlap",
+      gap: rect.top >= caret.bottom ? rect.top - caret.bottom : caret.top - rect.bottom,
+      horizontalGap: Math.abs(rect.left - caret.left),
       height: popup.offsetHeight,
       listHeight: list.clientHeight,
       inViewport: rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth,
@@ -108,6 +116,19 @@ function geometry(list: Locator) {
 
 const fullList = { side: "above", listHeight: 300, inViewport: true, footerVisible: true };
 
+test("New Agent Task opens completion directly below the caret", async ({ workbench: page }, info) => {
+  const { editor, list } = await openTask(page, false, true);
+  await editor.pressSequentially("First line");
+  await editor.press("Shift+Enter");
+  await editor.pressSequentially("Reference @a");
+  await expect(list.getByText("a.ts", { exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("composer-completion.png"), animations: "disabled" });
+  await expect.poll(() => geometry(list)).toMatchObject({ side: "below", inViewport: true, footerVisible: true });
+  await expect.poll(async () => (await geometry(list)).gap).toBeLessThan(10);
+  await expect.poll(async () => (await geometry(list)).horizontalGap).toBeLessThan(3);
+  await expect(editor).toBeFocused();
+});
+
 test("erasing the @ filter restores the popup's fitting side and height", async ({ workbench: page }) => {
   const { editor, list } = await openTask(page);
   await editor.pressSequentially("@");
@@ -117,7 +138,7 @@ test("erasing the @ filter restores the popup's fitting side and height", async 
 
   await editor.pressSequentially("a");
   await expect(list.getByText("a.ts", { exact: true })).toBeVisible();
-  await expect.poll(() => geometry(list)).toMatchObject({ side: "above", inViewport: true, footerVisible: true });
+  await expect.poll(() => geometry(list)).toMatchObject({ side: "below", inViewport: true, footerVisible: true });
   const narrowed = await geometry(list);
   expect(narrowed.height).toBeLessThan(initial.height);
   await editor.press("Backspace");
@@ -135,7 +156,7 @@ test("first-open @ results can grow and flip after asynchronous file search", as
   await editor.press("ArrowUp");
   await editor.pressSequentially("@");
   await expect(list.getByRole("option").first()).toBeVisible();
-  await expect.poll(() => geometry(list)).toMatchObject({ side: "above", inViewport: true, footerVisible: true });
+  await expect.poll(() => geometry(list)).toMatchObject({ side: "below", inViewport: true, footerVisible: true });
   await expect(list.getByText("file0.ts", { exact: true })).toHaveCount(0);
 
   await page.evaluate(() => window.dispatchEvent(new Event("test:release-composer-files")));
@@ -177,6 +198,41 @@ test("slash command arguments autocomplete subcommands, skills, and inline hints
   await expect(editor.locator('span[aria-hidden="true"]')).toHaveText("additional instructions");
   await editor.pressSequentially("auth");
   await expect(editor.locator('span[aria-hidden="true"]')).toHaveCount(0);
+});
+
+test("Add Context keeps each session picker next to the plus button", async ({ workbench: page }, info) => {
+  await openTask(page);
+  const add = page.getByRole("button", { name: "Add Context", exact: true });
+  for (const [item, title] of [
+    ["Memory…", "Session Memory"],
+    ["Skills…", "Session Skills"],
+    ["MCP Servers…", "Session MCP Servers"],
+  ]) {
+    await add.click();
+    await page.getByRole("menuitem", { name: item, exact: true }).click();
+    const popup = page.getByRole("dialog", { name: title, exact: true });
+    await expect(popup).toBeVisible();
+    if (item === "Memory…")
+      await page.screenshot({
+        path: info.outputPath("session-memory.png"),
+        animations: "disabled",
+      });
+    const button = (await add.boundingBox())!;
+    await expect
+      .poll(async () => {
+        const rect = (await popup.boundingBox())!;
+        return Math.abs(rect.x - button.x) < 2 && Math.abs(rect.y + rect.height - button.y + 6) < 2;
+      })
+      .toBe(true);
+    if (item === "Memory…") {
+      await add.click();
+      await expect(popup).toBeHidden();
+      await expect(page.getByRole("menu", { name: "Add Context" })).toBeVisible();
+    }
+    await page.keyboard.press("Escape");
+    await expect(popup).toBeHidden();
+    await expect(add).toBeFocused();
+  }
 });
 
 test("/memory opens Session Memory and navigates to Settings › Agents › Rules & Memory", async ({

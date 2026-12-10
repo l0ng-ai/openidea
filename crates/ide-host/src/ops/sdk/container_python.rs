@@ -47,6 +47,9 @@ pub struct ContainerPython {
     pub folders: Vec<IpcPath>,
     /// Packages of the snapshot (read-only).
     pub packages: Vec<PythonPackage>,
+    /// The IDE's local interpreter for the type checker: stub packages installed in it
+    /// (`django-types`) take precedence over the snapshot's.
+    pub stubs_python: Option<IpcPath>,
     /// A snapshot is being taken.
     pub updating: bool,
 }
@@ -84,6 +87,22 @@ fn updating(dir: &Path) -> bool {
 fn current(dirs: &Dirs, root: &Path, settings: &Settings) -> Option<(PathBuf, Snapshot)> {
     let target = settings.languages.python.run_target()?;
     snapshots::current(&dirs.target(root, target))
+}
+
+pub(super) fn is_stubs_interpreter(local_data_dir: &Path, root: &Path, settings: &Settings, python: &Path) -> bool {
+    matches_stubs_interpreter(&Dirs::new(local_data_dir, local_data_dir), root, settings, python)
+}
+
+fn matches_stubs_interpreter(dirs: &Dirs, root: &Path, settings: &Settings, python: &Path) -> bool {
+    let Some((_, snapshot)) = current(dirs, root, settings) else { return false };
+    let Some(home) = ide_sdk::venv_of(python) else { return false };
+    if snapshot.neutral_python.as_deref() != Some(python) || home.parent() != Some(&dirs.cache.join("neutral")) {
+        return false;
+    }
+    dunce::canonicalize(&home)
+        .ok()
+        .zip(dunce::canonicalize(&dirs.cache).ok())
+        .is_some_and(|(home, cache)| home.parent() == Some(&cache.join("neutral")))
 }
 
 /// Language server configuration: basedpyright / pyright see the container's libraries.
@@ -136,6 +155,7 @@ fn describe(dirs: &Dirs, root: &Path, settings: &Settings) -> Option<ContainerPy
         executable: None,
         folders: Vec::new(),
         packages: Vec::new(),
+        stubs_python: None,
         updating: updating(&dir),
     };
     if let Some((dir, snapshot)) = snapshots::current(&dir) {
@@ -143,6 +163,7 @@ fn describe(dirs: &Dirs, root: &Path, settings: &Settings) -> Option<ContainerPy
         out.packages = snapshots::packages(&dir, &snapshot);
         out.version = Some(snapshot.probe.version);
         out.executable = Some(snapshot.probe.executable);
+        out.stubs_python = snapshot.neutral_python.filter(|p| p.is_file()).map(Into::into);
         out.image = snapshot.distro.is_none().then_some(snapshot.image);
     }
     Some(out)
@@ -399,6 +420,49 @@ fn unique() -> String {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     format!("{:x}-{}-{}", secs & 0xff_ffff, std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod describe_tests {
+    use super::*;
+
+    #[test]
+    fn reports_the_neutral_interpreter_that_takes_stub_packages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(tmp.path(), tmp.path());
+        let root = tmp.path().join("project");
+        let mut settings = Settings::default();
+        settings.languages.python.interpreter = "target:web".into();
+        let target = dirs.target(&root, "web");
+        assert_eq!(describe(&dirs, &root, &settings).unwrap().stubs_python, None, "no snapshot yet");
+
+        let home = dirs.cache.join("neutral").join("default");
+        let python = home.join("bin").join("python");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(home.join("pyvenv.cfg"), "").unwrap();
+        let dir = target.join(snapshots::dir_name("sha256:abc"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let snapshot =
+            Snapshot { image: "sha256:abc".into(), neutral_python: Some(python.clone()), ..Snapshot::default() };
+        snapshots::write(&dir, &snapshot).unwrap();
+        snapshots::make_current(&target, "sha256:abc").unwrap();
+
+        assert!(matches_stubs_interpreter(&dirs, &root, &settings, &python));
+        let other = dirs.cache.join("neutral").join("other");
+        std::fs::create_dir_all(other.join("bin")).unwrap();
+        std::fs::write(other.join("pyvenv.cfg"), "").unwrap();
+        assert!(!matches_stubs_interpreter(&dirs, &root, &settings, &other.join("bin/python")));
+        let wrong_venv = target.join("outside");
+        std::fs::create_dir_all(wrong_venv.join("bin")).unwrap();
+        std::fs::write(wrong_venv.join("pyvenv.cfg"), "").unwrap();
+        let wrong_python = wrong_venv.join("bin/python");
+        snapshots::write(&dir, &Snapshot { neutral_python: Some(wrong_python.clone()), ..snapshot.clone() }).unwrap();
+        assert!(!matches_stubs_interpreter(&dirs, &root, &settings, &wrong_python));
+        snapshots::write(&dir, &snapshot).unwrap();
+        let described = describe(&dirs, &root, &settings).unwrap();
+        assert_eq!(described.stubs_python, Some(python.into()));
+    }
 }
 
 #[cfg(test)]

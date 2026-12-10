@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const openProject = vi.fn();
 const openRemoteProject = vi.fn();
+const openPaired = vi.fn();
 const UNC = String.raw`\\wsl.localhost\Ubuntu\home\me\app`;
 
 vi.mock("@/platform/ipc", async (orig) => {
@@ -11,6 +12,8 @@ vi.mock("@/platform/ipc", async (orig) => {
     isTauri: () => true,
     commands: {
       ...real.commands,
+      closeProject: vi.fn(async () => {}),
+      openProject: (path: string) => openPaired(path),
       wslResolve: async (p: string) =>
         p === UNC ? { target: { kind: "wsl", distro: "Ubuntu" }, path: "/home/me/app" } : null,
     },
@@ -47,6 +50,42 @@ beforeEach(() => {
 });
 
 describe("openRecent", () => {
+  it("switches the phone to a paired SSH project and remembers its full location", async () => {
+    vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+    const path = "ssh://box/srv/app";
+    const project = { name: "app", root: "/srv/app", settings: {}, trusted: true, isGit: true };
+    openPaired.mockResolvedValue({ status: "ok", data: project });
+    try {
+      expect(await openRecent({ path, name: "app" })).toBe(true);
+      expect(openPaired).toHaveBeenCalledWith(path);
+      expect(useProject.getState().project).toEqual(project);
+      expect(sessionStorage.getItem("openidea.phone.project")).toBe(path);
+      expect(openRemoteProject).not.toHaveBeenCalled();
+    } finally {
+      sessionStorage.removeItem("openidea.phone.project");
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("opens a saved SSH host directly even when the same recent was opened through the desktop", async () => {
+    const { registerPhoneHostOpener } = await import("@/phone/project");
+    vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+    const open = vi.fn(async () => true);
+    const unregister = registerPhoneHostOpener(["box"], open);
+    const path = "ssh://box/srv/app";
+    sessionStorage.setItem("openidea.phone.project", path);
+    openPaired.mockClear();
+    try {
+      expect(await openRecent({ path, name: "app" })).toBe(true);
+      expect(open).toHaveBeenCalledWith("box", "/srv/app");
+      expect(openPaired).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+      sessionStorage.removeItem("openidea.phone.project");
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("opens a legacy WSL UNC recent through the distro, not as a local folder", async () => {
     expect(await openRecent({ path: UNC, name: "app" })).toBe(true);
     expect(openRemoteProject).toHaveBeenCalledWith(

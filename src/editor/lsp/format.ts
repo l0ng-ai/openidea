@@ -9,10 +9,10 @@ import { createElement } from "react";
 import styles from "./format.module.css";
 import { indentUnit } from "@codemirror/language";
 import { isolateHistory } from "@codemirror/commands";
-import type { EditorState, Text, TransactionSpec } from "@codemirror/state";
+import { Facet, type EditorState, type Text, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { ExternalFormatter } from "@/bindings";
-import { commands, IpcError } from "@/platform/ipc";
+import { call, commands, IpcError } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
@@ -48,6 +48,12 @@ export interface FormatResult {
 }
 
 const NOTHING: FormatResult = { applied: false, changes: 0, lines: 0 };
+
+/**
+ * The file an editable view without a document of its own shows (a merge result): Reformat
+ * Code formats the view's text as that file's, with its language, settings and formatter.
+ */
+export const formatAsFile = Facet.define<string, string | null>({ combine: (paths) => paths[0] ?? null });
 
 /** Lines of the new document touched by `changes` (given against `doc`), as IDEA counts "Formatted N lines". */
 export function formattedLines(doc: Text, changes: readonly { from: number; to: number; insert: string }[]): number {
@@ -166,7 +172,8 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   const guard = formatGuardOptions(settings);
   const view = "context" in target ? null : target;
   const doc = "context" in target ? target.context() : docOf(target);
-  const path = doc?.path;
+  const snapshot = view && !doc && !view.state.readOnly && !opts.safeFix ? view.state.facet(formatAsFile) : null;
+  const path = doc?.path ?? snapshot;
   if (!opts.safeFix && path && formatExcluded(path, project?.root ?? null, guard.doNotFormat)) {
     if (view && opts.explicit)
       showHint(view, "Formatting is turned off for this file (Code Style › Formatter › Do not format)");
@@ -183,9 +190,9 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
     const changes = contributedFormatChanges(stateBeforeSync, own, opts, guard);
     return applyFormatChanges(target, stateBeforeSync.doc, changes, opts);
   }
-  if (!doc || doc.readOnly) return NOTHING;
+  if (snapshot === null && (!doc || doc.readOnly)) return NOTHING;
   // The server formats the backend's copy: let pending keystrokes reach it first.
-  if (view) await whenSynced(view);
+  if (view && doc) await whenSynced(view);
   const state = view?.state ?? stateBeforeSync;
   const targets = targetRanges(state, opts);
   if (!targets.length) return NOTHING;
@@ -197,14 +204,17 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
       targets.map((target) => {
         const range = target && { start: offsetToPos(state.doc, target.from), end: offsetToPos(state.doc, target.to) };
         return lspRequest(() =>
-          opts.safeFix
-            ? commands.ruffFix(doc.doc)
-            : commands.lspFormat(doc.doc, range, { ...options, onSave: opts.onSave, tool: opts.tool }),
+          !doc
+            ? // The whole text, as the file it will be: only the edits in the selection are kept.
+              commands.lspFormatText(snapshot!, state.doc.toString(), { ...options, tool: opts.tool })
+            : opts.safeFix
+              ? commands.ruffFix(doc.doc)
+              : commands.lspFormat(doc.doc, range, { ...options, onSave: opts.onSave, tool: opts.tool }),
         );
       }),
     );
     for (const [i, target] of targets.entries())
-      formatted.push(...within(textEditsToChanges(state.doc, editsPerTarget[i]!), opts.ranges ? target : null));
+      formatted.push(...within(textEditsToChanges(state.doc, editsPerTarget[i]!), opts.ranges || !doc ? target : null));
   } catch (e) {
     const formatter =
       e instanceof IpcError && e.data?.type === "tool"
@@ -240,7 +250,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
             e.kind === "timedOut"
               ? tx(formatter.timedOut)
               : createElement("span", { className: styles.diagnostics }, e.message),
-          key: `${tool}-format-error:${doc.path}`,
+          key: `${tool}-format-error:${path}`,
           sticky: false,
         });
       }
@@ -362,8 +372,34 @@ function contributedFormatChanges(
   );
 }
 
+/** The lines changed since the last commit, as document ranges; none outside version control. */
+export async function vcsChangedRanges(
+  target: EditorView | DocumentAttachment,
+): Promise<Array<{ from: number; to: number }>> {
+  const path = "context" in target ? target.path : docOf(target)?.path;
+  if (!path) return [];
+  // The hunks are computed against the backend's copy of the text.
+  if ("context" in target) await target.synced();
+  else await whenSynced(target);
+  let hunks;
+  try {
+    hunks = await call(commands.vcsLineHunks(path));
+  } catch {
+    return [];
+  }
+  const doc = "context" in target ? target.contents() : target.state.doc;
+  return hunks
+    .filter((h) => h.lines > 0 && h.start < doc.lines)
+    .map((h) => ({ from: doc.line(h.start + 1).from, to: doc.line(Math.min(h.start + h.lines, doc.lines)).to }));
+}
+
 /** The dialog's last choices, as IDEA remembers them. */
-let lastOptions: ReformatOptions = { selectionOnly: true, optimizeImports: false, rearrange: false };
+let lastOptions: ReformatOptions = {
+  selectionOnly: true,
+  changedTextOnly: false,
+  optimizeImports: false,
+  rearrange: false,
+};
 
 /** What Reformat File can do besides reformatting; `rearrange` only for languages that have it. */
 export interface ReformatSteps {
@@ -386,10 +422,12 @@ export async function reformatDialog(
   }
   const sel = view.state.selection.main;
   const name = ctx.path.slice(ctx.path.lastIndexOf("/") + 1);
+  const changed = await vcsChangedRanges(view);
   openPopup({
     kind: "reformat",
     title: tx`Reformat File: ${name}`,
     hasSelection: !sel.empty,
+    hasVcsChanges: changed.length > 0,
     canOptimizeImports: !contributedAt(view.state, CONTRIBUTED_FORMAT, 0),
     canRearrange: !!steps.rearrange,
     initial: lastOptions,
@@ -399,12 +437,18 @@ export async function reformatDialog(
           ...lastOptions,
           ...options,
           selectionOnly: sel.empty ? lastOptions.selectionOnly : options.selectionOnly,
+          // As IDEA: remembered only when the choice was offered and Selected text wasn't taken.
+          changedTextOnly:
+            options.selectionOnly || !changed.length ? lastOptions.changedTextOnly : options.changedTextOnly,
         };
         view.focus();
         if (options.optimizeImports) await steps.optimizeImports(view);
+        const wholeFile = !options.selectionOnly && !options.changedTextOnly;
         // Members move as a whole, so only a whole-file run rearranges them.
-        if (options.rearrange && !options.selectionOnly) await steps.rearrange?.(view);
-        await formatDocument(view, { explicit: true, selectionOnly: options.selectionOnly });
+        if (options.rearrange && wholeFile) await steps.rearrange?.(view);
+        // The changed lines again: optimizing imports may have moved them.
+        const ranges = options.changedTextOnly && !options.selectionOnly ? await vcsChangedRanges(view) : undefined;
+        await formatDocument(view, { explicit: true, selectionOnly: options.selectionOnly, ranges });
       })(),
   });
 }

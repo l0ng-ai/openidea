@@ -52,7 +52,7 @@ What to know when writing them:
 `pnpm e2e` runs Playwright against the UI in **plain-browser mode**: Vite serves the frontend (port 1450, or `OPENIDEA_E2E_PORT`), the shell injects a sample project, and features fall back to in-memory backends — no Tauri, no Rust build, no network.
 
 ```sh
-pnpm exec playwright install chromium      # once
+pnpm exec playwright install chromium webkit  # once
 pnpm e2e                                   # all specs
 pnpm e2e e2e/editor.spec.ts                # one file
 pnpm e2e -g "opens a file"                 # by test name

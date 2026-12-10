@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Anser from "anser";
+import { releaseDetached } from "@/platform/detachedDocument";
 import { tx } from "@/platform/i18n";
 import { useMarkdownSoftLineBreaks } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -181,18 +182,22 @@ function referencedImages(names: string[], attachments: unknown) {
 export function MarkdownCell({ source, attachments, path }: { source: string; attachments: unknown; path: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const breaks = useMarkdownSoftLineBreaks() === "break";
-  const parsed = useMemo(() => markdownRoot(source, { breaks }), [source, breaks]);
-  const names = useMemo(() => markdownAttachmentNames(parsed), [parsed]);
+  const parsed = useMemo(() => {
+    const root = markdownRoot(source, { breaks });
+    const names = markdownAttachmentNames(root);
+    const html = root.innerHTML;
+    releaseDetached(root);
+    return { html, names };
+  }, [source, breaks]);
   // Full snapshots carry fresh attachment objects. Rebuilding on identity would
   // re-render every visible preview per commit and drop a reader's selection, so
   // key on the image data of referenced attachments only.
-  const attachmentKey = names.length ? JSON.stringify(referencedImages(names, attachments)) : "";
+  const attachmentKey = parsed.names.length ? JSON.stringify(referencedImages(parsed.names, attachments)) : "";
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const fragment = parsed.cloneNode(true) as HTMLElement;
-    resolveMarkdownAttachments(fragment, attachmentKey ? JSON.parse(attachmentKey) : null);
-    root.replaceChildren(...fragment.childNodes);
+    root.innerHTML = parsed.html;
+    resolveMarkdownAttachments(root, attachmentKey ? JSON.parse(attachmentKey) : null);
     return () => root.replaceChildren();
   }, [parsed, attachmentKey]);
   const openLink = (linkElement: Element) => {

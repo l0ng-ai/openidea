@@ -88,8 +88,10 @@ describe("Language server status popup", () => {
     useServers.setState({ servers: new Map([[1 as never, server("ready", null)]]) });
     useToolUpdates.setState({ latest: { jdtls: "1.64.0" } });
     render(<ServerStatus />);
-    expect(screen.getByLabelText("Language server updates are available")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Language servers/ }));
+    const button = screen.getByRole("button", { name: "Language servers. Language server updates are available" });
+    expect(button).toHaveAttribute("data-tooltip", "Language server updates are available");
+    expect(button.querySelectorAll("svg")).toHaveLength(2);
+    fireEvent.click(button);
     fireEvent.click(screen.getByRole("button", { name: "Update jdtls" }));
     expect(install).toHaveBeenCalledWith("jdtls");
     off();
@@ -99,8 +101,10 @@ describe("Language server status popup", () => {
     const off = registerAction({ id: "tools.install", title: "Install", run: () => {} });
     useServers.setState({ servers: new Map([[1 as never, server("ready", null)]]) });
     render(<ServerStatus />);
-    expect(screen.queryByLabelText("Language server updates are available")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Language servers/ }));
+    const button = screen.getByRole("button", { name: "Language servers" });
+    expect(button).toHaveAttribute("data-tooltip", "Language servers");
+    expect(button.querySelectorAll("svg")).toHaveLength(1);
+    fireEvent.click(button);
     expect(screen.queryByRole("button", { name: "Update jdtls" })).toBeNull();
     off();
   });

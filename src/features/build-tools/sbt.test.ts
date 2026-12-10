@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunConfig, SbtBuild } from "@/platform/ipc";
-import { sbtChildren, sbtLabel, sbtNodeConfig, sbtRoots, sbtTaskConfig, type SbtNode } from "./sbt";
+import { sbtChildren, sbtIcon, sbtLabel, sbtNodeConfig, sbtRoots, sbtTaskConfig, type SbtNode } from "./sbt";
 
 const build: SbtBuild = {
   dir: "",
@@ -38,6 +38,40 @@ describe("sbt tree", () => {
     // A subproject has only its tasks.
     expect(labels(sbtChildren(kids![2]!, []))).toEqual(["Tasks"]);
     expect(labels(sbtChildren(root!, []))).toEqual(["Tasks", "core", "web-app"]);
+  });
+
+  it("lists a project's resolved libraries under a Dependencies node", () => {
+    const synced: SbtBuild = {
+      ...build,
+      projects: [
+        { id: "root", dir: "", root: true },
+        {
+          id: "core",
+          dir: "core",
+          root: false,
+          dependencies: [
+            { group: "org.scala-lang", name: "scala-library", version: "2.13.16" },
+            { group: "io.github.java-diff-utils", name: "java-diff-utils", version: "4.12" },
+          ],
+        },
+      ],
+    };
+    const [root] = sbtRoots([synced]);
+    // Only the project with libraries gets the node, between its tasks and the other projects.
+    expect(labels(sbtChildren(root!, []))).toEqual(["Tasks", "core"]);
+    const core = sbtChildren(root!, [])!.find((n) => sbtLabel(n) === "core")!;
+    const kids = sbtChildren(core, []);
+    expect(labels(kids)).toEqual(["Tasks", "Dependencies"]);
+    expect(sbtIcon(kids![1]!)).toBe("folder");
+    const libs = sbtChildren(kids![1]!, []);
+    expect(labels(libs)).toEqual([
+      "org.scala-lang:scala-library:2.13.16",
+      "io.github.java-diff-utils:java-diff-utils:4.12",
+    ]);
+    expect(sbtIcon(libs![0]!)).toBe("library");
+    // A project synced before dependencies were read has none: no node.
+    const plain = { kind: "project" as const, key: "k", build, project: build.projects[1]! };
+    expect(labels(sbtChildren(plain, []))).toEqual(["Tasks"]);
   });
 
   it("runs root tasks unscoped and other projects' tasks scoped, several in one invocation", () => {

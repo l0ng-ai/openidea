@@ -1,0 +1,4 @@
+<!-- OpenIDEA: Swarm (three adjoining honeycomb cells) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M2 3.75 5 2l3 1.75L11 2l3 1.75v3.5l-3 1.75v3.5l-3 1.75-3-1.75V9L2 7.25z M8 3.75v3.5 M5 9l3-1.75L11 9" stroke="#6C707E" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

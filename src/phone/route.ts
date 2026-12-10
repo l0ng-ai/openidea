@@ -1,0 +1,81 @@
+/**
+ * On the phone every command runs on the paired desktop: the phone's own backend only
+ * pairs and forwards (`mobile/src/lib.rs`). Routing happens below the generated
+ * bindings, so features call `commands.*` as usual.
+ */
+import { Channel, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
+import { invokeRuntime, setInvokeRoute, setMachineRoute, type InvokeRoute } from "@/platform/tauriCore";
+import type { ChannelFrame } from "@/platform/ipc";
+import { encodeArgs } from "@/platform/remote";
+import { tx } from "@/platform/i18n";
+
+/** A connection to the desktop, or to a host directly (`PhoneSession` of `mobile/src/lib.rs`). */
+export interface PhoneSession {
+  desktop: string;
+  /** Connected to a host directly, not to the desktop. */
+  host: boolean;
+  commands: string[];
+  os: string;
+  home: string;
+}
+
+export interface PhoneStatus {
+  desktop: string | null;
+  /** The hosts this phone reaches directly, by name. */
+  hosts: string[];
+  connected: boolean;
+}
+
+/** The phone backend's own commands and Tauri's (`plugin:…`) run on the phone. */
+function runsOnPhone(cmd: string): boolean {
+  return cmd.startsWith("plugin:") || cmd.startsWith("phone_") || cmd === "remote_invoke";
+}
+
+let served = new Set<string>();
+
+async function desktopInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<unknown> {
+  const { json, channels } = encodeArgs(args);
+  const onChannel = new Channel<ChannelFrame>();
+  onChannel.onmessage = (frame) => channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
+  const result = await invokeRuntime<string>("remote_invoke", { cmd, args: json, onChannel }, options);
+  return JSON.parse(result);
+}
+
+/** Sends this window's commands to the desktop of `session` from now on. */
+export function routeToDesktop(session: PhoneSession) {
+  served = new Set(session.commands);
+  const route: InvokeRoute = (cmd, args, options) => {
+    if (runsOnPhone(cmd)) return null;
+    if (!served.has(cmd)) {
+      return Promise.reject({ kind: "unavailable", message: tx`${cmd} is not available on the phone`, data: null });
+    }
+    return desktopInvoke(cmd, args, options);
+  };
+  // The phone's own backend only pairs and forwards: "this machine" is the desktop too.
+  setInvokeRoute(route);
+  setMachineRoute(route);
+}
+
+export interface PhoneLink {
+  peer: string;
+  relayed: boolean;
+  rttMs: number;
+}
+
+export const phoneLink = () => invokeRuntime<PhoneLink | null>("phone_link");
+export const phoneStatus = () => invokeRuntime<PhoneStatus>("phone_status");
+export const phonePair = (code: string) => invokeRuntime<PhoneSession>("phone_pair", { code });
+export const phoneConnect = () => invokeRuntime<PhoneSession>("phone_connect");
+export const phoneForget = () => invokeRuntime<null>("phone_forget");
+export const phoneHostConnect = (name: string) => invokeRuntime<PhoneSession>("phone_host_connect", { name });
+export const phoneHostForget = (name: string) => invokeRuntime<null>("phone_host_forget", { name });
+
+/**
+ * Asks the desktop to let this phone reach the host of remote project `location` directly, and
+ * saves the host. Gives the host's name.
+ */
+export async function allowHost(location: string): Promise<string> {
+  const host = (await desktopInvoke("mobile_host_allow", { location })) as { name: string; addr: unknown };
+  await invokeRuntime<null>("phone_host_save", { name: host.name, addr: host.addr });
+  return host.name;
+}

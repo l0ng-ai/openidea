@@ -23,6 +23,8 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    /// Phones paired with this desktop, and their connections.
+    pub mobile: Arc<crate::mobile::Mobile>,
     /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
     pub built_in_server: crate::built_in_server::BuiltInServer,
     /// Broadcasts to every window.
@@ -97,6 +99,8 @@ impl AppState {
         let languages = Arc::new(LanguageRegistry::load(Some(&config_dir.join("languages")))?);
         let sink_app = app.clone();
         let sink_runtime = runtime.clone();
+        let mobile = Arc::new(crate::mobile::Mobile::new(&config_dir, &data_dir));
+        let sink_mobile = mobile.clone();
         let host = Arc::new(
             Host::new(ide_host::HostConfig {
                 config_dir: config_dir.clone(),
@@ -105,6 +109,9 @@ impl AppState {
                 languages: languages.clone(),
                 syntax,
                 sink_for: Box::new(move |window| {
+                    if let Some(sink) = sink_mobile.sink(window) {
+                        return sink;
+                    }
                     coalescing_sink(
                         Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
                         sink_runtime.clone(),
@@ -123,13 +130,19 @@ impl AppState {
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
         host.start_background_sweeper();
         host.automations.start(&host);
+        let askpass = start_askpass(&app);
+        if let Some(server) = &askpass {
+            // An encrypted SSH key's passphrase is asked for in the same dialog as `ssh`'s.
+            host.ssh.set_auth_prompt(server.prompter());
+        }
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
-            askpass: start_askpass(&app),
+            askpass,
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
+            mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
             host,
             startup: Startup {
@@ -243,14 +256,17 @@ fn start_askpass(app: &AppHandle) -> Option<ide_ssh::askpass::AskpassServer> {
     let exe = std::env::current_exe().ok()?;
     let handle = app.clone();
     let on_prompt = Arc::new(move |p: ide_ssh::askpass::AskpassPrompt| {
-        // A focused Settings window hands the prompt to its project window.
-        let window = crate::windows::target_window(&handle).map(|w| AppState::owner_window(w.label()).to_owned());
-        let remember = ide_ssh::askpass::remembers(&p.prompt);
+        // A focused Settings window shows the prompt itself (Test Connection asks for a key's
+        // passphrase there); other auxiliary windows hand it to their project window.
+        let window = crate::windows::target_window(&handle).map(|w| match crate::windows::auxiliary(w.label()) {
+            Some((crate::windows::AuxKind::Settings, _)) => w.label().to_owned(),
+            _ => AppState::owner_window(w.label()).to_owned(),
+        });
         TauriSink { app: handle.clone(), window }.emit(IdeEvent::Askpass {
             id: p.id,
             prompt: p.prompt,
             kind: p.kind,
-            remember,
+            remember: p.remember,
         });
     });
     match ide_ssh::askpass::AskpassServer::start(exe, on_prompt) {

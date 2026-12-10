@@ -462,6 +462,31 @@ describe("terminal start directory fallback", () => {
     session.dispose();
   });
 
+  it("sends keys typed during a write after it, in one write, in typing order (#9346)", async () => {
+    ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
+    const settle: Array<() => void> = [];
+    ipc.commands.termWrite.mockImplementation(() => new Promise<void>((resolve) => settle.push(() => resolve())));
+    const session = new TerminalSession({
+      key: "s-write-order",
+      cwd: "/repo",
+      onChange: () => undefined,
+      onFocus: () => undefined,
+    });
+    await session.start();
+    for (const key of "sleep 5 &") session.input(key);
+    const sent = () => ipc.commands.termWrite.mock.calls.map((c) => c[1] as string);
+    expect(sent()).toEqual(["s"]);
+    settle.shift()!();
+    await vi.waitFor(() => expect(sent()).toEqual(["s", "leep 5 &"]));
+    session.input("\r");
+    expect(sent()).toHaveLength(2);
+    settle.shift()!();
+    await vi.waitFor(() => expect(sent()).toEqual(["s", "leep 5 &", "\r"]));
+    settle.shift()!();
+    ipc.commands.termWrite.mockReset();
+    session.dispose();
+  });
+
   it("spawns a restored session in the project root when its saved directory is gone", async () => {
     ipc.commands.fsEntryKind.mockRejectedValue(new Error("gone"));
     ipc.commands.termSpawn.mockResolvedValue({ id: 7, title: "zsh" });

@@ -52,6 +52,42 @@ pub fn jdk_at(home: &Path) -> Option<Jdk> {
     Some(Jdk { major, home: crate::launch_path(home).unwrap_or_else(|_| home.to_path_buf()) })
 }
 
+/// The JDK at `path`, or in its only subfolder: a folder chosen one level above the JDK home
+/// (vfox's `v-21.0.2/` holding `java-21.0.2/`, an archive unpacked into a folder of its own).
+pub fn jdk_at_or_inside(path: &Path) -> Option<Jdk> {
+    jdk_at(path).or_else(|| {
+        let mut dirs = std::fs::read_dir(path).ok()?.flatten().filter(|e| e.path().is_dir());
+        let only = dirs.next()?;
+        if dirs.next().is_some() {
+            return None;
+        }
+        jdk_at(&only.path())
+    })
+}
+
+/// vfox's Java installs: `<home>/cache/java/v-<version>/<name>-<version>`, with `<home>` from
+/// `VFOX_HOME`, else `~/.vfox` (`~/.version-fox` in older releases).
+fn vfox_jdk_homes(env: &dyn Fn(&str) -> Option<std::ffi::OsString>, home: Option<&Path>) -> Vec<PathBuf> {
+    let vfox_homes: Vec<PathBuf> = match env("VFOX_HOME") {
+        Some(dir) => vec![PathBuf::from(dir)],
+        None => home.map(|h| vec![h.join(".vfox"), h.join(".version-fox")]).unwrap_or_default(),
+    };
+    let mut out = Vec::new();
+    for versions in vfox_homes.iter().map(|h| h.join("cache/java")) {
+        let Ok(entries) = std::fs::read_dir(&versions) else { continue };
+        let mut versions: Vec<PathBuf> =
+            entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("v-")).map(|e| e.path()).collect();
+        versions.sort();
+        for version in versions {
+            let Ok(inner) = std::fs::read_dir(&version) else { continue };
+            for dir in inner.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+                out.extend([dir.join("Contents/Home"), dir]);
+            }
+        }
+    }
+    out
+}
+
 /// JDK 6 predates the `release` file; `rt.jar`'s manifest has `Specification-Version: 1.6`.
 fn rt_jar_version(home: &Path) -> Option<u32> {
     let rt = [home.join("jre/lib/rt.jar"), home.join("lib/rt.jar")].into_iter().find(|p| p.is_file())?;
@@ -195,7 +231,7 @@ pub fn is_downloaded(home: &Path) -> bool {
 }
 
 /// JDK homes in the usual install locations (macOS `JavaVirtualMachines`,
-/// `/usr/lib/jvm`, SDKMAN, mise, asdf, IDEA's `~/.jdks`, Homebrew, Windows vendor
+/// `/usr/lib/jvm`, SDKMAN, mise, asdf, vfox, IDEA's `~/.jdks`, Homebrew, Windows vendor
 /// directories, the IDE's downloads), `JAVA_HOME` first, then the `java` on `PATH`.
 fn scan() -> Vec<Jdk> {
     let mut homes: Vec<PathBuf> = Vec::new();
@@ -240,6 +276,7 @@ fn scan() -> Vec<Jdk> {
     for (dir, _) in ide_core::version_managers::installs(ide_core::version_managers::Tool::Java) {
         homes.extend([dir.join("Contents/Home"), dir]);
     }
+    homes.extend(vfox_jdk_homes(&|name| std::env::var_os(name), home.as_deref()));
     homes.extend(ADDED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
     let mut out: Vec<Jdk> = Vec::new();
     for h in homes {
@@ -772,6 +809,37 @@ pub(crate) fn write_test_java(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vfox_installs_are_found_under_its_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("user");
+        let jdk21 = test_jdk(&home, 21, ".vfox/cache/java/v-21.0.2/java-21.0.2");
+        let jdk17 = test_jdk(&home, 17, ".version-fox/cache/java/v-17.0.9/java-17.0.9");
+        test_jdk(&home, 11, ".vfox/cache/java/current/java-11");
+        let found = |env: &dyn Fn(&str) -> Option<std::ffi::OsString>| -> Vec<Jdk> {
+            vfox_jdk_homes(env, Some(&home)).iter().filter_map(|h| jdk_at(h)).collect()
+        };
+        // `~/.vfox` and the older `~/.version-fox`; only the `v-<version>` folders.
+        assert_eq!(found(&|_| None), [jdk21.clone(), jdk17]);
+        // `VFOX_HOME` moves it.
+        let moved = tmp.path().join("elsewhere");
+        let jdk25 = test_jdk(&moved, 25, "cache/java/v-25/java-25");
+        let env = |name: &str| (name == "VFOX_HOME").then(|| moved.clone().into_os_string());
+        assert_eq!(found(&env), [jdk25]);
+    }
+
+    #[test]
+    fn a_jdk_is_found_in_the_only_folder_of_the_one_chosen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jdk = test_jdk(tmp.path(), 21, "v-21.0.2/java-21.0.2");
+        assert_eq!(jdk_at(&tmp.path().join("v-21.0.2")), None);
+        assert_eq!(jdk_at_or_inside(&tmp.path().join("v-21.0.2")), Some(jdk.clone()));
+        assert_eq!(jdk_at_or_inside(&jdk.home), Some(jdk));
+        // Two folders: which one is meant is unknown.
+        test_jdk(tmp.path(), 17, "v-21.0.2/other");
+        assert_eq!(jdk_at_or_inside(&tmp.path().join("v-21.0.2")), None);
+    }
 
     #[test]
     fn java_runtime_accepts_a_jre_without_a_compiler() {

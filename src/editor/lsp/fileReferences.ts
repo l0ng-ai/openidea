@@ -67,6 +67,28 @@ export function pathContext(before: string, language: string): PathContext | nul
 const listings = new Map<string, { at: number; items: Promise<PathCompletion[]> }>();
 const LISTING_TTL = 3000;
 
+/** The file a path in `doc` resolves from: the document's own, or a cell's notebook. */
+const files = new Map<string, Promise<string | null>>();
+
+export function fileOf(doc: { doc: number; path: string }): Promise<string | null> {
+  if (doc.doc < 0) return Promise.resolve(null);
+  const key = `${doc.doc}\n${doc.path}`;
+  const hit = files.get(key);
+  if (hit) return hit;
+  const asked = (async () => {
+    try {
+      const file = await call(commands.navDocumentFile(doc.doc));
+      return file ? String(file) : null;
+    } catch {
+      // No answer: the caller falls back to the document's own path.
+      return null;
+    }
+  })();
+  files.set(key, asked);
+  if (files.size > 32) files.delete(files.keys().next().value!);
+  return asked;
+}
+
 function listing(from: string, dirPrefix: string): Promise<PathCompletion[]> {
   const key = `${from}\n${dirPrefix}`;
   const hit = listings.get(key);
@@ -101,7 +123,9 @@ export async function pathCompletionSource(ctx: CompletionContext): Promise<Comp
   if (!found || /[?#]/.test(found.prefix)) return null;
   if (!ctx.explicit && !found.eager && !pathLike(found.prefix)) return null;
   const slash = found.prefix.lastIndexOf("/");
-  const entries = await listing(doc.path, found.prefix.slice(0, slash + 1));
+  // A cell's `path` is its own uri, which names no folder: ask for the notebook's file instead.
+  const from = (await fileOf(doc)) ?? doc.path;
+  const entries = await listing(from, found.prefix.slice(0, slash + 1));
   if (ctx.aborted || !entries.length) return null;
   return {
     from: ctx.pos - (found.prefix.length - slash - 1),

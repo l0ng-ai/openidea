@@ -10,7 +10,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { Button, IconButton } from "@/ui";
-import { editorService, useEditorShown } from "@/workbench/contributions";
+import { editorService, usePaneShown } from "@/workbench/contributions";
 import type { DiffEditorProps } from "./DiffEditor";
 import { requireDisplayedText, staleDiff, writeIndexChunk } from "./stagingDiffEdits";
 import {
@@ -157,7 +157,7 @@ export function StagingDiff({
 }: DiffEditorProps & { metadataLoading?: boolean }) {
   const data = input.data as DiffData & { middle: DiffSide };
   const gitlink = hasGitlink(data);
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   const version = useVcs((s) => s.version);
   const [reload, setReload] = useState(0);
   const [loaded, setSnapshot] = useState<Snapshot | null>(null);

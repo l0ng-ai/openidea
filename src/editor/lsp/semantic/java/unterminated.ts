@@ -7,11 +7,13 @@ import type { SemanticRange } from "../languages";
  * as an error node. IntelliJ's lexer runs such a literal up to the closing quote or the end of the
  * line, so colour that span as a string. (An unterminated text block already runs to the end of file.)
  */
-export function javaUnterminatedLiteralRanges(tree: Tree, doc: Text): SemanticRange[] {
+export function javaUnterminatedLiteralRanges(tree: Tree, doc: Text, from?: number, to?: number): SemanticRange[] {
   // ponytail: walks the whole tree (~15 ms on a 20,000-line file); cache per TreeBuffer if that shows up.
   const out: SemanticRange[] = [];
   let end = 0;
   tree.iterate({
+    from,
+    to,
     enter(node) {
       if (!node.type.isError || node.from >= node.to || node.from < end) return;
       const quote = doc.sliceString(node.from, node.from + 1);

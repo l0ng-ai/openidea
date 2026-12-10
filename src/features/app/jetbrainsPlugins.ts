@@ -6,12 +6,6 @@ import type { MarketPlugin } from "@/bindings";
 
 /** JetBrains plugin id → the OpenIDEA marketplace plugin that does the same job. */
 export const JETBRAINS_PLUGINS: Readonly<Record<string, string>> = {
-  "CheckStyle-IDEA": "openidea.checkstyle",
-  "zielu.gittoolbox": "openidea.git-toolbox",
-  "Key Promoter X": "openidea.key-promoter",
-  "net.seesharpsoft.intellij.plugins.csv": "openidea.csv-editor",
-  "me.serce.solidity": "openidea.solidity",
-  "com.baomidou.plugin.idea.mybatisx": "openidea.mybatis",
   "String Manipulation": "bertyhell.string-manipulation",
   MavenRunHelper: "fsantomero.maven-helper",
   "com.nasller.CodeGlancePro": "ruyimg.codeglance-pro",

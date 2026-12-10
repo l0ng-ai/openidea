@@ -52,7 +52,7 @@ pnpm test:watch                            # 监听模式
 `pnpm e2e` 在**普通浏览器模式**下对 UI 运行 Playwright：Vite 提供前端（端口 1450，或 `OPENIDEA_E2E_PORT`），外壳注入一个示例项目，各功能退回到内存版后端——不需要 Tauri、不需要构建 Rust、不访问网络。
 
 ```sh
-pnpm exec playwright install chromium      # 只需一次
+pnpm exec playwright install chromium webkit  # 只需一次
 pnpm e2e                                   # 全部 spec
 pnpm e2e e2e/editor.spec.ts                # 单个文件
 pnpm e2e -g "opens a file"                 # 按测试名

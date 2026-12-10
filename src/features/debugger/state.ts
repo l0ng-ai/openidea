@@ -39,6 +39,7 @@ import {
   useDebugRunSessions,
 } from "@/workbench/contributions";
 import { startedServer, type StartedServer } from "@/platform/serverPort";
+import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
 import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
 import { syncSpecial, useSpecialBreakpoints } from "./breakpoints/special";
@@ -742,7 +743,21 @@ function flushConsoleOutput() {
     return { console: consoleBySession, consoleDropped: droppedBySession };
   });
   republishForPorts();
-  for (const [session, text] of printed) debugServerPage(session, text);
+  for (const [session, text] of printed) {
+    debugServerPage(session, text);
+    offerAspireDashboard(session, text);
+  }
+}
+
+/** Debugged Aspire AppHosts, watching for the dashboard on their consoles. */
+const aspireDashboards = new Map<DebugSessionId, (text: string) => void>();
+
+function offerAspireDashboard(id: DebugSessionId, output: string) {
+  const config = useDebug.getState().sessions[id]?.runConfig;
+  if (!config?.params?.aspireHost) return;
+  let watch = aspireDashboards.get(id);
+  if (!watch) aspireDashboards.set(id, (watch = watchAspireDashboard(`aspire:debug:${id}`, config.name)));
+  watch(output);
 }
 
 /**
@@ -1327,6 +1342,7 @@ function markTerminated(id: DebugSessionId) {
   stopTaskbarFlash();
   instructionSteps.delete(id);
   forgetImports(id);
+  if (aspireDashboards.delete(id)) expireAspireDashboard(`aspire:debug:${id}`);
   const page = serverPages.get(id)?.page;
   if (serverPages.delete(id) && page != null) void stopSession(page);
   patch(id, { status: "terminated", endedAt: Date.now(), frames: [], selectedFrame: null, stoppedThread: null });
@@ -1383,7 +1399,7 @@ let sourceFetch: RequestId | null = null;
 
 /**
  * Opens a frame's source at its line. A Source Link file (`sourceUrl`) is downloaded first and
- * opens read-only like library sources; a newer frame cancels a download still running. A frame
+ * opens read-only like library sources, as does C# decompiled by ILSpy; a newer frame cancels a download still running. A frame
  * without source (`missingSource`) opens nothing: Frames says why.
  */
 async function openFrameSource(
@@ -1397,6 +1413,10 @@ async function openFrameSource(
   if (useDebug.getState().sessions[id]?.sourceError) patch(id, { sourceError: null });
   if (!frame.path || frame.missingSource) return;
   const selection = { line: frame.line, col: frame.column };
+  if (frame.decompiled) {
+    await openCodeLocation(frame.path, selection, { focus, scroll });
+    return;
+  }
   if (!frame.sourceUrl) {
     await maybeEditorService()?.openFile(frame.path, { selection, scroll, focus });
     return;

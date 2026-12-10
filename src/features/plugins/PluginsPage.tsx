@@ -38,7 +38,7 @@ import {
 } from "@/ui";
 import { CapabilityReason, RISK_LABEL, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
-import { formatDownloads, groupMarket, isExample, monogram, suggestedFor, suggestionPaths } from "./market";
+import { formatDownloads, groupMarket, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
 import { localizeContributions, usePluginCatalogs, usePluginT } from "./pluginText";
 import { itemsOf, uiPoint } from "./projection";
@@ -208,16 +208,6 @@ function PluginIcon({
   );
 }
 
-function ExampleTag() {
-  return (
-    <span className={styles.exampleTag} title={exampleNote()}>
-      <T>Example</T>
-    </span>
-  );
-}
-
-const exampleNote = () => tx("Shows how to use the plugin API; not maintained as a product.");
-
 function ListHeader({
   title,
   count,
@@ -275,7 +265,6 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
         <span className={styles.rowText}>
           <span className={styles.rowTitle}>
             <span className={styles.rowName}>{plugin.name}</span>
-            {plugin.source === "installed" && isExample(plugin) && <ExampleTag />}
           </span>
           <span className={styles.rowMeta}>
             <span className={styles.rowVendor}>{vendorOf(plugin.authors) || plugin.id}</span>
@@ -933,7 +922,6 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
                     {plugin.source === "linked" ? tx("Linked plugin") : tx("Project plugin")}
                   </Badge>
                 )}
-                {plugin.source === "installed" && isExample(plugin) && <ExampleTag />}
               </div>
             </div>
           </div>
@@ -1256,7 +1244,6 @@ function MarketAction({
 }
 
 function MarketRow({ entry, selected, onSelect }: { entry: MarketPlugin; selected: boolean; onSelect: () => void }) {
-  const example = isExample(entry);
   return (
     <li className={clsx(styles.row, selected && styles.rowSelected)}>
       <button
@@ -1270,19 +1257,16 @@ function MarketRow({ entry, selected, onSelect }: { entry: MarketPlugin; selecte
         <span className={styles.rowText}>
           <span className={styles.rowTitle}>
             <span className={styles.rowName}>{entry.name}</span>
-            {example && <ExampleTag />}
           </span>
-          {(entry.downloads != null || !example) && (
-            <span className={styles.rowMeta}>
-              {entry.downloads != null && (
-                <span className={styles.downloads} title={tx`${entry.downloads} downloads`}>
-                  <Icon name="download" size={12} />
-                  {formatDownloads(entry.downloads)}
-                </span>
-              )}
-              {!example && <span className={styles.rowVendor}>{publisherOf(entry)}</span>}
-            </span>
-          )}
+          <span className={styles.rowMeta}>
+            {entry.downloads != null && (
+              <span className={styles.downloads} title={tx`${entry.downloads} downloads`}>
+                <Icon name="download" size={12} />
+                {formatDownloads(entry.downloads)}
+              </span>
+            )}
+            <span className={styles.rowVendor}>{publisherOf(entry)}</span>
+          </span>
         </span>
       </button>
       <MarketAction entry={entry} compact selected={selected} />
@@ -1295,7 +1279,6 @@ function MarketGroup({
   entries,
   selectedId,
   onSelect,
-  note,
   idPrefix,
   collapsed,
   onToggle,
@@ -1304,7 +1287,6 @@ function MarketGroup({
   entries: readonly MarketPlugin[];
   selectedId: string | undefined;
   onSelect: (id: string) => void;
-  note?: string;
   idPrefix: string;
   collapsed: boolean;
   onToggle: () => void;
@@ -1313,7 +1295,6 @@ function MarketGroup({
   return (
     <>
       <ListHeader title={title} count={entries.length} collapsed={collapsed} onToggle={onToggle} />
-      {!collapsed && note && <li className={styles.groupNote}>{note}</li>}
       {!collapsed &&
         entries.map((m) => (
           <MarketRow
@@ -1339,7 +1320,6 @@ function MarketDetails({
   const locale = useI18n((s) => s.locale);
   const description = localizePluginText(entry.description, entry.descriptionLocales, locale);
   const notes = localizePluginText(entry.notes, entry.notesLocales, locale);
-  const example = isExample(entry);
   const { authors, emails } = authorContacts(entry.authors ?? []);
   const overview = (
     <>
@@ -1418,7 +1398,6 @@ function MarketDetails({
               {categoriesOf(entry).map((category) => (
                 <Badge key={category}>{categoryLabel(category)}</Badge>
               ))}
-              {example && <ExampleTag />}
             </div>
           </div>
         </div>
@@ -1428,16 +1407,6 @@ function MarketDetails({
         <p className={clsx(styles.notice, styles.detailsNotice)} role="note">
           <Icon name="info" size={14} />
           <span>{tx`Needs plugin API ${entry.engine}. Update OpenIDEA to install it.`}</span>
-        </p>
-      )}
-      {example && (
-        <p className={clsx(styles.notice, styles.detailsNotice)} role="note">
-          <Icon name="info" size={14} />
-          <span>
-            {tx(
-              "This plugin shows how to use the plugin API and is not maintained as a product. Build on it in your own repository.",
-            )}
-          </span>
         </p>
       )}
       {suggestedBy && (
@@ -1529,7 +1498,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     () => groupMarket(marketShown, query, browsing, suggestions),
     [marketShown, query, browsing, suggestions],
   );
-  const marketOrder = [...groups.suggested, ...groups.featured, ...groups.community, ...groups.examples];
+  const marketOrder = [...groups.suggested, ...groups.featured, ...groups.community];
 
   const shown = useMemo(() => filterPlugins(plugins, query), [plugins, query]);
   const downloaded = shown.filter((p) => p.source === "installed");
@@ -1701,16 +1670,6 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
                 onToggle={() => toggleGroup("community")}
                 title={browsing ? tx("All Plugins") : tx("Marketplace")}
                 entries={groups.community}
-                selectedId={selectedMarket?.id}
-                onSelect={selectMarket}
-              />
-              <MarketGroup
-                idPrefix="examples"
-                collapsed={collapsed.has("examples")}
-                onToggle={() => toggleGroup("examples")}
-                title={tx("Examples")}
-                note={exampleNote()}
-                entries={groups.examples}
                 selectedId={selectedMarket?.id}
                 onSelect={selectMarket}
               />

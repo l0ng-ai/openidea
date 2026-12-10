@@ -34,6 +34,25 @@ const DONE_LINGER_MS = 600;
 const SHOW_DELAY_MS = 500;
 export const INDEX_TASK_ID = "indexing";
 
+/** Active backend indexing progress task (`title === "Indexing"`), merged into {@link INDEX_TASK_ID}. */
+let indexBackendTask: { id: number; message: string | null; fraction: number | null } | null = null;
+
+function isBackendIndexTask(t: { id: number; title: string; cancellable: boolean; done?: boolean }): boolean {
+  if (indexBackendTask?.id === t.id) return true;
+  const state = useTasks.getState();
+  // Language servers also report "Indexing", and may change cancellability mid-task.
+  if (latest.has(t.id) || state.tasks.some((task) => task.id === t.id)) return false;
+  return !t.done && !t.cancellable && t.title === "Indexing" && state.indexing !== null && !indexBackendTask;
+}
+
+function indexCountsMessage(files: number, symbols: number): string {
+  return tx`${files.toLocaleString()} files · ${symbols.toLocaleString()} symbols`;
+}
+
+function indexUncancellable(): string {
+  return tx("Code insight needs the index; it can't be stopped");
+}
+
 export type TaskUpdate = Omit<BackgroundTask, "startedAt" | "cancelling" | "queued">;
 
 export function upsertTask(t: TaskUpdate) {
@@ -83,14 +102,42 @@ export function cancelTask(id: BackgroundTask["id"]) {
 }
 
 export function setIndexing(indexing: boolean, files: number, symbols: number) {
+  if (!indexing) indexBackendTask = null;
   useTasks.setState({ indexing: indexing ? { files, symbols } : null });
+  if (!indexing && useTasks.getState().tasks.some((t) => t.id === INDEX_TASK_ID && t.done)) return;
   upsertTask({
     id: INDEX_TASK_ID,
     title: "Indexing",
-    message: indexing ? tx`${files.toLocaleString()} files · ${symbols.toLocaleString()} symbols` : null,
-    fraction: null,
+    message: indexing ? (indexBackendTask?.message ?? indexCountsMessage(files, symbols)) : null,
+    fraction: indexing ? (indexBackendTask?.fraction ?? null) : null,
     done: !indexing,
-    uncancellable: tx("Code insight needs the index; it can't be stopped"),
+    uncancellable: indexUncancellable(),
+  });
+}
+
+function applyBackendIndexTask(e: { id: number; message: string | null; fraction: number | null; done: boolean }) {
+  if (e.done) {
+    if (indexBackendTask && indexBackendTask.id !== e.id) return;
+    indexBackendTask = null;
+    upsertTask({
+      id: INDEX_TASK_ID,
+      title: "Indexing",
+      message: null,
+      fraction: e.fraction,
+      done: true,
+      uncancellable: indexUncancellable(),
+    });
+    return;
+  }
+  indexBackendTask = { id: e.id, message: e.message, fraction: e.fraction };
+  const counts = useTasks.getState().indexing;
+  upsertTask({
+    id: INDEX_TASK_ID,
+    title: "Indexing",
+    message: e.message ?? (counts ? indexCountsMessage(counts.files, counts.symbols) : null),
+    fraction: e.fraction,
+    done: false,
+    uncancellable: indexUncancellable(),
   });
 }
 
@@ -206,7 +253,11 @@ export function upsertTaskSoon(t: TaskUpdate) {
 export function installTaskEvents(): () => void {
   let disposed = false;
   const notCancellable = tx("This task can't be cancelled");
-  const a = onIdeEvent("task", (e) =>
+  const a = onIdeEvent("task", (e) => {
+    if (isBackendIndexTask(e)) {
+      applyBackendIndexTask(e);
+      return;
+    }
     upsertTaskSoon({
       id: e.id,
       title: e.title,
@@ -215,8 +266,8 @@ export function installTaskEvents(): () => void {
       done: e.done,
       cancel: e.cancellable ? () => void commands.cancelTask(e.id).catch(() => {}) : undefined,
       uncancellable: e.cancellable ? undefined : notCancellable,
-    }),
-  );
+    });
+  });
   const b = onIdeEvent("indexState", (e) => setIndexing(e.indexing, e.files, e.symbols));
   if (isTauri()) {
     void commands
@@ -224,6 +275,10 @@ export function installTaskEvents(): () => void {
       .then((active) => {
         if (disposed) return;
         for (const t of active) {
+          if (isBackendIndexTask(t)) {
+            applyBackendIndexTask({ ...t, done: false });
+            continue;
+          }
           upsertTask({
             id: t.id,
             title: t.title,
@@ -243,6 +298,7 @@ export function installTaskEvents(): () => void {
     if (!previous.session || (!changedSession && !lostConnection)) return;
 
     // The previous backend can no longer send completion events for its numeric task IDs.
+    indexBackendTask = null;
     for (const [id, timer] of pending) {
       if (typeof id !== "number") continue;
       clearTimeout(timer);
@@ -256,6 +312,7 @@ export function installTaskEvents(): () => void {
   });
   return () => {
     disposed = true;
+    indexBackendTask = null;
     pending.forEach(clearTimeout);
     pending.clear();
     latest.clear();

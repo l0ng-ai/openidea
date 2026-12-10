@@ -598,7 +598,14 @@ export function isCompound(expr: string): boolean {
   return false;
 }
 
-/** Candidates a template may use (statement templates need a statement position). */
-export function candidatesFor(t: PostfixTemplate, target: PostfixTarget): PostfixTarget["candidates"] {
-  return t.statement ? target.candidates.filter((c) => c.statement) : target.candidates;
+/**
+ * Candidates a template may use (statement templates need a statement position). With its
+ * action available, a template applies to any expression (IDEA's `.var` inside a call).
+ */
+export function candidatesFor(
+  t: PostfixTemplate,
+  target: PostfixTarget,
+  withAction = false,
+): PostfixTarget["candidates"] {
+  return t.statement && !(withAction && t.action) ? target.candidates.filter((c) => c.statement) : target.candidates;
 }

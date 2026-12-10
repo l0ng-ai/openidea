@@ -80,6 +80,21 @@ const QUOTED_RE = /"([^"\\\n]*)"|'([^'\\\n]*)'|`([^`\\\n]*)`/g;
 const BARE_RE = /\]\(([^()\s]+)(?:\s+"[^"]*")?\)|\burl\(\s*([^()'"\s]+)\s*\)/g;
 const MAX_PATH = 260;
 
+/**
+ * A JSP expression for the web application's context path at the start of a URL
+ * (`${pageContext.request.contextPath}/js/a.js`, `<%= request.getContextPath() %>/js/a.js`):
+ * what follows is served from the web content folder's root, as a `/` path is.
+ */
+const CONTEXT_PATH = /^(?:\$\{\s*pageContext\.request\.contextPath\s*\}|<%=\s*request\.getContextPath\(\)\s*%>)(?=\/)/;
+
+/** `value` without a leading context path expression: the `/` path it names, without its query; or null. */
+function contextRooted(value: string): { path: string; offset: number } | null {
+  const root = CONTEXT_PATH.exec(value);
+  if (!root) return null;
+  const path = value.slice(root[0].length).replace(/[?#].*$/, "");
+  return looksLikePath(path) ? { path, offset: root[0].length } : null;
+}
+
 /** Whether a string literal looks like a file path rather than prose or an identifier. */
 export function looksLikePath(value: string): boolean {
   if (!value || value.length > MAX_PATH || /^[a-z][\w+.-]*:/i.test(value) || /[\s<>|*?]/.test(value)) return false;
@@ -107,6 +122,12 @@ export function textReference(text: Text, offset: number): Reference | null {
     }),
   ];
   for (const { value, from, fragment } of strings) {
+    const rooted = contextRooted(value);
+    if (rooted) {
+      const start = from + rooted.offset;
+      if (col < start || col > start + rooted.path.length) continue;
+      return { kind: "path", from: line.from + start, to: line.from + start + rooted.path.length, value: rooted.path };
+    }
     if (col < from || col > from + value.length || (!looksLikePath(value) && !(fragment && /^#[^\s]+$/.test(value))))
       continue;
     return { kind: "path", from: line.from + from, to: line.from + from + value.length, value };
@@ -217,7 +238,12 @@ export async function referenceAt(view: EditorView, doc: EditorDocContext, offse
     if (!ref || doc.virtual) return ref?.kind === "url" ? ref : null;
     return resolvePath(ref, doc.path);
   }
-  if (await isFile(link.path)) return link;
+  if (await isFile(link.path)) {
+    // A workspace package the server reaches through `node_modules` opens where it lives in the project.
+    if (link.path === doc.path) return link;
+    const real = await call(commands.fsRealProjectPath(link.path)).catch(() => null);
+    return real ? { ...link, path: real } : link;
+  }
   // Servers resolve `/x` against the file system or workspace root; web roots (`public/`) are ours.
   const own = ref && !doc.virtual ? await resolvePath(ref, doc.path) : null;
   if (own) return own;

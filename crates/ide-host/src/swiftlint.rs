@@ -237,7 +237,7 @@ impl DocumentObserver for SwiftLint {
         }
     }
 
-    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str) {
+    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str, _bytes: &[u8]) {
         self.queue(path, Job::Saved);
     }
 

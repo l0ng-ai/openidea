@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTx } from "@/platform/i18n";
-import { useWorkflowSettings } from "@/platform/workflowSettings";
+import { hasPrimaryModifier } from "@/platform/keymap";
+import { useWorkflowSettings, type LogLevelColorsValid } from "@/platform/workflowSettings";
 import { AnsiStream, spanStyle, stripAnsi, type Span } from "./ansi";
 import { IconButton } from "./Button";
 import { logLineColor } from "./logColors";
 import { Toggle } from "./Checkbox";
 import { copySelectionOnKeyDown } from "./selectableText";
+import { useConsoleSelection } from "./useConsoleSelection";
 import styles from "./LogPane.module.css";
 
 export interface LogLine {
@@ -48,6 +51,36 @@ interface ShownLine {
 }
 
 const MAX_LINES = 5000;
+/** A row's height before it is measured: one code line (`--lh-code`). */
+const ROW_HEIGHT = 22;
+
+/** One log line, memoised: a flush only renders the lines it added. */
+const LogLineRow = memo(function LogLineRow({
+  line,
+  levelColors,
+}: {
+  line: ShownLine;
+  levelColors: LogLevelColorsValid;
+}) {
+  return (
+    <div
+      className={clsx(line.stderr && styles.stderr)}
+      style={{ color: logLineColor(line.text, line.stderr ? "stderr" : "stdout", levelColors) }}
+    >
+      {line.spans.length
+        ? line.spans.map((span, i) => (
+            <span
+              // oxlint-disable-next-line react/no-array-index-key -- ANSI spans repeat; position in an immutable line is stable
+              key={i}
+              style={spanStyle(span)}
+            >
+              {span.text}
+            </span>
+          ))
+        : " "}
+    </div>
+  );
+});
 
 /** A followed log (container, program output) in ANSI and log level colours, with toggles, Soft-wrap, Scroll to End and Clear. */
 export function LogPane({ sourceKey, ...props }: LogPaneProps) {
@@ -74,6 +107,8 @@ function LogStream(
   const [error, setError] = useState<string | null>(null);
   const [exit, setExit] = useState<number | null | undefined>(undefined);
   const scroller = useRef<HTMLDivElement>(null);
+  /** Holds the mounted rows: Select All and Copy cover the whole buffer from it. */
+  const inner = useRef<HTMLDivElement>(null);
   // Scroll to End: follows new output; scrolling up turns it off, back to the end turns it on.
   const [follow, setFollow] = useState(true);
   const source = useRef({ start: props.start, on });
@@ -117,10 +152,29 @@ function LogStream(
     };
   }, []);
 
-  useEffect(() => {
+  const { rangeExtractor, selecting } = useConsoleSelection(scroller, () => setFollow(false));
+  const virtualizer = useVirtualizer({
+    rangeExtractor,
+    count: lines.length,
+    getScrollElement: () => scroller.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 12,
+    // Rows are identified by their line, not by position: the buffer drops old lines.
+    getItemKey: (i) => lines[i]?.seq ?? i,
+  });
+  // Wrapping changes every row's height: measure them again.
+  useLayoutEffect(() => {
+    virtualizer.measure();
+  }, [wrap, virtualizer]);
+
+  // Follow the tail: pin the last row, then the end, once the rows below are measured.
+  const totalSize = virtualizer.getTotalSize();
+  useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && follow) el.scrollTop = el.scrollHeight;
-  }, [lines, follow]);
+    if (!el || !follow) return;
+    if (lines.length) virtualizer.scrollToIndex(lines.length - 1, { align: "end" });
+    el.scrollTop = el.scrollHeight;
+  }, [lines, follow, totalSize, virtualizer]);
 
   const toggle = (id: string, checked: boolean) => {
     const next = new Set(on);
@@ -128,6 +182,39 @@ function LogStream(
     else next.delete(id);
     setOn(next);
   };
+
+  // Rows are virtualized, so "everything" is a selection of the rows container, not of the mounted rows.
+  const selectAll = () => {
+    const el = inner.current;
+    if (el) window.getSelection()?.selectAllChildren(el);
+  };
+  const allSelected = () => {
+    const el = inner.current;
+    const sel = window.getSelection();
+    return (
+      !!el &&
+      !!sel &&
+      !sel.isCollapsed &&
+      sel.anchorNode === el &&
+      sel.focusNode === el &&
+      sel.anchorOffset === 0 &&
+      sel.focusOffset === el.childNodes.length
+    );
+  };
+  const allText = () => lines.map((l) => l.text).join("\n");
+  // macOS routes Cmd+A through the native Edit menu (no keydown reaches the webview); Select All
+  // asks the body with `selectstart` first, so with the log focused, select the log instead.
+  useEffect(() => {
+    const onSelectStart = (e: Event) => {
+      const el = scroller.current;
+      if (e.target !== document.body || !el || !el.contains(document.activeElement)) return;
+      e.preventDefault();
+      const rows = inner.current;
+      if (rows) window.getSelection()?.selectAllChildren(rows);
+    };
+    document.addEventListener("selectstart", onSelectStart, true);
+    return () => document.removeEventListener("selectstart", onSelectStart, true);
+  }, []);
 
   return (
     <div className={styles.pane}>
@@ -152,32 +239,43 @@ function LogStream(
         className={clsx(styles.log, wrap && styles.wrap)}
         tabIndex={0}
         role="log"
-        onKeyDown={copySelectionOnKeyDown}
+        onKeyDown={(e) => {
+          if (hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
+            e.preventDefault();
+            selectAll();
+            return;
+          }
+          copySelectionOnKeyDown(e, (selection) => (allSelected() ? allText() : selection.toString()));
+        }}
+        onCopy={(e) => {
+          // Native copy (Edit menu, macOS) would take only the mounted rows.
+          if (!allSelected()) return;
+          e.preventDefault();
+          e.clipboardData.setData("text/plain", allText());
+        }}
         aria-label={ariaLabel}
         onScroll={(e) => {
           const el = e.currentTarget;
-          setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+          if (!selecting) setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
         }}
       >
-        {lines.map((l) => (
-          <div
-            key={l.seq}
-            className={clsx(l.stderr && styles.stderr)}
-            style={{ color: logLineColor(l.text, l.stderr ? "stderr" : "stdout", levelColors) }}
-          >
-            {l.spans.length
-              ? l.spans.map((span, i) => (
-                  <span
-                    // oxlint-disable-next-line react/no-array-index-key -- ANSI spans repeat; position in an immutable line is stable
-                    key={i}
-                    style={spanStyle(span)}
-                  >
-                    {span.text}
-                  </span>
-                ))
-              : " "}
-          </div>
-        ))}
+        <div ref={inner} className={styles.rows} style={{ height: totalSize }}>
+          {virtualizer.getVirtualItems().map((item) => {
+            const line = lines[item.index];
+            if (!line) return null;
+            return (
+              <div
+                key={item.key}
+                data-index={item.index}
+                ref={virtualizer.measureElement}
+                className={styles.row}
+                style={{ transform: `translateY(${item.start}px)` }}
+              >
+                <LogLineRow line={line} levelColors={levelColors} />
+              </div>
+            );
+          })}
+        </div>
         {error && <div className={styles.stderr}>{error}</div>}
         {exit !== undefined && (
           <div className={styles.dim}>

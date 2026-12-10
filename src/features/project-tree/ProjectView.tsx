@@ -26,7 +26,7 @@ import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
+import { canDragOut, canDragOutRemote, dragOut, dragOutRemote, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
@@ -86,6 +86,7 @@ import { useHomeDir } from "./home";
 import {
   compareNames,
   keyLike,
+  fileMemberNodes,
   memberNodes,
   nodeKeyFor,
   pathOfKey,
@@ -127,7 +128,9 @@ import {
   useProjectTree,
   type Editing,
 } from "./store";
+import { ancestorsInTree } from "./projectViewProjection";
 import styles from "./ProjectView.module.css";
+import { webResourceRoots } from "@/platform/projectFacets";
 
 function onClipboard(e: ReactClipboardEvent<HTMLDivElement>, action: string) {
   // Inline editors (rename, new file) keep native clipboard behaviour.
@@ -182,6 +185,7 @@ function iconFor(
   expanded: boolean,
   holdsOpen: boolean,
   libraryDir: boolean,
+  webRoots: readonly string[],
 ): string {
   if (node.placeholder) return node.placeholder === "dir" ? "folder" : "file";
   if (node.virtualFolder)
@@ -193,7 +197,7 @@ function iconFor(
     // A folder with a role keeps the role icon unless the icon theme names it for that role.
     const named = (role: IconName) =>
       themedFolderIconName(nameOf(node.path), expanded, holdsOpen, node.path, role) ?? role;
-    const kind = folderKind(node, roots, root, build, detected);
+    const kind = folderKind(node, roots, root, build, detected, webRoots);
     if (kind !== "plain") return named(folderIconName(kind));
     const rel = root ? (node.path === root ? "" : relativePath(root, node.path)) : null;
     // Modules outside the project are keyed by their absolute folder.
@@ -331,6 +335,7 @@ export function formatFileDetails(entry: Pick<FileEntry, "size" | "mtimeMs"> | n
 interface RowProps {
   node: ProjectNode;
   roots: readonly RootFolder[];
+  webRoots: readonly string[];
   label: string;
   matches: number[] | null;
   editing: Editing | null;
@@ -352,6 +357,7 @@ const holdsOpenFile = (dir: string, files: readonly string[]) =>
 const Row = memo(function Row({
   node,
   roots,
+  webRoots,
   label,
   matches,
   editing,
@@ -389,9 +395,11 @@ const Row = memo(function Row({
   const icon =
     deco.icon ??
     (projectType && !typeBadge
-      ? PROJECT_TYPES[projectType].icon
+      ? projectType === "maven"
+        ? "maven-module"
+        : PROJECT_TYPES[projectType].icon
       : node.dir || node.placeholder || node.icon
-        ? iconFor(node, roots, root, build, detected, expanded, holdsOpen, libraryDir)
+        ? iconFor(node, roots, root, build, detected, expanded, holdsOpen, libraryDir, webRoots)
         : presentationIcon(node.path, file, roots, root, build.spring));
   const moduleFolder =
     node.dir && !node.placeholder && !!root && isModuleFolder(relativePath(root, node.path), node.root, build.modules);
@@ -548,7 +556,7 @@ const MemberRow = memo(function MemberRow({
       onClick={(e) => onClick(node, e)}
       onPointerDown={(e) => onPointerDown(node, e)}
     >
-      <SymbolBadge kind={badgeKind(item.kind)} className={styles.icon} />
+      <SymbolBadge kind={badgeKind(item.kind, node.path, item.flavor)} className={styles.icon} />
       <span className={styles.labelGroup}>
         <HighlightedText className={styles.label} text={item.name} indices={matches} tone="accent" />
         {item.detail && (
@@ -624,6 +632,14 @@ export function ProjectView() {
   const root = useProjectTree((s) => s.root);
   const roots = useEffectiveRoots();
   const attached = useProjectRoots((s) => (s.root === root ? s.attached : undefined));
+  const facets = useProject((s) => s.settings?.projectStructure?.facets);
+  const webRoots = useMemo(
+    () => [
+      ...(root && facets ? webResourceRoots(root, facets) : []),
+      ...(attached ?? []).flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
+    ],
+    [root, facets, attached],
+  );
   const model = useProjectTree(selectModel);
   const fileColors = useFileColors("projectView");
   const expanded = useProjectTree((s) => s.expanded);
@@ -666,7 +682,7 @@ export function ProjectView() {
   // Member rows per file, rebuilt only when an outline loads or drops.
   const outlineRows = useMemo(() => {
     const map = new Map<string, ProjectNode[]>();
-    for (const [p, items] of outlines) map.set(p, memberNodes(p, items));
+    for (const [p, items] of outlines) map.set(p, fileMemberNodes(p, items));
     return map;
   }, [outlines]);
 
@@ -705,8 +721,21 @@ export function ProjectView() {
     const loadingAncestors = info.pending.some((p) => p === waitPath || isInside(waitPath, p));
     if (!exact && loadingAncestors) return;
     const key = exact ?? nodeKeyFor(model, path);
+    if (!key) {
+      clearRevealRequest(seq);
+      return;
+    }
+    if (!info.visible.has(key)) {
+      const current = useProjectTree.getState().expanded;
+      const hidden = ancestorsInTree(model)(key).filter((a) => !current.has(a));
+      if (hidden.length) {
+        setExpanded(new Set([...current, ...hidden]));
+        return;
+      }
+      clearRevealRequest(seq);
+      return;
+    }
     clearRevealRequest(seq);
-    if (!key || !info.visible.has(key)) return;
     revealing.current = true;
     handle.current?.reveal(key);
     revealing.current = false;
@@ -751,22 +780,24 @@ export function ProjectView() {
     (n: ProjectNode) => {
       if (n.member) return memberNodes(n.path, n.member.children);
       const children = model.children.get(n.key);
-      if (!n.dir && !children) return n.group ? undefined : outlineRows.get(n.path);
+      const rows = !n.dir && !n.group ? outlineRows.get(n.path) : undefined;
+      if (!children) return rows;
+      const merged = rows ? [...children, ...rows] : children;
       if (
-        !children ||
         model.projectedDirectories?.has(n.key) ||
         !decorationProviders.size ||
         options.sortBy !== "name" ||
         !children.some((child) => decoratedLabel(child) !== child.label)
       )
-        return children;
+        return merged;
       const labels = new Map(children.map((child) => [child, decoratedLabel(child)]));
-      return [...children].sort((a, b) => {
+      const sorted = [...children].sort((a, b) => {
         if (!!a.placeholder !== !!b.placeholder) return a.placeholder ? -1 : 1;
         if (!!a.group !== !!b.group) return a.group ? -1 : 1;
         if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
         return compareNames(labels.get(a)!, labels.get(b)!);
       });
+      return rows ? [...sorted, ...rows] : sorted;
     },
     [decorationProviders, model, options.foldersFirst, options.sortBy, outlineRows],
   );
@@ -882,7 +913,7 @@ export function ProjectView() {
     let nodes: ProjectNode[] = [];
     let paths: string[] = [];
     // What an OS drag out of the window carries: groups ("External Libraries") have no folder.
-    let outPaths: string[] = [];
+    let outNodes: ProjectNode[] = [];
     // Files and folders can be dropped on the agent composer as references; an
     // editor opens only files, so folders carry the trailing slash `findDirs`
     // uses and the editor leaves them out.
@@ -958,7 +989,7 @@ export function ProjectView() {
         // agent composer), and PyCharm drags it the same way; moving one inside the tree is not a
         // move we make, so it stays out of what an in-tree drop moves and out of an OS drag.
         paths = nodes.filter((n) => !n.root).map((n) => n.path);
-        outPaths = nodes.filter((n) => !n.group && !n.root).map((n) => n.path);
+        outNodes = nodes.filter((n) => !n.group && !n.root);
         if (!nodes.length) return cleanup();
         files = dragSession({
           type: FILES_DRAG,
@@ -973,11 +1004,19 @@ export function ProjectView() {
       }
       // Leaving the window hands the files to an OS drag: the app they land on copies them.
       const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-      if (outPaths.length && canDragOut() && isOutsideWindow(viewport, ev.clientX, ev.clientY)) {
-        const out = outPaths;
-        cleanup();
-        void dragOut(out);
-        return;
+      if (outNodes.length && isOutsideWindow(viewport, ev.clientX, ev.clientY)) {
+        if (canDragOut()) {
+          const out = outNodes.map((n) => n.path);
+          cleanup();
+          void dragOut(out);
+          return;
+        }
+        if (canDragOutRemote("remoteProject")) {
+          const out = outNodes.map((n) => ({ path: n.path, name: nameOf(n.path), isDir: n.dir }));
+          cleanup();
+          void dragOutRemote({ kind: "remoteProject" }, out);
+          return;
+        }
       }
       if (!pointer) scroller?.addEventListener("scroll", keep, { passive: true });
       pointer = { x: ev.clientX, y: ev.clientY };
@@ -1168,6 +1207,7 @@ export function ProjectView() {
         <Row
           node={node}
           roots={roots}
+          webRoots={webRoots}
           label={fileLabel(node)}
           matches={state.matches}
           editing={editing}
@@ -1188,6 +1228,7 @@ export function ProjectView() {
       ),
     [
       roots,
+      webRoots,
       fileLabel,
       editing,
       cutPaths,

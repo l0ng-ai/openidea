@@ -33,7 +33,7 @@ mod tests {
 - records what the plugin did: `notifications()`, `status_items()`, `storage()`, `subscriptions()`, `tasks()`, `fetches()`, `logs()`, `diagnostics()`, opened locations, terminals, run targets;
 - lets you script answers: `answer_next_prompt` for pickers and input boxes, `on_fetch` for HTTP responses, `on_process` for program output.
 
-The full list is in `cargo doc` for the SDK ([`src/mock.rs`](https://github.com/l0ng-ai/openidea/blob/main/sdk/rust/openidea-plugin/src/mock.rs)). The [official plugins](/en/plugins/examples) all have native tests to copy from.
+The full list is in `cargo doc` for the SDK ([`src/mock.rs`](https://github.com/l0ng-ai/openidea/blob/main/sdk/rust/openidea-plugin/src/mock.rs)). Several test fixtures in `crates/ide-plugin/tests/fixtures/` (`hello`, `checkstyle`, `csv-editor`) have native tests to copy from.
 
 ## Validate the package
 
@@ -80,13 +80,13 @@ For output the user should see, use an Output channel (`host::output_append`, AP
 
 ## Testing the host (contributors)
 
-When you change the SDK, the WIT files or a plugin inside this repository, rebuild the checked-in components and run the host's integration tests:
+When you change the SDK, the WIT files or a test fixture, rebuild the checked-in components and run the host's integration tests:
 
 ```sh
-plugins/build.sh                         # every plugin and test fixture
-plugins/build.sh official/solidity       # one
-plugins/build.sh --check                 # what CI runs: nothing stale, everything builds
+plugins/build.sh                                        # every test fixture
+plugins/build.sh crates/ide-plugin/tests/fixtures/hello # one
+plugins/build.sh --check                                # what CI runs: nothing stale, everything builds
 cargo test -p ide-host --test plugins
 ```
 
-`crates/ide-host/tests/plugins.rs` loads the checked-in components of the official plugins and of the fixtures in `crates/ide-plugin/tests/fixtures/`. See [Plugin host](/en/contribute/architecture/plugin-host) for more.
+`crates/ide-host/tests/plugins.rs` loads the checked-in components of the fixtures in `crates/ide-plugin/tests/fixtures/`. See [Plugin host](/en/contribute/architecture/plugin-host) for more.

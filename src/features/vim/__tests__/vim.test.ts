@@ -15,6 +15,7 @@ import { executeAction, registerAction } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { editCommand } from "../../app/appActions";
 import { _handleEx, applyRcCommands, vimExtension } from "../engine";
+import { closeVimActionList, useVimActionList } from "../ActionList";
 import { activate } from "../index";
 import { useVimMode } from "../mode";
 import { parseVimrc } from "../rc";
@@ -134,6 +135,24 @@ describe("Vim engine", () => {
     await tick();
     expect(ran).toEqual(["navigate.declaration", "code.reformat"]);
     view.destroy();
+  });
+
+  it(":actionlist and :actionl open the action list dialog with the optional pattern", async () => {
+    closeVimActionList();
+    const view = makeView();
+    try {
+      _handleEx(view, "actionlist git merge");
+      await tick();
+      expect(useVimActionList.getState()).toMatchObject({ open: true, query: "git merge" });
+
+      closeVimActionList();
+      _handleEx(view, "actionl");
+      await tick();
+      expect(useVimActionList.getState()).toMatchObject({ open: true, query: "" });
+    } finally {
+      closeVimActionList();
+      view.destroy();
+    }
   });
 
   it(":w saves, :q closes the tab, :wq does both", async () => {

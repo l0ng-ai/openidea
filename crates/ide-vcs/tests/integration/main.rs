@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod blame_cache;
 mod blame_ignore;
 mod block_history;
 mod case_rename;

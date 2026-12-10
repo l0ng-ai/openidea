@@ -86,8 +86,12 @@ function time(t: number): string {
 }
 
 function Output({ path }: { path?: string }) {
-  const lines = useDatabase(
-    useShallow((s) => (path === undefined ? s.output : s.output.filter((line) => line.path === path))),
+  // Select the whole log and filter it here: a selector that filters runs over
+  // every line on each store update, even when the update touches another slice.
+  const output = useDatabase((s) => s.output);
+  const lines = useMemo(
+    () => (path === undefined ? output : output.filter((line) => line.path === path)),
+    [output, path],
   );
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
