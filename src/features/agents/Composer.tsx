@@ -36,6 +36,7 @@ import type {
   WhileRunning,
 } from "@/bindings";
 import { openEditorPaths } from "@/editor/api";
+import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
@@ -422,6 +423,7 @@ export function Composer(props: ComposerProps) {
         extensions: [
           history(),
           drawSelection(),
+          imeSyllableSpaces,
           EditorView.lineWrapping,
           placeholderSlot.current.of([]),
           readOnlySlot.current.of([]),

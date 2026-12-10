@@ -38,6 +38,7 @@ import { getChunks, mergeViewSiblings, type Chunk } from "@codemirror/merge";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
+import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
@@ -666,6 +667,8 @@ export function viewerBase(opts: {
     changedLines,
     EditorState.readOnly.of(opts.readOnly),
     EditorView.editable.of(!opts.readOnly),
+    // Input-method commits typed into an editable pane, as in the editor.
+    opts.readOnly ? [] : imeSyllableSpaces,
     // Add Selection for Next Occurrence, Clone Caret: several carets, as in the editor.
     EditorState.allowMultipleSelections.of(true),
     occurrenceSearch,
