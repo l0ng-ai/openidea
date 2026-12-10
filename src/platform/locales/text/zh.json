@@ -8825,6 +8825,8 @@
   "Toggle Log Option": "切换日志选项",
   "Rename Agent Task": "重命名智能体任务",
   "Couldn't rename the task": "无法重命名任务",
+  "Rename Model Comparison": "重命名模型对比",
+  "Couldn't rename the model comparison": "无法重命名模型对比",
   "Start a Fresh Agent Session": "启动全新的智能体会话",
   "Start Fresh": "重新开始",
   "This clears the entire conversation, puts the files the agent changed back as they were when the task started, and starts a fresh agent session with this message.": "这会清空整个对话，把 Agent 改动过的文件恢复到任务开始时的状态，并用这条消息开始一个新的 Agent 会话。",
