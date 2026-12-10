@@ -3803,8 +3803,6 @@
   "<data source>": "<데이터 소스>",
   "Cannot explain the statement": "문을 설명할 수 없습니다",
   "Cannot get the definition of {name}": "{name}의 정의를 가져올 수 없습니다",
-  "Script finished: {length} statement": "스크립트 완료: 문 {length}개",
-  "Script finished: {length} statements": "스크립트 완료: 문 {length}개",
   "Import from Clipboard": "클립보드에서 가져오기",
   "No data source on the clipboard": "클립보드에 데이터 소스가 없습니다",
   "Import/Export": "가져오기/내보내기",
@@ -6378,5 +6376,11 @@
   "Cannot compare the value": "값을 비교할 수 없습니다",
   "The clipboard could not be read": "클립보드를 읽을 수 없습니다",
   "Aspire Dashboard is ready": "Aspire 대시보드가 준비되었습니다",
-  "Open Dashboard": "대시보드 열기"
+  "Open Dashboard": "대시보드 열기",
+  "Script finished: {ran} statement on {databases} database.": "스크립트 완료: {databases}개 데이터베이스에서 쿼리 {ran}개.",
+  "Script finished: {ran} statements on {databases} database.": "스크립트 완료: {databases}개 데이터베이스에서 쿼리 {ran}개.",
+  "Script finished: {ran} statement on {databases} databases.": "스크립트 완료: {databases}개 데이터베이스에서 쿼리 {ran}개.",
+  "Script finished: {ran} statements on {databases} databases.": "스크립트 완료: {databases}개 데이터베이스에서 쿼리 {ran}개.",
+  "{failedQueries} statement failed.": "쿼리 {failedQueries}개 실패.",
+  "{failedQueries} statements failed.": "쿼리 {failedQueries}개 실패."
 }

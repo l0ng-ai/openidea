@@ -28,6 +28,7 @@ import {
   loadSources,
   loadTables,
   consoleFiles,
+  log,
   newSchemaTarget,
   newConsole,
   openConsole,
@@ -42,9 +43,10 @@ import {
   removeSourceFolder,
   revealInTree,
   revealOpened,
-  runSql,
+  runStatements,
   sourceById,
   tablesKey,
+  targetLabel,
   toggleSeparateProceduresAndFunctions,
   toggleShowTableComments,
   useDatabase,
@@ -54,7 +56,7 @@ import {
 import { tableInput } from "./tableInput";
 import { DIAGRAM_TABLE_LIMIT, diagramInput, type DiagramData, type DiagramTable } from "./erDiagram";
 import { dumpScope, mysqlDumpScope } from "./dumpTools";
-import { tx } from "@/platform/i18n";
+import { tx, txTemplate } from "@/platform/i18n";
 import { chooseItem } from "@/workbench/inputDialogs";
 import { databaseRequest } from "./requests";
 
@@ -135,6 +137,10 @@ function sourcesFrom(arg: unknown): Extract<DbNode, { kind: "source" }>[] {
     return [node];
   });
 }
+
+/** A node a SQL script may run on: a data source, database, schema or table folder. */
+const isScriptTarget = (n: DbNode): boolean =>
+  n.kind === "source" || n.kind === "database" || n.kind === "schema" || n.kind === "folder";
 
 function failureText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -315,8 +321,59 @@ export async function insertScript(n: DbNode, kind: ScriptKind) {
   }
 }
 
-/** SQL Scripts › Run SQL Script…: picks a `.sql` file and runs all its statements. */
-async function runScriptFile(id: string) {
+/** What one database made of a script run. */
+interface ScriptOutcome {
+  ran: number;
+  failed: number;
+  /** True when anything went wrong on this database, so it counts as failed in the summary. */
+  databaseFailed: boolean;
+  /** Why the database failed before running anything (a parse error): shown as the balloon's body. */
+  error?: string;
+}
+
+/**
+ * Runs the script on one database: parse it, execute it, close its connection.
+ * Never throws — a broken database reports its failure instead of stopping the batch.
+ */
+async function runScriptOn(id: string, text: string): Promise<ScriptOutcome> {
+  const fail = (e: unknown) => log("error", `[${targetLabel(id)}] ${failureText(e)}`);
+  // A database the user already had open keeps its console and its schema; only what
+  // this run opened is closed, and "Disconnected" reports that closure.
+  const hadConnection = useDatabase.getState().connected.has(id);
+  const parsed = await call(commands.dbStatements(id, text, 0, text.length)).then(
+    (result) => ({ statements: result.map((s) => s.text), error: undefined }),
+    (e: unknown) => {
+      fail(e);
+      return { statements: null, error: failureText(e) };
+    },
+  );
+  const outcome =
+    parsed.statements === null
+      ? { ran: 0, failed: 0, databaseFailed: true, error: parsed.error }
+      : await runStatements(id, parsed.statements).then(
+          ({ ran, failed }) => ({ ran, failed, databaseFailed: failed > 0 }),
+          (e: unknown) => {
+            fail(e);
+            return { ran: 0, failed: parsed.statements.length, databaseFailed: true };
+          },
+        );
+  // A parse failure connects nothing, so there is nothing to close either.
+  if (parsed.statements !== null && !hadConnection) {
+    try {
+      await disconnect(id);
+      log("info", "Disconnected");
+    } catch (e) {
+      fail(e);
+    }
+  }
+  return outcome;
+}
+
+/**
+ * SQL Scripts › Run SQL Script…: picks a `.sql` file and runs all its statements on every
+ * target in turn — connect to one, run the script, close its connection, next.
+ */
+async function runScriptFile(ids: string[]) {
   const { open } = await import("@/platform/dialog");
   const file = await open({
     multiple: false,
@@ -325,28 +382,35 @@ async function runScriptFile(id: string) {
     filters: [{ name: "SQL", extensions: ["sql", "ddl"] }],
   });
   if (typeof file !== "string") return;
-  try {
-    const text = await readDesktopText(file);
-    const statements = await call(commands.dbStatements(id, text, 0, text.length));
-    useDatabase.setState({ activeResult: OUTPUT_TAB });
-    showServiceView(RESULTS_VIEW, false);
-    if (
-      await runSql(
-        id,
-        statements.map((s) => s.text),
-      )
-    )
-      notifications().notify({
-        level: "info",
-        title: `Script finished: ${statements.length} statement${statements.length === 1 ? "" : "s"}`,
-      });
-  } catch (e) {
-    notifications().notify({
-      level: "error",
-      title: "Cannot run the script",
-      body: e instanceof Error ? e.message : String(e),
-    });
+  const text = await readDesktopText(file).catch((e: unknown) => {
+    notifications().notify({ level: "error", title: "Cannot run the script", body: failureText(e) });
+    return undefined;
+  });
+  if (text === undefined) return;
+  useDatabase.setState({ activeResult: OUTPUT_TAB });
+  showServiceView(RESULTS_VIEW, false);
+  const outcomes: ScriptOutcome[] = [];
+  for (const id of ids) {
+    // oxlint-disable-next-line no-await-in-loop -- one database at a time: its script runs before the next one connects
+    outcomes.push(await runScriptOn(id, text));
   }
+  const ran = outcomes.reduce((sum, o) => sum + o.ran, 0);
+  const failedQueries = outcomes.reduce((sum, o) => sum + o.failed, 0);
+  const failedDatabases = outcomes.filter((o) => o.databaseFailed).length;
+  const databases = (n: number) => `${n} ${n === 1 ? "database" : "databases"}`;
+  const statements = (n: number) => `${n} ${n === 1 ? "statement" : "statements"}`;
+  log("info", `${statements(ran)} ran on ${databases(ids.length)}.`);
+  if (failedQueries) log("error", `${statements(failedQueries)} failed.`);
+  // The catalog holds one entry per singular/plural variant; the built strings
+  // below select them, and txTemplate translates each sentence separately.
+  // The failed count (or the parse error) is the balloon's body.
+  const success = `Script finished: ${ran} ${ran === 1 ? "statement" : "statements"} on ${ids.length} ${ids.length === 1 ? "database" : "databases"}.`;
+  const failedText = `${failedQueries} ${failedQueries === 1 ? "statement" : "statements"} failed.`;
+  notifications().notify({
+    level: failedDatabases ? "warning" : "info",
+    title: txTemplate(success),
+    body: failedQueries ? txTemplate(failedText) : outcomes.find((o) => o.error)?.error,
+  });
 }
 
 function refreshNode(n: DbNode | null) {
@@ -735,10 +799,22 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "run",
       keywords: ["execute file", "import sql"],
       run: ({ arg }) => {
-        const n = nodeFrom(arg);
-        const { sources } = useDatabase.getState();
-        const id = (n && nodeTarget(n)) ?? (sources.length === 1 ? sources[0]!.id : null);
-        if (id) void runScriptFile(id);
+        // The whole selection when its lead is the target: several databases each run the script.
+        const ids = [
+          ...new Set(
+            nodesFrom(arg).flatMap((node) => {
+              const id = isScriptTarget(node) ? nodeTarget(node) : null;
+              return id ? [id] : [];
+            }),
+          ),
+        ];
+        if (!ids.length) {
+          const n = nodeFrom(arg);
+          const { sources } = useDatabase.getState();
+          const id = (n && nodeTarget(n)) ?? (sources.length === 1 ? sources[0]!.id : null);
+          if (id) ids.push(id);
+        }
+        if (ids.length) void runScriptFile(ids);
       },
     }),
     tree({

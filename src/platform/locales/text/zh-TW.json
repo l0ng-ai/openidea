@@ -4812,8 +4812,6 @@
   "<schema>": "<結構描述>",
   "Cannot explain the statement": "無法解釋該陳述式",
   "Cannot get the definition of {name}": "無法取得 {name} 的定義",
-  "Script finished: {length} statement": "指令碼已完成：{length} 條陳述式",
-  "Script finished: {length} statements": "指令碼已完成：{length} 條陳述式",
   "Import from Clipboard": "從剪貼簿匯入",
   "No data source on the clipboard": "剪貼簿中沒有資料來源",
   "Import/Export": "匯入/匯出",
@@ -9690,5 +9688,11 @@
   "dotnet format completed": "dotnet format 已完成",
   "dotnet format failed": "dotnet format 失敗",
   "Aspire Dashboard is ready": "Aspire Dashboard 已就緒",
-  "Open Dashboard": "開啟 Dashboard"
+  "Open Dashboard": "開啟 Dashboard",
+  "Script finished: {ran} statement on {databases} database.": "指令碼已完成：{databases} 個資料庫上 {ran} 條查詢。",
+  "Script finished: {ran} statements on {databases} database.": "指令碼已完成：{databases} 個資料庫上 {ran} 條查詢。",
+  "Script finished: {ran} statement on {databases} databases.": "指令碼已完成：{databases} 個資料庫上 {ran} 條查詢。",
+  "Script finished: {ran} statements on {databases} databases.": "指令碼已完成：{databases} 個資料庫上 {ran} 條查詢。",
+  "{failedQueries} statement failed.": "{failedQueries} 條查詢失敗。",
+  "{failedQueries} statements failed.": "{failedQueries} 條查詢失敗。"
 }

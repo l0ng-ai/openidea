@@ -6356,8 +6356,6 @@
   "<data source>": "<veri kaynağı>",
   "Cannot explain the statement": "İfade açıklanamıyor",
   "Cannot get the definition of {name}": "{name} tanımı alınamıyor",
-  "Script finished: {length} statement": "Betik tamamlandı: {length} ifade",
-  "Script finished: {length} statements": "Betik tamamlandı: {length} ifade",
   "Import from Clipboard": "Panodan İçe Aktar",
   "No data source on the clipboard": "Panoda veri kaynağı yok",
   "Import/Export": "İçe Aktar/Dışa Aktar",
@@ -8869,5 +8867,11 @@
   "Cannot compare the value": "Değer karşılaştırılamıyor",
   "The clipboard could not be read": "Pano okunamadı",
   "Aspire Dashboard is ready": "Aspire Panosu hazır",
-  "Open Dashboard": "Panoyu Aç"
+  "Open Dashboard": "Panoyu Aç",
+  "Script finished: {ran} statement on {databases} database.": "Betik tamamlandı: {ran} sorgu, {databases} veritabanında.",
+  "Script finished: {ran} statements on {databases} database.": "Betik tamamlandı: {ran} sorgu, {databases} veritabanında.",
+  "Script finished: {ran} statement on {databases} databases.": "Betik tamamlandı: {ran} sorgu, {databases} veritabanında.",
+  "Script finished: {ran} statements on {databases} databases.": "Betik tamamlandı: {ran} sorgu, {databases} veritabanında.",
+  "{failedQueries} statement failed.": "{failedQueries} sorgu başarısız.",
+  "{failedQueries} statements failed.": "{failedQueries} sorgu başarısız."
 }

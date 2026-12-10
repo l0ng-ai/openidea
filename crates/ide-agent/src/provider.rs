@@ -639,7 +639,7 @@ fn registry_uses_separate_binary(id: &str) -> bool {
     id == "antigravity-acp"
 }
 
-fn uses_package_runner(command: &str) -> bool {
+pub(crate) fn uses_package_runner(command: &str) -> bool {
     matches!(command, "npx" | "bunx" | "uvx")
 }
 

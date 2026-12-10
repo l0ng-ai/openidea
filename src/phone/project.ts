@@ -39,7 +39,15 @@ export const rememberPhoneHostLabel = (id: string, label: string) =>
   sessionStorage.setItem("openidea.phone.hostLabel." + id, label);
 
 /** Keep the selected location, including its host, so a reconnect can reopen it. */
+let closing: Promise<unknown> = Promise.resolve();
+
+/** A close still running on the desktop; the next open waits for it. */
+export function closingPhoneProject(close: Promise<unknown>) {
+  closing = close.catch(() => undefined);
+}
+
 export async function openPhoneProject(path: string) {
+  await closing;
   const project = await call(commands.openProject(path));
   sessionStorage.setItem(key, path);
   return project;

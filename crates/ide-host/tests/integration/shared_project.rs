@@ -186,8 +186,13 @@ fn each_window_of_a_shared_project_gets_agent_events() {
         let project = host.open_project(DESKTOP, &root).unwrap();
         host.open_project(PHONE, &root).unwrap();
         // Both windows call themselves `main`.
-        ops::agent::agent_subscribe(&host, DESKTOP, ops::Channel::new(|_| {}), "main".into()).unwrap();
-        ops::agent::agent_subscribe(&host, PHONE, ops::Channel::new(|_| {}), "main".into()).unwrap();
+        let desktop = ops::agent::agent_subscribe(&host, DESKTOP, ops::Channel::new(|_| {}), "main".into()).unwrap();
+        let phone =
+            ops::agent::agent_subscribe_mobile(&host, PHONE, ops::Channel::new(|_| {}), "main".into()).await.unwrap();
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(phone).unwrap();
+        let snapshot: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..])).unwrap();
+        assert_eq!(snapshot[0], serde_json::to_value(desktop).unwrap());
         let mut subscribers = project.agents.subscribers();
         subscribers.retain(|s| !s.starts_with("__"));
         subscribers.sort();

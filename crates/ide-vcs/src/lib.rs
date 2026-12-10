@@ -1291,9 +1291,8 @@ impl Repo {
     /// dirty-scope refresh after a watcher batch. An empty list is the full status.
     pub fn status_paths(&self, paths: &[PathBuf]) -> IdeResult<Vec<FileStatus>> {
         let _scope = self.execution_scope();
-        // Restricted Mode reads this through git too: `cli::command` strips what the repository's
-        // config could run, and the status call empties its clean/process filters. The full
-        // gitoxide status it used to answer with walked the whole tree for one changed file.
+        // Answered in process, limited by the paths as a pathspec: a `git` process per batch
+        // costs more than the walk itself (see `status::status_paths`).
         if paths.is_empty() {
             return status::status_paths(self, &[]);
         }
