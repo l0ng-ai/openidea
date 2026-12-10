@@ -169,6 +169,10 @@ pub trait PluginWorkspace: Send + Sync {
     fn build_graph(&self, _root: &Path) -> Result<super::BuildGraph, HostError> {
         Ok(super::BuildGraph::default())
     }
+    /// Maven models and their resolved local repositories for `root` (API 1.23).
+    fn maven_models(&self, _root: &Path) -> Result<Vec<(PathBuf, ide_build::MavenModel, Option<PathBuf>)>, HostError> {
+        Ok(Vec::new())
+    }
     /// Installed interpreters / JDKs / toolchains relevant to `root` (API 1.21).
     fn sdks(&self, _root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
         super::build_graph::parse_sdk_kind_list(kind)?;
@@ -3383,6 +3387,69 @@ impl HostApi for PluginApi {
             return Err(HostError::Denied("project is not trusted".into()));
         }
         workspace.artifacts(root)
+    }
+
+    fn build_maven_projects(&self, root: &Path) -> Result<Vec<ide_plugin::MavenProjectInfo>, HostError> {
+        self.require_api("`build.maven-projects`", 23)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let models: Vec<_> = workspace.maven_models(root)?.into_iter().map(|(_, m, _)| m).collect();
+        Ok(super::build_graph::maven_projects(&models))
+    }
+
+    fn build_maven_dependencies(
+        &self,
+        root: &Path,
+        pom: &str,
+    ) -> Result<Vec<ide_plugin::MavenDependencyNode>, HostError> {
+        self.require_api("`build.maven-dependencies`", 23)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let models = workspace.maven_models(root)?;
+        super::build_graph::maven_dependencies(&models, pom)
+    }
+
+    fn build_reload_maven(&self, client: &str, cancel: &CancellationToken, timeout: Duration) -> Result<(), HostError> {
+        self.require_api("`build.reload-maven`", 23)?;
+        let root =
+            self.shared.project_of(client).ok_or_else(|| HostError::Invalid("no project in this window".into()))?;
+        if !self.shared.workspace().is_some_and(|w| w.trusted(&root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let _ = self.window_request(client, super::WindowRequest::MavenReload, cancel, timeout)?;
+        Ok(())
+    }
+
+    fn build_run_maven(
+        &self,
+        client: &str,
+        request: ide_plugin::MavenRunRequest,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.require_api("`build.run-maven`", 23)?;
+        let root =
+            self.shared.project_of(client).ok_or_else(|| HostError::Invalid("no project in this window".into()))?;
+        if !self.shared.workspace().is_some_and(|w| w.trusted(&root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let _ = self.window_request(
+            client,
+            super::WindowRequest::MavenRun {
+                pom: request.pom,
+                goals: request.goals,
+                debug: request.debug,
+                name: request.name,
+                save_configuration: request.save_configuration,
+            },
+            cancel,
+            timeout,
+        )?;
+        Ok(())
     }
 
     fn find_files(
