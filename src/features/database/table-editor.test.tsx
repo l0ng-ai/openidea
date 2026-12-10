@@ -9,6 +9,7 @@ import { ContextMenuHost } from "@/ui";
 import { TableEditor, _resetTableViewStates } from "./TableEditor";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
 import { tableInput } from "./tableInput";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
 
 const backend = vi.hoisted(() => ({
   driver: "clickhouse" as DbDriver,
@@ -16,6 +17,7 @@ const backend = vi.hoisted(() => ({
   catalogPage: vi.fn(),
   applyEdits: vi.fn(),
   openDdl: vi.fn(),
+  completion: {} as Record<string, unknown>,
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -38,6 +40,8 @@ vi.mock("./store", () => ({
   openDialog: vi.fn(),
   openDdl: backend.openDdl,
   prefetchDdl: vi.fn(),
+  loadCompletion: vi.fn(),
+  useDatabase: { getState: () => ({ completion: backend.completion }) },
 }));
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -491,5 +495,85 @@ describe("table editor view state", () => {
       render(<TableEditor input={input} />);
     });
     expect(backend.page.mock.calls[0]![5]).toEqual(sorted[5]);
+  });
+});
+
+describe("go to related rows (#9089)", () => {
+  const orders: DbTablePage = {
+    ...page,
+    result: {
+      ...page.result,
+      columns: [
+        { name: "id", typeName: "int4" },
+        { name: "customer_id", typeName: "int4" },
+      ],
+      rows: [["7", "42"]],
+    },
+    details: {
+      ...page.details,
+      columns: [
+        { name: "id", dataType: "int4", primaryKey: true, nullable: false, default: null },
+        { name: "customer_id", dataType: "int4", primaryKey: false, nullable: true, default: null },
+      ],
+      foreignKeys: [
+        {
+          schema: "public",
+          table: "orders",
+          columns: ["customer_id"],
+          refSchema: "public",
+          refTable: "customers",
+          refColumns: ["id"],
+        },
+      ],
+    },
+  };
+  afterEach(() => {
+    provideEditorService(undefined);
+    backend.completion = {};
+  });
+
+  it("opens the referenced and the referencing tables filtered on the row", async () => {
+    backend.driver = "postgres";
+    backend.completion = {
+      source: {
+        defaultSchema: "public",
+        tables: [],
+        foreignKeys: [
+          ...orders.details.foreignKeys,
+          {
+            schema: "public",
+            table: "invoices",
+            columns: ["order_id"],
+            refSchema: "public",
+            refTable: "orders",
+            refColumns: ["id"],
+          },
+        ],
+      },
+    };
+    backend.page.mockResolvedValue({ status: "ok", data: orders });
+    const openInput = vi.fn(() => Promise.resolve());
+    provideEditorService({ openInput } as unknown as EditorService);
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "orders")} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    const cell = await screen.findByRole("gridcell", { name: "42" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    fireEvent.contextMenu(cell);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Go to Related Rows" }));
+    expect(screen.getByText("Referencing Rows")).toBeTruthy();
+    await act(async () => fireEvent.click(await screen.findByRole("menuitem", { name: "customers (id)" })));
+    expect(openInput).toHaveBeenCalledWith(tableInput("source", "public", "customers"), { focus: true });
+
+    backend.page.mockClear();
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "public", "customers")} />);
+    });
+    expect(backend.page.mock.calls[0]![4]).toBe("id = 42");
   });
 });

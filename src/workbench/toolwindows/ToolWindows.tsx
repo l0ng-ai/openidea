@@ -42,6 +42,7 @@ import {
 import { useDistractionFree } from "../distractionFree";
 import {
   hideToolWindow,
+  isDetachedMode,
   MAX_SPLIT,
   MIN_SPLIT,
   moveToolWindow,
@@ -62,6 +63,7 @@ import {
   type ToolWindowSlot,
   type ToolWindowViewMode,
 } from "./store";
+import { ToolWindowSurface } from "./DetachedToolWindow";
 import { contentTabRegistry } from "./content";
 import { resetStripeNames, setStripe, STRIPE_MAX, STRIPE_MIN, useStripes, type StripeSide } from "./stripes";
 import { toolWindowTitle } from "./title";
@@ -152,8 +154,7 @@ export function moveToMenu(tw: ToolWindowContribution): MenuItem {
   };
 }
 
-/** IDEA's View Modes that keep the window in the main window (no Float, no Window). */
-const VIEW_MODES: ToolWindowViewMode[] = ["dockPinned", "dockUnpinned", "undock"];
+const VIEW_MODES: ToolWindowViewMode[] = ["dockPinned", "dockUnpinned", "undock", "float", "window"];
 
 /** "View Mode" submenu (IDEA: tool window options › View Mode): the `toolwindow.viewMode.*` actions for this window. */
 function viewModeMenu(id: string, current: ToolWindowViewMode): MenuItem {
@@ -538,7 +539,8 @@ export function ToolWindowStripe({
   /** Button width with names, px. */
   buttonWidth?: number;
 }) {
-  const isActive = (w: ToolWindowContribution) => visible[slotOf(w)] === w.id;
+  const detached = useToolWindowLayout((s) => s.detached);
+  const isActive = (w: ToolWindowContribution) => visible[slotOf(w)] === w.id || detached.includes(w.id);
   const stripeButtons = useToolWindowLayout((s) => s.stripeButtons);
   const onStripe = windows.filter((w) => hasStripeButton(w, stripeButtons) || isActive(w));
   const inSlot = (slot: ToolWindowSlot) => onStripe.filter((w) => slotOf(w) === slot);
@@ -728,11 +730,15 @@ function ToolWindowActionsBar({ tw, className }: { tw: ToolWindowContribution; c
     ...(own.length ? [{ kind: "separator" } as MenuItem] : []),
     viewModeMenu(tw.id, viewMode),
     moveToMenu(tw),
-    {
-      label: maximized ? "Restore Size" : "Maximize",
-      icon: maximized ? "minimize" : "maximize",
-      run: () => toggleMaximizeToolWindow(tw.id),
-    },
+    ...(!isDetachedMode(viewMode)
+      ? [
+          {
+            label: maximized ? "Restore Size" : "Maximize",
+            icon: maximized ? "minimize" : "maximize",
+            run: () => toggleMaximizeToolWindow(tw.id),
+          } satisfies MenuItem,
+        ]
+      : []),
     { kind: "separator" },
     { label: "Hide", icon: "hide", shortcut: shortcutLabel("toolwindow.hideActive"), run: () => hideToolWindow(tw.id) },
   ];
@@ -907,7 +913,7 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       const target = contentTarget();
       if (target || !body) {
         (target ?? root).focus({ preventScroll: true });
-        if (root.contains(document.activeElement)) return;
+        if (root.contains(root.ownerDocument.activeElement)) return;
       }
       if (!body) return;
       if (!body.hasAttribute("tabindex")) body.tabIndex = -1;
@@ -915,7 +921,7 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       // Lazily loaded views (the Terminal) render their field after this: focus it when it
       // appears, unless focus has moved on meanwhile.
       observer = new MutationObserver(() => {
-        if (document.activeElement !== body) return stop();
+        if (body.ownerDocument.activeElement !== body) return stop();
         const late = contentTarget();
         if (!late) return;
         stop();
@@ -1145,6 +1151,7 @@ function SidePanel({
   visible: SlotRecord;
 }) {
   const mounted = useToolWindowLayout((s) => s.mounted);
+  const detached = useToolWindowLayout((s) => s.detached);
   const viewModes = useToolWindowLayout((s) => s.viewModes);
   const size = useToolWindowLayout((s) => s.sizes[anchor]);
   const maximized = useEffectiveMaximized(windows) === anchor;
@@ -1157,7 +1164,9 @@ function SidePanel({
   const ratio = useToolWindowLayout((s) => s.splits[anchor]);
   const area = (slot: ToolWindowSlot, grow: number) => {
     const visibleId = visible[slot];
-    const list = windows.filter((w) => slotOf(w) === slot && (mounted.has(w.id) || w.id === visibleId));
+    const list = windows.filter(
+      (w) => slotOf(w) === slot && (mounted.has(w.id) || detached.includes(w.id) || w.id === visibleId),
+    );
     if (!list.length) return null;
     const over = undocked(slot);
     const share = bothUndocked ? (slot === anchor ? ratio : 1 - ratio) : 1;
@@ -1177,9 +1186,15 @@ function SidePanel({
         data-slot={slot}
         hidden={!visibleId}
       >
-        {list.map((w) => (
-          <ToolWindowView key={w.id} tw={w} hidden={w.id !== visibleId} />
-        ))}
+        {list.map((w) => {
+          const mode = viewModeOf(w.id, viewModes);
+          const separate = isDetachedMode(mode) && detached.includes(w.id);
+          return (
+            <ToolWindowSurface key={w.id} id={w.id} title={toolWindowTitle(w)} mode={separate ? mode : undefined}>
+              <ToolWindowView tw={w} hidden={!separate && w.id !== visibleId} />
+            </ToolWindowSurface>
+          );
+        })}
         {over && !maximized && <UndockEdge anchor={anchor} />}
       </div>
     );

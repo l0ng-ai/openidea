@@ -87,7 +87,12 @@ interface RequestContext {
   text: Text;
 }
 
-interface LspCompletion extends Completion {
+/** A completion option with the backend's declaration distance, for the relevance order. */
+export interface NearestCompletion extends Completion {
+  distance?: number;
+}
+
+interface LspCompletion extends NearestCompletion {
   lsp: CompletionItem;
   req: RequestContext;
   resolved?: CompletionItem;
@@ -951,6 +956,110 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
 }
 
 /**
+ * The rank a language server gives a candidate: its `sortText` up to the candidate's own name.
+ *
+ * basedpyright writes `12.9999.print` (keyword arguments in `06.`, declared names in `12.`, excluded
+ * library names in `15.`), clangd a score followed by the name (`3f800000print`); both rank equal
+ * names alike and leave the rest to the name, so nearest ordering may reorder within that rank. A
+ * `sortText` without the name (rust-analyzer's `7ffffff2`, jdtls' `999999179`) is the server's
+ * whole ranking, and is kept as it is. Without a `sortText` the server ranks nothing.
+ */
+function serverRank(c: Completion): string {
+  const sortText = (c as NearestCompletion).sortText;
+  if (!sortText) return "";
+  const names = [c.label, c.displayLabel, c.label.replace(/[=(:]+$/, "")].filter((n): n is string => !!n);
+  let at = sortText.length;
+  for (const name of names) {
+    const i = sortText.indexOf(name);
+    if (i > 0 && i < at) at = i;
+  }
+  return sortText.slice(0, at);
+}
+
+/** Values first, then callables, then types: a plain name is what a call is usually written from. */
+const KIND_RANK: Record<string, number> = {
+  variable: 0,
+  field: 0,
+  property: 0,
+  constant: 0,
+  text: 0,
+  method: 1,
+  function: 1,
+  constructor: 1,
+  class: 2,
+  interface: 2,
+  struct: 2,
+  type: 2,
+  enum: 2,
+  keyword: 3,
+  snippet: 3,
+};
+
+function kindRank(c: Completion): number {
+  return c.type ? (KIND_RANK[c.type] ?? 1) : 1;
+}
+
+/**
+ * Nearest declaration first, then whatever order the language server gave.
+ *
+ * The server's full `sortText` is the tie-break, not the name: within one bucket it orders a
+ * function's keyword arguments as its signature does (`sep`, `end`, `file`, `flush`), and sorting
+ * those by name would scramble a list that was already right.
+ */
+export function compareNearest(a: Completion, b: Completion): number {
+  const ra = serverRank(a);
+  const rb = serverRank(b);
+  if (ra !== rb) return ra < rb ? -1 : 1;
+  const distance =
+    ((a as NearestCompletion).distance ?? Number.MAX_SAFE_INTEGER) -
+    ((b as NearestCompletion).distance ?? Number.MAX_SAFE_INTEGER);
+  if (distance !== 0) return distance;
+  // Among equally near names, values before callables: a name that holds something is wanted
+  // more often than one that has to be called, and a server lists members in one bucket.
+  const kind = kindRank(a) - kindRank(b);
+  if (kind !== 0) return kind;
+  const text = (c: Completion) => (c as NearestCompletion).sortText ?? c.displayLabel ?? c.label;
+  return text(a).localeCompare(text(b)) || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+}
+
+/**
+ * The relevance order (Sort suggestions alphabetically off): nearest declaration first, within the
+ * language server's own groups.
+ *
+ * The backend fills `distance` from the document's scope analysis and the project index; this
+ * sorts on it, keeping the source's match filtering so typing narrows the same list. The server's
+ * `sortText` ranks a function's keyword arguments and excludes library names to their own buckets,
+ * so that rank stays the first key: a name the server pushed back never overtakes a declared one.
+ */
+export function sortByNearest(result: CompletionResult, typed: string): CompletionResult {
+  if (result.filter === false) return result;
+  const matched = new Map<Completion, readonly number[]>();
+  for (const o of result.options) {
+    const m = matchRanges(o.label, typed);
+    if (m) matched.set(o, o.displayLabel ? [] : m);
+  }
+  const options = [...matched.keys()].sort(compareNearest);
+  const { validFor } = result;
+  return {
+    from: result.from,
+    to: result.to,
+    options,
+    filter: false,
+    getMatch: (c) => matched.get(c) ?? [],
+    update: validFor
+      ? (_cur, from, to, ctx) => {
+          const text = ctx.state.sliceDoc(from, to);
+          const ok =
+            typeof validFor === "function"
+              ? validFor(text, from, to, ctx.state)
+              : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
+          return ok ? sortByNearest({ ...result, from }, text) : null;
+        }
+      : undefined,
+  };
+}
+
+/**
  * Code Completion › Sort suggestions alphabetically: the source's options are
  * filtered here (prefix, substring, then subsequence) and listed by name;
  * typing on re-filters the same options while the source's `validFor` holds.
@@ -1094,7 +1203,12 @@ function gated(source: CompletionSource): CompletionSource {
     // jdtls' own name proposals repeat the type (`orderBookOrderBook`).
     if (source !== variableNameSource && javaDeclarationAt(ctx)) return null;
     if (!ctx.explicit && (!editorPrefs().completion.autoPopup || inplaceRenameActive(ctx.state))) return null;
-    if (!editorPrefs().completion.sortAlphabetically) return source(ctx);
+    // Unchecked, the popup ranks by relevance: the server's own groups, then the nearest declaration.
+    if (!editorPrefs().completion.sortAlphabetically) {
+      return Promise.resolve(source(ctx)).then(
+        (r) => r && sortByNearest(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos)),
+      );
+    }
     return Promise.resolve(source(ctx)).then(
       (r) => r && sortAlphabetically(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos)),
     );

@@ -31,5 +31,9 @@ export function packageKindAt(
       if (within(rel, dir)) python = Math.max(python, dir.length);
     } else if (within(rel, r.path)) other = Math.max(other, r.path.length);
   }
-  return python >= 0 && python >= other ? "python" : null;
+  if (python >= 0 && python >= other) return "python";
+  const source = rootFor(roots, rel);
+  // A source root in an empty project has no build file to identify its language yet.
+  if (source?.detectedFrom === null && (source.kind === "source" || source.kind === "test") && other < 0) return "jvm";
+  return null;
 }

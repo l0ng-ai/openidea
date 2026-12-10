@@ -24,6 +24,5 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
-tracing.workspace = true
 # Pairing by QR code; the crate is empty off Android and iOS.
 tauri-plugin-barcode-scanner = "2"

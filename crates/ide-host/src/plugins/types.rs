@@ -643,4 +643,9 @@ pub enum WindowRequest {
     /// Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
     #[serde(rename_all = "camelCase")]
     OpenEditConfigurations { config_id: Option<String> },
+    /// Trigger native Maven reload in the invoking window (API 1.23).
+    MavenReload,
+    /// Run, debug, or save a Maven goal configuration in the invoking window (API 1.23).
+    #[serde(rename_all = "camelCase")]
+    MavenRun { pom: String, goals: Vec<String>, debug: bool, name: Option<String>, save_configuration: bool },
 }

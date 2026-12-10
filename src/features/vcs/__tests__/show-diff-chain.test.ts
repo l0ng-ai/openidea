@@ -288,6 +288,15 @@ describe("a partially staged file under the staging groups", () => {
     });
   });
 
+  it("tags each side of a selection of both its rows, for the files popup's Staged / Unstaged groups", async () => {
+    setContext("activeToolWindow", "git");
+    useGitLog.setState({ tab: "changes" });
+    useCommit.setState({ selection: ["/repo/b.ts"], selectionKeys: ["staged:/repo/b.ts", "unstaged:/repo/b.ts"] });
+    await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+    const data = diffWindow.mock.calls[0]![0] as DiffData;
+    expect(data.chain?.map((d) => d.tag)).toEqual([{ group: "staged" }, { group: "unstaged" }]);
+  });
+
   it("opens the side selected in the changes tree", async () => {
     setContext("activeToolWindow", "git");
     useGitLog.setState({ tab: "changes" });

@@ -29,7 +29,7 @@ import { commands, type SemanticTokens } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
 import { debounce, docOf, isUnavailable, lspRequest } from "../lsp";
 import { featureBackoff, onLspRefresh, onServerSettled } from "../availability";
-import { languageSemantics, type LanguageSemantics, type SemanticRange } from "./languages";
+import { languageSemantics, type LanguageSemantics, type SemanticRange, type SemanticToken } from "./languages";
 import { previewHighlights } from "@/editor/core/cm/renderLineContent";
 import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 
@@ -184,9 +184,11 @@ export function semanticRanges(
     if (base && base !== "variable") classes.push(`cm-sem-${base}`);
     // `hasOwn`: servers send names like `constructor` (jdtls) that `Object.prototype` also has.
     for (const n of names) if (Object.hasOwn(MODIFIER_CLASS, n)) classes.push(`cm-sem-${MODIFIER_CLASS[n]}`);
-    semantics?.tokenClasses?.({ type, modifiers: names, kind, classes, marksLocals, from, doc, tree });
+    const token: SemanticToken = { type, modifiers: names, kind, classes, marksLocals, from, doc, tree };
+    semantics?.tokenClasses?.(token);
     const local =
       rainbow &&
+      token.local !== false &&
       !constant &&
       !names.includes("selfParameter") &&
       !names.some((n) => NOT_LOCAL.has(n)) &&

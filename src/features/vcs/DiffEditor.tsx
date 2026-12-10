@@ -727,6 +727,10 @@ function TwoPaneDiff({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sidesKey, sidesCacheKey, attached, modeLeft, modeRight, cacheableRevs, sidesCache]);
+  // The diff's build effect reloads through this ref: a VCS refresh changes `reload`'s identity
+  // (its cache key carries the VCS version), and as a dependency it would rebuild every pane.
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
   useLayoutEffect(
     () => () => {
       reloadTicket.current++;
@@ -989,7 +993,7 @@ function TwoPaneDiff({
         editingIndex.current = false;
         setBusy(false);
         void stage.reload();
-        if (viewsRef.current === views && inputKey.current === builtKey) void reload();
+        if (viewsRef.current === views && inputKey.current === builtKey) void reloadRef.current();
       });
       return true;
     };
@@ -1248,7 +1252,6 @@ function TwoPaneDiff({
     unifiedOnLeft,
     sidesKey,
     swapped,
-    reload,
     viewState,
     fontZoomKey,
   ]);

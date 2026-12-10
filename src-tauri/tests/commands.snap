@@ -349,6 +349,7 @@ docker_inspect                               trusted            project_host bin
 docker_logs                                  trusted            project_host bindings async
 docker_prune                                 trusted            project_host bindings async
 docker_pull                                  trusted            project_host bindings async
+docker_push                                  trusted            project_host bindings async
 docker_registry_login                        trusted            project_host bindings async
 docker_remove                                trusted            project_host bindings async
 docker_run_env                               always             project_host bindings async
@@ -563,6 +564,7 @@ mobile_pair                                  outside_restricted desktop      bin
 nav_document_file                            always             project_host bindings async
 nav_index_definitions                        always             project_host bindings async
 nav_inheritance                              always             project_host bindings async
+nav_inheritance_of                           always             project_host bindings async
 nav_pytest_fixture_rename                    always             project_host bindings async
 nav_pytest_fixture_target                    always             project_host bindings async
 nav_pytest_fixture_usages                    always             project_host bindings async
@@ -1119,10 +1121,10 @@ window_take_launch                           always             desktop      bin
 window_take_settings_init                    always             desktop      bindings sync
 window_toggle_fullscreen                     always             desktop      bindings sync
 window_toggle_zoom                           always             desktop      bindings sync
-workspace_attach                             always             desktop      bindings async
-workspace_create                             always             desktop      bindings async
-workspace_discover_projects                  always             desktop      bindings async
-workspace_update                             always             desktop      bindings async
+workspace_attach                             always             project_host bindings async
+workspace_create                             always             project_host bindings async
+workspace_discover_projects                  always             project_host bindings async
+workspace_update                             always             project_host bindings async
 wsl_distros                                  always             desktop      bindings async
 wsl_resolve                                  always             desktop      bindings sync
 xcode_app_icon                               always             desktop      bindings async

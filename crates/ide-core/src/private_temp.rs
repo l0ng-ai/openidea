@@ -16,6 +16,24 @@ pub fn dir(name: &str) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// Writes `bytes` to `path` with owner-only (`0o600`) permissions on Unix, syncing before return.
+/// Any existing file at `path` is removed first on Unix so looser permissions cannot linger.
+#[cfg(unix)]
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(path);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// The app data / temp directory is the user's own on non-Unix platforms.
+#[cfg(not(unix))]
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    std::fs::write(path, bytes)
+}
+
 #[cfg(unix)]
 fn root() -> io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};

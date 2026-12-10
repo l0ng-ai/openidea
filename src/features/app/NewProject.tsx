@@ -26,6 +26,7 @@ import {
   type SdkKind,
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { isModuleLocation } from "@/platform/projectModules";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { isRemoteWindow } from "@/platform/remote";
@@ -269,6 +270,7 @@ function saveDialogSize(size: { w: number; h: number }) {
 }
 
 interface FrameProps {
+  title?: string;
   standalone: boolean;
   onClose: () => void;
   buttons: readonly DialogButton[];
@@ -280,11 +282,11 @@ interface FrameProps {
 }
 
 /** The wizard's own window, or a dialog in the page. */
-function Frame({ standalone, onClose, buttons, children, form = false, sidebar }: FrameProps) {
+function Frame({ title = "New Project", standalone, onClose, buttons, children, form = false, sidebar }: FrameProps) {
   if (standalone)
     return (
       <WindowDialogFrame
-        title="New Project"
+        title={title}
         buttons={buttons}
         onCancel={onClose}
         sidebar={sidebar}
@@ -296,7 +298,7 @@ function Frame({ standalone, onClose, buttons, children, form = false, sidebar }
   return form ? (
     <Dialog
       open
-      title="New Project"
+      title={title}
       onClose={onClose}
       width={860}
       resizable="both"
@@ -310,7 +312,7 @@ function Frame({ standalone, onClose, buttons, children, form = false, sidebar }
       {children}
     </Dialog>
   ) : (
-    <Dialog open title="New Project" onClose={onClose} width={860} buttons={buttons}>
+    <Dialog open title={title} onClose={onClose} width={860} buttons={buttons}>
       {children}
     </Dialog>
   );
@@ -324,11 +326,16 @@ export function NewProjectDialog({
   onClose,
   standalone = false,
   onCreated,
+  moduleRoot,
+  location: presetLocation,
 }: {
   onClose: () => void;
   standalone?: boolean;
   /** Opens the created project; defaults to opening it from this window. */
-  onCreated?: (dir: string) => Promise<void>;
+  onCreated?: (dir: string, values?: Values) => Promise<void>;
+  /** New Module reuses the generators, keeping the result in the open project. */
+  moduleRoot?: string;
+  location?: string;
 }) {
   const tx = useTx();
   const txTemplate = useTxTemplate();
@@ -345,8 +352,8 @@ export function NewProjectDialog({
   const [nameEdited, setNameEdited] = useState(false);
   /** The project path last found taken (something other than an empty folder is there). */
   const [takenPath, setTakenPath] = useState<string | null>(null);
-  const [location, setLocation] = useState(initialLocation);
-  const [git, setGit] = useState(true);
+  const [location, setLocation] = useState(() => presetLocation ?? initialLocation());
+  const [git, setGit] = useState(!moduleRoot);
   /** Values the user set, per generator; the rest are rendered defaults. */
   const [edited, setEdited] = useState<Record<string, Values>>({});
   const [dynamic, setDynamic] = useState<{ id: string; key: string; fields: Field[] } | null>(null);
@@ -376,13 +383,13 @@ export function NewProjectDialog({
   }, [configuring]);
 
   useEffect(() => {
-    if (initialLocation()) return;
+    if (presetLocation || initialLocation()) return;
     // Otherwise the user's home.
     void import("@tauri-apps/api/path")
       .then((p) => p.homeDir())
       .then(setLocation)
       .catch(() => {});
-  }, []);
+  }, [presetLocation]);
 
   useEffect(() => {
     commands
@@ -465,8 +472,10 @@ export function NewProjectDialog({
   const syntaxError = projectNameError(name);
   const folder = projectFolder(generator?.directory, fields, name, ownValues);
   const path = location.trim() && !syntaxError ? joinPath(location.trim(), folder) : "";
+  const moduleLocationError = moduleRoot && path && !isModuleLocation(moduleRoot, path);
   const nameError =
     syntaxError ??
+    (moduleLocationError ? "Create the module inside the opened project" : null) ??
     namePatternError(generator?.namePattern, name) ??
     (path && takenPath === path ? "A folder with this name already exists and is not empty" : null);
 
@@ -554,10 +563,11 @@ export function NewProjectDialog({
           channel,
         ),
       );
-      saveLocation(location.trim());
+      if (!moduleRoot) saveLocation(location.trim());
       saveRemembered(fields, submitted);
       if (onCreated) {
-        await onCreated(dir);
+        if (moduleRoot) await onCreated(dir, submitted);
+        else await onCreated(dir);
         return;
       }
       onClose();
@@ -568,7 +578,16 @@ export function NewProjectDialog({
     }
   };
 
-  if (job) return <ProgressView job={job} standalone={standalone} onBack={() => setJob(null)} onClose={onClose} />;
+  if (job)
+    return (
+      <ProgressView
+        title={moduleRoot ? "New Module" : "New Project"}
+        job={job}
+        standalone={standalone}
+        onBack={() => setJob(null)}
+        onClose={onClose}
+      />
+    );
 
   const choosingTemplate = xcode && xcodeStep === "template";
   const buttons: DialogButton[] = choosingTemplate
@@ -672,9 +691,12 @@ export function NewProjectDialog({
         </div>
         <span />
         <div className={nameError ? `${styles.hint} ${styles.hintError}` : styles.hint}>
-          {nameError ? txTemplate(nameError) : path && txTemplate(`Project will be created in: ${path}`)}
+          {nameError
+            ? txTemplate(nameError)
+            : path &&
+              txTemplate(moduleRoot ? `Module will be created in: ${path}` : `Project will be created in: ${path}`)}
         </div>
-        {generator?.git && (
+        {generator?.git && !moduleRoot && (
           <>
             <span />
             <Checkbox checked={git} onChange={setGit} label="Create Git repository" />
@@ -749,7 +771,13 @@ export function NewProjectDialog({
       </Frame>
     );
   return (
-    <Frame standalone={false} form onClose={onClose} buttons={buttons}>
+    <Frame
+      title={moduleRoot ? "New Module" : "New Project"}
+      standalone={false}
+      form
+      onClose={onClose}
+      buttons={buttons}
+    >
       <SplitGroup
         className={styles.layout}
         elementRef={layout}
@@ -1026,11 +1054,13 @@ function DependencyPicker({
 }
 
 function ProgressView({
+  title,
   job,
   standalone,
   onBack,
   onClose,
 }: {
+  title: string;
   job: Job;
   standalone: boolean;
   onBack: () => void;
@@ -1059,6 +1089,7 @@ function ProgressView({
   }, [standalone, failed, job]);
   return (
     <Frame
+      title={title}
       standalone={standalone}
       onClose={() => (failed ? onClose() : job.cancel())}
       buttons={

@@ -14,7 +14,7 @@ mod tests;
 use super::Shim;
 use crate::acp::AUTH_REQUIRED;
 use crate::provider::ProviderSpec;
-use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource};
+use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource, SESSION_STATE_UPDATE};
 use commands::{BuiltinCommand, ParsedCommand};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use parking_lot::Mutex;
@@ -1128,6 +1128,12 @@ impl CodexShim {
         });
     }
 
+    /// Whether `thread` is a main thread running a turn nobody asked us for: codex started it
+    /// itself after a turn ended, for example when a background terminal reported back.
+    fn autonomous_turn(&self, thread: &str) -> bool {
+        self.state.lock().threads.get(thread).is_some_and(|t| t.parent.is_none() && t.prompt.is_none())
+    }
+
     /// Turn `turn` of `session` is known: from `turn/start`'s answer, or `started` with
     /// `turn/started`. Codex rejects an interrupt until it has started the turn, so a
     /// stop that came earlier waits for that.
@@ -1202,8 +1208,12 @@ impl CodexShim {
                 });
             }
             "turn/started" => {
+                let autonomous = self.autonomous_turn(thread);
                 if let Some(turn) = params.pointer("/turn/id").and_then(Value::as_str) {
                     self.turn_known(thread, turn, true);
+                }
+                if autonomous {
+                    self.emit(thread, json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": "running" }));
                 }
                 self.subagent_state(thread, json!({ "state": "running" }));
             }
@@ -1437,6 +1447,7 @@ impl CodexShim {
     fn turn_completed(self: &Arc<Self>, thread: &str, turn: &Value) {
         let id = turn.get("id").and_then(Value::as_str).unwrap_or_default();
         let completed = turn.get("status").and_then(Value::as_str) == Some("completed");
+        let autonomous = self.autonomous_turn(thread);
         let (parent, answer, name) = {
             let mut state = self.state.lock();
             let Some(t) = state.threads.get_mut(thread) else { return };
@@ -1472,6 +1483,9 @@ impl CodexShim {
             (t.parent.clone(), (answer, error), name)
         };
         self.watch_terminals(parent.as_deref().unwrap_or(thread));
+        if autonomous {
+            self.emit(thread, json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": "idle" }));
+        }
         if name {
             let (shim, thread, turn) = (self.clone(), thread.to_owned(), id.to_owned());
             self.runtime.spawn(async move { shim.name_thread(&thread, &turn).await });
