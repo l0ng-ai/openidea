@@ -5983,6 +5983,8 @@
   "Expand {label}": "Expand {label}",
   "Steer ({altShortcut} to queue)": "Steer ({altShortcut} to queue)",
   "Send now ({altShortcut} to queue)": "Send now ({altShortcut} to queue)",
+  "Queue a message for when the agent is done (⌘↵ sends it into the turn)": "Queue a message for when the agent is done (⌘↵ sends it into the turn)",
+  "Queue a message for when the agent is done (⌘⇧↵ sends it into the turn)": "Queue a message for when the agent is done (⌘⇧↵ sends it into the turn)",
   "Queue ({altShortcut} to steer)": "Queue ({altShortcut} to steer)",
   "Queue ({altShortcut} to send now)": "Queue ({altShortcut} to send now)",
   "Edit queued message": "Edit queued message",
