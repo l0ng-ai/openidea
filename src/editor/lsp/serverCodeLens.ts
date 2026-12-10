@@ -22,6 +22,18 @@ import { useProject } from "@/platform/project";
  */
 const REFERENCE_COUNT = /^\s*\d+\s+references?(\(s\))?\s*$/i;
 
+/**
+ * A server's implementation count (java-analyzer's "3 implementation(s)"): Code Vision's
+ * Inheritors shows it above the declaration, so it is dropped while that hint is on.
+ */
+const IMPLEMENTATION_COUNT = /^\s*\d+\s+implementations?(\(s\))?\s*$/i;
+
+/** The Code Vision switches that decide which server lenses show. */
+const lensPrefs = (settings?: Parameters<typeof editorPrefs>[0]) => {
+  const inlay = editorPrefs(settings).inlay;
+  return `${inlay.codeVision}:${inlay.codeVision && inlay.codeVisionInheritors}`;
+};
+
 const set = StateEffect.define<CodeLens[]>();
 const field = StateField.define<CodeLens[]>({
   create: () => [],
@@ -48,16 +60,17 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
           refresh = new CoalescedRefresh((ticket) => void this.run(ticket), 400);
           skipped = false;
           enabled = editorPrefs().inlay.codeVision;
+          prefs = lensPrefs();
           off: () => void;
           constructor() {
             const offs = [
               onNavigationProvidersChanged(() => this.schedule()),
               onLspRefresh("codeLens", () => this.schedule()),
               onServerSettled(() => this.schedule()),
-              // Turning Code Vision off hides these rows too, and turning it back on asks again.
+              // Turning Code Vision off hides these rows too, and turning it back on asks again;
+              // turning Inheritors on or off swaps the server's implementation counts.
               useProject.subscribe((s, prev) => {
-                if (s.settings !== prev.settings && editorPrefs(s.settings).inlay.codeVision !== this.enabled)
-                  this.schedule();
+                if (s.settings !== prev.settings && lensPrefs(s.settings) !== this.prefs) this.schedule();
               }),
             ];
             this.off = () => offs.forEach((f) => f());
@@ -72,6 +85,8 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
           async run(ticket: number) {
             const text = view.state.doc;
             this.enabled = editorPrefs().inlay.codeVision;
+            this.prefs = lensPrefs();
+            const inheritors = this.enabled && editorPrefs().inlay.codeVisionInheritors;
             // Resolving a server's lenses counts references / implementations over the whole project.
             if (!this.enabled || isLibrarySource(ctx)) {
               this.refresh.show(ticket);
@@ -87,6 +102,7 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
               this.refresh.show(ticket);
               const fresh = result.flatMap((l) => {
                 if (!l.command || REFERENCE_COUNT.test(l.command.title)) return [];
+                if (inheritors && IMPLEMENTATION_COUNT.test(l.command.title)) return [];
                 // A command the server could not name ("count only", java-analyzer without a
                 // "show locations" command) shows its text instead of a dead button (#8778).
                 const run = l.command.command

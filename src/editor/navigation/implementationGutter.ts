@@ -82,7 +82,7 @@ const DEBOUNCE_MS = 500;
 const gutterBackoff = featureBackoff();
 const MAX_CACHED_DOCS = 32;
 
-interface DocMarkers {
+export interface DocMarkers {
   doc: Text;
   cache: MarkerCache;
   outline: { items: OutlineItem[]; candidates: MarkerCandidate[] } | null;
@@ -116,7 +116,7 @@ export function affectsMarkers(paths: readonly string[]): boolean {
  * change or a server settles (the index may have moved on).
  */
 /** Subscribes once per window and stays subscribed, so the settle echo guard survives remounts. */
-function watchChanges() {
+export function watchChanges() {
   if (watching) return;
   watching = true;
   onIdeEvent("fsChanged", (e) => {
@@ -157,6 +157,36 @@ export function markersOf(path: string, doc: Text): DocMarkers {
   docMarkers.set(path, entry);
   if (docMarkers.size > MAX_CACHED_DOCS) docMarkers.delete(docMarkers.keys().next().value!);
   return entry;
+}
+
+/**
+ * The document outline and its marker candidates for one pass, cached on the doc
+ * entry the inheritance gutter and the implementations lens share: whichever asks
+ * first fills it, and both read the same candidates.
+ */
+export async function outlinedMarkers(
+  ctx: EditorDocContext,
+  text: Text,
+  entry: DocMarkers,
+  stale: () => boolean,
+): Promise<NonNullable<DocMarkers["outline"]>> {
+  if (!entry.outline) {
+    const items = await lspRequest(
+      () => commands.docOutline(ctx.doc),
+      () => !stale(),
+    );
+    if (!stale()) {
+      const candidates = markerCandidates(items, (l) => (l < text.lines ? text.line(l + 1).text : ""), {
+        implicitInterfaces: ctx.language === "go",
+        rustTraits: ctx.language === "rust",
+      });
+      const library = isLibrarySource(ctx);
+      const indexed = library && ctx.language === "java" && (await indexedLibrarySource(ctx.path));
+      if (!stale())
+        entry.outline = { items, candidates: library ? libraryCandidates(candidates, indexed) : candidates };
+    }
+  }
+  return entry.outline!;
 }
 
 function markersStale(path: string, doc: Text): boolean {
@@ -926,22 +956,8 @@ class MarkersPlugin {
     const stale = () => gen !== this.generation || view.state.doc !== text;
     const entry = markersOf(ctx.path, text);
     try {
-      if (!entry.outline) {
-        const items = await lspRequest(
-          () => commands.docOutline(ctx.doc),
-          () => !stale(),
-        );
-        if (stale()) return;
-        const candidates = markerCandidates(items, (l) => (l < text.lines ? text.line(l + 1).text : ""), {
-          implicitInterfaces: ctx.language === "go",
-          rustTraits: ctx.language === "rust",
-        });
-        const library = isLibrarySource(ctx);
-        const indexed = library && ctx.language === "java" && (await indexedLibrarySource(ctx.path));
-        if (stale()) return;
-        entry.outline = { items, candidates: library ? libraryCandidates(candidates, indexed) : candidates };
-      }
-      const { candidates, items } = entry.outline;
+      const { candidates, items } = await outlinedMarkers(ctx, text, entry, stale);
+      if (stale()) return;
       const { from, to } = view.viewport;
       const [first, last] = [text.lineAt(from).number - 1, text.lineAt(to).number - 1];
       const batches = markerBatches(eagerCandidates(candidates, first, last), first, last);
