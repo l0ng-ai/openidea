@@ -201,7 +201,8 @@ export function ReferenceChip({ path, mention }: { path: string; mention: Mentio
  * Message text with its references as chips, `/commands` tagged, `>` quotes and ``` blocks as cards.
  * `cwd` is the directory references resolve in.
  */
-export function ReferencedText({ text, cwd }: { text: string; cwd: string }) {
+/** `names` are `@` mentions of swarm members, which stay text instead of becoming file chips. */
+export function ReferencedText({ text, cwd, names }: { text: string; cwd: string; names?: ReadonlySet<string> }) {
   const [root, setRoot] = useState<HTMLSpanElement | null>(null);
   useReferenceHover(root);
   const all = text.split("\n");
@@ -239,26 +240,26 @@ export function ReferencedText({ text, cwd }: { text: string; cwd: string }) {
         // A block ends its own line: the paragraph after it starts without an empty one.
         const body = n > 0 ? block.text.replace(/^\n/, "") : block.text;
         // oxlint-disable-next-line react/no-array-index-key -- blocks can repeat; position is the identity
-        return <Fragment key={n}>{inline(body, cwd)}</Fragment>;
+        return <Fragment key={n}>{inline(body, cwd, names)}</Fragment>;
       })}
     </span>
   );
 }
 
-function inline(text: string, cwd: string): ReactNode[] {
+function inline(text: string, cwd: string, names?: ReadonlySet<string>): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   for (const link of linkSpans(text)) {
-    out.push(...mentions(text.slice(last, link.from), cwd, out.length));
+    out.push(...mentions(text.slice(last, link.from), cwd, out.length, names));
     out.push(<LinkChip key={out.length} url={link.url} label={link.label} />);
     last = link.to;
   }
-  out.push(...mentions(text.slice(last), cwd, out.length));
+  out.push(...mentions(text.slice(last), cwd, out.length, names));
   return out;
 }
 
 /** `text` with its references as chips and `/commands` tagged; keys count on from `key`. */
-function mentions(text: string, cwd: string, key: number): ReactNode[] {
+function mentions(text: string, cwd: string, key: number, names?: ReadonlySet<string>): ReactNode[] {
   if (!text) return [];
   return messageTokens(text).map((token, n) => {
     const i = key + n;
@@ -272,7 +273,7 @@ function mentions(text: string, cwd: string, key: number): ReactNode[] {
           {token.value}
         </span>
       );
-    const mention = parseMention(token.value);
+    const mention = names?.has(token.value.slice(1)) ? null : parseMention(token.value);
     if (!mention)
       // oxlint-disable-next-line react/no-array-index-key -- tokens can repeat; position is the identity
       return <Fragment key={i}>{token.value}</Fragment>;
@@ -304,7 +305,7 @@ export function referenceHover(root: HTMLElement): () => void {
     void computePosition(anchor, el, {
       strategy: "fixed",
       placement: "top-start",
-      middleware: [offset(6), flip(), shift({ padding: 8 })],
+      middleware: [offset(6), flip({ padding: 8, crossAxis: false }), shift({ padding: 8, crossAxis: true })],
     }).then(({ x, y }) => {
       el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
     });

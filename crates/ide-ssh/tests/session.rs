@@ -3,6 +3,7 @@
 
 use ide_core::error::ErrorKind;
 use ide_core::remote_settings::SshAuth;
+use ide_ssh::session::{KeyPassphrases, PromptAnswer};
 use ide_ssh::{ConnectError, Output, Session, SshFiles, SshTarget, Tunnel};
 use parking_lot::Mutex;
 use russh::keys::{PrivateKey, PublicKey, decode_secret_key};
@@ -24,6 +25,7 @@ fn key(name: &str, passphrase: Option<&str>) -> PrivateKey {
 #[derive(Clone)]
 struct Sshd {
     client_key: PublicKey,
+    forwards: std::collections::HashMap<u32, tokio::task::AbortHandle>,
 }
 
 impl server::Server for Sshd {
@@ -107,21 +109,32 @@ impl server::Handler for Sshd {
         session: &mut ServerSession,
     ) -> Result<bool, Self::Error> {
         let Ok(listener) = TcpListener::bind(("127.0.0.1", *port as u16)).await else { return Ok(false) };
+        *port = u32::from(listener.local_addr()?.port());
         let (handle, address, port) = (session.handle(), address.to_owned(), *port);
-        tokio::spawn(async move {
+        // Cancelling stops accepting; a channel being opened for an accepted connection finishes
+        // opening (or is refused by the client), as in sshd. Aborting it half-way through left
+        // the server's session waiting for an answer it then failed on, closing the connection.
+        let task = tokio::spawn(async move {
             while let Ok((mut socket, peer)) = listener.accept().await {
-                let Ok(channel) = handle
-                    .channel_open_forwarded_tcpip(address.clone(), port, "127.0.0.1", u32::from(peer.port()))
-                    .await
-                else {
-                    continue;
-                };
+                let (handle, address) = (handle.clone(), address.clone());
                 tokio::spawn(async move {
+                    let Ok(channel) =
+                        handle.channel_open_forwarded_tcpip(address, port, "127.0.0.1", u32::from(peer.port())).await
+                    else {
+                        return;
+                    };
                     let mut stream = channel.into_stream();
                     let _ = tokio::io::copy_bidirectional(&mut stream, &mut socket).await;
                 });
             }
         });
+        self.forwards.insert(port, task.abort_handle());
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(&mut self, _: &str, port: u32, _: &mut ServerSession) -> Result<bool, Self::Error> {
+        let Some(task) = self.forwards.remove(&port) else { return Ok(false) };
+        task.abort();
         Ok(true)
     }
 }
@@ -150,7 +163,7 @@ async fn sshd() -> u16 {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut server = Sshd { client_key: key("client", None).public_key().clone() };
+    let mut server = Sshd { client_key: key("client", None).public_key().clone(), forwards: Default::default() };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });
@@ -341,6 +354,127 @@ async fn key_pair_authentication_with_and_without_passphrase() {
     assert!(denied(env.connect(&locked, Some("pw")).await).starts_with("SSH authentication failed"));
 }
 
+/// Passphrases known up front, and the answers given to each prompt in turn.
+#[derive(Default)]
+struct Passphrases {
+    known: Vec<(PathBuf, &'static str)>,
+    answers: Mutex<std::collections::VecDeque<Option<&'static str>>>,
+    asked: Mutex<Vec<(String, bool)>>,
+    unlocked: Mutex<Vec<String>>,
+}
+
+fn file_name(key: &Path) -> String {
+    key.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+impl KeyPassphrases for Passphrases {
+    fn known(&self, key: &Path) -> Vec<String> {
+        self.known.iter().filter(|(k, _)| k == key).map(|(_, p)| (*p).to_owned()).collect()
+    }
+
+    fn ask(&self, key: &Path, retry: bool) -> Option<PromptAnswer> {
+        self.asked.lock().push((file_name(key), retry));
+        let answer = self.answers.lock().pop_front().flatten().map(|p| (p.to_owned(), false));
+        Some(Box::pin(async move { answer }))
+    }
+
+    fn unlocked(&self, key: &Path, _passphrase: &str, _save: bool) {
+        self.unlocked.lock().push(file_name(key));
+    }
+}
+
+impl Env {
+    /// OpenSSH mode with these identity files, in order, and no agent.
+    fn identities(&mut self, files: &[&str]) -> SshTarget {
+        let config = self._tmp.path().join("ssh_config");
+        let lines: String = files.iter().map(|f| format!("\tIdentityFile {}\n", fixture(f).display())).collect();
+        std::fs::write(&config, format!("Host 127.0.0.1\n\tIdentityAgent none\n{lines}")).unwrap();
+        self.files.config = Some(config);
+        self.target(SshAuth::OpenSsh)
+    }
+
+    async fn connect_with(&self, target: &SshTarget, keys: &Passphrases) -> Result<Session, ConnectError> {
+        match Session::connect_with(target, None, &self.files, Some(keys)).await {
+            Err(ConnectError::UnknownHostKey(k)) => {
+                k.trust(&self.files.known_hosts).unwrap();
+                Session::connect_with(target, None, &self.files, Some(keys)).await
+            }
+            other => other,
+        }
+    }
+}
+
+/// Each encrypted identity file's passphrase is asked for in turn, naming the key (#8881).
+#[tokio::test]
+async fn asks_for_each_encrypted_key_in_turn() {
+    let mut env = env().await;
+    let target = env.identities(&["locked", "client-locked"]);
+    let keys = Passphrases { answers: Mutex::new([Some("pw"), Some("pw2")].into()), ..Default::default() };
+    env.connect_with(&target, &keys).await.expect("the second key is accepted");
+    assert_eq!(*keys.asked.lock(), [("locked".into(), false), ("client-locked".into(), false)]);
+    assert_eq!(*keys.unlocked.lock(), ["locked", "client-locked"]);
+}
+
+/// A cancelled prompt skips that key; a wrong passphrase is asked again (#8881).
+#[tokio::test]
+async fn a_cancelled_or_wrong_passphrase_moves_on() {
+    let mut env = env().await;
+    let target = env.identities(&["locked", "client-locked"]);
+    let keys = Passphrases { answers: Mutex::new([None, Some("nope"), Some("pw2")].into()), ..Default::default() };
+    env.connect_with(&target, &keys).await.expect("the second key is accepted");
+    assert_eq!(
+        *keys.asked.lock(),
+        [("locked".into(), false), ("client-locked".into(), false), ("client-locked".into(), true)]
+    );
+
+    // Three wrong passphrases give up on the key.
+    let keys = Passphrases { answers: Mutex::new([Some("a"), Some("b"), Some("c")].into()), ..Default::default() };
+    let target = env.identities(&["client-locked"]);
+    assert!(denied(env.connect_with(&target, &keys).await).starts_with("SSH authentication failed"));
+    assert_eq!(keys.asked.lock().len(), 3);
+}
+
+/// A passphrase entered earlier or saved opens its key without asking.
+#[tokio::test]
+async fn known_passphrases_open_keys_without_asking() {
+    let mut env = env().await;
+    let target = env.identities(&["locked", "client-locked"]);
+    let keys =
+        Passphrases { known: vec![(fixture("locked"), "pw"), (fixture("client-locked"), "pw2")], ..Default::default() };
+    env.connect_with(&target, &keys).await.expect("connects");
+    assert!(keys.asked.lock().is_empty());
+
+    // Without anyone to ask, the first locked key still names itself.
+    let message = denied(env.connect(&target, None).await);
+    assert!(message.starts_with("SSH key passphrase required for") && message.ends_with("locked"), "{message}");
+}
+
+/// `UseKeychain yes` on macOS: the passphrase `ssh-add --apple-use-keychain` saved opens the key
+/// without asking (#8881).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn use_keychain_reads_the_passphrase_ssh_saved() {
+    keyring_core::set_default_store(keyring_core::sample::Store::new().unwrap());
+    let key = fixture("client-locked");
+    keyring_core::Entry::new("OpenSSH", &key.to_string_lossy()).unwrap().set_password("pw2").unwrap();
+    let mut env = env().await;
+    let config = env._tmp.path().join("ssh_config");
+    std::fs::write(
+        &config,
+        format!("Host 127.0.0.1\n\tIdentityAgent none\n\tUseKeychain yes\n\tIdentityFile {}\n", key.display()),
+    )
+    .unwrap();
+    env.files.config = Some(config);
+    let keys = Passphrases::default();
+    env.connect_with(&env.target(SshAuth::OpenSsh), &keys).await.expect("the Keychain's passphrase opens the key");
+    assert!(keys.asked.lock().is_empty());
+
+    // Without UseKeychain the Keychain isn't read.
+    let target = env.identities(&["client-locked"]);
+    assert!(denied(env.connect_with(&target, &keys).await).starts_with("SSH authentication failed"));
+    assert_eq!(keys.asked.lock().len(), 1);
+}
+
 #[tokio::test]
 async fn runs_commands_and_streams_processes() {
     let env = env().await;
@@ -486,6 +620,24 @@ async fn echoes(port: u16) {
     assert_eq!(&buf, b"ping");
 }
 
+#[tokio::test]
+async fn swarm_forward_only_lives_as_long_as_its_member() {
+    let env = env().await;
+    let session = Arc::new(env.connect_trusted(&env.target(SshAuth::Password), Some("secret")).await.unwrap());
+    let forward = session.forward_remote(env.echo_port).await.unwrap();
+    let port = forward.port;
+    tokio::time::timeout(std::time::Duration::from_secs(3), echoes(port)).await.unwrap();
+    drop(forward);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the SSH listener closes while the connection remains active");
+    assert!(!session.is_closed());
+}
+
 /// `RemoteForward` and `LocalForward` of `~/.ssh/config` are forwarded while the session lives (#6031).
 #[tokio::test]
 async fn config_port_forwards_follow_the_session() {
@@ -537,7 +689,7 @@ async fn legacy_sshd() -> u16 {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut server = Sshd { client_key: key("client", None).public_key().clone() };
+    let mut server = Sshd { client_key: key("client", None).public_key().clone(), forwards: Default::default() };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });

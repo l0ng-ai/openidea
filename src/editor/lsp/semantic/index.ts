@@ -29,7 +29,7 @@ import { commands, type SemanticTokens } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
 import { debounce, docOf, isUnavailable, lspRequest } from "../lsp";
 import { featureBackoff, onLspRefresh, onServerSettled } from "../availability";
-import { languageSemantics, type SemanticRange } from "./languages";
+import { languageSemantics, type LanguageSemantics, type SemanticRange, type SemanticToken } from "./languages";
 import { previewHighlights } from "@/editor/core/cm/renderLineContent";
 import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 
@@ -184,9 +184,11 @@ export function semanticRanges(
     if (base && base !== "variable") classes.push(`cm-sem-${base}`);
     // `hasOwn`: servers send names like `constructor` (jdtls) that `Object.prototype` also has.
     for (const n of names) if (Object.hasOwn(MODIFIER_CLASS, n)) classes.push(`cm-sem-${MODIFIER_CLASS[n]}`);
-    semantics?.tokenClasses?.({ type, modifiers: names, kind, classes, marksLocals, from, doc, tree });
+    const token: SemanticToken = { type, modifiers: names, kind, classes, marksLocals, from, doc, tree };
+    semantics?.tokenClasses?.(token);
     const local =
       rainbow &&
+      token.local !== false &&
       !constant &&
       !names.includes("selfParameter") &&
       !names.some((n) => NOT_LOCAL.has(n)) &&
@@ -283,7 +285,13 @@ const semanticPlugin = ViewPlugin.fromClass(
     private last: { doc: Text; tokens: SemanticTokens | null } | null = null;
     private destroyed = false;
     private tree: Tree | null = null;
+    private semantics: LanguageSemantics | undefined;
+    /** Edited ranges (in the current document) whose server marks `checkEdited` has yet to check; null when none. */
+    private edited: Array<{ from: number; to: number }> | null = null;
+    /** A whole-file `refreshSyntax` is queued; a later edit that would not need one still runs it. */
+    private wholeQueued = false;
     constructor(private view: EditorView) {
+      this.semantics = languageSemantics(docOf(view)?.language);
       queueMicrotask(() => {
         if (!this.destroyed) this.decorate(this.view.state.doc, null);
       });
@@ -299,11 +307,23 @@ const semanticPlugin = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate) {
       const tree = syntaxTree(u.state);
-      if (u.docChanged || tree !== this.tree) {
+      const semantics = languageSemantics(docOf(this.view)?.language);
+      // The parser and the document's language are reconfigured in separate transactions.
+      const switched = semantics !== this.semantics;
+      this.semantics = semantics;
+      if (u.docChanged || tree !== this.tree || switched) {
         this.tree = tree;
         this.refresh();
-        const semantics = languageSemantics(docOf(this.view)?.language);
-        if (semantics?.rangesIn) {
+        const edited =
+          switched ||
+          semantics?.rangesIn ||
+          semantics?.syntaxRanges ||
+          semantics?.fallbackRanges ||
+          this.wholeQueued ||
+          highlightingLevelOf(u.state) === "none"
+            ? null
+            : this.editedRanges(u);
+        if (semantics?.rangesIn && !switched) {
           // Recompute the lines on screen and those edited; the rest of the file waits for a pause.
           const queued = this.pending !== null;
           const ranges = (this.pending ?? []).map((r) => ({
@@ -318,7 +338,14 @@ const semanticPlugin = ViewPlugin.fromClass(
           this.pending = ranges;
           this.pendingEdit = true;
           if (!queued) queueMicrotask(() => this.refreshWindows());
+        } else if (edited) {
+          // Without parse-tree colours only the server marks an edit changed can go, and only there.
+          const queued = this.edited !== null;
+          this.edited = edited;
+          if (!queued) queueMicrotask(() => this.checkEdited());
         } else {
+          this.wholeQueued = true;
+          this.edited = null;
           const doc = u.state.doc;
           queueMicrotask(() => {
             if (!this.destroyed && this.view.state.doc === doc) this.refreshSyntax(doc);
@@ -404,15 +431,45 @@ const semanticPlugin = ViewPlugin.fromClass(
       this.unsettled = true;
       if (edit) this.settle();
     }
+    /** `this.edited` with the ranges `u` changed, mapped to its document; null past `MAX_WINDOWS` places. */
+    editedRanges(u: ViewUpdate): Array<{ from: number; to: number }> | null {
+      const ranges = (this.edited ?? []).map((r) => ({
+        from: u.changes.mapPos(r.from, -1),
+        to: u.changes.mapPos(r.to, 1),
+      }));
+      u.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+        if (ranges.length <= MAX_WINDOWS) ranges.push({ from, to });
+      });
+      return ranges.length > MAX_WINDOWS ? null : ranges;
+    }
+    /** `refreshSyntax` for a language without parse-tree colours, limited to the edited ranges. */
+    checkEdited() {
+      const ranges = this.edited;
+      this.edited = null;
+      if (this.destroyed || !ranges) return;
+      const doc = this.view.state.doc;
+      const before = this.view.state.field(semanticField);
+      let deco = before;
+      const filter = (from: number, to: number, d: Decoration) =>
+        !d.spec.languageSyntax && d.spec.symbol === doc.sliceString(from, to);
+      for (const { from, to } of ranges) deco = deco.update({ filter, filterFrom: from, filterTo: to });
+      if (deco.size !== before.size) this.view.dispatch({ effects: setSemantic.of(deco) });
+    }
     refreshSyntax(doc: Text) {
       this.unsettled = false;
+      this.wholeQueued = false;
+      this.edited = null;
       if (highlightingLevelOf(this.view.state) === "none") {
         this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
         return;
       }
       const tree = syntaxTree(this.view.state);
       const semantics = languageSemantics(docOf(this.view)?.language);
-      const symbols = semantics?.symbolKinds ? semantics.symbolKinds(tree, doc) : undefined;
+      // Only the parse-tree passes read the kinds here; server tokens use them in `semanticRanges`.
+      const symbols =
+        semantics?.symbolKinds && (semantics.syntaxRanges || semantics.fallbackRanges)
+          ? semantics.symbolKinds(tree, doc)
+          : undefined;
       const syntax = semantics?.syntaxRanges
         ? semantics.syntaxRanges(tree, doc, symbols ?? new Map(), editorPrefs().docstringFormat)
         : [];

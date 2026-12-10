@@ -463,7 +463,8 @@ test("keeps latest reply actions visible and quotes into the draft without shift
   await reply.hover();
   await expect(actions).toHaveCSS("opacity", "1");
   expect(await reply.boundingBox()).toEqual(before);
-  await expect(actions.getByRole("button")).toHaveCount(4);
+  // Copy Markdown, Read Aloud, Quote Reply, Regenerate Response, Fork.
+  await expect(actions.getByRole("button")).toHaveCount(5);
   await page.mouse.move(0, 0);
   await expect(actions).toHaveCSS("opacity", "1");
   const userCopy = page.getByRole("button", { name: "Copy", exact: true });

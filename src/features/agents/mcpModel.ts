@@ -322,15 +322,17 @@ export function resolveSessionMcp(
   ideMcpEnabled: boolean,
   provider: string,
   overrides: Readonly<Record<string, boolean>> = {},
+  swarm = false,
 ): ResolvedSessionMcp {
   const ideOverride = overrides[BUILTIN_MCP_NAME];
-  const ideEffective = ideMcpEnabled ? (ideOverride ?? true) : false;
+  const ideDefault = ideMcpEnabled && !swarm;
+  const ideEffective = ideMcpEnabled && (ideOverride ?? ideDefault);
   const ide: SessionMcpItem = {
     name: BUILTIN_MCP_NAME,
     level: "ide",
-    defaultEnabled: ideMcpEnabled,
+    defaultEnabled: ideDefault,
     enabled: ideEffective,
-    overridden: ideMcpEnabled && ideOverride !== undefined && ideOverride !== ideMcpEnabled,
+    overridden: ideMcpEnabled && ideOverride !== undefined && ideOverride !== ideDefault,
     shadowsGlobal: false,
     lockedReason: ideMcpEnabled ? null : "ideDisabled",
   };

@@ -109,7 +109,7 @@ async fn armed_again_after_every_set_exception_breakpoints() {
     let armer = FakeArmer::new(&h);
     h.manager.set_exception_class_breakpoints(vec![class_bp("a", "com.acme.Boom")]).await;
     start(&h, attach(), &armer).await;
-    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)])).await.unwrap();
+    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)]), BTreeMap::new()).await.unwrap();
 
     assert_eq!(armer.lists(), [["com.acme.Boom"], ["com.acme.Boom"]]);
     let last = armer.before().pop().unwrap();

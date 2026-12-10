@@ -32,9 +32,10 @@ import { useLogOptions } from "../logOptions";
 import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneActions";
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { branchesByRepo } from "../multiRoot";
-import { branchRepositoryRoots, commonBranches } from "../repoBranches";
+import { branchRepositoryRoots, commonBranches, repoColorOf } from "../repoBranches";
 import { currentRepo, loadBranches, repoName, sameBranches, useVcs, useVcsKind } from "../store";
 import { useBranchWorktrees } from "../worktrees";
+import { RepoSwatch } from "../RepoColor";
 import { useLogRepositories, useReadOnlyLog } from "./logHooks";
 
 // --- branches ---------------------------------------------------------------
@@ -110,6 +111,7 @@ export function BranchesPanel() {
   const observations = useVcs((s) => s.unfetched);
   const logRepositories = useLogRepositories();
   const branchRoots = useVcs((s) => s.branchRoots);
+  const projectRoots = useVcs((s) => s.roots);
   const availableRepositories = useMemo(
     () => branchRepositoryRoots(logRepositories, branchRoots),
     [logRepositories, branchRoots],
@@ -550,6 +552,10 @@ export function BranchesPanel() {
                       : "branch"
                     : "folder"
           }
+          renderIcon={(n) => {
+            const slot = n.kind === "repository" && n.repo ? repoColorOf(n.repo, projectRoots, branchRoots) : null;
+            return slot === null ? undefined : <RepoSwatch slot={slot} className={styles.repositoryColor} />;
+          }}
           getDetail={(n) => {
             const sync =
               n.branch && !n.branch.remote

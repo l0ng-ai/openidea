@@ -14,7 +14,7 @@ import {
   type RunId,
 } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
-import { followLaunchBuild } from "@/features/build/store";
+import { followLaunchBuild } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -529,7 +529,10 @@ async function startConfig(arg: unknown) {
     ?.saveAll()
     .catch(() => undefined);
   await startSession(pluginConfig ? withPluginRun(launch, pluginConfig, config.command) : launch, {
-    runConfig: sessionOrigin,
+    // `aspireHost` comes from resolving the project: the session needs it to offer the dashboard.
+    runConfig: prepared.params?.aspireHost
+      ? { ...sessionOrigin, params: { ...sessionOrigin.params, aspireHost: "true" } }
+      : sessionOrigin,
     show,
   });
   await xdebugCheck;

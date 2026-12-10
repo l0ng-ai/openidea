@@ -11,6 +11,7 @@ import styles from "./Session.module.css";
 export function ImageStrip({ images, onRemove }: { images: AgentImage[]; onRemove?: (index: number) => void }) {
   const tx = useTx();
   const [open, setOpen] = useState<AgentImage | null>(null);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   if (images.length === 0) return null;
   return (
     <div className={styles.images}>
@@ -26,6 +27,7 @@ export function ImageStrip({ images, onRemove }: { images: AgentImage[]; onRemov
             title={img.name ?? undefined}
             onClick={(event) => {
               if (event.ctrlKey && isMacHost()) return;
+              setAnchor(event.currentTarget);
               setOpen(img);
             }}
             onContextMenu={(event) => {
@@ -48,7 +50,7 @@ export function ImageStrip({ images, onRemove }: { images: AgentImage[]; onRemov
           )}
         </span>
       ))}
-      <ImagePreview image={open} onClose={() => setOpen(null)} />
+      <ImagePreview image={open} anchor={anchor} onClose={() => setOpen(null)} />
     </div>
   );
 }

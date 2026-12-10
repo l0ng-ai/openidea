@@ -608,7 +608,7 @@ describe("tool result images", () => {
     fireEvent.click(preview.closest("button")!);
     const dialog = await screen.findByRole("dialog", { name: "Image" });
     expect(within(dialog).getByRole("img")).toHaveAttribute("src", "data:image/png;base64,aW1hZ2U=");
-    fireEvent.click(within(dialog).getByText("Close", { selector: "button" }));
+    fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getAllByRole("img", { name: "Image" })).toHaveLength(1);
   });
@@ -685,6 +685,23 @@ describe("working status", () => {
       }),
     });
   };
+
+  it("names a running program and shows its late description on the closed command card", async () => {
+    const command = "cd /tmp/cache-test\nMODE='cache'\npython3 check.py";
+    const entry = { kind: "execute", status: "running", command } as const;
+    running([tool("Bash", entry)]);
+    render(<SessionEditor input={input("A")} />);
+    const summary = (await screen.findByRole("button", { name: "Copy Command" })).closest("summary")!;
+    expect(summary).toHaveTextContent("python3 check.py");
+    expect(stream().querySelector(`.${styles.working}`)).toHaveTextContent("Running python3");
+    act(() => running([tool("Bash", { ...entry, description: "Check cache fields" })]));
+    expect(summary).toHaveTextContent("Check cache fields");
+    expect(summary).not.toHaveTextContent("python3");
+    expect(summary.closest("details")!.open).toBe(false);
+    fireEvent.click(summary);
+    expect(stream().querySelector(`.${styles.terminalCommand}`)).toHaveTextContent("python3 check.py");
+    expect(stream().querySelector(`.${styles.terminalOutput}`)).toBeNull();
+  });
 
   it("says what the agent does", async () => {
     running([tool("one", { status: "running" })]);
@@ -1391,11 +1408,23 @@ describe("scrolling", () => {
 });
 
 describe("tool calls", () => {
+  it("summarizes a finished Codex command and expands to the exact script", () => {
+    const command = "cat docs/ARCHITECTURE.md; cat Cargo.toml; git status --short";
+    const entry = tool("command", { kind: "execute", command, output: "done" });
+    useAgents.setState({ entries: new Map([["A", [entry]]]) });
+    render(<SessionEditor input={input("A")} />);
+    const summary = screen.getByText("Read docs/ARCHITECTURE.md, Cargo.toml · Check Git status").closest("summary")!;
+    expect(summary.closest("details")!.open).toBe(false);
+    fireEvent.click(summary);
+    expect(stream().querySelector(`.${styles.terminalCommand}`)).toHaveTextContent(command);
+  });
+
   it.each(["pnpm dev:app", null])("renders ANSI diagnostics with command %s", (command) => {
     const output = "\x1b[1m\x1b[33mwarning\x1b[0m: 未使用的字段\n\x1b[94m12 |\x1b[0m authors";
     const entry = tool("cargo", { kind: "execute", status: "running", command, output });
     useAgents.setState({ entries: new Map([["A", [entry]]]) });
     render(<SessionEditor input={input("A")} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Command" }).closest("summary")!);
     const warning = screen.getByText("warning");
     expect(warning.style.color).toBe("var(--ansi-yellow)");
     expect(warning.closest("pre")?.textContent).toBe("warning: 未使用的字段\n12 | authors");
@@ -3374,24 +3403,24 @@ describe("import sessions dialog", () => {
     ).toBe("Login fix\n/work/app");
   });
 
-  it("tells when only the 50 most recent are shown", async () => {
+  it("lists every session and filters all of them, not only the 50 newest", async () => {
     const many = (n: number) =>
       Array.from({ length: n }, (_, i) => ({
         provider: "claude",
         sessionId: `s${i}`,
-        title: `Session ${i}`,
+        title: i === 115 ? "Storage team work summary" : `Routine sync ${i}`,
         cwd: null,
         updatedMs: 0,
       }));
-    // The backend lists every session; the dialog shows the 50 newest matches.
-    backend.external = many(51);
+    backend.external = many(120);
     open();
-    await waitFor(() => expect(screen.getByText("Only the 50 most recent sessions are shown.")).toBeInTheDocument());
-    act(() => hideImportSessions());
-    backend.external = many(50);
-    act(() => showImportSessions());
-    await listed("Session 0");
-    expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();
+    await listed("Routine sync 0");
+    expect(screen.queryByText(/most recent sessions are shown/)).toBeNull();
+    // Select All covers every session, not a first page of them.
+    fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+    expect(screen.getByRole("button", { name: /^Import/ })).toHaveTextContent("120");
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "Storage team" } });
+    expect(await screen.findByRole("option", { name: /Storage team work summary/ })).toBeInTheDocument();
   });
 
   it("never shows rows from before the scan", async () => {

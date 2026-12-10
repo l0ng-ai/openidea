@@ -1551,7 +1551,7 @@ test("the Commit changes toolbar fits a narrow side pane", async ({ workbench: p
   await expect(panel.getByRole("checkbox", { name: "Include build.gradle.kts in commit" })).toBeHidden();
 });
 
-test("the commit message frame and caret follow the theme when focus changes", async ({ workbench: page }) => {
+test("the commit message separators and caret follow the theme when focus changes", async ({ workbench: page }) => {
   await stubRepository(page);
   await page.keyboard.press("Meta+k");
   const panel = page.getByRole("region", { name: "Commit", exact: true });
@@ -1563,7 +1563,7 @@ test("the commit message frame and caret follow the theme when focus changes", a
       const path = "/src/workbench/theme.ts";
       (await import(/* @vite-ignore */ path)).previewTheme(theme);
       const probe = document.createElement("span");
-      probe.style.cssText = "color:var(--focus-ring); border-color:var(--border-button); caret-color:var(--caret)";
+      probe.style.cssText = "color:var(--focus-ring); border-color:var(--border); caret-color:var(--caret)";
       document.body.append(probe);
       const style = getComputedStyle(probe);
       const colors = { focus: style.color, border: style.borderTopColor, caret: style.caretColor };
@@ -1573,12 +1573,13 @@ test("the commit message frame and caret follow the theme when focus changes", a
     await message.focus();
     await expect(message).toHaveCSS("caret-color", colors.caret);
     await expect(editor).toHaveCSS("outline-style", "none");
-    await expect(frame).toHaveCSS(
-      "box-shadow",
-      `${colors.focus} 0px 0px 0px 1px inset, ${colors.focus} 0px 0px 0px 1px`,
-    );
+    await expect(frame).toHaveCSS("box-shadow", "none");
+    await expect(frame).toHaveCSS("border-width", "1px 0px");
+    await expect(frame).toHaveCSS("border-top-color", colors.focus);
+    await expect(frame).toHaveCSS("border-bottom-color", colors.focus);
     await panel.getByRole("checkbox", { name: "Amend", exact: true }).focus();
-    await expect(frame).toHaveCSS("box-shadow", `${colors.border} 0px 0px 0px 1px inset`);
+    await expect(frame).toHaveCSS("border-top-color", colors.border);
+    await expect(frame).toHaveCSS("border-bottom-color", colors.border);
   }
 });
 

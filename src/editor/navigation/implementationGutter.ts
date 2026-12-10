@@ -13,8 +13,8 @@
  * The cache outlives the editor view (switching tabs remounts it) until other
  * files change, a language server settles or its classpath changes: on some servers (jdtls) every
  * implementation search walks the whole workspace, so asking again is costly.
- * Library sources ask no inheritors from the server (`isLibrarySource`); explicit
- * Go to Implementation still answers.
+ * Library sources ask no inheritors from the server (`isLibrarySource`), except type
+ * declarations in java-analyzer's library files; explicit Go to Implementation still answers.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -45,6 +45,7 @@ import {
 import { tx } from "@/platform/i18n";
 import { editorPrefs, type EditorExtras } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { requestLibrarySourceOrigin } from "@/platform/libraryOrigin";
 import { gutterIconMarkup } from "@/ui";
 import {
   MARKER_ICONS,
@@ -66,6 +67,7 @@ import {
   classLocation,
   declarationKey,
   forgetInheritanceGraph,
+  updateInheritanceGraphForChanged,
   inheritanceIndex,
   methodInOutline,
   pythonInheritanceGraph,
@@ -120,7 +122,8 @@ function watchChanges() {
   onIdeEvent("fsChanged", (e) => {
     if (!affectsMarkers([...e.created, ...e.modified, ...e.removed])) return;
     changes++;
-    forgetInheritanceGraph();
+    // A save of open documents patches their entries instead of refetching the whole graph.
+    updateInheritanceGraphForChanged([...e.created, ...e.modified, ...e.removed]);
     // A class added, moved or removed changes the targets and tooltips of the open
     // documents: re-render them instead of waiting for an edit or a settling server.
     for (const plugin of live) plugin.refreshSoon();
@@ -933,7 +936,10 @@ class MarkersPlugin {
           implicitInterfaces: ctx.language === "go",
           rustTraits: ctx.language === "rust",
         });
-        entry.outline = { items, candidates: isLibrarySource(ctx) ? libraryCandidates(candidates) : candidates };
+        const library = isLibrarySource(ctx);
+        const indexed = library && ctx.language === "java" && (await indexedLibrarySource(ctx.path));
+        if (stale()) return;
+        entry.outline = { items, candidates: library ? libraryCandidates(candidates, indexed) : candidates };
       }
       const { candidates, items } = entry.outline;
       const { from, to } = view.viewport;
@@ -976,9 +982,25 @@ class MarkersPlugin {
  * project and its dependencies (jdtls builds a full type hierarchy). A JDK interface
  * such as `java.util.function.Function` then keeps the status bar at "Creating type
  * hierarchy" and times out. Keep super-method markers, but ask for no inheritors.
+ * With `indexedTypes` (a server that answers inheritors from its index) types keep
+ * their ↓ marker: one request per type, while methods would take one each.
  */
-export function libraryCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
-  return candidates.map((c) => ({ ...c, inheritable: false, implicit: false, superGoto: undefined }));
+export function libraryCandidates(candidates: readonly MarkerCandidate[], indexedTypes = false): MarkerCandidate[] {
+  return candidates.map((c) => ({
+    ...c,
+    inheritable: indexedTypes && !c.method && c.inheritable,
+    implicit: false,
+    superGoto: undefined,
+  }));
+}
+
+/** Whether `path` is a library file java-analyzer materialized: it finds inheritors in its index, unlike jdtls. */
+async function indexedLibrarySource(path: string): Promise<boolean> {
+  try {
+    return (await requestLibrarySourceOrigin(path)) !== null;
+  } catch {
+    return false;
+  }
 }
 
 /** LSP access for one pass: this document's outline as known, others' opened on demand, each asked once. */

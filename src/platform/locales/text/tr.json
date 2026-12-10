@@ -199,7 +199,6 @@
   "Filter sessions": "Oturumları filtrele",
   "Import {count}": "{count} Oturumu İçe Aktar",
   "Importing {done} of {total}…": "{total} oturumdan {done} tanesi içe aktarılıyor…",
-  "Only the 50 most recent sessions are shown.": "Yalnızca en son 50 oturum gösterilir.",
   "Some sessions could not be imported": "Bazı oturumlar içe aktarılamadı",
   "A session could not be imported": "Bir oturum içe aktarılamadı",
   "No matching sessions": "Eşleşen oturum bulunamadı",
@@ -1635,10 +1634,7 @@
   "New File": "Yeni dosya",
   "New Project": "Yeni proje",
   "{path} already exists and is not empty": "{path} zaten mevcut ve boş değil",
-  "Example": "Örnek",
-  "Shows how to use the plugin API; not maintained as a product.": "Eklenti API'sinin kullanımını gösterir; ürün olarak bakımı yapılmaz.",
   "{count} downloads": "{count} indirme",
-  "This plugin shows how to use the plugin API and is not maintained as a product. Build on it in your own repository.": "Bu eklenti, eklenti API'sinin nasıl kullanılacağını gösterir ve ürün olarak bakımı yapılmaz. Kendi deponuzda temel alarak geliştirebilirsiniz.",
   "Suggested because this project has {path}.": "Bu projede {path} bulunduğu için önerildi.",
   "Suggested for This Project": "Bu Proje İçin Önerilenler",
   "Featured": "Öne Çıkanlar",
@@ -8871,5 +8867,7 @@
   "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Henüz kaydedilmedi: bir araç zinciri düzenlenene veya eklenene kadar PATH içinde bulunan araçlar kullanılır.",
   "Compare Value with Clipboard": "Değeri Panoyla Karşılaştır",
   "Cannot compare the value": "Değer karşılaştırılamıyor",
-  "The clipboard could not be read": "Pano okunamadı"
+  "The clipboard could not be read": "Pano okunamadı",
+  "Aspire Dashboard is ready": "Aspire Panosu hazır",
+  "Open Dashboard": "Panoyu Aç"
 }

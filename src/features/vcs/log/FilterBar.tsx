@@ -2,7 +2,7 @@ import { tx, txPart } from "@/platform/i18n";
 import { getAction, isActionEnabled } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { isMacHost } from "@/platform/keymap";
-import { Icon, IconButton, SearchField, Spinner, type MenuItem } from "@/ui";
+import { Icon, IconButton, Menu, SearchField, Spinner, type MenuItem } from "@/ui";
 import clsx from "clsx";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BranchFilterPopup } from "../BranchFilterPopup";
@@ -149,6 +149,14 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const pathEditorAnchor = overflowTrigger ?? pathsTrigger;
   if (!active && pathEditor) setPathEditor(null);
   const [menuBelow, dropdown] = useDropdownMenu();
+  const [pathsMenu, setPathsMenu] = useState<HTMLElement | null>(null);
+  // Select None in the open Paths menu: every row shows unchecked, and the next ticked repository
+  // becomes the filter. The log keeps its filter until then (no filter means every repository).
+  const [pathsCleared, setPathsCleared] = useState(false);
+  const closePathsMenu = () => {
+    setPathsMenu(null);
+    setPathsCleared(false);
+  };
   // Filters that do not fit move behind a chevron, like a toolbar's overflow.
   const groupRef = useRef<HTMLSpanElement>(null);
   const [hiddenFrom, setHiddenFrom] = useState(Infinity);
@@ -283,8 +291,8 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     setPathEditor(null);
     return true;
   };
-  const openPaths = (anchor: HTMLElement) => {
-    if (closePathEditorAt(anchor)) return;
+  // Built on every render: the menu stays open on a repository's row and shows the new choice.
+  const pathsMenuItems = (): MenuItem[] => {
     const modifier = isMacHost() ? "⌘" : "Ctrl";
     const repositoryItems: MenuItem[] =
       repositories.length > 1
@@ -294,17 +302,23 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
               .sort((a, b) => repoName(a).localeCompare(repoName(b)))
               .map((repo) => {
                 const name = repoName(repo);
-                const checked = !paths.length && selectedRepositories.includes(repo);
+                const checked = !pathsCleared && !paths.length && selectedRepositories.includes(repo);
                 return {
                   label: name,
                   verbatim: true,
                   checked,
                   hint: tx`${modifier}+Click to only see "${name}"`,
                   run: () => {
-                    const selected = paths.length ? [repo] : toggleRepository(selectedRepositories, repo);
+                    const selected =
+                      paths.length || pathsCleared ? [repo] : toggleRepository(selectedRepositories, repo);
+                    setPathsCleared(false);
                     if (selected.length) selectRepositories(selected);
                   },
-                  runWithModifier: () => selectRepositories([repo]),
+                  runWithModifier: () => {
+                    setPathsCleared(false);
+                    selectRepositories([repo]);
+                  },
+                  keepOpen: true,
                 };
               }),
           ]
@@ -327,7 +341,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         : [],
     );
     if (recentItems.length) recentItems.unshift({ kind: "header", label: "Recent" });
-    menuBelow(anchor, [
+    return [
       {
         label: "Select…",
         run: () => setPathEditor({ roots: pathRoots, initial: paths }),
@@ -340,10 +354,19 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         },
       },
       ...(repositories.length > 15 ? [...recentItems, ...repositoryItems] : [...repositoryItems, ...recentItems]),
-      ...(paths.length || filters.repositories?.length
-        ? [{ kind: "separator" as const }, { label: "All", run: () => selectPaths([]) }]
+      ...(paths.length || filters.repositories?.length || (repositoryItems.length && !pathsCleared)
+        ? [{ kind: "separator" as const }]
         : []),
-    ]);
+      ...(paths.length || filters.repositories?.length ? [{ label: "All", run: () => selectPaths([]) }] : []),
+      ...(repositoryItems.length && !pathsCleared
+        ? [{ label: "Select None", run: () => setPathsCleared(true), keepOpen: true }]
+        : []),
+    ];
+  };
+  const openPaths = (anchor: HTMLElement) => {
+    if (closePathEditorAt(anchor)) return;
+    setPathsCleared(false);
+    setPathsMenu((open) => (open === anchor ? null : anchor));
   };
 
   const logFilters: LogFilter[] = [
@@ -432,6 +455,11 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             onClick={(e) => {
               const anchor = e.currentTarget;
               if (closePathEditorAt(anchor)) return;
+              // The Paths menu opened from here: a second click closes it, as for the other filters.
+              if (pathsMenu === anchor) {
+                closePathsMenu();
+                return;
+              }
               menuBelow(
                 anchor,
                 logFilters.slice(hiddenFrom).map((f) => ({
@@ -444,6 +472,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         )}
       </div>
       {dropdown}
+      {pathsMenu && <Menu open anchor={pathsMenu} items={pathsMenuItems()} onClose={closePathsMenu} />}
       {pathEditor && pathEditorAnchor && (
         <LogPathsEditor
           {...pathEditor}
