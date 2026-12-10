@@ -985,7 +985,7 @@ export function SessionComposer({
                 label={submitLabel}
                 tooltip={submitTooltip}
                 pending={sending}
-                variant={busy && !effectiveNow ? "secondary" : "primary"}
+                variant={submitLabel === "Queue" ? "ghost" : "primary"}
                 disabled={submitDisabled}
                 onClick={() => {
                   if (stopPhase === "landed") return;
