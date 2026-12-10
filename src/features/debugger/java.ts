@@ -219,6 +219,7 @@ export async function javaLaunchConfig(
       cwd,
       env: { ...rc.env },
       extraJson: JSON.stringify({
+        __launchEcho,
         projectRoot: join(root, module),
         mainClass: parsed.mainClass,
         classPaths,

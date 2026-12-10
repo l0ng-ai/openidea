@@ -212,6 +212,7 @@ describe("Java debugging (java-debug through jdtls)", () => {
     const l = await javaLaunchConfig(app, "/p");
     expect(l).toMatchObject({ adapter: "java-analyzer", request: "launch", cwd: "/p/api", env: { A: "1" } });
     expect(JSON.parse(l.extraJson!)).toEqual({
+      __launchEcho: '/jdk21/bin/java -Xmx1g -cp /p/target/classes:/m2/a.jar a.Main --port "8081 x"',
       projectRoot: "/p/api",
       mainClass: "a.Main",
       classPaths: ["/p/target/classes", "/m2/a.jar"],
