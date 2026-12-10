@@ -3,8 +3,10 @@
 
 use ide_agent::machines::{Machines, RemoteLaunch};
 use ide_core::remote_settings::{SshAuth, SshConfiguration};
+use ide_core::settings::{AgentSwarmSettings, SwarmMachineSettings};
 use ide_host::swarm_machines::SshMachines;
 use ide_ssh::{SshFiles, SshManager};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -207,4 +209,150 @@ async fn a_machine_that_cannot_be_reached_answers_at_once_until_asked_again() {
     machines.retry("box");
     assert!(machines.has_program("box", "claude").await.is_err());
     assert!(tried() > after_first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_repo_path_borrows_objects_and_remove_dir_cleans_up_safely() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = dunce::canonicalize(tmp.path()).unwrap();
+    let home = tmp.join("remote home");
+    std::fs::create_dir_all(&home).unwrap();
+    let port = {
+        let home = home.clone();
+        ide_ssh::testing::sshd_with_process(tmp.join("sftp"), move |command| {
+            let mut cmd = tokio::process::Command::new("/bin/sh");
+            cmd.arg("-c").arg(command).env("HOME", &home).env("SHELL", "/bin/sh").env("GIT_CONFIG_NOSYSTEM", "1");
+            Some(cmd)
+        })
+        .await
+    };
+    let ssh = Arc::new(SshManager::with_files(
+        tmp.join("secrets.json"),
+        SshFiles { known_hosts: tmp.join("known_hosts"), config: None },
+    ));
+    let config = SshConfiguration {
+        id: "box".into(),
+        name: "Build box".into(),
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        user: "dev".into(),
+        auth: SshAuth::Password,
+        save_secret: true,
+        ..Default::default()
+    };
+    ssh.set_configs(vec![config.clone()]);
+    ide_ssh::secrets::testing::use_memory_store();
+    ssh.set_secret("box", Some("secret".into()), true).unwrap();
+    assert!(ssh.session("box").await.is_err(), "unknown host key first");
+    ssh.trust_host("box").await.unwrap();
+
+    // Local repository and a pre-existing full clone on the remote host.
+    let local_repo = tmp.join("local-repo");
+    std::fs::create_dir_all(&local_repo).unwrap();
+    git(&local_repo, &["init", "-q", "-b", "main"]);
+    git(&local_repo, &["config", "user.name", "Swarm Test"]);
+    git(&local_repo, &["config", "user.email", "swarm@example.com"]);
+    let base_sha = commit(&local_repo, "base.txt", "shared history\n");
+
+    let remote_clone = home.join("repos/my repo");
+    std::fs::create_dir_all(remote_clone.parent().unwrap()).unwrap();
+    git(&tmp, &["clone", "-q", "--no-local", local_repo.to_str().unwrap(), remote_clone.to_str().unwrap()]);
+    // Leave an uncommitted edit in the remote clone to verify Swarm never touches it.
+    std::fs::write(remote_clone.join("dirty.txt"), "keep me\n").unwrap();
+
+    let remote_repo_setting = Arc::new(parking_lot::Mutex::new(Some("~/repos/my repo".to_owned())));
+    let machines = {
+        let cfg = config.clone();
+        let setting = remote_repo_setting.clone();
+        SshMachines::new(
+            ssh,
+            Box::new(move || {
+                let swarm = AgentSwarmSettings {
+                    machines: BTreeMap::from([(
+                        "box".into(),
+                        SwarmMachineSettings {
+                            enabled: true,
+                            parallel: 4,
+                            excluded_agents: Vec::new(),
+                            remote_repo_path: setting.lock().clone(),
+                        },
+                    )]),
+                    member_models: BTreeMap::new(),
+                };
+                (vec![cfg.clone()], swarm)
+            }),
+        )
+    };
+
+    // 1. Checkout a branch at the shared commit: zero objects need to be transferred.
+    let worktree = tmp.join("wt-api");
+    git(&local_repo, &["worktree", "add", "-q", "-b", "agent/api", worktree.to_str().unwrap()]);
+    let there = machines.checkout("box", &worktree, "agent/api").await.unwrap();
+    let there_path = Path::new(&there);
+    assert_eq!(git(there_path, &["rev-parse", "HEAD"]), base_sha);
+    assert_eq!(std::fs::read_to_string(there_path.join("base.txt")).unwrap(), "shared history\n");
+
+    let swarm_repo = there_path.parent().unwrap().parent().unwrap().join("repo");
+    let alternates = std::fs::read_to_string(swarm_repo.join(".git/objects/info/alternates")).unwrap();
+    let expected_objects = dunce::canonicalize(remote_clone.join(".git/objects")).unwrap();
+    assert!(
+        alternates.lines().any(|line| Path::new(line) == expected_objects),
+        "alternates should point to remote clone objects: {alternates:?}"
+    );
+    // Because the base commit was borrowed, `$base/repo` itself owns 0 objects (count == 0, in-pack == 0).
+    let counts = git(&swarm_repo, &["count-objects", "-v"]);
+    assert!(counts.contains("count: 0"), "expected 0 loose objects in swarm repo: {counts}");
+    assert!(counts.contains("in-pack: 0"), "expected 0 packed objects in swarm repo: {counts}");
+
+    // 2. A new local commit on top of the shared base pushes incrementally (base stays borrowed).
+    let local_new = commit(&worktree, "delta.txt", "only delta\n");
+    machines.push("box", &worktree, vec!["agent/api".into()]).await.unwrap();
+    assert_eq!(git(&swarm_repo, &["rev-parse", "refs/swarm/heads/agent/api"]), local_new);
+    // Remote clone was not modified.
+    assert_eq!(std::fs::read_to_string(remote_clone.join("dirty.txt")).unwrap(), "keep me\n");
+    assert!(!remote_clone.join("delta.txt").exists());
+
+    // 3. Remote commit pulls back cleanly.
+    let there2 = machines.checkout("box", &worktree, "agent/api").await.unwrap();
+    let remote_made = commit(Path::new(&there2), "from-remote.txt", "ok\n");
+    assert!(machines.pull("box", &there2, "agent/api", &worktree).await.unwrap());
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), remote_made);
+
+    // 4. `remove_dir` removes managed worktrees and scratch folders, and rejects outside paths.
+    let task_id = uuid::Uuid::new_v4().simple().to_string();
+    let scratch = machines.scratch_dir("box", &task_id).await.unwrap();
+    assert!(Path::new(&scratch).is_dir());
+    machines.remove_dir("box", &scratch).await.unwrap();
+    assert!(!Path::new(&scratch).exists(), "scratch dir should be removed");
+    let untracked = there_path.join("uncommitted.txt");
+    std::fs::write(&untracked, "still in use").unwrap();
+    assert!(machines.remove_dir("box", &there2).await.is_err());
+    assert!(untracked.exists());
+    std::fs::remove_file(untracked).unwrap();
+    machines.remove_dir("box", &there2).await.unwrap();
+    assert!(!Path::new(&there2).exists(), "remote worktree should be removed");
+    assert!(
+        machines.remove_dir("box", remote_clone.to_str().unwrap()).await.is_err(),
+        "must refuse removing paths outside ~/.openidea/swarm"
+    );
+    assert!(remote_clone.exists(), "user remote clone must stay intact");
+
+    // 5. Missing or shallow remote_repo_path falls back cleanly without breaking checkout.
+    let shallow_remote = home.join("repos/shallow-clone");
+    git(
+        &tmp,
+        &["clone", "-q", "--depth=1", "--no-local", local_repo.to_str().unwrap(), shallow_remote.to_str().unwrap()],
+    );
+    *remote_repo_setting.lock() = Some(shallow_remote.to_string_lossy().into_owned());
+    let local_other = tmp.join("local-other");
+    std::fs::create_dir_all(&local_other).unwrap();
+    git(&local_other, &["init", "-q", "-b", "main"]);
+    git(&local_other, &["config", "user.name", "Swarm Test"]);
+    git(&local_other, &["config", "user.email", "swarm@example.com"]);
+    let other_sha = commit(&local_other, "other.txt", "fallback\n");
+    let other_remote = machines.checkout("box", &local_other, "main").await.unwrap();
+    let other_path = Path::new(&other_remote);
+    assert_eq!(git(other_path, &["rev-parse", "HEAD"]), other_sha);
+    let other_alt = other_path.parent().unwrap().parent().unwrap().join("repo/.git/objects/info/alternates");
+    assert!(!other_alt.exists(), "shallow remote clone must not be attached as alternates");
 }

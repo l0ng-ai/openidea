@@ -23,19 +23,25 @@ pub async fn run_dotnet_resolve(host: &Host, window: &str, config: RunConfig, de
     Ok(config)
 }
 
-/// Builds a .NET test project and lists its tests without running them (Unit Tests tool window).
+/// Lists a .NET test project's tests without running them (Unit Tests tool window): its last
+/// listing while its assembly is unchanged, the rebuilt assembly's tests after a build, and with
+/// `refresh` (or nothing listed yet) the tests of a fresh build.
 #[command(trust = trusted)]
 pub async fn run_dotnet_discover_tests(
     host: &Host,
     window: &str,
     project: String,
     framework: String,
+    refresh: bool,
     request: ide_core::RequestId,
 ) -> IdeResult<ide_run::dotnet_tests::DotnetTestDiscovery> {
     host.require_trust(window)?;
-    let path = host.project(window)?.root.join(project);
+    let opened = host.project(window)?;
+    let path = opened.root.join(project);
+    let cache = opened.cache_dir.join("dotnet-tests.json");
     let cancel = host.begin_project_request(window, request);
-    let result = host.blocking(move || ide_run::dotnet_tests::discover(&path, &framework, &cancel)).await;
+    let result =
+        host.blocking(move || ide_run::dotnet_tests::discover(&path, &framework, &cache, refresh, &cancel)).await;
     host.end_request(request);
     result
 }
@@ -763,6 +769,7 @@ mod tests {
             kind: "web".into(),
             module: ".".into(),
             descriptor: "WebRoot/WEB-INF/web.xml".into(),
+            descriptor_version: String::new(),
             web_root: "WebRoot".into(),
         });
         settings.project_structure.artifacts.push(ArtifactConfig {
@@ -849,6 +856,7 @@ mod tests {
             kind: "web".into(),
             module: ".".into(),
             descriptor: "WebRoot/WEB-INF/web.xml".into(),
+            descriptor_version: String::new(),
             web_root: "WebRoot".into(),
         });
         settings.project_structure.artifacts.push(ArtifactConfig {

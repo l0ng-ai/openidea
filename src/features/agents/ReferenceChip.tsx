@@ -305,7 +305,7 @@ export function referenceHover(root: HTMLElement): () => void {
     void computePosition(anchor, el, {
       strategy: "fixed",
       placement: "top-start",
-      middleware: [offset(6), flip(), shift({ padding: 8 })],
+      middleware: [offset(6), flip({ padding: 8, crossAxis: false }), shift({ padding: 8, crossAxis: true })],
     }).then(({ x, y }) => {
       el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
     });

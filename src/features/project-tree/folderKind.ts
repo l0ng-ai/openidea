@@ -17,6 +17,7 @@ export function folderKind(
   root: string | null,
   build?: BuildPresentation,
   detected: readonly RootFolder[] = [],
+  webRoots: readonly string[] = [],
 ): FolderKind {
-  return directoryFolderKind(node.path, roots, root, build, detected, !!node.excluded);
+  return directoryFolderKind(node.path, roots, root, build, detected, !!node.excluded, false, webRoots);
 }

@@ -130,10 +130,15 @@ impl AppState {
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
         host.start_background_sweeper();
         host.automations.start(&host);
+        let askpass = start_askpass(&app);
+        if let Some(server) = &askpass {
+            // An encrypted SSH key's passphrase is asked for in the same dialog as `ssh`'s.
+            host.ssh.set_auth_prompt(server.prompter());
+        }
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
-            askpass: start_askpass(&app),
+            askpass,
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
@@ -251,8 +256,12 @@ fn start_askpass(app: &AppHandle) -> Option<ide_ssh::askpass::AskpassServer> {
     let exe = std::env::current_exe().ok()?;
     let handle = app.clone();
     let on_prompt = Arc::new(move |p: ide_ssh::askpass::AskpassPrompt| {
-        // A focused Settings window hands the prompt to its project window.
-        let window = crate::windows::target_window(&handle).map(|w| AppState::owner_window(w.label()).to_owned());
+        // A focused Settings window shows the prompt itself (Test Connection asks for a key's
+        // passphrase there); other auxiliary windows hand it to their project window.
+        let window = crate::windows::target_window(&handle).map(|w| match crate::windows::auxiliary(w.label()) {
+            Some((crate::windows::AuxKind::Settings, _)) => w.label().to_owned(),
+            _ => AppState::owner_window(w.label()).to_owned(),
+        });
         TauriSink { app: handle.clone(), window }.emit(IdeEvent::Askpass {
             id: p.id,
             prompt: p.prompt,
