@@ -5147,7 +5147,9 @@ async fn source_actions_use_snapshot_text_and_accept_only_its_passive_edits() {
             }
             "codeAction/resolve" => {
                 let shadow = params["data"]["snapshot"].as_str().unwrap();
-                Some(json!({ "title": "Organize", "edit": { "changes": { shadow: [edit] } } }))
+                // Like vtsls: the resolved edit comes with a server-internal notification command.
+                Some(json!({ "title": "Organize", "edit": { "changes": { shadow: [edit] } },
+                             "command": { "title": "", "command": "_mock.didOrganize" } }))
             }
             _ => None,
         }

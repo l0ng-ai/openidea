@@ -13,7 +13,7 @@ import {
   type DocumentAttachment,
   type TextEditorHandle,
 } from "@/editor/api";
-import { call, commands, type GotoKind } from "@/platform/ipc";
+import { call, commands, nextRequestId, type GotoKind } from "@/platform/ipc";
 import { maybeEditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { validateLanguages } from "@/platform/languageSettings";
@@ -27,7 +27,7 @@ import { showMacroExpansion } from "./macroExpansion";
 import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
-import { alsoInDiff, docOf, reportLspError } from "./lsp";
+import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
 import type { GenerateEntry } from "./semantic/languages";
 import { caretAnchor, openPopup } from "./popupStore";
@@ -53,6 +53,7 @@ import {
 import { evaluateWhen } from "@/platform/context";
 import { isolateHistory } from "@codemirror/commands";
 import { textEditsToChanges } from "./positions";
+import { ChangeSet } from "@codemirror/state";
 import { tx } from "@/platform/i18n";
 
 /** Editor actions apply to the active text editor unless a tool window or popup owns the keyboard. */
@@ -169,6 +170,35 @@ const optimizeImports = async (v: EditorView) => {
     label: "Optimize Imports",
   });
 };
+
+/**
+ * Optimize Imports in a merge result, which has no document of its own: the text is organized
+ * as the file it will be written to (`formatAsFile`), like Reformat Code there.
+ */
+export async function optimizeSnapshotImports(view: EditorView, path: string): Promise<void> {
+  const start = view.state.doc;
+  let text = start;
+  let changes = ChangeSet.empty(start.length);
+  // As in `removeUnusedImports`: TypeScript and JavaScript servers drop unused imports apart.
+  const kinds = /\.[cm]?[jt]sx?$/i.test(path)
+    ? ["source.removeUnusedImports", "source.organizeImports"]
+    : ["source.organizeImports"];
+  try {
+    for (const kind of kinds) {
+      // oxlint-disable-next-line no-await-in-loop -- each kind applies to the previous one's result
+      const edits = await lspRequest(() => commands.lspSourceActionText(path, text.toString(), kind, nextRequestId()));
+      const step = ChangeSet.of(textEditsToChanges(text, edits), text.length);
+      changes = changes.compose(step);
+      text = step.apply(text);
+    }
+  } catch (e) {
+    reportLspError(view, e, true);
+    return;
+  }
+  // Typed over while the server worked: the edits no longer fit.
+  if (view.state.doc !== start || changes.empty) return;
+  view.dispatch({ changes, userEvent: "input.format" });
+}
 
 /** Languages Rearrange Code arranges (backend `doc_rearrange`). */
 export const REARRANGE_LANGUAGES: readonly string[] = [
@@ -432,9 +462,13 @@ export function registerLspActions(): () => void {
       when: `${EDITOR_WHEN} && (${REARRANGE_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ")})`,
       keywords: ["arrange", "sort", "members", "methods", "order"],
     }),
-    editorAction("code.optimizeImports", "Optimize Imports", "Code", optimizeImports, {
-      keywords: ["organize imports"],
-    }),
+    alsoInDiff(
+      editorAction("code.optimizeImports", "Optimize Imports", "Code", optimizeImports, {
+        keywords: ["organize imports"],
+      }),
+      (view) => optimizeSnapshotImports(view, view.state.facet(formatAsFile)!),
+      (view) => !view.state.readOnly && view.state.facet(formatAsFile) !== null,
+    ),
     // Project view / editor tab variants: `{ path }` of a file, opened first.
     {
       id: "code.reformatFile",
