@@ -179,6 +179,8 @@ describe("catalog", () => {
     expect(c("提取为方法", "refactor.extract.method")).toBe("extractMethod");
     expect(c("提取为字段", "refactor.extract.field")).toBe("extractField");
     expect(c("提取为常量", "refactor.extract.constant")).toBe("extractConstant");
+    // Extract Interface keeps its own flow: the kind alone doesn't claim it.
+    expect(c("Extract interface...", "refactor.extract.interface")).toBeNull();
     // A bare kind still uses the title, as before.
     expect(c("提取为局部变量", "refactor.extract")).toBeNull();
   });

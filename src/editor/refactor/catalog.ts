@@ -176,15 +176,14 @@ export function classifyAction(action: Pick<CodeAction, "kind" | "title">): Refa
   const title = action.title;
   if (!kindIs(kind, "refactor")) return null;
   // java-analyzer sends a stable `refactor.extract.<id>` kind: prefer it over the
-  // localized title (e.g. 提取为局部变量 / Extract local variable).
+  // localized title (e.g. 提取为局部变量 / Extract local variable). Only the introduce
+  // refactorings: Extract Interface has its own flow and stays with the title rules.
   const extractKind: Partial<Record<string, RefactoringId>> = {
     variable: "extractVariable",
     constant: "extractConstant",
     field: "extractField",
     method: "extractMethod",
     parameter: "extractParameter",
-    interface: "extractInterface",
-    typeAlias: "extractTypeAlias",
   };
   const byKind = kind.startsWith("refactor.extract.") ? extractKind[kind.slice("refactor.extract.".length)] : undefined;
   // tsserver uses `refactor.extract.constant` for "Extract to constant in enclosing scope",
