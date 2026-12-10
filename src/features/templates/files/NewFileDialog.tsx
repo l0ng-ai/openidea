@@ -9,6 +9,7 @@ import { Dialog, Icon, Input, List, listNavigate } from "@/ui";
 import { createFromTemplate, packageFor, packageStyleFor } from "./create";
 import { planFile, withKind, type FileTemplate } from "./model";
 import { useFileTemplates } from "./store";
+import { templateIcon } from "./icon";
 import styles from "./NewFileDialog.module.css";
 import { tx, txPart, VerbatimTextContext } from "@/platform/i18n";
 
@@ -97,7 +98,7 @@ function TemplateStep({
           aria-label="File templates"
           renderItem={(t) => (
             <span className={styles.templateRow}>
-              <Icon name={t.icon} size={16} className={styles.icon} />
+              <Icon name={templateIcon(t)} size={16} className={styles.icon} />
               {tx(t.name)}
             </span>
           )}
@@ -249,7 +250,7 @@ function NameStep({
       <div className={styles.form}>
         {template.fileName === undefined && (
           <div className={hasVariables ? undefined : styles.nameField}>
-            {!hasVariables && <Icon name={template.icon} size={16} className={styles.icon} />}
+            {!hasVariables && <Icon name={templateIcon(template)} size={16} className={styles.icon} />}
             <Input
               className={styles.nameInput}
               variant={hasVariables ? "framed" : "bare"}
@@ -301,7 +302,7 @@ function NameStep({
               }}
               renderItem={(k) => (
                 <>
-                  <Icon name={template.icon} size={16} className={styles.icon} />
+                  <Icon name={templateIcon(template)} size={16} className={styles.icon} />
                   <span className={styles.kindLabel}>{tx(k.label)}</span>
                 </>
               )}
