@@ -6,8 +6,8 @@
 //! parse instead of a full one.
 
 use super::{
-    Grammar, MAX_PARSE_BYTES, ParsedTree, Syntax, SyntaxHighlights, TreeError, highlight, outline, parse_cancellable,
-    selection,
+    Grammar, MAX_PARSE_BYTES, ParsedTree, SpellingRegion, Syntax, SyntaxHighlights, TreeError, highlight, outline,
+    parse_cancellable, selection,
 };
 use crate::FoldRange;
 use ide_core::{DocId, LanguageId, OutlineItem, Range};
@@ -49,6 +49,8 @@ struct Entry {
     tree: Option<Tree>,
     /// `tree` was edited since its last parse and must be re-parsed before use.
     stale: bool,
+    /// `tree` came from a parse from scratch, not an incremental re-parse.
+    scratch: bool,
     text_bytes: usize,
     last_used: Instant,
     memo: Memo,
@@ -126,6 +128,7 @@ impl SyntaxCache {
             version,
             tree: None,
             stale: false,
+            scratch: false,
             text_bytes: 0,
             last_used: Instant::now(),
             memo: Memo::default(),
@@ -186,7 +189,8 @@ impl SyntaxCache {
         stats
     }
 
-    pub fn outline(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> Vec<OutlineItem> {
+    /// The memoized outline, shared: a cache hit clones none of its `String`s.
+    pub fn outline(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> Arc<Vec<OutlineItem>> {
         self.memoized(
             doc,
             lang,
@@ -211,7 +215,8 @@ impl SyntaxCache {
         )
     }
 
-    pub fn folding(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> Vec<FoldRange> {
+    /// The memoized folding ranges, shared like [`Self::outline`].
+    pub fn folding(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> Arc<Vec<FoldRange>> {
         self.memoized(
             doc,
             lang,
@@ -230,7 +235,7 @@ impl SyntaxCache {
 
     /// Highlighting from the grammar's own query; empty without one.
     pub fn highlights(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> SyntaxHighlights {
-        SyntaxHighlights::new(self.memoized(
+        SyntaxHighlights::new(Arc::unwrap_or_clone(self.memoized(
             doc,
             lang,
             version,
@@ -241,10 +246,12 @@ impl SyntaxCache {
                 })
                 .or_else(|| super::external::highlights(lang, text))
             },
-        ))
+        )))
     }
 
     /// `compute()` once per document version; `None` (no grammar / query) is not memoized.
+    /// Returns the `Arc` the memo holds; a caller that must own the result uses
+    /// `Arc::unwrap_or_clone`.
     fn memoized<T: Clone>(
         &self,
         doc: DocId,
@@ -252,7 +259,7 @@ impl SyntaxCache {
         version: u32,
         slot: impl Fn(&mut Memo) -> &mut Option<Arc<Vec<T>>>,
         compute: impl FnOnce() -> Option<Vec<T>>,
-    ) -> Vec<T> {
+    ) -> Arc<Vec<T>> {
         let entry = self.entries.lock().get(&doc).cloned();
         if let Some(e) = &entry {
             let mut e = e.lock();
@@ -260,10 +267,11 @@ impl SyntaxCache {
                 && let Some(hit) = slot(&mut e.memo).clone()
             {
                 self.hits.fetch_add(1, Ordering::Relaxed);
-                return (*hit).clone();
+                return hit;
             }
         }
-        let Some(result) = compute() else { return Vec::new() };
+        let Some(result) = compute() else { return Arc::new(Vec::new()) };
+        let result = Arc::new(result);
         if let Some(e) = &entry {
             let mut e = e.lock();
             // Containers without their own grammar memoize their web outline too.
@@ -271,7 +279,7 @@ impl SyntaxCache {
             if e.version == version
                 && (e.tree.is_some() || (e.lang == *lang && self.syntax.web_grammar_name(lang) == Some("html")))
             {
-                *slot(e.memo.at(version, lang)) = Some(Arc::new(result.clone()));
+                *slot(e.memo.at(version, lang)) = Some(result.clone());
             }
         }
         result
@@ -291,6 +299,52 @@ impl SyntaxCache {
         .unwrap_or_else(|| selection::plain_selection_ranges(text, offset_utf16))
     }
 
+    /// [`Syntax::spelling_regions`] from the cached tree; the parse gives up once
+    /// `cancelled` returns true.
+    pub fn spelling_regions(
+        &self,
+        doc: DocId,
+        lang: &LanguageId,
+        version: u32,
+        text: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<SpellingRegion>, TreeError> {
+        // An incremental re-parse can keep an error a parse from scratch no longer
+        // finds (a JavaScript template string closed after the fact), losing
+        // regions: a tree with errors is parsed from scratch, and stored. When the
+        // tree being re-parsed already has one, skip the incremental parse.
+        self.drop_tree_if(doc, lang, version, |e| {
+            e.stale && e.tree.as_ref().is_some_and(|t| t.root_node().has_error())
+        });
+        let (g, tree, scratch) = self.tree_for(doc, lang, version, text, cancelled)?;
+        if scratch || !tree.root_node().has_error() {
+            return Ok(Syntax::spelling_regions_in(&tree, text));
+        }
+        let tree = parse_cancellable(&g.language, text, None, cancelled)?;
+        self.full.fetch_add(1, Ordering::Relaxed);
+        if let Some(slot) = self.entries.lock().get(&doc).cloned() {
+            let mut e = slot.lock();
+            if e.version == version && e.lang == *lang {
+                // Results memoized from the replaced tree may lack what this one has.
+                e.tree = Some(tree.clone());
+                e.stale = false;
+                e.scratch = true;
+                e.memo = Memo::default();
+            }
+        }
+        Ok(Syntax::spelling_regions_in(&tree, text))
+    }
+
+    /// Drops the tree of `doc` at `version` when `drop` says so.
+    fn drop_tree_if(&self, doc: DocId, lang: &LanguageId, version: u32, drop: impl FnOnce(&Entry) -> bool) {
+        let Some(slot) = self.entries.lock().get(&doc).cloned() else { return };
+        let mut e = slot.lock();
+        if e.version == version && e.lang == *lang && drop(&e) {
+            e.tree = None;
+            e.stale = false;
+        }
+    }
+
     /// Lends an up-to-date tree for `text` (the document at `version`) to `f`;
     /// the parse (incremental when possible) gives up once `cancelled` returns
     /// true. Analysis crates (`ide-syntax`) build on this.
@@ -303,7 +357,7 @@ impl SyntaxCache {
         cancelled: &dyn Fn() -> bool,
         f: impl FnOnce(ParsedTree<'_>) -> R,
     ) -> Result<R, TreeError> {
-        let (g, tree) = self.tree_for(doc, lang, version, text, cancelled)?;
+        let (g, tree, _) = self.tree_for(doc, lang, version, text, cancelled)?;
         Ok(f(ParsedTree { grammar: g.spec.name, language: &g.language, tree: &tree, text }))
     }
 
@@ -316,11 +370,12 @@ impl SyntaxCache {
         text: &str,
         f: impl FnOnce(&Grammar, &Tree, &str) -> Option<R>,
     ) -> Option<R> {
-        let (g, tree) = self.tree_for(doc, lang, version, text, &|| false).ok()?;
+        let (g, tree, _) = self.tree_for(doc, lang, version, text, &|| false).ok()?;
         f(g, &tree, text)
     }
 
-    /// An up-to-date tree for `text` (the document at `version`).
+    /// An up-to-date tree for `text` (the document at `version`), and whether it
+    /// was parsed from scratch.
     ///
     /// The entry lock is never held while parsing, so edits (which arrive on
     /// the typing path) never wait for a parse. A tree parsed for a version
@@ -332,43 +387,51 @@ impl SyntaxCache {
         version: u32,
         text: &str,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(&Grammar, Tree), TreeError> {
+    ) -> Result<(&Grammar, Tree, bool), TreeError> {
         let g = self.syntax.grammar(lang).ok_or(TreeError::Unsupported)?;
         if text.len() > MAX_PARSE_BYTES {
             return Err(TreeError::TooLarge);
         }
         let slot = self.entries.lock().get(&doc).cloned();
-        let (old, fresh) = match &slot {
+        let (old, fresh, scratch) = match &slot {
             Some(slot) => {
                 let mut e = slot.lock();
                 e.last_used = Instant::now();
-                if e.version == version && e.lang == *lang { (e.tree.clone(), !e.stale) } else { (None, false) }
+                if e.version == version && e.lang == *lang {
+                    (e.tree.clone(), !e.stale, e.scratch)
+                } else {
+                    (None, false, false)
+                }
             }
-            None => (None, false),
+            None => (None, false, false),
         };
         let tree = match old {
             Some(tree) if fresh => {
                 self.hits.fetch_add(1, Ordering::Relaxed);
-                tree
+                (tree, scratch)
             }
             old => {
                 let counter = if old.is_some() { &self.incremental } else { &self.full };
                 let tree = parse_cancellable(&g.language, text, old.as_ref(), cancelled)?;
                 counter.fetch_add(1, Ordering::Relaxed);
+                let scratch = old.is_none();
                 if let Some(slot) = &slot {
                     let mut e = slot.lock();
                     if e.version == version {
                         e.tree = Some(tree.clone());
                         e.stale = false;
+                        e.scratch = scratch;
                         e.lang = lang.clone();
                         e.text_bytes = text.len();
+                        drop(e);
+                        // Only a stored tree makes room: an untracked document keeps none.
+                        self.evict(doc);
                     }
                 }
-                self.evict(doc);
-                tree
+                (tree, scratch)
             }
         };
-        Ok((g, tree))
+        Ok((g, tree.0, tree.1))
     }
 
     /// Keeps at most [`MAX_CACHED_TREES`] trees, never evicting `keep`.
@@ -426,7 +489,7 @@ mod tests {
         let mut doc = Document::new(SRC);
         cache.open(id, &rust(), doc.version());
         let first = cache.outline(id, &rust(), 0, &doc.text());
-        assert_eq!(first, cache.syntax().outline(&rust(), SRC));
+        assert_eq!(first.as_ref(), &cache.syntax().outline(&rust(), SRC));
         assert_eq!(cache.stats().full_parses, 1);
         cache.folding(id, &rust(), 0, &doc.text());
         assert_eq!(cache.stats().hits, 1);
@@ -444,8 +507,16 @@ mod tests {
             cache.edit(id, doc.version(), &edits);
             let text = doc.text();
             let v = doc.version();
-            assert_eq!(cache.outline(id, &rust(), v, &text), cache.syntax().outline(&rust(), &text), "round {round}");
-            assert_eq!(cache.folding(id, &rust(), v, &text), cache.syntax().folding(&rust(), &text), "round {round}");
+            assert_eq!(
+                cache.outline(id, &rust(), v, &text).as_ref(),
+                &cache.syntax().outline(&rust(), &text),
+                "round {round}"
+            );
+            assert_eq!(
+                cache.folding(id, &rust(), v, &text).as_ref(),
+                &cache.syntax().folding(&rust(), &text),
+                "round {round}"
+            );
             let off = seed % (doc.len_utf16() + 1);
             assert_eq!(
                 cache.selection_ranges(id, &rust(), v, &text, off),
@@ -458,6 +529,112 @@ mod tests {
         assert_eq!(stats.incremental_parses, 60);
         assert!(stats.hits >= 120);
         assert_eq!((stats.documents, stats.trees), (1, 1));
+    }
+
+    #[test]
+    fn spelling_regions_match_full_parse_through_edits_and_undo() {
+        let java = LanguageId::new("java");
+        let member =
+            "    /** Returns the vaule. */\n    String nmae(int cuont) { return \"teh \\\"x\\\"\"; } // trailng\n";
+        let src = format!("package p;\n\nclass Biig {{\n{}}}\n", member.repeat(2000));
+        let cache = cache();
+        let id = DocId::next();
+        let mut doc = Document::new(&src);
+        cache.open(id, &java, doc.version());
+        let check = |doc: &Document, round: &str| {
+            let text = doc.text();
+            let cached = cache.spelling_regions(id, &java, doc.version(), &text, &|| false).unwrap();
+            assert_eq!(cached, cache.syntax().spelling_regions(&java, &text).unwrap(), "{round}");
+        };
+        check(&doc, "open");
+
+        let inserts = ["/* c */", "\"s\"", "int wrd;\n", "}", "{", "\n", "é😀", "/**"];
+        let mut seed = 29u32;
+        let mut undo = Vec::new();
+        for round in 0..20 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let at = doc.pos_to_offset(doc.offset_to_pos(seed % (doc.len_utf16() + 1)));
+            let insert = inserts[(seed >> 16) as usize % inserts.len()];
+            let edits = edit(&mut doc, at, at, insert);
+            cache.edit(id, doc.version(), &edits);
+            undo.push((at, at + insert.encode_utf16().count() as u32));
+            check(&doc, &format!("edit {round}"));
+        }
+        for (round, (from, to)) in undo.into_iter().rev().enumerate() {
+            let edits = edit(&mut doc, from, to, "");
+            cache.edit(id, doc.version(), &edits);
+            check(&doc, &format!("undo {round}"));
+        }
+        assert_eq!(doc.text(), src);
+
+        // A version the cache has not seen is parsed from scratch.
+        let full = cache.stats().full_parses;
+        let text = format!("// wrng\n{src}");
+        let cached = cache.spelling_regions(id, &java, 999, &text, &|| false).unwrap();
+        assert_eq!(cached, cache.syntax().spelling_regions(&java, &text).unwrap());
+        assert_eq!(cache.stats().full_parses, full + 1);
+        assert_eq!(cache.spelling_regions(id, &java, 999, &text, &|| true), Err(TreeError::Cancelled));
+    }
+
+    #[test]
+    fn spelling_regions_after_closing_a_js_template_string() {
+        let js = LanguageId::new("javascript");
+        let cache = cache();
+        let id = DocId::next();
+        let mut doc = Document::new("const message = `mesage << world\ntext");
+        cache.open(id, &js, 0);
+        cache.spelling_regions(id, &js, 0, &doc.text(), &|| false).unwrap();
+        let end = doc.len_utf16();
+        let edits = edit(&mut doc, end, end, "`");
+        cache.edit(id, doc.version(), &edits);
+        let text = doc.text();
+        cache.folding(id, &js, doc.version(), &text);
+        assert_eq!(
+            cache.spelling_regions(id, &js, doc.version(), &text, &|| false).unwrap(),
+            cache.syntax().spelling_regions(&js, &text).unwrap()
+        );
+        // The tree from scratch replaces the incremental one for the other views too.
+        assert_eq!(cache.folding(id, &js, doc.version(), &text).as_ref(), &cache.syntax().folding(&js, &text));
+    }
+
+    #[test]
+    fn spelling_regions_reparse_trees_with_errors_from_scratch() {
+        let java = LanguageId::new("java");
+        let cache = cache();
+        let id = DocId::next();
+        let mut doc = Document::new("class A {\n    // a mesage\n    int x;\n}\n");
+        cache.open(id, &java, 0);
+        let step = |doc: &mut Document, at: u32, to: u32, insert: &str| {
+            let edits = edit(doc, at, to, insert);
+            cache.edit(id, doc.version(), &edits);
+            let text = doc.text();
+            let before = cache.stats();
+            let cached = cache.spelling_regions(id, &java, doc.version(), &text, &|| false).unwrap();
+            assert_eq!(cached, cache.syntax().spelling_regions(&java, &text).unwrap(), "{text:?}");
+            let after = cache.stats();
+            (after.full_parses - before.full_parses, after.incremental_parses - before.incremental_parses)
+        };
+        cache.spelling_regions(id, &java, 0, &doc.text(), &|| false).unwrap();
+        // The first error costs an incremental parse, then one from scratch.
+        assert_eq!(step(&mut doc, 30, 30, " = ;"), (1, 1));
+        // Edits while it lasts parse from scratch only, as without the cache.
+        assert_eq!(step(&mut doc, 0, 0, "// wrng\n"), (1, 0));
+        // Fixing it: still from scratch (the tree had the error); then incremental again.
+        let at = doc.text().find(" = ;").unwrap() as u32;
+        assert_eq!(step(&mut doc, at, at + 4, ""), (1, 0));
+        assert_eq!(step(&mut doc, 0, 0, "// teh\n"), (0, 1));
+    }
+
+    #[test]
+    fn untracked_documents_evict_nothing() {
+        let cache = cache();
+        let ids: Vec<DocId> = (0..MAX_CACHED_TREES).map(|_| DocId::next()).collect();
+        for id in &ids {
+            cache.open(*id, &rust(), 0);
+            cache.outline(*id, &rust(), 0, SRC);
+        }
+        cache.spelling_regions(DocId::next(), &rust(), 0, SRC, &|| false).unwrap();
+        assert_eq!(cache.stats().trees as usize, MAX_CACHED_TREES);
     }
 
     #[test]
@@ -481,7 +658,7 @@ mod tests {
         cache.edit(id, doc.version(), &edits);
         let text = doc.text();
         let edited = cache.outline(id, &rust(), 1, &text);
-        assert_eq!(edited, cache.syntax().outline(&rust(), &text));
+        assert_eq!(edited.as_ref(), &cache.syntax().outline(&rust(), &text));
         assert_ne!(edited, outline);
         // Another language at the same version is not answered from the memo.
         assert!(cache.outline(id, &LanguageId::new("plaintext"), 1, &text).is_empty());
@@ -504,7 +681,7 @@ mod tests {
             cache.edit(id, doc.version(), &edits);
             let second = cache.outline(id, &lang, doc.version(), &doc.text());
             assert_ne!(second, first);
-            assert_eq!(second, cache.syntax().outline(&lang, &doc.text()));
+            assert_eq!(second.as_ref(), &cache.syntax().outline(&lang, &doc.text()));
             // An older query must not replace the current version's memo.
             cache.outline(id, &lang, 0, "<script>const old = 0;</script>");
             let hits = cache.stats().hits;
@@ -528,7 +705,7 @@ mod tests {
         let edits = edit(&mut doc, 0, 0, "// y\n");
         cache.edit(id, doc.version(), &edits);
         let text = doc.text();
-        assert_eq!(cache.outline(id, &rust(), 2, &text), cache.syntax().outline(&rust(), &text));
+        assert_eq!(cache.outline(id, &rust(), 2, &text).as_ref(), &cache.syntax().outline(&rust(), &text));
         assert_eq!(cache.stats().full_parses, 2, "dropped tree re-parses from scratch");
 
         // A query for a version the cache has not reached is answered but not stored.

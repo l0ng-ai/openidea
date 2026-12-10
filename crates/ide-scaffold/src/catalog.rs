@@ -35,6 +35,9 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "astro",
     "nestjs",
     "express",
+    "fastify",
+    "hono",
+    "elysia",
     "vue",
     "expo",
     "electron",
@@ -43,12 +46,15 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "rust",
     "cpp",
     "zig",
+    "odin",
     // .NET
     "dotnet",
     // PHP
     "php",
     "laravel",
     "symfony",
+    "codeigniter",
+    "cakephp",
     // Ruby
     "ruby",
     "rails",
@@ -176,6 +182,7 @@ mod tests {
             match arg {
                 ArgDef::Plain(a) => out.push(a),
                 ArgDef::When { args, .. } => out.extend(args.iter().map(String::as_str)),
+                ArgDef::Options { .. } => {}
             }
         }
         out.extend(step.env.values().map(String::as_str));

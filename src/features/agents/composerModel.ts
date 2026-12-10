@@ -26,6 +26,8 @@ export interface FileRef {
 }
 
 export interface ComposerDraft {
+  targetProvider?: string;
+  targetConfig?: AgentPrompt["targetConfig"];
   text: string;
   files: FileRef[];
   images: AgentImage[];
@@ -34,6 +36,8 @@ export interface ComposerDraft {
 }
 
 export const emptyDraft = (): ComposerDraft => ({
+  targetProvider: undefined,
+  targetConfig: undefined,
   text: "",
   files: [],
   images: [],
@@ -70,7 +74,9 @@ export type Completion =
   /** First (or second) argument of a leading `/command …` at `caret`. */
   | { kind: "commandArg"; command: string; subcommand?: string; query: string; from: number; to: number }
   /** A `!` command line's completion: an earlier command, or a path for the word at the caret. */
-  | { kind: "shell"; query: string; from: number; to: number; command: boolean };
+  | { kind: "shell"; query: string; from: number; to: number; command: boolean }
+  /** A `#` pull request reference (`#123` or `#auth`). */
+  | { kind: "pr"; query: string; from: number; to: number };
 
 /**
  * The `@file` or `/command` being typed at `caret`, if any; both may follow other text. In a
@@ -92,6 +98,16 @@ export function completionAt(text: string, caret: number): Completion | null {
       kind: word[2] === "/" ? "command" : "file",
       query: word[3]!,
       from,
+      to: caret,
+    };
+  }
+  const pr = /(^|\s)#([^\s#@]*)$/.exec(before);
+  if (pr) {
+    const query = pr[2]!;
+    return {
+      kind: "pr",
+      query,
+      from: caret - query.length - 1,
       to: caret,
     };
   }
@@ -411,6 +427,89 @@ export function fencedBlocks(lines: readonly string[]): Fence[] {
   return out;
 }
 
+/** Whether `pos` sits inside a fenced code block (including an unclosed fence being typed). */
+export function insideFencedBlock(text: string, pos: number): boolean {
+  const lines = text.slice(0, pos).split("\n");
+  let openTicks = 0;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i]!;
+    if (openTicks === 0) {
+      const m = /^(`{3,})[^`]*$/.exec(line);
+      if (m) openTicks = m[1]!.length;
+    } else if (new RegExp(`^\`{${openTicks},}\\s*$`).test(line)) {
+      openTicks = 0;
+    }
+  }
+  return openTicks > 0;
+}
+
+const UNORDERED_LIST_LINE = /^([ \t]*)([-*+])( \[[ xX]\])? (.*)$/;
+const ORDERED_LIST_LINE = /^([ \t]*)(\d+)([.)]) (.*)$/;
+
+function lineBoundsAt(text: string, pos: number): { start: number; end: number; line: string } {
+  const start = text.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
+  const nextNl = text.indexOf("\n", pos);
+  const end = nextNl < 0 ? text.length : nextNl;
+  return { start, end, line: text.slice(start, end) };
+}
+
+/**
+ * Markdown list continuation for a newline at `pos`: continues `- `, `* `, `- [ ] `, `1. ` on the
+ * next line, or exits the list by clearing the marker when the current item is empty.
+ */
+export function listContinuationAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  if (insideFencedBlock(text, pos)) return null;
+  const { start, line } = lineBoundsAt(text, pos);
+  const before = text.slice(start, pos);
+  const unordered = UNORDERED_LIST_LINE.exec(before);
+  if (unordered) {
+    const [, indent = "", bullet = "-", checkbox, body = ""] = unordered;
+    const after = text.slice(pos, lineBoundsAt(text, pos).end);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const prefix = checkbox ? `${indent}${bullet} [ ] ` : `${indent}${bullet} `;
+    const insert = `\n${prefix}`;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  const ordered = ORDERED_LIST_LINE.exec(before);
+  if (ordered) {
+    const [, indent = "", digits = "1", delim = ".", body = ""] = ordered;
+    const after = line.slice(pos - start);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const next = Number(digits) + 1;
+    const insert = `\n${indent}${next}${delim} `;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  return null;
+}
+
+/**
+ * Indents or outdents the line at `pos` when inside a fenced code block or on a Markdown list line.
+ * Returns `null` elsewhere so `Shift+Tab` keeps cycling the agent's mode.
+ */
+export function indentLineChange(
+  text: string,
+  pos: number,
+  outdent: boolean,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, line } = lineBoundsAt(text, pos);
+  const inList = UNORDERED_LIST_LINE.test(line) || ORDERED_LIST_LINE.test(line);
+  if (!inList && !insideFencedBlock(text, pos)) return null;
+  if (!outdent) {
+    return { from: start, to: start, insert: "  ", caret: pos + 2 };
+  }
+  const leading = /^( {2}|\t| )/.exec(line)?.[0];
+  if (!leading) return { from: start, to: start, insert: "", caret: pos };
+  const removed = leading.length;
+  return { from: start, to: start + removed, insert: "", caret: Math.max(start, pos - removed) };
+}
+
 /** `text` as a ``` block on its own lines, fenced longer than any run of backticks in it. */
 export function fenced(text: string, info: string): string {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
@@ -514,36 +613,6 @@ export const hasMention = (text: string, mention: string) =>
 export const isMentioned = (text: string, rel: string) =>
   new RegExp(`@${escapeRe(rel)}(?![\\w./-])|@${escapeRe(rel)}:`).test(text);
 
-/** The file in the focused editor and the lines selected in it, for IDE context. */
-export interface IdeContext {
-  path: string;
-  rel: string;
-  /** 1-based lines of a non-empty selection. */
-  lines?: { from: number; to: number };
-}
-
-/**
- * `draft` with the editor's current file added (as an attachment), or its selection as a
- * line-range mention after the text; unchanged when the draft already references the file.
- */
-export function withIdeContext(draft: ComposerDraft, context: IdeContext | null): ComposerDraft {
-  if (
-    !context ||
-    isMentioned(draft.text, context.rel) ||
-    draft.files.some((f) => f.path === context.path && f.attached)
-  )
-    return draft;
-  if (!context.lines)
-    return { ...draft, files: [...draft.files, { path: context.path, rel: context.rel, attached: true }] };
-  const mention = mentionOf(context.rel, context.lines);
-  const text = draft.text.trim();
-  return {
-    ...draft,
-    text: text ? `${text}\n\n${mention}` : mention,
-    files: [...draft.files, { path: context.path, rel: context.rel }],
-  };
-}
-
 /** The prompt to send: attached files, files still mentioned in the text (each once), and the images. */
 export function toPrompt(draft: ComposerDraft): AgentPrompt {
   const seen = new Set<string>();
@@ -553,6 +622,7 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
     return true;
   });
   return {
+    ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
     text: draft.text.trim(),
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),
@@ -602,26 +672,27 @@ export const isPerModelOption = (o: AgentConfigOption) =>
   isContextOption(o.id) ||
   o.id === "service_tier";
 
-const matchesCategory = (o: AgentConfigOption, category: string) =>
-  o.category === category ||
-  (category === "model_config" &&
-    (o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id)));
+const isModelConfig = (o: AgentConfigOption) =>
+  o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id);
+
+const composerCategories = ["model", "mode", "collaboration_mode", "permissions", "approval", "thought_level"];
+
+export function isUncategorizedBooleanOption(o: AgentConfigOption): boolean {
+  return !!o.boolean && !isModelConfig(o) && !composerCategories.includes(o.category ?? "");
+}
 
 /** Cursor / ACP model parameters (`fast`, `context`, `contextTier`…), separate from the model id itself. */
 export function modelConfigOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
-  return config.filter(
-    (o) =>
-      o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id),
-  );
+  return config.filter(isModelConfig);
 }
 
-/** The settings shown in the composer: model, mode, collaboration mode, permissions, approvals, effort, fast. */
+/** The settings shown in the composer, in toolbar order. */
 export function mainOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
-  const order = ["model", "mode", "collaboration_mode", "permissions", "approval", "thought_level", "model_config"];
-  return order.flatMap((c) => {
-    const matched = config.filter((o) => matchesCategory(o, c));
-    return c === "model_config" ? matched : matched.slice(0, 1);
-  });
+  return [
+    ...composerCategories.flatMap((category) => config.filter((o) => o.category === category).slice(0, 1)),
+    ...modelConfigOptions(config),
+    ...config.filter(isUncategorizedBooleanOption),
+  ];
 }
 
 /** Cursor defaults to Fast; prefer standard speed unless the user chose otherwise. */

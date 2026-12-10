@@ -23,7 +23,11 @@ vi.mock("@/platform/ipc", () => ({
   commands: {
     // A host file at a container path (Homebrew's Python on an Intel Mac has this folder too).
     fsReadDir: async (dir: string) =>
-      dir === "/usr/lib/site-packages/requests" ? [{ name: "api.py", kind: "file" }] : [],
+      dir === "/usr/lib/site-packages/requests"
+        ? [{ name: "api.py", kind: "file" }]
+        : Object.keys(files)
+            .filter((path) => path.slice(0, path.lastIndexOf("/")) === dir)
+            .map((path) => ({ name: path.split("/").pop(), kind: "file" })),
     fsReadText: async (path: string) => files[path] ?? "",
     findFilesNamed: async (name: string) => Object.keys(files).filter((p) => p.endsWith(`/${name}`)),
     indexStatus: async () => ({ files: Object.keys(files).length }),
@@ -52,6 +56,39 @@ describe("JS tests without a line", () => {
     expect(await declarationLine("/p/cypress/e2e/cart.cy.ts", ["cart", "gone"])).toBeUndefined();
     // The first call loads the run targets' parsers.
   }, 60_000);
+});
+
+describe("Django test modules without a reported file", () => {
+  const at = (path: string) => ({ path, resolve: "pythonModule" as const, test: ["ProductPagesTests", "test_detail"] });
+
+  it("resolves the full module and declaration, not a same-named file", async () => {
+    const source = "/p/website/shop/tests.py";
+    files[source] =
+      "from django.test import SimpleTestCase\n\nclass ProductPagesTests(SimpleTestCase):\n    def test_detail(self):\n        pass";
+    files["/p/other/tests.py"] = files[source]!;
+    files["/p/other/shop/tests.py"] = files[source]!;
+    try {
+      expect(await resolveTarget(at("shop.tests"), "/p/website")).toBe(source);
+      expect(await declarationLine(source, at("shop.tests").test, true)).toBe(4);
+      expect(await resolveTarget(at("shop.tests"), "/p")).toBeNull();
+      expect(await resolveTarget(at("missing.tests"), "/p/website")).toBeNull();
+    } finally {
+      delete files[source];
+      delete files["/p/other/tests.py"];
+      delete files["/p/other/shop/tests.py"];
+    }
+  });
+
+  it("finds the package module's __init__.py in a src layout", async () => {
+    const source = "/p/src/shop/tests/__init__.py";
+    files[source] = "class ProductPagesTests(SimpleTestCase):\n    def test_detail(self):\n        pass";
+    try {
+      expect(await resolveTarget(at("shop.tests"), "/p")).toBe(source);
+      expect(await declarationLine(source, at("shop.tests").test, true)).toBe(2);
+    } finally {
+      delete files[source];
+    }
+  });
 });
 
 describe("paths printed in a container", () => {
@@ -184,6 +221,7 @@ function moduleProject(dir: string, artifactId: string, dependsOn: string[] = []
     })),
     profiles: [],
     javaVersion: 8,
+    sourceEncoding: null,
     command: "mvn",
     options: [],
     env: {},

@@ -47,7 +47,8 @@ pub(crate) fn block_history(
         return Ok(BlockHistory { head_lines: None, head: None, revisions: Vec::new() });
     };
     let range = format!("-L{},{}:{rel}", start + 1, end + 1);
-    let args = ["log", "--no-color", "--no-ext-diff", "--no-textconv", FORMAT, &range, "HEAD"];
+    let [c, utf8] = cli::UTF8_LOG_OUTPUT;
+    let args = [c, utf8, "log", "--no-color", "--no-ext-diff", "--no-textconv", FORMAT, &range, "HEAD"];
     let out = cli::run_cancellable(r.root(), &args, cancel)?;
     // The newest row's block can't stand in for HEAD's: a merge row has none.
     // Normalise line endings so HEAD's block matches the editor and `line_hunks`.
@@ -119,8 +120,8 @@ fn anchor_range(rel: &str, anchor: &BlockHistoryAnchor) -> String {
 }
 
 fn log_args<'a>(options: &[&'a str], ranges: &'a [String], commit: &'a str) -> Vec<&'a str> {
-    let mut args =
-        vec!["log", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", FORMAT];
+    let mut args = cli::UTF8_LOG_OUTPUT.to_vec();
+    args.extend(["log", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", FORMAT]);
     args.extend_from_slice(options);
     args.extend(ranges.iter().map(String::as_str));
     args.push(commit);

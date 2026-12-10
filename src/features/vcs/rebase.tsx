@@ -321,8 +321,8 @@ async function rewordRange(target: Commit): Promise<RewriteRange | null> {
     };
     if (await rangeTouchesUpstream(branch, range, repo)) {
       const ok = await confirmDialog({
-        title: "Edit commit message",
-        message: pushedWarning("Edit commit message", branch),
+        title: "Edit Commit Message",
+        message: pushedWarning("Edit Commit Message", branch),
         okLabel: "Continue",
         danger: true,
       });

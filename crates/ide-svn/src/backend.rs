@@ -475,6 +475,7 @@ impl WorkingCopy {
                 if parents.contains(path) && !own_change(e) && !e.copied && !gone.contains(&path) {
                     return None;
                 }
+                let dir = path.is_dir() || gone.contains(&path) || parents.contains(path);
                 let path = PathBuf::from(&e.path);
                 Some(FileStatus {
                     rel_path: self.rel(&path),
@@ -482,6 +483,7 @@ impl WorkingCopy {
                     staged: None,
                     unstaged: Some(kind),
                     renamed_from: e.moved_from.as_deref().map(|from| self.rel(Path::new(from))),
+                    dir,
                 })
             })
             .collect())
@@ -1347,11 +1349,15 @@ impl Backend for WorkingCopy {
     }
 
     /// Update Project, Update File / Update Directory: `svn update` of the whole working copy
-    /// or of `paths`. Conflicts stay for the merge editor.
-    fn update(&self, paths: &[PathBuf], cancel: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<usize> {
-        let (revision, changed) = WorkingCopy::update_counted(self, paths, None, cancel)?;
-        output(format!("Updated to revision {revision}."));
-        Ok(changed)
+    /// or of `paths`, its output (the files it changed, the revision reached) sent to `output`.
+    /// Conflicts stay for the merge editor.
+    fn update(
+        &self,
+        paths: &[PathBuf],
+        cancel: &CancellationToken,
+        output: &dyn Fn(String),
+    ) -> IdeResult<ide_vcs::UpdateSummary> {
+        WorkingCopy::update_reporting(self, paths, None, cancel, output).map(|(_, summary)| summary)
     }
 
     fn branches(&self) -> IdeResult<Vec<Branch>> {

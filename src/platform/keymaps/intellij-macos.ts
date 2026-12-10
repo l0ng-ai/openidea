@@ -324,6 +324,7 @@ export const intellijMacos: Record<string, string[]> = {
   "toolwindow.terminal": ["Alt+F12"],
   "toolwindow.hideAll": ["Meta+Shift+F12"],
   "toolwindow.maximize": ["Meta+Shift+'"],
+  "window.maximizeActiveView": [],
   "toolwindow.resizeLeft": ["Ctrl+Alt+Left"],
   "toolwindow.resizeRight": ["Ctrl+Alt+Right"],
   "toolwindow.resizeUp": ["Ctrl+Alt+Up"],
@@ -409,6 +410,7 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.commitAndPush": ["Meta+Alt+K"],
   "vcs.toggleAmend": ["Ctrl+Alt+M"],
   "vcs.showMessageHistory": ["Ctrl+M"],
+  "vcs.reformatCommitMessage": ["Meta+Alt+L"],
   "vcs.update": ["Meta+T"],
   "vcs.rollback": ["Meta+Alt+Z"],
   "vcs.addToVcs": ["Meta+Alt+A"],
@@ -480,6 +482,8 @@ export const intellijMacos: Record<string, string[]> = {
   "image.actualSize": ["Meta+/"],
   "image.fitToWindow": [],
   "image.toggleChessboard": [],
+  "image.copyImage": [],
+  "image.showColorPicker": [],
   "markdown.editorOnly": [],
   "markdown.editorAndPreview": [],
   "markdown.previewOnly": [],
@@ -538,6 +542,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Pull Requests tool window (Create in its title bar, Refresh per tab) and the review's viewed toggle.
   "github.createPullRequest": ["Meta+N"],
   "github.refresh": ["Meta+R"],
+  "github.issue.refresh": ["Meta+R"],
   "github.pullRequest.refresh": ["Meta+R"],
   "github.pullRequest.timeline.refresh": ["Meta+R"],
   // Git Log / File History (IDEA's Vcs.Log.Refresh takes Refresh's shortcut).

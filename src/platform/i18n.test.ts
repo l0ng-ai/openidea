@@ -190,6 +190,26 @@ describe("t / locales", () => {
     ).toBe("语言服务器无法重命名此符号（Ruby 语言）；仅重命名插件索引的名称会导致重命名不完整");
   });
 
+  it("matches a count placeholder only with a number", async () => {
+    await setLocale("zh");
+    expect(txTemplate("12 found")).toBe("找到 12 项");
+    expect(txTemplate("Nothing like this found")).toBe("Nothing like this found");
+    expect(txTemplate("No implementations found")).toBe("未找到实现");
+  });
+
+  it("keeps known text a locale lacks in English rather than matching it with a template", async () => {
+    await setLocale("zh-TW");
+    const rearrange = "Nothing to rearrange: members are in order, or moving them could change the class";
+    expect(txTemplate(rearrange)).toBe(rearrange);
+    expect(txTemplate("Nothing to put in a gist")).toBe("Nothing to put in a gist");
+    // Also when a `tx` tag has built the same text.
+    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit失敗");
+    expect(txTemplate("Amend commit failed")).toBe("Amend commit failed");
+    expect(tx("Amend commit failed")).toBe("Amend commit failed");
+    // Text built at runtime still matches templates.
+    expect(txTemplate("ruff is not installed")).toBe(tx`${"ruff"} is not installed`);
+  });
+
   it("translates text built by the tx tag, again after the locale changes", async () => {
     await setLocale("en");
     const name = "orders";
@@ -284,8 +304,12 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    // The feature name, as the agents call it.
+    "Swarm",
     "SCREAMING_SNAKE_CASE",
     "camelCase",
+    // Microsoft's product name, the .NET project menu's EF Core submenu.
+    "Entity Framework Core",
     // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
     // The placeholder of an Xcode run configuration's project or workspace field.
@@ -297,10 +321,12 @@ describe("catalogs", () => {
     "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
+    "Visual Studio",
     // The version control system's name, and a property name as a field's placeholder.
     "Subversion",
     "svn:ignore",
     "Flutter DevTools",
+    "openidea-pair:…",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -343,6 +369,8 @@ describe("catalogs", () => {
     "Go",
     "Rust",
     "Kotlin",
+    "Groovy",
+    "Hibernate",
     "Swift",
     "Claude Code",
     "GitHub Copilot",
@@ -364,6 +392,7 @@ describe("catalogs", () => {
     // Python profilers (Settings › Python › Profiler).
     "cProfile",
     "py-spy",
+    "yappi",
     // Python unittest: the runner's name and a dotted module placeholder.
     "unittest",
     "tests.test_models",

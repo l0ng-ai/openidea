@@ -15,6 +15,7 @@ import { executeAction, registerAction } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { editCommand } from "../../app/appActions";
 import { _handleEx, applyRcCommands, vimExtension } from "../engine";
+import { closeVimActionList, useVimActionList } from "../ActionList";
 import { activate } from "../index";
 import { useVimMode } from "../mode";
 import { parseVimrc } from "../rc";
@@ -134,6 +135,24 @@ describe("Vim engine", () => {
     await tick();
     expect(ran).toEqual(["navigate.declaration", "code.reformat"]);
     view.destroy();
+  });
+
+  it(":actionlist and :actionl open the action list dialog with the optional pattern", async () => {
+    closeVimActionList();
+    const view = makeView();
+    try {
+      _handleEx(view, "actionlist git merge");
+      await tick();
+      expect(useVimActionList.getState()).toMatchObject({ open: true, query: "git merge" });
+
+      closeVimActionList();
+      _handleEx(view, "actionl");
+      await tick();
+      expect(useVimActionList.getState()).toMatchObject({ open: true, query: "" });
+    } finally {
+      closeVimActionList();
+      view.destroy();
+    }
   });
 
   it(":w saves, :q closes the tab, :wq does both", async () => {
@@ -260,6 +279,57 @@ describe("Vim engine", () => {
     expect(cm.state.vim?.insertMode).toBe(true);
     expect(view.state.doc.toString()).toBe("<Esc>|\\one two\nthree");
     view.destroy();
+  });
+
+  it.each([
+    ["gd", "navigate.declaration"],
+    ["gi", "navigate.implementation"],
+  ])("ends the command after an <Action> mapping (%s)", async (lhs, id) => {
+    const d = registerAction({ id, title: id, run: () => void ran.push(id) });
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands(
+      parseVimrc(`nnoremap gd <Action>(GotoDeclaration)\nnnoremap gi <Action>(GotoImplementation)`).commands,
+    );
+    // Through keydown: the view plugin, not Vim.handleKey, keeps the typed keys in `status`.
+    const press = (key: string) =>
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    press(lhs[0]!);
+    await tick();
+    // `g` alone is only a prefix of the mapping.
+    expect(ran).toEqual([]);
+    press(lhs[1]!);
+    await tick();
+    expect(ran).toEqual([id]);
+    // A leftover status draws the half-height pending cursor until the next command.
+    expect(cm.state.vim!.status).toBe("");
+    expect(cm.state.vim!.inputState.keyBuffer).toEqual([]);
+    expect(cm.state.vim!.insertMode).toBe(false);
+    applyRcCommands([]);
+    view.destroy();
+    d();
+  });
+
+  it.each(["nmap", "nnoremap", "map"])("runs an <Action> mapping made at the : prompt (%s)", async (cmd) => {
+    const d = registerAction({
+      id: "navigate.declaration",
+      title: "x",
+      run: () => void ran.push("navigate.declaration"),
+    });
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands([]);
+    const before = view.state.doc.toString();
+    _handleEx(view, `${cmd} X <Action>(GotoDeclaration)`);
+    Vim.handleKey(cm as never, "X", "user");
+    await tick();
+    expect(ran).toEqual(["navigate.declaration"]);
+    // Before: the right-hand side was replayed as keys, typing into the document.
+    expect(view.state.doc.toString()).toBe(before);
+    expect(cm.state.vim!.insertMode).toBe(false);
+    applyRcCommands([]);
+    view.destroy();
+    d();
   });
 
   it.each([

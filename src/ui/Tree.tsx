@@ -6,6 +6,7 @@
  * PageUp/PageDown close it and act as usual); `speedSearchMode="filter"` hides
  * rows that neither match nor contain a match.
  */
+import { useFormFactor } from "@/platform/formFactor";
 import {
   useCallback,
   useEffect,
@@ -113,6 +114,8 @@ export interface TreeProps<T> {
   /** Custom row content (after the chevron). Defaults to icon + highlighted label + `getDetail`. */
   renderNode?: (node: T, state: TreeRowState) => ReactNode;
   getIcon?: (node: T, expanded: boolean) => IconName | (string & {}) | undefined;
+  /** Drawn in the icon's place instead of `getIcon`'s icon; `undefined` keeps the icon. */
+  renderIcon?: (node: T) => ReactNode;
   /** Muted trailing detail (e.g. a path next to the project root); may include styled content. */
   getDetail?: (node: T) => ReactNode;
   /** Native tooltip and accessible description for a row. */
@@ -164,6 +167,8 @@ export interface TreeProps<T> {
   /** CSS colour the row background is tinted with (File Colors). */
   rowTint?: (node: T) => string | undefined;
   "aria-label"?: string;
+  /** The window's or dialog's initial focus (`[data-autofocus]`). */
+  autoFocus?: boolean;
   handleRef?: Ref<TreeHandle>;
   /** Context key set while the tree itself has keyboard focus. */
   focusContext?: string;
@@ -177,6 +182,8 @@ export interface TreeProps<T> {
   /** Rows can be dragged to other components: what dragging `nodes` (the pressed row, or the
    *  selection containing it) carries, or null when they can't be dragged. */
   getDragData?: (nodes: T[]) => DragData | null;
+  /** Optional OS drag handoff when a row drag leaves the window viewport; returns true when started. */
+  onDragOut?: (nodes: T[]) => boolean;
 }
 
 /** Remember intrinsic widths by identity, including rows outside the virtual window. */
@@ -315,6 +322,7 @@ export function Tree<T>(props: TreeProps<T>) {
     showLoadingRow,
     renderNode,
     getIcon,
+    renderIcon,
     getDetail,
     getColor,
     multiSelect = true,
@@ -651,6 +659,7 @@ export function Tree<T>(props: TreeProps<T>) {
     return -1;
   };
 
+  const touch = useFormFactor((s) => s.touch);
   const activate = (row: Row<T>, e: KeyboardEvent | MouseEvent) => {
     if (row.loading) return;
     const activates = typeof activateExpandable === "function" ? activateExpandable(row.node) : activateExpandable;
@@ -869,6 +878,7 @@ export function Tree<T>(props: TreeProps<T>) {
         ref={scrollRef}
         role="tree"
         aria-label={given(props["aria-label"])}
+        data-autofocus={props.autoFocus ? "" : undefined}
         aria-multiselectable={multiSelect || undefined}
         aria-activedescendant={
           leadRow && !leadRow.loading && virtualizer.getVirtualItems().some((v) => v.index === leadIndex)
@@ -939,6 +949,7 @@ export function Tree<T>(props: TreeProps<T>) {
               matches,
             };
             const icon = getIcon?.(row.node, row.expanded);
+            const customIcon = renderIcon?.(row.node);
             const detail = getDetail?.(row.node);
             const color = getColor?.(row.node);
             const tint = rowTint?.(row.node);
@@ -977,7 +988,11 @@ export function Tree<T>(props: TreeProps<T>) {
                             ? rows.filter((r) => selected.has(r.key)).map((r) => r.node)
                             : [row.node];
                           const data = props.getDragData!(nodes);
-                          if (data) startPointerDrag(e, e.currentTarget, data, { always: true });
+                          if (data)
+                            startPointerDrag(e, e.currentTarget, data, {
+                              always: true,
+                              onLeaveWindow: props.onDragOut ? () => props.onDragOut!(nodes) : undefined,
+                            });
                         }
                       : undefined
                 }
@@ -985,6 +1000,15 @@ export function Tree<T>(props: TreeProps<T>) {
                 onDoubleClick={(e) => {
                   if (!props.reorder || !reordering.suppressActivation.current) activate(row, e);
                 }}
+                // A finger opens with one tap (a folder opens or closes); the chevron toggles on its own.
+                onClick={
+                  touch
+                    ? (e) => {
+                        if ((e.target as Element).closest("[data-tree-toggle]")) return;
+                        activate(row, e);
+                      }
+                    : undefined
+                }
               >
                 <span
                   className={styles.chevron}
@@ -1004,7 +1028,9 @@ export function Tree<T>(props: TreeProps<T>) {
                   renderNode(row.node, state)
                 ) : (
                   <>
-                    {icon && <Icon name={icon} size={16} className={styles.icon} />}
+                    {customIcon !== undefined
+                      ? customIcon
+                      : icon && <Icon name={icon} size={16} className={styles.icon} />}
                     <HighlightedText
                       className={styles.label}
                       style={color ? { color } : undefined}

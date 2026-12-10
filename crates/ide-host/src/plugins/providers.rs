@@ -59,7 +59,11 @@ pub enum ProviderKind {
     HoverActions,
     Injections,
     SyntaxDecorations,
+    Rename,
 }
+
+/// One plugin's rename answer: text edits per file.
+pub type RenameEdits = Vec<(std::path::PathBuf, Vec<ide_core::TextEdit>)>;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,6 +122,29 @@ impl Providers {
             for language in languages {
                 if !out.contains(language) {
                     out.push(language.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Each plugin's languages declared for `kind`, in declaration order.
+    fn languages_by_plugin(&self, kind: ProviderKind) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for (_, plugin, kinds, languages) in self.items.read().iter() {
+            if !kinds.contains(&kind) {
+                continue;
+            }
+            let at = match out.iter().position(|(id, _)| id == plugin) {
+                Some(at) => at,
+                None => {
+                    out.push((plugin.clone(), Vec::new()));
+                    out.len() - 1
+                }
+            };
+            for language in languages {
+                if !out[at].1.contains(language) {
+                    out[at].1.push(language.clone());
                 }
             }
         }
@@ -239,6 +266,9 @@ impl ExtensionPoint for ProvidersPoint {
         if d.kinds.contains(&ProviderKind::HoverActions) {
             pkg.manifest.needs_api("contributes.providers: hover-actions", 14)?;
         }
+        if d.kinds.contains(&ProviderKind::Rename) {
+            pkg.manifest.needs_api("contributes.providers: rename", 21)?;
+        }
         for l in &d.languages {
             if l != "*"
                 && (l.is_empty()
@@ -294,13 +324,18 @@ use std::collections::BTreeSet;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
+fn usable_provider(p: &LoadedPlugin) -> bool {
+    let m = p.meta.lock();
+    matches!(m.status, PluginStatus::Active | PluginStatus::Inactive) && m.pending.is_empty()
+}
+
 /// What the plugins answered for completion in the editor.
 #[derive(Debug, Default)]
 pub(crate) struct EditorCompletion {
     /// Some plugin completes in the document, so an empty answer still asks again on typing.
     pub covered: bool,
-    /// Items with the id of the plugin that gave them.
-    pub items: Vec<(String, CompletionItem)>,
+    /// Items with the id of the plugin that gave them and optional resolve token (API 1.21).
+    pub items: Vec<(String, CompletionItem, Option<String>)>,
     /// Plugins that marked their items incomplete (API 1.16 `completion-list-provider`).
     pub incomplete: BTreeSet<String>,
 }
@@ -335,11 +370,27 @@ impl PluginHost {
             .plugins_for(kind, language)
             .into_iter()
             .filter_map(|id| self.get(&id).ok())
-            .filter(|p| {
-                let m = p.meta.lock();
-                matches!(m.status, PluginStatus::Active | PluginStatus::Inactive) && m.pending.is_empty()
-            })
+            .filter(|p| usable_provider(p))
             .collect()
+    }
+
+    /// The languages a usable plugin declares for `line-markers` along with `language` (`"*"` for
+    /// every language), without loading any plugin: a saved file of `language` can change the
+    /// markers of the files of these languages.
+    pub fn line_marker_languages_with(&self, language: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (id, languages) in self.providers.languages_by_plugin(ProviderKind::LineMarkers) {
+            let covers = languages.iter().any(|l| l == "*" || l == language);
+            if !covers || !self.get(&id).is_ok_and(|p| usable_provider(&p)) {
+                continue;
+            }
+            for l in languages {
+                if !out.contains(&l) {
+                    out.push(l);
+                }
+            }
+        }
+        out
     }
 
     /// Edit-path calls (soft / hard deadline) to every usable plugin that
@@ -380,18 +431,41 @@ impl PluginHost {
         keep: impl Fn(&str) -> bool,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
-        let plugins = self
-            .provider_plugins(kind, &doc.language)
+        self.edit_calls_plugins(self.document_plugins(kind, doc, keep), f)
+    }
+    /// [`Self::document_calls`], plus the ids of the plugins whose call was dropped as late.
+    pub(super) fn document_calls_late<R: Send + 'static>(
+        &self,
+        kind: ProviderKind,
+        doc: &ProviderDocument,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
+        self.edit_calls_plugins_late(self.document_plugins(kind, doc, |_| true), f)
+    }
+    fn document_plugins(
+        &self,
+        kind: ProviderKind,
+        doc: &ProviderDocument,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<Arc<LoadedPlugin>> {
+        self.provider_plugins(kind, &doc.language)
             .into_iter()
             .filter(|p| p.dev_root.as_ref().is_none_or(|r| doc.path.starts_with(r)) && keep(p.id()))
-            .collect();
-        self.edit_calls_plugins(plugins, f)
+            .collect()
     }
     fn edit_calls_plugins<R: Send + 'static>(
         &self,
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        self.edit_calls_plugins_late(plugins, f).0
+    }
+    /// [`Self::edit_calls_plugins`], plus the ids of the plugins whose call was dropped as late.
+    fn edit_calls_plugins_late<R: Send + 'static>(
+        &self,
+        plugins: Vec<Arc<LoadedPlugin>>,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
         let (soft, hard) = (self.limits.edit_soft, self.limits.edit_hard);
         let queued: Vec<_> = plugins
             .into_iter()
@@ -406,13 +480,18 @@ impl PluginHost {
                 Some((plugin, actor, started, call))
             })
             .collect();
-        queued
+        let mut late = Vec::new();
+        let answers = queued
             .into_iter()
             .filter_map(|(plugin, actor, started, call)| {
                 let result = call.and_then(Pending::wait);
+                if matches!(result, Err(ActorError::SoftTimeout)) {
+                    late.push(plugin.id().to_owned());
+                }
                 self.finish_provider_call(&plugin, &actor, started, result).map(|r| (plugin, r))
             })
-            .collect()
+            .collect();
+        (answers, late)
     }
 
     fn edit_calls_cancellable<R: Send + 'static>(
@@ -492,7 +571,11 @@ impl PluginHost {
         at: ide_core::Pos,
         trigger: Option<&str>,
     ) -> Vec<(String, CompletionItem)> {
-        self.provide_completion_for_editor(doc, at, trigger, None).items
+        self.provide_completion_for_editor(doc, at, trigger, None)
+            .items
+            .into_iter()
+            .map(|(plugin, item, _)| (plugin, item))
+            .collect()
     }
 
     /// Completion from the plugins for the editor; with `only`, from those plugins alone (the ones
@@ -518,22 +601,37 @@ impl PluginHost {
                 ProviderKind::Completion,
                 &doc,
                 |id| only.is_none_or(|ids| ids.contains(id)),
-                move |rt, timeout| rt.provide_completion_list(&d, at, t.as_deref(), timeout),
+                move |rt, timeout| rt.provide_completion_resolve_list(&d, at, t.as_deref(), timeout),
             );
-            for (p, (list, more)) in answers {
-                if more {
+            for (p, list) in answers {
+                if list.incomplete {
                     incomplete.insert(p.id().to_owned());
                 }
-                items.extend(list.into_iter().filter_map(|mut i| {
-                    if i.replace.is_some_and(|r| !bounds.contains(r)) {
+                items.extend(list.items.into_iter().filter_map(|mut entry| {
+                    if entry.item.replace.is_some_and(|r| !bounds.contains(r)) {
                         return None;
                     }
-                    i.additional_edits.retain(|e| bounds.contains(e.range));
-                    Some((p.id().to_owned(), i))
+                    entry.item.additional_edits.retain(|e| bounds.contains(e.range));
+                    Some((p.id().to_owned(), entry.item, entry.data))
                 }));
             }
         }
         EditorCompletion { covered, items, incomplete }
+    }
+
+    /// Resolves details/edits of a completion item `plugin_id` returned with `data` (API 1.21).
+    pub fn resolve_completion_item(
+        &self,
+        plugin_id: &str,
+        doc: &ProviderDocument,
+        item_ref: ide_plugin::PluginCompletionItemRef,
+        invocation: ide_plugin::Invocation,
+    ) -> ide_core::IdeResult<CompletionItem> {
+        let d = Arc::new(doc.clone());
+        let timeout = self.limits.timeout;
+        self.code_call(plugin_id, invocation, "resolving the completion item", move |rt, inv| {
+            rt.resolve_completion_item(&d, &item_ref, inv, timeout)
+        })
     }
 
     pub fn provide_code_actions(
@@ -582,14 +680,73 @@ impl PluginHost {
         .collect()
     }
 
-    pub fn provide_line_markers(&self, doc: &ProviderDocument) -> Vec<(String, LineMarker)> {
+    pub fn provide_prepare_rename(
+        &self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        invocation: ide_plugin::Invocation,
+    ) -> Vec<(String, ide_plugin::PrepareRenameResult)> {
         let d = Arc::new(doc.clone());
-        self.edit_calls(ProviderKind::LineMarkers, &doc.language, move |rt, timeout| {
-            rt.provide_line_markers(&d, timeout)
+        self.edit_calls(ProviderKind::Rename, &doc.language, move |rt, timeout| {
+            rt.provide_prepare_rename(&d, at, invocation.clone(), timeout)
         })
         .into_iter()
-        .flat_map(|(p, markers)| markers.into_iter().map(move |m| (p.id().to_owned(), m)))
+        .filter_map(|(p, res)| res.map(|r| (p.id().to_owned(), r)))
         .collect()
+    }
+
+    pub fn provide_rename(
+        &self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: &str,
+        invocation: ide_plugin::Invocation,
+        cancel: &CancellationToken,
+    ) -> Vec<(String, RenameEdits)> {
+        let d = Arc::new(doc.clone());
+        let new_name = new_name.to_owned();
+        std::thread::scope(|scope| {
+            let calls: Vec<_> = self
+                .provider_plugins(ProviderKind::Rename, &doc.language)
+                .into_iter()
+                .map(|plugin| {
+                    let d = d.clone();
+                    let new_name = new_name.clone();
+                    let invocation = invocation.clone();
+                    scope.spawn(move || {
+                        if cancel.is_cancelled() {
+                            return None;
+                        }
+                        let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
+                        if activated {
+                            self.changed();
+                        }
+                        let started = Instant::now();
+                        let timeout = self.limits.timeout;
+                        let result = actor.call_cancellable(cancel, CANCEL_GRACE, move |rt| {
+                            rt.provide_rename(&d, at, &new_name, invocation, timeout)
+                        });
+                        let files = self.finish_provider_call(&plugin, &actor, started, result)?;
+                        (!cancel.is_cancelled()).then_some((plugin.id().to_owned(), files))
+                    })
+                })
+                .collect();
+            calls.into_iter().filter_map(|call| call.join().ok().flatten()).collect()
+        })
+    }
+
+    /// The markers by plugin id, and the ids of the plugins too late to answer: they gave no
+    /// answer, not "no markers".
+    pub fn provide_line_markers(&self, doc: &ProviderDocument) -> (Vec<(String, LineMarker)>, Vec<String>) {
+        let d = Arc::new(doc.clone());
+        let plugins = self.provider_plugins(ProviderKind::LineMarkers, &doc.language);
+        let (answers, late) =
+            self.edit_calls_plugins_late(plugins, move |rt, timeout| rt.provide_line_markers(&d, timeout));
+        let markers = answers
+            .into_iter()
+            .flat_map(|(p, markers)| markers.into_iter().map(move |m| (p.id().to_owned(), m)))
+            .collect();
+        (markers, late)
     }
 
     pub fn provide_semantic_tokens(&self, doc: &ProviderDocument) -> Vec<SemanticToken> {
@@ -823,5 +980,17 @@ mod tests {
         assert!(providers.diagnostic_generations("text").is_empty());
         let _reloaded = declare("plugin-0", ProviderKind::Diagnostics, "text");
         assert_ne!(providers.diagnostic_generations("text")["plugin-0"], after["plugin-0"]);
+    }
+
+    #[test]
+    fn rename_provider_requires_api21() {
+        use ide_extension::{Manifest, Package};
+        let point = ProvidersPoint::new(Arc::new(Providers::default()));
+        for (api, valid) in [("^1.20", false), ("^1.21", true)] {
+            let source = format!("id='p'\nname='P'\nversion='1.0.0'\nwasm='p.wasm'\nengines.openidea='{api}'");
+            let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+            let decl = toml::from_str("kinds=['rename']\nlanguages=['xml']").unwrap();
+            assert_eq!(point.prepare(&pkg, decl).is_ok(), valid, "{api}");
+        }
     }
 }

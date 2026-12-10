@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { history, redo, undo } from "@codemirror/commands";
+import { history, isolateHistory, redo, undo } from "@codemirror/commands";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
 import { linkedTags } from "./linkedTags";
@@ -347,16 +347,13 @@ describe("linked html tags", () => {
       expect(v.state.doc.toString()).toBe("const a = <divx><div></div></divx>;");
     });
 
-    it("leaves fragments, self-closing tags and attributes alone", () => {
+    it("leaves self-closing tags and attributes alone", () => {
       const v = tsx("const a = <Foo| />;");
       type(v, "x");
       expect(v.state.doc.toString()).toBe("const a = <Foox />;");
       const w = tsx("const a = <div |>x</div>;");
       type(w, "a");
       expect(w.state.doc.toString()).toBe("const a = <div a>x</div>;");
-      const f = tsx("const a = <|>x</>;");
-      type(f, "p");
-      expect(f.state.doc.toString()).toBe("const a = <p>x</>;");
     });
 
     it("leaves the other tag alone while a tag is backspaced away", () => {
@@ -390,7 +387,6 @@ describe("linked html tags", () => {
           prefsExtension({
             prefs: validateEditorExtras({ smartKeys }),
             path: "",
-            softWrap: false,
             showWhitespace: false,
             hardWrapAt: 120,
             readOnly: false,
@@ -422,7 +418,6 @@ describe("linked html tags", () => {
             prefsExtension({
               prefs: validateEditorExtras({ smartKeys: {} }),
               path: "",
-              softWrap: false,
               showWhitespace: false,
               hardWrapAt: 120,
               readOnly: false,
@@ -447,5 +442,312 @@ describe("linked html tags", () => {
       type(v, "s");
       expect(v.state.doc.toString()).toBe("<divs></div>");
     });
+  });
+});
+
+describe("JSX fragment to element", () => {
+  const run = (doc: string, text: string | string[]) => {
+    let state = EditorState.create({
+      doc: doc.replace("|", ""),
+      selection: { anchor: doc.indexOf("|") },
+      extensions: [javascript({ jsx: true, typescript: true }), linkedTags],
+    });
+    for (const ch of text) state = state.update(state.replaceSelection(ch), { userEvent: "input.type" }).state;
+    return state.doc.toString();
+  };
+
+  it.each(["<div><|></></div>", "<div><></|></div>"])("names a direct child fragment from either side in %s", (doc) => {
+    expect(run(doc, "X")).toBe("<div><X></X></div>");
+  });
+
+  it("links a dot inserted before a hyphenated member suffix", () => {
+    expect(run("<Fo|omy-comp></Foomy-comp>", ".")).toBe("<Fo.omy-comp></Fo.omy-comp>");
+  });
+
+  it.each(["<|></>", "<></|>"])("names %s on the first edit in a large TSX document", (fragment) => {
+    const children = "<span>text</span>\n".repeat(5000);
+    expect(run(`<main>${fragment}\n${children}</main>`, "X")).toBe(`<main><X></X>\n${children}</main>`);
+  });
+
+  it.each([
+    ['<main className="page">', "</main>", "<X></X>"],
+    ["<main>\n  ", "</main>", "<X></X>"],
+    ["<main>", "</section>", "<X></>"],
+  ])("checks the distant closing tag of %s on the first edit", (start, end, pair) => {
+    const rest = "\n" + "<span>text</span>\n".repeat(5000) + end;
+    expect(run(start + "<|></>" + rest, "X")).toBe(start + pair + rest);
+  });
+
+  it.each(["<|></>", "<></|>"])("links a hyphenated member name typed or pasted in %s", (doc) => {
+    expect(run(doc, ["Foo.my-comp"])).toBe("<Foo.my-comp></Foo.my-comp>");
+    expect(run(doc, "Foo.my-comp")).toBe("<Foo.my-comp></Foo.my-comp>");
+    expect(run(doc, ["my-comp.Sub"])).toBe("<my-comp.Sub></my-comp.Sub>");
+  });
+
+  it.each(["{a}, {b}", "({a})", "{name}: {role}", "{a}, <b/>", "({a}, {b})", "<b/>, {a}", "<b/>, <i/>"])(
+    "links both ends around JSX expressions in %s",
+    (body) => {
+      for (const doc of [`<|>${body}</>`, `<>${body}</|>`]) {
+        expect(run(doc, "span")).toBe(`<span>${body}</span>`);
+      }
+    },
+  );
+
+  it.each([
+    ["<UI|></UI>", ".Button", "<UI.Button></UI.Button>"],
+    ["<svg|></svg>", ":path", "<svg:path></svg:path>"],
+  ])("links a qualified name typed character by character in %s", (doc, suffix, expected) => {
+    expect(run(doc, suffix)).toBe(expected);
+  });
+
+  it("names the closing tag while the opening one is typed", () => {
+    expect(run("const a = <|></>;", "Text")).toBe("const a = <Text></Text>;");
+    expect(run("const a = <|>x</>;", "p")).toBe("const a = <p>x</p>;");
+    expect(run("const a = (\n  <|>\n    x\n  </>\n);", "View style={s.a}")).toBe(
+      "const a = (\n  <View style={s.a}>\n    x\n  </View>\n);",
+    );
+  });
+
+  it.each([" style={s.a}", "\n  style={s.a}", " {...props}", "{...props}", ' className="x"'])(
+    "remembers the pair when its names are deleted with props %s",
+    (props) => {
+      for (const closing of [false, true]) {
+        const doc = `const a = <Foo${props}>x</Foo>;`;
+        let state = EditorState.create({ doc, extensions: [javascript({ jsx: true, typescript: true }), linkedTags] });
+        const from = closing ? doc.lastIndexOf("Foo") : doc.indexOf("Foo");
+        state = state.update({ changes: { from, to: from + 3 } }).state;
+        expect(state.doc.toString()).toBe(doc.replaceAll("Foo", ""));
+        const at = closing ? state.doc.toString().indexOf("</") + 2 : doc.indexOf("<") + 1;
+        state = state.update({ selection: { anchor: at } }).state;
+        state = state.update(state.replaceSelection("Bar")).state;
+        expect(state.doc.toString()).toBe(doc.replaceAll("Foo", "Bar"));
+      }
+    },
+  );
+
+  it("keeps edits local in an already unnamed tag with props", () => {
+    expect(run("const a = <| style={s.a}>x</>;", "Pre")).toBe("const a = <Pre style={s.a}>x</>;");
+    expect(run("const a = <{...props}>x</|>;", "Bar")).toBe("const a = <{...props}>x</Bar>;");
+  });
+
+  it.each([
+    "<Card header={<|>Title</>} />",
+    "const result = x === <|></>;",
+    "<div>{/* header */}<main><|></></main></div>",
+    "<|>{/* note */}<p /></>",
+  ])("links an intact pair in %s", (doc) => {
+    expect(run(doc, "p")).toBe(doc.replace("<|>", "<p>").replace("</>", "</p>"));
+  });
+
+  it("keeps the saved opening range attached to its delimiter after a prefix insertion", () => {
+    const initial = EditorState.create({ doc: "<Foo x>x</Foo>", extensions: [javascript({ jsx: true }), linkedTags] });
+    const prefix = "const a = ";
+    const deleted = initial.update({
+      changes: [
+        { from: 0, insert: prefix },
+        { from: 1, to: 4 },
+        { from: 10, to: 13 },
+      ],
+    }).state;
+    const at = deleted.doc.toString().lastIndexOf(">");
+    const restored = deleted.update({
+      changes: [
+        { from: 1, insert: "!" },
+        { from: at, insert: "Bar" },
+      ],
+    });
+    expect(restored.newDoc.toString()).toBe("c!onst a = <Bar x>x</Bar>");
+  });
+
+  it("restores a deleted pair while typing and across undo and redo", () => {
+    const v = makeWith([javascript({ jsx: true }), linkedTags, history()], "<Foo| x></Foo>");
+    for (let i = 0; i < 3; i++) backspace(v);
+    expect(show(v)).toBe("<| x></>");
+    v.dispatch({ annotations: isolateHistory.of("after") });
+    for (const ch of "Bar") type(v, ch);
+    expect(show(v)).toBe("<Bar| x></Bar>");
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("<| x></>");
+    expect(redo(v)).toBe(true);
+    expect(show(v)).toBe("<Bar| x></Bar>");
+  });
+
+  it("clears remembered positions on an intervening document edit", () => {
+    const v = makeWith([javascript({ jsx: true }), linkedTags], "<A| x></A>");
+    backspace(v);
+    v.dispatch({ changes: { from: v.state.doc.length, insert: ";" } });
+    type(v, "B");
+    expect(show(v)).toBe("<B| x></>;");
+  });
+
+  it.each([
+    ["<|></>", "<p|></p>"],
+    ["<></|>", "<p></p|>"],
+    ["<|></|>", "<p|></p|>"],
+  ])("preserves caret positions and history for %s", (doc, expected) => {
+    const v = makeWith(
+      [javascript({ jsx: true }), linkedTags, history(), EditorState.allowMultipleSelections.of(true)],
+      doc,
+    );
+    type(v, "p");
+    expect(show(v)).toBe(expected);
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe(doc);
+    expect(redo(v)).toBe(true);
+    expect(show(v)).toBe(expected);
+  });
+
+  it("replays a one-sided deletion without mirroring history", () => {
+    const v = makeWith([javascript({ jsx: true }), linkedTags, history()], "<[div]></>");
+    backspace(v);
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("<[div]></>");
+    expect(redo(v)).toBe(true);
+    expect(show(v)).toBe("<|></>");
+  });
+
+  it("restores both nested pairs after multicursor deletion", () => {
+    const v = makeWith(
+      [javascript({ jsx: true }), linkedTags, EditorState.allowMultipleSelections.of(true)],
+      "<div><A| x><B| y></B></A></div>",
+    );
+    backspace(v);
+    type(v, "C");
+    expect(show(v)).toBe("<div><C| x><C| y></C></C></div>");
+  });
+
+  it("keeps naming local when another edit removes the opening delimiter", () => {
+    let state = EditorState.create({ doc: "<Foo x></Foo>", extensions: [javascript({ jsx: true }), linkedTags] });
+    state = state.update({ changes: { from: 1, to: 4 } }).state;
+    expect(state.doc.toString()).toBe("< x></>");
+    expect(
+      state
+        .update({
+          changes: [
+            { from: 1, insert: "Bar" },
+            { from: 3, to: 4 },
+          ],
+        })
+        .newDoc.toString(),
+    ).toBe("<Bar x</>");
+  });
+
+  it("keeps undo step lengths after an unmirrored paste and two deletions", () => {
+    const v = makeWith([javascript({ jsx: true }), linkedTags, history()], "<|></>");
+    type(v, "a ");
+    for (let i = 0; i < 2; i++) {
+      v.dispatch({ annotations: isolateHistory.of("after") });
+      backspace(v);
+    }
+    for (const expected of ["<a|></>", "<a |></>", "<|></>"]) {
+      expect(undo(v)).toBe(true);
+      expect(show(v)).toBe(expected);
+    }
+  });
+
+  it("names a fragment from its closing tag", () => {
+    expect(run("const a = <></|>;", "div")).toBe("const a = <div></div>;");
+  });
+
+  it("keeps the enclosing fragment intact while typing a child", () => {
+    expect(run("const a = <>\n  |\n</>;", "<div>")).toBe("const a = <>\n  <div>\n</>;");
+    expect(run("const a = <>\n  <| />\n</>;", "Bar")).toBe("const a = <>\n  <Bar />\n</>;");
+  });
+
+  it.each(["É", "svg:path", "UI.Button"])("mirrors the inserted JSX name %s", (name) => {
+    expect(run("const a = <|></>;", [name])).toBe(`const a = <${name}></${name}>;`);
+  });
+
+  it.each(["a:b.c", "a.b:c", "a:b:c"])("leaves the close alone for an invalid pasted name %s", (name) => {
+    expect(run("const a = <|></>;", [name])).toBe(`const a = <${name}></>;`);
+  });
+
+  it("leaves recovered JSX without an opening delimiter alone", () => {
+    expect(run("const a = <div/>\n<>|\n</>", "hello")).toBe("const a = <div/>\n<>hello\n</>");
+    expect(run("const a = <div/>\n<>\n</|>", "div")).toBe("const a = <div/>\n<>\n</div>");
+  });
+
+  it("preserves explicit edits to the closing fragment in the same transaction", () => {
+    const state = EditorState.create({ doc: "<></>", extensions: [javascript({ jsx: true }), linkedTags] });
+    const opening = { from: 1, insert: "A" };
+    expect(state.update({ changes: [opening, { from: 2, to: 3 }] }).newDoc.toString()).toBe("<A>/>");
+    expect(state.update({ changes: [opening, { from: 5, insert: ";" }] }).newDoc.toString()).toBe("<A></A>;");
+    expect(state.update({ changes: [opening, { from: 4, insert: "B" }] }).newDoc.toString()).toBe("<A></B>");
+    expect(state.update({ changes: [opening, { from: 2, to: 5 }] }).newDoc.toString()).toBe("<A>");
+  });
+
+  it.each([
+    "const a = cond ? <|><B/> : </>;",
+    "const a = `x${<|><B/>}`; const b = </>;",
+    "<div/>< a={x < y}><|></>",
+    '< a="x" b="<"><|></>',
+    '<div/>< disabled className="x"><|></>',
+    "<div>< /* c */ a><|></></ /* c */ b></div>",
+    "const a = (\n< onClick={() => {}}>\nhello\n{x}\n<|></>\n);",
+    "<section><><|></></div></section>",
+    "< onClick={() => {}}>{x}<|></>",
+    "f(<|>); g(</>);",
+    "const a = (cond && <|>); const b = (</>);",
+    "const a = cond ? <|> : </>;",
+    "f(<|>, </>);",
+    "const a = `x${<|>}`; const b = </>;",
+    "<section><><|></>< style={s.a}>x</></section>",
+    "<div/>< b={2}><|></>",
+    'const a = (\n  < className="x">\n    <|></>\n);',
+    '< className="x" id="y"><|></>',
+    "< onClick={() => {}}><|></>",
+    "<section><><|></></section>",
+    "<div {...fn(<|>)}>x</>",
+    "const a = (cond && <|>); const b = </>;",
+    "const a = [cond && <|>]; const b = </>;",
+    "const a = { k: <|> }; const b = </>;",
+    "<>< style={s.a}>x</|></>",
+    "<|>< style={s.a}>x</></>",
+    "<section>< style={s.a}><|></></section>",
+    '< className="x"><|></>',
+    "<Foo>{a && <|>}</></Foo>",
+    "<Foo>{a && <>}</|>",
+    "<div>{items.map(() => <|>)}</>",
+    "<>{cond && <|>}</>",
+    "<>{items.map(() => <|>)}</>",
+    "< style={s.a}><|></>",
+    "<>{cond && <>}</|>",
+  ])("keeps ambiguous nested edits local in %s", (doc) => {
+    expect(run(doc, "div")).toBe(doc.replace("|", "div"));
+  });
+
+  it.each(["function App() { return <|></>;", "const list = [<|></>,", "const a = (<|></>"])(
+    "links a complete pair in unfinished code %s",
+    (doc) => expect(run(doc, "p")).toBe(doc.replace("<|></>", "<p></p>")),
+  );
+
+  it.each([": label", ", x", "? x", ") text", ": {value}"])("keeps separator-led text local in %s", (content) => {
+    expect(run(`const el = <|>${content}</>;`, "p")).toBe(`const el = <p>${content}</>;`);
+  });
+
+  it.each([
+    "type P<\n T = string,\n> = { x: T };\nconst App = () => <|></>;",
+    "// < a = 1\nconst App = () => <|></>;",
+    'const s = "< a = 1";\nconst App = () => <|></>;',
+  ])("links an arrow return independently of earlier text in %s", (doc) => {
+    expect(run(doc, "p")).toBe(doc.replace("<|></>", "<p></p>"));
+  });
+
+  it.each(["Hello", "<B/>"])("links a fragment containing %s in an unfinished function", (content) => {
+    expect(run(`function App() { return <|>${content}</>;`, "p")).toBe(`function App() { return <p>${content}</p>;`);
+  });
+
+  it("links a complete nested pair inside an expression", () => {
+    expect(run("< div><|></></div>", "p")).toBe("< div><p></p></div>");
+    expect(run("<>{cond && <|></>}</>", "div")).toBe("<>{cond && <div></div>}</>");
+  });
+
+  it("links a nested fragment only when its enclosing fragment also has a close", () => {
+    expect(run("const a = <>\n  <|>\n</>;", "div")).toBe("const a = <>\n  <div>\n</>;");
+    expect(run("const a = <><|></></>;", "div")).toBe("const a = <><div></div></>;");
+  });
+
+  it("leaves a child's position alone", () => {
+    expect(run("const a = <>|</>;", "x")).toBe("const a = <>x</>;");
   });
 });

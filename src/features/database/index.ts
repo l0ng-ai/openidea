@@ -33,11 +33,13 @@ import {
   setFileDecorations,
   toolWindowService,
   notifyTabTintsChanged,
+  provideDatabaseService,
 } from "@/workbench/contributions";
 import { installCellActions } from "./cellActions";
 import { installValueEditorActions } from "./valueEditorActions";
 import { registerResultTabActions } from "./resultTabActions";
 import { colorVar, supportsExplain } from "./model";
+import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
 import { SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableTitle, type TableRef } from "./tableInput";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
@@ -45,7 +47,7 @@ import { isCsvPath } from "./csv";
 import { registerCsvLiveSource, useCsvSourceHidden } from "./csvModes";
 import { databaseRequest, projectRequest } from "./requests";
 import { nodeSchema, nodeTarget, type DbNode } from "./nodes";
-import { registerDatabaseTreeActions } from "./treeActions";
+import { openTableData, registerDatabaseTreeActions } from "./treeActions";
 import {
   DB_TOOL_WINDOW,
   consoleSource,
@@ -61,6 +63,7 @@ import {
   sourceById,
   newConsole,
   openConsole,
+  openConsoleWith,
   openHistory,
   openSourceDialog,
   useDatabase,
@@ -580,8 +583,15 @@ export function activate(): () => void {
       },
     ]),
   ];
+  provideDatabaseService({
+    openConsole,
+    openConsoleWith,
+    openTableData,
+    parseJetBrainsDataSources: parseJetbrainsDataSources,
+  });
   return () => {
     disposed = true;
+    provideDatabaseService(undefined);
     consolesRootGeneration++;
     unregisterConsolesRoot();
     disposers.reverse().forEach((d) => d());

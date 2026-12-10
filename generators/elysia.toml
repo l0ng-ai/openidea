@@ -1,0 +1,29 @@
+id = "elysia"
+name = "Elysia"
+group = "JavaScript"
+icon = "project-node"
+order = 9
+description = "An Elysia server on Bun from bun create elysia."
+
+[[requires]]
+program = "bun"
+min = "1.0"
+hint = "Install Bun 1.0 or later: https://bun.sh"
+
+[[fields]]
+id = "install"
+label = "Install dependencies"
+type = "checkbox"
+default = "true"
+
+[[steps]]
+label = "Running bun create elysia"
+program = "bun"
+cwd = "parent"
+args = ["create", "--no-install", "--no-git", "elysia", "{{name}}"]
+
+[[after]]
+label = "Installing dependencies"
+program = "bun"
+args = ["install"]
+when = { install = "true" }

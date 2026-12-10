@@ -105,3 +105,28 @@ test("the command line follows the editor's font variables", async ({ page }) =>
 
   await page.keyboard.press("Escape");
 });
+
+test(":actionlist opens the Vim Action List dialog filtered by pattern and restores focus on Escape", async ({
+  page,
+}) => {
+  await page.keyboard.press(":");
+  await expect(page.locator(".cm-vim-panel input")).toBeVisible();
+  await page.keyboard.type("actionlist Git.Branches");
+  await page.keyboard.press("Enter");
+
+  const dialog = page.getByRole("dialog", { name: "Vim Action List" });
+  await expect(dialog).toBeVisible();
+
+  const search = dialog.getByRole("combobox", { name: "Filter by action ID, IDEA ID, name, or shortcut" });
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("Git.Branches");
+  await expect(dialog.getByRole("option").first()).toContainText("vcs.branches");
+  await expect(dialog.getByRole("option").first()).toContainText("Git.Branches");
+
+  await page.keyboard.press("Enter");
+  await expect(dialog).toContainText("Copied vcs.branches");
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".cm-editor .cm-content").first()).toBeFocused();
+});

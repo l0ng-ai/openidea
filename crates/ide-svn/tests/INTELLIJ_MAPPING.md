@@ -24,7 +24,7 @@ copies are roots of their own since #7065 looks for `.svn` below the project (25
 
 ## Features OpenIDEA does not have (n/a rows, follow-ups)
 
-- Quick Merge dialog: choosing a source and its revisions. svn's merge itself is tested in `ij_merge.rs`.
+- Quick Merge's per-revision merge loop: the revisions picked are merged by one `svn merge -c` (`ij_merge.rs`, `merge_ui.rs`); the files each revision changes come from `source_revisions`.
 - Merge info: whether a revision is merged, read from `svn:mergeinfo` (SvnMergeInfoTest, MergeRangeTest).
 - Branch point lookup (FirstInBranchTest). `svn merge` finds it on its own; only a merge dialog would need it.
 - Configurable branch locations (SvnBranchConfigurationNewTest). Lines come from the trunk / branches / tags layout.

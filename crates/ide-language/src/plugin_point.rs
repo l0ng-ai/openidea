@@ -150,6 +150,7 @@ pub fn validate_definition(cfg: &LanguageConfig) -> Result<(), String> {
     if let Some(first) = &cfg.first_line {
         regex_lite::Regex::new(first).map_err(|e| format!("invalid first-line pattern: {e}"))?;
     }
+    cfg.editing.validate()?;
     Ok(())
 }
 
@@ -227,6 +228,31 @@ mod tests {
         assert!(bad("not toml [").contains("invalid language"));
         assert!(bad("id = \"\"\nname = \"x\"").contains("must not be empty"));
         assert!(bad("id = \"a b\"\nname = \"x\"").contains("invalid language id"));
+    }
+
+    #[test]
+    fn editing_rules_parse_and_reach_the_ui_and_bad_entries_are_refused() {
+        let def = "id = \"starlark\"\nname = \"Starlark\"\n[editing]\nindent-after = [\":\"]\n\
+                   dedent-after = [\"return\", \"fail\"]\npairs = ['\"\"\"']\nstring-prefixes = [\"r\"]\n\
+                   indentation-based = true\n";
+        let cfg = parse_definition(def).unwrap();
+        assert_eq!(cfg.editing.indent_after, [":"]);
+        assert_eq!(cfg.editing.dedent_after, ["return", "fail"]);
+        assert_eq!(cfg.editing.pairs, ["\"\"\""]);
+        assert!(cfg.editing.indentation_based);
+        let ui = serde_json::to_value(crate::LanguageInfo::from(&cfg)).unwrap();
+        assert_eq!(ui["editing"]["indentAfter"], serde_json::json!([":"]));
+        assert_eq!(ui["editing"]["stringPrefixes"], serde_json::json!(["r"]));
+        assert_eq!(ui["editing"]["indentationBased"], true);
+
+        let bad =
+            |editing: &str| parse_definition(&format!("id = \"x\"\nname = \"X\"\n[editing]\n{editing}\n")).unwrap_err();
+        assert!(bad("pairs = [\"\"]").contains("editing.pairs"));
+        assert!(bad("indent-after = [\"a b\"]").contains("editing.indent-after"));
+        assert!(bad("dedent-after = [\"re-turn\"]").contains("not a word"));
+        assert!(bad("string-prefixes = [\"toolongprefix\"]").contains("editing.string-prefixes"));
+        let many = (0..17).map(|i| format!("\"w{i}\"")).collect::<Vec<_>>().join(", ");
+        assert!(bad(&format!("dedent-after = [{many}]")).contains("at most 16"));
     }
 
     #[test]

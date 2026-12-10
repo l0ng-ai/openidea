@@ -6,6 +6,7 @@
 pub mod agent_secrets;
 pub mod automations;
 pub mod catalogue;
+pub(crate) mod clone;
 #[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
@@ -31,7 +32,9 @@ pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+pub(crate) mod singleflight;
 pub mod svn;
+pub mod swarm_machines;
 mod swiftlint;
 pub mod trust;
 mod ts_code_style;
@@ -143,6 +146,7 @@ pub struct Host {
     pub(crate) rebase_editors: Arc<ops::vcs::RebaseEditors>,
     /// The IDE's Java build: resident javac processes shared by every window's launches.
     pub(crate) java_build: Arc<ide_build::jbuild::JavaBuildService>,
+    pub(crate) java_build_coordinator: Arc<ide_lsp::JavaBuildCoordinator>,
     pub(crate) metrics_sampler: Mutex<ops::host_metrics::HostMetricsSampler>,
     /// SSH connections of Settings › SSH Configurations.
     pub ssh: Arc<ide_ssh::SshManager>,
@@ -169,7 +173,8 @@ pub struct Host {
     /// One project per window, keyed by window label.
     projects: RwLock<HashMap<String, Arc<Project>>>,
     pub(crate) external_logs: RwLock<HashMap<String, Vec<Arc<ide_vcs::Repo>>>>,
-    requests: requests::Requests,
+    pub(crate) requests: Arc<requests::Requests>,
+    pub(crate) clone_tasks: Arc<clone::CloneTasks>,
     project_requests: RwLock<HashMap<String, Vec<RequestId>>>,
     /// Shutdowns of projects closed with [`Host::close_project_detached`].
     closing: parking_lot::Mutex<Vec<DetachedClose>>,
@@ -245,6 +250,17 @@ impl Host {
         self
     }
 
+    /// Sets the global event sink used for app-wide background task updates.
+    pub fn with_global_sink(self, sink: SharedSink) -> Self {
+        self.clone_tasks.set_sink(sink);
+        self
+    }
+
+    /// Snapshot of currently running host-level background tasks (clone / checkout).
+    pub fn active_tasks(&self) -> Vec<clone::ActiveTask> {
+        self.clone_tasks.active_tasks()
+    }
+
     /// User home directory used by agent memory discovery.
     pub fn home_dir(&self) -> Option<PathBuf> {
         self.home_dir.clone()
@@ -272,6 +288,7 @@ impl Host {
         ssh.set_configs(global_settings.effective().ssh.configs);
         let boot_override = if cfg!(test) { Some(data_dir.join("boot-services-test")) } else { None };
         let automations = automations::AutomationService::new(&data_dir, boot_override);
+        let global_sink = (sink_for)("main");
         let host = Self {
             plugin_host: RwLock::default(),
             local_desktop: false,
@@ -308,12 +325,19 @@ impl Host {
             // Sessions, runs and terminals report to the window that started them (`window_sink`).
             terminals: TerminalManager::new(),
             processes: ProcessManager::new(),
-            debugger: ide_dap::DebugManager::new(languages.clone()),
+            debugger: {
+                // Downloaded .NET symbols and Source Link files; ILSpy for assemblies without.
+                ide_dap::set_cache_root(local_data_dir.join("cache"));
+                let data = local_data_dir.clone();
+                ide_dap::set_decompiler(Box::new(move || ops::assembly::find_ilspycmd(&data)));
+                ide_dap::DebugManager::new(languages.clone())
+            },
             heap: Arc::new(ide_heap::HeapRegistry::new(ide_heap::snapshots_root(&local_data_dir))),
             heap_windows: Mutex::default(),
             heap_requests: Default::default(),
             rebase_editors: Default::default(),
             java_build: Default::default(),
+            java_build_coordinator: Arc::default(),
             metrics_sampler: Default::default(),
             languages,
             syntax,
@@ -326,7 +350,8 @@ impl Host {
             runtime,
             projects: RwLock::default(),
             external_logs: RwLock::default(),
-            requests: Default::default(),
+            requests: Arc::default(),
+            clone_tasks: Arc::new(clone::CloneTasks::new(global_sink)),
             project_requests: RwLock::default(),
             closing: Default::default(),
             agent_shutdown_reason: parking_lot::Mutex::new(ide_agent::AgentShutdownReason::Quit),
@@ -380,6 +405,11 @@ impl Host {
     }
 
     /// The project of `window` (or of the window owning it).
+    /// The windows that have a project open.
+    pub fn windows(&self) -> Vec<String> {
+        self.projects.read().keys().cloned().collect()
+    }
+
     pub fn project(&self, window: &str) -> IdeResult<Arc<Project>> {
         self.projects
             .read()
@@ -707,6 +737,7 @@ impl Host {
     pub fn stop_processes_on_exit(&self) {
         self.processes.kill_all();
         self.terminals.kill_all();
+        self.java_build.servers.shutdown();
         for project in self.projects() {
             project.flutter.kill();
             project.devtools.kill();
@@ -748,6 +779,7 @@ impl Host {
         ops::heap::shutdown(self).await;
         self.environment.shutdown();
         self.terminals.kill_all();
+        self.java_build.servers.shutdown();
         let projects: Vec<_> = self.projects.write().drain().map(|(_, p)| p).collect();
         for project in &projects {
             project.closed.cancel();

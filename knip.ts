@@ -17,11 +17,12 @@ const config: KnipConfig = {
     "e2e/**/*.ts",
     "smoke/**/*.ts",
   ],
-  // Plugins' web pages are projects of their own (own package.json, checked by plugins/build.sh and CI).
-  ignore: ["plugins/**/web-src/**"],
   ignoreExportsUsedInFile: true,
   // System tools used by formatting and language smoke fixtures.
-  ignoreBinaries: ["rustfmt", "composer", "make", "svn", "svnadmin"],
+  ignoreBinaries: ["rustfmt", "rustup", "composer", "make", "svn", "svnadmin"],
+  // Referenced from src/styles/fonts.css by @font-face url(), which the CSS compiler below
+  // does not see.
+  ignoreDependencies: ["@fontsource-variable/inter", "@fontsource-variable/jetbrains-mono"],
   compilers: {
     // Fonts come in through `@import` in global.css.
     css: (text: string) => [...text.matchAll(/(?<=@)import[^;]+/g)].join("\n"),

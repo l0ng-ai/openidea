@@ -6,7 +6,7 @@ import { trackEditorCopies } from "./references";
 import userEvent from "@testing-library/user-event";
 import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import chipStyles from "./ReferenceChip.module.css";
-import { FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
+import { CHANGES_DRAG, FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
 import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 
@@ -47,7 +47,7 @@ import { Composer } from "./Composer";
 import { ReferencedText } from "./ReferenceChip";
 import { provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
-import { composerDraft, sendMessage, setIdeContext, updateComposer, useAgents } from "./store";
+import { composerDraft, sendMessage, updateComposer } from "./store";
 import { emptyDraft, toPrompt } from "./composerModel";
 
 const ID = "folders-test";
@@ -152,6 +152,26 @@ describe("Composer dropped paths", () => {
       { path: "/p/src/dir", rel: "src/dir/" },
     ]);
     expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
+  });
+
+  it("references the files dragged from the Commit tool window's Changes tree", () => {
+    const box = renderComposer();
+    const restore = document.elementFromPoint;
+    document.elementFromPoint = () => box;
+    try {
+      act(() => {
+        const drag = dragSession({ type: CHANGES_DRAG, payload: "/p/docs/a.md\n/p/docs/b.md\n" });
+        expect(drag.move(0, 0)).toBe(true);
+        expect(drag.drop(0, 0)).toBe(true);
+      });
+    } finally {
+      document.elementFromPoint = restore;
+    }
+    expect(composerDraft(ID).files).toEqual([
+      { path: "/p/docs/a.md", rel: "docs/a.md" },
+      { path: "/p/docs/b.md", rel: "docs/b.md" },
+    ]);
+    expect(textOf(box)).toBe("@docs/a.md @docs/b.md ");
   });
 
   it("references the file of an editor tab dragged onto it and ignores other tabs", () => {
@@ -320,6 +340,27 @@ describe("Composer reference chips", () => {
     // Not referenced: marked as typed.
     expect(screen.getByText("@other.ts")).toHaveClass(chipStyles.pending!);
     expect(textOf(box)).toBe("see @src/a.ts:10-20 and @other.ts ");
+  });
+
+  it("selects whole reference and link chips and clears the selected state when the caret collapses", () => {
+    const box = renderComposer();
+    act(() => updateComposer(ID, { files: [{ path: "/p/src/a.ts", rel: "src/a.ts" }] }));
+    const text = "@src/a.ts https://example.com text";
+    typeIn(box, text);
+    const link = box.querySelector("[data-link-url]")!;
+    expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+
+    setCaret(box, 0, text.length);
+    expect(chips()[0]).toHaveClass(chipStyles.selected!);
+    expect(link).toHaveClass(chipStyles.selected!);
+    setCaret(box, "@src/a.ts".length, 0);
+    expect(chips()[0]).toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+    setCaret(box, text.length);
+    expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+    expect(textOf(box)).toBe(text);
   });
 
   it("turns a chip back into its text on Backspace, and folds it again when the caret leaves", async () => {
@@ -507,59 +548,17 @@ describe("Composer links", () => {
 });
 
 describe("Composer current file", () => {
-  it("offers the focused editor's file, and adds it with the selection to requests when chosen", () => {
-    const view = {} as TextEditorHandle["view"];
-    act(() => setIdeContext(false));
-    act(() =>
-      useEditorRegistry.setState({ active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] } }),
-    );
-    try {
-      renderComposer();
-      const offer = screen.getByRole("button", { name: /main\.ts/ });
-      expect(offer).toHaveTextContent("Current File");
-      fireEvent.click(offer);
-      expect(useAgents.getState().ideContext).toBe(true);
-      expect(composerDraft(ID).text).toBe("");
-      expect(screen.queryByRole("button", { name: /main\.ts/ })).toBeNull();
-      expect(screen.getByTitle("src/main.ts is added to your request")).toHaveTextContent("Current File");
-    } finally {
-      act(() => useEditorRegistry.setState({ active: null }));
-    }
-  });
-});
-
-describe("Composer IDE context", () => {
-  it("sends the focused editor's file, or its selected lines, while IDE context is on", async () => {
+  it("does not auto-offer or silently attach the focused editor's file", async () => {
     const view = new EditorView({ doc: "a\nb\nc\nd\n" });
-    act(() => setIdeContext(true));
     act(() =>
       useEditorRegistry.setState({ active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] } }),
     );
     try {
       renderComposer();
-      expect(screen.queryByRole("button", { name: /main\.ts/ })).toBeNull();
-      expect(screen.getByTitle("src/main.ts is added to your request")).toHaveTextContent("Current File");
-
-      const send = async (text: string) => {
-        updateComposer(ID, { text });
-        await sendMessage(ID, false);
-        return agentPrompt.mock.lastCall?.[1];
-      };
-      expect(await send("explain")).toEqual({ text: "explain", files: ["/p/src/main.ts"], images: [] });
-      // Lines 2–3: the selection ends at the start of line 4.
-      view.dispatch({ selection: { anchor: 2, head: 6 } });
-      expect(await send("explain")).toEqual({
-        text: "explain\n\n@src/main.ts:2-3",
-        files: ["/p/src/main.ts"],
-        images: [],
-      });
-      // A draft that already references the file is sent as written.
-      expect(await send("see @src/main.ts:1")).toEqual({ text: "see @src/main.ts:1", files: [], images: [] });
-
-      fireEvent.click(screen.getByRole("button", { name: "Don't Add the Current File" }));
-      expect(useAgents.getState().ideContext).toBe(false);
-      expect(screen.getByRole("button", { name: /main\.ts/ })).toHaveTextContent("Current File");
-      expect(await send("explain")).toEqual({ text: "explain", files: [], images: [] });
+      expect(screen.queryByText("Current File")).toBeNull();
+      updateComposer(ID, { text: "explain" });
+      await sendMessage(ID, false);
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
     } finally {
       act(() => useEditorRegistry.setState({ active: null }));
       view.destroy();

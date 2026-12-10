@@ -2,21 +2,87 @@
  * Execution point in the editor: the suspended line (background only, as in
  * IDEA) and inline values of the frame's locals after line ends.
  */
-import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import type { SyntaxNode, Tree } from "@lezer/common";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  ViewPlugin,
+  WidgetType,
+  gutterLineClass,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
 import { showHint } from "@/editor/lsp/hint";
 import { activeSession, useExecutionPoint } from "../state";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { tx } from "@/platform/i18n";
-import { identifiersIn, inlineValue, shownValue } from "../values";
+import { identifierOccurrences, identifiersIn, inlineValue, shownValue } from "../values";
 import { valueHint } from "./valueTooltip";
 import styles from "./editor.module.css";
 
 /** How far above the execution point inline values are shown. */
 const INLINE_SPAN = 60;
 const MAX_PER_LINE = 4;
+
+// Lezer's frame boundaries across the structured parsers.
+const FRAME_SCOPES = new Set([
+  "FunctionDeclaration",
+  "FunctionDefinition",
+  "FunctionExpression",
+  "FunctionDecl",
+  "FunctionItem",
+  "FunctionLiteral",
+  "MethodDeclaration",
+  "MethodDefinition",
+  "MethodDecl",
+  "ConstructorDeclaration",
+  "LambdaExpression",
+  "ArrowFunction",
+  "ClosureExpression",
+  "StaticInitializer",
+  "StaticBlock",
+  "ClassDefinition",
+  "ClassDeclaration",
+  "ClassExpression",
+]);
+const MODULE_SCOPES = new Set(["Program", "Script", "SourceFile"]);
+const NOT_CODE = /comment|string|regexp/i;
+
+function frameAt(tree: Tree, pos: number): SyntaxNode | null {
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+    if (FRAME_SCOPES.has(node.name)) return node;
+  }
+  return null;
+}
+
+function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null): boolean {
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+    if (NOT_CODE.test(node.name)) return false;
+    if (FRAME_SCOPES.has(node.name))
+      return frame !== null && node.from === frame.from && node.to === frame.to && node.name === frame.name;
+  }
+  return frame === null;
+}
+
+function frameIdentifiers(
+  text: string,
+  from: number,
+  tree: Tree | null,
+  frame: SyntaxNode | null,
+  values: Record<string, string>,
+): string[] {
+  const names = new Set<string>();
+  for (const { name, offset } of identifierOccurrences(text)) {
+    if (!Object.hasOwn(values, name) || names.has(name)) continue;
+    if (!tree || inFrame(tree, from + offset, frame)) names.add(name);
+  }
+  return [...names];
+}
 
 interface InlinePart {
   name: string;
@@ -98,8 +164,16 @@ export function inlineValuesFor(
   values: Record<string, string | Variable>,
   variables?: Record<string, Variable>,
 ): InlinePart[] | null {
+  return inlinePartsFor(identifiersIn(text), values, variables);
+}
+
+function inlinePartsFor(
+  identifiers: readonly string[],
+  values: Record<string, string | Variable>,
+  variables?: Record<string, Variable>,
+): InlinePart[] | null {
   const parts: InlinePart[] = [];
-  for (const id of identifiersIn(text)) {
+  for (const id of identifiers) {
     if (!Object.hasOwn(values, id)) continue;
     const raw = values[id];
     if (raw === undefined) continue;
@@ -132,8 +206,21 @@ function lineDecorations(state: EditorState, exec: Exec | null): DecorationSet {
   return Decoration.set([Decoration.line({ class: `${styles.execLine} cm-openidea-lineBg` }).range(line.from)]);
 }
 
+/** The yellow arrow CLion, RustRover and Rider draw in the gutter at the execution point. */
+class ExecArrow extends GutterMarker {
+  elementClass = styles.execArrow!;
+}
+const EXEC_ARROW = new ExecArrow();
+const ARROW_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp", "rust", "csharp", "fsharp", "vb"]);
+
+function arrowMarkers(state: EditorState, exec: Exec | null): RangeSet<GutterMarker> {
+  if (!exec || exec.line >= state.doc.lines) return RangeSet.empty;
+  return RangeSet.of([EXEC_ARROW.range(state.doc.line(exec.line + 1).from)]);
+}
+
 export function executionPoint(ctx: EditorDocContext): Extension {
   const path = ctx.path;
+  const arrow = ARROW_LANGUAGES.has(ctx.language ?? "");
   const execField = StateField.define<Exec | null>({
     create: () => currentExec(path),
     update(value, tr) {
@@ -146,7 +233,10 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       }
       return value;
     },
-    provide: (f) => EditorView.decorations.compute([f], (state) => lineDecorations(state, state.field(f))),
+    provide: (f) => [
+      EditorView.decorations.compute([f], (state) => lineDecorations(state, state.field(f))),
+      arrow ? gutterLineClass.compute([f], (state) => arrowMarkers(state, state.field(f))) : [],
+    ],
   });
 
   // Keep the execution line alive even if an inline-value renderer fails.
@@ -195,7 +285,14 @@ export function executionPoint(ctx: EditorDocContext): Extension {
 
       update(u: ViewUpdate) {
         const changedExec = u.startState.field(execField) !== u.state.field(execField);
-        if (u.docChanged || u.viewportChanged || changedExec || u.transactions.length) this.decorations = this.build();
+        if (
+          u.docChanged ||
+          u.viewportChanged ||
+          changedExec ||
+          syntaxTree(u.startState) !== syntaxTree(u.state) ||
+          u.transactions.length
+        )
+          this.decorations = this.build();
       }
 
       build(): DecorationSet {
@@ -203,15 +300,31 @@ export function executionPoint(ctx: EditorDocContext): Extension {
         if (!workflowSettings().debugger.inlineValues) return Decoration.none;
         const { values, variables } = useExecutionPoint.getState();
         if (!exec || !Object.keys(values).length) return Decoration.none;
-        const doc = this.view.state.doc;
-        const first = Math.max(0, exec.line - INLINE_SPAN);
+        const state = this.view.state;
+        const doc = state.doc;
+        if (exec.line < 0 || exec.line >= doc.lines) return Decoration.none;
+        const suspended = doc.line(exec.line + 1);
+        const tree = syntaxTreeAvailable(state, suspended.to) ? syntaxTree(state) : null;
+        const at = suspended.from + Math.max(0, suspended.text.search(/\S/));
+        const frame = tree ? frameAt(tree, at) : null;
+        // A flat/unfinished parser cannot establish the frame boundary; don't guess at earlier lines.
+        const scopeStart = frame
+          ? doc.lineAt(frame.from).number - 1
+          : tree && MODULE_SCOPES.has(tree.topNode.name)
+            ? 0
+            : exec.line;
+        const first = Math.max(scopeStart, exec.line - INLINE_SPAN);
         const widgets = [];
         for (const { from, to } of this.view.visibleRanges) {
           const startLine = Math.max(doc.lineAt(from).number - 1, first);
           const endLine = Math.min(doc.lineAt(to).number - 1, exec.line);
           for (let l = startLine; l <= endLine; l++) {
             const line = doc.line(l + 1);
-            const parts = inlineValuesFor(line.text, values, variables);
+            const parts = inlinePartsFor(
+              frameIdentifiers(line.text, line.from, tree, frame, values),
+              values,
+              variables,
+            );
             if (parts) widgets.push(Decoration.widget({ widget: new InlineValues(parts), side: 1 }).range(line.to));
           }
         }

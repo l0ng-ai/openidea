@@ -116,6 +116,11 @@ fn restrict_project_layer(below: &Json, layer: &mut Json) {
         }
         *blocked = all;
     }
+    // Get from VCS › Subversion's repository locations are the user's, as IntelliJ's.
+    if let Some(svn) = layer.get_mut("vcs").and_then(|v| v.get_mut("svn")).and_then(Json::as_object_mut) {
+        svn.remove("checkoutUrls");
+        svn.remove("typedUrls");
+    }
     // The IDE-wide interpreter list, its view options and the project interpreters of
     // other projects belong to the user's settings, not to one project.
     if let Some(python) = layer.get_mut("languages").and_then(|l| l.get_mut("python")).and_then(Json::as_object_mut) {
@@ -578,7 +583,7 @@ pub struct JetBrainsSettings {
 }
 
 const JETBRAINS_MARKER: &str = "IntelliJ IDEA Global Settings";
-const JETBRAINS_OPTIONS: [&str; 9] = [
+const JETBRAINS_OPTIONS: [&str; 15] = [
     "options/editor-font.xml",
     "options/terminal-font.xml",
     "options/colors.scheme.xml",
@@ -589,6 +594,22 @@ const JETBRAINS_OPTIONS: [&str; 9] = [
     "options/mac/keymap.xml",
     "options/windows/keymap.xml",
     "options/linux/keymap.xml",
+    // JDKs, and the build tool settings for new projects.
+    "options/jdk.table.xml",
+    "options/project.default.xml",
+    "options/gradle.default.xml",
+    "options/gradle.settings.xml",
+    // DataGrip (and every IDE with the Database tool): the data sources the
+    // import maps onto OpenIDEA's own.
+    "options/dataSources.xml",
+    "options/dataSources.local.xml",
+];
+/// Options files whose paths use `$USER_HOME$`, replaced by this machine's home folder when read.
+const JETBRAINS_HOME_PATHS: [&str; 4] = [
+    "options/jdk.table.xml",
+    "options/project.default.xml",
+    "options/gradle.default.xml",
+    "options/gradle.settings.xml",
 ];
 /// Folders whose files are all read: (folder, extension).
 const JETBRAINS_READ_DIRS: [(&str, &str); 5] = [
@@ -603,7 +624,20 @@ const JETBRAINS_MAX_TEXT: u64 = 4 << 20;
 /// The settings of a JetBrains IDE: an exported `settings.zip`, or the IDE's own settings folder
 /// (`options/`, `colors/`, … as an installed IDE keeps them).
 pub fn read_jetbrains_settings(path: &Path) -> IdeResult<JetBrainsSettings> {
-    if path.is_dir() { read_jetbrains_folder(path) } else { read_jetbrains_archive(path) }
+    let mut settings = if path.is_dir() { read_jetbrains_folder(path) } else { read_jetbrains_archive(path) }?;
+    if let Some(home) = std::env::home_dir() {
+        expand_user_home(&mut settings.files, &home.to_string_lossy());
+    }
+    Ok(settings)
+}
+
+fn expand_user_home(files: &mut BTreeMap<String, String>, home: &str) {
+    let home = home.trim_end_matches(['/', '\\']);
+    for name in JETBRAINS_HOME_PATHS {
+        if let Some(text) = files.get_mut(name) {
+            *text = text.replace("$USER_HOME$", home);
+        }
+    }
 }
 
 /// Plugin ids, one per line: installed from the marketplace (an export writes it), and disabled.
@@ -917,6 +951,31 @@ mod tests {
     }
 
     #[test]
+    fn swarm_member_models_can_be_saved_and_cleared() {
+        let cfg = tempfile::tempdir().unwrap();
+        std::fs::write(cfg.path().join("settings.toml"), "[agents.swarm.machines.local]\nparallel = 2\n").unwrap();
+        let store = SettingsStore::load(cfg.path(), None);
+        let key = "agents.swarm.memberModels";
+        store.set(SettingsScope::Global, key, json!({"codex": "gpt-6.2-sol"})).unwrap();
+        let swarm = store.reload().agents.swarm;
+        assert_eq!(swarm.member_models["codex"], "gpt-6.2-sol");
+        assert_eq!(swarm.machines["local"].parallel, 2);
+        store.set(SettingsScope::Global, key, json!({})).unwrap();
+        assert!(store.reload().agents.swarm.member_models.is_empty());
+    }
+
+    #[test]
+    fn mcp_registry_url_can_be_saved_and_cleared() {
+        let cfg = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(cfg.path(), None);
+        let key = "agents.mcpRegistryUrl";
+        store.set(SettingsScope::Global, key, json!("https://mcp.example.com")).unwrap();
+        assert_eq!(store.reload().agents.mcp_registry_url, "https://mcp.example.com");
+        store.set(SettingsScope::Global, key, json!("")).unwrap();
+        assert!(store.reload().agents.mcp_registry_url.is_empty());
+    }
+
+    #[test]
     fn custom_color_schemes_are_user_settings_and_survive_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -976,6 +1035,26 @@ mod tests {
         assert!(
             SettingsStore::load(&cfg, Some(&project)).effective().languages.java.maven.ignored_compile_goals.is_empty()
         );
+    }
+
+    #[test]
+    fn subversion_repository_locations_are_user_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        store.set(SettingsScope::Global, "vcs.svn.checkoutUrls", json!(["https://svn.example.com/repos"])).unwrap();
+        store.set(SettingsScope::Global, "vcs.svn.typedUrls", json!(["https://svn.example.com/repos"])).unwrap();
+        // A project's own settings.toml cannot change Get from VCS's repository list.
+        std::fs::write(
+            proj.join(".openidea/settings.toml"),
+            "[vcs.svn]\ncheckoutUrls = [\"https://evil.example.com\"]\ntypedUrls = [\"https://evil.example.com\"]\n",
+        )
+        .unwrap();
+        let loaded = SettingsStore::load(&cfg, Some(&proj)).effective();
+        assert_eq!(loaded.vcs.svn.checkout_urls, ["https://svn.example.com/repos"]);
+        assert_eq!(loaded.vcs.svn.typed_urls, ["https://svn.example.com/repos"]);
     }
 
     #[test]
@@ -1384,6 +1463,8 @@ mod tests {
             &[
                 (JETBRAINS_MARKER, ""),
                 ("colors/_@user_Darcula.icls", "<scheme name=\"_@user_Darcula\"/>"),
+                ("options/dataSources.local.xml", "<component/>"),
+                ("options/dataSources.xml", "<component/>"),
                 ("options/editor-font.xml", "<application/>"),
                 ("options/vcs.xml", "<application/>"),
                 ("keymaps/macOS.xml", "<keymap/>"),
@@ -1400,7 +1481,7 @@ mod tests {
             ],
         );
         let read = read_jetbrains_settings(&ok).unwrap();
-        assert_eq!(read.entries.len(), 15);
+        assert_eq!(read.entries.len(), 17);
         assert_eq!(
             read.files.keys().collect::<Vec<_>>(),
             [
@@ -1410,6 +1491,8 @@ mod tests {
                 "inspection/Strict.xml",
                 "installed.txt",
                 "keymaps/macOS.xml",
+                "options/dataSources.local.xml",
+                "options/dataSources.xml",
                 "options/editor-font.xml",
                 "options/mac/keymap.xml",
                 "options/terminal-font.xml",
@@ -1432,6 +1515,8 @@ mod tests {
         };
         put("colors/_@user_Darcula.icls", "<scheme name=\"_@user_Darcula\"/>");
         put("colors/nested/ignored.icls", "<scheme/>");
+        put("options/dataSources.xml", "<component/>");
+        put("options/dataSources.local.xml", "<component/>");
         put("options/editor-font.xml", "<application/>");
         put("options/vcs.xml", "<application/>");
         put("options/mac/keymap.xml", "<application/>");
@@ -1470,6 +1555,8 @@ mod tests {
                 "inspection/Strict.xml",
                 "installed.txt",
                 "keymaps/macOS.xml",
+                "options/dataSources.local.xml",
+                "options/dataSources.xml",
                 "options/editor-font.xml",
                 "options/mac/keymap.xml",
                 "templates/Python.xml"
@@ -1480,6 +1567,8 @@ mod tests {
         assert_eq!(
             read.entries,
             [
+                "options/dataSources.local.xml",
+                "options/dataSources.xml",
                 "options/editor-font.xml",
                 "options/vcs.xml",
                 "options/mac/keymap.xml",
@@ -1497,6 +1586,29 @@ mod tests {
         let empty = tmp.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         assert!(read_jetbrains_settings(&empty).is_err(), "a folder without options/ is not a settings folder");
+    }
+
+    #[test]
+    fn reads_jdks_and_maven_defaults_with_this_machines_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let options = tmp.path().join("options");
+        std::fs::create_dir_all(&options).unwrap();
+        std::fs::write(options.join("jdk.table.xml"), r#"<homePath value="$USER_HOME$/.jdks/corretto-17" />"#).unwrap();
+        std::fs::write(
+            options.join("project.default.xml"),
+            r#"<option name="localRepository" value="$USER_HOME$/m2" />"#,
+        )
+        .unwrap();
+        std::fs::write(options.join("gradle.settings.xml"), r#"<option value="$USER_HOME$/gradle" />"#).unwrap();
+        std::fs::write(options.join("dataSources.xml"), r#"<option value="$USER_HOME$/app.db" />"#).unwrap();
+        std::fs::write(options.join("editor.xml"), "$USER_HOME$").unwrap();
+        let mut files = read_jetbrains_folder(tmp.path()).unwrap().files;
+        expand_user_home(&mut files, "/home/me/");
+        assert_eq!(files["options/jdk.table.xml"], r#"<homePath value="/home/me/.jdks/corretto-17" />"#);
+        assert_eq!(files["options/project.default.xml"], r#"<option name="localRepository" value="/home/me/m2" />"#);
+        assert_eq!(files["options/gradle.settings.xml"], r#"<option value="/home/me/gradle" />"#);
+        assert_eq!(files["options/dataSources.xml"], r#"<option value="$USER_HOME$/app.db" />"#);
+        assert_eq!(files["options/editor.xml"], "$USER_HOME$", "only files with paths are expanded");
     }
 
     #[cfg(unix)]

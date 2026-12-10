@@ -256,6 +256,59 @@ fn collect<'t>(
     Ok(out)
 }
 
+/// Every local declaration visible at `pos`, nearest scope first, with its declaring range.
+///
+/// Completion ranks candidates by how near their declaration is: a parameter or a local in the
+/// enclosing function is nearer than a module-level name. `locals` answers for one identifier the
+/// document holds; completion has names that are not in the document yet, so this reports the
+/// whole visible set instead.
+pub(crate) fn scope_declarations(cx: &Ctx, pos: Pos) -> StructureResult<Vec<LocalSymbol>> {
+    let q = LocalsQuery::for_grammar(cx.grammar, cx.language).ok_or(StructureError::Unsupported)?;
+    let b = cx.lines.byte(pos);
+    let root = cx.tree.root_node();
+    // The innermost scope around the caret that can declare locals. A function's body is a
+    // block, but its parameters hang off the function node itself, so the scope to search is
+    // the whole function: from the block, climb to the node that names it.
+    let mut region = None;
+    let mut cur = root.named_descendant_for_byte_range(b, b).or(Some(root));
+    while let Some(n) = cur {
+        if n.parent().is_some() && cx.kinds.is_block(&n) && !cx.kinds.is_member_scope(&n) {
+            region = Some(n.parent().filter(|p| cx.kinds.is_function_like(p) || !cx.kinds.is_block(p)).unwrap_or(n));
+            break;
+        }
+        cur = n.parent();
+    }
+    let Some(region) = region else { return Ok(Vec::new()) };
+    let caps = collect(cx, q, region.byte_range(), None)?;
+    let mut out: Vec<LocalSymbol> = Vec::new();
+    for def in caps.defs.values() {
+        if cx.kinds.is_qualified(&def.node) {
+            continue;
+        }
+        let DefKind::Local(kind) = def.kind else { continue };
+        let visible = visible_from(cx.kinds, def.node, region);
+        // A name declared after the caret is not in scope yet.
+        if visible > b {
+            continue;
+        }
+        let name = cx.text()[def.node.byte_range()].to_owned();
+        out.push(LocalSymbol {
+            name,
+            kind,
+            definition: cx.range(&def.node),
+            scope: cx.range(&region),
+            // Completion reads names and positions only; references are `locals`'s job.
+            references: Vec::new(),
+            certain: true,
+            conflicts: Vec::new(),
+        });
+    }
+    // Innermost declaration last so the caller can keep the first sighting per name.
+    out.sort_by_key(|s| std::cmp::Reverse(s.definition.start.line));
+    cx.check()?;
+    Ok(out)
+}
+
 pub(crate) fn locals<'t>(cx: &Ctx<'t>, pos: Pos) -> StructureResult<Locals> {
     let q = LocalsQuery::for_grammar(cx.grammar, cx.language).ok_or(StructureError::Unsupported)?;
     let text = cx.text();

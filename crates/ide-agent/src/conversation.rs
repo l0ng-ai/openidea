@@ -10,6 +10,7 @@ use crate::model::AgentEntry;
 use crate::timeline::{Timeline, blocks_text, content_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Where an entry lives: the task's own conversation (`None`) or a subagent's session.
 pub(crate) type Session = Option<String>;
@@ -107,7 +108,7 @@ impl Conversation {
                 out.push((parent, index));
                 if stopped && let Some(child) = self.timeline_mut(&Some(id.to_owned())) {
                     let id = Some(id.to_owned());
-                    out.extend(child.end_turn(None).into_iter().map(|i| (id.clone(), i)));
+                    out.extend(child.end_turn(None, &HashSet::new()).into_iter().map(|i| (id.clone(), i)));
                 }
             }
             "session_message" | "session_message_chunk" => {
@@ -156,6 +157,42 @@ impl Conversation {
         changed.map(|i| (parent, i))
     }
 
+    /// Native question and subagent identifiers may be reused by the next provider.
+    /// Give retired cards private IDs and keep their recorded conversations reachable.
+    pub fn archive_session(&mut self) -> Vec<(Session, usize)> {
+        let ids: std::collections::HashMap<_, _> = self
+            .subagents
+            .iter()
+            .filter(|s| !s.id.starts_with("openidea-history/"))
+            .map(|s| (s.id.clone(), format!("openidea-history/{}", uuid::Uuid::new_v4())))
+            .collect();
+        let mut dirty = Vec::new();
+        let mut archive = |owner: Session, timeline: &mut Timeline| {
+            for (index, entry) in timeline.entries.iter_mut().enumerate() {
+                match entry {
+                    AgentEntry::Subagent { id, .. } if ids.contains_key(id) => *id = ids[id].clone(),
+                    AgentEntry::Question { id, chosen, .. } if !id.starts_with("openidea-history/") => {
+                        *id = format!("openidea-history/{}", uuid::Uuid::new_v4());
+                        chosen.get_or_insert_with(|| "Skipped".into());
+                    }
+                    _ => continue,
+                }
+                dirty.push((owner.clone(), index));
+            }
+        };
+        archive(None, &mut self.main);
+        for sub in &mut self.subagents {
+            if let Some(id) = ids.get(&sub.id) {
+                sub.id = id.clone();
+            }
+            if let Some(parent) = sub.parent.as_ref().and_then(|id| ids.get(id)) {
+                sub.parent = Some(parent.clone());
+            }
+            archive(Some(sub.id.clone()), &mut sub.timeline);
+        }
+        dirty
+    }
+
     /// Keeps the task's first `len` entries, and the subagents still shown in them.
     pub fn truncate(&mut self, len: usize) {
         let mut entries = std::mem::take(&mut self.main.entries);
@@ -169,18 +206,20 @@ impl Conversation {
         self.subagents.retain(|_| keep.next().unwrap_or(true));
     }
 
-    /// Settles what an ended turn of the task left open. Subagents work on (in the background).
-    pub fn end_turn(&mut self, done: Option<f64>) -> Vec<(Session, usize)> {
-        self.main.end_turn(done).into_iter().map(|i| (None, i)).collect()
+    /// Settles what an ended turn of the task left open. Subagents work on (in the background),
+    /// and the requests in `open`, which they asked, stay open.
+    pub fn end_turn(&mut self, done: Option<f64>, open: &HashSet<u32>) -> Vec<(Session, usize)> {
+        self.main.end_turn(done, open).into_iter().map(|i| (None, i)).collect()
     }
 
     /// Settles everything left open once the agent is gone, subagents included.
     pub fn settle(&mut self, now: f64) -> Vec<(Session, usize)> {
-        let mut out: Vec<(Session, usize)> = self.main.end_turn(None).into_iter().map(|i| (None, i)).collect();
+        let none = HashSet::new();
+        let mut out: Vec<(Session, usize)> = self.main.end_turn(None, &none).into_iter().map(|i| (None, i)).collect();
         out.extend(self.main.stop_subagents(now).into_iter().map(|i| (None, i)));
         for s in &mut self.subagents {
             let id = Some(s.id.clone());
-            let mut changed = s.timeline.end_turn(None);
+            let mut changed = s.timeline.end_turn(None, &none);
             changed.extend(s.timeline.stop_subagents(now));
             out.extend(changed.into_iter().map(|i| (id.clone(), i)));
         }

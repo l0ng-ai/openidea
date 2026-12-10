@@ -48,6 +48,7 @@ import {
   type EditBlockReason,
 } from "./resultEditing";
 import { formatElapsed, pageWindow } from "./resultView";
+import { literalKind } from "./sqlLiteral";
 import { resultTabMenu } from "./resultTabActions";
 import { nameMatcher } from "./sql/dialect";
 import {
@@ -85,8 +86,12 @@ function time(t: number): string {
 }
 
 function Output({ path }: { path?: string }) {
-  const lines = useDatabase(
-    useShallow((s) => (path === undefined ? s.output : s.output.filter((line) => line.path === path))),
+  // Select the whole log and filter it here: a selector that filters runs over
+  // every line on each store update, even when the update touches another slice.
+  const output = useDatabase((s) => s.output);
+  const lines = useMemo(
+    () => (path === undefined ? output : output.filter((line) => line.path === path)),
+    [output, path],
   );
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -441,7 +446,9 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       if (keyCells.length) await loadCells(tab, keyCells);
       const list = buildRowEdits(resultNames, rowsOf(r), pk, edits);
       // The Output log shows what the submit is about to change.
-      for (const s of editStatements(driver, target.schema ?? "", target.table, list))
+      const kindOf = (column: string) =>
+        literalKind(driver, r.columns[resultNames.indexOf(column)]?.typeName ?? "", false);
+      for (const s of editStatements(driver, target.schema ?? "", target.table, list, kindOf))
         log("statement", s, undefined, tab.path);
       const n = await withConnection(tab.sourceId, () =>
         call(commands.dbApplyEdits(tab.sourceId, target.schema ?? "", target.table, list)),

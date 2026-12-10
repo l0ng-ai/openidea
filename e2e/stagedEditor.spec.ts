@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { EditorView } from "@codemirror/view";
-import { expect, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
+import { expect, fieldText, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
 
 test("edits the staged version and keeps an unsaved draft when the index changes", async ({ workbench: page }) => {
   const root = "/dev/acme-api";
@@ -320,7 +320,7 @@ test("applies individual changes in staging comparisons and rejects a stale inde
     text: body("HEAD", "draft", "index"),
     version: "3",
   });
-  const reverts = page.locator(".cm-editor:visible").getByTitle("Revert this change", { exact: true });
+  const reverts = page.locator(".cm-editor:visible").getByRole("button", { name: "Revert", exact: true });
   await expect(reverts).toHaveCount(2);
   await reverts.nth(1).click();
   await expect(stage).toHaveCount(1);
@@ -394,7 +394,7 @@ test("edits and stages from the index in unified diffs of read-only files", asyn
   await expect(index).toHaveCount(0);
   await setReadOnly(true);
   await expect(index).toBeEditable();
-  await expect(modal.getByTitle("Revert this change", { exact: true })).toHaveCount(0);
+  await expect(modal.getByRole("button", { name: "Revert", exact: true })).toHaveCount(0);
   await index.evaluate((el) => {
     const { view } = (el as HTMLElement & { cmTile: { view: EditorView } }).cmTile;
     const line = view.state.doc.line(1);
@@ -610,8 +610,7 @@ test("rolls back selected unstaged rows and can stage a path without its content
   await expect.poll(() => ipcCalls(page, "vcs_unstage")).toEqual([]);
   await expect.poll(() => ipcCalls(page, "vcs_discard")).toEqual([]);
 
-  await changes.getByRole("treeitem", { name: /^Unversioned Files/ }).click();
-  await page.keyboard.press("ArrowRight");
+  // The staging area lists untracked files under Unstaged Changes.
   await changes.getByText("fresh.txt", { exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Stage Without Content", exact: true }).click();
   await expect.poll(() => ipcCalls(page, "vcs_stage_without_content")).toEqual([{ paths: [untracked] }]);
@@ -688,7 +687,7 @@ test("staging shortcuts allow requiring index changes and staging tracked files 
   await expect.poll(() => ipcCalls(page, "vcs_stage")).toEqual([{ paths: [tracked] }]);
   await expect(commit).toBeEnabled();
   await expect(stageTracked).toBeDisabled();
-  await expect(panel.getByRole("treeitem", { name: /Unversioned Files/ })).toBeVisible();
+  await expect(panel.getByRole("treeitem", { name: /^Unstaged Changes/ })).toBeVisible();
 
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
@@ -696,7 +695,7 @@ test("staging shortcuts allow requiring index changes and staging tracked files 
     await executeActionOrThrow("vcs.stageAll");
   });
   await expect.poll(() => ipcCalls(page, "vcs_stage")).toEqual([{ paths: [tracked] }, { paths: [untracked] }]);
-  await expect(panel.getByRole("treeitem", { name: /Unversioned Files/ })).toBeHidden();
+  await expect(panel.getByRole("treeitem", { name: /^Unstaged Changes/ })).toBeHidden();
 });
 
 test("shows ignored paths on demand without including them in the staging workflow", async ({ workbench: page }) => {
@@ -907,7 +906,7 @@ test("Amend previews the original commit independently of the staged changes", a
   const changes = panel.getByRole("tree", { name: "Changes", exact: true });
   await message.fill("Unsent draft");
   await amend.check();
-  await expect(message).toHaveValue("Original commit\n\nDescription");
+  await expect.poll(() => fieldText(message)).toBe("Original commit\n\nDescription");
   await expect(changes.getByRole("treeitem", { name: /Original commit 1 file/ })).toHaveAttribute(
     "aria-expanded",
     "true",
@@ -930,5 +929,5 @@ test("Amend previews the original commit independently of the staged changes", a
   await expect(await ipcCalls(page, "vcs_commit")).toHaveLength(0);
   await amend.uncheck();
   await expect(changes.getByText("Original commit", { exact: true })).toHaveCount(0);
-  await expect(message).toHaveValue("Unsent draft");
+  await expect.poll(() => fieldText(message)).toBe("Unsent draft");
 });

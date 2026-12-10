@@ -283,6 +283,7 @@ const UNTRANSLATED = new Set<string>([
   "git pull --rebase",
   "go env GOPATH",
   "java.lang.IllegalStateException, com.example.Outer$Failure",
+  "System.IO.IOException",
   "kebab-case",
   "KEY=value; OTHER=value",
   "main.py",
@@ -331,6 +332,7 @@ const COMPLETE_LOCALES = new Set(["zh"]);
 const TEMPLATES_AS_WRITTEN = new Set<string>([
   "{name} (#[cfg(test)])", // Rust attribute after a module name
   "HEAD ({renamedFrom})", // Git revision and a path
+  "var({m}) = {fill}", // a CSS custom property and the color it resolves to
 ]);
 
 /**

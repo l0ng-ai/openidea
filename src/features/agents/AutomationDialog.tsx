@@ -35,7 +35,7 @@ import {
   useAutomations,
   type AutomationsBackend,
 } from "./automationsModel";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { providerIcon } from "./model";
 import { providerOptions as buildProviderOptions } from "./providerOptions";
 import { draftModelSettings, refreshModelsForProvider, useAgents } from "./store";
@@ -451,7 +451,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             (catalog ?? selectedProvider)?.thoughtLevels?.[model],
             modelChoices,
             providerDefaultsMap,
-            selectedProvider?.id,
+            selectedProvider?.base ?? selectedProvider?.id,
           ) ?? []
         ).filter((o) => !isExcludedAutomationOption(o)),
       );

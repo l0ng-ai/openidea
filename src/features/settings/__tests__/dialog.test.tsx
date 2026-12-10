@@ -30,6 +30,7 @@ import { getAction, registerAction, executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { setLocale } from "@/platform/i18n";
 import { usePlatform } from "@/platform/platformInfo";
+import { setMachineRoute } from "@/platform/tauriCore";
 import { useProject } from "@/platform/project";
 import { useKeymap } from "@/platform/keymap";
 import { ContextMenuHost, hideContextMenu, useContextMenuStore } from "@/ui";
@@ -312,7 +313,7 @@ describe("Settings dialog", () => {
     // The Ruff page names Black as the winner and the way out.
     const ruff = await openDialog("python.ruff");
     expect(within(ruff).getByRole("note")).toHaveTextContent(
-      /Black is selected on its page too\. When both are selected, Black formats Python; switch/,
+      /Black is selected on its page too\. When both are selected, Black formats Python; switch Black's formatting provider back to Automatic/,
     );
     // The Black page states the same outcome without the switch instruction.
     cleanup();
@@ -853,6 +854,17 @@ describe("Settings dialog", () => {
     const nav = within(psDialog).getByRole("navigation", { name: "Project Structure sections" });
     expect(within(nav).getByText("Project Settings")).toBeInTheDocument();
     expect(within(nav).getByText("Platform Settings")).toBeInTheDocument();
+    const navIcons = within(nav)
+      .getAllByRole("button")
+      .map((button) => button.querySelector("svg")!);
+    expect(navIcons).toHaveLength(7);
+    for (const icon of navIcons) {
+      expect(icon).toHaveAttribute("width", "14");
+      expect(icon).toHaveAttribute("height", "14");
+      expect(icon.innerHTML).toContain("currentColor");
+      expect(icon.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    }
+    expect(new Set(navIcons.map((icon) => icon.innerHTML)).size).toBe(navIcons.length);
     expect(within(nav).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
     await act(async () => {
       fireEvent.click(within(nav).getByRole("button", { name: "Modules" }));
@@ -1067,6 +1079,19 @@ describe("native Settings window background", () => {
 });
 
 describe("Open Settings in a separate window (#3797)", () => {
+  it("a phone opens Settings in its own page even when separate windows are enabled", async () => {
+    const native = vi.spyOn(commands, "windowOpenSettings").mockResolvedValue({ status: "ok", data: null });
+    setMachineRoute(() => null);
+    try {
+      await act(async () => executeAction("file.settings"));
+      expect(native).not.toHaveBeenCalled();
+      expect(useSettingsDialog.getState().open).toBe(true);
+    } finally {
+      setMachineRoute(null);
+      native.mockRestore();
+    }
+  });
+
   // Action, its argument, the page it shows, Settings for New Projects.
   const actions: Array<[string, string | undefined, string | null, boolean]> = [
     ["file.settings", undefined, null, false],

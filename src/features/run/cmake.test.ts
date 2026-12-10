@@ -6,6 +6,7 @@ import { provideNotificationService } from "@/workbench/contributions";
 import { validateConfig } from "./configs";
 import {
   cmakeBuildId,
+  cmakeChooserConfigs,
   cmakeConfigureConfigs,
   isCMakeBuild,
   NEEDS_CONFIGURE,
@@ -56,6 +57,19 @@ it("selects the target build, configure's build directory, and CTest's prerequis
   expect(isCMakeBuild(config("test", "cmake", ["--test-dir", "build"]))).toBe(false);
 });
 
+it("pairs build and executable IDs in nested CMake projects", () => {
+  const module = "tools/hello";
+  const nestedApp = { ...app, id: `cmake:release:hello:${module}`, module, beforeLaunch: [] };
+  const nestedBuild = {
+    ...target,
+    id: `${target.id}:${module}`,
+    module,
+    params: { cmakeTargetKind: "EXECUTABLE" },
+  };
+  expect(cmakeChooserConfigs([nestedBuild, nestedApp])).toEqual([nestedApp]);
+  expect(cmakeBuildId(nestedApp, [nestedBuild, nestedApp])).toBe(nestedBuild.id);
+});
+
 it.each(["success", "failed", "cancelled"])(
   "awaits a %s target build before launching, including saved run prerequisites",
   async (status) => {
@@ -93,7 +107,9 @@ it("sends explicit configure and build configurations to Build without creating 
     for (const c of [configure, build, target]) {
       // oxlint-disable-next-line no-await-in-loop -- asserts each build's call before the next iteration; startRun shares run state
       expect(await startRun(c)).toBeNull();
-      expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ arg: { cmake: c.id, activate: true } }));
+      expect(run).toHaveBeenLastCalledWith(
+        expect.objectContaining({ arg: { cmake: c.id, activate: true, title: c.name } }),
+      );
     }
     expect(useRun.getState().sessions).toHaveLength(0);
   } finally {
@@ -118,7 +134,12 @@ it("configures once the build directories CMake never described, as CLion reload
     ...config("cmake:profile:configure", "cmake", ["--preset", "dev"]),
     params: { [NEEDS_CONFIGURE]: "true" },
   };
-  const configs = [stale, config("cmake:profile:build", "cmake", ["--build", "out"])];
+  const nestedStale = {
+    ...config("cmake:build:configure:subproj", "cmake", ["-S", ".", "-B", "build"]),
+    module: "subproj",
+    params: { [NEEDS_CONFIGURE]: "true" },
+  };
+  const configs = [stale, nestedStale, config("cmake:profile:build", "cmake", ["--build", "out"])];
   reloadCMakeProjects("/reload", configs, start);
   reloadCMakeProjects("/reload", configs, start);
   expect(start).toHaveBeenCalledTimes(1);

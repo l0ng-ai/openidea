@@ -53,7 +53,8 @@ import {
   showUnstashAsDialog,
   showUnstashDialog,
 } from "./changeOps";
-import { setAmend, showsIgnoredFiles, toggleIgnoredFiles, useCommit } from "./commitStore";
+import { setAmend, showsIgnoredFiles, showsUnversionedSeparately, toggleIgnoredFiles, useCommit } from "./commitStore";
+import { reformatActiveCommitMessage } from "./commitMessageReformat";
 import { commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
 import { SELECT_AMEND_TARGET, type EarlierAmend } from "./amendTargets";
@@ -65,7 +66,7 @@ import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
 import { closeOpenDiffDialog } from "./diffDialog";
 import {
-  changeNodeDiff,
+  taggedDiff,
   changeNodeDiffData,
   openDiff,
   openVcsDiff,
@@ -148,9 +149,10 @@ import { showSyncCommitsForCurrent } from "./SyncCommitsPopup";
 import { tx } from "@/platform/i18n";
 
 import { addToIgnore } from "./ignore";
-import { gateByVcsKind, SUBVERSION } from "./vcsKind";
+import { ANY_SUBVERSION, gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
-import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
+import { svnRevertRevision } from "./svnMerge";
+import { startSvnMergeFrom } from "./svnMergeFrom";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
 import { openSvnCompareWithBranchDialog, openSvnConfigureBranchesDialog, openSvnSwitchUrlDialog } from "./svnPanels";
 import { openSvnExportDialog, openSvnRepositoryBrowser } from "./svnBrowser";
@@ -204,7 +206,7 @@ export function currentChangeTree(): ChangeNode[] {
     commit.groupByStaging || staging,
     undefined,
     commit.groupByRepo,
-    commit.showUnversionedSeparately,
+    showsUnversionedSeparately(commit, staging),
     [],
     currentChangeModules(),
     commit.groupByModule,
@@ -220,6 +222,20 @@ function groupDiffData(tree: readonly ChangeNode[], path: string): DiffData {
     siblings.map((p) => workingDiffData(p)),
     Math.max(0, siblings.indexOf(path)),
   );
+}
+
+/**
+ * One diff of Show Diff's `targets`: several as one chain; one with the other files of its
+ * group (IntelliJ's chain of the change's changelist), as the diff window shows them.
+ */
+function targetsDiffData(tree: readonly ChangeNode[], targets: readonly (ChangeNode | string)[]): DiffData {
+  const [first] = targets;
+  if (targets.length > 1)
+    return withChain(
+      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : taggedDiff(tree, t))),
+      0,
+    );
+  return typeof first === "string" ? groupDiffData(tree, first) : changeNodeDiffData(tree, first!);
 }
 
 /**
@@ -531,6 +547,18 @@ export function registerVcsActions(): () => void {
       run: () => useCommit.setState((s) => ({ historyTick: s.historyTick + 1 })),
     },
     {
+      id: "vcs.reformatCommitMessage",
+      title: "Reformat Commit Message",
+      category: "Git",
+      when: VCS,
+      keyWhen: "commitMessageFocus",
+      enabled: () => workflowSettings().vcs.commit.limitBody,
+      keywords: ["wrap", "margin", "format", "body", "commit"],
+      run: () => {
+        reformatActiveCommitMessage();
+      },
+    },
+    {
       id: "vcs.createRepository",
       title: "Create Git Repository…",
       category: "Git",
@@ -605,6 +633,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.merge",
       title: "Merge…",
       category: "Git",
+      icon: "git-merge",
       when: VCS,
       keywords: ["merge branch"],
       run: ({ arg }) => showMergeDialog(rootOfKind(operationRepo(arg))),
@@ -891,9 +920,10 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "diff",
       when: VCS,
-      // ⌘D duplicates the line inside a text editor; Git › Show Diff still works there.
-      // In the Git Log's changed files it shows the commit's diff instead.
-      keyWhen: "!editorTextFocus && !diffEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
+      // ⌘D duplicates the line inside a text editor, a diff or a preview; Git › Show Diff still
+      // works there. In the Git Log's changed files it shows the commit's diff instead.
+      keyWhen:
+        "!editorTextFocus && !diffEditorFocus && !embeddedEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
       run: async ({ arg, ctx }) => {
         // A view with changes of its own (two revisions, a shelf, a stash) shows its selection.
         const source = arg === undefined ? focusedDiffSource() : null;
@@ -922,17 +952,7 @@ export function registerVcsActions(): () => void {
         // The modal interface has one front diff window (#1863): a file with its group
         // as the F7 chain, or several selected files as the chain.
         if (isModalCommit()) {
-          const [first] = targets;
-          const data =
-            targets.length > 1
-              ? withChain(
-                  targets.map((t) => (typeof t === "string" ? workingDiffData(t) : changeNodeDiff(t))),
-                  0,
-                )
-              : typeof first === "string"
-                ? groupDiffData(tree, first)
-                : changeNodeDiffData(tree, first!);
-          await openVcsDiff({ ...data, line });
+          await openVcsDiff({ ...targetsDiffData(tree, targets), line });
           return;
         }
         // Several selected changed files (a changelist node) open as one diff chain,
@@ -940,7 +960,7 @@ export function registerVcsActions(): () => void {
         if (targets.length > 1 && targets.every((t) => typeof t !== "string")) {
           await openVcsDiff({
             ...withChain(
-              targets.map((t) => changeNodeDiff(t)),
+              targets.map((t) => taggedDiff(tree, t)),
               0,
             ),
             line,
@@ -967,9 +987,13 @@ export function registerVcsActions(): () => void {
         const source = arg === undefined ? focusedDiffSource() : null;
         if (source) return showSourceDiffInNewWindow(source);
         const viewed = requested ?? focusedDiffNavigator()?.viewer?.()?.data;
-        const path = focusedSelection(arg, ctx)[0];
+        const paths = focusedSelection(arg, ctx);
+        const path = paths[0];
         if (!viewed && arg === undefined && path && !statusOf(path)) return notifyNoLocalChanges(path);
-        const data = viewed ?? (path ? workingDiffData(path) : null);
+        // As Show Diff: the window gets the files of the change set it was opened from.
+        const tree = currentChangeTree();
+        const fromTree = !argPaths(arg)?.length && commitWindowFocused();
+        const data = viewed ?? (path ? targetsDiffData(tree, showDiffTargets(tree, paths, fromTree)) : null);
         if (!data) {
           notifications().notify({ group: "vcs", level: "info", title: "Select a changed file to show its diff" });
           return;
@@ -1155,8 +1179,23 @@ export function registerVcsActions(): () => void {
       when: VCS,
       // `{ repos }` (Branches popup with several repositories): in each of them.
       run: ({ arg }) => {
-        const repos = (arg as { repos?: unknown } | undefined)?.repos;
-        void (Array.isArray(repos) && repos.length ? newBranchInRepos(repos as string[]) : newBranch());
+        const options = arg as
+          | {
+              repos?: string[];
+              repo?: string | null;
+              from?: { name: string; remote: boolean };
+              suggestedName?: string;
+              onCreated?: (name: string) => void;
+            }
+          | undefined;
+        if (options?.from && options.suggestedName) {
+          return newBranch(options.from, options.repo, {
+            suggestedName: options.suggestedName,
+            onCreated: options.onCreated,
+          });
+        }
+        const repos = options?.repos;
+        void (Array.isArray(repos) && repos.length ? newBranchInRepos(repos) : newBranch());
       },
     },
     {
@@ -1285,14 +1324,17 @@ export function registerVcsActions(): () => void {
       when: VCS,
       hidden: true,
       run: ({ arg }) => {
-        const commit = arg && typeof arg === "object" && "id" in arg ? (arg as import("@/bindings").Commit) : null;
+        const commit =
+          arg && typeof arg === "object" && "id" in arg
+            ? (arg as import("@/bindings").Commit & { file?: string })
+            : null;
         const id = typeof arg === "string" ? arg : commit?.id;
         if (!id) return;
         const path = typeof arg === "object" ? argPath(arg) : undefined;
         const active = path ?? maybeEditorService()?.activePath();
         const repo = commit && !path ? commitRepo(commit) : ((active ? repoOf(active) : null) ?? currentRepo());
         showGitWindow();
-        void revealCommit(id, repo);
+        void revealCommit(id, repo, "log", commit?.file);
       },
     },
     {
@@ -1319,7 +1361,10 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "reintegrate", "eligible"],
-      run: ({ arg }) => openSvnMergeDialog(rootOfKind(operationRepo(arg), "subversion")),
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        if (root) void startSvnMergeFrom(root);
+      },
     },
     {
       id: "svn.revertRevision",
@@ -1403,6 +1448,19 @@ export function registerVcsActions(): () => void {
       visibleWhen: SUBVERSION,
       keywords: ["svn", "branches", "trunk", "tags"],
       run: ({ arg }) => openSvnConfigureBranchesDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      // Version Control › Show Tool Window Tab › Show Working Copies (`Svn.Show.Working.Copies`).
+      id: "svn.showWorkingCopies",
+      title: "Show Working Copies",
+      category: "Subversion",
+      when: `${VCS} && ${ANY_SUBVERSION}`,
+      visibleWhen: ANY_SUBVERSION,
+      keywords: ["svn", "working copies information"],
+      run: () => {
+        selectGitTab("svnInfo");
+        showGitWindow();
+      },
     },
     {
       id: "svn.cleanup",

@@ -1,27 +1,42 @@
 /**
  * The message box of the New Task page and of sessions: `@` file and folder references
  * (project index search) shown as chips, `/` agent commands, `>` quotes as blocks, ↑ / ↓
- * history, pasted or dropped images, files dropped from outside the project as attachments,
+ * history, pasted or dropped images, files added from outside the project as attachments,
  * pasted project paths as references, pasted links (over selected text as `[text](url)`, a GitHub
  * link to a file of this repository as a reference to it), Shift+Tab to cycle the agent's mode. Its draft lives
  * in the store under `id`; the text there is what's sent (see `composerEditor`).
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import clsx from "clsx";
+import { getAction, isActionEnabled } from "@/platform/actions";
 import type { VirtualElement } from "@floating-ui/react-dom";
 import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap } from "@codemirror/commands";
 import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
-import { EditorView, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
+import { EditorView, drawSelection, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import type {
   AgentCommand,
   AgentCommandChoice,
   AgentConfigOption,
+  AgentEntry,
   AgentImage,
+  AgentTask,
+  PullRequestSummary,
   SendKey,
   SymbolMatch,
   WhileRunning,
 } from "@/bindings";
-import { useEditorRegistry, openEditorPaths } from "@/editor/api";
+import { openEditorPaths } from "@/editor/api";
+import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
@@ -32,7 +47,8 @@ import { isRemoteWindow } from "@/platform/remote";
 import { isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
-import { readClipboardText } from "@/platform/clipboard";
+import { isWebMode } from "@/platform/webBridge";
+import { readClipboardPlainText, readClipboardText } from "@/platform/clipboard";
 import { blobLink, blobPathCandidates, isRemoteOf, markdownLink, pastedUrl } from "./composerLinks";
 import {
   EDITOR_TAB_MIME,
@@ -43,6 +59,7 @@ import {
   type AgentContextSource,
 } from "@/workbench/contributions";
 import {
+  CHANGES_DRAG,
   FILES_DRAG,
   Icon,
   IconButton,
@@ -63,8 +80,9 @@ import {
   atEdgeLine,
   commandArgSuggestions,
   commandChoices,
-  isMentioned,
+  indentLineChange,
   isPathQuery,
+  listContinuationAt,
   shellHistoryMatches,
   mergeMatches,
   referenceOf,
@@ -95,10 +113,19 @@ import {
 } from "./composerEditor";
 import { highestImageNumber, imageLabel } from "./composerImages";
 import { referenceHover } from "./ReferenceChip";
-import { composerDraft, provideIdeContext, setIdeContext, updateComposer, useAgents } from "./store";
+import {
+  composerDraft,
+  deleteStashedPrompt,
+  restoreStashedPrompt,
+  stashComposerDraft,
+  updateComposer,
+  useAgents,
+  type StashedPrompt,
+} from "./store";
+import { age, branchLabel } from "./model";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";
@@ -107,7 +134,25 @@ const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
 const NO_IMAGES: AgentImage[] = [];
 
-type Section = "command" | "skill" | "open" | "project" | "context" | "files";
+type Section =
+  | "command"
+  | "skill"
+  | "open"
+  | "project"
+  | "context"
+  | "files"
+  | "sessions"
+  | "prs"
+  | ComposerMention["group"];
+
+/** Who or where `@` can name besides files (a swarm's members, agents, machines): inserted as `@name`. */
+export interface ComposerMention {
+  group: "members" | "agents" | "machines";
+  /** What follows `@`. */
+  name: string;
+  detail?: string;
+  icon?: string;
+}
 
 type Item =
   | {
@@ -121,6 +166,9 @@ type Item =
   | { kind: "commandArg"; command: string; subcommand?: string; choice: AgentCommandChoice }
   | { kind: "context"; source: AgentContextSource }
   | { kind: "symbol"; symbol: SymbolMatch; path: string; rel: string }
+  | { kind: "pr"; pr: PullRequestSummary }
+  | { kind: "session"; task: AgentTask }
+  | { kind: "mention"; mention: ComposerMention }
   /** A `!` command line's completion: an earlier command, or a path for the word at the caret. */
   | { kind: "shell"; text: string; dir?: boolean; history?: boolean }
   | { kind: "section"; source: Section };
@@ -146,7 +194,38 @@ const SECTION_TITLES: Record<Section, string> = {
   project: "Project",
   context: "Context",
   files: "Files",
+  sessions: "Sessions",
+  prs: "Pull Requests",
+  members: "Members",
+  agents: "Agents",
+  machines: "Machines",
 };
+
+const MAX_SESSION_ITEMS = 4;
+
+function prIconName(pr: PullRequestSummary) {
+  if (pr.state === "merged") return "github-pr-merged" as const;
+  if (pr.state === "closed") return "github-pr-closed" as const;
+  if (pr.isDraft) return "github-pr-draft" as const;
+  return "github-pr-open" as const;
+}
+
+function summarizeSessionReference(task: AgentTask, entries: readonly AgentEntry[]): string {
+  const lines: string[] = [];
+  const branch = branchLabel(task.branch);
+  lines.push(branch ? `Session: ${task.title} (${branch})` : `Session: ${task.title}`);
+  const excerpt = (raw: string, max = 320) => {
+    const clean = raw.replace(/\s+/g, " ").trim();
+    return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+  };
+  const lastUser = entries.findLast((e): e is Extract<AgentEntry, { type: "user" }> => e.type === "user" && !!e.text);
+  const lastAgent = entries.findLast(
+    (e): e is Extract<AgentEntry, { type: "agent" }> => e.type === "agent" && !!e.text,
+  );
+  if (lastUser) lines.push(`User: ${excerpt(lastUser.text)}`);
+  if (lastAgent) lines.push(`Agent: ${excerpt(lastAgent.text)}`);
+  return lines.join("\n");
+}
 
 /** A change the store made (a quote, a reference sent from the editor): not written back. */
 const fromStore = Annotation.define<boolean>();
@@ -168,12 +247,26 @@ export interface ComposerProps {
   onConfig?: (option: string, value: string) => void;
   /** `now`: send even while the agent works, into its turn (by default ⌘↵). */
   onSubmit: (now: boolean) => void;
+  /** Option+Up / Alt+Up at the start of the composer: edit the most recently queued message. */
+  onEditLastQueued?: () => void;
+  /** Called on Escape when no completion popup is open and the editor is not expanded. */
+  onEscape?: () => void;
+  /** Override the user's send-key preference (e.g. `"modEnter"` for inline message editing). */
+  sendWithOverride?: SendKey;
+  /** Hide Prompt Stash controls (e.g. in ephemeral inline message editors). */
+  hideStash?: boolean;
+  /** Prevent editing text while a submission is in flight. */
+  readOnly?: boolean;
   /** Opens the per-session MCP servers picker when `/mcp` is run. */
   onOpenMcp?: () => void;
+  /** Names `@` offers above the files, by group. */
+  mentions?: readonly ComposerMention[];
   /** Opens the per-session skills picker when `/skills` is run. */
   onOpenSkills?: () => void;
   /** Opens the per-session memory picker when `/memory` or `/memories` is run. */
   onOpenMemory?: () => void;
+  /** Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`; Tab accepts when empty. */
+  suggestions?: readonly string[];
   disabled?: boolean;
   autoFocus?: boolean;
   /** A request from this host to focus its input without changing the selection. */
@@ -182,6 +275,7 @@ export interface ComposerProps {
   toolbar?: ReactNode;
   /** Right of the bottom row: send / stop buttons. */
   actions?: ReactNode;
+  addContextRef?: RefObject<HTMLButtonElement | null>;
   /** Extra items for the Add Context menu, after the file and image items. */
   addMenu?: MenuItem[];
   className?: string;
@@ -246,6 +340,8 @@ function Matched({ text, indices, offset = 0 }: { text: string; indices?: readon
   return <>{out}</>;
 }
 
+const DICTATION = "edit.startDictation";
+
 export function Composer(props: ComposerProps) {
   const { id, root, projectRoot } = props;
   const tx = useTx();
@@ -261,27 +357,43 @@ export function Composer(props: ComposerProps) {
   const draftFiles = draft?.files;
   const attached = useMemo(() => draftFiles?.filter((f) => f.attached) ?? [], [draftFiles]);
   const [preview, setPreview] = useState<AgentImage | null>(null);
+  const [previewAnchor, setPreviewAnchor] = useState<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const pendingImages = useRef(new Map<symbol, number>());
-  // The same view, for rendering (the completion popup's anchor).
-  const [shownView, setShownView] = useState<EditorView | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const placeholderSlot = useRef(new Compartment());
+  const readOnlySlot = useRef(new Compartment());
+  const pasteRawUntilRef = useRef(0);
+  const [expanded, setExpanded] = useState(false);
+  const [suggestionCycle, setSuggestionCycle] = useState<{ key: string; index: number }>({ key: "", index: 0 });
+  const suggestions = props.suggestions?.filter((s) => s.trim().length > 0) ?? [];
+  const suggestionsKey = suggestions.join("\0");
+  const suggestionIndex =
+    suggestionCycle.key === suggestionsKey ? suggestionCycle.index % Math.max(1, suggestions.length) : 0;
+  const activeSuggestion =
+    !props.disabled && !props.readOnly && suggestions.length > 0 ? suggestions[suggestionIndex]! : null;
   const [completion, setCompletion] = useState<Completion | null>(null);
   const [files, setFiles] = useState<Item[]>([]);
+  const [prs, setPrs] = useState<Item[]>([]);
   const [active, setActive] = useState(0);
   const recalled = useRef<{ index: number; stash: string }>({
     index: -1,
     stash: "",
   });
-  const { sendWith, whileRunning } = useAgentSettings();
+  const settings = useAgentSettings();
+  const sendWith = props.sendWithOverride ?? settings.sendWith;
+  const whileRunning = settings.whileRunning;
+  const tasks = useAgents((s) => s.tasks);
+  const stashes = useAgents((s) => s.stashes);
+  const [stashOpen, setStashOpen] = useState(false);
+  const stashAnchor = useRef<HTMLButtonElement>(null);
 
   /** Replaces `from`–`to` with `insert` and puts the caret at `caret` (after the insert by default). */
   const replace = useCallback((from: number, to: number, insert: string, caret = from + insert.length) => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || view.state.readOnly) return;
     view.dispatch({
       changes: { from, to, insert },
       selection: { anchor: caret },
@@ -310,8 +422,11 @@ export function Composer(props: ComposerProps) {
         doc: composerDraft(id).text,
         extensions: [
           history(),
+          drawSelection(),
+          imeSyllableSpaces,
           EditorView.lineWrapping,
           placeholderSlot.current.of([]),
+          readOnlySlot.current.of([]),
           EditorView.contentAttributes.of({
             "aria-multiline": "true",
             spellcheck: "false",
@@ -342,23 +457,46 @@ export function Composer(props: ComposerProps) {
       annotations: Transaction.addToHistory.of(false),
     });
     viewRef.current = view;
-    setShownView(view);
     recalled.current = { index: -1, stash: "" };
+    setExpanded(false);
     const disposeHover = referenceHover(host);
     return () => {
       disposeHover();
       pending.clear();
       viewRef.current = null;
-      setShownView(null);
       view.destroy();
     };
   }, [id]);
 
   useLayoutEffect(() => {
+    let content: string | HTMLElement = tx(props.placeholder);
+    if (activeSuggestion) {
+      const wrap = document.createElement("span");
+      wrap.className = styles.ghostWrap ?? "";
+      wrap.setAttribute("data-prompt-suggestion", "");
+      wrap.append(document.createTextNode(activeSuggestion));
+      const key = document.createElement("kbd");
+      key.className = styles.ghostKey ?? "";
+      key.textContent = "Tab";
+      wrap.append(key);
+      if (suggestions.length > 1) {
+        const count = document.createElement("span");
+        count.className = styles.ghostCount ?? "";
+        count.textContent = `${suggestionIndex + 1}/${suggestions.length}`;
+        wrap.append(count);
+      }
+      content = wrap;
+    }
     viewRef.current?.dispatch({
-      effects: placeholderSlot.current.reconfigure(placeholderText(tx(props.placeholder))),
+      effects: placeholderSlot.current.reconfigure(placeholderText(content)),
     });
-  }, [props.placeholder, tx, id]);
+  }, [props.placeholder, activeSuggestion, suggestions.length, suggestionIndex, tx, id]);
+
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({
+      effects: readOnlySlot.current.reconfigure(EditorState.readOnly.of(!!props.readOnly)),
+    });
+  }, [props.readOnly, id]);
 
   useLayoutEffect(() => {
     viewRef.current?.contentDOM.setAttribute("aria-label", tx("Message"));
@@ -524,6 +662,39 @@ export function Composer(props: ComposerProps) {
     };
   }, [completion?.kind, completion?.query, root, refOf]);
 
+  // `#` completion: GitHub pull requests of the project repository.
+  useEffect(() => {
+    if (completion?.kind !== "pr") return;
+    if (typeof commands.ghPrList !== "function") return;
+    let alive = true;
+    const query = completion.query;
+    const timer = setTimeout(() => {
+      call(
+        commands.ghPrList(projectRoot || null, {
+          state: "all",
+          authorMe: false,
+          reviewRequested: false,
+          assigneeMe: false,
+          search: query,
+          limit: MAX_ITEMS,
+        }),
+      )
+        .then((found) => {
+          if (!alive) return;
+          const q = query.toLowerCase();
+          const filtered = q
+            ? found.filter((p) => String(p.number).includes(q) || p.title.toLowerCase().includes(q))
+            : found;
+          setPrs(filtered.slice(0, MAX_ITEMS).map((pr) => ({ kind: "pr", pr })));
+        })
+        .catch(() => alive && setPrs([]));
+    }, 100);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [completion?.kind, completion?.query, projectRoot]);
+
   // `!` completion: paths under the task's folder for the word being typed.
   // Every task's `!` commands, for a conversation that hasn't run one yet.
   const recentCommands = useAgents((s) => s.history);
@@ -567,19 +738,55 @@ export function Composer(props: ComposerProps) {
         : [];
       return shellFound?.query === shellQuery ? [...earlier, ...shellFound.items] : earlier;
     }
+    if (completion.kind === "pr") {
+      return prs.length > 0 ? [{ kind: "section", source: "prs" }, ...prs] : [];
+    }
     if (completion.kind === "file") {
       const q = completion.query.toLowerCase();
       if (q.startsWith("#") || isPathQuery(q)) return files;
       // `@problems`, `@terminal`, `@changes`…: what features offer, above the files.
       const sources = getAgentContextSources().filter((s) => s.id.startsWith(q));
-      if (!sources.length) return files;
-      const rest: Item[] =
-        files[0]?.kind === "section" || !files.length ? files : [{ kind: "section", source: "files" }, ...files];
-      return [
-        { kind: "section", source: "context" },
-        ...sources.map((source) => ({ kind: "context" as const, source })),
-        ...rest,
-      ];
+      // Matching sessions (other threads) when typing a query.
+      const matchedSessions: Item[] = q
+        ? [...tasks.values()]
+            .filter(
+              (t) =>
+                t.id !== id &&
+                t.status !== "archived" &&
+                !!t.title &&
+                (t.title.toLowerCase().includes(q) || (branchLabel(t.branch)?.toLowerCase().includes(q) ?? false)),
+            )
+            .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0))
+            .slice(0, MAX_SESSION_ITEMS)
+            .map((task) => ({ kind: "session" as const, task }))
+        : [];
+      const mentioned: Item[] = [];
+      for (const group of ["members", "agents", "machines"] as const) {
+        const inGroup = (props.mentions ?? []).filter(
+          (m) => m.group === group && (!q || m.name.toLowerCase().includes(q)),
+        );
+        if (inGroup.length)
+          mentioned.push(
+            { kind: "section", source: group },
+            ...inGroup.map((mention) => ({ kind: "mention" as const, mention })),
+          );
+      }
+      if (!sources.length && !matchedSessions.length && !mentioned.length) return files;
+      const out: Item[] = [...mentioned];
+      if (sources.length) {
+        out.push(
+          { kind: "section", source: "context" },
+          ...sources.map((source) => ({ kind: "context" as const, source })),
+        );
+      }
+      if (files.length) {
+        if (files[0]?.kind === "section") out.push(...files);
+        else out.push({ kind: "section", source: "files" }, ...files);
+      }
+      if (matchedSessions.length) {
+        out.push({ kind: "section", source: "sessions" }, ...matchedSessions);
+      }
+      return out;
     }
     if (completion.kind === "commandArg") {
       return commandArgSuggestions(props.commands, completion.command, completion.subcommand, completion.query).map(
@@ -619,8 +826,10 @@ export function Composer(props: ComposerProps) {
       });
     }
     const availableCommands =
-      completion.query.length > 0 && openPickerCommands.length > 0
-        ? [...openPickerCommands, ...props.commands]
+      openPickerCommands.length > 0
+        ? completion.query.length > 0
+          ? [...openPickerCommands, ...props.commands]
+          : [...props.commands, ...openPickerCommands]
         : props.commands;
     const out: Item[] = [];
     let source: "command" | "skill" | undefined;
@@ -636,6 +845,9 @@ export function Composer(props: ComposerProps) {
   }, [
     completion,
     files,
+    prs,
+    tasks,
+    id,
     shellFound,
     shellQuery,
     recentCommands,
@@ -644,6 +856,7 @@ export function Composer(props: ComposerProps) {
     props.onOpenMcp,
     props.onOpenSkills,
     props.onOpenMemory,
+    props.mentions,
     tx,
   ]);
   const activeIndex = items[active] && !isSection(items[active]!) ? active : firstSelectable(items, isSection);
@@ -656,24 +869,69 @@ export function Composer(props: ComposerProps) {
       ((activeItem.command.name === "memory" || activeItem.command.name === "memories") && !!props.onOpenMemory)) &&
     commandChoices(activeItem.command).length > 0;
   const open = !!completion && items.some((item) => !isSection(item));
-  const anchorAt = open ? completion.to : null;
-  const completionAnchor = useMemo<VirtualElement | null>(() => {
-    const view = shownView;
-    if (anchorAt === null || !view) return null;
-    return {
-      contextElement: view.dom,
+  // Re-anchor as the caret moves, including wrapping and scrolling within the message.
+  const [completionAnchor, setCompletionAnchor] = useState<VirtualElement | null>(null);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !completion) {
+      setCompletionAnchor(null);
+      return;
+    }
+    setCompletionAnchor({
+      contextElement: view.contentDOM,
       getBoundingClientRect: () => {
-        const at = view.coordsAtPos(Math.min(anchorAt, view.state.doc.length));
-        if (!at) return view.contentDOM.getBoundingClientRect();
-        return new DOMRect(at.left, at.top, 0, at.bottom - at.top);
+        const caret = view.state.selection.main;
+        const rect = view.coordsAtPos(caret.head, caret.assoc || -1);
+        return rect
+          ? new DOMRect(rect.left, rect.top, 0, rect.bottom - rect.top)
+          : view.contentDOM.getBoundingClientRect();
       },
-    };
-  }, [anchorAt, shownView]);
+    });
+  }, [completion]);
+  const [popupWidth, setPopupWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const width = boxRef.current?.getBoundingClientRect().width ?? 0;
+    setPopupWidth(width > 0 ? Math.round(width) : null);
+  }, [open]);
 
   /** Enter or a click references the item; Tab on a folder keeps completing inside it. */
   const accept = (item: Item | undefined, descend = false) => {
     if (!item || item.kind === "section" || !completion) return;
     const current = viewRef.current?.state.doc.toString() ?? text;
+    if (item.kind === "pr") {
+      const next = applyCompletion(current, completion, item.pr.url);
+      setText(next.text, next.caret);
+      setCompletion(null);
+      return;
+    }
+    if (item.kind === "session") {
+      const view = viewRef.current;
+      const at = completion;
+      setCompletion(null);
+      if (!view || view.state.readOnly) return;
+      const expectedToken = view.state.doc.sliceString(at.from, at.to);
+      const cached = useAgents.getState().entries.get(item.task.id);
+      const loadEntries =
+        cached !== undefined
+          ? Promise.resolve(cached)
+          : typeof commands.agentEntries === "function"
+            ? call(commands.agentEntries(item.task.id, null)).catch(() => [])
+            : Promise.resolve([]);
+      void loadEntries.then((entries) => {
+        if (!view.dom.isConnected || view.state.readOnly) return;
+        const doc = view.state.doc;
+        if (at.from > doc.length || at.to > doc.length || doc.sliceString(at.from, at.to) !== expectedToken) return;
+        insertBlock(view, at.from, at.to, "text", summarizeSessionReference(item.task, entries));
+      });
+      return;
+    }
+    if (item.kind === "mention") {
+      const next = applyCompletion(current, completion, `@${item.mention.name}`);
+      setText(next.text, next.caret);
+      setCompletion(null);
+      return;
+    }
     if (item.kind === "context") {
       const view = viewRef.current;
       const at = completion;
@@ -794,7 +1052,7 @@ export function Composer(props: ComposerProps) {
 
   /**
    * Adds paths as `@` references (a file or a folder), each once. A path outside the workspace's
-   * projects is attached when `attachOutside` (an OS drop in a local window), else skipped with a
+   * projects is attached when `attachOutside` (local clipboard or drop), else skipped with a
    * notice.
    */
   const addPaths = useCallback(
@@ -870,6 +1128,34 @@ export function Composer(props: ComposerProps) {
     };
   }, [id]);
 
+  const addLocalFiles = useCallback(
+    async (rawPaths: readonly string[], insert = rememberImageCaret()) => {
+      const paths = rawPaths.map(ipcPath);
+      if (!paths.some((path) => IMAGE_EXTENSIONS.test(path))) {
+        insert([]);
+        addPaths(paths, true);
+        return;
+      }
+      const view = viewRef.current;
+      const entries = await Promise.all(
+        paths.map(async (path) => {
+          const url = IMAGE_EXTENSIONS.test(path)
+            ? await invokeLocal<string>("fs_read_image", { path }).catch(() => null)
+            : null;
+          const image = url ? imageFromDataUrl(url, basename(path)) : null;
+          return [path, image && (image.data.length * 3) / 4 <= MAX_IMAGE_BYTES ? image : null] as const;
+        }),
+      );
+      if (!view || viewRef.current !== view || view.state.readOnly) return insert([]);
+      insert(entries.flatMap(([, image]) => (image ? [image] : [])));
+      addPaths(
+        entries.flatMap(([path, image]) => (image ? [] : [path])),
+        true,
+      );
+    },
+    [addPaths, rememberImageCaret],
+  );
+
   const fitsLimit = (name: string, size: number) => {
     if (size <= MAX_IMAGE_BYTES) return true;
     notifications().notify({
@@ -880,11 +1166,10 @@ export function Composer(props: ComposerProps) {
     return false;
   };
 
-  const readImageFiles = (picked: Iterable<File>) => {
+  const readImageFiles = (picked: Iterable<File>, insert = rememberImageCaret()) => {
     const files = [...picked].filter((file) => file.type.startsWith("image/") && fitsLimit(file.name, file.size));
-    if (!files.length) return;
-    const insert = rememberImageCaret();
-    void Promise.all(
+    if (!files.length) return insert([]);
+    return Promise.all(
       files.map(
         (file) =>
           new Promise<AgentImage | null>((resolve) => {
@@ -898,18 +1183,6 @@ export function Composer(props: ComposerProps) {
       (images) => insert(images.filter((image) => image !== null)),
       () => insert([]),
     );
-  };
-
-  const pasteClipboardImage = async () => {
-    const insert = rememberImageCaret();
-    try {
-      const url = await call(commands.clipboardImage());
-      const image = url ? imageFromDataUrl(url, "image") : null;
-      insert(image && fitsLimit("image", (image.data.length * 3) / 4) ? [image] : []);
-    } catch (error) {
-      insert([]);
-      throw error;
-    }
   };
 
   /**
@@ -1077,33 +1350,61 @@ export function Composer(props: ComposerProps) {
     return true;
   };
 
+  const pasteSmartText = (plain: string, view: EditorView) =>
+    pasteCopied(plain, view) || pasteLink(plain, view) || pastePath(plain, view) || pasteLong(plain, view);
+
+  const insertPastedText = (plain: string, view: EditorView) => {
+    if (!pasteSmartText(plain, view))
+      view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
+    view.focus();
+  };
+
+  // The webview hides absolute paths. Read the native file list before using its text or image flavor.
+  const pasteNative = async (view: EditorView, transfer?: { plain: string; images: File[] }) => {
+    const insert = rememberImageCaret();
+    try {
+      const paths = await call(commands.clipboardFileList()).catch(() => []);
+      if (viewRef.current !== view || view.state.readOnly) return;
+      if (paths.length) return await addLocalFiles(paths, insert);
+      if (transfer?.images.length) return await readImageFiles(transfer.images, insert);
+      const plain = transfer ? transfer.plain : await readClipboardPlainText();
+      if (viewRef.current !== view || view.state.readOnly) return;
+      if (plain) return insertPastedText(plain, view);
+
+      const url = await call(commands.clipboardImage());
+      const image = url ? imageFromDataUrl(url, "image") : null;
+      insert(image && fitsLimit("image", (image.data.length * 3) / 4) ? [image] : []);
+    } finally {
+      insert([]);
+    }
+  };
+
   const onPaste = (e: ClipboardEvent, view: EditorView): boolean => {
     const data = e.clipboardData;
     if (!data) return false;
-    const pasted = [...data.files].filter((f) => f.type.startsWith("image/"));
-    if (pasted.length) {
+    const rawPaste = Date.now() <= pasteRawUntilRef.current;
+    pasteRawUntilRef.current = 0;
+    if (view.state.readOnly) return false;
+    const plain = data.getData("text/plain");
+    if (rawPaste && plain) return false;
+    const files = Array.from(data.files);
+    const images = files.filter((f) => f.type.startsWith("image/"));
+    const desktop = isTauri() && !isWebMode();
+    if (images.length && (!desktop || images.length === files.length)) {
       e.preventDefault();
-      readImageFiles(pasted);
+      void readImageFiles(images);
       return true;
     }
-    if (isTauri() && !data.types.length) {
-      // CodeMirror would otherwise paste empty text over the selection.
+    const types = Array.from(data.types);
+    const uriList = types.includes("text/uri-list") ? data.getData("text/uri-list") : "";
+    if (desktop && (files.length || types.includes("Files") || !types.length || uriList.startsWith("file:"))) {
       e.preventDefault();
-      pasteClipboardImage().catch((error: unknown) =>
-        notifications().notify({
-          level: "error",
-          title: tx("Cannot insert image"),
-          body: String(error),
-        }),
+      void pasteNative(view, { plain: plain || uriList, images }).catch((error: unknown) =>
+        notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) }),
       );
       return true;
     }
-    const plain = data.getData("text/plain");
-    if (plain && pasteCopied(plain, view)) {
-      e.preventDefault();
-      return true;
-    }
-    if (plain && (pasteLink(plain, view) || pastePath(plain, view) || pasteLong(plain, view))) {
+    if (!rawPaste && plain && pasteSmartText(plain, view)) {
       e.preventDefault();
       return true;
     }
@@ -1113,17 +1414,22 @@ export function Composer(props: ComposerProps) {
   // Menu actions have no native paste event, so use the same transformations explicitly.
   const onContextMenu = (e: MouseEvent, view: EditorView): boolean => {
     const hasSelection = !view.state.selection.main.empty;
+    const readOnly = view.state.readOnly;
     showContextMenu(e, [
       ...(hasSelection
         ? [
-            {
-              label: "Cut",
-              icon: "cut",
-              run: () => {
-                view.focus();
-                document.execCommand("cut");
-              },
-            },
+            ...(!readOnly
+              ? [
+                  {
+                    label: "Cut",
+                    icon: "cut",
+                    run: () => {
+                      view.focus();
+                      document.execCommand("cut");
+                    },
+                  },
+                ]
+              : []),
             {
               label: "Copy",
               icon: "copy",
@@ -1134,35 +1440,67 @@ export function Composer(props: ComposerProps) {
             },
           ]
         : []),
-      {
-        label: "Paste",
-        icon: "paste",
-        run: () =>
-          void (async () => {
-            try {
-              const plain = await readClipboardText();
-              if (!view.dom.isConnected) return;
-              if (plain) {
-                if (
-                  !pasteCopied(plain, view) &&
-                  !pasteLink(plain, view) &&
-                  !pastePath(plain, view) &&
-                  !pasteLong(plain, view)
-                ) {
-                  view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
-                }
-                view.focus();
-              } else if (isTauri()) {
-                await pasteClipboardImage();
-              } else {
-                view.focus();
-                document.execCommand("paste");
-              }
-            } catch (error) {
-              notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) });
-            }
-          })(),
-      },
+      ...(!readOnly
+        ? [
+            {
+              label: "Paste",
+              icon: "paste",
+              run: () =>
+                void (async () => {
+                  try {
+                    if (isTauri() && !isWebMode()) {
+                      await pasteNative(view);
+                      return;
+                    }
+                    const plain = await readClipboardText();
+                    if (!view.dom.isConnected || view.state.readOnly) return;
+                    if (plain) {
+                      insertPastedText(plain, view);
+                    } else {
+                      view.focus();
+                      document.execCommand("paste");
+                    }
+                  } catch (error) {
+                    notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) });
+                  }
+                })(),
+            },
+            {
+              label: "Paste as Plain Text",
+              icon: "paste",
+              run: () =>
+                void (async () => {
+                  try {
+                    const plain = await readClipboardText();
+                    if (!view.dom.isConnected || view.state.readOnly) return;
+                    if (plain) {
+                      view.dispatch(view.state.replaceSelection(plain), {
+                        userEvent: "input.paste",
+                        scrollIntoView: true,
+                      });
+                      view.focus();
+                    }
+                  } catch (error) {
+                    notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) });
+                  }
+                })(),
+            },
+          ]
+        : []),
+      ...(!readOnly &&
+      !props.hideStash &&
+      (view.state.doc.toString().trim() || attached.length > 0 || draftImages.length > 0)
+        ? [
+            { kind: "separator" as const },
+            {
+              label: "Stash Draft",
+              icon: "stash",
+              run: () => {
+                stashComposerDraft(id);
+              },
+            },
+          ]
+        : []),
     ]);
     return true;
   };
@@ -1190,28 +1528,7 @@ export function Composer(props: ComposerProps) {
           }
           setFileOver(false);
           if (p.type !== "drop" || !p.paths.length || !inBox(p.position)) return;
-          const paths = p.paths.map(ipcPath);
-          if (!paths.some((path) => IMAGE_EXTENSIONS.test(path))) {
-            addPaths(paths, true);
-            return;
-          }
-          const insert = rememberImageCaret();
-          void Promise.all(
-            paths.map(async (path) => {
-              const url = IMAGE_EXTENSIONS.test(path)
-                ? await invokeLocal<string>("fs_read_image", { path }).catch(() => null)
-                : null;
-              const image = url ? imageFromDataUrl(url, basename(path)) : null;
-              return [path, image && (image.data.length * 3) / 4 <= MAX_IMAGE_BYTES ? image : null] as const;
-            }),
-          ).then((entries) => {
-            if (disposed) return;
-            insert(entries.flatMap(([, image]) => (image ? [image] : [])));
-            addPaths(
-              entries.flatMap(([path, image]) => (image ? [] : [path])),
-              true,
-            );
-          });
+          void addLocalFiles(p.paths);
         })
         .then((u) => {
           if (disposed) u();
@@ -1222,15 +1539,16 @@ export function Composer(props: ComposerProps) {
       disposed = true;
       unlisten?.();
     };
-  }, [addPaths, rememberImageCaret]);
+  }, [addLocalFiles]);
 
-  // Files and folders dragged from the Project view, and file tabs dragged from the editor:
-  // the same `@` references.
+  // Files and folders dragged from the Project view, changed files dragged from the Commit tool
+  // window, and file tabs dragged from the editor: the same `@` references.
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
     return registerDropTarget(el, {
-      accepts: (type, data) => type === FILES_DRAG || (type === EDITOR_TAB_MIME && !!tabFilePath(data.payload)),
+      accepts: (type, data) =>
+        type === FILES_DRAG || type === CHANGES_DRAG || (type === EDITOR_TAB_MIME && !!tabFilePath(data.payload)),
       over: () => setFileOver(true),
       leave: () => setFileOver(false),
       drop: (data) => {
@@ -1250,7 +1568,13 @@ export function Composer(props: ComposerProps) {
         const box = boxRef.current;
         const target = e.target as Element | null;
         if (!box || !target?.closest || !box.contains(target) || !target.closest(".cm-content")) return false;
-        if (stroke === "Escape" && box.hasAttribute("data-completing")) return true;
+        if (
+          stroke === "Escape" &&
+          (box.hasAttribute("data-completing") ||
+            box.hasAttribute("data-expanded") ||
+            box.hasAttribute("data-escape-owner"))
+        )
+          return true;
         if ((e.key === "Backspace" || e.key === "Delete") && !e.shiftKey) return true;
         const key = e.key.toLowerCase();
         const historyKey = isMacHost() ? e.metaKey && key === "z" : e.ctrlKey && (key === "z" || key === "y");
@@ -1289,6 +1613,21 @@ export function Composer(props: ComposerProps) {
         return handled();
       }
     }
+    // Cmd/Ctrl+Shift+V arms raw plain-text paste, bypassing smart link/path/code-card conversion.
+    if ((isMacHost() ? e.metaKey : e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "v") {
+      pasteRawUntilRef.current = Date.now() + 1000;
+      return false;
+    }
+    if (!open && expanded && e.key === "Escape") {
+      e.stopPropagation();
+      setExpanded(false);
+      return handled();
+    }
+    if (!open && !expanded && e.key === "Escape" && props.onEscape) {
+      e.stopPropagation();
+      props.onEscape();
+      return handled();
+    }
     const send = sendKeyAction(e, sendWith, whileRunning);
     if (send) {
       if (props.onOpenMcp && view.state.doc.toString().trim() === "/mcp") {
@@ -1314,6 +1653,52 @@ export function Composer(props: ComposerProps) {
       recalled.current = { index: -1, stash: "" };
       return handled();
     }
+    if (view.state.readOnly) return false;
+    // Newline inside a Markdown list continues (or exits an empty) list item.
+    if (e.key === "Enter" && !e.altKey && view.state.selection.main.empty) {
+      const next = listContinuationAt(view.state.doc.toString(), view.state.selection.main.head);
+      if (next) {
+        replace(next.from, next.to, next.insert, next.caret);
+        return handled();
+      }
+    }
+    // When empty with an ACP prompt suggestion, Tab accepts the ghost text; Alt+[ / Alt+] cycles.
+    if (
+      activeSuggestion &&
+      view.state.doc.length === 0 &&
+      e.key === "Tab" &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey
+    ) {
+      setText(activeSuggestion, activeSuggestion.length);
+      return handled();
+    }
+    const isNextSuggestion = e.key === "]" || e.code === "BracketRight";
+    const isPrevSuggestion = e.key === "[" || e.code === "BracketLeft";
+    if (
+      activeSuggestion &&
+      suggestions.length > 1 &&
+      view.state.doc.length === 0 &&
+      e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      (isNextSuggestion || isPrevSuggestion)
+    ) {
+      const delta = isNextSuggestion ? 1 : -1;
+      const nextIndex = (suggestionIndex + delta + suggestions.length) % suggestions.length;
+      setSuggestionCycle({ key: suggestionsKey, index: nextIndex });
+      return handled();
+    }
+    // Inside a fenced code block or list item, Tab / Shift+Tab indents instead of cycling mode.
+    if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey && view.state.selection.main.empty) {
+      const indent = indentLineChange(view.state.doc.toString(), view.state.selection.main.head, e.shiftKey);
+      if (indent) {
+        replace(indent.from, indent.to, indent.insert, indent.caret);
+        return handled();
+      }
+    }
     if (e.key === "Tab" && e.shiftKey) {
       const mode = modeOption(props.config);
       const value = mode && nextValue(mode);
@@ -1322,6 +1707,19 @@ export function Composer(props: ComposerProps) {
         return handled();
       }
       return false;
+    }
+    // Option+Up / Alt+Up at the start of the composer edits the most recently queued message.
+    if (
+      e.key === "ArrowUp" &&
+      e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      props.onEditLastQueued &&
+      (view.state.doc.length === 0 || view.state.selection.main.head === 0)
+    ) {
+      props.onEditLastQueued();
+      return handled();
     }
     if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.altKey && !e.metaKey && !e.shiftKey) {
       const dir = e.key === "ArrowUp" ? -1 : 1;
@@ -1349,38 +1747,12 @@ export function Composer(props: ComposerProps) {
     onKeyDownRef.current = onKeyDown;
   });
 
-  // The file in the focused editor, offered as a reference until the draft has it.
-  const activePath = useEditorRegistry((s) => s.active?.ctx.path ?? null);
-  const suggested = useMemo(() => {
-    if (!activePath || isVirtualUri(activePath)) return null;
-    const rel = refOf(activePath)?.rel;
-    if (!rel || rel === "." || isMentioned(text, rel)) return null;
-    return { path: activePath, rel };
-  }, [activePath, refOf, text]);
-
-  const ideContext = useAgents((s) => s.ideContext);
-  useEffect(
-    () =>
-      provideIdeContext(id, () => {
-        const active = useEditorRegistry.getState().active;
-        const path = active?.ctx.path;
-        if (!active || !path || isVirtualUri(path)) return null;
-        const rel = refOf(path)?.rel;
-        if (!rel || rel === ".") return null;
-        const { doc, selection } = active.view.state;
-        const { from, to } = selection.main;
-        if (from === to) return { path, rel };
-        const first = doc.lineAt(from).number;
-        const end = doc.lineAt(to);
-        // A selection ending at the start of a line does not take that line.
-        const last = end.from === to && end.number > first ? end.number - 1 : end.number;
-        return { path, rel, lines: { from: first, to: last } };
-      }),
-    [id, refOf],
-  );
-
   const [addOpen, setAddOpen] = useState(false);
-  const addAnchor = useRef<HTMLButtonElement>(null);
+  // Edit › Start Dictation, when this system has one (macOS Dictation, Windows voice typing).
+  const dictation = getAction(DICTATION);
+  const canDictate = settings.dictationButton && !!dictation && isActionEnabled(dictation);
+  const ownAddAnchor = useRef<HTMLButtonElement>(null);
+  const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {
     const view = viewRef.current;
     if (!view) return;
@@ -1391,13 +1763,23 @@ export function Composer(props: ComposerProps) {
     replace(from, to, before && !/\s/.test(before) ? " @" : "@");
     view.focus();
   };
-  const showContext = unplacedImages.length > 0 || attached.length > 0 || !!suggested;
+  const showContext = unplacedImages.length > 0 || attached.length > 0;
+  const showExpand = expanded || text.includes("\n") || text.length >= 120;
 
   return (
     <div
       ref={boxRef}
-      className={clsx(styles.composer, fileOver && styles.fileOver, props.className)}
+      className={clsx(
+        styles.composer,
+        expanded && styles.expanded,
+        showExpand && styles.hasExpand,
+        fileOver && styles.fileOver,
+        props.className,
+      )}
+      data-agent-composer=""
       data-completing={open ? "" : undefined}
+      data-expanded={expanded ? "" : undefined}
+      data-escape-owner={props.onEscape ? "" : undefined}
       {...OWNS_FILE_DROP}
       onDragOverCapture={(e) => {
         if (Array.from(e.dataTransfer.items).some((item) => item.kind === "file" && item.type.startsWith("image/"))) {
@@ -1430,6 +1812,7 @@ export function Composer(props: ComposerProps) {
           closeOnOutsideClick={false}
           onClose={() => setCompletion(null)}
           className={styles.popup}
+          style={popupWidth ? ({ "--composer-popup-width": `${popupWidth}px` } as CSSProperties) : undefined}
           role="presentation"
         >
           <List
@@ -1439,15 +1822,21 @@ export function Composer(props: ComposerProps) {
                 ? `section:${item.source}`
                 : item.kind === "file"
                   ? item.path
-                  : item.kind === "shell"
-                    ? `shell:${item.history ? "history" : "path"}:${item.text}`
-                    : item.kind === "context"
-                      ? `context:${item.source.id}`
-                      : item.kind === "symbol"
-                        ? `symbol:${item.path}:${item.symbol.range.start.line}:${item.symbol.name}`
-                        : item.kind === "commandArg"
-                          ? `commandArg:${item.command}:${item.subcommand ?? ""}:${item.choice.name}`
-                          : `${item.command.source ?? "command"}:${item.command.name}`
+                  : item.kind === "pr"
+                    ? `pr:${item.pr.number}`
+                    : item.kind === "session"
+                      ? `session:${item.task.id}`
+                      : item.kind === "mention"
+                        ? `mention:${item.mention.group}:${item.mention.name}`
+                        : item.kind === "shell"
+                          ? `shell:${item.history ? "history" : "path"}:${item.text}`
+                          : item.kind === "context"
+                            ? `context:${item.source.id}`
+                            : item.kind === "symbol"
+                              ? `symbol:${item.path}:${item.symbol.range.start.line}:${item.symbol.name}`
+                              : item.kind === "commandArg"
+                                ? `commandArg:${item.command}:${item.subcommand ?? ""}:${item.choice.name}`
+                                : `${item.command.source ?? "command"}:${item.command.name}`
             }
             isSection={isSection}
             renderSection={(item) => item.kind === "section" && tx(SECTION_TITLES[item.source])}
@@ -1456,10 +1845,38 @@ export function Composer(props: ComposerProps) {
             onActivate={(item) => accept(item)}
             focusable={false}
             hoverSelects
-            aria-label={tx(completion.kind === "file" ? "Files" : "Commands")}
+            aria-label={tx(
+              completion.kind === "pr" ? "Pull Requests" : completion.kind === "file" ? "Files" : "Commands",
+            )}
             className={styles.items}
             renderItem={(item) => {
               if (item.kind === "section") return null;
+              if (item.kind === "pr")
+                return (
+                  <>
+                    <Icon name={prIconName(item.pr)} size={16} />
+                    <span className={styles.itemName}>#{item.pr.number}</span>
+                    <span className={styles.itemDetail}>{item.pr.title}</span>
+                  </>
+                );
+              if (item.kind === "session") {
+                const branch = branchLabel(item.task.branch);
+                return (
+                  <>
+                    <Icon name="toolwindow-agents" size={16} />
+                    <span className={styles.itemName}>{item.task.title}</span>
+                    {branch && <span className={styles.itemDetail}>{branch}</span>}
+                  </>
+                );
+              }
+              if (item.kind === "mention")
+                return (
+                  <>
+                    <Icon name={item.mention.icon ?? "swarm"} size={16} />
+                    <span className={styles.itemName}>@{item.mention.name}</span>
+                    {item.mention.detail && <span className={styles.itemDetail}>{item.mention.detail}</span>}
+                  </>
+                );
               if (item.kind === "context")
                 return (
                   <>
@@ -1538,7 +1955,7 @@ export function Composer(props: ComposerProps) {
               );
             }}
           />
-          <div className={styles.popupFooter} aria-hidden="true">
+          <div className={styles.popupFooter} aria-hidden="true" data-keyboard-hints="">
             <span>
               <kbd>↑</kbd>
               <kbd>↓</kbd> {tx("Navigate")}
@@ -1576,35 +1993,6 @@ export function Composer(props: ComposerProps) {
       )}
       {showContext && (
         <div className={styles.context} onMouseDown={(e) => e.stopPropagation()}>
-          {suggested && ideContext && (
-            <span className={styles.attachment} title={tx`${suggested.rel} is added to your request`}>
-              <Icon name={fileIconName(basename(suggested.rel), suggested.rel)} size={14} />
-              <span className={styles.attachmentName}>{basename(suggested.rel)}</span>
-              <span className={styles.suggestionHint}>{tx("Current File")}</span>
-              {/* The chip is the IDE context switch: off here, back on from the dashed chip. */}
-              <IconButton
-                type="button"
-                className={styles.removeChip}
-                aria-label={tx("Don't Add the Current File")}
-                onClick={() => setIdeContext(false)}
-                icon="close"
-                size="small"
-              />
-            </span>
-          )}
-          {suggested && !ideContext && (
-            <button
-              type="button"
-              className={styles.suggestion}
-              title={tx`Add ${suggested.rel} and the selection to your requests`}
-              onClick={() => setIdeContext(true)}
-            >
-              <Icon name="plus" size={12} />
-              <Icon name={fileIconName(basename(suggested.rel), suggested.rel)} size={14} />
-              <span className={styles.attachmentName}>{basename(suggested.rel)}</span>
-              <span className={styles.suggestionHint}>{tx("Current File")}</span>
-            </button>
-          )}
           {attached.map((file) => (
             <span key={file.path} className={styles.attachment} title={file.path}>
               <Icon name={fileIconName(file.rel, file.path)} size={14} />
@@ -1630,7 +2018,14 @@ export function Composer(props: ComposerProps) {
               className={styles.image}
               title={img.name ?? undefined}
             >
-              <button type="button" className={styles.previewImage} onClick={() => setPreview(img)}>
+              <button
+                type="button"
+                className={styles.previewImage}
+                onClick={(event) => {
+                  setPreviewAnchor(event.currentTarget);
+                  setPreview(img);
+                }}
+              >
                 <img src={imageSrc(img)} alt={img.name ?? tx("Image")} />
               </button>
               <IconButton
@@ -1647,15 +2042,30 @@ export function Composer(props: ComposerProps) {
               />
             </span>
           ))}
-          <ImagePreview image={preview} onClose={() => setPreview(null)} />
+          <ImagePreview image={preview} anchor={previewAnchor} onClose={() => setPreview(null)} />
         </div>
       )}
-      <div ref={hostRef} className={styles.field} />
+      <div className={styles.fieldWrap}>
+        <div ref={hostRef} className={styles.field} />
+        {showExpand && (
+          <IconButton
+            type="button"
+            icon={expanded ? "collapse-all" : "expand-all"}
+            size="small"
+            className={styles.expandButton}
+            title={expanded ? "Collapse editor" : "Expand editor"}
+            aria-label={tx(expanded ? "Collapse editor" : "Expand editor")}
+            aria-pressed={expanded}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setExpanded((v) => !v);
+              viewRef.current?.focus();
+            }}
+          />
+        )}
+      </div>
       <div className={styles.bar} onMouseDown={(e) => e.stopPropagation()}>
-        <div className={styles.toolbar} data-composer-toolbar="">
-          {props.toolbar}
-        </div>
-        <div className={styles.actions}>
+        <div className={styles.leading}>
           <IconButton
             ref={addAnchor}
             icon="plus"
@@ -1665,18 +2075,70 @@ export function Composer(props: ComposerProps) {
             className={styles.composerButton}
             onClick={() => setAddOpen((v) => !v)}
           />
+          {canDictate && (
+            <IconButton
+              icon="microphone"
+              action={DICTATION}
+              className={styles.composerButton}
+              disabled={props.readOnly}
+              // The system types into the focused field: keep (or put) the caret in the prompt.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => viewRef.current?.focus()}
+            />
+          )}
           <Menu
             open={addOpen}
             anchor={addAnchor}
-            placement="bottom-end"
+            placement="top-start"
             onClose={() => setAddOpen(false)}
             aria-label="Add Context"
             items={[
               { id: "reference", label: "Reference a File (@)", icon: "paperclip", run: insertMention },
               { id: "image", label: "Attach Image…", icon: "image", run: () => imageInput.current?.click() },
+              ...(!props.hideStash
+                ? [
+                    {
+                      id: "stash",
+                      label: "Stash Draft",
+                      icon: "stash",
+                      disabled: !text.trim() && attached.length === 0 && draftImages.length === 0,
+                      run: () => {
+                        stashComposerDraft(id);
+                      },
+                    },
+                  ]
+                : []),
               ...(props.addMenu ?? []),
             ]}
           />
+          {!props.hideStash && stashes.length > 0 && (
+            <>
+              <button
+                ref={stashAnchor}
+                type="button"
+                className={styles.stashButton}
+                aria-label={tx("Stashed Prompts")}
+                aria-haspopup="dialog"
+                aria-expanded={stashOpen}
+                title={tx`Stashed Prompts (${stashes.length})`}
+                onClick={() => setStashOpen((v) => !v)}
+              >
+                <Icon name="stash" size={14} />
+                <span className={styles.stashCount}>{stashes.length}</span>
+              </button>
+              <StashPopup
+                open={stashOpen}
+                anchor={stashAnchor}
+                stashes={stashes}
+                onClose={() => setStashOpen(false)}
+                onRestore={(stashId) => {
+                  restoreStashedPrompt(id, stashId);
+                  setStashOpen(false);
+                }}
+                onDelete={deleteStashedPrompt}
+              />
+            </>
+          )}
           <input
             ref={imageInput}
             type="file"
@@ -1688,10 +2150,74 @@ export function Composer(props: ComposerProps) {
               e.target.value = "";
             }}
           />
+          {props.toolbar && <span className={styles.leadingDivider} aria-hidden="true" />}
+        </div>
+        <div className={styles.toolbar} data-composer-toolbar="">
+          {props.toolbar}
+        </div>
+        <div className={styles.actions}>
           <span className={styles.spacer} />
           {props.actions}
         </div>
       </div>
     </div>
+  );
+}
+
+function StashPopup({
+  open,
+  anchor,
+  stashes,
+  onClose,
+  onRestore,
+  onDelete,
+}: {
+  open: boolean;
+  anchor: RefObject<HTMLButtonElement | null>;
+  stashes: readonly StashedPrompt[];
+  onClose: () => void;
+  onRestore: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  const tx = useTx();
+  return (
+    <Popup
+      open={open}
+      anchor={anchor}
+      placement="top-start"
+      onClose={onClose}
+      aria-label={tx("Stashed Prompts")}
+      className={styles.stashPopup}
+    >
+      <div className={styles.stashHeader}>{tx("Stashed Prompts")}</div>
+      <div className={styles.stashList}>
+        {stashes.map((stash) => {
+          const count = stash.files.length;
+          const imageCount = stash.images?.length ?? 0;
+          const fallbackLabel =
+            count > 0 ? tx("Attached files") : imageCount === 1 ? tx("1 image") : tx`${imageCount} images`;
+          return (
+            <div key={stash.id} className={styles.stashRow}>
+              <button type="button" className={styles.stashRestore} onClick={() => onRestore(stash.id)}>
+                <span className={styles.stashPreview}>{stash.text.trim() || fallbackLabel}</span>
+                <span className={styles.stashMeta}>
+                  {age(stash.savedAtMs)}
+                  {count > 0 && ` · ${count === 1 ? tx("1 file") : tx`${count} files`}`}
+                  {imageCount > 0 && ` · ${imageCount === 1 ? tx("1 image") : tx`${imageCount} images`}`}
+                </span>
+              </button>
+              <IconButton
+                type="button"
+                icon="close"
+                size="small"
+                aria-label={tx("Delete Stash")}
+                title={tx("Delete Stash")}
+                onClick={() => onDelete(stash.id)}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </Popup>
   );
 }

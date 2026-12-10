@@ -131,6 +131,7 @@ for line in sys.stdin:
         env: Vec::new(),
         login_hint: String::new(),
         source: crate::AgentSource::Builtin,
+        base: None,
     };
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     let models: Vec<_> = found
@@ -2072,6 +2073,14 @@ fn session_mcp_servers_become_thread_configuration() {
             json!({"mcp_servers":{"OpenIDEA":{"command":"/app/openidea","args":["--mcp-stdio","--project","/project"],"env":{"K":"V"}}}})
         )
     );
+    assert_eq!(
+        mcp_config(&json!({"mcpServers":[{"type":"http","name":"OpenIDEA","url":"http://127.0.0.1:41873/mcp",
+        "headers":[{"name":"Authorization","value":"Bearer t"}]}]})),
+        Some(
+            json!({"mcp_servers":{"OpenIDEA":{"url":"http://127.0.0.1:41873/mcp","http_headers":{"Authorization":"Bearer t"}}}})
+        ),
+        "the built-in server for codex on another machine"
+    );
     let external = std::collections::BTreeSet::from(["linear".to_owned()]);
     assert_eq!(
         super::translate::mcp_config_with_external(
@@ -2226,8 +2235,7 @@ fn workspace_roots_join_the_thread_roots() {
                     "skills": { "codexOff": [["noisy", "/repo/.agents/skills/noisy/SKILL.md"]] },
                     "memory": {
                         "codexUseMemories": true,
-                        "codexGenerateMemories": false,
-                        "codexDeveloperInstructions": "## Memory (style)\nUse targeted selectors."
+                        "codexGenerateMemories": false
                     }
                 }
             }
@@ -2235,8 +2243,27 @@ fn workspace_roots_join_the_thread_roots() {
         &mut mem_req,
     );
     assert_eq!(mem_req["config"]["memories"], json!({ "use_memories": true, "generate_memories": false }));
-    assert_eq!(mem_req["config"]["developer_instructions"], "## Memory (style)\nUse targeted selectors.");
+    assert_eq!(mem_req["config"]["features"]["memories"], true);
     assert_eq!(mem_req["config"]["skills"]["config"][0]["enabled"], false);
+
+    let mut off_req = json!({});
+    apply_thread_config(
+        &json!({
+            "cwd": "/w/api",
+            "mcpServers": [],
+            "_meta": {
+                "openidea": {
+                    "memory": {
+                        "codexUseMemories": false,
+                        "codexGenerateMemories": false
+                    }
+                }
+            }
+        }),
+        &mut off_req,
+    );
+    assert_eq!(off_req["config"]["memories"], json!({ "use_memories": false, "generate_memories": false }));
+    assert!(off_req["config"].get("features").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2356,6 +2383,25 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("timed out waiting for {what}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_codex_starts_after_its_own_turn_is_reported_as_running() {
+    let server = TerminalServer::new(Vec::new(), true);
+    let client = Arc::new(Client::default());
+    let (native, acp) = terminal_session(server, client.clone()).await;
+    native.notify("turn/started", json!({"threadId": "s", "turn": {"id": "t1"}})).unwrap();
+    until("the autonomous turn to start", || {
+        client.of("s").iter().any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == "running")
+    })
+    .await;
+    native.notify("turn/completed", json!({"threadId": "s", "turn": {"id": "t1", "status": "completed"}})).unwrap();
+    until("the autonomous turn to end", || {
+        client.of("s").iter().any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == "idle")
+    })
+    .await;
+    acp.kill();
+    native.kill();
 }
 
 #[tokio::test(flavor = "multi_thread")]

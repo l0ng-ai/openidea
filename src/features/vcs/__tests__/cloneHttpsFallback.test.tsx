@@ -1,0 +1,104 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const desktop = vi.hoisted(() => vi.fn());
+
+vi.mock("@/platform/ipc", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    isTauri: () => false,
+    callDesktop: desktop,
+    nextRequestId: () => 4242,
+    commands: { ...real.commands, recentProjects: async () => [] },
+  };
+});
+
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {
+    onmessage: ((line: string) => void) | null = null;
+  },
+}));
+
+import { CloneDialog } from "../clone";
+
+beforeEach(() => {
+  localStorage.setItem("openidea.vcs.cloneParent", "/work");
+});
+
+afterEach(() => {
+  localStorage.clear();
+  desktop.mockReset();
+});
+
+describe("CloneDialog HTTPS fallback", () => {
+  it("offers Clone with HTTPS on SSH access errors, retries over HTTPS, and hides when URL changes", async () => {
+    const onCloned = vi.fn(async () => {});
+    desktop
+      .mockRejectedValueOnce(new Error("ERROR: Repository not found.\nfatal: Could not read from remote repository."))
+      .mockResolvedValueOnce(undefined);
+
+    render(<CloneDialog onClose={() => {}} onCloned={onCloned} initialUrl="git@github.com:12345/private-repo.git" />);
+
+    const cloneButton = screen.getByRole("button", { name: "Clone" });
+    await waitFor(() => expect(cloneButton).toBeEnabled());
+    await act(async () => fireEvent.click(cloneButton));
+
+    expect(desktop).toHaveBeenNthCalledWith(
+      1,
+      "vcs_clone",
+      expect.objectContaining({
+        url: "git@github.com:12345/private-repo.git",
+        dest: "/work/private-repo",
+      }),
+    );
+
+    const retryButton = await screen.findByRole("button", { name: "Clone with HTTPS" });
+    expect(retryButton).toBeInTheDocument();
+
+    // Changing the URL hides the stale HTTPS fallback button.
+    const urlInput = screen.getByLabelText("URL:");
+    fireEvent.change(urlInput, { target: { value: "git@github.com:12345/other.git" } });
+    expect(screen.queryByRole("button", { name: "Clone with HTTPS" })).not.toBeInTheDocument();
+
+    // Restoring the failed URL shows the button again and clicking retries with HTTPS.
+    fireEvent.change(urlInput, { target: { value: "git@github.com:12345/private-repo.git" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Clone with HTTPS" })));
+
+    expect(desktop).toHaveBeenNthCalledWith(
+      2,
+      "vcs_clone",
+      expect.objectContaining({
+        url: "https://github.com/12345/private-repo.git",
+        dest: "/work/private-repo",
+      }),
+    );
+    expect(onCloned).toHaveBeenCalledWith("/work/private-repo");
+    expect(screen.queryByRole("button", { name: "Clone with HTTPS" })).not.toBeInTheDocument();
+  });
+
+  it("does not offer Clone with HTTPS for non-SSH errors", async () => {
+    desktop.mockRejectedValueOnce(new Error("fatal: destination path '/work/repo' already exists"));
+
+    render(<CloneDialog onClose={() => {}} initialUrl="git@github.com:org/repo.git" />);
+    const cloneButton = screen.getByRole("button", { name: "Clone" });
+    await waitFor(() => expect(cloneButton).toBeEnabled());
+    await act(async () => fireEvent.click(cloneButton));
+
+    expect(await screen.findByText(/already exists/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clone with HTTPS" })).not.toBeInTheDocument();
+  });
+
+  it("does not offer Clone with HTTPS for self-hosted SSH URLs", async () => {
+    desktop.mockRejectedValueOnce(new Error("git@git.example.com: Permission denied (publickey)."));
+
+    render(<CloneDialog onClose={() => {}} initialUrl="git@git.example.com:org/repo.git" />);
+    const cloneButton = screen.getByRole("button", { name: "Clone" });
+    await waitFor(() => expect(cloneButton).toBeEnabled());
+    await act(async () => fireEvent.click(cloneButton));
+
+    expect(await screen.findByText(/Permission denied/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clone with HTTPS" })).not.toBeInTheDocument();
+  });
+});

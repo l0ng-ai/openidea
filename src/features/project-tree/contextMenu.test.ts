@@ -96,6 +96,29 @@ afterEach(() => {
 });
 
 describe("project view context menu", () => {
+  it("offers virtual folders only to context contributors that accept them", () => {
+    const ordinary = vi.fn(() => [{ label: "Filesystem command", run: () => undefined }]);
+    const virtual = vi.fn(() => [{ label: "Group command", run: () => undefined }]);
+    disposers.push(
+      registerMenuGroup({ id: "test.paths", menus: ["projectView"], items: ordinary }),
+      registerMenuGroup({ id: "test.groups", menus: ["projectView"], virtualProjectFolders: true, items: virtual }),
+    );
+    const previousMode = useProjectTree.getState().mode;
+    useProjectTree.setState({ mode: "plugin:p:groups" });
+    try {
+      const group = { ...node("project-group:mod/A", true), virtualFolder: true, virtualFolderId: "mod/A" } as const;
+      expect(labels(contextMenuItems([group])).filter((label) => label !== "-")).toEqual(["Group command"]);
+      expect(ordinary).not.toHaveBeenCalled();
+      expect(virtual).toHaveBeenCalledWith("projectView", {
+        paths: [],
+        dirs: [],
+        projectView: { viewId: "plugin:p:groups", nodes: [{ id: "mod/A", kind: "virtualFolder" }] },
+      });
+    } finally {
+      useProjectTree.setState({ mode: previousMode });
+    }
+  });
+
   it("offers directory comparison only for two folders and Compare With for a single folder", () => {
     expect(labels(contextMenuItems([node("/p/left", true), node("/p/right", true)]))).toContain("Compare Directories");
     expect(labels(contextMenuItems([node("/p/left", true)]))).toContain("Compare With…");
@@ -473,6 +496,50 @@ describe("project view context menu", () => {
     expect(sub(contextMenuItems([node(`${ROOT}/src`, true)]), "Refactor")).toContain("Move Directory…");
     for (const fileOnly of ["Find Usages", "Optimize Imports", "Run 'a'", "Open in Right Split"])
       expect(l).not.toContain(fileOnly);
+  });
+
+  it("offers only common marks for the selected directories", () => {
+    useProjectRoots.setState({ root: ROOT, detected: [{ path: "src", kind: "source", detectedFrom: "pom.xml" }] });
+    useProject.setState({ settings: { projectStructure: { sourceRoots: ["api"], excluded: ["build"] } } as never });
+    const marks = (...names: string[]) =>
+      sub(contextMenuItems(names.map((name) => node(`${ROOT}/${name}`, true))), "Mark Directory as");
+    expect(marks("docs", "assets")).toEqual([
+      "Sources Root",
+      "Test Sources Root",
+      "Resources Root",
+      "Test Resources Root",
+      "Excluded",
+    ]);
+    expect(marks("src", "api")).toEqual([
+      "Test Sources Root",
+      "Resources Root",
+      "Test Resources Root",
+      "Excluded",
+      "Unmark as Sources Root",
+    ]);
+    expect(marks("src", "build", "assets")).toEqual(["Test Sources Root", "Resources Root", "Test Resources Root"]);
+  });
+
+  it("does not mark a subset when the selection contains a protected or non-directory row", () => {
+    const dir = node(`${ROOT}/assets`, true);
+    useBuildPresentation.setState({ modules: new Map([["app", "maven"]]) });
+    try {
+      for (const other of [
+        node(`${ROOT}/README.md`),
+        node(ROOT, true, true),
+        node(`${ROOT}/app`, true),
+        node(`${SCRATCHES}/outside`, true),
+        node("jar:file:///library.jar!/sources", true),
+        { ...dir, placeholder: "dir" as const },
+        { ...dir, readOnly: true },
+        { ...dir, group: true },
+        { ...dir, virtualFolder: true as const },
+      ]) {
+        expect(sub(contextMenuItems([dir, other]), "Mark Directory as")).toBeUndefined();
+      }
+    } finally {
+      useBuildPresentation.setState({ modules: new Map() });
+    }
   });
 
   it("offers Reformat Code for a directory and a multiple selection, through the Reformat Code dialog", () => {

@@ -18,6 +18,7 @@ import {
   connect,
   connectedTargets,
   createsDatabases,
+  databaseDropTarget,
   RESULTS_VIEW,
   detailsKey,
   disconnect,
@@ -498,6 +499,14 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "trash",
       keywords: ["delete", "remove data source"],
       run: ({ arg }) => {
+        // The menu snapshots visible rows; the keyboard acts on the current selection.
+        if (Array.isArray(arg) && !arg.every(isNode)) return;
+        const nodes: DbNode[] = Array.isArray(arg) ? arg : nodesFrom(arg);
+        if (Array.isArray(arg) || nodes.some((node) => node.kind === "database")) {
+          const target = databaseDropTarget(nodes);
+          if (target) openDialog(target);
+          return;
+        }
         const sources = sourcesFrom(arg);
         if (sources.length > 1) return void removeSources(sources.map((source) => source.source));
         const n = nodeFrom(arg);
@@ -505,9 +514,7 @@ export function registerDatabaseTreeActions(): () => void {
         if (n.kind === "sourceFolder") return void removeSourceFolder(n.folder);
         const id = nodeTarget(n);
         if (n.kind === "source") return void removeSources([n.source]);
-        const source = sourceById(id);
-        if (n.kind === "database" && !n.current && !source?.readOnly && createsDatabases(source))
-          return openDialog({ kind: "dropDatabase", id: splitTarget(n.id).id, database: n.name });
+        if (n.kind === "database") return; // A deselected lead is not a drop target.
         const o = objectOf(n);
         if (id && o && canDrop(driverOf(id), o)) openDialog({ kind: "drop", id, object: o });
       },

@@ -157,6 +157,7 @@ function FindInFilesDialog() {
   const [progress, setProgress] = useState<ReplaceProgress | null>(null);
   const busy = !!running;
   const patternRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const patternBoxRef = useRef<HTMLDivElement>(null);
   const replaceBoxRef = useRef<HTMLDivElement>(null);
   const maskRef = useRef<HTMLDivElement>(null);
@@ -298,6 +299,17 @@ function FindInFilesDialog() {
     clearPreviewCache();
     hideFindPopup();
   };
+  // ⌘/Ctrl-click in the preview opens the declaration in an editor tab, which takes focus: the
+  // popup closes as when opening a result, unless it is pinned.
+  useEffect(() => {
+    if (s.pinned) return;
+    const onFocus = (e: FocusEvent) => {
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target?.closest(".cm-editor") && !target.closest('[role="dialog"]')) close();
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  });
   /** Opens a result; a pinned popup stays open (IDEA's pin). */
   const openRow = (row: MatchRow | undefined, side = false) => {
     if (!row) return;
@@ -566,6 +578,7 @@ function FindInFilesDialog() {
 
   const resultsBox = (
     <div
+      ref={resultsRef}
       className={clsx(styles.results, stale && styles.outdated)}
       data-stale={stale || undefined}
       aria-busy={stale || state.status === "searching"}
@@ -829,6 +842,7 @@ function FindInFilesDialog() {
                 }))}
                 onChange={(v) => set({ module: v })}
                 aria-label="Module"
+                searchable
               />
             )}
             {s.scopeTab === "scope" && (
@@ -904,7 +918,9 @@ function FindInFilesDialog() {
                       path={selected?.path ?? null}
                       line={selected?.line ?? 0}
                       highlights={fileHighlights}
+                      findInFiles
                       version={previewVersion}
+                      findScope={resultsRef}
                     />
                   )}
                 </div>

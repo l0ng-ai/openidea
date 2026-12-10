@@ -23,6 +23,8 @@ export interface AttachedProject {
   root: string;
   structure: ProjectStructureValid;
   detected: RootFolder[];
+  /** The name File › Rename Project… gave it, if any. */
+  name?: string;
 }
 
 interface RootsState {
@@ -60,6 +62,7 @@ export async function loadProjectRoots(): Promise<void> {
         root: m.root,
         structure: validateProjectStructure(m.structure),
         detected: rootFolders(m.detected),
+        ...(m.name ? { name: m.name } : {}),
       })),
     });
   } catch {
@@ -157,8 +160,12 @@ export function isTestFile(path: string, roots: readonly RootFolder[] = currentR
 export type ProjectFileSet = "all" | "production" | "test";
 
 /** Whether the absolute `path` belongs to a named project scope ("Project Production Files" …). */
-export function inFileSet(set: ProjectFileSet, path: string, roots: readonly RootFolder[] = currentRoots()): boolean {
-  const rel = projectRelative(path);
+export function inFileSet(
+  set: ProjectFileSet,
+  path: string,
+  roots: readonly RootFolder[] = currentRoots(),
+  rel: string | null = projectRelative(path),
+): boolean {
   if (rel === null) return false;
   const root = rootFor(roots, rel);
   if (root?.kind === "excluded") return false;

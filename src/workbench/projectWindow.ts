@@ -3,6 +3,7 @@ import { t, tx } from "@/platform/i18n";
 import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { connectRemote, isRemoteWindow } from "@/platform/remote";
+import { useFormFactor } from "@/platform/formFactor";
 import { isMacHost } from "@/platform/keymap";
 import { ask } from "./messages";
 import { maybeEditorService } from "./contributions";
@@ -40,6 +41,8 @@ export async function chooseProjectWindow(
 ): Promise<"new" | "same" | "attach" | "tab" | null> {
   const { project, lightEdit } = useProject.getState();
   if (!project && !lightEdit) return "same";
+  // A phone shows one project at a time.
+  if (useFormFactor.getState().formFactor === "phone") return "same";
   // Attach adds a local folder to this local window's workspace; a project tab is a window of its
   // own joined to this one's group, so it takes remote projects and remote windows too.
   const canTab = !!project;
@@ -91,13 +94,11 @@ export async function openRemoteProject(
   here: () => Promise<unknown> = () => connectRemote(target, path),
   override?: ProjectWindowOverride | null,
 ): Promise<boolean> {
-  if ((await call(commands.windowOpenRemote(target, path, false))).kind === "focused") return true;
+  if ((await call(commands.windowOpenRemote(target, path, false, false))).kind === "focused") return true;
   const mode = override ?? (await chooseProjectWindow(path.replace(/\/+$/, "").split("/").pop() || path, false));
   if (!mode) return false;
   if (mode === "new" || mode === "tab") {
-    const outcome = await call(commands.windowOpenRemote(target, path, true));
-    // As a local project tab: the window holding the project, new or focused, joins this one's group.
-    if (mode === "tab" && outcome.kind !== "current") await call(commands.windowGroupJoin(outcome.label));
+    await call(commands.windowOpenRemote(target, path, true, mode === "tab"));
     return true;
   }
   // The remote host's project doesn't take this window's untitled buffers.

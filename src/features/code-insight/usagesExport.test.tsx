@@ -26,7 +26,7 @@ const { useUsages } = await import("./usages");
 const { useUsageAccessOptions } = await import("./UsageAccessFilter");
 const { useProject } = await import("@/platform/project");
 
-const ALL = { read: true, write: true };
+const ALL = { read: true, write: true, imports: true };
 const usage = (path: string, line: number, text: string, access?: Usage["access"]): Usage => ({
   path,
   line,
@@ -96,7 +96,7 @@ describe("usagesReportText", () => {
   });
 
   it("applies the access filter and drops files it empties", () => {
-    const text = usagesReportText(search(), "/p", { read: false, write: true }, new Set());
+    const text = usagesReportText(search(), "/p", { read: false, write: true, imports: true }, new Set());
     expect(text).toBe(
       [
         "Usages of 'total' in Project Files",
@@ -181,7 +181,7 @@ describe("exportUsagesToTextFile", () => {
     show(search({ loading: true }));
     expect(canExportUsages()).toBe(false);
     show(search({ groups: [{ path: "/p/a.ts", usages: [usage("/p/a.ts", 0, "total = 1", "write")] }] }));
-    useUsageAccessOptions.setState({ read: true, write: false });
+    useUsageAccessOptions.setState({ read: true, write: false, imports: true });
     expect(canExportUsages()).toBe(false);
     await exportUsagesToTextFile();
     expect(save).not.toHaveBeenCalled();
@@ -215,7 +215,7 @@ describe("toolbar", () => {
     expect(button).toBeDisabled();
     expect(canExportUsages()).toBe(false);
     act(() => show(search({ groups: [{ path: "/p/a.ts", usages: [usage("/p/a.ts", 0, "total = 1", "write")] }] })));
-    act(() => useUsageAccessOptions.setState({ read: true, write: false }));
+    act(() => useUsageAccessOptions.setState({ read: true, write: false, imports: true }));
     expect(screen.getByRole("button", { name: "Export to Text File…" })).toBeDisabled();
     view.unmount();
   });

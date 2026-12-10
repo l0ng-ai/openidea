@@ -143,12 +143,12 @@ impl GitignoreStack {
     /// created in the directory, or a change of the global excludes file, can lag by the TTL.
     pub fn cached(near: &Path) -> Self {
         let now = Instant::now();
-        let hit = REPO_LEVEL
-            .lock()
-            .as_ref()
-            .and_then(|m| m.get(near))
-            .cloned()
-            .filter(|e| now.duration_since(e.at) < REPO_LEVEL_TTL && stamp_of(e.exclude.as_deref()) == e.stamp);
+        // Take the cached entry under the lock, then check its stamp after releasing it:
+        // `stamp_of` hits the file system, and holding the process-wide lock across it
+        // serializes every directory lister behind that syscall.
+        let cached = REPO_LEVEL.lock().as_ref().and_then(|m| m.get(near)).cloned();
+        let hit =
+            cached.filter(|e| now.duration_since(e.at) < REPO_LEVEL_TTL && stamp_of(e.exclude.as_deref()) == e.stamp);
         let entry = hit.unwrap_or_else(|| {
             let repo_root = find_repo_root(near);
             let exclude = repo_root.as_deref().map(exclude_path);

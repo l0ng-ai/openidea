@@ -10,6 +10,7 @@ import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import {
+  Badge,
   Button,
   Checkbox,
   Dialog,
@@ -40,9 +41,9 @@ import {
   useAutomationsSync,
   type AutomationsBackend,
 } from "./automationsModel";
-import { useAgentSettings } from "./agentSettings";
-import { AUTOMATIONS_PAGE, providerIcon } from "./model";
-import { openTask, useAgents } from "./store";
+import { useAgentSettings } from "@/platform/agentSettings";
+import { AUTOMATIONS_PAGE, automationRunTone } from "./model";
+import { agentIcon, openTask, useAgents } from "./store";
 import styles from "./Automations.module.css";
 
 const STARTER_TEMPLATES = [
@@ -587,7 +588,7 @@ export function AutomationsEditor({
                           isAutomationActivelyScheduled(auto) ? tx("Active") : auto.enabled ? tx("Idle") : tx("Paused")
                         }
                       />
-                      <Icon name={providerIcon(auto.provider)} size={16} label={providerName(auto.provider)} />
+                      <Icon name={agentIcon(auto.provider, providers)} size={16} label={providerName(auto.provider)} />
                     </div>
                     <div className={styles.rowContent}>
                       <div className={styles.rowTop}>
@@ -728,9 +729,9 @@ export function AutomationsEditor({
                           </span>
                         )}
                         {run.unread && (
-                          <span className={clsx(styles.tag, styles.tagUnread)}>
+                          <Badge tone={automationRunTone(run.status)}>
                             <T>Unread</T>
-                          </span>
+                          </Badge>
                         )}
                         {run.origin.kind === "scheduled" && run.origin.catchUp && (
                           <span className={styles.tag}>

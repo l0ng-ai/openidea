@@ -73,6 +73,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("objective-cpp", include_str!("../../../languages/objective-cpp.toml")),
     ("ocaml", include_str!("../../../languages/ocaml.toml")),
     ("ocaml-interface", include_str!("../../../languages/ocaml-interface.toml")),
+    ("odin", include_str!("../../../languages/odin.toml")),
     ("perl", include_str!("../../../languages/perl.toml")),
     ("php", include_str!("../../../languages/php.toml")),
     ("plaintext", include_str!("../../../languages/plaintext.toml")),
@@ -879,7 +880,7 @@ mod tests {
         for (lang, servers) in [
             ("python", vec!["basedpyright", "pyright", "ty", "pyrefly"]),
             ("typescript", vec!["vtsls", "typescript-language-server"]),
-            ("java", vec!["jdtls", "java-analyzer", "kmp-lsp"]),
+            ("java", vec!["java-analyzer", "jdtls", "kmp-lsp"]),
             ("kotlin", vec!["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]),
         ] {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
@@ -1618,6 +1619,7 @@ mod tests {
             ("init.lua", "lua"),
             ("main.dart", "dart"),
             ("build.zig", "zig"),
+            ("main.odin", "odin"),
             ("mix.exs", "elixir"),
             ("Main.hs", "haskell"),
             ("a.ml", "ocaml"),

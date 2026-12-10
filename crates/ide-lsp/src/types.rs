@@ -75,6 +75,11 @@ pub struct CompletionItem {
     #[specta(type = Option<String>)]
     pub data: Option<serde_json::Value>,
     pub server: ServerId,
+    /// How far the candidate's declaration is from the document being edited, when the index
+    /// knows it. The relevance order ranks by this; `None` (a server candidate the index has no
+    /// declaration for) ranks after every known one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -542,6 +547,10 @@ pub enum ProblemSeverity {
 pub struct RefactoringProblem {
     pub severity: ProblemSeverity,
     pub message: String,
+    /// Where the problem was found, when the server can say.
+    #[serde(default)]
+    #[specta(optional)]
+    pub location: Option<Location>,
 }
 
 /// A checked refactoring: what the server found, and the edit unless a problem is fatal.
@@ -550,6 +559,65 @@ pub struct RefactoringProblem {
 pub struct HierarchyRefactored {
     pub problems: Vec<RefactoringProblem>,
     pub edit: Option<WorkspaceEdit>,
+}
+
+/// The kind of element Move (F6) would move, as java-analyzer reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveKind {
+    Type,
+    StaticMember,
+    InstanceMethod,
+}
+
+/// One local destination Move can go to (`newFile`, `field` or `parameter`). Classes and
+/// packages are chosen by the client, so the server does not list them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveDestination {
+    /// `newFile`, `field` or `parameter`.
+    pub kind: String,
+    /// Server-owned identity, passed back unchanged.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub qualified_name: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub current: bool,
+    /// For field/parameter destinations: the type of the field or parameter.
+    #[serde(default)]
+    pub target_type: String,
+    #[serde(default)]
+    pub is_field: bool,
+}
+
+/// The element at a position and where Move can take it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveInfo {
+    pub kind: MoveKind,
+    /// The element being moved, as the server renders it.
+    pub label: String,
+    pub destinations: Vec<MoveDestination>,
+    /// Only a top-level type can be moved to a package.
+    #[serde(default)]
+    #[specta(optional)]
+    pub top_level: bool,
+}
+
+/// A Move destination choice, as the dialog sends it back. `class` and `package` are
+/// client-chosen; `newFile` carries the name the user typed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveChoice {
+    pub kind: String,
+    pub id: String,
+    /// New file name for `newFile`; empty for `class` and `package`.
+    #[serde(default)]
+    #[specta(optional)]
+    pub name: String,
 }
 
 /// A parameter in Change Signature: its type, name, the value passed at existing calls when it is
@@ -585,6 +653,16 @@ pub struct MethodSignature {
     pub method_name: String,
     pub parameters: Vec<SignatureParameter>,
     pub exceptions: Vec<SignatureException>,
+    /// A constructor has no return type; the dialog hides that field.
+    #[serde(default)]
+    pub is_constructor: bool,
+    /// jdtls can keep the old signature as a delegating overload; java-analyzer cannot.
+    #[serde(default = "default_true")]
+    pub delegate_supported: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A member Extract Interface can declare in the new interface.
@@ -608,6 +686,31 @@ pub struct ExtractInterfaceInfo {
     pub class_name: String,
     pub members: Vec<InterfaceMember>,
     pub packages: Vec<String>,
+}
+
+/// The archive entry a library file in java-analyzer's cache was extracted or generated from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySourceOrigin {
+    /// The sources jar or `src.zip` of extracted sources; the class jar or directory of a generated stub.
+    pub archive: String,
+    /// The path inside `archive`, with the module directory in a JDK 9+ `src.zip`.
+    pub entry: String,
+    /// The class jar when `archive` is a sources jar.
+    pub binary_archive: Option<String>,
+    /// Whether the file is a stub generated from bytecode without sources.
+    pub decompiled: bool,
+}
+
+impl LibrarySourceOrigin {
+    /// The binary `.jar` behind this class, when it comes from a jar (not a JDK image or class directory).
+    pub fn binary_jar(&self) -> Option<std::path::PathBuf> {
+        let is_jar = |p: &str| std::path::Path::new(p).extension().is_some_and(|e| e.eq_ignore_ascii_case("jar"));
+        if let Some(binary) = self.binary_archive.as_deref() {
+            return is_jar(binary).then(|| std::path::PathBuf::from(binary));
+        }
+        is_jar(&self.archive).then(|| std::path::PathBuf::from(&self.archive))
+    }
 }
 
 /// A refactoring checked by the server (Change Signature, Move, Extract Interface): problems to show, the edit when
@@ -751,4 +854,51 @@ pub struct SpringBeanTarget {
 pub enum SpringBeanResolution {
     Resolved,
     Candidate,
+}
+
+/// A Spring AOP marker on a Java method: an advised method (`ToAdvice`) or an advice
+/// method (`ToAdvised`), whichever server found it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringAopMarker {
+    /// The method's name range.
+    pub range: Range,
+    pub name: String,
+    pub direction: SpringAopDirection,
+    /// The number of targets: non-zero.
+    pub target_count: u32,
+    /// Never empty on a `ToAdvice` marker: the advices applied to the method, inline. Empty on a
+    /// `ToAdvised` marker, whose targets are fetched on click with `spring_aop_advised`.
+    pub targets: Vec<SpringAopTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringAopDirection {
+    /// On an advised method: its targets are the advices applied to it.
+    ToAdvice,
+    /// On an advice method: the methods it advises, counted in `target_count`; `targets` is
+    /// empty and the methods are fetched on click.
+    ToAdvised,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringAopTarget {
+    pub location: Location,
+    pub label: String,
+    /// Set on an advice target; `None` on an advised method.
+    pub advice_kind: Option<SpringAopAdviceKind>,
+    /// The advice's Spring `order`; `None` when it has none.
+    pub order: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringAopAdviceKind {
+    Before,
+    After,
+    AfterReturning,
+    AfterThrowing,
+    Around,
 }

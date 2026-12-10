@@ -70,7 +70,7 @@ import type { DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
 import { nameMatcher, sqlDriverOf } from "./sql/dialect";
 import { formatted } from "./sql/format";
-import { lex } from "./sql/lexer";
+import { lex, type Token } from "./sql/lexer";
 import { bindParams, findParams, unbindRange } from "./sql/params";
 import { unsafeStatement, type UnsafeStatement } from "./sql/unsafe";
 import { isReadOnlyQuery } from "./sql/readOnly";
@@ -166,8 +166,8 @@ export type DialogState =
   /** New › Database of data source `id`; New › Schema in target `id`. */
   | { kind: "createDatabase"; id: string }
   | { kind: "createSchema"; id: string }
-  /** Drop on database `database` of data source `id`. */
-  | { kind: "dropDatabase"; id: string; database: string }
+  /** Drop the selected databases of one data source. */
+  | { kind: "dropDatabase"; id: string; databases: string[] }
   /** Modify Table (`table` null: New › Table); `focusColumn` selects a column, `addColumn` starts a new one. */
   | { kind: "modifyTable"; id: string; schema: string; table: string | null; focusColumn?: string; addColumn?: boolean }
   /** Quick Documentation of a tree node, shown at `anchor` (client coordinates). */
@@ -1064,6 +1064,28 @@ export function listsTreeDatabases(source: DataSource | undefined): boolean {
 /** New › Database and Drop on database nodes: PostgreSQL and SQL Server data sources that show their databases. */
 export function createsDatabases(source: DataSource | undefined): boolean {
   return listsDatabases(source) && source?.driver !== "snowflake";
+}
+
+/** Drop never narrows a database selection to a subset or crosses data sources. */
+export function databaseDropTarget(nodes: readonly DbNode[]) {
+  const first = nodes[0];
+  if (first?.kind !== "database") return null;
+  const id = splitTarget(first.id).id;
+  const source = sourceById(id);
+  if (!createsDatabases(source) || source?.readOnly) return null;
+  const names = new Set<string>();
+  for (const node of nodes) {
+    if (
+      node.kind !== "database" ||
+      !node.name ||
+      node.current ||
+      node.catalog !== undefined ||
+      node.id !== `${id}:${node.name}`
+    )
+      return null;
+    names.add(node.name);
+  }
+  return { kind: "dropDatabase" as const, id, databases: [...names] };
 }
 
 /** The target New › Schema creates a schema in: a database node, or a data source that shows schemas directly. */
@@ -1984,17 +2006,26 @@ export async function createDatabase(id: string, template: string, sql: string):
   return true;
 }
 
-/** Drops `database` of data source `id` with `sql` after disconnecting it, then refreshes the data source. */
-export async function dropDatabase(id: string, database: string, sql: string): Promise<boolean> {
-  await disconnect(`${id}:${database}`);
-  try {
-    await withConnection(id, () => call(commands.dbDropDatabase(id, database, sql)));
-  } catch (e) {
-    notifications().notify({ level: "error", title: tx`Cannot drop database ${database}`, body: message(e) });
-    return false;
+/** Stop at the first failure; the dialog may offer the remaining targets again. */
+export async function dropDatabases(id: string, plan: readonly { database: string; sql: string }[]): Promise<number> {
+  const current = databaseRequest(id);
+  let dropped = 0;
+  for (const { database, sql } of plan) {
+    if (!current()) break;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- disconnect only the next confirmed target
+      await disconnect(`${id}:${database}`);
+      if (!current()) break;
+      // oxlint-disable-next-line no-await-in-loop -- earlier drops must succeed before continuing
+      await withConnection(id, () => call(commands.dbDropDatabase(id, database, sql)));
+      dropped++;
+    } catch (e) {
+      notifications().notify({ level: "error", title: tx`Cannot drop database ${database}`, body: message(e) });
+      break;
+    }
   }
-  void refresh(id);
-  return true;
+  if (dropped && current()) void refresh(id);
+  return dropped;
 }
 
 /** Renames `database` of data source `id` with `sql` after closing the sessions on it. */
@@ -2006,7 +2037,7 @@ export async function renameDatabase(id: string, database: string, sql: string):
 }
 
 /** Opens the query console of `id` with `text` appended and selected (SQL Scripts › …). */
-export async function openConsoleWith(id: string, text: string): Promise<void> {
+export async function openConsoleWith(id: string, text: string, schema?: string): Promise<void> {
   let path: string;
   try {
     path = await call(commands.dbConsolePath(id));
@@ -2014,7 +2045,7 @@ export async function openConsoleWith(id: string, text: string): Promise<void> {
     notifications().notify({ level: "error", title: "Cannot open the query console", body: message(e) });
     return;
   }
-  await openConsole(id);
+  await openConsole(id, schema);
   // The editor mounts after `openFile` resolves.
   for (let i = 0; i < 40; i++) {
     const view = editorsFor(path)[0]?.view;
@@ -2589,22 +2620,59 @@ export async function loadResultPage(tabId: number, page: number, pageSize: numb
 }
 
 /** `SELECT COUNT(*)` over a query, for queries that can be a subquery. */
-function countQuery(text: string): string | null {
+function countQuery(text: string, driver: DbDriver): string | null {
   if (!/^\s*(\(|select\b|with\b|values\b|table\b)/i.test(text)) return null;
+  const query = text.trim();
+  const { lead, counted, tail } =
+    driver === "sqlServer" ? sqlServerCount(query) : { lead: "", counted: query, tail: "" };
   // `)` on its own line: a trailing line comment (`… from t -- note`) would swallow it.
-  return `select count(*) from (\n${text.trim()}\n) q`;
+  return `${lead}select count(*) from (\n${counted}\n) q${tail}`;
 }
+
+/**
+ * What of SQL Server `query` goes before and after the derived table that counts it, which can hold
+ * neither a leading WITH (CTEs start a statement) nor an OPTION clause (it ends one), nor an ORDER BY
+ * without TOP, OFFSET or FOR XML / JSON (error 1033); such an ORDER BY does not change the count.
+ */
+function sqlServerCount(query: string): { lead: string; counted: string; tail: string } {
+  const outer: Token[] = [];
+  let depth = 0;
+  for (const t of lex(query, "sqlServer").tokens) {
+    if (t.text === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0) outer.push(t);
+    if (t.text === "(") depth++;
+  }
+  const is = (t: Token | undefined, word: string) => t?.kind === "word" && t.upper === word;
+  const select = is(outer[0], "WITH") ? outer.findIndex((t) => is(t, "SELECT")) : -1;
+  const main = select > 0 ? outer.slice(select) : outer;
+  const from = select > 0 ? main[0]!.from : 0;
+  const option = main.find((t) => is(t, "OPTION"));
+  const order = main.findIndex((t, i) => is(t, "ORDER") && is(main[i + 1], "BY"));
+  const sorted = order < 0 ? [] : main.slice(order);
+  // Valid with TOP, OFFSET … FETCH or FOR XML / JSON, which take or lay out rows in that order.
+  const keepOrder =
+    main.some((t) => is(t, "TOP")) ||
+    sorted.some((t, i) => is(t, "OFFSET") || (is(t, "FOR") && ["XML", "JSON"].some((w) => is(sorted[i + 1], w))));
+  const end = order >= 0 && !keepOrder ? main[order]!.from : (option?.from ?? query.length);
+  return {
+    lead: query.slice(0, from),
+    counted: query.slice(from, end).trimEnd(),
+    tail: option ? ` ${query.slice(option.from)}` : "",
+  };
+}
+
+const resultDriver = (tab: ResultTab): DbDriver => sourceById(tab.sourceId)?.driver ?? "sqlite";
 
 /** Whether the rows of result tab `tab` can be counted. */
 export function countable(tab: ResultTab): boolean {
-  return pageable(tab) && countQuery(tab.outcome.statement.text) !== null;
+  return pageable(tab) && countQuery(tab.outcome.statement.text, resultDriver(tab)) !== null;
 }
 
 /** Counts the rows of result tab `tabId`'s whole query (the pager's "of 501+"). */
 export async function countResult(tabId: number): Promise<number | null> {
   const tab = findResult(tabId);
   if (!tab || tab.busy || !countable(tab)) return null;
-  const text = countQuery(tab.outcome.statement.text)!;
+  const text = countQuery(tab.outcome.statement.text, resultDriver(tab))!;
   patchResult(tabId, { busy: true });
   try {
     const [outcome] = await run(

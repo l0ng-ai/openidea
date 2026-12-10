@@ -1,7 +1,8 @@
 /**
  * Constants that mapping paths take from other classes: `Paths.API + "/orders"`,
  * statically imported ones and those of a superclass. Their classes are found by
- * file name in the index, read and kept until a Java / Kotlin file changes.
+ * file name in the index (else, when imported, in the dependency jars), read and kept until
+ * a Java / Kotlin file changes.
  */
 import { call, commands } from "@/platform/ipc";
 import { Constants, type ExternalConstant } from "./endpoints";
@@ -11,6 +12,8 @@ export interface ConstantFiles {
   /** The project's files called `name`. */
   filesNamed(name: string): Promise<string[]>;
   read(path: string): Promise<string | null>;
+  /** The constants of library class `fqn` (a dependency jar's) as Java source, null when no library has it. */
+  libraryClass?(fqn: string): Promise<string | null>;
 }
 
 const EXTENSIONS = [".java", ".kt"];
@@ -41,26 +44,41 @@ function inheritedClasses(file: SourceFile): string[] {
   return [...out].filter(isClassName);
 }
 
-function qualifiers(expr: Expr, out: Set<string>) {
+/** Qualifiers of `expr` (`Paths` of `Paths.ROOT`); `members` gets those following another one (`V1` of `Paths.V1.USERS`). */
+function qualifiers(expr: Expr, out: Set<string>, members?: Set<string>) {
   for (let i = 0; i + 2 < expr.length; i++) {
     const [a, dot, b] = [expr[i]!, expr[i + 1]!, expr[i + 2]!];
-    if (a.kind === "id" && dot.kind === "p" && dot.text === "." && b.kind === "id" && isClassName(a.text))
-      out.add(a.text);
+    if (a.kind === "id" && dot.kind === "p" && dot.text === "." && b.kind === "id" && isClassName(a.text)) {
+      const before = expr[i - 1];
+      (members && before?.kind === "p" && before.text === "." ? members : out).add(a.text);
+    }
   }
+}
+
+/** Expressions in annotations and constant initializers. */
+function expressions(file: SourceFile): Expr[] {
+  const out: Expr[] = [];
+  for (const c of allClasses(file)) {
+    for (const a of [...c.annotations, ...c.methods.flatMap((m) => m.annotations)]) out.push(...a.args.values());
+    for (const f of c.fields) if (f.init) out.push(f.init);
+  }
+  for (const f of file.fields) if (f.init) out.push(f.init);
+  return out;
 }
 
 /** Classes `file` takes constants from: qualifiers in annotations and constant initializers, and the inherited ones. */
 export function referencedClasses(file: SourceFile): string[] {
   const out = new Set(inheritedClasses(file));
-  const classes = allClasses(file);
-  for (const c of classes) {
-    for (const a of [...c.annotations, ...c.methods.flatMap((m) => m.annotations)])
-      for (const expr of a.args.values()) qualifiers(expr, out);
-    for (const f of c.fields) if (f.init) qualifiers(f.init, out);
-  }
-  for (const f of file.fields) if (f.init) qualifiers(f.init, out);
-  const own = new Set(classes.map((c) => c.name));
+  for (const expr of expressions(file)) qualifiers(expr, out);
+  const own = new Set(allClasses(file).map((c) => c.name));
   return [...out].filter((c) => !own.has(c) && !LIBRARY.has(c));
+}
+
+/** Whether `file` names class `name` only after another class (`Paths.V1.USERS`): a member, not a class of a package. */
+function onlyMember(file: SourceFile, name: string): boolean {
+  const [heads, members] = [new Set<string>(), new Set<string>()];
+  for (const expr of expressions(file)) qualifiers(expr, heads, members);
+  return members.has(name) && !heads.has(name);
 }
 
 export class ConstantPool {
@@ -68,6 +86,8 @@ export class ConstantPool {
   private readonly classes = new Map<string, Constants | null>();
   private readonly pending = new Map<string, Promise<SourceFile | null>>();
   private readonly resolving = new Set<string>();
+  private readonly libraryFiles = new WeakSet<SourceFile>();
+  private readonly libraryConstants = new WeakSet<Constants>();
 
   constructor(private readonly files: ConstantFiles) {}
 
@@ -121,9 +141,14 @@ export class ConstantPool {
       .then((file) => {
         if (file) {
           const constants = new Constants(file, this.resolverFor(file));
-          // Nested classes too: `Outer.Inner.NAME` names `Inner`.
-          for (const c of allClasses(file))
-            if (c.name === name || !this.classes.get(c.name)) this.classes.set(c.name, constants);
+          const fromJar = this.libraryFiles.has(file);
+          if (fromJar) this.libraryConstants.add(constants);
+          // Nested classes too: `Outer.Inner.NAME` names `Inner`; a project's class replaces one from a jar.
+          for (const c of allClasses(file)) {
+            const known = this.classes.get(c.name);
+            if (c.name === name || !known || (!fromJar && this.libraryConstants.has(known)))
+              this.classes.set(c.name, constants);
+          }
         }
         return file;
       })
@@ -147,6 +172,24 @@ export class ConstantPool {
       const text = await this.files.read(path);
       if (text != null) return parseSource(text);
     }
+    // No source in the project: a dependency's class it imports (`com.acme.api.ApiConstant`, static imports
+    // too). Behind a `*` import, its own package comes first, as in Java (and `request.ts`).
+    if (!this.files.libraryClass) return null;
+    const wildcards = from.imports.filter((i) => i.endsWith(".*") && !staticImportClass(i)).map((i) => i.slice(0, -2));
+    const packages = imported
+      ? [pkg]
+      : wildcards.length && !onlyMember(from, name)
+        ? [from.packageName, ...wildcards]
+        : [];
+    for (const p of packages) {
+      // oxlint-disable-next-line no-await-in-loop -- stop at the first package that has the class
+      const text = await this.files.libraryClass(p ? `${p}.${name}` : name);
+      if (text == null) continue;
+      const file = parseSource(text);
+      // Only a class found through a wildcard gives way; an explicit import behaves as before.
+      if (!imported) this.libraryFiles.add(file);
+      return file;
+    }
     return null;
   }
 }
@@ -156,6 +199,13 @@ const projectFiles: ConstantFiles = {
   read: async (path) => {
     try {
       return await call(commands.fsReadText(path));
+    } catch {
+      return null;
+    }
+  },
+  libraryClass: async (fqn) => {
+    try {
+      return await call(commands.javaLibraryConstants(fqn));
     } catch {
       return null;
     }

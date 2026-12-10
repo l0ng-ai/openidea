@@ -3,6 +3,7 @@ use ide_command::command;
 use ide_core::{IdeError, IdeResult};
 use ide_run::RunConfig;
 use ide_run::import::{RunImport, RunImportSource};
+use std::sync::Arc;
 
 #[command(trust = trusted)]
 pub async fn run_dotnet_resolve(host: &Host, window: &str, config: RunConfig, debug: bool) -> IdeResult<RunConfig> {
@@ -20,6 +21,29 @@ pub async fn run_dotnet_resolve(host: &Host, window: &str, config: RunConfig, de
         config.extras.params.insert("targetPath".into(), target);
     }
     Ok(config)
+}
+
+/// Lists a .NET test project's tests without running them (Unit Tests tool window): its last
+/// listing while its assembly is unchanged, the rebuilt assembly's tests after a build, and with
+/// `refresh` (or nothing listed yet) the tests of a fresh build.
+#[command(trust = trusted)]
+pub async fn run_dotnet_discover_tests(
+    host: &Host,
+    window: &str,
+    project: String,
+    framework: String,
+    refresh: bool,
+    request: ide_core::RequestId,
+) -> IdeResult<ide_run::dotnet_tests::DotnetTestDiscovery> {
+    host.require_trust(window)?;
+    let opened = host.project(window)?;
+    let path = opened.root.join(project);
+    let cache = opened.cache_dir.join("dotnet-tests.json");
+    let cancel = host.begin_project_request(window, request);
+    let result =
+        host.blocking(move || ide_run::dotnet_tests::discover(&path, &framework, &cache, refresh, &cancel)).await;
+    host.end_request(request);
+    result
 }
 
 /// The tests of an `xcodebuild test` result bundle, as `xcresulttool` reports them (JSON).
@@ -172,7 +196,8 @@ pub async fn run_env_files(files: Vec<std::path::PathBuf>) -> IdeResult<std::col
 pub async fn run_gradle_jvm_args_script(jvm_args: Vec<String>) -> IdeResult<String> {
     // The forked JVMs: `bootRun`, `run`, tests; the path is for `--init-script`.
     tokio::task::spawn_blocking(move || {
-        ide_run::gradle_jvm::write_init_script(&ide_run::gradle_jvm::default_dir(), &jvm_args)
+        ide_run::gradle_jvm::default_dir()
+            .and_then(|dir| ide_run::gradle_jvm::write_init_script(&dir, &jvm_args))
             .map(|p| p.to_string_lossy().into_owned())
             .map_err(|e| IdeError::internal(format!("cannot write the Gradle init script: {e}")))
     })
@@ -188,7 +213,8 @@ pub async fn run_gradle_init_script(name: String, text: String) -> IdeResult<Str
         return Err(IdeError::invalid(format!("invalid init script name {name:?}")));
     }
     tokio::task::spawn_blocking(move || {
-        ide_run::gradle_jvm::write_script(&ide_run::gradle_jvm::default_dir(), &name, &text)
+        ide_run::gradle_jvm::default_dir()
+            .and_then(|dir| ide_run::gradle_jvm::write_script(&dir, &name, &text))
             .map(|p| p.to_string_lossy().into_owned())
             .map_err(|e| IdeError::internal(format!("cannot write the Gradle init script: {e}")))
     })
@@ -200,7 +226,7 @@ pub async fn run_gradle_init_script(name: String, text: String) -> IdeResult<Str
 /// Without a run id, read reports in `module` written since `since_ms` (Unix epoch, ms).
 #[command(trust = trusted)]
 pub async fn run_test_reports(
-    host: &Host,
+    host: &Arc<Host>,
     window: &str,
     module: Option<std::path::PathBuf>,
     since_ms: f64,
@@ -209,8 +235,8 @@ pub async fn run_test_reports(
     let root = host.project(window)?.root.clone();
     let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(since_ms.max(0.0) as u64);
     if let Some(run) = run {
-        let processes = host.processes.clone();
-        return crate::ops::blocking_value(move || processes.test_reports(run, &root, since)).await;
+        let host = Arc::clone(host);
+        return crate::ops::blocking_value(move || host.processes.test_reports(run, &root, since)).await;
     }
     let dir = module.map(|m| root.join(m)).unwrap_or(root);
     tokio::task::spawn_blocking(move || ide_run::junit::read_reports(&ide_run::junit::report_dirs(&dir), since))
@@ -591,6 +617,7 @@ ide_command::domain!(
     run_commands:
     run_application_build,
     run_application_publish,
+    run_dotnet_discover_tests,
     run_dotnet_resolve,
     run_xcode_test_results,
     run_env_files,
@@ -618,6 +645,97 @@ mod tests {
     use super::*;
     use ide_core::settings::{ArtifactConfig, ArtifactKind, FacetConfig, Settings};
     use std::io::Write;
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reading_test_reports_does_not_stop_unrelated_runs() {
+        use ide_core::RunId;
+        use std::{sync::Arc, time::Duration};
+
+        async fn exit_code(host: &Host, id: RunId) -> Option<i32> {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(code) = host.processes.exit_code(id).unwrap() {
+                        break code;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let main = base.join("main");
+        let other = base.join("other");
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(&base)));
+        for (window, root) in [("main", &main), ("other", &other)] {
+            std::fs::create_dir(root).unwrap();
+            host.trust.decide(root, true, false).unwrap();
+            host.open_project(window, root).unwrap();
+        }
+
+        let config = |id: &str, script: &str, terminal, is_test| RunConfig {
+            id: id.into(),
+            name: id.into(),
+            kind: "shell".into(),
+            command: "/bin/sh".into(),
+            args: vec!["-ec".into(), script.into()],
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: ide_run::RunExtras {
+                emulate_terminal: terminal,
+                test_runner: if is_test { Some("jvm".into()) } else { None },
+                ..Default::default()
+            },
+        };
+        let waiting = "while [ ! -f release ]; do sleep 0.02; done";
+        let mut runs = Vec::new();
+        for (window, terminal) in [("main", false), ("other", true)] {
+            let info = crate::ops::run::run_start(
+                &host,
+                window,
+                config(window, waiting, terminal, false),
+                crate::ops::Channel::new(|_| {}),
+                None,
+            )
+            .await
+            .unwrap();
+            runs.push(info.id);
+        }
+        let test = crate::ops::run::run_start(
+            &host,
+            "main",
+            config(
+                "test",
+                r#"mkdir -p target/surefire-reports
+                printf '%s' '<testcase classname="Example" name="passes"/>' > target/surefire-reports/TEST-Example.xml"#,
+                false,
+                true,
+            ),
+            crate::ops::Channel::new(|_| {}),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(exit_code(&host, test.id).await, Some(0));
+
+        let reports = run_test_reports(&host, "main", None, 0.0, Some(test.id)).await.unwrap();
+        assert_eq!(reports.into_iter().map(|r| r.name).collect::<Vec<_>>(), ["passes"]);
+        for root in [&main, &other] {
+            std::fs::write(root.join("release"), "").unwrap();
+        }
+        for id in runs {
+            assert_eq!(exit_code(&host, id).await, Some(0), "reading reports must not interrupt a live process");
+        }
+        host.close_project("main");
+        host.close_project("other");
+    }
 
     fn fake_tomcat(home: &std::path::Path) {
         std::fs::create_dir_all(home.join("bin")).unwrap();
@@ -651,6 +769,7 @@ mod tests {
             kind: "web".into(),
             module: ".".into(),
             descriptor: "WebRoot/WEB-INF/web.xml".into(),
+            descriptor_version: String::new(),
             web_root: "WebRoot".into(),
         });
         settings.project_structure.artifacts.push(ArtifactConfig {
@@ -737,6 +856,7 @@ mod tests {
             kind: "web".into(),
             module: ".".into(),
             descriptor: "WebRoot/WEB-INF/web.xml".into(),
+            descriptor_version: String::new(),
             web_root: "WebRoot".into(),
         });
         settings.project_structure.artifacts.push(ArtifactConfig {

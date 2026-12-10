@@ -38,7 +38,19 @@ ZDOTDIR=$OPENIDEA_USER_ZDOTDIR
 [[ -f $ZDOTDIR/.zshrc ]] && . $ZDOTDIR/.zshrc
 OPENIDEA_USER_ZDOTDIR=$ZDOTDIR
 ZDOTDIR=$_openidea_dir
-_openidea_osc7() { printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$?" "${HOST}" "${PWD}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${PATH}" }
+# $PWD as a URL path in _openidea_url: every byte outside [/._~A-Za-z0-9-] percent-encoded, so
+# `#`, `?` and `%` in a folder's name stay part of the path.
+_openidea_url_path() {
+  emulate -L zsh
+  local LC_ALL=C i c
+  _openidea_url=
+  for (( i = 1; i <= ${#PWD}; ++i )); do
+    c=$PWD[i]
+    if [[ $c == [/._~A-Za-z0-9-] ]]; then _openidea_url+=$c
+    else printf -v c '%%%02X' "'$c"; _openidea_url+=$c; fi
+  done
+}
+_openidea_osc7() { local _openidea_status=$?; _openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$_openidea_status" "${HOST}" "${_openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${PATH}" }
 _openidea_preexec() { printf '\e]133;C\a' }
 # First, so the command counts as finished before other hooks set the prompt's title.
 precmd_functions=(_openidea_osc7 ${precmd_functions:#_openidea_osc7})
@@ -93,7 +105,21 @@ else
   __openidea_where() { __openidea_dir=$PWD; __openidea_path=$PATH; }
 fi
 unset __openidea_root
-__openidea_osc7() { local __openidea_status=$?; __openidea_where; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$__openidea_status" "${HOSTNAME}" "${__openidea_dir}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${__openidea_path}"; }
+# __openidea_dir as a URL path in __openidea_url: every byte outside [/._~A-Za-z0-9-] percent-encoded,
+# so `#`, `?` and `%` in a folder's name stay part of the path. In the C locale a character is a
+# byte; bash 3.2 reads one above 127 as a negative number, hence the `& 255`.
+__openidea_url_path() {
+  local LC_ALL=C i c
+  __openidea_url=
+  for (( i = 0; i < ${#__openidea_dir}; i++ )); do
+    c=${__openidea_dir:i:1}
+    case $c in
+      [/._~A-Za-z0-9-]) __openidea_url+=$c ;;
+      *) printf -v c '%d' "'$c"; printf -v c '%%%02X' $((c & 255)); __openidea_url+=$c ;;
+    esac
+  done
+}
+__openidea_osc7() { local __openidea_status=$?; __openidea_where; __openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$__openidea_status" "${HOSTNAME}" "${__openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${__openidea_path}"; }
 case ";${PROMPT_COMMAND:-};" in
   *";__openidea_osc7;"*) ;;
   *) PROMPT_COMMAND="__openidea_osc7${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
@@ -135,7 +161,7 @@ fi
 "#;
 
 const FISH_INIT: &str = concat!(
-    r#"function __openidea_osc7 --on-event fish_prompt; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$status" "$hostname" $PWD "$VIRTUAL_ENV" "$CONDA_PREFIX" (string join : $PATH); end; "#,
+    r#"function __openidea_osc7 --on-event fish_prompt; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$status" "$hostname" (string escape --style=url -- $PWD) "$VIRTUAL_ENV" "$CONDA_PREFIX" (string join : $PATH); end; "#,
     r#"function __openidea_preexec --on-event fish_preexec; printf '\e]133;C\a'; end; "#,
     r#"if functions -q fish_prompt; functions -c fish_prompt __openidea_fish_prompt; "#,
     r#"function fish_prompt; __openidea_fish_prompt; printf '\e]133;B\a'; end; end; "#,
@@ -152,15 +178,11 @@ const POWERSHELL_ARGS: [&str; 5] = ["-ExecutionPolicy", "Bypass", "-NoExit", "-C
 /// Directory holding the generated startup files (written on demand). Keyed by the scripts'
 /// content as well as the version, so builds with different scripts (a dev build next to a
 /// release, two checkouts on one machine) never rewrite each other's files under a starting shell.
-fn scripts_dir() -> PathBuf {
+fn scripts_dir() -> std::io::Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     (ZSHENV, ZPROFILE, ZSHRC, ZLOGIN, BASHRC).hash(&mut hasher);
-    std::env::temp_dir().join(format!(
-        "openidea-shell-integration-{}-{:016x}",
-        env!("CARGO_PKG_VERSION"),
-        hasher.finish()
-    ))
+    ide_core::private_temp::dir(&format!("shell-integration-{}-{:016x}", env!("CARGO_PKG_VERSION"), hasher.finish()))
 }
 
 /// Writes through a temporary file and a rename, so a shell (or another process doing the
@@ -202,10 +224,9 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
         return false;
     }
     let shell_name = if windows_bash { "bash" } else { shell_name };
-    let dir = scripts_dir();
     let result = match shell_name {
         "zsh" => (|| -> std::io::Result<()> {
-            let zdir = dir.join("zsh");
+            let zdir = scripts_dir()?.join("zsh");
             write_if_changed(&zdir.join(".zshenv"), ZSHENV)?;
             write_if_changed(&zdir.join(".zprofile"), ZPROFILE)?;
             write_if_changed(&zdir.join(".zshrc"), ZSHRC)?;
@@ -223,7 +244,7 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
                 return false;
             }
             (|| -> std::io::Result<()> {
-                let rc = dir.join("bash").join("openidea.bashrc");
+                let rc = scripts_dir()?.join("bash").join("openidea.bashrc");
                 write_if_changed(&rc, BASHRC)?;
                 if args.iter().any(|a| a == "-l" || a == "--login") {
                     env.insert("OPENIDEA_LOGIN".into(), "1".into());
@@ -264,7 +285,7 @@ mod tests {
         // a finished long-running command can be told from a failed one.
         // zsh and bash read `$?`, fish `$status`, each at hook entry before any
         // other command runs.
-        assert!(ZSHRC.contains(r"\e]133;D;%s\a") && ZSHRC.contains("\"$?\""));
+        assert!(ZSHRC.contains(r"\e]133;D;%s\a") && ZSHRC.contains("_openidea_osc7() { local _openidea_status=$?;"));
         assert!(
             BASHRC.contains(r"\e]133;D;%s\a") && BASHRC.contains("__openidea_osc7() { local __openidea_status=$?;")
         );
@@ -282,6 +303,12 @@ mod tests {
             assert!(script.contains(r"\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a"));
             assert!(script.contains("9999"));
         }
+    }
+
+    #[test]
+    fn fish_percent_encodes_the_directory() {
+        // zsh and bash run with `cd` into such folders in lib.rs; fish encodes with its own escape.
+        assert!(FISH_INIT.contains(r"\e]7;file://%s%s\a") && FISH_INIT.contains("(string escape --style=url -- $PWD)"));
     }
 
     #[test]

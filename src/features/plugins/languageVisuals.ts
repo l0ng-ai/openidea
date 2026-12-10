@@ -21,17 +21,21 @@ import { highlightTree } from "@lezer/highlight";
 import {
   iconAreaSource,
   mapLineStart,
+  navigationEpoch,
   onNavigationProvidersChanged,
   rangeToOffsets,
   shownAgain,
+  whenSynced,
   type EditorDocContext,
 } from "@/editor/api";
 import { pluginVisuals } from "@/editor/lsp/pluginVisuals";
+import { CoalescedRefresh } from "@/editor/coalescedRefresh";
 import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/core/cm/languages";
 import { call, commands, type GutterAction, type Injection } from "@/platform/ipc";
 import { gutterIconMarkup } from "@/ui/icons";
 import { resolveMarkerIcon, onMarkerIconsChanged } from "./markerIcons";
 import { markerIcon } from "./lineMarkerGutter";
+import { runEditorAction } from "./runEditorAction";
 import { hoverActionLayer, type HoverActionLayer, type PlacedHoverAction } from "./hoverActions";
 import styles from "@/editor/navigation/LineMarkers.module.css";
 
@@ -91,15 +95,15 @@ class ActionMarker extends GutterMarker {
     el.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
-      // Edited since the plugin placed it: the action may no longer mean this line.
-      if (!actionsCurrent(view.state)) return;
-      void call(
-        commands.lspExecuteCommand(this.ctx.doc, {
-          title: this.action.tooltip,
-          command: `openidea.plugin-language:${this.plugin}:${this.action.command}`,
-          arguments: [JSON.stringify(this.action.argument)],
-        }),
-      ).catch(console.warn);
+      void runEditorAction(view, this.ctx, {
+        plugin: this.plugin,
+        command: this.action.command,
+        argument: this.action.argument,
+        title: this.action.tooltip,
+        pos: view.posAtDOM(el),
+        // Edited since the plugin placed it: the action may no longer mean this line.
+        current: actionsCurrent(view.state),
+      });
     };
     return el;
   }
@@ -139,6 +143,27 @@ const actionSource = iconAreaSource.of({
       true,
     ),
 });
+function placeActions(
+  ctx: EditorDocContext,
+  text: Text,
+  gutterActions: readonly [string, GutterAction][],
+): Promise<PlacedAction[]> {
+  return Promise.all(
+    gutterActions
+      .filter(([, a]) => a.line < text.lines)
+      .map(async ([plugin, a]) => ({
+        pos: text.line(a.line + 1).from,
+        marker: new ActionMarker(plugin, { ...a, icon: await resolveMarkerIcon(plugin, a.icon) }, ctx),
+      })),
+  );
+}
+/** `a` plus the actions of `b` not already in it (same line, same action). */
+function union(a: PlacedAction[], b: PlacedAction[]): PlacedAction[] {
+  return [...a, ...b.filter((x) => !a.some((y) => y.pos === x.pos && y.marker.eq(x.marker)))];
+}
+/** Past the edit-path budget's hard limit (500 ms), so the cut call no longer holds the plugin. */
+const LATE_RETRY_MS = 1000;
+const LATE_RETRIES = 3;
 export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0) return [];
   return [
@@ -149,32 +174,35 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
     ViewPlugin.define(
       (view) =>
         new (class {
-          timer: ReturnType<typeof setTimeout> | undefined;
-          generation = 0;
           skipped = false;
+          /** Full refreshes started or shown: an ask again counts only if none came after it. */
+          fulls = 0;
+          /** Asks again left for the plugins too late to answer the last full refresh. */
+          lateRetries = 0;
+          lateTimer: ReturnType<typeof setTimeout> | undefined;
+          /** What asks again got for this text and provider epoch: a full refresh answered from the
+           * request cache (or still late) shows it again instead of dropping it. */
+          answered = { text: null as Text | null, epoch: -1, plugins: new Set<string>(), placed: [] as PlacedAction[] };
+          closed = false;
           off: () => void;
           hover: HoverActionLayer;
+          refresh = new CoalescedRefresh((ticket) => void this.run(ticket), 300);
           constructor() {
             this.hover = hoverActionLayer(view, ctx);
-            const a = onNavigationProvidersChanged(() => this.schedule());
-            const b = onMarkerIconsChanged(() => this.schedule());
+            const a = onNavigationProvidersChanged(() => this.refresh.schedule());
+            const b = onMarkerIconsChanged(() => this.refresh.schedule());
             this.off = () => {
               a();
               b();
             };
-            this.schedule();
-          }
-          schedule() {
-            this.generation++;
-            clearTimeout(this.timer);
-            this.timer = setTimeout(() => void this.run(), 300);
+            this.refresh.schedule();
           }
           update(u: ViewUpdate) {
-            if (u.docChanged || (this.skipped && shownAgain(u))) this.schedule();
+            if (u.docChanged || (this.skipped && shownAgain(u))) this.refresh.schedule();
           }
-          async run() {
-            const generation = this.generation;
+          async run(ticket: number) {
             const text = view.state.doc;
+            this.fulls++;
             try {
               const result = await pluginVisuals(view, ctx);
               const deco = await injectedHighlights(view.state, result.injections);
@@ -184,26 +212,72 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
                   action: { ...a, icon: await resolveMarkerIcon(plugin, a.icon) },
                 })),
               );
-              const placed = await Promise.all(
-                result.gutterActions
-                  .filter(([, a]) => a.line < text.lines)
-                  .map(async ([plugin, a]) => ({
-                    pos: text.line(a.line + 1).from,
-                    marker: new ActionMarker(plugin, { ...a, icon: await resolveMarkerIcon(plugin, a.icon) }, ctx),
-                  })),
-              );
-              if (generation !== this.generation || view.state.doc !== text) return;
+              const placed = await placeActions(ctx, text, result.gutterActions);
+              if (!this.refresh.current(ticket) || view.state.doc !== text) return;
               this.skipped = !view.dom.isConnected;
               if (this.skipped) return;
-              view.dispatch({ effects: [setHighlight.of(deco), setActions.of(placed)] });
+              this.refresh.show(ticket);
+              this.fulls++;
+              const late = result.lateGutterActions ?? [];
+              const known = this.answeredFor(text);
+              const kept = known ? known.placed.filter((a) => late.includes(a.marker.plugin)) : [];
+              view.dispatch({ effects: [setHighlight.of(deco), setActions.of(union(placed, kept))] });
               this.hover.set(hover as PlacedHoverAction[]);
+              this.lateRetries = LATE_RETRIES;
+              this.askAgainLater(
+                text,
+                late.filter((p) => !known?.plugins.has(p)),
+              );
             } catch (error) {
               console.debug("[plugin language visuals]", error);
             }
           }
+          /**
+           * A plugin too late to answer gave no answer, not "no actions": it is asked again, after
+           * its cut call has ended. An ask again only adds that plugin's actions; what a full
+           * refresh shows (removals included) is never undone by it.
+           */
+          askAgainLater(text: Text, late: readonly string[]) {
+            clearTimeout(this.lateTimer);
+            if (!late.length || this.lateRetries <= 0) return;
+            const fulls = this.fulls;
+            this.lateTimer = setTimeout(() => void this.askAgain(text, late, fulls), LATE_RETRY_MS);
+          }
+          answeredFor(text: Text) {
+            const a = this.answered;
+            return a.text === text && a.epoch === navigationEpoch() ? a : null;
+          }
+          async askAgain(text: Text, late: readonly string[], fulls: number) {
+            const epoch = navigationEpoch();
+            const current = () => !this.closed && view.state.doc === text && this.fulls === fulls;
+            if (!current()) return;
+            if (!view.dom.isConnected) return void (this.skipped = true);
+            this.lateRetries--;
+            try {
+              await whenSynced(view);
+              const answer = await call(commands.pluginGutterActions(ctx.doc));
+              const answered = answer.actions.filter(([plugin]) => late.includes(plugin));
+              const placed = await placeActions(ctx, text, answered);
+              if (!current()) return;
+              if (!view.dom.isConnected) return void (this.skipped = true);
+              const shown = view.state.field(actions).placed;
+              const merged = union(shown, placed);
+              if (merged.length > shown.length) view.dispatch({ effects: setActions.of(merged) });
+              const known = this.answeredFor(text) ?? { text, epoch, plugins: new Set<string>(), placed: [] };
+              for (const p of late) if (!answer.late.includes(p)) known.plugins.add(p);
+              this.answered = { ...known, placed: union(known.placed, placed) };
+              this.askAgainLater(
+                text,
+                late.filter((p) => answer.late.includes(p)),
+              );
+            } catch (error) {
+              console.debug("[plugin gutter actions]", error);
+            }
+          }
           destroy() {
-            this.generation++;
-            clearTimeout(this.timer);
+            this.closed = true;
+            clearTimeout(this.lateTimer);
+            this.refresh.close();
             this.off();
             this.hover.destroy();
           }

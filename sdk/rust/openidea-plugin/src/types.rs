@@ -256,6 +256,59 @@ pub struct ConsoleRule {
     pub enabled: bool,
 }
 
+/// A clickable link rule for Run and Debug console output (API 1.21, `ui.set-console-links`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleLinkRule {
+    pub pattern: String,
+    pub ignore_case: bool,
+    pub command: String,
+    pub argument: Option<String>,
+    pub tooltip: Option<String>,
+    pub foreground: Option<String>,
+    pub styles: Vec<String>,
+    pub enabled: bool,
+}
+
+impl ConsoleLinkRule {
+    /// An enabled, case-sensitive rule whose matches invoke `command`.
+    pub fn new(pattern: &str, command: &str) -> Self {
+        Self {
+            pattern: pattern.to_owned(),
+            ignore_case: false,
+            command: command.to_owned(),
+            argument: None,
+            tooltip: None,
+            foreground: None,
+            styles: Vec::new(),
+            enabled: true,
+        }
+    }
+    pub fn ignore_case(mut self) -> Self {
+        self.ignore_case = true;
+        self
+    }
+    pub fn argument(mut self, arg: &str) -> Self {
+        self.argument = Some(arg.to_owned());
+        self
+    }
+    pub fn tooltip(mut self, tip: &str) -> Self {
+        self.tooltip = Some(tip.to_owned());
+        self
+    }
+    pub fn foreground(mut self, color: &str) -> Self {
+        self.foreground = Some(color.to_owned());
+        self
+    }
+    pub fn style(mut self, style: &str) -> Self {
+        self.styles.push(style.to_owned());
+        self
+    }
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
 impl ConsoleRule {
     /// An enabled, case-sensitive rule that styles only the matched text.
     pub fn new(pattern: &str) -> Self {
@@ -362,6 +415,8 @@ pub enum EventKind {
     SettingsChanged,
     InputModeChanged,
     RunStarted,
+    /// Stdout/stderr line chunks from Run and Debug consoles (`Event::Other` `"run-output"`, requires `run.output`, API 1.21).
+    RunOutput,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -385,8 +440,13 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths watched with [`crate::host::watch_paths`] changed (`Event::WatchedFilesChanged`, API 1.18).
     WatchedFilesChanged,
-    /// A Java debug session redefined classes through HotSwap: JSON `{classes, error}`
-    /// (`Event::Other`, API 1.21).
+    /// Project tree folders newly expanded, or already expanded when the plugin subscribes
+    /// (`Event::Other` `"project-tree-expanded"`, a JSON array of absolute paths; API 1.21).
+    ProjectTreeExpanded,
+    /// A Maven or Gradle build sync finished (`Event::Other` `"build-synced"`, JSON `{tool, ok}`; API 1.23).
+    BuildSynced,
+    /// A Java debug session redefined classes through HotSwap (`Event::Other`
+    /// `"java-classes-redefined"`, JSON `{session, config, classes, error}`; API 1.23).
     JavaClassesRedefined,
 }
 
@@ -400,6 +460,7 @@ impl EventKind {
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
             Self::RunStarted => "run-started",
+            Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -414,10 +475,22 @@ impl EventKind {
             Self::ProblemsChanged => "problems-changed",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
+            Self::ProjectTreeExpanded => "project-tree-expanded",
+            Self::BuildSynced => "build-synced",
             Self::JavaClassesRedefined => "java-classes-redefined",
             Self::Scheduled => "scheduled",
         }
     }
+}
+
+/// Stdout/stderr output delivered by `run-output` events (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOutputEvent {
+    pub run_id: String,
+    pub config_id: Option<String>,
+    pub stream: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -554,6 +627,8 @@ pub enum Event {
     VcsChanged(String),
     /// The `on-schedule` period elapsed.
     Scheduled,
+    /// A timer set with [`crate::host::schedule`] fired (API 1.21): its id.
+    Timer(String),
     /// A project was closed (or its window closed): the project root path.
     ProjectClosed(String),
     /// Paths watched with [`crate::host::watch_paths`] changed (API 1.18): absolute
@@ -841,6 +916,11 @@ impl Event {
         {
             return Self::WatchedFilesChanged(batch);
         }
+        if kind == "timer"
+            && let Ok(id) = serde_json::from_str(&data)
+        {
+            return Self::Timer(id);
+        }
         Self::Other { kind, data }
     }
 }
@@ -915,6 +995,45 @@ pub struct StyledDecoration {
     pub after: Option<String>,
     pub markdown_hover: Option<String>,
     pub colors: Option<DecorationColors>,
+}
+/// A hover-card action button (API 1.21): runs one of this plugin's declared commands
+/// as if the user ran it from Find Action, then closes the card. No new capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardAction {
+    pub icon: Option<String>,
+    pub label: String,
+    pub tooltip: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
+}
+/// An editor annotation with its own colors and hover-card actions (API 1.21).
+/// Like [`StyledDecoration`], with buttons rendered on the Markdown hover card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionableDecoration {
+    pub range: Range,
+    pub style: String,
+    pub hover: Option<String>,
+    pub after: Option<String>,
+    pub markdown_hover: Option<String>,
+    pub colors: Option<DecorationColors>,
+    pub actions: Vec<CardAction>,
+}
+/// A recorded native session to continue as a fork (API 1.21). The host validates it and
+/// builds the fork invocation itself, like `fork_agent_session`; a plugin never puts
+/// tokens on an agent's command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedSession {
+    pub session_id: String,
+    pub cwd: String,
+}
+/// A new task a plugin starts (API 1.21). The host does NOT send the prompt: the task opens
+/// in the Agents window with the provider selected and the prompt in its message field,
+/// focused, for the user to review and send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewTask {
+    pub provider: String,
+    pub prompt: String,
+    pub fork: Option<RecordedSession>,
 }
 /// A project-tree annotation. Badge is at most two Unicode characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1020,6 +1139,61 @@ pub struct ArtifactInfo {
     pub include_libraries: Vec<String>,
 }
 
+/// A Maven plugin declared or inherited by a module (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenPluginInfo {
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: Option<String>,
+    pub prefix: String,
+    pub goals: Vec<String>,
+}
+
+/// A Maven module in a project's build model ([`crate::Project::maven_projects`], API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenProjectInfo {
+    pub pom: String,
+    pub dir: String,
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: String,
+    pub packaging: String,
+    pub display_name: String,
+    pub parent: Option<String>,
+    pub modules: Vec<String>,
+    pub aggregated: bool,
+    pub plugins: Vec<MavenPluginInfo>,
+    pub profiles: Vec<String>,
+    pub synced: bool,
+    pub stale: bool,
+}
+
+/// One occurrence in a Maven module's dependency tree ([`crate::Project::maven_dependencies`], API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenDependencyNode {
+    pub group: String,
+    pub artifact: String,
+    pub version: String,
+    pub kind: String,
+    pub classifier: Option<String>,
+    pub scope: String,
+    pub optional: bool,
+    pub status: DependencyStatus,
+    pub requested_version: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub parent: Option<u32>,
+}
+
+/// Options for running, debugging, or saving a Maven goal ([`crate::host::run_maven`], API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenRunRequest {
+    pub pom: String,
+    pub goals: Vec<String>,
+    pub debug: bool,
+    pub name: Option<String>,
+    pub save_configuration: bool,
+}
+
 /// Non-secret settings of a plugin-owned project database source (API 1.4).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1077,4 +1251,63 @@ pub struct DatabaseTableSchema {
     pub columns: Vec<DatabaseColumn>,
     pub indexes: Vec<DatabaseIndex>,
     pub foreign_keys: Vec<DatabaseForeignKey>,
+}
+/// A branch selected inside a Git menu. `full_ref` includes the Git namespace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionBranch {
+    pub name: String,
+    pub full_ref: String,
+    pub remote: bool,
+}
+
+/// The Git menu's repository and branch selection when a command was invoked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionContext {
+    pub repositories: Vec<String>,
+    pub branch: Option<GitActionBranch>,
+}
+
+/// A native comparison of two full commit object IDs in a Git repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevisionComparison {
+    pub repository: String,
+    pub left: String,
+    pub right: String,
+    pub left_label: Option<String>,
+    pub right_label: Option<String>,
+}
+
+/// Non-secret identity of an already-connected project data source (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedDataSource {
+    pub source_id: String,
+    pub name: String,
+    pub driver: String,
+    pub database: Option<String>,
+}
+/// Summary of a table or view inside a connected schema (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseTableSummary {
+    pub name: String,
+    pub kind: String,
+    pub comment: Option<String>,
+}
+/// Column metadata returned by [`Project::database_execute_query`](crate::Project::database_execute_query) (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseQueryColumn {
+    pub name: String,
+    pub type_name: String,
+}
+/// Bounded result of executing SQL against an already-connected project source (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseQueryResult {
+    pub columns: Vec<DatabaseQueryColumn>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub affected: Option<u64>,
+    pub has_more: bool,
+    pub elapsed_ms: u64,
 }

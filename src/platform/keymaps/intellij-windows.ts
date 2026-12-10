@@ -325,6 +325,7 @@ export const intellijWindows: Record<string, string[]> = {
   "toolwindow.terminal": ["Alt+F12"],
   "toolwindow.hideAll": ["Ctrl+Shift+F12"],
   "toolwindow.maximize": ["Ctrl+Shift+'"],
+  "window.maximizeActiveView": [],
   "layout.restoreCurrent": ["Shift+F12"],
   "layout.restoreDefault": [],
   "toolwindow.jumpToLast": ["F12"],
@@ -403,6 +404,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.commitAndPush": ["Ctrl+Alt+K"],
   "vcs.toggleAmend": ["Alt+M"],
   "vcs.showMessageHistory": ["Ctrl+M"],
+  "vcs.reformatCommitMessage": ["Ctrl+Alt+L"],
   "vcs.update": ["Ctrl+T"],
   "vcs.rollback": ["Ctrl+Alt+Z"],
   "vcs.addToVcs": ["Ctrl+Alt+A"],
@@ -478,6 +480,8 @@ export const intellijWindows: Record<string, string[]> = {
   "image.actualSize": ["Ctrl+/"],
   "image.fitToWindow": [],
   "image.toggleChessboard": [],
+  "image.copyImage": [],
+  "image.showColorPicker": [],
   "markdown.editorOnly": [],
   "markdown.editorAndPreview": [],
   "markdown.previewOnly": [],
@@ -536,6 +540,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Pull Requests tool window (Create in its title bar, Refresh per tab) and the review's viewed toggle.
   "github.createPullRequest": ["Alt+Insert"],
   "github.refresh": ["Ctrl+F5"],
+  "github.issue.refresh": ["Ctrl+F5"],
   "github.pullRequest.refresh": ["Ctrl+F5"],
   "github.pullRequest.timeline.refresh": ["Ctrl+F5"],
   // Git Log / File History (IDEA's Vcs.Log.Refresh takes Refresh's shortcut).

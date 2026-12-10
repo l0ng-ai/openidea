@@ -3,9 +3,9 @@ import { create } from "zustand";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily, uiFontFamily } from "@/platform/fonts";
 import { useProject } from "@/platform/project";
-import { registerFontZoomSurface, useEditorShown, useEditorTabId, useToolWindowShown } from "@/workbench/contributions";
+import { registerFontZoomSurface, useEditorTabId, usePaneShown } from "@/workbench/contributions";
 import { wheelZoomStep } from "@/platform/wheelZoom";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 
 const MIN_FONT_ZOOM = -6;
 const MAX_FONT_ZOOM = 36;
@@ -69,11 +69,10 @@ export function useAgentFontZoomSurface(
   docked: boolean,
   enabled = true,
 ): { fontZoom: number; zoomStyle: CSSProperties } {
-  const editorShown = useEditorShown();
-  const toolWindowShown = useToolWindowShown();
+  const shown = usePaneShown();
   const tabId = useEditorTabId();
   const surfaceKey = agentSurfaceZoomKey(fallbackKey, docked, tabId);
-  const active = enabled && (docked ? toolWindowShown : editorShown);
+  const active = enabled && shown;
   const fontZoom = useAgentFontZoom((s) => s.bySurface[surfaceKey] ?? 0);
   const uiBaseSize = useProject((s) => uiFontSizeOf(s.settings));
   const agents = useAgentSettings();

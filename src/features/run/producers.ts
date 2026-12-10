@@ -10,11 +10,11 @@
  * globally installed tools.
  */
 import type { RunConfig } from "@/platform/ipc";
-import { ipcPath, isSameOrInside } from "@/platform/paths";
+import { ipcPath, isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
 import { applicationConfig, jvmModuleDir } from "./application";
-import { inGradleModule } from "./gradleModuleTests";
+import { gradleTestFolder, inGradleModule } from "./gradleModuleTests";
 import { formatArgs } from "./configs";
 import { goGenerateConfig } from "./goGenerate";
 import { goTestParts } from "./goArguments";
@@ -263,7 +263,7 @@ export function shebang(content: string | undefined): string[] | null {
   return [m[1]!, ...rest];
 }
 
-const interpreterName = (cmd: string) => baseName(cmd).replace(/\.exe$/, "");
+const interpreterName = (cmd: string) => baseName(ipcPath(cmd)).replace(/\.exe$/, "");
 
 export function scriptLanguage(path: string, content?: string): ScriptLanguage | null {
   const name = baseName(path);
@@ -426,7 +426,7 @@ export function projectJavaLauncher(
   const value = jdk?.trim();
   if (!value) return null;
   const path = value.replace(/\\/g, "/").replace(/\/+$/, "");
-  const relative = !/^([A-Za-z]:\/|\/|\/\/)/.test(path);
+  const relative = !isAbsolutePath(value);
   const base = relative && root ? `${root.replace(/\\/g, "/").replace(/\/+$/, "")}/${path}` : path;
   if (/\/java(\.exe)?$/i.test(base)) return base;
   return `${/\/bin$/i.test(base) ? base : `${base}/bin`}/java${windows ? ".exe" : ""}`;
@@ -558,7 +558,7 @@ function pythonCommand(input: ContextInput, env: ToolEnv, s: FileSite): { comman
       relTo(input.path, input.root),
     )[0];
     const cwd = owner?.cwd ?? "";
-    const relativeCommand = py.command.includes("/") && !py.command.startsWith("/") && !/^[A-Za-z]:/.test(py.command);
+    const relativeCommand = /[\\/]/.test(py.command) && !isAbsolutePath(py.command);
     const command =
       relativeCommand && cwd
         ? `${goModuleDir(input.root ?? "", cwd)}/${py.command.replace(/^\.\//, "")}`
@@ -899,7 +899,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
           scope: "file",
           missing: {
             title: "No CMake executable target for this file",
-            body: "Run CMake Configure from the Run selector, then choose the executable target. Files in a CMake project are built with their target.",
+            body: "Use Reload CMake Project, then choose the executable target. CMake builds files as part of their targets.",
           },
         };
     }
@@ -987,7 +987,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       if (module) {
         // It runs in another directory: a venv-relative interpreter is relative to the project root.
         const command =
-          input.root && py.command.includes("/") && !py.command.startsWith("/")
+          input.root && /[\\/]/.test(py.command) && !isAbsolutePath(py.command)
             ? `${input.root}/${py.command}`
             : py.command;
         return {
@@ -1026,7 +1026,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
             scope: "file",
             config: fileConfig(s, "php", env.php, [...sb.slice(1), s.arg], "php-debug"),
           };
-        const t = sb[0]!.startsWith("/") ? { command: sb[0]!, name: interp } : pick(env, [interp]);
+        const t = isAbsolutePath(sb[0]!) ? { command: sb[0]!, name: interp } : pick(env, [interp]);
         if (!t) return { name: s.file, scope: "file", missing: missing(lang, s.file, [interp]) };
         const kind = /^(ba|z|k|da|fi)?sh$/.test(interp) ? "shell" : interp === "node" ? "node" : interp;
         return {
@@ -1428,6 +1428,8 @@ export function produceDirectory(input: ContextInput): Produced | null {
   const name = baseName(rel);
   const jvmRoot = /^(?:(.*)\/)?src\/test(?:\/(java|kotlin|scala|groovy))?$/.exec(rel);
   const jvmPackage = /^(?:(.*)\/)?src\/test\/(?:java|kotlin|scala|groovy)\/(.+)$/.exec(rel);
+  // Other Gradle test source folders, as Gradle reported them (`src/integrationTest/java`).
+  const gradleTests = gradleTestFolder(rel);
   const marked = isTestPath(currentRoots(), rel);
   const tests = input.configs.filter((c) => c.isTest);
   const closest = (kinds: string[]) =>
@@ -1463,20 +1465,25 @@ export function produceDirectory(input: ContextInput): Produced | null {
     );
     return { ...p, name: config.name, config };
   };
-  if (!rel || (!TEST_DIR.test(rel) && !jvmRoot && !jvmPackage && !marked && !/(^|\/)src\/test(\/|$)/.test(rel))) {
+  if (
+    !rel ||
+    (!TEST_DIR.test(rel) && !jvmRoot && !jvmPackage && !gradleTests && !marked && !/(^|\/)src\/test(\/|$)/.test(rel))
+  ) {
     // Like GoLand, any folder of a Go module runs the packages under it, unless it belongs as closely to other tests.
     const owners = allClosest(tests, rel);
     return owners.every((c) => c.kind === "go") ? goTests(owners[0]) : null;
   }
 
-  if (jvmRoot || jvmPackage || /(^|\/)src\/test(\/|$)/.test(rel)) {
+  if (jvmRoot || jvmPackage || gradleTests || /(^|\/)src\/test(\/|$)/.test(rel)) {
     const base = closest(["gradle", "maven"]);
     if (base) {
       const module = jvmModuleDir(rel + "/x.java", input.configs);
       // Maven runs in the module directory.
-      const moduleBase = base.kind === "gradle" ? inGradleModule(base, module) : { ...base, cwd: module || base.cwd };
-      if (!jvmPackage) return make(moduleBase, "All Tests", [...moduleBase.args]);
-      const pkg = jvmPackage[2]!.replace(/\//g, ".");
+      const moduleBase =
+        base.kind === "gradle" ? inGradleModule(base, module, rel) : { ...base, cwd: module || base.cwd };
+      const packagePath = jvmPackage?.[2] ?? gradleTests?.packagePath;
+      if (!packagePath) return make(moduleBase, "All Tests", [...moduleBase.args]);
+      const pkg = packagePath.replace(/\//g, ".");
       return base.kind === "gradle"
         ? make(moduleBase, `Tests in '${pkg}'`, [...moduleBase.args, "--tests", `${pkg}.*`])
         : make(moduleBase, `Tests in '${pkg}'`, withMavenTests(base.args, `${pkg}.**.*`));

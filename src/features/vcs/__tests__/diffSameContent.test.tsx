@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
+import { Text } from "@codemirror/state";
 import type { EditorInput } from "@/workbench/contributions";
 
 const texts: Record<string, string> = { HEAD: "foo\nbar\nfoo\n", abc123: "foo\nbaz\nfoo\n" };
@@ -25,6 +26,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
     Promise.resolve({
       path,
       text: () => "foo\nqux\nfoo\n",
+      contents: () => Text.of("foo\nqux\nfoo\n".split("\n")),
       lineEnding: () => "lf",
       readOnly: false,
       subscribeReadOnly: () => () => {},
@@ -70,6 +72,15 @@ const withCaret = async (pos: number) => {
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
 
 describe("DiffEditor given the same request again", () => {
+  it("keeps its views when the VCS state refreshes with the same content", async () => {
+    render(<DiffEditor input={request()} />);
+    const before = await withCaret(5);
+    act(() => useVcs.setState((s) => ({ version: s.version + 1 })));
+    await settle();
+    expect(before.dom.isConnected).toBe(true);
+    expect(before.state.selection.main.head).toBe(5);
+  });
+
   it("keeps its views when a new request object has the same content", async () => {
     const { rerender } = render(<DiffEditor input={request()} />);
     const before = await withCaret(5);

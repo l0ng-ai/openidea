@@ -130,6 +130,21 @@ describe("Copy Path/Reference… › <hosting> Link", () => {
     });
   });
 
+  it("labels GitCode items and opens the repository root without GitLab's /-/", async () => {
+    config.set("/p remote.origin.url", "https://gitcode.com/o/r.git");
+    await start();
+    expect(items({ paths: ["/p"], dirs: [true] })[0]).toMatchObject({
+      label: "GitCode Link",
+      preview: "https://gitcode.com/o/r/tree/feature/x",
+    });
+    const open = menuGroupItems("openIn", { paths: ["/p"], dirs: [true] })
+      .filter((i): i is Item => i.kind !== "separator" && "run" in i)
+      .find((i) => i.id === "vcs.openOnRemote")!;
+    expect(open).toMatchObject({ label: "GitCode" });
+    open.run!();
+    await vi.waitFor(() => expect(openUrl).toHaveBeenLastCalledWith("https://gitcode.com/o/r/tree/feature/x"));
+  });
+
   it("opens the file on its remote at the selected lines from Open In", async () => {
     await start();
     const open = (ctx: Parameters<typeof menuGroupItems>[1]) =>

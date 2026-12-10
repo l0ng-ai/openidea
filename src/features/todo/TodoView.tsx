@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import clsx from "clsx";
 import { openEditorPaths, useEditorRegistry } from "@/editor/api";
+import { useFileTabSize } from "@/editor/core/fileTabSize";
 import { previewColors } from "@/editor/lineTokens";
 import { executeAction } from "@/platform/actions";
 import { basename, relativeDir, useProject } from "@/platform/project";
@@ -57,6 +58,7 @@ import {
   type TodoReviewSkippedFile,
 } from "@/workbench/todoReview";
 import { scanProject, scanScope, useTodos } from "./store";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./TodoView.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -444,7 +446,7 @@ function TodoToolbar({ review, groups }: { review: boolean; groups: readonly Tod
     editTodoFiltersItem,
   ];
   return (
-    <Toolbar aria-label="TODO actions" orientation="vertical" className={styles.toolbar}>
+    <Toolbar aria-label="TODO actions" orientation="vertical" className={toolbarStyles.toolWindowRail}>
       <IconButton icon="arrow-up" action="navigate.prevOccurrence" size="small" />
       <IconButton icon="arrow-down" action="navigate.nextOccurrence" size="small" />
       <IconButton icon="expand-all" title="Expand All" size="small" onClick={() => setShownCollapsed(false)} />
@@ -782,6 +784,7 @@ function TodoPreview({ node, review }: { node: Node | null; review?: TodoReview 
   const highlights = item ? [{ line: item.line, ranges: [[item.col, item.col + item.text.length] as const] }] : [];
   const snapshot: TodoReviewFile | undefined = review?.files.find(({ path }) => path === item?.path);
   const load = useCallback(async () => snapshot?.text ?? "", [snapshot]);
+  const tabSize = useFileTabSize(snapshot?.path ?? null);
   if (review)
     return (
       <SourcePreview
@@ -790,6 +793,7 @@ function TodoPreview({ node, review }: { node: Node | null; review?: TodoReview 
         highlights={highlights}
         load={load}
         colorize={previewColors}
+        tabSize={tabSize}
       />
     );
   return (

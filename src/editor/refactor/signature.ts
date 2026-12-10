@@ -48,6 +48,7 @@ export function signatureText(
     methodName: string;
     parameters: readonly SignatureParameter[];
     exceptions?: readonly { type: string }[];
+    isConstructor?: boolean;
   },
   language = "java",
 ): string {
@@ -70,10 +71,12 @@ function javaSignatureText(sig: {
   methodName: string;
   parameters: readonly SignatureParameter[];
   exceptions?: readonly { type: string }[];
+  isConstructor?: boolean;
 }): string {
   const params = sig.parameters.map((p) => `${p.type} ${p.name}`.trim());
   const args = params.length > 1 ? `\n    ${params.join(",\n    ")}\n` : (params[0] ?? "");
-  const head = [sig.modifier, sig.returnType, `${sig.methodName}(${args})`].filter(Boolean).join(" ");
+  const ret = sig.isConstructor ? "" : sig.returnType;
+  const head = [sig.modifier, ret, `${sig.methodName}(${args})`].filter(Boolean).join(" ");
   const throws = sig.exceptions?.length ? ` throws ${sig.exceptions.map((e) => e.type).join(", ")}` : "";
   return head + throws;
 }
@@ -111,7 +114,7 @@ function pythonSignatureProblem(sig: MethodSignature): string | null {
 export function signatureProblem(sig: MethodSignature, language = "java"): string | null {
   if (language === "python") return pythonSignatureProblem(sig);
   if (!JAVA_NAME.test(sig.methodName)) return "Method name is not a valid identifier";
-  if (!sig.returnType.trim()) return "Return type is not specified";
+  if (!sig.isConstructor && !sig.returnType.trim()) return "Return type is not specified";
   const seen = new Set<string>();
   for (const p of sig.parameters) {
     if (!p.type.trim()) return "Parameter type is not specified";
@@ -271,14 +274,25 @@ export async function changeSignature(
         lspRequest(() => commands.lspChangeSignature(id, request.doc, request.pos, signature, delegate, token), wanted),
       );
       if (signal?.aborted) return { status: "stay" };
-      const fatal = changed.problems.find((p) => p.severity === "fatal");
+      const fatal = changed.problems.find(
+        (p) => p.severity === "fatal" || (p.severity === "error" && !changed.confirmation),
+      );
       if (fatal || (!changed.edit && !changed.confirmation))
         return { status: "stay", error: fatal?.message ?? "Nothing to change" };
-      if (!changed.confirmation) break;
-      // oxlint-disable-next-line no-await-in-loop -- the confirmation gates the next request
-      if (!(await confirmProblems(changed.problems.map((p) => p.message))) || signal?.aborted)
-        return { status: "stay" };
-      confirmation = changed.confirmation;
+      if (changed.confirmation) {
+        // oxlint-disable-next-line no-await-in-loop -- the confirmation gates the next request
+        if (!(await confirmProblems(changed.problems.map((p) => p.message))) || signal?.aborted)
+          return { status: "stay" };
+        confirmation = changed.confirmation;
+        continue;
+      }
+      // java-analyzer returns warnings together with the edit: confirm once, then apply it.
+      if (changed.problems.some((p) => p.severity === "warning")) {
+        // oxlint-disable-next-line no-await-in-loop -- the confirmation gates applying the edit
+        if (!(await confirmProblems(changed.problems.map((p) => p.message))) || signal?.aborted)
+          return { status: "stay" };
+      }
+      break;
     }
   } catch (e) {
     if (isCancelled(e) || signal?.aborted) return { status: "stay" };

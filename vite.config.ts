@@ -121,9 +121,12 @@ export default defineConfig(() => ({
   optimizeDeps: { entries: ["index.html"] },
   build: {
     target: "safari15.4",
-    sourcemap: true,
+    // No source maps in the shipped bundle: Tauri embeds every file in `dist/`,
+    // and the maps added ~17 MB (brotli-compressed) to the app for no runtime benefit.
+    sourcemap: false,
   },
   test: {
+    pool: "threads",
     environment: "jsdom",
     globals: false,
     setupFiles: ["./src/test/setup.ts"],

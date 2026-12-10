@@ -3,6 +3,7 @@
  * parts that change at runtime (language, settings, contributions).
  */
 import { Compartment, EditorState, Facet, Prec, type StateEffect, type Extension, type Range } from "@codemirror/state";
+import { touchReadMode } from "./touchReadMode";
 import {
   Decoration,
   EditorView,
@@ -26,7 +27,6 @@ import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import type { EditorConfigProps } from "@/bindings";
 import type { EditorSettings } from "@/platform/ipc";
 import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/editorSettings";
-import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import { editorContributions, HEAVY_LIMIT, type EditorDocContext } from "@/editor/api";
 import { distractionFreeWidth, isDistractionFree } from "@/workbench/distractionFree";
 import { openideaHighlightStyle } from "./highlight";
@@ -53,6 +53,7 @@ import {
   localAppearanceField,
   methodLinesField,
   prefsExtension,
+  codeSoftWraps,
   softWrapActive,
   type LocalAppearanceOverride,
 } from "./prefs";
@@ -194,41 +195,15 @@ export const formatIndentFacet = Facet.define<EffectiveIndent | null>({
   combine: (values) => [values.find((v) => v !== null) ?? null],
 });
 
-// One theme per set of values: a theme made per call mounts new rules for every editor, and the page restyles.
-const fontThemes = new Map<string, Extension>();
-function fontVarsTheme(vars: Record<string, string>): Extension {
-  const key = JSON.stringify(vars);
-  let theme = fontThemes.get(key);
-  if (!theme) fontThemes.set(key, (theme = EditorView.theme({ "&": vars })));
-  return theme;
-}
-
+/**
+ * The size and line height a view's font zoom (`fontZoom`) adds to. The font itself, ligatures
+ * included, is the root's (`editorFontVars`, `data-ligatures`), which every view inherits.
+ */
 export function fontExtension(settings: EditorSettings | undefined): Extension {
-  const vars: Record<string, string> = {};
-  const prefs = prefsOf(settings);
-  const family = settings?.fontFamily;
-  const fallback = prefs.fallbackFont.trim();
-  if ((family && family !== BUNDLED_MONO_FAMILY) || fallback) {
-    vars["--openidea-editor-font"] = monoFontFamily(family, fallback, "var(--font-mono)");
-  }
-  if (settings?.fontSize) {
-    vars["--openidea-editor-font-size"] = `${settings.fontSize}px`;
-    vars["--openidea-editor-base-size"] = `${settings.fontSize}px`;
-  }
-  if (settings?.lineHeight) {
-    vars["--openidea-editor-line-height"] = `${settings.lineHeight}px`;
-    vars["--openidea-editor-base-line"] = `${settings.lineHeight}px`;
-  }
-  const attrs: Record<string, string> = {};
-  const entries = Object.entries(vars);
-  if (entries.length) attrs.style = entries.map(([k, v]) => `${k}: ${v}`).join("; ");
-  if (prefs.ligatures) attrs.class = "cm-openidea-ligatures";
-  return [
-    Object.keys(attrs).length ? EditorView.editorAttributes.of(attrs) : [],
-    // The same variables as a theme: tooltips (completion, parameter info, hover docs) render
-    // in a container outside the editor that carries its theme classes, not its attributes.
-    entries.length ? fontVarsTheme(vars) : [],
-  ];
+  const vars: string[] = [];
+  if (settings?.fontSize) vars.push(`--openidea-editor-base-size: ${settings.fontSize}px`);
+  if (settings?.lineHeight) vars.push(`--openidea-editor-base-line: ${settings.lineHeight}px`);
+  return vars.length ? EditorView.editorAttributes.of({ style: vars.join("; ") }) : [];
 }
 
 export function readOnlyExtension(readOnly: boolean): Extension {
@@ -241,7 +216,8 @@ export function wrapExtension(
   path: string,
   override?: boolean | null,
 ): Extension {
-  return (override ?? softWrapActive(settings?.softWrap, prefsOf(settings), path)) ? EditorView.lineWrapping : [];
+  const prefs = prefsOf(settings);
+  return codeSoftWraps(override ?? softWrapActive(settings?.softWrap, prefs, path), prefs.general.softWrapIndent);
 }
 
 export function stickyExtension(settings: EditorSettings | undefined, language: string): Extension {
@@ -264,6 +240,9 @@ function renderMatch(match: MatchResult, state: EditorState): readonly Range<Dec
   return out;
 }
 
+/** Matching-bracket highlight alone, for panes that lack the editor's scope preview (VCS viewers). */
+export const braceMatching: Extension = bracketMatching({ renderMatch });
+
 export function heavyExtension(
   docLength: number,
   settings?: EditorSettings,
@@ -273,7 +252,7 @@ export function heavyExtension(
   const prefs = prefsOf(settings);
   const appearance = effectiveAppearance(prefs, settings?.showWhitespace, appearanceOverride);
   return [
-    prefs.codeEditing.highlightBraces ? [bracketMatching({ renderMatch }), scopeContext] : [],
+    prefs.codeEditing.highlightBraces ? [braceMatching, scopeContext] : [],
     appearance.indentGuides
       ? prefs.appearance.rainbowIndentGuides
         ? prefs.appearance.rainbowIndentGuidesFill
@@ -313,8 +292,8 @@ export function distractionFreeExtension(
 }
 
 export function foldingFor(settings: EditorSettings | undefined): Extension {
-  const { showOutline, outlineVisibility } = prefsOf(settings).folding;
-  return foldingExtension(showOutline, outlineVisibility);
+  const { showOutline, outlineVisibility, showBottomArrows } = prefsOf(settings).folding;
+  return foldingExtension(showOutline, outlineVisibility, showBottomArrows);
 }
 
 export function caretFor(settings: EditorSettings | undefined): Extension {
@@ -326,15 +305,12 @@ export function prefsFor(o: {
   path: string;
   info: LanguageInfo | undefined;
   readOnly: boolean;
-  wrapOverride?: boolean | null;
   renderedDocsOverride?: boolean | null;
   appearanceOverride?: LocalAppearanceOverride | null;
 }): Extension {
   return prefsExtension({
     prefs: prefsOf(o.settings),
     path: o.path,
-    softWrap: o.settings?.softWrap,
-    wrapOverride: o.wrapOverride,
     renderedDocsOverride: o.renderedDocsOverride,
     appearanceOverride: o.appearanceOverride,
     showWhitespace: o.settings?.showWhitespace,
@@ -353,7 +329,6 @@ export interface AppearanceOptions {
   readOnly: boolean;
   docLength: number;
   appearanceOverride?: LocalAppearanceOverride | null;
-  wrapOverride?: boolean | null;
   renderedDocsOverride?: boolean | null;
 }
 
@@ -369,7 +344,6 @@ export function appearanceEffects(o: AppearanceOptions): StateEffect<unknown>[] 
         info: o.info,
         readOnly: o.readOnly,
         appearanceOverride: o.appearanceOverride,
-        wrapOverride: o.wrapOverride,
         renderedDocsOverride: o.renderedDocsOverride,
       }),
     ),
@@ -493,6 +467,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     compartments.comments.of(commentTokens(o.info, o.ctx.language)),
     compartments.indent.of(indentExtension(o.indent ?? effectiveIndent(o.settings, o.info), o.formatIndent)),
     compartments.readOnly.of(readOnlyExtension(o.ctx.readOnly)),
+    touchReadMode,
     compartments.wrap.of(wrapExtension(o.settings, o.ctx.path, o.wrapOverride)),
     compartments.sticky.of(stickyExtension(o.settings, o.ctx.language)),
     compartments.heavy.of(heavyExtension(o.docLength, o.settings)),
@@ -502,7 +477,6 @@ export function baseExtensions(o: SetupOptions): Extension {
         path: o.ctx.path,
         info: o.info,
         readOnly: o.ctx.readOnly,
-        wrapOverride: o.wrapOverride,
         renderedDocsOverride: o.renderedDocsOverride,
       }),
     ),

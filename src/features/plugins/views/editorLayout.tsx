@@ -9,12 +9,25 @@
 import clsx from "clsx";
 import { useRef, type ReactNode } from "react";
 import { create } from "zustand";
-import { tx } from "@/platform/i18n";
-import { FloatingToolbar, IconButton } from "@/ui";
+import { useActions } from "@/platform/actions";
+import { evaluateWhen, useContextKeys } from "@/platform/context";
+import { tx, VerbatimTextContext } from "@/platform/i18n";
+import { FloatingToolbar, IconButton, SplitGroup, SplitHandle, SplitPanel } from "@/ui";
+import { useMenuSlotItems } from "@/workbench/contributions";
+import { keepFocusOnPress } from "@/workbench/focus";
 import { CustomEditorPreview, type CustomEditorDecl } from "./customEditor";
 import styles from "./PluginView.module.css";
 
 export type EditorLayout = "editor" | "split" | "preview";
+
+/** Menu slot holding `customEditor.toolbar` actions for one plugin's custom editor. */
+export const customEditorToolbarSlot = (pluginId: string, editorId: string) =>
+  `customEditor.toolbar:${pluginId}/${editorId}`;
+
+/** The remembered editor / preview ratio of one custom editor, as Markdown's preview keeps its own. */
+const splitStorageKey = (pluginId: string, editorId: string) =>
+  `openidea.plugins.customEditorSplit.${pluginId}/${editorId}`;
+const DEFAULT_SPLIT_LAYOUT = { editor: 50, preview: 50 };
 
 /** `<plugin>/<editor>:<tab>` → layout. */
 const useEditorLayouts = create<{ byTab: Record<string, EditorLayout> }>(() => ({ byTab: {} }));
@@ -57,6 +70,35 @@ export function layoutActions(pluginId: string, decl: CustomEditorDecl) {
   };
 }
 
+function CustomEditorToolbar({ pluginId, decl }: { pluginId: string; decl: CustomEditorDecl }) {
+  const slot = customEditorToolbarSlot(pluginId, decl.id);
+  const actions = useActions((s) => s.actions);
+  const items = useMenuSlotItems((s) => s.slots[slot]);
+  useContextKeys();
+  const visible = (items ?? []).filter((i) => evaluateWhen(i.when ?? undefined));
+  if (!visible.length) return null;
+  return (
+    <div className={styles.editorToolbar} role="toolbar" aria-label={tx`${decl.title} actions`}>
+      <VerbatimTextContext.Provider value={true}>
+        {visible.map((i) => {
+          const action = actions.get(i.action);
+          return (
+            <IconButton
+              key={i.action}
+              icon={action?.icon ?? i.icon ?? "plugin"}
+              action={i.action}
+              actionArg={i.arg}
+              title={action?.title ?? i.label}
+              size="small"
+              onMouseDown={keepFocusOnPress}
+            />
+          );
+        })}
+      </VerbatimTextContext.Provider>
+    </div>
+  );
+}
+
 /** The text editor wrapper of a custom editor with a side-by-side layout. */
 export function layoutWrapper(pluginId: string, decl: CustomEditorDecl) {
   return function PluginEditorLayout({
@@ -72,15 +114,32 @@ export function layoutWrapper(pluginId: string, decl: CustomEditorDecl) {
   }) {
     const layout = useEditorLayouts((s) => layoutOf(pluginId, decl, tabId, s.byTab));
     const ref = useRef<HTMLDivElement>(null);
+    const bounds = layout === "split" ? { minSize: "10%", maxSize: "90%" } : {};
     return (
       <div ref={ref} className={clsx(styles.split, styles[`layout-${layout}`])}>
-        {/* Always rendered: the text editor's view stays alive in every layout. */}
-        <div className={styles.splitEditor}>{children}</div>
-        {layout !== "editor" && (
-          <div className={styles.splitPreview}>
-            <CustomEditorPreview pluginId={pluginId} decl={decl} path={path} />
-          </div>
-        )}
+        <SplitGroup
+          orientation="horizontal"
+          className={styles.splitGroup}
+          storageKey={layout === "split" ? splitStorageKey(pluginId, decl.id) : undefined}
+          defaultLayout={layout === "split" ? DEFAULT_SPLIT_LAYOUT : undefined}
+        >
+          {/* Always rendered: the text editor's view stays alive in every layout. Disabled while hidden,
+              so the preview is the group's only resizable panel. */}
+          <SplitPanel id="editor" style={{ overflow: "hidden" }} disabled={layout === "preview"} {...bounds}>
+            <div className={styles.splitEditor}>
+              {layout !== "preview" && <CustomEditorToolbar pluginId={pluginId} decl={decl} />}
+              {children}
+            </div>
+          </SplitPanel>
+          {layout === "split" && <SplitHandle aria-label={tx`Resize ${decl.title}`} />}
+          {layout !== "editor" && (
+            <SplitPanel id="preview" style={{ overflow: "hidden" }} {...bounds}>
+              <div className={styles.splitPreview}>
+                <CustomEditorPreview pluginId={pluginId} decl={decl} path={path} />
+              </div>
+            </SplitPanel>
+          )}
+        </SplitGroup>
         {!actionsInTabs && (
           <FloatingToolbar targetRef={ref}>
             <LayoutActions pluginId={pluginId} decl={decl} tabId={tabId} />

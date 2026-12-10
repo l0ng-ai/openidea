@@ -9,6 +9,8 @@ import { javascript } from "@codemirror/lang-javascript";
 import { languages as cmLanguages } from "@codemirror/language-data";
 import { kotlin, csharp } from "@codemirror/legacy-modes/mode/clike";
 import { python } from "@codemirror/legacy-modes/mode/python";
+import { rust } from "@codemirror/legacy-modes/mode/rust";
+import { go } from "@codemirror/legacy-modes/mode/go";
 import { validateEditorExtras } from "@/platform/editorSettings";
 import {
   autoIndentBackspace,
@@ -21,6 +23,24 @@ import {
   tabOutOfScope,
 } from "./smartKeys";
 import { prefsExtension } from "./prefs";
+import { loadLanguageInfos } from "./languages";
+
+const STARLARK = {
+  id: "starlark",
+  name: "Starlark",
+  extensions: ["bzl"],
+  uiMode: null,
+  lineComment: "#",
+  blockComment: null,
+  indent: { tabSize: 4, insertSpaces: true },
+  editing: {
+    indentAfter: [":"],
+    dedentAfter: ["return", "pass", "fail"],
+    pairs: ['"""', "'''"],
+    stringPrefixes: ["r", "b"],
+    indentationBased: true,
+  },
+};
 import { interpolationParser } from "./interpolation";
 
 /** One unit (2) deeper after a (non-blank) line ending in `{`, one less on a line starting with `}`. */
@@ -107,6 +127,22 @@ describe("Enter in a string literal", () => {
       'fun f() {\n    val t = "hello" +\n            "|world"\n}',
     );
     expect(enter('val t = """\n  a|b\n  """', "kotlin", kt)).toBeNull();
+  });
+
+  it("breaks a Rust or Go string without copying the line's indentation into the value (#9214)", () => {
+    const rs = StreamLanguage.define(rust);
+    expect(enter('fn main() {\n    let s = "|";\n}', "rust", rs)).toBe('fn main() {\n    let s = "\n|";\n}');
+    expect(enter('fn main() {\n    let s = "ab|cd";\n}', "rust", rs)).toBe('fn main() {\n    let s = "ab\n|cd";\n}');
+    // After a line continuation the next line's leading whitespace is dropped: indenting is fine.
+    expect(enter('    let s = "ab\\|";', "rust", rs)).toBeNull();
+    expect(enter("    s := `ab|cd`", "go", StreamLanguage.define(go))).toBe("    s := `ab\n|cd`");
+  });
+
+  it("indents as usual in triple-quoted strings and outside string literals", () => {
+    const py = StreamLanguage.define(python);
+    expect(enter('def f():\n    """Doc|"""', "python", py)).toBeNull();
+    expect(enter("fn main() {|}", "rust", StreamLanguage.define(rust))).toBeNull();
+    expect(enter('let s = |"ab";', "rust", StreamLanguage.define(rust))).toBeNull();
   });
 
   it("splits after an escaped backslash", () => {
@@ -229,7 +265,6 @@ describe("quote pairs per language", () => {
       prefsExtension({
         prefs: validateEditorExtras({}),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -253,6 +288,34 @@ describe("quote pairs per language", () => {
     expect(typed("python", py, "label = f|", '"')).toBe('label = f"|"');
     expect(typed("python", py, "p = rb|", "'")).toBe("p = rb'|'");
     expect(typed("python", py, "    |", '"""')).toBe('    """|"""');
+  });
+
+  it("pairs a definition's [editing] quotes and prefixes in a language without a mode", async () => {
+    await loadLanguageInfos({ languages: async () => [STARLARK] } as never);
+    // Typed through the input handlers, as a keyboard does.
+    const keyed = (text: string, chars: string) => {
+      const v = make(text, [
+        closeBrackets(),
+        prefsExtension({
+          prefs: validateEditorExtras({}),
+          path: "",
+          showWhitespace: false,
+          hardWrapAt: 120,
+          readOnly: false,
+          language: "starlark",
+        }),
+      ]);
+      for (const ch of chars) {
+        const r = v.state.selection.main;
+        const insert = () => v.state.update(v.state.replaceSelection(ch), { userEvent: "input.type" });
+        if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, r.from, r.to, ch, insert))) v.dispatch(insert());
+      }
+      return show(v);
+    };
+    expect(keyed("    |", '"""')).toBe('    """|"""');
+    expect(keyed("x = |", "'''")).toBe("x = '''|'''");
+    expect(keyed("p = r|", '"')).toBe('p = r"|"');
+    expect(smartBackspaceApplies("autoindent", "starlark")).toBe(false);
   });
 
   it("keeps plain quotes for other languages and respects the options", () => {
@@ -291,7 +354,6 @@ describe("Rust lifetimes", () => {
       prefsExtension({
         prefs: validateEditorExtras({}),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -330,7 +392,6 @@ describe("smart angle brackets", () => {
       prefsExtension({
         prefs: validateEditorExtras({ smartKeys }),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -517,7 +578,6 @@ describe("semicolon at statement end", () => {
     prefsExtension({
       prefs: validateEditorExtras({ smartKeys }),
       path: "",
-      softWrap: false,
       showWhitespace: false,
       hardWrapAt: 120,
       readOnly: false,

@@ -154,6 +154,10 @@ impl Connection {
         }
     }
 
+    pub(crate) fn ssh_session(&self) -> Option<Arc<ide_ssh::Session>> {
+        self.session.clone()
+    }
+
     /// This machine's decision about the project (`None`: none yet). A dev container is its local
     /// folder's project, trusted before it was started.
     pub fn trusted_here(&self, trust: &ide_host::trust::TrustStore) -> Option<bool> {
@@ -201,10 +205,6 @@ impl Connections {
 
     /// Starts a connect for `window`. An older attempt can no longer publish.
     pub fn begin(&self, window: &str) -> u64 {
-        self.bump(window)
-    }
-
-    fn bump(&self, window: &str) -> u64 {
         let mut attempts = self.attempts.lock();
         let next = attempts.get(window).copied().unwrap_or(0).wrapping_add(1);
         attempts.insert(window.to_owned(), next);
@@ -225,10 +225,15 @@ impl Connections {
         true
     }
 
+    /// Invalidates an in-flight connect attempt without dropping an already-active connection.
+    pub fn cancel(&self, window: &str) {
+        self.begin(window);
+    }
+
     pub fn disconnect(&self, window: &str) {
         // Invalidate an attempt that has not published yet, or it would put the
         // connection back after this disconnect.
-        self.bump(window);
+        self.begin(window);
         if let Some(c) = self.windows.lock().remove(window) {
             c.peer.kill();
             c.forwards.lock().clear();
@@ -376,6 +381,17 @@ struct ClientHandler {
     taken_over: Arc<AtomicBool>,
 }
 
+impl ClientHandler {
+    /// Whether this machine trusts the connection's project. Until it does, the server may not
+    /// reach this machine's plugin keychain, OAuth listeners or plugin UI.
+    fn trusted(&self) -> bool {
+        self.connection
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|c| c.trusted_here(&self.app.state::<AppState>().host.trust) == Some(true))
+    }
+}
+
 impl Handler for ClientHandler {
     fn trace_payloads(&self) -> bool {
         false
@@ -385,12 +401,7 @@ impl Handler for ClientHandler {
         match method {
             "event" => match serde_json::from_value::<EventMessage>(params) {
                 Ok(m) => {
-                    let trusted = self
-                        .connection
-                        .get()
-                        .and_then(std::sync::Weak::upgrade)
-                        .is_some_and(|c| c.trusted_here(&self.app.state::<AppState>().host.trust) == Some(true));
-                    if ide_host::rpc::client_accepts(&m.event, trusted) {
+                    if ide_host::rpc::client_accepts(&m.event, self.trusted()) {
                         // The server's windows are this window.
                         let _ = m.window;
                         TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event);
@@ -399,7 +410,7 @@ impl Handler for ClientHandler {
                 Err(e) => tracing::warn!("remote event: {e}"),
             },
             // Plugin code of this window's project runs on the server.
-            ide_host::plugins::remote_host::EVENT_NOTIFICATION => {
+            ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() => {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
                     Ok(m) if ide_host::plugins::remote_host::forwarded(&m.event) => {
                         crate::commands::plugin::deliver_to(&self.window, m.event)
@@ -431,6 +442,9 @@ impl Handler for ClientHandler {
                 Ok(Value::Null)
             }
             // A remote plugin's request header needs a secret from this machine's keychain.
+            SECRET_REQUEST | SECRET_WRITE | AUTH_REQUEST if !self.trusted() => {
+                Err((ide_jsonrpc::codes::INVALID_REQUEST, "Project is in Restricted Mode".into()))
+            }
             SECRET_REQUEST => {
                 let r: SecretRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
@@ -837,7 +851,6 @@ pub async fn remote_connect(
     if !server_path(&root) {
         return Err(IdeError::invalid(format!("openidea-server opened an unexpected project folder: {root}")));
     }
-    let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
     let connection = Arc::new(Connection {
         peer,
         stopping: AtomicBool::new(false),
@@ -868,6 +881,7 @@ pub async fn remote_connect(
         connection.forwards.lock().clear();
         return Err(IdeError::cancelled());
     }
+    let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
     state.host.close_project(&label);
     state.host.mcp_reports.set_remote(&label, std::path::PathBuf::from(&connection.root));
     crate::window_groups::notify_changed(window.app_handle());
@@ -890,7 +904,8 @@ pub async fn remote_connect(
             auth_plugins.forget_remote_loopbacks(&auth_window);
             if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
                 let taken_over = taken_over.load(Ordering::Acquire);
-                let oom = if !taken_over { inspect_devcontainer_oom(&connection).await } else { None };
+                let local_data_dir = app.state::<AppState>().host.local_data_dir.clone();
+                let oom = if !taken_over { inspect_devcontainer_oom(&connection, &local_data_dir).await } else { None };
                 let current = app.state::<AppState>().remote_dev.get(&auth_window);
                 if !current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
                     return;
@@ -1042,8 +1057,9 @@ pub async fn remote_devcontainer_check_requirements(
     .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
-/// Live limits, `docker stats` usage, configured limits and OOM state for a dev container window.
-/// Runs on the desktop where the local Docker daemon lives; returns `None` for SSH / WSL windows.
+/// Live limits, `docker stats` usage, configured limits, local override, pending limit removals,
+/// and OOM state for a dev container window. Runs on the desktop where the local Docker daemon
+/// lives; returns `None` for SSH / WSL windows.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -1058,8 +1074,10 @@ pub async fn remote_devcontainer_resources(
         return Ok(None);
     };
     let container_id = c.exec.as_ref().map(|e| e.container().to_owned());
+    let local_data_dir = state.host.local_data_dir.clone();
     let status = tokio::task::spawn_blocking(move || {
         ide_host::ops::devcontainer::inspect_status(
+            &local_data_dir,
             &ide_docker::DockerEndpoint::Default,
             std::path::Path::new(&folder),
             &config,
@@ -1071,12 +1089,50 @@ pub async fn remote_devcontainer_resources(
     Ok(Some(status))
 }
 
+/// Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
+/// override and applies any positive limit changes live via `docker update` without touching
+/// `devcontainer.json` or Docker Compose files.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_set_limits(
+    window: Window,
+    state: State<'_, AppState>,
+    cpus: Option<f64>,
+    memory_bytes: Option<u64>,
+) -> IdeResult<ide_host::ops::devcontainer::DevContainerResourceStatus> {
+    let label = AppState::owner_window(window.label());
+    let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
+    let RemoteTarget::DevContainer { folder, config } = c.target.clone() else {
+        return Err(IdeError::invalid("Resource limits can only be changed for a dev container window."));
+    };
+    let container_id = c.exec.as_ref().map(|e| e.container().to_owned());
+    let local_data_dir = state.host.local_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        ide_host::ops::devcontainer::set_limits(
+            &local_data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            std::path::Path::new(&folder),
+            &config,
+            container_id.as_deref(),
+            cpus,
+            memory_bytes,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 /// Checks Docker's OOM flag after a disconnect, retrying once if the container is still running.
-async fn inspect_devcontainer_oom(c: &Connection) -> Option<ide_host::ops::devcontainer::DevContainerOomReport> {
+async fn inspect_devcontainer_oom(
+    c: &Connection,
+    local_data_dir: &std::path::Path,
+) -> Option<ide_host::ops::devcontainer::DevContainerOomReport> {
     let RemoteTarget::DevContainer { folder, config } = &c.target else { return None };
     let container_id = c.exec.as_ref()?.container().to_owned();
     let folder = std::path::PathBuf::from(folder);
     let config = config.clone();
+    let local_data = local_data_dir.to_path_buf();
     for attempt in 0..2 {
         if attempt == 1 {
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -1084,10 +1140,12 @@ async fn inspect_devcontainer_oom(c: &Connection) -> Option<ide_host::ops::devco
         let f = folder.clone();
         let cfg = config.clone();
         let cid = container_id.clone();
+        let ld = local_data.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             let inspected = ide_docker::container_resource_inspect(&ide_docker::DockerEndpoint::Default, &cid).ok();
             let running = inspected.as_ref().is_some_and(|i| i.oom.running);
             let report = ide_host::ops::devcontainer::inspect_container_oom(
+                &ld,
                 &ide_docker::DockerEndpoint::Default,
                 &f,
                 &cfg,
@@ -1343,6 +1401,14 @@ pub async fn remote_stop_forwarding(
     Ok(())
 }
 
+/// Cancels an in-flight `remote_connect` attempt without dropping an already-active remote session.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn remote_cancel_connect(window: Window, state: State<'_, AppState>) {
+    state.remote_dev.cancel(AppState::owner_window(window.label()));
+}
+
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -1354,6 +1420,9 @@ pub fn remote_disconnect(window: Window, state: State<'_, AppState>) {
 
 /// Stops the persistent `openidea-server` daemon for this window's remote project,
 /// terminating its terminals, runs, language servers and agent sessions, then disconnects.
+///
+/// Returns once the daemon accepts the request: from then on it refuses every command and
+/// finishes stopping its processes on its own, which can take longer than the window should wait.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -1363,17 +1432,11 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
     if c.stopping.swap(true, Ordering::AcqRel) {
         return Err(IdeError::unavailable("The remote backend is already stopping"));
     }
-    let result: IdeResult<()> = async {
+    let result =
         tokio::time::timeout(Duration::from_secs(10), c.peer.request::<_, Value>("shutdown", Value::Null, None))
             .await
-            .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))?
-            .map_err(ide_host::rpc::error_from_reply)?;
-        tokio::time::timeout(ide_host::rpc::SHUTDOWN_TIMEOUT, c.peer.closed())
-            .await
-            .map_err(|_| IdeError::unavailable("Timed out waiting for the remote backend to stop"))?;
-        Ok(())
-    }
-    .await;
+            .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))
+            .and_then(|reply| reply.map_err(ide_host::rpc::error_from_reply));
     if result.is_err() {
         c.stopping.store(false, Ordering::Release);
     }
@@ -1385,6 +1448,8 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
             state.host.mcp_reports.remove_remote(&label);
         }
     }
+    c.peer.kill();
+    c.forwards.lock().clear();
     crate::window_groups::notify_changed(window.app_handle());
     Ok(())
 }
@@ -1758,6 +1823,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_a_connect_attempt_keeps_an_existing_connection() {
+        let connections = Connections::default();
+        let active_attempt = connections.begin("main");
+        let active = Arc::new(connected(RemoteTarget::Ssh { config: "a".into() }, "/srv/a"));
+        assert!(connections.publish("main", active_attempt, active.clone()));
+
+        let replacement_attempt = connections.begin("main");
+        connections.cancel("main");
+        assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
+
+        let replacement = Arc::new(connected(RemoteTarget::Ssh { config: "b".into() }, "/srv/b"));
+        assert!(!connections.publish("main", replacement_attempt, replacement.clone()));
+        assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
+
+        active.peer.kill();
+        replacement.peer.kill();
+    }
+
+    #[tokio::test]
     async fn the_server_does_not_decide_trust_for_commands_run_here() {
         let tmp = tempfile::tempdir().unwrap();
         let trust = ide_host::trust::TrustStore::load(&tmp.path().join("config"), &tmp.path().join("data"));
@@ -1821,10 +1905,12 @@ mod tests {
 
 ide_command::desktop_domain!(
     remote_bootstrap_list,
+    remote_cancel_connect,
     remote_connect,
     remote_current,
     remote_devcontainer_check_requirements,
     remote_devcontainer_resources,
+    remote_devcontainer_set_limits,
     remote_disconnect,
     remote_download_local,
     remote_forward_port,

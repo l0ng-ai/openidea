@@ -122,12 +122,15 @@ export function registerComposerInstall(): () => void {
       {
         id: "php.composerInstall",
         title: "Composer Install",
+        icon: "project-php",
         category: "PHP",
         when: "projectOpen",
         run: async ({ arg }) => {
           const path = typeof arg === "string" ? arg : (maybeEditorService()?.activePath() ?? "");
           const root = useProject.getState().project?.root;
           if (!root) return;
+          // A `composer.json` (the project view's Install Dependencies) installs its own project.
+          if (path.endsWith("/composer.json")) return install(path.slice(0, path.lastIndexOf("/")));
           const state = path ? await call(commands.sdkPhpComposerInstall(path)).catch(() => null) : null;
           await install(state?.root ?? root);
         },
