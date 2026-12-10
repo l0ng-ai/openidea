@@ -7,6 +7,7 @@ import { history, historyKeymap, undoDepth } from "@codemirror/commands";
 import { unifiedMergeView } from "@codemirror/merge";
 import type { MergeSides } from "@/bindings";
 import { embeddedEditorExtensions } from "@/editor/api";
+import { formatAsFile } from "@/editor/lsp/format";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { tx, useTxTemplate } from "@/platform/i18n";
@@ -286,6 +287,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         mergeField.init(() => start.changes),
         mergeHistory,
         embeddedEditorExtensions(path),
+        formatAsFile.of(path),
         lang,
         resultMarks,
         mergeStripe("result"),

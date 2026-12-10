@@ -35,6 +35,7 @@ import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSe
 import { startRename } from "./rename";
 import {
   fixRuffDocument,
+  formatAsFile,
   formatAttachedDocument,
   formatDocument,
   reformatDialog,
@@ -367,9 +368,12 @@ export function registerLspActions(): () => void {
     editorAction("code.applyQuickFix", "Apply Quick Fix", "Code", applyQuickFix, {
       keywords: ["fix error", "problem", "lightbulb"],
     }),
-    editorAction("code.reformat", "Reformat Code", "Code", reformat, {
-      keywords: ["format", "prettier"],
-    }),
+    // Also in a merge result, which is formatted as the file it will be.
+    alsoInDiff(
+      editorAction("code.reformat", "Reformat Code", "Code", reformat, { keywords: ["format", "prettier"] }),
+      reformat,
+      (view) => !view.state.readOnly && view.state.facet(formatAsFile) !== null,
+    ),
     editorAction(
       "code.reformatWithPrettier",
       "Reformat with Prettier",
