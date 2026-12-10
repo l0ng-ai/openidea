@@ -25,7 +25,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
-const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+/// A `--version` that hangs (a wrapper waiting on a lock or a prompt) must not stall agent loading.
+/// Generous: Node-based CLIs and a binary's first run after install (macOS assesses it) can take
+/// over a second.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct VersionCacheKey {
@@ -146,7 +149,8 @@ fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
 /// `x.y.z` from `<program> --version` ("codex-cli 0.164.0", "2.1.312 (Claude Code)").
 fn version_of(program: &Path) -> Option<Vec<u64>> {
     let mut cmd = std::process::Command::new(program);
-    let mut child = ide_core::process::prepare(&mut cmd)
+    ide_core::process::prepare(&mut cmd);
+    let mut child = ide_core::process::own_group(&mut cmd)
         .arg("--version")
         .envs(ide_core::process::shell_env())
         .stdin(std::process::Stdio::null())
@@ -332,7 +336,7 @@ mod tests {
             std::fs::create_dir_all(path).unwrap();
         }
         let slow_agent = slow.join("agent");
-        std::fs::write(&slow_agent, "#!/bin/sh\nsleep 5\necho 9.9.9\n").unwrap();
+        std::fs::write(&slow_agent, "#!/bin/sh\nsleep 30\necho 9.9.9\n").unwrap();
         std::fs::set_permissions(&slow_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let fast_agent = fast.join("agent");
         std::fs::write(&fast_agent, "#!/bin/sh\necho 2.10.0\n").unwrap();
@@ -341,6 +345,6 @@ mod tests {
         let search = std::env::join_paths([&slow, &fast]).unwrap();
         let start = Instant::now();
         assert_eq!(newest_install_in("agent", &search), fast_agent.to_string_lossy());
-        assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(1));
+        assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(5));
     }
 }
