@@ -103,6 +103,12 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ showToolWindowBadges: 1 }).showToolWindowBadges).toBe(true);
   });
 
+  it("defaults Show project window tabs to on and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).showProjectTabs).toBe(true);
+    expect(validateAppearanceExtras({ showProjectTabs: false }).showProjectTabs).toBe(false);
+    expect(validateAppearanceExtras({ showProjectTabs: "no" }).showProjectTabs).toBe(true);
+  });
+
   it("defaults Hide open tool windows on shortcut to off and honours the stored value", () => {
     expect(validateAppearanceExtras({}).toggleToolWindowsOnShortcut).toBe(false);
     expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: true }).toggleToolWindowsOnShortcut).toBe(true);

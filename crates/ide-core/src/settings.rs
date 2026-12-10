@@ -1353,6 +1353,8 @@ pub struct AppearanceSettings {
     /// View › Appearance › Toolbar; hidden leaves IDEA's compact window header.
     pub show_main_toolbar: bool,
     pub show_status_bar: bool,
+    /// The tab bar switching between open project windows; off hides it in every window.
+    pub show_project_tabs: bool,
     /// View › Appearance › Navigation Bar: the file path breadcrumbs, shown in
     /// the status bar by default, above the editor, or not at all.
     pub navigation_bar: NavigationBarPosition,
@@ -1493,6 +1495,7 @@ impl Default for AppearanceSettings {
             toggle_tool_windows_on_shortcut: false,
             show_main_toolbar: true,
             show_status_bar: true,
+            show_project_tabs: true,
             navigation_bar: NavigationBarPosition::StatusBar,
             status_bar_widgets: BTreeMap::new(),
             main_toolbar: None,
