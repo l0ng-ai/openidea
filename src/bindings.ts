@@ -10464,6 +10464,11 @@ export type ExternalSession = {
 	 *  apps write the same session, so forking a copy is the safe choice.
 	 */
 	inUse: boolean,
+	/**
+	 *  Forking copies its transcript into a new session; a session an ACP agent lists
+	 *  (`session/list`) can only be imported.
+	 */
+	forkable: boolean,
 };
 
 /**  Tools › External Tools entry. */

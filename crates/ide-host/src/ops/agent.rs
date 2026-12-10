@@ -616,7 +616,17 @@ fn gzip_json(value: &(impl serde::Serialize + ?Sized)) -> IdeResult<String> {
 pub async fn agent_external_sessions(host: &Host, window: &str) -> IdeResult<Vec<ExternalSession>> {
     // Reads transcripts from disk on the blocking pool.
     let agents = host.project(window)?.agents.clone();
-    blocking_value(move || agents.external_sessions()).await
+    let mut sessions = blocking_value({
+        let agents = agents.clone();
+        move || agents.external_sessions()
+    })
+    .await?;
+    // Other ACP agents list their own sessions, which starts them: only in a trusted project.
+    if host.require_trust(window).is_ok() {
+        sessions.extend(agents.listed_sessions().await);
+        sessions.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    }
+    Ok(sessions)
 }
 
 /// Imports an external session as a task: its first turn loads and replays it.
