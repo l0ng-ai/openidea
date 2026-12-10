@@ -454,6 +454,11 @@ test("copies a reply link's address from its context menu and keeps Copy for the
 });
 
 test("keeps latest reply actions visible and quotes into the draft without shifting content", async ({ page }) => {
+  // Read Aloud shows only when the system has a voice, and headless Linux Chromium has none.
+  await page.addInitScript(() => {
+    const voice = { name: "Test Voice", lang: "en-US", voiceURI: "Test Voice", default: true, localService: true };
+    speechSynthesis.getVoices = () => [voice as SpeechSynthesisVoice];
+  });
   const reply = await openReply(page, REPLY);
   const copy = page.getByRole("button", { name: "Copy Markdown", exact: true });
   const actions = copy.locator("..");

@@ -80,6 +80,7 @@ export const commands = {
 	/**  Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`. */
 	agentCopilotAuthStatus: () => typedError<CopilotAuthStatus, IdeError>(__TAURI_INVOKE("agent_copilot_auth_status")),
 	agentCreate: (request: NewAgentTask_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create", { request })),
+	agentCreateBatch: (request: NewAgentBatch_Deserialize) => typedError<AgentBatchCreated_Serialize, IdeError>(__TAURI_INVOKE("agent_create_batch", { request })),
 	/**  Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents. */
 	agentCustomImport: (text: string) => typedError<AcpImportOutcome[], IdeError>(__TAURI_INVOKE("agent_custom_import", { text })),
 	/**  Removes a custom agent's file (registry installs go through `agent_registry_remove`). */
@@ -119,6 +120,14 @@ export const commands = {
 	agentHermesProfiles: () => typedError<HermesProfile[], IdeError>(__TAURI_INVOKE("agent_hermes_profiles")),
 	/**  Imports an external session as a task: its first turn loads and replays it. */
 	agentImportSession: (provider: string, sessionId: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_import_session", { provider, sessionId })),
+	/**  Evaluates finished parallel attempts in `batch_id` using `target` (or the batch's pre-configured judge). */
+	agentJudgeBatch: (batchId: string, target: {
+	provider: string,
+	config: AgentConfigChoice[],
+	mcpOverrides?: { [key in string]: boolean },
+	skillOverrides?: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
+} | null) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_judge_batch", { batchId, target })),
 	/**  Starts agent `id`'s interactive sign-in flow in an IDE-managed PTY and streams its output and exit code. */
 	agentLoginSpawn: (id: string, cols: number, rows: number, onEvent: Channel<AgentLoginEvent>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("agent_login_spawn", { id, cols, rows, onEvent })),
 	/**  Marks a task as read (`unread = false`) when viewed by the user. */
@@ -316,6 +325,8 @@ export const commands = {
 	 *  host sees them all as one `window`); returns every task.
 	 */
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
+	/**  Swaps accepted changes in the local checkout from `from_task` to `to_task`. */
+	agentSwapAcceptedChanges: (fromTask: string, toTask: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_swap_accepted_changes", { fromTask, toTask, paths })),
 	/**  Whether the project can start a Swarm. */
 	agentSwarmAvailable: () => typedError<boolean, IdeError>(__TAURI_INVOKE("agent_swarm_available")),
 	/**  A swarm and its board. */
@@ -333,6 +344,11 @@ export const commands = {
 	agentSwarmResume: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_resume", { swarm })),
 	/**  Stops every member's turn; nobody is woken until the swarm is resumed. */
 	agentSwarmStop: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_stop", { swarm })),
+	/**
+	 *  Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
+	 *  leaving untouched any file edited by the user afterwards.
+	 */
+	agentUnacceptChanges: (task: string) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_unaccept_changes", { task })),
 	agentUnarchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unarchive", { task })),
 	/**  Drops a queued message and returns it (to edit it). */
 	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued_Serialize, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
@@ -3757,6 +3773,28 @@ export type AgentBackgroundTask = {
 	startedMs: number | null,
 };
 
+export type AgentBatchCreated = AgentBatchCreated_Serialize | AgentBatchCreated_Deserialize;
+
+export type AgentBatchCreated_Deserialize = {
+	batchId: string,
+	tasks: AgentTask_Deserialize[],
+	failures: AgentBatchFailure[],
+};
+
+export type AgentBatchCreated_Serialize = {
+	batchId: string,
+	tasks: AgentTask_Serialize[],
+	failures: AgentBatchFailure[],
+};
+
+export type AgentBatchFailure = {
+	index: number,
+	provider: string,
+	error: string,
+};
+
+export type AgentBatchRole = "attempt" | "judge";
+
 /**
  *  What a task's agent can do beyond a plain conversation, as it reported when its
  *  session started.
@@ -5536,6 +5574,30 @@ export type AgentTaskAutomation_Serialize = {
 	catchUp: boolean,
 };
 
+export type AgentTaskBatch = AgentTaskBatch_Serialize | AgentTaskBatch_Deserialize;
+
+export type AgentTaskBatch_Deserialize = {
+	id: string,
+	role?: AgentBatchRole,
+	/**  0-based index of this run within the parallel batch. */
+	index: number,
+	/**  Total number of runs created in this batch. */
+	count: number,
+	/**  Disambiguating target label (e.g. `"Claude · Opus 4.6"` or `"Codex · gpt-5.4 #2"`). */
+	label?: string | null,
+};
+
+export type AgentTaskBatch_Serialize = {
+	id: string,
+	role: AgentBatchRole,
+	/**  0-based index of this run within the parallel batch. */
+	index: number,
+	/**  Total number of runs created in this batch. */
+	count: number,
+	/**  Disambiguating target label (e.g. `"Claude · Opus 4.6"` or `"Codex · gpt-5.4 #2"`). */
+	label?: string | null,
+};
+
 /**  Which seat a task holds in a swarm. */
 export type AgentTaskSwarm = {
 	swarmId: string,
@@ -5608,6 +5670,10 @@ export type AgentTask_Deserialize = {
 	recoveryWindowMins?: number | null,
 	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
 	automation?: AgentTaskAutomation_Deserialize | null,
+	/**  Parallel comparison batch metadata when this task was launched alongside sibling runs. */
+	batch?: AgentTaskBatch_Deserialize | null,
+	/**  True while this worktree task's accepted changes are recorded as applied in the local checkout. */
+	applied?: boolean,
 	/**  Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`. */
 	promptSuggestions?: string[],
 	/**  The swarm this task coordinates or works in. */
@@ -5684,6 +5750,10 @@ export type AgentTask_Serialize = {
 	recoveryWindowMins?: number | null,
 	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
 	automation?: AgentTaskAutomation_Serialize | null,
+	/**  Parallel comparison batch metadata when this task was launched alongside sibling runs. */
+	batch?: AgentTaskBatch_Serialize | null,
+	/**  True while this worktree task's accepted changes are recorded as applied in the local checkout. */
+	applied?: boolean,
 	/**  Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`. */
 	promptSuggestions?: string[],
 	/**  The swarm this task coordinates or works in. */
@@ -14689,6 +14759,52 @@ export type NavigationResult = {
 
 /**  Default auto-retry window for transient network outages during an active agent turn. */
 export type NetworkRetryWindow = "off" | "15m" | "1h" | "4h" | "24h";
+
+export type NewAgentBatch = NewAgentBatch_Serialize | NewAgentBatch_Deserialize;
+
+export type NewAgentBatchTarget = NewAgentBatchTarget_Serialize | NewAgentBatchTarget_Deserialize;
+
+export type NewAgentBatchTarget_Deserialize = {
+	provider: string,
+	config: AgentConfigChoice[],
+	mcpOverrides?: { [key in string]: boolean },
+	skillOverrides?: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
+};
+
+export type NewAgentBatchTarget_Serialize = {
+	provider: string,
+	config: AgentConfigChoice[],
+	mcpOverrides: { [key in string]: boolean },
+	skillOverrides: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
+};
+
+export type NewAgentBatch_Deserialize = {
+	/**  Validated by the host; defaults to the window project root. */
+	projectRoot?: IpcPath | null,
+	prompt: AgentPrompt_Deserialize,
+	isolation: Isolation,
+	/**  Branch to start each worktree from; the current branch when `None`. */
+	base: string | null,
+	targets: NewAgentBatchTarget_Deserialize[],
+	/**  Optional Judge model/provider to automatically evaluate attempts once all finish. */
+	judge?: NewAgentBatchTarget_Deserialize | null,
+	idle?: boolean,
+};
+
+export type NewAgentBatch_Serialize = {
+	/**  Validated by the host; defaults to the window project root. */
+	projectRoot: IpcPath | null,
+	prompt: AgentPrompt_Serialize,
+	isolation: Isolation,
+	/**  Branch to start each worktree from; the current branch when `None`. */
+	base: string | null,
+	targets: NewAgentBatchTarget_Serialize[],
+	/**  Optional Judge model/provider to automatically evaluate attempts once all finish. */
+	judge?: NewAgentBatchTarget_Serialize | null,
+	idle: boolean,
+};
 
 export type NewAgentTask = NewAgentTask_Serialize | NewAgentTask_Deserialize;
 

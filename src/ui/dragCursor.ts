@@ -47,8 +47,6 @@ export function lockScrollbarCursor(): () => void {
 function cursorSurface(cursor: DragCursor | "default") {
   // Changing an inherited cursor restyles every glyph in a large editor.
   const surface = document.createElement("div");
-  // Never a hit-test target: a drag reading `elementFromPoint` must see what is under it.
-  surface.style.pointerEvents = "none";
   if (cursor === "default") surface.setAttribute("data-scrollbar-drag-surface", "");
   else surface.setAttribute("data-drag-cursor-surface", cursor);
   surface.style.cursor = cursor;

@@ -327,6 +327,13 @@ export class TerminalSession {
   private readonly ptyResize = settledResize((cols, rows) => this.resizePty(cols, rows));
   /** Keystrokes typed while the PTY is still starting; sent as soon as it exists. */
   private pendingInput = "";
+  /**
+   * Input typed while a write is in flight, sent as one write when it settles: concurrent
+   * writes have no order (the web server runs each request as its own task), so a fast burst
+   * could reach the shell scrambled and run as another command (#9346).
+   */
+  private queuedWrite: { pty: TerminalId; data: string } | null = null;
+  private writing = false;
   private outputTail = "";
   private readonly outputGate = new OutputGate({
     maxFps: () => workflowSettings().terminal.maxFps as TerminalMaxFps,
@@ -1076,13 +1083,30 @@ export class TerminalSession {
     // Ctrl-C stops the running command: its D mark must not count as a completion (#3712).
     if (this.snapshot.commandRunning && data.includes("\x03")) this.commandInterrupted = true;
     this.activity.input(Date.now());
-    void call(commands.termWrite(this.ptyId, data)).catch((error) => {
-      notifications().notify({
-        level: "error",
-        title: tx("Cannot write to terminal"),
-        body: error instanceof Error ? tx(error.message) : String(error),
+    this.write(this.ptyId, data);
+  }
+
+  /** One write at a time, in typing order; input for a PTY that has since gone is dropped. */
+  private write(pty: TerminalId, data: string) {
+    if (this.writing) {
+      this.queuedWrite = this.queuedWrite?.pty === pty ? { pty, data: this.queuedWrite.data + data } : { pty, data };
+      return;
+    }
+    this.writing = true;
+    void call(commands.termWrite(pty, data))
+      .catch((error) => {
+        notifications().notify({
+          level: "error",
+          title: tx("Cannot write to terminal"),
+          body: error instanceof Error ? tx(error.message) : String(error),
+        });
+      })
+      .finally(() => {
+        this.writing = false;
+        const next = this.queuedWrite;
+        this.queuedWrite = null;
+        if (next && next.pty === this.ptyId) this.write(next.pty, next.data);
       });
-    });
   }
 
   /** Sends keystrokes buffered while the PTY was starting. */

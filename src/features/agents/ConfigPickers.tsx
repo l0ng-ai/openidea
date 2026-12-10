@@ -7,7 +7,7 @@ import type { AgentConfigOption } from "@/bindings";
 import { useFormFactor } from "@/platform/formFactor";
 import { providerIcon } from "./model";
 import { useTx } from "@/platform/i18n";
-import { Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
+import { Button, Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
 import { useAgentSettings } from "@/platform/agentSettings";
@@ -251,6 +251,7 @@ interface ModelRefresh {
   error: string | null;
   onOpen?: () => void;
   onRefresh: () => void;
+  onCompareModels?: () => void;
 }
 
 interface ConfigPickerProps {
@@ -832,6 +833,21 @@ function ModelPicker({
               </p>
             )}
             {provider && <ModelLimitsFooter provider={provider} />}
+            {modelRefresh?.onCompareModels && (
+              <div className={styles.settingsRow}>
+                <Button
+                  variant="ghost"
+                  size="small"
+                  icon="scale"
+                  onClick={() => {
+                    setOpen(null);
+                    modelRefresh.onCompareModels?.();
+                  }}
+                >
+                  Compare Models…
+                </Button>
+              </div>
+            )}
             {modelRefresh && <ModelRefreshFooter key={modelRefresh.retryAtMs} {...modelRefresh} />}
           </>
         )}
