@@ -75,8 +75,8 @@ themes, file icons and languages. They run as sandboxed WebAssembly components;
 themes, icon themes and languages need no code at all.
 
 Install them from Settings › Plugins, or start your own with
-`openidea-plugin new` — see [Writing OpenIDEA plugins](https://openidea.sh/en/plugins) and
-the [official plugins](plugins/official). The plugin API is still a preview.
+`openidea-plugin new` — see [Writing OpenIDEA plugins](https://openidea.sh/en/plugins).
+The plugin API is still a preview.
 
 ## Community
 

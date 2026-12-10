@@ -117,6 +117,8 @@ const SEPARATE_FOLDERS: readonly Folder[] = [
   ...OTHERS,
 ];
 const SOURCE_DRAG = "application/x-openidea-db-sources";
+/** IntelliJ lists data sources alphabetically, not in save order. */
+const byName = (a: { name?: string }, b: { name?: string }) => (a.name ?? "").localeCompare(b.name ?? "");
 
 function status<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[]): Node[] | undefined {
   if (!l) return undefined;
@@ -202,10 +204,11 @@ export function DatabaseView() {
     const grouped = new Set(st.folders.flatMap((folder) => folder.sources));
     return [
       ...[...st.folders]
-        .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+        .sort((a, b) => a.order - b.order || byName(a, b))
         .map((folder): Node => ({ kind: "sourceFolder", key: `source-folder:${folder.id}`, folder })),
       ...st.sources
         .filter((source) => !grouped.has(source.id ?? ""))
+        .sort(byName)
         .map((source): Node => ({ kind: "source", key: source.id ?? "", source })),
       { kind: "workspace", key: ":query-workspace" },
     ];
@@ -283,10 +286,12 @@ export function DatabaseView() {
   const children = (n: Node): readonly Node[] | undefined => {
     switch (n.kind) {
       case "sourceFolder":
-        return n.folder.sources.flatMap((id) => {
-          const source = st.sources.find((candidate) => candidate.id === id);
-          return source ? [{ kind: "source" as const, key: source.id ?? "", source }] : [];
-        });
+        return n.folder.sources
+          .flatMap((id) => {
+            const source = st.sources.find((candidate) => candidate.id === id);
+            return source ? [{ kind: "source" as const, key: source.id ?? "", source }] : [];
+          })
+          .sort((a, b) => byName(a.source, b.source));
       case "source": {
         const id = n.source.id ?? "";
         if (listsTreeDatabases(n.source)) {

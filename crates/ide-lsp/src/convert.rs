@@ -356,6 +356,7 @@ pub fn completion_item(conv: &Conv, path: &Path, item: lsp::CompletionItem, serv
         command: None,
         data: None,
         server,
+        distance: None,
     };
     overlay_completion(conv, path, &mut out, item, true);
     out

@@ -284,11 +284,12 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
         args.extend(["--user".into(), format!("{uid}:{gid}")]);
     }
     let node = node_debug(config);
+    let go = crate::delve::go_debug(config);
     if let Some(debug) = &run.debug {
         let port = debug.port;
         args.extend(["--publish".into(), format!("127.0.0.1:{port}:{port}")]);
     }
-    if let Some(debug) = run.debug.as_ref().filter(|_| !node) {
+    if let Some(debug) = run.debug.as_ref().filter(|_| !node && !go) {
         args.extend(["--volume".into(), format!("{}:{DEBUG_DIR}:ro", debug.bootstrap_dir.to_string_lossy())]);
         if let Some(lib) = debug.debugpy {
             args.extend(["--volume".into(), format!("{}:{DEBUGPY_DIR}:ro", lib.to_string_lossy())]);
@@ -305,7 +306,7 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
     match (command.shell_line, &run.debug) {
         (Some(_), Some(_)) => {
             return Err(IdeError::invalid(format!(
-                "'{}' is a shell command line: only a Python or Node.js program can be debugged in a container. Set Command to the Python or Node.js executable and put the script in Arguments",
+                "'{}' is a shell command line: only a Python, Node.js or Go program can be debugged in a container. Set Command to the Python, Node.js or Go executable and put the script or package in Arguments",
                 config.name
             )));
         }
@@ -313,6 +314,10 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
         // Inside the container the inspector listens on every interface, for the published port.
         (None, Some(debug)) if node => {
             args.extend(node_debug_command(&command.program, &command.args, "0.0.0.0", debug.port)?)
+        }
+        // Delve too listens on every interface inside the container.
+        (None, Some(debug)) if go => {
+            args.extend(crate::delve::delve_command(&command.program, &command.args, "0.0.0.0", debug.port)?)
         }
         (None, Some(debug)) => {
             let bootstrap = format!("{DEBUG_DIR}/{DEBUG_BOOTSTRAP_NAME}");
@@ -1120,6 +1125,24 @@ mod tests {
             Some(ContainerDebug { port: 41234, bootstrap_dir: Path::new("/data/container-debug"), debugpy: None });
         let args = container_config(&config("python3", &["main.py"]), &r).unwrap().args.join(" ");
         assert!(args.contains("openidea/debug:ro python:3.12") && !args.contains("debugpy-lib"), "{args}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn debug_starts_go_under_delve_on_the_published_port() {
+        let target = RunTarget { kind: RunTargetKind::Docker, image: "golang:1.23".into(), ..Default::default() };
+        let c = RunConfig { debug_adapter: Some("delve".into()), ..config("go", &["run", "./cmd/api", "-v"]) };
+        let args = debugged(&target, &c).unwrap();
+        let line = args.join(" ");
+        assert!(line.contains("--publish 127.0.0.1:41234:41234 golang:1.23 sh -c "), "{line}");
+        assert!(!line.contains("openidea/debug"), "no bootstrap for Go: {line}");
+        let dlv = args.iter().position(|a| a == "dlv").unwrap();
+        assert_eq!(
+            args[dlv..].join(" "),
+            "dlv debug ./cmd/api --headless --listen=0.0.0.0:41234 --api-version=2 --output=/tmp/openidea-dlv-41234 -- -v"
+        );
+        let shell = RunConfig { debug_adapter: Some("delve".into()), ..config("go run .", &[]) };
+        assert!(debugged(&target, &shell).unwrap_err().message.contains("Go"));
     }
 
     #[cfg(unix)]

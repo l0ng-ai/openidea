@@ -57,27 +57,34 @@ module.exports = ({ typescript }) => ({
       return /<script\b[^>]*\blang\s*=\s*["']tsx?["']/i.test(head) ? ".ts" : ".js";
     };
     const resolveVue = (moduleName, containingFile, options, redirectedReference, resolutionMode) => {
+      // `withVueExtension` returns the full `<specifier>.vue`; its stem drives the
+      // bundler-order probes: the file, then a directory's `<stem>/index.vue`
+      // (`import X from "@/components/DetailLayout"` → `DetailLayout/index.vue`).
       const specifier = withVueExtension(moduleName);
       if (!specifier) {
         return undefined;
       }
-      const result = ts.resolveModuleName(
-        specifier,
-        containingFile,
-        { ...options, allowArbitraryExtensions: true },
-        moduleResolutionHost,
-        undefined,
-        redirectedReference,
-        resolutionMode,
-      );
-      const resolved = result.resolvedModule;
-      if (!resolved || !resolved.resolvedFileName.endsWith(DECLARATION)) {
-        return undefined;
+      const stem = specifier.slice(0, -VUE.length);
+      for (const candidate of [specifier, `${stem}/index${VUE}`]) {
+        const result = ts.resolveModuleName(
+          candidate,
+          containingFile,
+          { ...options, allowArbitraryExtensions: true },
+          moduleResolutionHost,
+          undefined,
+          redirectedReference,
+          resolutionMode,
+        );
+        const resolved = result.resolvedModule;
+        if (!resolved || !resolved.resolvedFileName.endsWith(DECLARATION)) {
+          continue;
+        }
+        const vueFileName = resolved.resolvedFileName.slice(0, -DECLARATION.length) + VUE;
+        resolved.resolvedFileName = vueFileName;
+        resolved.extension = scriptExtension(vueFileName);
+        return resolved;
       }
-      const vueFileName = resolved.resolvedFileName.slice(0, -DECLARATION.length) + VUE;
-      resolved.resolvedFileName = vueFileName;
-      resolved.extension = scriptExtension(vueFileName);
-      return resolved;
+      return undefined;
     };
     // Loaded after `@vue/typescript-plugin`, so its decorated resolvers run first; the
     // retry only fills what both it and tsserver left unresolved.

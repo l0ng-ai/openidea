@@ -94,6 +94,19 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 在 .NET 项目运行配置中勾选 **使用 dotnet watch 运行**，会以 `dotnet watch --non-interactive run` 启动。保存的改动通过热重载生效；热重载无法应用的改动，以及不支持热重载的项目，会直接重启应用而不询问。这种运行使用终端（与 **在输出控制台中模拟终端** 相同），`dotnet watch` 需要终端才能随应用一起停止。输出一直在同一个运行标签页中，应用退出或构建失败后仍继续监视，**停止** 会同时结束 `dotnet watch` 和应用。启动配置的应用方式与不勾选时相同。调试时不使用 `dotnet watch`。
 
+## .NET Aspire
+
+[Aspire](https://aspire.dev) AppHost 就是一个普通的 .NET 项目运行配置：**运行** 和 **调试** 启动它，由它启动各个服务。项目使用了 `Aspire.AppHost.Sdk`、设置了 `<IsAspireHost>true</IsAspireHost>`，或引用了 `Aspire.Hosting.AppHost` 包时，视为 AppHost。
+
+AppHost 输出 Aspire Dashboard 的登录地址后，会弹出通知，点击 **打开 Dashboard** 即在浏览器中打开并自动登录。控制台里的这个地址也可以直接点击。AppHost 停止后通知随之消失。
+
+使用 Aspire 17 时，`dotnet run` 会把 AppHost 交给 Aspire CLI。首次使用时从 NuGet 下载 CLI，并可能要求信任 HTTPS 开发证书。
+
+- **调试** 只调试 AppHost 本身，它启动的服务里的断点不会命中：请用 **附加到进程…** 选择对应服务的进程。
+- Dashboard 中的资源、日志和链路追踪只能在浏览器里查看，IDE 中没有 Aspire 工具窗口。
+- 单文件 AppHost（`apphost.cs`，没有项目文件）不会生成运行配置。
+- 远程窗口中 Dashboard 监听在远程主机上：打开前请先[转发它的端口](/zh/guide/remote/ssh#端口转发)。
+
 ## 发布
 
 在项目视图中右键项目文件，选择 **发布 .NET 项目…**，或从“查找操作”运行。它执行 `dotnet publish`，输出和编译错误显示在 **构建** 窗口中，可在那里停止和重新运行。
@@ -149,6 +162,15 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 
 `dotnet test` 配置、C# 测试行号栏图标以及测试树中的测试项也支持 **调试**：VSTest 通过 `VSTEST_HOST_DEBUG=1` 暂停测试宿主进程并由 netcoredbg 附加（支持多目标框架运行），单项目的 Microsoft.Testing.Platform 测试会先构建测试程序集再以 `--debug` 启动并附加调试器；测试树与输出控制台仍保留在 **运行** 窗口中。缺少 netcoredbg 时会弹出通知提供安装。
 
+### 异常
+
+.NET 会话总是在未处理的异常处停下。断点对话框（⌘⇧F8 / Ctrl+Shift+F8）的 **异常断点** 一节另有 netcoredbg 的两个过滤器，默认都关闭：
+
+- **All Exceptions**：任何异常抛出时停下，不论是否被捕获。
+- **User-Unhandled Exceptions**：异常离开你的代码、由库捕获时停下，例如 `Task.Run` 委托中抛出的异常。
+
+过滤器下方的输入框把它限定为某些异常类型：填完整名称，如 `System.ArgumentException`，用逗号或空格分隔；嵌套类型写作 `Namespace.Outer.Inner`。名称按原样匹配，填基类型不包括它的派生类型。列表开头加 `!` 表示在所列类型之外的所有异常处停下。修改会应用到正在运行的会话。netcoredbg 把加载了符号的程序集都当作你的代码，所以关闭 **不要步入库脚本** 后，在这类库内部被捕获的异常不算 user-unhandled。
+
 ### 外部代码
 
 **不要步入库脚本**（设置 › 构建、执行、部署 › 调试器 › 单步执行）即 .NET 的“仅我的代码”，默认开启：单步步入会跳过 NuGet 包和框架代码，它们的栈帧显示**无符号**。
@@ -156,6 +178,8 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 关闭它即可调试进去。启动前，IDE 会从 Microsoft 和 NuGet 符号服务器下载输出目录中 NuGet 程序集以及应用所用框架程序集的 PDB，缓存后放到各自 DLL 旁边，因为 netcoredbg 只从那里读取符号。控制台会说明加载了哪些、服务器上没有哪些，以及无法连接服务器的情况。框架符号需要 .NET 安装目录可写（例如 `~/.dotnet`）；在 `/usr/share/dotnet` 这类只读目录中会跳过框架代码。首次在无符号状态下加载的框架程序集，从下一次调试会话起获得符号。重新开启该设置时，IDE 会移除它放置的 PDB（缓存保留），因为 netcoredbg 会把所有带符号的程序集都当作你的代码。
 
 栈帧的源文件不在磁盘上时，按其 PDB 中的 Source Link 得到下载地址：文件下载后缓存（切换到其他栈帧时取消下载），以只读方式在该帧所在行打开。暂不支持需要登录的源（例如私有仓库）；帧面板会说明栈帧没有源代码的原因。
+
+输出目录中哪里都没有符号的程序集（服务器上没有它的 PDB，或无法连接服务器）会用 ILSpy 的 `ilspycmd` 反编译（见[程序集](#程序集)；未安装时控制台会提示安装）：`ilspycmd -genpdb` 生成一个行号指向反编译 C# 的 PDB，按程序集版本缓存，并像下载的 PDB 一样放到 DLL 旁边。之后单步步入会进入该程序集，其栈帧在对应行以只读方式打开反编译的 C#（帧面板会注明来自哪个程序集），在该文件中设置的断点也会命中。大型程序集的生成需要几秒，每个版本只生成一次。框架程序集不反编译：它们的 PDB 来自 Microsoft 符号服务器。
 
 详见[调试](/zh/guide/debugging)。
 
@@ -167,5 +191,8 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 - 没有 Visual Basic 语言服务器。
 - 使用 csharp-ls 时，输入最后一个实参的过程中它不返回当前参数，参数信息会加粗第一个参数。Roslyn 没有这个问题。
 - netcoredbg 没有 Intel Mac 和 Windows ARM64 的预编译包，这两个平台不提供**安装**。请[从源码编译](https://github.com/Samsung/netcoredbg#building-from-source-code)，然后把 `netcoredbg` 放到 `PATH` 上，或在 **Settings › Languages & Frameworks › Language Servers** 里设置它的可执行文件路径。
-- 没有符号的程序集不会反编译，也还不能在下载的源代码或反编译代码中设置断点。附加到运行中的进程时不会下载符号。
+- 还不能在通过 Source Link 下载的源代码中设置断点（反编译代码中可以）。附加到运行中的进程时不会下载符号，也不会反编译。PDB 为 Windows（非可移植）格式、或没有调试目录的程序集，调试时不会反编译。
+- netcoredbg 没有 Async 调用栈：方法在 `await` 之后恢复执行时，它下面的帧属于运行时，而不是等待它的那些方法。
+- netcoredbg 没有对象 ID（Rider 的 **Mark Object**）：只能通过当前帧的变量和表达式访问一个值。
+- 异常断点除类型列表外不能设置其他条件（例如针对异常对象的表达式），也不能限定抛出位置。
 - 没有 WinForms、WPF 或 XAML 设计器。

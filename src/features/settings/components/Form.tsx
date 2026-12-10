@@ -64,7 +64,7 @@ export function Section({
           <span className={styles.sectionRule} aria-hidden />
         </div>
       )}
-      <FormGroup className={clsx(styles.sectionBody, !title && styles.untitled, stackFields && styles.stackFields)}>
+      <FormGroup className={clsx(styles.sectionBody, !title && styles.untitled)} stackFields={stackFields}>
         {children}
       </FormGroup>
     </section>
@@ -74,13 +74,19 @@ export function Section({
 export function FormGroup({
   children,
   indented,
+  stackFields,
   className,
 }: {
   children: ReactNode;
   indented?: boolean;
+  stackFields?: boolean;
   className?: string;
 }) {
-  return <div className={clsx(styles.formGroup, indented && styles.indented, className)}>{children}</div>;
+  return (
+    <div className={clsx(styles.formGroup, indented && styles.indented, stackFields && styles.stackFields, className)}>
+      {children}
+    </div>
+  );
 }
 
 export interface RowProps {
@@ -222,6 +228,8 @@ export interface SelectProps<V extends string> {
   disabled?: boolean;
   onPreview?: (value: V | null) => void;
   alignDetails?: boolean;
+  /** A search box in the popup, for long lists. */
+  searchable?: boolean;
   className?: string;
   "aria-label"?: string;
 }
@@ -233,6 +241,7 @@ export function Select<V extends string>({
   disabled,
   onPreview,
   alignDetails,
+  searchable,
   className,
   ...aria
 }: SelectProps<V>) {
@@ -244,6 +253,7 @@ export function Select<V extends string>({
       disabled={disabled}
       onPreview={onPreview}
       alignDetails={alignDetails}
+      searchable={searchable}
       className={clsx(styles.select, className)}
       aria-label={aria["aria-label"]}
     />

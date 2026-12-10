@@ -6090,5 +6090,7 @@
   "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Ainda não salva: até que uma toolchain seja editada ou adicionada, são usadas as ferramentas encontradas no PATH.",
   "Compare Value with Clipboard": "Comparar valor com a área de transferência",
   "Cannot compare the value": "Não é possível comparar o valor",
-  "The clipboard could not be read": "Não foi possível ler a área de transferência"
+  "The clipboard could not be read": "Não foi possível ler a área de transferência",
+  "Aspire Dashboard is ready": "O painel do Aspire está pronto",
+  "Open Dashboard": "Abrir painel"
 }

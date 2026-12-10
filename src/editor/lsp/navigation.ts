@@ -57,6 +57,8 @@ import {
   type ContributedDefinition,
   type EditorDocContext,
   openCodeLocation,
+  scrollbarMarks,
+  type ScrollbarMark,
 } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { executeAction } from "@/platform/actions";
@@ -64,7 +66,10 @@ import { basename, relativePath, useProject } from "@/platform/project";
 import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { fileIconName } from "@/ui";
 import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
-import { offsetToPos, rangeContains, rangeToOffsets } from "./positions";
+import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./positions";
+import { componentRegistration, tagNameAt } from "./vueComponentRegistration";
+import { revealJavaPackage } from "./javaPackageNavigation";
+import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import {
   SYNTAX_NOTE,
   declarationFallback,
@@ -715,6 +720,17 @@ async function throughLocalAliases(
   return locs;
 }
 
+/**
+ * Vue 2's Options API: the server may find nothing for a component tag, which Volar maps through
+ * the type of `components: { … }`, though that registration resolves. Start from it then.
+ */
+function componentRegistrationTarget(view: EditorView, doc: EditorDocContext, offset: number): DeclarationTarget[] {
+  const text = view.state.doc.toString();
+  const tag = tagNameAt(text, offset);
+  const at = tag && componentRegistration(text, tag.name);
+  return at ? [{ path: doc.path, range: offsetsToRange(view.state.doc, at.from, at.to) }] : [];
+}
+
 /** `more` after `first`, without a target whose declaration line is already there. */
 function mergeTargets(first: readonly DeclarationTarget[], more: readonly DeclarationTarget[]): DeclarationTarget[] {
   return dedupeLocations([
@@ -844,7 +860,10 @@ async function gotoResolved(
   // A server that only sees its own root answers the import statement for a name it cannot
   // resolve; the import names the module that declares it, also in an attached project.
   if (declaration && doc.language === "python") locs = await withImportedDeclaration(view, doc, offset, locs);
-  if (declaration && doc.language === "vue") locs = await throughLocalAliases(view, doc, offset, locs);
+  if (declaration && doc.language === "vue") {
+    if (!locs.length && !fromSyntax) locs = componentRegistrationTarget(view, doc, offset);
+    locs = await throughLocalAliases(view, doc, offset, locs);
+  }
   if (graphTargets) locs = mergeTargets(locs, await graphTargets);
   if (streamed && (await streamed.opened())) {
     await streamed.complete(locs);
@@ -896,6 +915,34 @@ async function gotoResolved(
     )
       return;
     if (superseded()) return;
+    // A package segment of a Java `package` / `import` line: IDEA selects the package in the Project view.
+    if (declaration && !fromSyntax && doc.language === "java" && (await revealJavaPackage(view, doc.path, offset)))
+      return;
+    if (superseded()) return;
+    // A property key in a string literal (`getProperty("a.b")`, Spring's `${a.b}`): IDEA resolves it
+    // to the key in the project's `.properties` (and for a placeholder `application.yml`).
+    const propertyKey =
+      declaration && !fromSyntax && (doc.language === "java" || doc.language === "kotlin")
+        ? propertyKeyAt(view.state.doc.lineAt(offset).text, offset - view.state.doc.lineAt(offset).from)
+        : null;
+    if (propertyKey) {
+      const keys = await propertyKeyTargets(propertyKey);
+      if (superseded()) return;
+      if (keys.length === 1) {
+        await navigateTo(keys[0]!);
+        return;
+      }
+      if (keys.length > 1) {
+        openPopup({
+          kind: "list",
+          anchor: caretAnchor(view, offset),
+          title: chooserTitle(kind, propertyKey.key, keys.length),
+          items: await locationItems(keys),
+          pin: pinToFind(propertyKey.key, keys),
+        });
+        return;
+      }
+    }
     // ⌘B on a declaration's own name shows its usages also when the server has no definition
     // there instead of answering the declaration itself (kotlin-language-server).
     if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {
@@ -1680,7 +1727,18 @@ const highlightField = StateField.define<HighlightState>({
       };
     return value;
   },
-  provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+  provide: (f) => [
+    EditorView.decorations.from(f, (v) => v.deco),
+    // IDEA's error stripe marks every usage of the element at the caret, writes in their own colour.
+    scrollbarMarks.compute([f], (s): readonly ScrollbarMark[] =>
+      s.field(f).ranges.map((r) => ({
+        from: r.from,
+        to: r.to,
+        color:
+          r.kind === "write" ? "var(--identifier-under-caret-write-stripe)" : "var(--identifier-under-caret-stripe)",
+      })),
+    ),
+  ],
 });
 
 /**

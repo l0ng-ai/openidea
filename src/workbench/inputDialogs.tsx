@@ -7,6 +7,7 @@
  *
  * Rendered by `InputDialogsHost` (in `OverlayHost`).
  */
+import { useFormFactor } from "@/platform/formFactor";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { create } from "zustand";
 import { registerHostPathChooser, type HostPathOptions } from "@/platform/choosePath";
@@ -566,6 +567,7 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
     }
   };
   const up = dir === null ? null : parentPath(dir);
+  const touch = useFormFactor((s) => s.touch);
 
   return (
     <Dialog
@@ -619,8 +621,9 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
             const entry = entries[i];
             if (entry && (!options.save || !isDir(entry))) setValue(entry.path);
           }}
-          // A click selects; a double click or Enter opens the folder or chooses the file.
-          onActivate={(entry, _i, e) => (e.type !== "click" || e.detail > 1) && choose(entry)}
+          // A click selects; a double click or Enter opens the folder or chooses the file. A tap
+          // opens it: there is no double click to a finger (✓ chooses the folder shown).
+          onActivate={(entry, _i, e) => (e.type !== "click" || e.detail > 1 || touch) && choose(entry)}
           className={styles.pathList}
           aria-label={dir ?? title}
           empty={

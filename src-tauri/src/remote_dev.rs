@@ -1420,6 +1420,9 @@ pub fn remote_disconnect(window: Window, state: State<'_, AppState>) {
 
 /// Stops the persistent `openidea-server` daemon for this window's remote project,
 /// terminating its terminals, runs, language servers and agent sessions, then disconnects.
+///
+/// Returns once the daemon accepts the request: from then on it refuses every command and
+/// finishes stopping its processes on its own, which can take longer than the window should wait.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -1429,17 +1432,11 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
     if c.stopping.swap(true, Ordering::AcqRel) {
         return Err(IdeError::unavailable("The remote backend is already stopping"));
     }
-    let result: IdeResult<()> = async {
+    let result =
         tokio::time::timeout(Duration::from_secs(10), c.peer.request::<_, Value>("shutdown", Value::Null, None))
             .await
-            .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))?
-            .map_err(ide_host::rpc::error_from_reply)?;
-        tokio::time::timeout(ide_host::rpc::SHUTDOWN_TIMEOUT, c.peer.closed())
-            .await
-            .map_err(|_| IdeError::unavailable("Timed out waiting for the remote backend to stop"))?;
-        Ok(())
-    }
-    .await;
+            .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))
+            .and_then(|reply| reply.map_err(ide_host::rpc::error_from_reply));
     if result.is_err() {
         c.stopping.store(false, Ordering::Release);
     }
@@ -1451,6 +1448,8 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
             state.host.mcp_reports.remove_remote(&label);
         }
     }
+    c.peer.kill();
+    c.forwards.lock().clear();
     crate::window_groups::notify_changed(window.app_handle());
     Ok(())
 }

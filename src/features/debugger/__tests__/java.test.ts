@@ -176,6 +176,14 @@ describe("Java debugging (java-debug through jdtls)", () => {
     }
   });
 
+  it("passes the configuration's Shorten command line choice over the automatic one (#9038)", async () => {
+    shortenCommandLine = "jarmanifest";
+    const none = { ...app, params: { shortenCommandLine: "none" } };
+    expect(JSON.parse((await javaLaunchConfig(none, "/p")).extraJson!).shortenCommandLine).toBe("none");
+    const auto = { ...app, params: { shortenCommandLine: "" } };
+    expect(JSON.parse((await javaLaunchConfig(auto, "/p")).extraJson!).shortenCommandLine).toBe("jarmanifest");
+  });
+
   it("routes a Kotlin main to the Kotlin adapter and preserves JVM launch arguments", async () => {
     const config = { ...app, debugAdapter: "kotlin-debug-adapter" };
     expect(isJavaDebuggable(config)).toBe(true);

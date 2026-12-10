@@ -17,9 +17,8 @@ my-theme/
    └─ my-theme.scheme.json        # editor colours, optional (IntelliJ: .icls)
 ```
 
-The quickest way to start is `openidea-plugin new --template theme`, or a copy of
-[`plugins/official/harbor-night`](official/harbor-night).
-It contains *Harbor Night*, a complete example dark theme that sets every
+The quickest way to start is `openidea-plugin new --template theme`.
+It writes *Harbor Night*, a complete dark theme that sets every
 themeable token. The rest of this page covers the file format, the token
 reference, porting themes from IntelliJ IDEA and VS Code, and testing.
 
@@ -116,8 +115,7 @@ these tokens inherits its corresponding base tooltip tokens, including in light 
 
 There is no build step. The package *is* the folder.
 
-1. Run `openidea-plugin new --template theme` (or copy
-   `plugins/official/harbor-night`) and rename `id`, `name` and the theme files.
+1. Run `openidea-plugin new --template theme` and rename `id`, `name` and the theme files.
 2. Edit the colours. Keep `kind` truthful (`light` for light backgrounds).
 3. **Install:** *Settings › Plugins › ⚙ › Install Plugin from Disk…* (or the
    *Install Plugin from Disk…* action) and pick the package folder, or
@@ -339,7 +337,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-281 themeable tokens: 130 in the UI theme file, 151 in the editor colour scheme file.
+283 themeable tokens: 130 in the UI theme file, 153 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -543,6 +541,8 @@ a token.
 | `--fg-deprecated` | `#8c8f95` | `#6c707e` |
 | `--bg-identifier-under-caret` | `#373b39` | `#edebfc` |
 | `--bg-identifier-under-caret-write` | `#402f33` | `#fce8f4` |
+| `--identifier-under-caret-stripe` | `#5b786a` | `#d0a1ff` |
+| `--identifier-under-caret-write-stripe` | `#ba6387` | `#f0a8d2` |
 | `--fg-identifier-under-caret` | `inherit` | `inherit` |
 | `--fg-identifier-under-caret-write` | `inherit` | `inherit` |
 | `--fg-inlay` | `#868a91` | `#73767c` |

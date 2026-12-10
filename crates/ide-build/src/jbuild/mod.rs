@@ -1408,7 +1408,8 @@ impl JavaBuild<'_> {
 }
 
 /// The source sets a launch of `target` needs, dependencies first: its main classes (and
-/// its test classes for a test launch) and the reactor projects on their classpath.
+/// its test classes for a test launch) and the reactor projects on their classpath or their
+/// annotation processor path.
 fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: bool) -> Vec<(&'a ProjectModel, bool)> {
     let by_output: HashMap<&Path, &ProjectModel> =
         model.projects.iter().map(|p| (p.main.output.as_path(), p)).collect();
@@ -1433,6 +1434,14 @@ fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: 
                 visit(upstream, false, by_output, by_test_output, seen, out);
             } else if let Some(upstream) = by_test_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
                 visit(upstream, true, by_output, by_test_output, seen, out);
+            }
+        }
+        // javac loads the processors from `-processorpath`, whose reactor modules the classpath
+        // need not name at all: their classes have to exist before this project compiles, or javac
+        // reads the processor's `META-INF/services` from an output folder no compile has filled yet.
+        for entry in project.set(test).compiler.iter().flat_map(|c| c.processor_path.iter().flatten()) {
+            if let Some(upstream) = by_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
+                visit(upstream, false, by_output, by_test_output, seen, out);
             }
         }
         out.push((project, test));

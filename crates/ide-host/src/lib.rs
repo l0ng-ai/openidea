@@ -34,6 +34,7 @@ pub mod rpc;
 pub mod shell_env;
 pub(crate) mod singleflight;
 pub mod svn;
+pub mod swarm_machines;
 mod swiftlint;
 pub mod trust;
 mod ts_code_style;
@@ -325,8 +326,10 @@ impl Host {
             terminals: TerminalManager::new(),
             processes: ProcessManager::new(),
             debugger: {
-                // Downloaded .NET symbols and Source Link files.
+                // Downloaded .NET symbols and Source Link files; ILSpy for assemblies without.
                 ide_dap::set_cache_root(local_data_dir.join("cache"));
+                let data = local_data_dir.clone();
+                ide_dap::set_decompiler(Box::new(move || ops::assembly::find_ilspycmd(&data)));
                 ide_dap::DebugManager::new(languages.clone())
             },
             heap: Arc::new(ide_heap::HeapRegistry::new(ide_heap::snapshots_root(&local_data_dir))),
@@ -402,6 +405,11 @@ impl Host {
     }
 
     /// The project of `window` (or of the window owning it).
+    /// The windows that have a project open.
+    pub fn windows(&self) -> Vec<String> {
+        self.projects.read().keys().cloned().collect()
+    }
+
     pub fn project(&self, window: &str) -> IdeResult<Arc<Project>> {
         self.projects
             .read()

@@ -209,7 +209,12 @@ function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
 }
 
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
-export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
+/** `outsideTree`: shown away from the tree (the navigation bar), so New asks as ⌘N in the editor does. */
+export function contextMenuItems(
+  nodes: ProjectNode[],
+  at: MenuPoint = "center",
+  { outsideTree = false } = {},
+): MenuItem[] {
   const contributionContext = projectViewMenuGroupContext(nodes);
   const hasVirtualFolder = nodes.some((n) => n.virtualFolder);
   if (hasVirtualFolder) {
@@ -258,7 +263,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   push(...workspaceMemberItems(single));
 
   push(
-    { id: "new", label: "New", submenu: newMenuItems(folder) },
+    { id: "new", label: "New", submenu: newMenuItems(folder, { outsideTree }) },
     single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },

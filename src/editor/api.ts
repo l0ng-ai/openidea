@@ -98,6 +98,8 @@ export interface EditorContribution {
    * language-server document and URI (see {@link cellEditorExtensions}).
    */
   cellExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /** Extensions for the source editor in the Find in Files dialog. */
+  findPreviewExtensions?: (ctx: EditorDocContext) => Extension;
   /**
    * Extensions for a diff viewer pane that shows a file's open document (the working copy,
    * Compare Files): `ctx` is that document's (see {@link diffSideExtensions}).

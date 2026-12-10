@@ -377,6 +377,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "terminal.runHighlightedCommand": ["Meta+Enter"],
   "toolwindow.hideAll": ["Meta+B"],
   "toolwindow.maximize": [],
+  "window.maximizeActiveView": [],
   "toolwindow.jumpToLast": [],
   "toolwindow.hideActive": ["Meta+J"],
   "toolwindow.hideSide": [],

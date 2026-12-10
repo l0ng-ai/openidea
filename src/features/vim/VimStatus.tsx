@@ -36,6 +36,7 @@ export function VimStatus() {
           { id: "enabled", label: "Enabled", checked: enabled, run: () => setVimEnabled(!enabled) },
           { kind: "separator" },
           { kind: "action", action: "vim.reloadRc", label: "Reload .ideavimrc" },
+          { kind: "action", action: "vim.actionList", label: "Action List…" },
           { kind: "action", action: "vim.settings", label: "Settings…" },
         ]}
       />

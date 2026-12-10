@@ -17,8 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The official marketplace: the index the release workflow publishes with
-/// the app, next to the signed packages of the official plugins.
+/// The default marketplace: the index the release workflow publishes with the app.
 pub const OFFICIAL_INDEX: &str = "https://github.com/l0ng-ai/openidea/releases/latest/download/plugins-index.json";
 
 /// The publisher of the official plugins.

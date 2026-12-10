@@ -71,8 +71,10 @@ pub(crate) enum Job {
     Changed(Vec<PathBuf>),
     Removed(Vec<PathBuf>),
     SaveRecent,
-    /// The roots or excludes changed: scan again (unchanged files are kept).
+    /// The roots or excludes widened: scan again (unchanged files are kept).
     Rescan,
+    /// Exclusions only tightened: drop newly excluded entries in place without walking.
+    PruneExcluded,
     IgnoreRules(Vec<PathBuf>),
     /// File types changed: re-parse the indexed files whose language under the
     /// previous registry differs from the current one.
@@ -706,10 +708,10 @@ impl Shared {
             let recent: Vec<String> = self.recent.lock().iter().filter_map(|p| filter.recent_key(p)).collect();
             // process() may already have applied the change and deleted the snapshot;
             // a follow-up reconcile scan can have scheduled=0 and still need to write it.
-            // A full scan writes it at once; a subtree scan within the gap after the last
-            // write leaves it to the scheduled refresh.
+            // Respect the refresh backoff for both full and subtree scans so rapid
+            // rescans don't rewrite a multi-second snapshot back-to-back.
             if index_changed || !store.snapshot_exists() {
-                if dirs.is_none() || self.snapshot_may_refresh() {
+                if self.snapshot_may_refresh() {
                     self.write_snapshot(store, &filter, guard);
                 } else {
                     deferred_snapshot = true;
@@ -1038,11 +1040,34 @@ impl Shared {
         Extracted::New(rec, Extraction::Unsupported)
     }
 
+    fn prune_excluded(&self, filter: &PathFilter) {
+        self.pending_dirs.lock().retain(|d| !filter.is_excluded(d));
+        let excluded: Vec<PathBuf> = {
+            let d = self.data.read();
+            d.paths().filter(|p| filter.is_excluded(p)).cloned().collect()
+        };
+        if !excluded.is_empty() {
+            {
+                let mut d = self.data.write();
+                for path in &excluded {
+                    d.remove(path);
+                }
+            }
+            let deletes: Vec<String> = excluded.iter().filter_map(|p| filter.store_key(p)).collect();
+            if !deletes.is_empty() {
+                self.persist(&[], &deletes, true);
+            }
+            self.emit_state();
+        }
+        self.schedule_snapshot();
+    }
+
     fn process(&self, jobs: Vec<Job>) {
         let mut changed: Vec<PathBuf> = Vec::new();
         let mut removed: Vec<PathBuf> = Vec::new();
         let mut save_recent = false;
         let mut rescan = false;
+        let mut prune_excluded = false;
         let mut rule_dirs = Vec::new();
         let mut reparse: Vec<std::sync::Arc<LanguageRegistry>> = Vec::new();
         for job in jobs {
@@ -1051,6 +1076,7 @@ impl Shared {
                 Job::Removed(p) => removed.extend(p),
                 Job::SaveRecent => save_recent = true,
                 Job::Rescan => rescan = true,
+                Job::PruneExcluded => prune_excluded = true,
                 Job::IgnoreRules(dirs) => rule_dirs.extend(dirs),
                 Job::Reparse(before) => reparse.push(before),
             }
@@ -1092,6 +1118,9 @@ impl Shared {
             removed.clear();
         }
         let filter = self.filter();
+        if prune_excluded && !rescan {
+            self.prune_excluded(&filter);
+        }
         let mut touched = false;
 
         // Removals first; a path removed then re-created shows up in `changed` too.
@@ -1733,6 +1762,34 @@ mod metric_tests {
         assert!(index.is_cancelled());
         assert!(!index.indexing.load(Ordering::Relaxed));
         assert_eq!(index.data.read().file_count, 1);
+    }
+
+    #[test]
+    fn full_scan_defers_snapshot_within_refresh_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        let mut index = shared(&root);
+        let store = Store::open(&cache, &root, "throttle-test").unwrap();
+        index.store = Some(store);
+
+        // First full scan writes the snapshot immediately.
+        assert!(index.scan(None, &[], None, SystemTime::now()).is_some());
+        assert!(index.store.as_ref().unwrap().snapshot_exists());
+
+        // Simulate a recent expensive write whose backoff gap has not elapsed yet, and drop the
+        // snapshot on disk as an intermediate write would.
+        *index.snapshot_saved.lock() = Some((Instant::now(), Duration::from_secs(60)));
+        index.persist(&[], &[], false);
+        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+
+        // A back-to-back full scan must defer the snapshot write instead of rewriting immediately.
+        assert!(index.scan(None, &[], None, SystemTime::now()).is_some());
+        assert!(!index.store.as_ref().unwrap().snapshot_exists(), "full scan must honor snapshot_may_refresh");
+        assert!(index.snapshot_due.lock().is_some(), "deferred snapshot must be scheduled");
     }
 
     #[test]

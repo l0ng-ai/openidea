@@ -1,4 +1,4 @@
-import { usePaneShown } from "@/workbench/contributions";
+import { usePaneShown } from "./paneShown";
 import { useCallback, useLayoutEffect, useRef } from "react";
 
 const rangesByName = new Map<string, Map<HTMLElement, readonly Range[]>>();

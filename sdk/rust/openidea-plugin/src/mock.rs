@@ -186,6 +186,10 @@ struct State {
     search: Option<SearchHandler>,
     commits: Vec<CommitInfo>,
     build_graph: Vec<DependencyNode>,
+    maven_projects: Vec<MavenProjectInfo>,
+    maven_dependencies: BTreeMap<String, Vec<MavenDependencyNode>>,
+    maven_reloads: u32,
+    maven_runs: Vec<MavenRunRequest>,
     sdks: Vec<SdkInfo>,
     artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
@@ -316,6 +320,7 @@ const ALL: &[&str] = &[
     "vcs.read",
     "vcs.write",
     "build.read",
+    "build.run",
     "storage",
     "secrets",
     "events",
@@ -427,6 +432,22 @@ impl MockHost {
     /// Project Structure › Artifacts definitions returned by [`crate::Project::artifacts`].
     pub fn set_artifacts(&self, artifacts: Vec<ArtifactInfo>) {
         self.state.borrow_mut().artifacts = artifacts;
+    }
+    /// Maven modules returned by [`crate::Project::maven_projects`].
+    pub fn set_maven_projects(&self, projects: Vec<MavenProjectInfo>) {
+        self.state.borrow_mut().maven_projects = projects;
+    }
+    /// Dependency tree returned by [`crate::Project::maven_dependencies`] for `pom`.
+    pub fn set_maven_dependencies(&self, pom: &str, nodes: Vec<MavenDependencyNode>) {
+        self.state.borrow_mut().maven_dependencies.insert(pom.into(), nodes);
+    }
+    /// Number of [`crate::host::reload_maven`] calls recorded.
+    pub fn maven_reloads(&self) -> u32 {
+        self.state.borrow().maven_reloads
+    }
+    /// [`crate::host::run_maven`] requests recorded.
+    pub fn maven_runs(&self) -> Vec<MavenRunRequest> {
+        self.state.borrow().maven_runs.clone()
     }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
@@ -3456,6 +3477,50 @@ pub mod current {
             Ok(s.artifacts.clone())
         })
     }
+    pub fn build_maven_projects(_project: &ProjectRes) -> Result<Vec<MavenProjectInfo>, Error> {
+        with(|s| {
+            require(s, "build.read")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.maven_projects.clone())
+        })
+    }
+    pub fn build_maven_dependencies(_project: &ProjectRes, pom: &str) -> Result<Vec<MavenDependencyNode>, Error> {
+        with(|s| {
+            require(s, "build.read")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.maven_dependencies
+                .get(pom)
+                .cloned()
+                .ok_or_else(|| Error::NotFound(format!("no Maven module `{pom}` in this project")))
+        })
+    }
+    pub fn reload_maven() -> Result<(), Error> {
+        with(|s| {
+            require(s, "build.run")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.maven_reloads += 1;
+            Ok(())
+        })
+    }
+    pub fn run_maven(request: &MavenRunRequest) -> Result<(), Error> {
+        with(|s| {
+            require(s, "build.run")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            if request.pom.trim().is_empty() || request.goals.is_empty() {
+                return Err(Error::Invalid("invalid Maven run request".into()));
+            }
+            s.maven_runs.push(request.clone());
+            Ok(())
+        })
+    }
     pub fn lsp_notify(_project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         with(|s| {
             let message = lsp_message(s, server, method, params)?;
@@ -4530,7 +4595,7 @@ mod tests {
 #[cfg(test)]
 mod project_ui_tests {
     use super::MockHost;
-    use crate::host;
+    use crate::{Error, host};
     #[test]
     fn folder_choices_and_project_requests_need_no_capability() {
         let mock = MockHost::install().with_capabilities(&[]);
@@ -4543,5 +4608,34 @@ mod project_ui_tests {
         for path in ["relative", "C:relative", "/bad\npath", ""] {
             assert!(host::open_project(path, false).is_err());
         }
+    }
+
+    #[test]
+    fn maven_read_and_run_capabilities_are_enforced() {
+        let mock = MockHost::install().with_capabilities(&["build.read"]);
+        mock.set_maven_projects(vec![]);
+        mock.set_maven_dependencies("pom.xml", vec![]);
+        let proj = mock.invocation().project().unwrap();
+        assert!(proj.maven_projects().unwrap().is_empty());
+        assert!(proj.maven_dependencies("pom.xml").unwrap().is_empty());
+        assert!(matches!(host::reload_maven(), Err(Error::Denied(_))));
+        let req = crate::MavenRunRequest {
+            pom: "pom.xml".into(),
+            goals: vec!["test".into()],
+            debug: false,
+            name: None,
+            save_configuration: false,
+        };
+        assert!(matches!(host::run_maven(&req), Err(Error::Denied(_))));
+
+        let mock = MockHost::install().with_capabilities(&["build.run"]);
+        host::reload_maven().unwrap();
+        host::run_maven(&req).unwrap();
+        assert_eq!(mock.maven_reloads(), 1);
+        assert_eq!(mock.maven_runs(), vec![req.clone()]);
+
+        mock.set_restricted(true);
+        assert!(matches!(host::reload_maven(), Err(Error::Denied(_))));
+        assert!(matches!(host::run_maven(&req), Err(Error::Denied(_))));
     }
 }

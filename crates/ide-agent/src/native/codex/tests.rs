@@ -2073,6 +2073,14 @@ fn session_mcp_servers_become_thread_configuration() {
             json!({"mcp_servers":{"OpenIDEA":{"command":"/app/openidea","args":["--mcp-stdio","--project","/project"],"env":{"K":"V"}}}})
         )
     );
+    assert_eq!(
+        mcp_config(&json!({"mcpServers":[{"type":"http","name":"OpenIDEA","url":"http://127.0.0.1:41873/mcp",
+        "headers":[{"name":"Authorization","value":"Bearer t"}]}]})),
+        Some(
+            json!({"mcp_servers":{"OpenIDEA":{"url":"http://127.0.0.1:41873/mcp","http_headers":{"Authorization":"Bearer t"}}}})
+        ),
+        "the built-in server for codex on another machine"
+    );
     let external = std::collections::BTreeSet::from(["linear".to_owned()]);
     assert_eq!(
         super::translate::mcp_config_with_external(
@@ -2375,6 +2383,25 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("timed out waiting for {what}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_codex_starts_after_its_own_turn_is_reported_as_running() {
+    let server = TerminalServer::new(Vec::new(), true);
+    let client = Arc::new(Client::default());
+    let (native, acp) = terminal_session(server, client.clone()).await;
+    native.notify("turn/started", json!({"threadId": "s", "turn": {"id": "t1"}})).unwrap();
+    until("the autonomous turn to start", || {
+        client.of("s").iter().any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == "running")
+    })
+    .await;
+    native.notify("turn/completed", json!({"threadId": "s", "turn": {"id": "t1", "status": "completed"}})).unwrap();
+    until("the autonomous turn to end", || {
+        client.of("s").iter().any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == "idle")
+    })
+    .await;
+    acp.kill();
+    native.kill();
 }
 
 #[tokio::test(flavor = "multi_thread")]

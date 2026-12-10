@@ -17,6 +17,26 @@ vi.mock("../controller", async () => {
   };
 });
 
+const { KINDS } = vi.hoisted(() => ({
+  KINDS: {} as Record<string, { kind: "class" | "interface"; springBoot?: boolean }>,
+}));
+// The JVM presentation batch is covered in filePresentation.cache.test.tsx; here the
+// resolved presentation is staged per path and the real icon mapping still runs.
+vi.mock("@/ui/filePresentation", async (original) => {
+  const mod = await original<typeof import("@/ui/filePresentation")>();
+  return {
+    ...mod,
+    useFilePresentation: (path: string) => {
+      const info = KINDS[path] && { springBoot: false, runnable: false, deprecated: false, ...KINDS[path] };
+      return {
+        icon: mod.presentationIcon(path, info, [], null, false),
+        runnable: !!info?.runnable,
+        deprecated: !!info?.deprecated,
+      };
+    },
+  };
+});
+
 const { useEditorStatus, useTabs } = await import("../controller");
 const { useOutline } = await import("../model/document");
 const { useProject } = await import("@/platform/project");
@@ -321,6 +341,27 @@ it("shows the revision and the file's folders for a file at a Git revision", () 
   const crumbs = screen.getByRole("navigation", { name: "Breadcrumbs" });
   expect(crumbs.textContent).toBe("617f744awebsrcapp.ts");
   view.unmount();
+  useProject.setState({ project: null, settings: null });
+});
+
+it("shows the file's code element icon once its JVM presentation resolves", async () => {
+  useProject.setState({
+    project: { root: "/p", name: "app", settings: {}, trusted: true, isGit: false },
+    settings: { appearance: { navigationBar: "top" } } as unknown as Settings,
+  });
+  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/Orders.java" } });
+  const view = render(<Breadcrumbs className="nav" />);
+  const bar = screen.getByRole("navigation", { name: "Breadcrumbs" });
+  const fileCrumb = () => [...bar.querySelectorAll("button")].at(-1);
+  // Before the presentation arrives: the plain Java file icon.
+  expect(fileCrumb()?.getAttribute("data-crumb-icon")).toBe("file-java");
+  await act(async () => {
+    KINDS["/p/Orders.java"] = { kind: "class" };
+    useOutline.setState({ ["/p/Orders.java"]: [] });
+  });
+  expect(fileCrumb()?.getAttribute("data-crumb-icon")).toBe("class");
+  view.unmount();
+  delete KINDS["/p/Orders.java"];
   useProject.setState({ project: null, settings: null });
 });
 

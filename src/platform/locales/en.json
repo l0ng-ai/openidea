@@ -32,6 +32,8 @@
   "app.action.quit": "{os, select, macos {Quit OpenIDEA} other {Exit}}",
   "app.action.redo": "Redo",
   "app.action.selectAll": "Select All",
+  "app.action.startDictation": "Start Dictation",
+  "app.dictation.failed": "Couldn't start dictation",
   "app.action.showLog": "{os, select, macos {Show Log in Finder} windows {Show Log in Explorer} other {Show Log in Files}}",
   "app.action.toggleFullScreen": "Toggle Full Screen",
   "app.action.undo": "Undo",

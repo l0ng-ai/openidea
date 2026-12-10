@@ -99,6 +99,8 @@ export function sideControls(side: MergeSide, controls: MergeControls): Extensio
     sideChanges,
     gutter({
       class: "cm-merge-gutter",
+      // Next to the divider: the left pane's gutter is on its right.
+      side: side === "left" ? "after" : "before",
       lineMarker(view, line) {
         const doc = view.state.doc;
         const changes = view.state.field(sideChanges);

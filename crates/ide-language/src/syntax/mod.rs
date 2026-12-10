@@ -334,7 +334,12 @@ impl Syntax {
     /// Comments, string literals and declared names (byte ranges, document
     /// order) for the Typo inspection; `None` like [`Self::literals`].
     pub fn spelling_regions(&self, lang: &LanguageId, text: &str) -> Option<Vec<SpellingRegion>> {
-        self.analyze(lang, text, |_, tree, text| Some(literals::spelling_regions(tree, text)))
+        self.analyze(lang, text, |_, tree, text| Some(Self::spelling_regions_in(tree, text)))
+    }
+
+    /// [`Self::spelling_regions`] of an already parsed tree, shared with [`SyntaxCache`].
+    pub(crate) fn spelling_regions_in(tree: &Tree, text: &str) -> Vec<SpellingRegion> {
+        literals::spelling_regions(tree, text)
     }
 
     /// Syntax-aware selection ranges for IDEA "Extend Selection" (⌥↑), innermost first.

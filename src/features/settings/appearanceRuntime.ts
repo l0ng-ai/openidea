@@ -5,7 +5,6 @@
  * the UI font, IDE zoom (+ ⌃⌥= / ⌃⌥- / ⌃⌥0 actions), "Drag-and-drop with Alt
  * pressed only", "Save files if the IDE is idle" and the background image.
  */
-import { onEditorEvent } from "@/editor/api";
 import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
@@ -338,14 +337,21 @@ export const LINTER_ON_THE_FLY_DELAY_MS = 1000;
  */
 export function installLinterOnTheFly(enabled: () => boolean): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const off = onEditorEvent((e) => {
-    if (e.type !== "docChanged" || !/\.rs$/i.test(e.path) || !enabled()) return;
-    clearTimeout(timer);
-    timer = setTimeout(() => void executeAction("file.save"), LINTER_ON_THE_FLY_DELAY_MS);
+  let off: (() => void) | undefined;
+  let disposed = false;
+  // Loaded on demand: the Settings window shares this module and must not pull in the editor.
+  void import("@/editor/api").then(({ onEditorEvent }) => {
+    if (disposed) return;
+    off = onEditorEvent((e) => {
+      if (e.type !== "docChanged" || !/\.rs$/i.test(e.path) || !enabled()) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void executeAction("file.save"), LINTER_ON_THE_FLY_DELAY_MS);
+    });
   });
   return () => {
+    disposed = true;
     clearTimeout(timer);
-    off();
+    off?.();
   };
 }
 

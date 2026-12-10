@@ -83,6 +83,13 @@ function jvmReference(pkg: string | null, chain: string[]): string {
   return rest.length ? `${[typePath, ...rest.slice(0, -1)].join(".")}#${rest[rest.length - 1]}` : typePath;
 }
 
+/** `\App\Http\Controller::action`: the fully qualified class (or function) name, then its member (PhpStorm). */
+function phpReference(namespace: string | null, chain: string[]): string {
+  const [first, ...members] = chain;
+  const name = `\\${[namespace?.replace(/^\\+|\\+$/g, ""), first].filter(Boolean).join("\\")}`;
+  return [name, ...members].join("::");
+}
+
 export function qualifiedReference(r: ReferenceInput): string {
   const fallback = `${relativePath(r.path, r.root)}:${r.line + 1}`;
   const chain = r.chain.filter(Boolean);
@@ -107,8 +114,9 @@ export function qualifiedReference(r: ReferenceInput): string {
     case "cpp":
     case "c":
     case "objective-cpp":
-    case "php":
       return chain.join("::");
+    case "php":
+      return phpReference(declared(r.text, /^\s*namespace\s+([\w\\]+)\s*[;{]/m), chain);
     default:
       return `${relativePath(r.path, r.root)}:${chain.join(".")}`;
   }

@@ -145,6 +145,19 @@ describe("copy reference", () => {
     ).toBe("server.Run");
   });
 
+  it("qualifies PHP members with the file's namespace, as PhpStorm does (#9072)", () => {
+    const text = "<?php\n\nnamespace App\\Http\\Controllers;\n\nclass Controller {}\n";
+    const php = { ...base, language: "php", path: "/p/app/Http/Controllers/Controller.php", text };
+    expect(qualifiedReference({ ...php, chain: ["Controller", "beforeAction"] })).toBe(
+      "\\App\\Http\\Controllers\\Controller::beforeAction",
+    );
+    expect(qualifiedReference({ ...php, chain: ["Controller"] })).toBe("\\App\\Http\\Controllers\\Controller");
+    expect(
+      qualifiedReference({ ...php, text: "<?php\nnamespace App { function helper() {} }", chain: ["helper"] }),
+    ).toBe("\\App\\helper");
+    expect(qualifiedReference({ ...php, text: "<?php\nclass Plain {}", chain: ["Plain", "run"] })).toBe("\\Plain::run");
+  });
+
   it("falls back to path:line", () => {
     expect(qualifiedReference({ ...base, language: "python", path: "/p/a.py", text: "", chain: [] })).toBe("a.py:5");
     expect(qualifiedReference({ ...base, language: "rust", path: "/p/src/a.rs", text: "", chain: [] })).toBe(

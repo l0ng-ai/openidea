@@ -191,13 +191,16 @@ describe("ownTerminalInput", () => {
   });
 
   it.each([
-    ["aw d", "awd"],
-    ["claude co de", "claudecode"],
-    ["xi'an", "xi'an"],
-  ])("commits the letters typed for %j without the IME's syllable spaces", (shown, typed) => {
+    ["aw d", "awd", false],
+    ["claude co de", "claudecode", false],
+    // WeChat Input Method inserts the `'` itself (#9035); a `'` typed as a separator stays.
+    ["ni'hao", "nihao", false],
+    ["xi'an", "xi'an", true],
+  ])("commits the letters typed for %j without the IME's syllable separators", (shown, typed, quote) => {
     const { textarea } = setup();
     textarea.value = "ls ";
     composition(textarea, "compositionstart", "");
+    if (quote) keydown(textarea, { key: "'", keyCode: 229, isComposing: true });
     composition(textarea, "compositionupdate", shown);
     textarea.value = `ls ${shown}`;
     composition(textarea, "compositionend", shown);

@@ -20,16 +20,21 @@ export function docOf(view: EditorView): EditorDocContext | null {
 
 /**
  * `action` also in a diff: on its focused pane, never on the text tab behind it. A revision
- * pane has no document to navigate from, so the action stays disabled there.
+ * pane has no document to navigate from, so the action stays disabled there (`usable` says
+ * which panes it can run on otherwise).
  */
-export function alsoInDiff(action: Action, run: (view: EditorView) => unknown): Action {
+export function alsoInDiff(
+  action: Action,
+  run: (view: EditorView) => unknown,
+  usable: (view: EditorView) => boolean = (view) => !!docOf(view),
+): Action {
   return {
     ...action,
     when: `(${action.when}) || diffEditorFocus`,
     enabled: (c) => {
       if (!c.ctx.diffEditorFocus) return action.enabled?.(c) ?? true;
       const view = focusedDiffPane(false);
-      return !!view && !!docOf(view);
+      return !!view && usable(view);
     },
     run: (c) => {
       if (!c.ctx.diffEditorFocus) return action.run(c);

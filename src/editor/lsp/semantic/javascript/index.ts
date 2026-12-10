@@ -5,6 +5,7 @@
  * modifier is a module-level global; methods are instance or static methods.
  */
 import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
+import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
@@ -79,26 +80,75 @@ const TYPE_KIND_CLASS: Record<string, string> = {
 };
 
 /**
- * Whether the file is an ES module (it has an `import` or `export` statement). tsserver attaches
- * `local` only to bindings declared inside a function or block, so a top-level `const` or
- * `function` differs by file kind: a global in a script, an exported variable in a module.
+ * The names an ES module imports or exports, or null when the file is a script (no `import` or
+ * `export` statement). tsserver attaches `local` only to bindings declared inside a function or
+ * block, so a top-level `const` differs by file kind: a global in a script, a module variable in a
+ * module, and WebStorm's Exported variable when the module imports or exports it.
  * Kept per tree: the parse is reused across token calls, and an edit re-parses only a new tree.
  */
-const moduleFiles = new WeakMap<Tree, boolean>();
+const moduleBindings = new WeakMap<Tree, Set<string> | null>();
 
-function isModule(tree: Tree): boolean {
-  const cached = moduleFiles.get(tree);
+const PATTERN_PARTS = new Set(["ObjectPattern", "ArrayPattern", "PatternProperty", "ImportGroup"]);
+
+function moduleBindingsOf(tree: Tree, doc: Text): Set<string> | null {
+  const cached = moduleBindings.get(tree);
   if (cached !== undefined) return cached;
-  let found = false;
-  for (let node = tree.topNode.firstChild; node && !found; node = node.nextSibling)
-    found = node.name === "ImportDeclaration" || node.name === "ExportDeclaration";
-  moduleFiles.set(tree, found);
-  return found;
+  let names: Set<string> | null = null;
+  const add = (node: SyntaxNode) => names!.add(doc.sliceString(node.from, node.to));
+  // The names a declaration binds, destructuring included (not the parameters of its initialisers).
+  const definitions = (node: SyntaxNode) => {
+    for (let child = node.firstChild; child; child = child.nextSibling)
+      if (child.name === "VariableDefinition") add(child);
+      else if (PATTERN_PARTS.has(child.name)) definitions(child);
+  };
+  for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
+    if (node.name === "ImportDeclaration") {
+      names ??= new Set();
+      definitions(node);
+    } else if (node.name === "ExportDeclaration") {
+      names ??= new Set();
+      const declaration = node.getChild("VariableDeclaration");
+      if (declaration) definitions(declaration);
+      // `export { a, b as c }` exports local bindings; `export { a } from "./m"` another module's.
+      const group = node.getChild("ExportGroup");
+      if (group && !node.getChild("from"))
+        for (let child = group.firstChild; child; child = child.nextSibling)
+          if (child.name === "VariableName" && child.prevSibling?.name !== "as") add(child);
+      const value = node.getChild("default")?.nextSibling;
+      if (value?.name === "VariableName") add(value);
+    }
+  }
+  moduleBindings.set(tree, names);
+  return names;
+}
+
+/**
+ * Whether the parameter named at `from` is a TypeScript parameter property
+ * (`constructor(private readonly service: S)`): with an access modifier or `readonly` it also
+ * declares an instance field.
+ */
+export function isParameterProperty(tree: Tree, from: number): boolean {
+  let node: SyntaxNode | null = tree.resolveInner(from, 1);
+  while (node && node.name !== "VariableDefinition" && node.name !== "ParamList") node = node.parent;
+  if (node?.name !== "VariableDefinition" || node.parent?.name !== "ParamList") return false;
+  for (let s = node.prevSibling; s && s.name !== "," && s.name !== "("; s = s.prevSibling)
+    if (s.name === "Privacy" || s.name === "readonly") return true;
+  return false;
 }
 
 const javascriptSemantics: LanguageSemantics = {
   syntaxRanges: (tree) => decoratorRanges(tree),
-  tokenClasses({ type, modifiers, classes, marksLocals, tree }) {
+  tokenClasses(token) {
+    const { type, modifiers, classes, marksLocals, tree, doc } = token;
+    // A parameter property's declaration is styled as the instance field it declares, as its
+    // `this.name` uses are, not as a (rainbow-coloured) parameter (#9220).
+    if (type === "parameter" && tree && isParameterProperty(tree, token.from)) {
+      const at = classes.indexOf("cm-sem-parameter");
+      if (at >= 0) classes.splice(at, 1);
+      classes.push("cm-sem-property");
+      token.local = false;
+      return;
+    }
     // WebStorm's Instance / Static member function: a method's declaration and its calls (a
     // library's own keep the Predefined style).
     if ((type === "method" || type === "member") && !modifiers.includes("defaultLibrary"))
@@ -107,11 +157,18 @@ const javascriptSemantics: LanguageSemantics = {
     if (!modifiers.includes("defaultLibrary") && Object.hasOwn(TYPE_KIND_CLASS, type))
       classes.push(TYPE_KIND_CLASS[type]!);
     if (!marksLocals || modifiers.includes("local") || modifiers.includes("defaultLibrary")) return;
-    // A module's top-level bindings are exported variables (`JS.EXPORTED.VARIABLE`), which
-    // WebStorm colours as variables; only a script's top-level bindings are globals (#7047).
-    if (tree && isModule(tree)) return;
-    if (type === "variable" && !classes.includes("cm-sem-constant")) classes.push("cm-sem-global");
-    else if (type === "function") classes.push("cm-sem-global-function");
+    if (type === "variable" && !classes.includes("cm-sem-constant")) {
+      // Only script variables receive Global variable (#7047). A module's variables keep their
+      // ordinary style, except those it imports or exports: Exported variable (#9237).
+      const bindings = tree ? moduleBindingsOf(tree, doc) : null;
+      if (!bindings) classes.push("cm-sem-global");
+      else {
+        const name = tree!.resolveInner(token.from, 1);
+        if (bindings.has(doc.sliceString(name.from, name.to))) classes.push("cm-sem-js-exported-variable");
+      }
+    } else if (type === "function") {
+      classes.push("cm-sem-global-function");
+    }
   },
 };
 

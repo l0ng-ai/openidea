@@ -15,6 +15,7 @@ import { mathExtension } from "@/editor/lsp/markdownMath";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import { iconNode } from "@/ui/iconNode";
 import { executeAction } from "@/platform/actions";
+import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -161,7 +162,8 @@ function renderHtml(text: string): string {
     // Only the mermaid and math placeholders written by the renderer above; data attributes
     // quoted in a reply stay out.
     ADD_ATTR: ["data-mermaid", "data-math"],
-  }) as HTMLElement;
+  });
+  if (!(root instanceof HTMLElement)) return "";
   renderMath(root);
   root.querySelectorAll("li").forEach(wrapLooseText);
   // WebKit cuts controls inside <pre> out of a text selection, even when transparent.
@@ -172,7 +174,7 @@ function renderHtml(text: string): string {
     pre.replaceWith(block);
     block.appendChild(pre);
   });
-  return root.innerHTML;
+  return takeDetachedHtml(root);
 }
 
 const BLOCK = new Set(["UL", "OL", "P", "PRE", "BLOCKQUOTE", "TABLE", "HR", "DIV", "H1", "H2", "H3", "H4", "H5", "H6"]);
@@ -484,6 +486,30 @@ function clearBlocks(painted: PaintedBlock[], from: number) {
   }
 }
 
+/** Link board citations only in prose, preserving code, links and user-authored markup. */
+function linkPostNumbers(holder: HTMLElement, seq: number) {
+  const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (node.data.includes("#") && !node.parentElement?.closest("a,code,pre,button")) nodes.push(node);
+  }
+  for (const node of nodes) {
+    const parts = node.data.split(/(#\d+)/);
+    if (parts.length === 1) continue;
+    node.replaceWith(
+      ...parts.map((part, index) => {
+        if (index % 2 === 0 || Number(part.slice(1)) < 1 || Number(part.slice(1)) >= seq) return part;
+        const link = document.createElement("a");
+        link.href = "#post-" + part.slice(1);
+        link.dataset.postSeq = part.slice(1);
+        link.textContent = part;
+        return link;
+      }),
+    );
+  }
+}
+
 /**
  * Brings `root` to `sources`: blocks whose source is unchanged keep their nodes (and
  * whatever was drawn into them); the rest are rendered after them. The nodes go straight
@@ -497,6 +523,7 @@ function paintBlocks(
   cwd: string,
   home: string | null,
   images: MessageImages,
+  boardSeq: number,
 ) {
   let same = 0;
   while (same < painted.length && same < sources.length && painted[same]!.source === sources[same]) same++;
@@ -507,6 +534,7 @@ function paintBlocks(
     // the finished blocks of other messages out of the cache.
     holder.innerHTML = i === rest.length - 1 && !rendered.has(source) ? renderHtml(source) : markdownHtml(source);
     const dispose = enhance(holder, cwd, home, images);
+    if (boardSeq) linkPostNumbers(holder, boardSeq);
     const nodes = [...holder.childNodes];
     root.append(...nodes);
     painted.push({ source, nodes, dispose });
@@ -518,9 +546,11 @@ export function Markdown({
   streaming = false,
   cwd,
   onDiagramDrawn,
+  boardPost,
 }: {
   text: string;
   streaming?: boolean;
+  boardPost?: { seq: number; onJump: (seq: number) => void };
   cwd: string;
   /** A diagram drew after the message rendered: the conversation may follow the end. */
   onDiagramDrawn?: () => void;
@@ -530,7 +560,8 @@ export function Markdown({
   const images = useRef<MessageImages>({ reads: new Map(), asked: new Set() });
   /** The blocks on screen, so a streamed chunk repaints only the blocks it changed. */
   const painted = useRef<PaintedBlock[]>([]);
-  const paintedScope = useRef(`${cwd}\0${home ?? ""}`);
+  const boardSeq = boardPost?.seq ?? 0;
+  const paintedScope = useRef(`${cwd}\0${home ?? ""}\0${boardSeq}`);
   /** The last drawing of each mermaid block, stood in while a changed one renders. */
   const diagrams = useRef<Node[]>([]);
   // Diagrams are drawn in the active theme's colours: a theme change redraws them.
@@ -541,7 +572,7 @@ export function Markdown({
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const scope = `${cwd}\0${home ?? ""}`;
+    const scope = `${cwd}\0${home ?? ""}\0${boardSeq}`;
     if (paintedScope.current !== scope) {
       clearBlocks(painted.current, 0);
       paintedScope.current = scope;
@@ -550,8 +581,8 @@ export function Markdown({
       text,
       painted.current.map((b) => b.source),
     );
-    paintBlocks(root, painted.current, sources, cwd, home, images.current);
-  }, [text, cwd, home]);
+    paintBlocks(root, painted.current, sources, cwd, home, images.current, boardSeq);
+  }, [text, cwd, home, boardSeq]);
   useLayoutEffect(() => {
     const blocks = painted.current;
     return () => clearBlocks(blocks, 0);
@@ -639,7 +670,10 @@ export function Markdown({
         if (targets && !window.getSelection()?.toString()) {
           const rect = code.getBoundingClientRect();
           const name = symbolRefs.get(code)!.name;
-          void editorService().chooseDeclaration?.(targets, name, { x: rect.left, y: rect.bottom + 2 });
+          void editorService().chooseDeclaration?.(targets, name, {
+            x: rect.left,
+            y: rect.bottom + 2,
+          });
           return;
         }
         const file = target.closest<HTMLElement>("code[data-path]");
@@ -658,6 +692,10 @@ export function Markdown({
         if (!a) return;
         e.preventDefault();
         const href = a.getAttribute("href") ?? "";
+        if (boardPost && a.dataset.postSeq) {
+          boardPost.onJump(Number(a.dataset.postSeq));
+          return;
+        }
         if (a.dataset.ghKind && a.dataset.ghNumber) {
           const kind = a.dataset.ghKind as "pr" | "issue";
           const number = Number(a.dataset.ghNumber);

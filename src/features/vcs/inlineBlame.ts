@@ -114,6 +114,8 @@ class BlameWidget extends WidgetType {
     readonly blank: boolean,
     /** Version Control › Git › Open the commit when the inline blame is clicked. */
     readonly clickable: boolean,
+    /** The annotated file, for opening the commit with its changes preselected. */
+    readonly path: string,
   ) {
     super();
   }
@@ -191,7 +193,12 @@ class BlameWidget extends WidgetType {
       // The inner box is the visible, pointer-hit region; the anchor is zero-width.
       inner.setAttribute("role", "button");
       inner.tabIndex = 0;
-      const open = () => void executeAction("vcs.showCommit", this.line.commit);
+      const open = () =>
+        void executeAction("vcs.showCommit", {
+          id: this.line.commit,
+          path: this.path,
+          file: this.line.originPath ?? this.path,
+        });
       inner.addEventListener("mousedown", (e) => e.preventDefault());
       inner.addEventListener("click", open);
       inner.addEventListener("keydown", (e) => {
@@ -418,6 +425,7 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
                 this.line,
                 caret.text.trim().length === 0,
                 workflowSettings().vcs.git.inlineBlameClickable,
+                ctx.path,
               ),
               // After a plugin's line-end message (side 1): git hint | lens | blame.
               side: 2,
