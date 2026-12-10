@@ -315,7 +315,6 @@ function MemberModel({
     <Row label={provider.name}>
       <ConfigPickers
         config={options}
-        provider={provider.id}
         onChange={(id, value) => onChange(id === modelOption.id ? "model" : "effort", isDefault(value) ? "" : value)}
       />
     </Row>
