@@ -365,6 +365,18 @@ pub async fn settings_sync_has_local_changes(state: State<'_, AppState>, storage
         .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
+/// Settings › Settings Sync › Test Connection: reads the configured repository with the
+/// saved credentials, without writing anything.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_sync_test_connection(state: State<'_, AppState>) -> IdeResult<()> {
+    let host = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || ide_host::ops::settings_sync::test_connection(&host))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 /// Import Settings… with a JetBrains `settings.zip` or an IDE's settings folder: reads it; the
 /// frontend maps and applies it.
 #[desktop_command(trust = always)]
@@ -518,6 +530,7 @@ ide_command::desktop_domain!(
     settings_import,
     settings_sync_now,
     settings_sync_has_local_changes,
+    settings_sync_test_connection,
     settings_list_jetbrains_ides,
     settings_read_jetbrains,
     xcode_app_icon,

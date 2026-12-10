@@ -41,6 +41,7 @@ import {
   applyIntroduceAction,
   chooseExpressionFirst,
   chooseOccurrences,
+  consumePostfixIntroduce,
   introducesName,
 } from "./serverIntroduce";
 import { safeDelete } from "./safeDelete";
@@ -127,10 +128,16 @@ export function groupActions(actions: readonly CodeAction[]): {
  * Applies the single action, or lets the user pick one. Introduce / Extract
  * actions offer IDEA's occurrences choice and rename the new name in place.
  */
-function runActions(view: EditorView, title: string, actions: readonly CodeAction[], id: RefactoringId | null = null) {
-  if (id && EXPRESSION_REFACTORINGS.has(id) && chooseOccurrences(view, actions, id)) return;
+function runActions(
+  view: EditorView,
+  title: string,
+  actions: readonly CodeAction[],
+  id: RefactoringId | null = null,
+  caretAfterCommit = false,
+) {
+  if (id && EXPRESSION_REFACTORINGS.has(id) && chooseOccurrences(view, actions, id, caretAfterCommit)) return;
   const apply = (a: CodeAction) =>
-    id && introducesName(id) ? applyIntroduceAction(view, a, id) : applyCodeAction(view, a);
+    id && introducesName(id) ? applyIntroduceAction(view, a, id, caretAfterCommit) : applyCodeAction(view, a);
   if (actions.length === 1) return apply(actions[0]!);
   openPopup({
     kind: "list",
@@ -195,6 +202,8 @@ let menuHint: (() => void) | null = null;
 export async function runRefactoring(view: EditorView, id: RefactoringId): Promise<void> {
   const r = refactoring(id);
   const ctx = docOf(view);
+  // Consume the postfix `.var` marker up front, before any await, so it can't leak into a later run.
+  const postfixCaret = consumePostfixIntroduce(view);
   if (!ctx) return;
   if (ctx.readOnly) {
     showHint(view, cannotPerform("The file is read-only"));
@@ -254,7 +263,7 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
   const all = answer.status === "ok" ? answer.query.actions : [];
   const actions = groupActions(all).mapped.get(id) ?? [];
   if (actions.length) {
-    await runActions(view, r.label.replace(/…$/, ""), actions, id);
+    await runActions(view, r.label.replace(/…$/, ""), actions, id, postfixCaret);
     return;
   }
   const introduce = INTRODUCE[id];

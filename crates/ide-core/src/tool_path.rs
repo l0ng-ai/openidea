@@ -39,6 +39,10 @@ pub fn search_path_in(dir: &Path) -> OsString {
 }
 
 fn search_path_for(dir: Option<&Path>) -> OsString {
+    crate::process::cached_search_path(dir, || compute_search_path(dir))
+}
+
+fn compute_search_path(dir: Option<&Path>) -> OsString {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
     let shell_path = login_env().and_then(|env| env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()));
     let shims: Vec<PathBuf> = version_managers::managers().iter().map(|m| m.shims()).collect();
@@ -121,14 +125,7 @@ pub fn find_gh_in(explicit: Option<&Path>, search: &OsStr, fallbacks: &[&str]) -
 }
 
 fn is_executable(path: &Path) -> bool {
-    let Ok(metadata) = path.metadata() else { return false };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    metadata.is_file()
+    crate::process::file_kind(path).1
 }
 
 /// [`search_path`]'s directories, in order and once each. Only absolute ones: a

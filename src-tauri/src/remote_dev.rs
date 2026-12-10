@@ -1754,16 +1754,20 @@ fn lost_connection_error(e: IdeError, c: &Connection) -> IdeError {
     if c.peer.is_closed() { IdeError::unavailable(format!("Lost the connection to {}", c.host)) } else { e }
 }
 
-// Conversation reads are snapshots; a silent host must not leave them pending forever.
-async fn invoke_reply(peer: &Peer, call: Invoke, entries_timeout: std::time::Duration) -> IdeResult<Value> {
+// Snapshot reads are one-shot requests; a silent host must not leave them pending forever.
+async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Duration) -> IdeResult<Value> {
     let reply = peer.request("invoke", &call, None);
-    if call.cmd == "agent_entries" {
-        tokio::time::timeout(entries_timeout, reply)
+    let timeout = match call.cmd.as_str() {
+        "agent_entries" => Some("Loading the conversation timed out. Try again."),
+        "agent_providers" => Some("Loading agents timed out. Try again."),
+        _ => None,
+    };
+    match timeout {
+        Some(message) => tokio::time::timeout(snapshot_timeout, reply)
             .await
-            .map_err(|_| IdeError::unavailable("Loading the conversation timed out. Try again."))?
-            .map_err(ide_host::rpc::error_from_reply)
-    } else {
-        reply.await.map_err(ide_host::rpc::error_from_reply)
+            .map_err(|_| IdeError::unavailable(message))?
+            .map_err(ide_host::rpc::error_from_reply),
+        None => reply.await.map_err(ide_host::rpc::error_from_reply),
     }
 }
 
@@ -1869,6 +1873,18 @@ mod tests {
         let error = invoke_reply(&peer, call, std::time::Duration::from_millis(10)).await.unwrap_err();
         assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
         assert_eq!(error.message, "Loading the conversation timed out. Try again.");
+        peer.kill();
+    }
+
+    #[tokio::test]
+    async fn providers_read_times_out_when_the_host_never_replies() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let call = Invoke { window: "main".into(), cmd: "agent_providers".into(), args: serde_json::json!({}) };
+        let error = invoke_reply(&peer, call, std::time::Duration::from_millis(10)).await.unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
+        assert_eq!(error.message, "Loading agents timed out. Try again.");
         peer.kill();
     }
 

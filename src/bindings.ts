@@ -100,6 +100,8 @@ export const commands = {
 	 *  and serialised.
 	 */
 	agentEntries: (task: string, subagent: string | null) => typedError<AgentEntry[], IdeError>(__TAURI_INVOKE("agent_entries", { task, subagent })),
+	/**  Sends recent conversation text ahead of a losslessly compressed snapshot over a phone link. */
+	agentEntriesMobile: (task: string, subagent: string | null, recent: boolean) => typedError<MobileConversation, IdeError>(__TAURI_INVOKE("agent_entries_mobile", { task, subagent, recent })),
 	/**  Sessions of the project on this machine that no task holds yet, newest first. */
 	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -325,6 +327,11 @@ export const commands = {
 	 *  host sees them all as one `window`); returns every task.
 	 */
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
+	/**
+	 *  [`agent_subscribe`] for a phone link: `[tasks, commands, indices]` as gzip-compressed JSON, each
+	 *  distinct slash command sent once and `indices[i]` naming task `i`'s.
+	 */
+	agentSubscribeMobile: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<string, IdeError>(__TAURI_INVOKE("agent_subscribe_mobile", { onEvent, subscriber })),
 	/**  Swaps accepted changes in the local checkout from `from_task` to `to_task`. */
 	agentSwapAcceptedChanges: (fromTask: string, toTask: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_swap_accepted_changes", { fromTask, toTask, paths })),
 	/**  Whether the project can start a Swarm. */
@@ -2621,6 +2628,11 @@ export const commands = {
 "replaceLocal" | 
 /**  This machine's settings replace the repository's. */
 "replaceRemote" | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, mode, interactive })),
+	/**
+	 *  Settings › Settings Sync › Test Connection: reads the configured repository with the
+	 *  saved credentials, without writing anything.
+	 */
+	settingsSyncTestConnection: () => typedError<null, IdeError>(__TAURI_INVOKE("settings_sync_test_connection")),
 	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS. */
 	showSystemNotification: (title: string, body: string) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body })),
 	/**
@@ -5496,6 +5508,11 @@ export type AgentSwarmSettings_Deserialize = {
 	 *  when it is the same agent, else the agent's own default.
 	 */
 	memberModels?: { [key in string]: string },
+	/**
+	 *  The thinking effort members of an agent start with, by agent id; unset leaves the
+	 *  agent's own default.
+	 */
+	memberEfforts?: { [key in string]: string },
 };
 
 /**
@@ -5513,6 +5530,11 @@ export type AgentSwarmSettings_Serialize = {
 	 *  when it is the same agent, else the agent's own default.
 	 */
 	memberModels: { [key in string]: string },
+	/**
+	 *  The thinking effort members of an agent start with, by agent id; unset leaves the
+	 *  agent's own default.
+	 */
+	memberEfforts: { [key in string]: string },
 };
 
 /**  A swarm's roster and state, without its posts. */
@@ -9278,10 +9300,14 @@ export type DiffEntryRequest = {
 	rev: string,
 };
 
-/**  The two files of a command-line diff (`openidea diff a.txt b.txt`), both sides editable. */
+/**
+ *  The files of a command-line diff (`openidea diff a.txt b.txt [base.txt]`), both sides editable;
+ *  with `base`, left and right are compared against it in three panes.
+ */
 export type DiffFilesLaunch = {
 	left: IpcPath,
 	right: IpcPath,
+	base?: IpcPath | null,
 };
 
 /**  The diff a diff window shows (IDEA's "Show Diff in New Window"), from the UI's `DiffData`. */
@@ -10447,6 +10473,11 @@ export type ExternalSession = {
 	 *  apps write the same session, so forking a copy is the safe choice.
 	 */
 	inUse: boolean,
+	/**
+	 *  Forking copies its transcript into a new session; a session an ACP agent lists
+	 *  (`session/list`) can only be imported.
+	 */
+	forkable: boolean,
 };
 
 /**  Tools › External Tools entry. */
@@ -14632,6 +14663,13 @@ export type MethodStat = {
 	primitiveCalls: number | null,
 };
 
+export type MobileChatMessage = {
+	user: boolean,
+	text: string,
+};
+
+export type MobileConversation = { kind: "recent"; data: MobileChatMessage[] } | { kind: "gzip"; data: string };
+
 export type MobileDevice = {
 	id: string,
 	name: string,
@@ -18085,6 +18123,9 @@ export type SettingsImport_Serialize = {
 
 export type SettingsScope = "global" | "project";
 
+/**  The store Settings Sync keeps the settings repository in. */
+export type SettingsSyncBackend = "git" | "webdav";
+
 /**  How the first sync with a repository that already holds settings treats them. */
 export type SettingsSyncMode = "merge" | 
 /**  The repository's settings replace this machine's. */
@@ -18119,13 +18160,24 @@ export type SettingsSyncResult = {
 	pluginsElsewhere: { [key in string]: string },
 };
 
-/**  Settings › Settings Sync: the Git repository the IDE settings sync through, and what syncs. */
+/**  Settings › Settings Sync: where the IDE settings sync through, and what syncs. */
 export type SettingsSyncSettings = {
+	/**  Which store holds the settings repository. */
+	backend?: SettingsSyncBackend,
 	/**
 	 *  Clone URL (a secret GitHub Gist's works too, though anyone with its link can read it);
 	 *  empty = sync off.
 	 */
 	repository?: string,
+	/**  WebDAV collection URL (Jianguoyun, Nextcloud, Alist…); empty = sync off. */
+	webdavUrl?: string,
+	/**  WebDAV user; the password lives in the OS credential store, never here. */
+	webdavUsername?: string,
+	/**
+	 *  Filled from the credential store for the Settings dialog; a settings write takes it
+	 *  out and saves it there, so it never reaches the settings file.
+	 */
+	webdavPassword?: string,
 	/**  Sync on startup and after the settings change, besides Sync Now. */
 	auto?: boolean,
 	appearance?: boolean,
@@ -19273,6 +19325,7 @@ export type SwarmMember_Deserialize = {
 	task: string | null,
 	provider: string,
 	model?: string | null,
+	effort?: string | null,
 	workspace?: SwarmWorkspace,
 	owns?: string,
 	/**  The post that carries its brief. */
@@ -19303,6 +19356,7 @@ export type SwarmMember_Serialize = {
 	task: string | null,
 	provider: string,
 	model: string | null,
+	effort: string | null,
 	workspace: SwarmWorkspace,
 	owns: string,
 	/**  The post that carries its brief. */

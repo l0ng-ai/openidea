@@ -7,7 +7,7 @@ use parking_lot::{Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -365,11 +365,15 @@ impl Documents {
         let changed: Vec<PathBuf> = {
             let mut defaults = self.defaults.write();
             let defaults = Arc::make_mut(&mut defaults);
+            // Hashed: a reactor has one entry per module, and every build model load sets them all.
+            let old: HashSet<&(PathBuf, String)> = defaults.pom_encodings.iter().collect();
+            let new: HashSet<&(PathBuf, String)> =
+                if old.is_empty() { HashSet::new() } else { encodings.iter().collect() };
             let mut changed: Vec<PathBuf> = defaults
                 .pom_encodings
                 .iter()
                 .chain(&encodings)
-                .filter(|entry| !(defaults.pom_encodings.contains(entry) && encodings.contains(entry)))
+                .filter(|entry| old.is_empty() || !(old.contains(entry) && new.contains(entry)))
                 .map(|(dir, _)| dir.clone())
                 .collect();
             changed.dedup();

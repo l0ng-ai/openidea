@@ -300,8 +300,8 @@ impl<'a> GlobNameFilter<'a> {
 /// Most files `find-files` walks before giving up.
 const MAX_WALK: usize = 200_000;
 
-/// Runtime for plugin HTTP requests (actor threads block on it).
-pub(super) fn net_runtime() -> &'static tokio::runtime::Runtime {
+/// Runtime for the host's HTTP requests (actor threads block on it).
+pub(crate) fn net_runtime() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
