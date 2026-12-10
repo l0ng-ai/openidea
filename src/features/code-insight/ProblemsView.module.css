@@ -23,15 +23,12 @@
   flex-direction: column;
 }
 .toolbar {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-1);
-  border-inline-end: 1px solid var(--border);
-  overflow-y: auto;
+  composes: toolWindowRail from "../../ui/Toolbar.module.css";
 }
 .resultsStacked .toolbar {
+  width: auto;
+  gap: var(--space-1);
+  padding: var(--space-1);
   flex-direction: row;
   flex-wrap: wrap;
   border-inline-end: 0;

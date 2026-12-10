@@ -12,6 +12,7 @@ import { basename, useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import {
   maybeEditorService,
+  registerLaunchBuildFollower,
   registerMenuGroup,
   registerTitleItem,
   registerToolWindow,
@@ -20,10 +21,12 @@ import { BuildTitleItem } from "./BuildTitleItem";
 import { BuildHeaderActions, BuildView } from "./BuildView";
 import {
   BUILD_RUNNING,
+  followLaunchBuild,
   resetBuildRun,
   startBuild,
   startCompileFile,
   startDotnetCommand,
+  startDotnetEf,
   startDotnetFormat,
   startDotnetPublish,
   stopBuild,
@@ -58,6 +61,7 @@ function useErrorBadge(): number | null {
 
 export function activate(): () => void {
   const disposers = [
+    registerLaunchBuildFollower(followLaunchBuild),
     registerToolWindow({
       id: "build",
       title: "Build",
@@ -72,6 +76,7 @@ export function activate(): () => void {
     registerTitleItem({
       id: "build.project",
       title: "Build Project",
+      icon: "build-project",
       align: "right",
       priority: -1,
       component: BuildTitleItem,
@@ -94,7 +99,11 @@ export function activate(): () => void {
               : typeof arg === "object" && arg !== null && "cmake" in arg
                 ? arg.cmake
                 : null;
-          await startBuild("build", null, activate, typeof cmake === "string" ? cmake : null);
+          const title =
+            typeof arg === "object" && arg !== null && "title" in arg && typeof arg.title === "string"
+              ? arg.title
+              : null;
+          await startBuild("build", null, activate, typeof cmake === "string" ? cmake : null, title);
         },
       },
       {
@@ -192,6 +201,26 @@ export function activate(): () => void {
             onDone?: (success: boolean) => unknown;
           };
           const result = await startDotnetCommand(a.file, a.command, a.options ?? []);
+          if (result) await a.onDone?.(result.success);
+        },
+      },
+      // The .NET feature's EF Core actions run this; `onDone` gets whether it succeeded.
+      {
+        id: "build.dotnetEf",
+        title: "Run dotnet ef",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: async ({ arg }) => {
+          const a = arg as {
+            file: string;
+            startup: string;
+            framework: string;
+            args: string[];
+            rerun: string;
+            onDone?: (success: boolean) => unknown;
+          };
+          const result = await startDotnetEf(a.file, a.startup, a.framework, a.args, a.rerun);
           if (result) await a.onDone?.(result.success);
         },
       },

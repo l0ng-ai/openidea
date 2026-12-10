@@ -5,17 +5,18 @@ use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
-    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView,
-    AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry,
-    AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
+    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBatchCreated, AgentChange, AgentChanges,
+    AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage,
+    AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
     AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
     AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
     CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
-    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
+    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
+    NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
+    SessionSchedule, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -36,6 +37,7 @@ pub fn agent_subscribe(
     let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
         let _ = on_event.send(e);
     });
+    let subscriber = subscriber_key(host, window, &subscriber);
     let scope = crate::automations::AutomationTaskScope::for_window(host, window);
     let mut by_id: std::collections::HashMap<String, AgentTask> = std::collections::HashMap::new();
     match host.project(window) {
@@ -67,9 +69,17 @@ pub fn agent_subscribe(
     Ok(list)
 }
 
+/// What `subscriber` of `window` is subscribed as: the windows of a shared project, a phone's
+/// among them, may each name themselves `main`.
+fn subscriber_key(host: &Host, window: &str, subscriber: &str) -> String {
+    let owner = host.owner_window(window);
+    if subscriber == owner { subscriber.to_owned() } else { format!("{owner}/{subscriber}") }
+}
+
 /// Stops the events of a window that closed.
 #[command(trust = always)]
 pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeResult<()> {
+    let subscriber = subscriber_key(host, window, &subscriber);
     host.automations.unsubscribe_window_extras(&subscriber);
     if let Ok(proj) = host.project(window) {
         proj.agents.unsubscribe(&subscriber);
@@ -242,7 +252,7 @@ fn spawn_login_pty(
     let exit_channel = on_event.clone();
     host.terminals.spawn_program(
         options,
-        format!("agent-login:{window}"),
+        (format!("agent-login:{window}"), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |data| {
             let _ = on_event.send(AgentLoginEvent::Output { data });
@@ -411,6 +421,7 @@ pub async fn agent_registry_install(
     // The agent then shows in `agent_providers`.
     let paths = registry_paths(host);
     let public_npm_fallback = !host.configured_registries_only();
+    let downloads = host.tool_downloads();
     let installing = Installing::begin(&id)?;
     let cancel = host.begin_request(request);
     // Also a background task of every project window, so it stays visible and can be
@@ -437,7 +448,7 @@ pub async fn agent_registry_install(
             move || cancel.cancel()
         });
         report(None, None, false);
-        let result = ide_agent::registry::install(&paths, &id, public_npm_fallback, &cancel, &|e| {
+        let result = ide_agent::registry::install(&paths, &id, &downloads, public_npm_fallback, &cancel, &|e| {
             match &e {
                 InstallEvent::Line { text } => report(Some(text.clone()), None, false),
                 InstallEvent::Progress { fraction, message } => {
@@ -541,6 +552,31 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
         host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
     ));
     project.agents.create(request).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_create_batch(host: &Host, window: &str, request: NewAgentBatch) -> IdeResult<AgentBatchCreated> {
+    host.require_trust(window)?;
+    let mut request = request;
+    let project = host.project(window)?;
+    let root = project.root.clone();
+    let requested = request.project_root.take();
+    request.project_root = Some(IpcPath(
+        host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
+    ));
+    project.agents.create_batch(request).await
+}
+
+/// Evaluates finished parallel attempts in `batch_id` using `target` (or the batch's pre-configured judge).
+#[command(trust = trusted)]
+pub async fn agent_judge_batch(
+    host: &Host,
+    window: &str,
+    batch_id: String,
+    target: Option<NewAgentBatchTarget>,
+) -> IdeResult<AgentTask> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.judge_batch(&batch_id, target).await
 }
 
 /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
@@ -687,6 +723,24 @@ pub async fn agent_cli_update(
     cli_update(host, window, provider, Some(offer), request).await
 }
 
+/// Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH.
+#[command(trust = trusted)]
+pub async fn agent_cli_remove_managed(host: &Host, window: &str, provider: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let installing = Installing::begin(&provider)?;
+    let projects = host.projects();
+    blocking(move || {
+        let _installing = installing;
+        project.agents.cli_remove_managed(&provider)?;
+        for project in projects {
+            project.agents.reload_providers();
+        }
+        Ok(())
+    })
+    .await
+}
+
 async fn cli_update(
     host: &Host,
     window: &str,
@@ -698,9 +752,16 @@ async fn cli_update(
     let project = host.project(window)?;
     let installing = offer.as_ref().map(|_| Installing::begin(&provider)).transpose()?;
     let cancel = host.begin_project_request(window, request);
+    let projects = host.projects();
     let result = blocking(move || {
         let _installing = installing;
-        project.agents.cli_update(&provider, offer.as_ref(), &cancel)
+        let result = project.agents.cli_update(&provider, offer.as_ref(), &cancel)?;
+        if matches!(result, AgentCliUpdateResult::Updated { .. }) {
+            for project in projects {
+                project.agents.reload_providers();
+            }
+        }
+        Ok(result)
     })
     .await;
     host.end_request(request);
@@ -846,14 +907,22 @@ pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> I
     }
 }
 
+/// `delete_session`: also move the agent CLI's own record of the session to the trash.
 #[command(trust = trusted)]
-pub async fn agent_delete(host: &Host, window: &str, task: String, remove_worktree: bool) -> IdeResult<()> {
+pub async fn agent_delete(
+    host: &Host,
+    window: &str,
+    task: String,
+    remove_worktree: bool,
+    delete_session: Option<bool>,
+) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    let delete_session = delete_session.unwrap_or(false);
     match host.automations.authorized_local_manager(host, window, &task, true)? {
-        Some(mgr) => mgr.delete(&task, remove_worktree).await,
+        Some(mgr) => mgr.delete(&task, remove_worktree, delete_session).await,
         None => {
             host.require_trust(window)?;
-            host.project(window)?.agents.delete(&task, remove_worktree).await
+            host.project(window)?.agents.delete(&task, remove_worktree, delete_session).await
         }
     }
 }
@@ -919,6 +988,27 @@ pub async fn agent_accept_changes(
 ) -> IdeResult<AgentAcceptOutcome> {
     host.require_trust(window)?;
     host.project(window)?.agents.accept_changes(&task, paths).await
+}
+
+/// Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
+/// leaving untouched any file edited by the user afterwards.
+#[command(trust = trusted)]
+pub async fn agent_unaccept_changes(host: &Host, window: &str, task: String) -> IdeResult<AgentAcceptOutcome> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.unaccept_changes(&task).await
+}
+
+/// Swaps accepted changes in the local checkout from `from_task` to `to_task`.
+#[command(trust = trusted)]
+pub async fn agent_swap_accepted_changes(
+    host: &Host,
+    window: &str,
+    from_task: String,
+    to_task: String,
+    paths: Option<Vec<String>>,
+) -> IdeResult<AgentAcceptOutcome> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swap_accepted_changes(&from_task, &to_task, paths).await
 }
 
 type McpServerMap = std::collections::BTreeMap<String, ide_core::settings::AgentMcpServer>;
@@ -2932,9 +3022,73 @@ mod tests {
     }
 }
 
+/// The project's swarms, newest first.
+#[command(trust = always)]
+pub fn agent_swarm_list(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::swarm::AgentSwarm>> {
+    Ok(host.project(window)?.agents.swarms())
+}
+
+/// A swarm and its board.
+#[command(trust = always)]
+pub fn agent_swarm_get(host: &Host, window: &str, swarm: String) -> IdeResult<ide_agent::swarm::AgentSwarmBoard> {
+    host.project(window)?.agents.swarm(&swarm)
+}
+
+/// Stops every member's turn; nobody is woken until the swarm is resumed.
+#[command(trust = always)]
+pub fn agent_swarm_stop(host: &Host, window: &str, swarm: String) -> IdeResult<()> {
+    host.project(window)?.agents.swarm_stop(&swarm)
+}
+
+#[command(trust = trusted)]
+pub fn agent_swarm_resume(host: &Host, window: &str, swarm: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_resume(&swarm)
+}
+
+/// Takes a member off the swarm. Its task and branch stay.
+#[command(trust = always)]
+pub fn agent_swarm_remove_member(host: &Host, window: &str, swarm: String, member: String) -> IdeResult<()> {
+    host.project(window)?.agents.swarm_remove_member(&swarm, &member)
+}
+
+/// Moves a member to another machine (`machine`: its handle or id, or anywhere with room).
+#[command(trust = trusted)]
+pub async fn agent_swarm_move_member(
+    host: &Host,
+    window: &str,
+    swarm: String,
+    member: String,
+    machine: Option<String>,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_move_member(&swarm, &member, machine.as_deref()).await
+}
+
+/// This computer and the SSH configurations swarm members may run on.
+#[command(trust = always)]
+pub fn agent_swarm_machines(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::swarm::SwarmMachineInfo>> {
+    Ok(host.project(window)?.agents.swarm_machines())
+}
+
+/// The agents installed on a machine (connecting to it over SSH).
+#[command(trust = trusted)]
+pub async fn agent_swarm_machine_agents(host: &Host, window: &str, machine: String) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_machine_agents(&machine).await
+}
+
+/// Whether the project can start a Swarm.
+#[command(trust = always)]
+pub fn agent_swarm_available(host: &Host, window: &str) -> IdeResult<bool> {
+    Ok(host.project(window)?.agents.swarm_available())
+}
+
 ide_command::domain!(
     agent:
     agent_accept_changes,
+    agent_swap_accepted_changes,
+    agent_unaccept_changes,
     agent_answer_question,
     agent_archive,
     agent_base_text,
@@ -2942,6 +3096,7 @@ ide_command::domain!(
     agent_context_usage,
     agent_changes,
     agent_cli_install,
+    agent_cli_remove_managed,
     agent_cli_update,
     agent_automation_delete,
     agent_automation_export_markdown,
@@ -2959,6 +3114,7 @@ ide_command::domain!(
     agent_commands,
     agent_copilot_auth_status,
     agent_create,
+    agent_create_batch,
     agent_custom_import,
     agent_custom_remove,
     agent_custom_save,
@@ -2972,6 +3128,7 @@ ide_command::domain!(
     agent_grouped_changes,
     agent_hermes_profiles,
     agent_import_session,
+    agent_judge_batch,
     agent_login_spawn,
     agent_mark_read,
     agent_mcp_discover_sources,
@@ -3035,6 +3192,15 @@ ide_command::domain!(
     agent_skills_set_mode,
     agent_stop_background,
     agent_subscribe,
+    agent_swarm_available,
+    agent_swarm_get,
+    agent_swarm_list,
+    agent_swarm_machine_agents,
+    agent_swarm_machines,
+    agent_swarm_move_member,
+    agent_swarm_remove_member,
+    agent_swarm_resume,
+    agent_swarm_stop,
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,

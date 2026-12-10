@@ -117,7 +117,7 @@ export function activateDeploymentWindow(parent: string): () => void {
           });
           if (answer.button !== "save") return stayOpen();
         }
-        await documents.save();
+        await documents.saveAndHandOff(parent, documents.save);
         closeSync();
         useDeployment.getState().secret?.resolve(null);
         await documents.dispose();

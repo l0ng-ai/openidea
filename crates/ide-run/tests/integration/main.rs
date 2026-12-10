@@ -2,6 +2,7 @@ mod config;
 mod detect;
 mod dotnet;
 mod dotnet_cli;
+mod dotnet_tests_cli;
 mod gradle_init_scripts;
 mod import_jetbrains;
 mod import_vscode;

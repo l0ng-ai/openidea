@@ -14,7 +14,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
 import { ZOOM_LIMITS } from "@/platform/zoom";
-import { SCHEMES as EDITOR_SCHEMES, listSchemes, customSchemes } from "@/platform/colorScheme";
+import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
 import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
@@ -44,8 +44,15 @@ import type { PageSpec } from "./spec";
 import { HTTP_PROXY_PAGE } from "./httpProxy";
 import styles from "./Behavior.module.css";
 import { LOCALES, SUPPORTED_LOCALES, tx, txPart, useT, useTx } from "@/platform/i18n";
-import { BUILTIN_THEMES, useContributedIconThemes } from "@/platform/themes";
-import { currentThemeChoice, originDetail, previewTheme, themeSelectOptions, useThemeChoices } from "@/workbench/theme";
+import { BUILTIN_THEMES, useContributedIconThemes, useContributedSchemes } from "@/platform/themes";
+import {
+  currentThemeChoice,
+  originDetail,
+  previewTheme,
+  schemeSelectOptions,
+  themeSelectOptions,
+  useThemeChoices,
+} from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
 import { selectPage } from "../model/staging";
 
@@ -169,15 +176,12 @@ function ThemeRow() {
   );
 }
 
-const SCHEMES: SelectOption[] = [
-  { value: "theme-default", label: "Theme default" },
-  ...EDITOR_SCHEMES.map((x) => ({ value: x.id, label: x.name })),
-];
-
 function ColorSchemeRow() {
   const [scheme, setScheme] = useSetting<string>("editor.colorScheme");
   const [customs] = useSetting<unknown>("editor.customSchemes", "global");
-  const options = [SCHEMES[0]!, ...listSchemes(customSchemes(customs)).map((s) => ({ value: s.id, label: s.name }))];
+  // Theme plugins contribute schemes too; subscribe so they appear as soon as their plugin loads.
+  const contributed = useContributedSchemes((s) => s.schemes);
+  const options = schemeSelectOptions(customSchemes(customs), scheme, contributed);
   return (
     <Indented>
       <Row label="Editor color scheme">

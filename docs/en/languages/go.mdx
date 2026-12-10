@@ -63,6 +63,7 @@ Go debugging uses Delve (`dlv dap`). If it is missing when you start a debug ses
 
 - **Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) lists local Go processes under **Go (Delve)**.
 - The **Go Remote** configuration attaches to a Delve server (`dlv --headless`, Delve 1.7.3 or later) on this or another machine, with local and remote root mapping. The form shows the command to start the remote side.
+- A `go run` or `go test` configuration whose **Run on** is an SSH host or a Docker or Compose target is debugged there: the program starts under `dlv debug` / `dlv test` with a headless server on a forwarded or published port, and the debugger attaches with the project folder mapped. `go test` needs one package (not `./...`). If the host or image has no `dlv`, it is installed there with `go install` first.
 
 <Tip>On macOS, Delve may need Developer Mode before it can debug: run `sudo DevToolsSecurity -enable` once.</Tip>
 

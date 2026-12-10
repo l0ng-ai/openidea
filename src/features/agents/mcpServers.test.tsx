@@ -315,17 +315,37 @@ class FakeMcpBackend implements McpBackend {
     durationMs: 1,
     error: null,
     tools: [
-      { name: "check_files", description: "Checks files with language servers" },
-      { name: "search_text", description: "Searches for a text substring within project files" },
+      { name: "check_files", description: "Checks files with language servers", category: "Code Insight" },
+      {
+        name: "search_text",
+        description: "Searches for a text substring within project files",
+        category: "Search",
+      },
       {
         name: "dengliu_kubernetes__get_pod_logs",
         description: "Fetch pod logs (plugin: Kubernetes [dengliu.kubernetes])",
       },
-      { name: "list_database_connections", description: "Lists the configured database data sources" },
-      { name: "list_database_schemas", description: "Lists the schemas visible to a data source" },
-      { name: "list_schema_objects", description: "Lists tables, views, routines and sequences" },
-      { name: "get_database_object_description", description: "Describes a table's columns, keys and indexes" },
-      { name: "execute_sql_query", description: "Runs one SELECT, WITH or EXPLAIN statement after confirmation" },
+      {
+        name: "list_database_connections",
+        description: "Lists the configured database data sources",
+        category: "Database",
+      },
+      {
+        name: "list_database_schemas",
+        description: "Lists the schemas visible to a data source",
+        category: "Database",
+      },
+      { name: "list_schema_objects", description: "Lists tables, views, routines and sequences", category: "Database" },
+      {
+        name: "get_database_object_description",
+        description: "Describes a table's columns, keys and indexes",
+        category: "Database",
+      },
+      {
+        name: "execute_sql_query",
+        description: "Runs one SELECT, WITH or EXPLAIN statement after confirmation",
+        category: "Database",
+      },
     ],
   }));
 
@@ -447,13 +467,23 @@ describe("McpServersPage & IdeMcpServerPage (Agents › MCP)", () => {
     await waitFor(() => expect(backend.saved.some((s) => s.name === "playwright-mcp")).toBe(true));
   });
 
-  it("renders the dedicated IDE Server page and inspects exposed IDE tools", async () => {
+  it("lists the exposed IDE tools by group as the page opens, each one able to be turned off", async () => {
     const backend = new FakeMcpBackend();
+    openSettings("agents.mcp.server");
     render(<IdeMcpServerPage backend={backend} />);
 
     expect(await screen.findByTestId("mcp-ide-server-page")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Inspect Tools" }));
-    expect(await screen.findByText("check_files")).toBeInTheDocument();
+    const search = await screen.findByRole("group", { name: "Search" });
+    const tool = within(search).getByRole("checkbox", { name: "search_text" });
+    expect(tool).toBeChecked();
+    expect(screen.getByRole("group", { name: "Database" })).toHaveTextContent("Database (5/5)");
+    fireEvent.click(tool);
+    expect(within(search).getByRole("checkbox", { name: "search_text" })).not.toBeChecked();
+    expect(search).toHaveTextContent("Search (0/1)");
+    // The group's checkbox turns all of its tools back on.
+    fireEvent.click(within(search).getByRole("checkbox", { name: /^Search/ }));
+    expect(within(search).getByRole("checkbox", { name: "search_text" })).toBeChecked();
+    closeSettings();
   });
 
   it("lists the database tools under Exposed IDE Tools", async () => {
@@ -461,8 +491,6 @@ describe("McpServersPage & IdeMcpServerPage (Agents › MCP)", () => {
     render(<IdeMcpServerPage backend={backend} />);
 
     expect(await screen.findByTestId("mcp-ide-server-page")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Inspect Tools" }));
-
     expect(await screen.findByText("list_database_connections")).toBeInTheDocument();
     for (const name of [
       "list_database_schemas",

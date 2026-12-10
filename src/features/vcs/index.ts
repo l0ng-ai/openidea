@@ -3,6 +3,8 @@
  * editor change markers / annotations, Commit and Git tool windows, diff,
  * merge and Local History editors, remote operations.
  */
+import { auxiliaryWindow } from "@/platform/auxWindow";
+import { installInclusionSync } from "./inclusionSync";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
@@ -116,6 +118,7 @@ function trackMergeRebaseItem(): () => void {
       dispose = registerTitleItem({
         id: "vcs.mergeRebase",
         title: "Merge/Rebase Widget",
+        icon: "git-merge",
         align: "left",
         priority: 11,
         component: MergeRebaseWidget,
@@ -141,6 +144,7 @@ function trackTitleItem(): () => void {
         registerTitleItem({
           id: "vcs.branch",
           title: "VCS Widget",
+          icon: "branch",
           align: "left",
           priority: 10,
           component: BranchWidget,
@@ -442,6 +446,7 @@ export function activate(): () => void {
     }),
     installFileConfirmations(),
     installDiffEditorHost(),
+    auxiliaryWindow() === null ? installInclusionSync(null) : () => {},
     // Settings › Git › Sign-off commit: the default of Commit Options › Sign-off Commit.
     onWorkflowSettingsChange(
       (w) => w.vcs.git.signOff,

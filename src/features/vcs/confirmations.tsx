@@ -10,7 +10,7 @@ import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { loadSettings } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { ask } from "@/workbench/messages";
-import { effectiveKind, relTo, rootOf, stripSlash } from "./model";
+import { addFilesTitle, effectiveKind, relTo, rootOf, stripSlash, vcsNameOf } from "./model";
 import { runOp } from "./ops";
 import { refreshNow, useVcs } from "./store";
 import { createUnityMetadataStaging } from "./unityMetadata";
@@ -52,19 +52,31 @@ async function confirmFiles(
     .slice(0, 10)
     .map((f) => relTo(rootOf(f, roots) ?? root ?? "", f))
     .join("\n");
+  const git = system === "Git";
   const question = add
-    ? system === "Git"
+    ? git
       ? n === 1
         ? tx("Do you want to add the following file to Git?")
         : tx`Do you want to add the following ${n} files to Git?`
       : n === 1
         ? tx`Do you want to add the following file to ${system}?`
         : tx`Do you want to add the following ${n} files to ${system}?`
-    : n === 1
-      ? tx("Do you want to remove the following file from Git?")
-      : tx`Do you want to remove the following ${n} files from Git?`;
+    : git
+      ? n === 1
+        ? tx("Do you want to remove the following file from Git?")
+        : tx`Do you want to remove the following ${n} files from Git?`
+      : n === 1
+        ? tx`Do you want to remove the following file from ${system}?`
+        : tx`Do you want to remove the following ${n} files from ${system}?`;
+  const title = add
+    ? git
+      ? "Add File to Git"
+      : tx`Add File to ${system}`
+    : git
+      ? "Remove File from Git"
+      : tx`Remove File from ${system}`;
   const r = await ask({
-    title: add ? (system === "Git" ? "Add File to Git" : tx`Add File to ${system}`) : "Remove File from Git",
+    title,
     body: `${question}\n${list}${n > 10 ? "\n…" : ""}`,
     checkbox: "Don't ask again",
     width: 480,
@@ -90,8 +102,7 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
   if (!files.length) return;
   const confirmed = addition.include(files);
   const { roots, kinds } = useVcs.getState();
-  const svn = (p: string) => kinds[rootOf(p, roots) ?? ""] === "subversion";
-  const system = confirmed.every(svn) ? "SVN" : confirmed.some(svn) ? tx("Version Control") : "Git";
+  const system = vcsNameOf(confirmed, roots, kinds);
   if (mode === "ask") {
     const { ok, remember } = await confirmFiles(op.kind, confirmed, system);
     if (!addition.current()) return;
@@ -106,16 +117,14 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
   const n = stageFiles.length;
   const ok = await runOp(
     op.kind === "created"
-      ? system === "Git"
+      ? addFilesTitle(n, system)
+      : system === "Git"
         ? n === 1
-          ? tx("Add 1 file to Git")
-          : tx`Add ${n} files to Git`
+          ? tx("Remove 1 file from Git")
+          : tx`Remove ${n} files from Git`
         : n === 1
-          ? tx`Add 1 file to ${system}`
-          : tx`Add ${n} files to ${system}`
-      : n === 1
-        ? tx("Remove 1 file from Git")
-        : tx`Remove ${n} files from Git`,
+          ? tx`Remove 1 file from ${system}`
+          : tx`Remove ${n} files from ${system}`,
     async () => {
       await call(commands.vcsStage(stageFiles));
       return true;

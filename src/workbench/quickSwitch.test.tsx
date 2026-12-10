@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { ContextMenuHost, hideContextMenu, MenuList } from "@/ui";
-import { showQuickSwitch, themePreview } from "./quickSwitch";
+import { showQuickSwitch, quickSwitchItems, themePreview } from "./quickSwitch";
 import {
   applyThemeAttributes,
   currentThemeId,
@@ -36,6 +36,13 @@ describe("menu items", () => {
     fireEvent.pointerEnter(screen.getByRole("menuitem", { name: "Three" }));
     fireEvent.keyDown(screen.getByRole("menu"), { key: "o" });
     expect(active).toEqual(["Two", "Three", "One"]);
+  });
+});
+
+describe("Quick Switch entries", () => {
+  it("order the entries like IDEA, with Theme first", () => {
+    const labels = quickSwitchItems().map((item) => ("label" in item ? item.label : ""));
+    expect(labels).toEqual(["Theme", "Editor Color Scheme", "Keymap", "View Mode"]);
   });
 });
 

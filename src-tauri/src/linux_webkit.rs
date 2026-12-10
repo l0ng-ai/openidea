@@ -91,7 +91,6 @@ pub fn smooth_scrolling_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             let enabled = webview
                 .try_state::<crate::state::AppState>()
                 .is_some_and(|s| s.global_settings.effective().appearance.smooth_scrolling);
-            #[allow(clippy::disallowed_methods)]
             let _ = webview.with_webview(move |platform| set_smooth_scrolling(&platform, enabled));
         })
         .build()

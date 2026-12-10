@@ -1,0 +1,21 @@
+.toolWindowRail {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: var(--w-toolwindow-toolbar);
+  min-height: 0;
+  gap: var(--space-0-5);
+  padding: var(--space-1) 0;
+  border-inline-end: 1px solid var(--border);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.toolWindowRail::-webkit-scrollbar {
+  display: none;
+}
+
+.toolWindowRail[aria-orientation="vertical"] {
+  --toolbar-icon-button-size: var(--size-icon-button-small);
+}

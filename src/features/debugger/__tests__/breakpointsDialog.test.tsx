@@ -125,6 +125,27 @@ describe("the Breakpoints dialog", () => {
     expect(breakpointAt(2).condition).toBe("value == 3");
   });
 
+  it("limits a .NET exception filter to the types typed under it, saved when the dialog closes", () => {
+    useExceptionBreakpoints.setState({ root: "/p", choices: {}, conditions: {} });
+    render(<DebuggerOverlays />);
+    const group = within(dialog()).getByRole("group", { name: "netcoredbg exception filters" });
+    const types = () => within(dialog()).getByLabelText("Exception types: All Exceptions") as HTMLInputElement;
+    expect(types().disabled).toBe(true);
+    fireEvent.click(within(group).getByRole("checkbox", { name: "All Exceptions" }));
+    expect(types().disabled).toBe(false);
+    fireEvent.change(types(), { target: { value: " System.ArgumentException " } });
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Done" }));
+    expect(useExceptionBreakpoints.getState().conditions).toEqual({ "netcoredbg:all": "System.ArgumentException" });
+
+    act(() => useOverlays.setState({ breakpoints: { id: null } } as never));
+    expect(types().value).toBe("System.ArgumentException");
+    fireEvent.change(types(), { target: { value: "" } });
+    fireEvent.blur(types());
+    expect(useExceptionBreakpoints.getState().conditions).toEqual({});
+    // Other adapters' conditions are expressions, which this field does not take.
+    expect(within(dialog()).queryByLabelText(/Exception types: (Caught|Uncaught)/)).toBeNull();
+  });
+
   describe("Java exception breakpoints", () => {
     beforeEach(() => {
       loadExceptionClasses("/p");

@@ -11,32 +11,17 @@ editors, and contribute menus, shortcuts, settings, themes, file icon themes
 and languages. Plugins that only contribute data (themes, icons, languages,
 menus, settings) need no code at all.
 
-> **Preview.** The plugin system ships as a preview and the official plugins
-> are versioned `0.x`. Released API versions only grow: a plugin built for
+> **Preview.** The plugin system ships as a preview. Released API versions only grow: a plugin built for
 > `openidea:plugin@1.0` keeps loading in later 1.x IDEs. See _Evolving the
 > plugin API_ below.
 
 ```
-plugins/
-└─ official/
-   ├─ harbor-night/           # data only: a colour theme (UI and editor scheme)
-   ├─ material-icons/         # data only: a file icon theme
-   ├─ solidity/               # language + syntax provider + run configurations
-   ├─ string-tools/           # 26 text commands, versioned multi-cursor edits
-   ├─ key-promoter/           # action events, storage
-   ├─ git-toolbox/            # on-schedule fetch, tasks, VCS, status bar item
-   ├─ checkstyle/             # one-shot process, diagnostics, quick fixes
-   ├─ ai-completion/          # inline completion over the network, secrets
-   ├─ mybatis/                # navigation, gutter markers, completion across files
-   ├─ csv-editor/             # custom editor sharing the text document
-   ├─ graphviz/               # web view with code: live preview, problems from the page, a language
-   ├─ regex-tester/           # html view talking to its code, settings, the editor's selection
-   └─ license-header/         # file-opened events, quick fix, project scan in a task
 sdk/rust/openidea-plugin/     # the Rust SDK (host API, Plugin trait, mock host)
-crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, misbehave, semantic-tokens, hover, commit, inlay-hints, decorations, syntax-decorations
+crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, misbehave, semantic-tokens, hover, commit, inlay-hints, decorations, syntax-decorations, …
+crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.22.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.23.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -355,37 +340,38 @@ installing (or when a new version asks for more). Low-risk capabilities are
 listed; high-risk ones are called out as equivalent to running code on the
 machine. Users can revoke optional capabilities in Settings › Plugins.
 
-| Capability               | Risk   | Unlocks today                                                                                                                                                                                                          |
-| ------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ide.commands`           | high   | Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing. API 1.4; declared own commands are exempt.                                                     |
-| `database.sources`       | medium | API 1.4: manage only the plugin's own project database sources, write their secure credentials and request connection; trusted projects only.                                                                          |
-| `project.read`           | low    | `Project::root`, `read_file`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations                                                |
-| `project.write`          | high   | `Project::write_file` — creates and replaces text files inside the open projects, the settings and build scripts a trusted project runs included                                                                       |
-| `fs.read:<path>`         | high   | `host::fs::read_file`, `read_bytes`, `stat`, `read_dir` — files outside the projects, under the grant's directory                                                                                                      |
-| `fs.write:<path>`        | high   | `host::fs::write_file`, `write_bytes` — files under that path; doesn't imply reading                                                                                                                                   |
-| `editor.read`            | low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                                                                             |
-| `editor.write`           | medium | `TextEditor::apply_edits`                                                                                                                                                                                              |
-| `vcs.read`               | low    | `Project::vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff` (new reads require trust), `host::pending_commit`, before-commit checks                                                                       |
-| `vcs.write`              | medium | `Project::vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                                                               |
-| `build.read`             | low    | API 1.10 (`build_dependencies`), API 1.21 (`sdks`, `artifacts`): Maven / Gradle dependency graph, installed SDKs/toolchains, and Project Structure artifacts; trusted projects only                                    |
-| `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                                                           |
-| `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                           |
-| `events.input`           | medium | `action-performed` and `input-mode-changed` events                                                                                                                                                                     |
-| `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                                                         |
-| `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                                                    |
-| `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                                                                |
-| `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                                                                      |
-| `net:ask`                | medium | Ask the user at the first request to an HTTPS (or loopback) host that is not declared; one answer per host, revocable; API 1.5                                                                                         |
-| `net.http:<host>`        | medium | Unencrypted HTTP to that host; API 1.4, same wildcard rules as `net:`                                                                                                                                                  |
-| `net:setting:<key>`      | medium | API 1.18: the host of the plugin's `string` setting `<key>` over HTTPS (also loopback HTTP), approved when the user applies the value in Settings; bare host or URL                                                    |
-| `net.http:setting:<key>` | medium | API 1.18: the same setting's host over unencrypted HTTP, approved the same way                                                                                                                                         |
-| `ipc:<path>`             | high   | Local Unix sockets or Windows named pipes on the project machine; API 1.4                                                                                                                                              |
-| `secrets`                | medium | `{{secret:<name>}}` in request headers, `host::secret_is_set`, `secret_set`, `secret_delete`                                                                                                                           |
-| `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                                                              |
-| `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                                                       |
-| `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; API 1.21: `host::start_agent_task`, create an unsent task the user reviews and sends; trusted projects only |
-| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                   |
-| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                             |
+| Capability               | Risk   | Unlocks today                                                                                                                                                                                                                          |
+| ------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ide.commands`           | high   | Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing. API 1.4; declared own commands are exempt.                                                                     |
+| `database.sources`       | medium | API 1.4: manage only the plugin's own project database sources, write their secure credentials and request connection; trusted projects only.                                                                                          |
+| `project.read`           | low    | `Project::root`, `read_file`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations                                                                |
+| `project.write`          | high   | `Project::write_file` — creates and replaces text files inside the open projects, the settings and build scripts a trusted project runs included                                                                                       |
+| `fs.read:<path>`         | high   | `host::fs::read_file`, `read_bytes`, `stat`, `read_dir` — files outside the projects, under the grant's directory                                                                                                                      |
+| `fs.write:<path>`        | high   | `host::fs::write_file`, `write_bytes` — files under that path; doesn't imply reading                                                                                                                                                   |
+| `editor.read`            | low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                                                                                             |
+| `editor.write`           | medium | `TextEditor::apply_edits`                                                                                                                                                                                                              |
+| `vcs.read`               | low    | `Project::vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff` (new reads require trust), `host::pending_commit`, before-commit checks                                                                                       |
+| `vcs.write`              | medium | `Project::vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                                                                               |
+| `build.read`             | low    | API 1.10 (`build_dependencies`), API 1.21 (`sdks`, `artifacts`), API 1.23 (`maven_projects`, `maven_dependencies`): Maven / Gradle dependency graph, installed SDKs/toolchains, and Project Structure artifacts; trusted projects only |
+| `build.run`              | high   | API 1.23 (`reload_maven`, `run_maven`): reload Maven projects and run, debug, or save Maven goal configurations through the IDE's Maven runner; trusted projects only                                                                  |
+| `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                                                                           |
+| `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                                           |
+| `events.input`           | medium | `action-performed` and `input-mode-changed` events                                                                                                                                                                                     |
+| `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                                                                         |
+| `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                                                                    |
+| `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                                                                                |
+| `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                                                                                      |
+| `net:ask`                | medium | Ask the user at the first request to an HTTPS (or loopback) host that is not declared; one answer per host, revocable; API 1.5                                                                                                         |
+| `net.http:<host>`        | medium | Unencrypted HTTP to that host; API 1.4, same wildcard rules as `net:`                                                                                                                                                                  |
+| `net:setting:<key>`      | medium | API 1.18: the host of the plugin's `string` setting `<key>` over HTTPS (also loopback HTTP), approved when the user applies the value in Settings; bare host or URL                                                                    |
+| `net.http:setting:<key>` | medium | API 1.18: the same setting's host over unencrypted HTTP, approved the same way                                                                                                                                                         |
+| `ipc:<path>`             | high   | Local Unix sockets or Windows named pipes on the project machine; API 1.4                                                                                                                                                              |
+| `secrets`                | medium | `{{secret:<name>}}` in request headers, `host::secret_is_set`, `secret_set`, `secret_delete`                                                                                                                                           |
+| `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                                                                              |
+| `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                                                                       |
+| `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; API 1.21: `host::start_agent_task`, create an unsent task the user reviews and sends; trusted projects only                 |
+| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                                   |
+| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                                             |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -443,9 +429,23 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.23
+
+API 1.23.0 is in development on `main`. Use `engines.openidea = "^1.23"` and the
+matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
+
+- **Maven build models & runners (`build.read` / `build.run`).** `Project::maven_projects`
+  returns resolved modules, parent/aggregator relationships, declared plugins/mojos, and
+  sync state; `Project::maven_dependencies(pom)` returns the module dependency tree with
+  classifiers, types, optional flags, conflict winners, and local JAR sizes. Under the
+  high-risk `build.run` capability, `host::reload_maven` and `host::run_maven(&MavenRunRequest)`
+  trigger Maven reimport, run/debug goals, or save Maven goal configurations through the
+  IDE's Maven runner, and plugins can subscribe to `"build-synced"` (`EventKind::BuildSynced`)
+  to refresh after sync.
+
 ### API 1.22
 
-API 1.22.0 is in development on `main`. Use `engines.openidea = "^1.22"` and the
+API 1.22.0 shipped with OpenIDEA 0.1.59. Use `engines.openidea = "^1.22"` and the
 matching SDK. Plugins for 1.21 and earlier keep working. New in 1.22:
 
 - **Hidden commands.** `hidden = true` on a `[[contributes.commands]]` entry keeps
@@ -454,6 +454,14 @@ matching SDK. Plugins for 1.21 and earlier keep working. New in 1.22:
   and code-lens actions, console links, notification actions, status bar items,
   `[[contributes.menus]]`, `[[contributes.keymaps]]`, `prepareCommand` and
   `host::execute_command`. Use it for plumbing commands that need an argument.
+- **`host::pick_at(title, path, line, items)`** (`ui.pick-at`) is `pick` shown
+  as the IDE's native list popup at 0-based `line` of `path` when that file's
+  editor is visible in the calling window; elsewhere it falls back to the centred
+  `pick`. It takes the same `PickItem { key, label, description? }` list and
+  returns the chosen `key` (or `None` when dismissed), which the plugin handles
+  itself — no command declaration is needed. Same rules as `pick`: no capability,
+  the wait is outside the call's budget, and it fails with `invalid` outside a
+  window. An out-of-range line falls back to the centred `pick`.
 
 ### API 1.21
 
@@ -910,11 +918,6 @@ working. New in 1.4:
 - [MCP tools](#plugin-mcp-tools-api-14): manifest schemas, optional
   `mcp-provider` export, trust/confirmation rules and `mcp.stdio-command`.
 
-Small runnable API examples: [blame annotations](official/blame-annotations/),
-[container wrapper](official/container-runner/), [test runner](official/test-runner/)
-and [TODO finder](official/todo-finder/). These demonstrate extension points;
-see [official and community plugins](#81-official-and-community-plugins).
-
 `openidea-plugin new` writes this for you. `Cargo.toml`:
 
 ```toml
@@ -1055,7 +1058,7 @@ then run `openidea-plugin check`.
 | `host::confirm(title, body)`                                                                                   | `ui.confirm`                                 | OK / Cancel; `true` on OK. Same rules as `pick`.                                                                                                                                                                                                                                                                                                                                                                                            |
 | `host::locale()`                                                                                               | `ui.locale`                                  | The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`); no capability. See _Translations_.                                                                                                                                                                                                                                                                                                                                             |
 | `host::log(level, msg)`                                                                                        | `log`                                        | IDE log, tagged with the plugin id. `eprintln!` output is logged too and shown when the plugin crashes.                                                                                                                                                                                                                                                                                                                                     |
-| `Project::find_files(glob, limit)`                                                                             | `workspace.project.find-files`               | Project-relative glob (`**/*Mapper.xml`); honours `.gitignore`; at most `limit` paths.                                                                                                                                                                                                                                                                                                                                                      |
+| `Project::find_files(glob, limit)`                                                                             | `workspace.project.find-files`               | Project-relative glob (`**/*Mapper.xml`); honours `.gitignore`; at most `limit` paths. Stops before the call deadline and returns an error instead of trapping when cancelled or timed out.                                                                                                                                                                                                                                                 |
 | `Project::symbols(query, limit)`                                                                               | `workspace.symbols`                          | New in 1.3; `project.read`. Fuzzy in-memory search (no LSP): name, camelCase kind, container and UTF-16 location. Queries ≤ 256 UTF-8 bytes; limits capped at 1000. Snapshot notes below.                                                                                                                                                                                                                                                   |
 | `host::publish_diagnostics(path, items)`                                                                       | `diagnostics.publish`                        | Replaces this plugin's problems for the file (editor squiggles and the Problems view); an empty list clears them.                                                                                                                                                                                                                                                                                                                           |
 | `host::fetch(request)` → `{status, headers, body}`                                                             | `net.fetch`                                  | See _Network_.                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -2662,7 +2665,9 @@ changes evaluate it again. Hidden views are not rendered or activated.
 
 Tool-window views (`left`, `right` or `bottom`) with the same `group`
 **within one plugin** share a tool window, with
-tabs in manifest declaration order. The first declaration supplies the window's
+tabs in manifest declaration order. The tabs replace the tool-window title in
+the native header, using the same insets as built-in tabbed windows such as
+Commit; no extra tab strip is added above the view content. The first declaration supplies the window's
 title, icon, default location and `secondary`, even when that view is hidden; the window
 is absent when all its tabs are hidden. Group ids follow the same rules as
 view ids and are scoped to the declaring plugin. Tabs load on first selection
@@ -2954,11 +2959,11 @@ an opaque origin: no cookies or storage), never gets `window.openidea`, and
 the plugin's own page still has no network. Sites that refuse framing
 (`X-Frame-Options`, `frame-ancestors`) stay blank.
 
-`plugins/official/graphviz` is a complete example: a Vite + React page in
-`web-src/`, built into `web/` by `plugins/build.sh`, paired with code — the page renders (Graphviz compiled to WebAssembly) and
-sends what Graphviz reports to the plugin, which publishes it as problems. The built page is not
-checked in (it is tens of MB): run `plugins/build.sh official/graphviz`
-before installing the plugin from the repository.
+A page can be a Vite (or any bundler) project in `web-src/`, built into `web/`
+by `plugins/build.sh <plugin dir>`, paired with code: the page sends what it
+finds to the plugin, which can publish it as problems. Keep the built page out
+of version control (it can be tens of MB) and build it before installing the
+plugin from its folder.
 
 #### Editor panels
 
@@ -3451,8 +3456,6 @@ prepare = ["sh", "./devices/boot.sh", "${device.id}"]  # optional
   tasks and build-on-update runs don't use the device.
 - The choice is kept per project and provider.
 
-`plugins/official/android-devices` is a complete example.
-
 ### Java agents (API 1.10)
 
 A plugin that observes or instruments the user's application (request
@@ -3820,8 +3823,7 @@ values (no `url()`, `;`, braces); `//` and `/* */` comments are allowed. A
 manifest theme entry may add `editor-scheme = "themes/x.scheme.json"` (editor
 colours, merged over the theme). Pick a theme in Settings › Plugins › _Apply_.
 
-Start with `openidea-plugin new <dir> --template theme` (or a copy of
-[`official/harbor-night`](official/harbor-night)); the full guide, token
+Start with `openidea-plugin new <dir> --template theme`; the full guide, token
 reference and IntelliJ / VS Code porting tables are in
 [`plugins/themes.md`](themes.md).
 
@@ -3852,8 +3854,8 @@ Files match by exact name, then the longest extension (`a.test.ts` tries
 keep their built-in icons. Names are case-insensitive. Up to 5000 icons of at
 most 64 KiB each. Every SVG is sanitised on install: allow-listed elements and
 attributes only, no scripts, event handlers, external references, `url()` or
-entities. Apply a theme in Settings › Plugins; see
-[`official/material-icons`](official/material-icons) for a complete one.
+entities. Apply a theme in Settings › Plugins; `openidea-plugin new <dir>
+--template icon-theme` starts one.
 
 Optional fields:
 
@@ -3939,8 +3941,7 @@ enabled while no icon theme is.
 ## 6. Languages
 
 `languages/<id>.toml` files use the IDE's own language format; see any file in
-[`languages/`](../languages); [`official/solidity`](official/solidity) is a
-complete example.
+[`languages/`](../languages).
 
 Plugin languages join the IDE's language registry like built-in ones: file
 detection (`extensions`, `filenames`, `first-line`), comments, indentation,
@@ -4107,31 +4108,20 @@ index already has. `merge` takes the
 publishers, plugins and revocations of another index (downloads made absolute)
 in place of every publisher but `--keep`; `check` also takes a `.oiplugin`.
 
-### 8.1 Official and community plugins
+### 8.1 The plugin registry
 
 The IDE's default marketplace is `plugins-index.json` of the latest release.
-It lists two kinds of plugins:
+Its plugins (their authors' ids and keys) are developed in their authors'
+repositories and listed through the registry,
+[l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins).
+An author registers a publisher (an id prefix, its public key and the GitHub
+accounts that may change it) and adds each plugin version by pull request;
+the registry checks the package (digest, signature, `openidea-plugin check`)
+and publishes its index, which `plugins-index.yml` merges into the release's
+within the hour. Its README has the rules.
 
-- **Official** (`plugins/official/`, ids `openidea.*`): maintained in this
-  repository, built and signed by its release workflow, and kept working as
-  the API changes. New official plugins are proposed in an issue first; they
-  cover general needs or show how to use part of the API.
-- **Community** (their authors' ids and keys): developed in their authors'
-  repositories and listed through the registry,
-  [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins).
-  An author registers a publisher (an id prefix, its public key and the GitHub
-  accounts that may change it) and adds each plugin version by pull request;
-  the registry checks the package (digest, signature, `openidea-plugin check`)
-  and publishes its index, which `plugins-index.yml` merges into the release's
-  within the hour. Its README has the rules.
-
-The four `blame-annotations`, `container-runner`, `test-runner` and `todo-finder`
-packages are small API 1.4 examples, with native tests and checked-in components,
-rather than feature plugins. Their fake executables and protocols are for adapting
-the examples to a real tool.
-
-Pull requests that add a plugin to this repository are for official plugins.
-A plugin that needs a new extension point of the IDE itself (a new
+This repository holds no plugins of its own, only the plugin API, its SDK and
+the host. A plugin that needs a new extension point of the IDE itself (a new
 `contributes.<point>` kind) brings the extension point here, as its own pull
 request, and the plugin to the registry. An extension point between plugins
 needs none of that: the plugin declares it in `[[extension-points]]` and the
@@ -4141,13 +4131,13 @@ plugins that extend it depend on it
 ## 9. Testing the host
 
 The host's integration tests (`crates/ide-host/tests/plugins.rs`) load the
-checked-in components of the official plugins and of the test fixtures
+checked-in components of the test fixtures
 (`crates/ide-plugin/tests/fixtures/`).
 Rebuild them after changing a plugin, the SDK or the WIT files:
 
 ```sh
 plugins/build.sh                         # all of them
-plugins/build.sh official/solidity       # one
+plugins/build.sh crates/ide-plugin/tests/fixtures/hello  # one
 plugins/build.sh --check                 # what CI runs: nothing stale, everything builds
 cargo test -p ide-host --test plugins
 ```
@@ -4231,8 +4221,7 @@ A new host function touches:
 | The API table above                                       | review                                         |
 
 Then run `plugins/build.sh`; CI's `plugins` job runs `plugins/build.sh --check`
-plus fmt, clippy (host and wasm) and the tests of the SDK, the official
-plugins and the fixtures.
+plus fmt, clippy (host and wasm) and the tests of the SDK and the fixtures.
 
 ### File selection (API 1.16)
 
@@ -4387,7 +4376,7 @@ working directory and run target.
 
 This enables **Rerun Failed Tests** and the test tree's **Run** / **Debug** entries.
 Calls use the test parser's bounded background budget and run on the plugin's
-host, including remote projects. See `official/test-runner` for an example.
+host, including remote projects.
 This export is added to the existing interface while 1.4 is unreleased; released
 export interfaces remain frozen under the rules above.
 

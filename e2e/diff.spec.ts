@@ -7,6 +7,7 @@
 import { rmSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Page } from "@playwright/test";
+import type { EditorView } from "@codemirror/view";
 import { gitHunks, readSides, tempDiffRepo } from "./diffRepo";
 import { expect, test } from "./fixtures";
 
@@ -78,7 +79,10 @@ async function rendered(page: Page): Promise<{ a: Side; b: Side; deletedChunks: 
   return page
     .locator(".cm-mergeView, .cm-editor.cm-merge-b")
     .first()
-    .evaluate((el) => {
+    .evaluate(async (el) => {
+      // Word highlights are drawn as a layer; read their pieces from the view that draws them.
+      const cm = "/src/features/vcs/cm.ts";
+      const { diffWordPieces } = await import(/* @vite-ignore */ cm);
       const root = el.closest("[role=region]") ?? el;
       const kind = (e: Element, prefix: string) =>
         (e.className.match(new RegExp(`${prefix}-(modified|inserted|deleted)`))?.[1] ?? null) as Kind | null;
@@ -87,12 +91,15 @@ async function rendered(page: Page): Promise<{ a: Side; b: Side; deletedChunks: 
         const lines = [...(ed?.querySelectorAll(".cm-content > .cm-line") ?? [])]
           .map((l) => kind(l, "cm-diffLine"))
           .filter((k): k is Kind => !!k);
-        const words = [...(ed?.querySelectorAll(".cm-diffWord") ?? [])].map(
-          (w) => [w.textContent ?? "", kind(w, "cm-diffWord")!] as [string, Kind],
-        );
+        const view = (ed?.querySelector(".cm-content") as { cmTile?: { view: EditorView } } | null)?.cmTile?.view;
+        const words = view
+          ? (diffWordPieces(view) as { from: number; to: number; kind: Kind }[]).map(
+              (p) => [view.state.sliceDoc(p.from, p.to), p.kind] as [string, Kind],
+            )
+          : [];
         return { lines, words };
       };
-      return { a: side("a"), b: side("b"), deletedChunks: root.querySelectorAll(".cm-deletedChunk").length };
+      return { a: side("a"), b: side("b"), deletedChunks: root.querySelectorAll(".cm-diffChunkRows-deleted").length };
     });
 }
 
@@ -248,7 +255,7 @@ test.describe("small cases (side-by-side, Highlight words)", () => {
         return range.getBoundingClientRect().left;
       };
       return {
-        deleted: textLeft(document.querySelector(".cm-deletedChunk .cm-deletedLine")),
+        deleted: textLeft(document.querySelector(".cm-diffChunkRows-deleted > .cm-diffChunkRow")),
         inserted: textLeft(document.querySelector(".cm-line.cm-diffLine-inserted")),
       };
     });
@@ -459,7 +466,7 @@ test.describe("soft wrapping", () => {
         await expect
           .poll(() =>
             right
-              .locator(".cm-deletedLine")
+              .locator(".cm-diffChunkRows-deleted > .cm-diffChunkRow")
               .first()
               .evaluate((line) => line.getBoundingClientRect().height),
           )

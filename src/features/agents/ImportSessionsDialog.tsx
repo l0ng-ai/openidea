@@ -16,8 +16,6 @@ import {
 } from "./store";
 import styles from "./Agents.module.css";
 
-/** At most this many matching sessions are shown at once, newest first. */
-const LISTED_MAX = 50;
 const ROW = 24;
 
 interface Row {
@@ -98,8 +96,8 @@ function ImportSessionsDialog() {
           r.sessionId.toLowerCase().includes(q),
       );
   }, [external, importing, query, root]);
-  const rows = useMemo(() => matched.slice(0, LISTED_MAX), [matched]);
-  const view = frozen ?? rows;
+  // Every match is listed: the list is virtual, so a long history costs only the rows on screen.
+  const view = frozen ?? matched;
 
   // The lead is drawn as selected: keep it on a selected row the list still shows, else on none.
   let lead = view.findIndex((r) => r.key === sel.leadKey);
@@ -208,10 +206,6 @@ function ImportSessionsDialog() {
           ) : shown && forkByDefault ? (
             <span className={styles.chooserHint}>
               <T>Another app has this session open. Fork copies it so both can continue.</T>
-            </span>
-          ) : shown && matched.length > LISTED_MAX ? (
-            <span className={styles.chooserHint}>
-              <T>Only the 50 most recent sessions are shown.</T>
             </span>
           ) : null}
         </span>

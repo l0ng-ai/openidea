@@ -113,6 +113,29 @@ describe("scanJvmTargets (Java)", () => {
     ]);
   });
 
+  it("recognizes test targets named with non-ASCII (Chinese) identifiers", () => {
+    const src = [
+      "package a.b;", // 0
+      "import org.junit.jupiter.api.Test;",
+      "public class GutterTest {", // 2
+      "  @Test public void 蚂蚁拉取订单测试() {}", // 3
+      "  @Test public void test报价() {}", // 4
+      "  @Test public void englishMethodName() {}", // 5
+      "}",
+      "class 出票联盟测试 {", // 7
+      "  @Test public void englishMethodName() {}", // 8
+      "}",
+    ].join("\n");
+    expect(pick(src, "src/test/java/a/b/GutterTest.java")).toEqual([
+      [2, "suite", "a.b.GutterTest", null, false],
+      [3, "test", "a.b.GutterTest", "蚂蚁拉取订单测试", false],
+      [4, "test", "a.b.GutterTest", "test报价", false],
+      [5, "test", "a.b.GutterTest", "englishMethodName", false],
+      [7, "suite", "a.b.出票联盟测试", null, false],
+      [8, "test", "a.b.出票联盟测试", "englishMethodName", false],
+    ]);
+  });
+
   it("treats the public void methods of a TestNG class-level @Test as tests", () => {
     const src = [
       "package a.b;", // 0
@@ -425,6 +448,12 @@ describe("java command lines", () => {
     });
     expect(parseJavaArgs(["-cp", "lib/*", "a.Main"]).explicitClasspath).toBe("lib/*");
     expect(parseJavaArgs(["-Dx=1"]).mainClass).toBeNull();
+    // An argument file is expanded among the VM options, before the main class (#8815).
+    expect(parseJavaArgs(["@C:\\opts.vmoptions", "-cp", "${classpath}", "a.Main"])).toMatchObject({
+      vmArgs: ["@C:\\opts.vmoptions"],
+      mainClass: "a.Main",
+      classpath: "runtime",
+    });
   });
 
   it("substitutes the classpath and the project JDK", () => {
@@ -499,7 +528,8 @@ describe("debugging build tool configurations", () => {
 
   it("debugs the Test tasks Gradle reported, whatever their name", () => {
     const functional = cfg({ id: "ft", kind: "gradle", args: [":app:functionalTest"] });
-    expect(jdwpLaunch(functional)).toBeNull();
+    // Not yet known as a Test task: every forked JVM gets the agent through an init script.
+    expect(jdwpLaunch(functional)!.args).toEqual([":app:functionalTest"]);
     useBuildModel.setState({
       model: {
         maven: null,
@@ -642,7 +672,14 @@ describe("debugging build tool configurations", () => {
     for (const kind of ["application", "spring-boot"])
       expect(jdwpLaunch(cfg({ id: "a", kind, command: "java", debugAdapter: "java-debug" }))).toBeNull();
     expect(jdwpLaunch(cfg({ id: "s", kind: "shell", command: "./run.sh", debugAdapter: "debugpy" }))).toBeNull();
-    expect(jdwpLaunch(cfg({ id: "g", kind: "gradle", args: ["build"], debugAdapter: "java-debug" }))).toBeNull();
+  });
+
+  it("debugs any Gradle task: the forked JVMs get the agent when the launch starts", () => {
+    const build = cfg({ id: "g", kind: "gradle", args: ["build"], debugAdapter: "java-debug" });
+    expect(jdwpLaunch(build)!.args).toEqual(["build"]);
+    // A run target has no local init script: a JavaExec task takes `--debug-jvm`.
+    const remote = { ...build, target: "docker" } as unknown as RunConfig;
+    expect(jdwpLaunch(remote)!.args).toEqual(["build", "--debug-jvm"]);
   });
 });
 

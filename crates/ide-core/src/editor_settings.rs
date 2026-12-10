@@ -206,6 +206,7 @@ pub enum ImportsOnPaste {
 #[serde(default, rename_all = "camelCase")]
 pub struct FoldingSettings {
     pub show_outline: bool,
+    pub show_bottom_arrows: bool,
     pub outline_visibility: FoldingOutlineVisibility,
     pub file_header: bool,
     pub imports: bool,
@@ -217,6 +218,7 @@ impl Default for FoldingSettings {
     fn default() -> Self {
         Self {
             show_outline: true,
+            show_bottom_arrows: true,
             outline_visibility: FoldingOutlineVisibility::Hover,
             file_header: true,
             imports: true,
@@ -706,6 +708,7 @@ mod folding_tests {
     fn folding_outline_defaults_to_hover_for_existing_settings() {
         let settings: FoldingSettings = serde_json::from_str(r#"{"showOutline":false}"#).unwrap();
         assert!(!settings.show_outline);
+        assert!(settings.show_bottom_arrows);
         assert_eq!(settings.outline_visibility, FoldingOutlineVisibility::Hover);
     }
 

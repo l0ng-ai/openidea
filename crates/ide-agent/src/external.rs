@@ -4,8 +4,11 @@
 //! Only the native providers keep transcripts on disk in a readable form: Claude Code
 //! (`<config>/projects/*/<id>.jsonl`, see `native::claude::history`), Codex
 //! (`<home>/.codex/sessions/**`, rollout files with a `session_meta` line, named in
-//! `<home>/.codex/session_index.jsonl`), and Copilot
-//! (`<config>/session-state/<id>/workspace.yaml` plus `events.jsonl`).
+//! `<home>/.codex/session_index.jsonl`), Copilot
+//! (`<config>/session-state/<id>/workspace.yaml` plus `events.jsonl`), and Jcode
+//! (`<home>/.jcode/sessions/session_*.json`, primarily indexed in
+//! `<home>/.jcode/session-metadata-v1.sqlite3`; sessions missing from the index fall
+//! back to streaming their snapshot).
 
 use super::native::claude::history;
 use serde::Serialize;
@@ -258,6 +261,261 @@ fn is_yaml_block_header(raw: &str) -> bool {
     matches!(chars.next(), Some('|' | '>')) && chars.all(|c| matches!(c, '-' | '+') || c.is_ascii_digit())
 }
 
+/// Header fields of one Jcode session file: `(id, title, custom_title, working_dir)`. Real
+/// snapshots put `working_dir` after `messages`, an array that can be tens of megabytes, so
+/// the whole object is streamed through serde and only the wanted string fields are kept;
+/// everything else (above all `messages`) is skipped without being materialized.
+type JcodeHeader = (String, Option<String>, Option<String>, Option<String>);
+
+struct JcodeHeaderVisitor;
+
+impl<'de> serde::de::Visitor<'de> for JcodeHeaderVisitor {
+    type Value = JcodeHeader;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a jcode session snapshot object")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        use serde::de::IgnoredAny;
+        let (mut id, mut title, mut custom_title, mut working_dir) = (None, None, None, None);
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "id" => id = map.next_value()?,
+                "title" => title = map.next_value()?,
+                "custom_title" => custom_title = map.next_value()?,
+                "working_dir" => working_dir = map.next_value()?,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok((id.unwrap_or_default(), title, custom_title, working_dir))
+    }
+}
+
+fn jcode_header(path: &Path) -> Option<JcodeHeader> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
+    use serde::Deserializer as _;
+    de.deserialize_map(JcodeHeaderVisitor).ok()
+}
+
+/// The first user prompt in a Jcode session file, used when the session has no title. Like
+/// [`jcode_header`], only the first bytes are read: the first prompt is at the start of `messages`.
+fn jcode_first_prompt(path: &Path) -> Option<String> {
+    const PEEK: usize = 128 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; PEEK];
+    let n = std::io::Read::read(&mut file, &mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf[..n]);
+    let start = text.find("\"messages\"")? + "\"messages\"".len();
+    let after = text[start..].trim_start().strip_prefix(':')?;
+    let rest = match after.strip_prefix('[') {
+        Some(rest) => rest,
+        None => after.strip_prefix('{')?,
+    };
+    let open = rest.find('{')?;
+    let bytes = rest.as_bytes();
+    let (mut depth, mut in_str, mut escaped, mut end) = (0i32, false, false, None);
+    for (i, &b) in bytes[open..].iter().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if in_str {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(open + i + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let message: serde_json::Value = serde_json::from_str(&rest[open..end?]).ok()?;
+    if message.get("role").and_then(serde_json::Value::as_str) != Some("user") {
+        return None;
+    }
+    let blocks = message.get("content").and_then(serde_json::Value::as_array)?;
+    let text = blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(serde_json::Value::as_str) == Some("text"))
+        .filter_map(|b| b.get("text").and_then(serde_json::Value::as_str))
+        .find(|t| !t.trim().is_empty())?;
+    let text = text.trim();
+    // jcode injects a `<system-reminder>` block into the first user turn; a prompt after it is nicer.
+    let shown = text
+        .strip_prefix("<system-reminder>")
+        .and_then(|rest| rest.split_once("</system-reminder>"))
+        .map(|(_, after)| after.trim())
+        .filter(|t| !t.is_empty())
+        .unwrap_or(text);
+    Some(short(shown))
+}
+
+/// One row of Jcode's `session-metadata-v1.sqlite3` index.
+type JcodeIndexRow = (String, Option<String>, Option<String>, Option<String>, Option<String>, f64, bool);
+
+/// Rows of the `recent_sessions` table, newest first. Read through a read-only connection
+/// like [`read_vscode_chat_rows`]. Newer Jcode builds add `is_debug`; an older schema falls
+/// back to a query without it.
+async fn read_jcode_index_rows(path: &Path) -> Vec<JcodeIndexRow> {
+    use sqlx::{Connection, Row};
+    const FULL_QUERY: &str = "\
+        SELECT session_id, working_dir, custom_title, todo_title, generated_title, \
+               COALESCE(last_active_at_ms, updated_at_ms), is_debug \
+        FROM recent_sessions \
+        ORDER BY COALESCE(last_active_at_ms, updated_at_ms) DESC";
+    const FALLBACK_QUERY: &str = "\
+        SELECT session_id, working_dir, custom_title, todo_title, generated_title, \
+               COALESCE(last_active_at_ms, updated_at_ms), 0 \
+        FROM recent_sessions \
+        ORDER BY COALESCE(last_active_at_ms, updated_at_ms) DESC";
+
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(std::time::Duration::from_millis(200));
+    let Ok(mut conn) = sqlx::SqliteConnection::connect_with(&options).await else { return Vec::new() };
+    let rows = match sqlx::query(FULL_QUERY).fetch_all(&mut conn).await {
+        Ok(rows) => rows,
+        Err(_) => sqlx::query(FALLBACK_QUERY).fetch_all(&mut conn).await.unwrap_or_default(),
+    };
+    let _ = conn.close().await;
+    rows.iter()
+        .map(|row| {
+            let string = |i: usize| row.try_get::<Option<String>, _>(i).ok().flatten();
+            let updated = row.try_get::<Option<i64>, _>(5).ok().flatten().unwrap_or_default() as f64;
+            let is_debug = row.try_get::<bool, usize>(6).unwrap_or(false);
+            (
+                row.try_get::<String, _>(0).unwrap_or_default(),
+                string(1),
+                string(2),
+                string(3),
+                string(4),
+                updated,
+                is_debug,
+            )
+        })
+        .collect()
+}
+
+/// Title of an index row, in Jcode's own precedence: custom, todo, then generated (non-empty).
+fn jcode_index_title(custom: Option<&str>, todo: Option<&str>, generated: Option<&str>) -> Option<String> {
+    custom.or(todo).or(generated).and_then(|t| if t.trim().is_empty() { None } else { Some(short(t)) })
+}
+
+/// Jcode sessions of the project at `root`: `session_*.json` under `<home>/.jcode/sessions`,
+/// primarily from the `session-metadata-v1.sqlite3` index Jcode keeps beside every save.
+/// Sessions missing from the index (older installs) or missing fields fall back to streaming
+/// their snapshot header. `busy-*`, `coord` and `edit-stats` files are store state, not sessions.
+pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
+    let dir = jcode_home.join("sessions");
+    let mut out = Vec::new();
+    let mut indexed: HashMap<String, ()> = HashMap::new();
+    // Callers are sync and may run on a runtime thread or none: a private runtime on its own
+    // thread works from either without blocking a runtime worker.
+    let index_rows: Vec<JcodeIndexRow> = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                    return Vec::new();
+                };
+                rt.block_on(read_jcode_index_rows(&jcode_home.join("session-metadata-v1.sqlite3")))
+            })
+            .join()
+            .unwrap_or_default()
+    });
+    for (session_id, working_dir, custom_title, todo_title, generated_title, updated_ms, is_debug) in index_rows {
+        if is_debug || !session_id.starts_with("session_") || indexed.insert(session_id.clone(), ()).is_some() {
+            continue;
+        }
+        let path = dir.join(format!("{session_id}.json"));
+        if !path.is_file() {
+            continue;
+        }
+        // Rows without a working dir are resolved from the snapshot; the file decides membership.
+        let mut header = None;
+        let cwd = match working_dir {
+            Some(dir) if in_project(Some(&dir), root) => Some(dir),
+            _ => {
+                let Some(h) = jcode_header(&path) else { continue };
+                let Some(cwd) = h.3.clone().filter(|c| in_project(Some(c), root)) else { continue };
+                header = Some(h);
+                Some(cwd)
+            }
+        };
+        let title = jcode_index_title(custom_title.as_deref(), todo_title.as_deref(), generated_title.as_deref())
+            .or_else(|| {
+                let (id, file_title, file_custom, _) = header.clone().or_else(|| jcode_header(&path))?;
+                file_custom
+                    .map(|t| short(&t))
+                    .or_else(|| file_title.map(|t| short(&t)))
+                    .or_else(|| jcode_first_prompt(&path))
+                    .or_else(|| Some(format!("Jcode session {}", &id[..id.len().min(8)])))
+            })
+            .unwrap_or_else(|| format!("Jcode session {}", &session_id[..session_id.len().min(8)]));
+        out.push(ExternalSession {
+            provider: "jcode".to_owned(),
+            session_id,
+            title,
+            cwd,
+            updated_ms: if updated_ms > 0.0 { updated_ms } else { mtime(&path) },
+            in_use: false,
+        });
+    }
+    // Files not in the index (older installs): streamed once each; `messages` is skipped
+    // without being materialized, but the whole file passes through the reader.
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with("session_") || !name.ends_with(".json") {
+            continue;
+        }
+        let stem = name.trim_end_matches(".json");
+        if indexed.contains_key(stem) {
+            continue;
+        }
+        let Some((id, title, custom_title, cwd)) = jcode_header(&path) else { continue };
+        if id.is_empty() {
+            continue;
+        }
+        if !in_project(cwd.as_deref(), root) {
+            continue;
+        }
+        let title = custom_title
+            .map(|t| short(&t))
+            .or_else(|| title.map(|t| short(&t)))
+            .or_else(|| jcode_first_prompt(&path))
+            .unwrap_or_else(|| format!("Jcode session {}", &id[..id.len().min(8)]));
+        indexed.insert(stem.to_owned(), ());
+        out.push(ExternalSession {
+            provider: "jcode".to_owned(),
+            session_id: id,
+            title,
+            cwd,
+            updated_ms: mtime(&path),
+            in_use: false,
+        });
+    }
+    out
+}
+
 /// Unquotes a single-line YAML scalar value from Copilot's `workspace.yaml`.
 fn parse_yaml_inline_value(raw: &str) -> String {
     if raw.starts_with('"') {
@@ -486,6 +744,52 @@ fn copilot_session_in_use(dir: &Path) -> bool {
     })
 }
 
+/// Whether `id` can be joined onto a directory: the CLIs' session ids are UUIDs, so a path
+/// separator or a dot never belongs in one.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// What Claude Code keeps of session `id`: its transcript and the folder beside it (subagents,
+/// tool results).
+pub fn claude_session_files(config_dir: &Path, cwd: &Path, id: &str) -> Vec<PathBuf> {
+    if !plain_id(id) {
+        return Vec::new();
+    }
+    let projects = config_dir.join("projects");
+    let direct = projects.join(history::escape(cwd)).join(format!("{id}.jsonl"));
+    // Long paths are shortened in the folder name; the session id is unique anyway.
+    let transcript = std::iter::once(direct)
+        .chain(
+            std::fs::read_dir(&projects).into_iter().flatten().flatten().map(|d| d.path().join(format!("{id}.jsonl"))),
+        )
+        .find(|p| p.is_file());
+    let Some(transcript) = transcript else { return Vec::new() };
+    let folder = transcript.with_file_name(id);
+    std::iter::once(transcript).chain(folder.is_dir().then_some(folder)).collect()
+}
+
+/// Codex's rollout of thread `id`: `<home>/.codex/sessions/**/rollout-<time>-<id>.jsonl`.
+pub fn codex_session_files(codex_home: &Path, id: &str) -> Vec<PathBuf> {
+    if !plain_id(id) {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    rollout_files(&codex_home.join("sessions"), 4, &mut files);
+    let suffix = format!("-{id}.jsonl");
+    files.retain(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)));
+    files
+}
+
+/// Copilot's state folder of session `id`: `<config>/session-state/<id>`.
+pub fn copilot_session_files(copilot_home: &Path, id: &str) -> Vec<PathBuf> {
+    if !plain_id(id) {
+        return Vec::new();
+    }
+    let dir = copilot_home.join("session-state").join(id);
+    if dir.is_dir() { vec![dir] } else { Vec::new() }
+}
+
 /// Copilot sessions of the project at `root`: `<config>/session-state/<id>`, titled by VS Code's
 /// Agent Host summary/rename (when started from VS Code), their recorded CLI name, or first prompt.
 /// Directories without an event log are unfinished sessions and are not listed.
@@ -628,12 +932,169 @@ mod tests {
         assert_eq!(codex_sessions(tmp.path(), Path::new("/work"))[0].title, "Add parser tests");
     }
 
+    /// Writes a Jcode snapshot in the real key order: `messages` early, `working_dir` after
+    /// it (tens of megabytes on real machines), so header fields are only reachable by
+    /// streaming past the array. `json!` sorts keys, so the shape is built by hand.
+    fn jcode_snapshot(
+        sessions_dir: &Path,
+        id: &str,
+        cwd: &str,
+        title: Option<&str>,
+        custom_title: Option<&str>,
+        filler: usize,
+    ) {
+        let filler_text = "x".repeat(filler);
+        let field = |v: Option<&str>| match v {
+            Some(v) => format!("\"{}\"", v.replace('\\', "\\\\")),
+            None => "null".to_owned(),
+        };
+        let content = format!(
+            "{{\"id\":\"{id}\",\"parent_id\":null,\"title\":{title},\
+             \"messages\":[{{\"id\":\"m1\",\"role\":\"user\",\
+             \"content\":[{{\"type\":\"text\",\"text\":\"{filler_text}\"}}]}}],\
+             \"working_dir\":\"{cwd_escaped}\",\"custom_title\":{custom},\
+             \"saved\":true}}",
+            title = field(title),
+            custom = field(custom_title),
+            cwd_escaped = cwd.replace('\\', "\\\\"),
+            filler_text = filler_text,
+        );
+        std::fs::create_dir_all(sessions_dir).unwrap();
+        std::fs::write(sessions_dir.join(format!("{id}.json")), content).unwrap();
+    }
+
+    #[test]
+    fn lists_jcode_sessions_with_titles_and_fallbacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions_dir = tmp.path().join("sessions");
+        let project = tmp.path().join("work/app");
+        std::fs::create_dir_all(&project).unwrap();
+        let cwd = project.to_string_lossy().into_owned();
+        // Titled session.
+        jcode_snapshot(&sessions_dir, "session_one", &cwd, None, Some("My custom name"), 20_000);
+        // Untitled session falls back to its first prompt.
+        let cwd_escaped = cwd.replace('\\', "\\\\");
+        std::fs::write(
+            sessions_dir.join("session_two.json"),
+            format!(
+                "{{\"id\":\"session_two\",\"messages\":[{{\"id\":\"m1\",\"role\":\"user\",\
+                 \"content\":[{{\"type\":\"text\",\
+                 \"text\":\"<system-reminder>context</system-reminder>fix the parser\"}}]}}],\
+                 \"working_dir\":\"{cwd_escaped}\",\"custom_title\":null,\"saved\":true}}"
+            ),
+        )
+        .unwrap();
+        // No prompt either: the id becomes the title.
+        std::fs::write(
+            sessions_dir.join("session_three.json"),
+            format!(
+                "{{\"id\":\"session_three\",\"messages\":[],\
+                 \"working_dir\":\"{cwd_escaped}\",\"custom_title\":null,\"saved\":true}}"
+            ),
+        )
+        .unwrap();
+        // Store state, not sessions.
+        std::fs::write(sessions_dir.join("busy-worker.json"), "{}").unwrap();
+        std::fs::write(sessions_dir.join("coord.json"), "{}").unwrap();
+        std::fs::create_dir_all(sessions_dir.join("edit-stats")).unwrap();
+        // Another project's session.
+        jcode_snapshot(&sessions_dir, "session_other", "/elsewhere", None, None, 20_000);
+        // The generated `title` field still names a session without a custom one.
+        jcode_snapshot(&sessions_dir, "session_four", &cwd, Some("Generated title"), None, 20_000);
+
+        let sessions = jcode_sessions(tmp.path(), &project);
+        let mut by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+        assert_eq!(by_id.len(), 4, "titled, prompt-fallback, id-fallback and generated-title sessions");
+        let titled = by_id.remove("session_one").unwrap();
+        assert_eq!((titled.provider.as_str(), titled.title.as_str()), ("jcode", "My custom name"));
+        assert_eq!(titled.cwd.as_deref(), Some(project.to_string_lossy().as_ref()));
+        assert!(titled.updated_ms > 0.0);
+        assert_eq!(by_id.remove("session_two").unwrap().title, "fix the parser");
+        assert_eq!(by_id.remove("session_three").unwrap().title, "Jcode session session_");
+        assert_eq!(by_id.remove("session_four").unwrap().title, "Generated title");
+    }
+
+    #[test]
+    fn jcode_header_streams_fields_after_messages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions_dir = tmp.path().join("sessions");
+        let project = tmp.path().join("work/app");
+        std::fs::create_dir_all(&project).unwrap();
+        // A multi-megabyte `messages` array ahead of `working_dir`: the header must still
+        // stream through it without materializing the array.
+        jcode_snapshot(&sessions_dir, "session_big", &project.to_string_lossy(), None, None, 3_000_000);
+        let sessions = jcode_sessions(tmp.path(), &project);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "session_big");
+        assert_eq!(sessions[0].title, "Jcode session session_");
+    }
+
+    #[test]
+    fn jcode_index_is_the_primary_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions_dir = tmp.path().join("sessions");
+        let project = tmp.path().join("work/app");
+        std::fs::create_dir_all(&project).unwrap();
+        let cwd = project.to_string_lossy().into_owned();
+        // Row 1 matches the project with a full title; its file exists.
+        jcode_snapshot(&sessions_dir, "session_indexed", &cwd, None, None, 20_000);
+        // Row 2 belongs to another project. Row 3 matches but its file is missing.
+        jcode_snapshot(&sessions_dir, "session_elsewhere", "/elsewhere", None, None, 20_000);
+        exec_sqlite(
+            &tmp.path().join("session-metadata-v1.sqlite3"),
+            "CREATE TABLE recent_sessions (session_id TEXT PRIMARY KEY, working_dir TEXT, \
+             generated_title TEXT, custom_title TEXT, todo_title TEXT, \
+             updated_at_ms INTEGER NOT NULL, last_active_at_ms INTEGER, saved INTEGER NOT NULL DEFAULT 0, \
+             save_label TEXT, is_debug INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO recent_sessions VALUES ('session_indexed', '<cwd>', null, 'Custom title', 'Todo title', 500, 900, 1, null, 0);
+             INSERT INTO recent_sessions VALUES ('session_elsewhere', '/elsewhere', 'Else', null, null, 400, null, 1, null, 0);
+             INSERT INTO recent_sessions VALUES ('session_missing', '<cwd>', 'Gone', null, null, 600, null, 1, null, 0);"
+                .replace("<cwd>", &cwd)
+                .leak() as &'static str,
+        );
+
+        let sessions = jcode_sessions(tmp.path(), &project);
+        let by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+        let indexed = by_id.get("session_indexed").expect("indexed session is listed");
+        assert_eq!(indexed.title, "Custom title");
+        assert_eq!(indexed.cwd.as_deref(), Some(cwd.as_str()));
+        assert_eq!(indexed.updated_ms, 900.0);
+        assert!(!by_id.contains_key("session_elsewhere"), "other project stays out");
+        assert!(!by_id.contains_key("session_missing"), "row without a file is skipped");
+        assert!(!by_id.contains_key("session_elsewhere"));
+    }
+
+    #[test]
+    fn jcode_index_rows_without_working_dir_are_resolved_from_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions_dir = tmp.path().join("sessions");
+        let project = tmp.path().join("work/app");
+        std::fs::create_dir_all(&project).unwrap();
+        let cwd = project.to_string_lossy().into_owned();
+        // Both files stream their own `working_dir` after a messages array.
+        jcode_snapshot(&sessions_dir, "session_null_here", &cwd, None, None, 20_000);
+        jcode_snapshot(&sessions_dir, "session_null_away", "/elsewhere", None, None, 20_000);
+        exec_sqlite(
+            &tmp.path().join("session-metadata-v1.sqlite3"),
+            "CREATE TABLE recent_sessions (session_id TEXT PRIMARY KEY, working_dir TEXT, \
+             generated_title TEXT, custom_title TEXT, todo_title TEXT, \
+             updated_at_ms INTEGER NOT NULL, last_active_at_ms INTEGER, saved INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO recent_sessions VALUES ('session_null_here', null, null, null, null, 500, null, 1);
+             INSERT INTO recent_sessions VALUES ('session_null_away', null, null, null, null, 400, null, 1);",
+        );
+
+        let sessions = jcode_sessions(tmp.path(), &project);
+        let ids: Vec<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, ["session_null_here"], "only the file that names this project is kept");
+    }
+
     #[test]
     fn missing_directories_list_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(claude_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
         assert!(codex_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
         assert!(copilot_sessions(&tmp.path().join("nope"), None, Path::new("/work")).is_empty());
+        assert!(jcode_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
     }
 
     fn exec_sqlite(path: &Path, sql: &'static str) {

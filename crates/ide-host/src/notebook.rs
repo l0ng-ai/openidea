@@ -279,6 +279,25 @@ impl NotebookService {
         Ok(())
     }
 
+    /// Takes a notebook another program changed on disk, as an editor reloads a file without
+    /// unsaved changes: only while nothing here is unsaved, running or in a lifecycle
+    /// transition, and without touching its kernel. `None` when there was nothing to take.
+    pub fn reload_external(&self, id: &str) -> IdeResult<Option<NotebookSnapshot>> {
+        let document = self.resolve(id)?;
+        let mut state = document.state.lock();
+        if state.closed
+            || state.transitioning
+            || state.active.is_some()
+            || state.document.is_dirty()
+            || !state.document.changed_on_disk()
+        {
+            return Ok(None);
+        }
+        let snapshot = state.document.reload()?;
+        self.changed(&document.path, &snapshot);
+        Ok(Some(snapshot))
+    }
+
     pub async fn reload(&self, id: &str, restart: bool) -> IdeResult<NotebookSnapshot> {
         let document = self.resolve(id)?;
         let _control = document.control.lock().await;
@@ -939,6 +958,51 @@ mod tests {
             if error.kind == ErrorKind::NotFound));
         drop(admission);
         service.shutdown().await;
+    }
+
+    #[test]
+    fn a_change_on_disk_reloads_only_a_notebook_without_unsaved_changes() {
+        let (dir, service, initial) = fixture();
+        let path = dir.path().join("session.ipynb");
+        // Nothing changed on disk, or only this notebook's own save: nothing to take.
+        assert!(service.reload_external(&initial.id).unwrap().is_none());
+        let external = |source: &str| {
+            std::fs::write(
+                &path,
+                serde_json::to_vec(&json!({
+                    "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+                    "cells": [
+                        {"id":"first","cell_type":"code","metadata":{},"source":source,"outputs":[
+                            {"output_type":"stream","name":"stdout","text":"ran elsewhere\n"}
+                        ],"execution_count":1},
+                    ]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        external("x = 2");
+        let reloaded = service.reload_external(&initial.id).unwrap().expect("taken from disk");
+        assert_eq!(reloaded.id, initial.id);
+        assert!(reloaded.version > initial.version);
+        assert_eq!(reloaded.cells.len(), 1);
+        assert_eq!(reloaded.cells[0].source, "x = 2");
+        assert_eq!(reloaded.cells[0].execution_count, Some(1));
+        assert!(!reloaded.dirty);
+        assert!(service.reload_external(&initial.id).unwrap().is_none());
+
+        // Unsaved changes here win: the change on disk is left for Save to report.
+        let edited = service
+            .edit(
+                &reloaded.id,
+                reloaded.version,
+                NotebookEdit::SetSource { cell: "first".into(), source: "mine".into() },
+            )
+            .unwrap();
+        external("x = 3");
+        assert!(service.reload_external(&initial.id).unwrap().is_none());
+        assert_eq!(service.get(&initial.id).unwrap().cells[0].source, "mine");
+        assert_eq!(service.get(&initial.id).unwrap().version, edited.version);
     }
 
     #[test]

@@ -3,6 +3,9 @@
  * hierarchy + the supertypes' document symbols), minus the ones the type
  * itself or a nearer supertype declares.
  */
+import { javaLanguage } from "@codemirror/lang-java";
+import type { Text } from "@codemirror/state";
+import { baseName, outlineSignature } from "@/editor/navigation/structureNav";
 import type { HierarchyItem, OutlineItem, Pos } from "@/platform/ipc";
 import { isTypeKind } from "../common/open";
 
@@ -17,14 +20,32 @@ export interface InheritedMember {
 export interface InheritedDeps {
   supertypes: (path: string, pos: Pos) => Promise<HierarchyItem[]>;
   outline: (path: string) => Promise<OutlineItem[]>;
+  recordComponents?: ReadonlyMap<string, readonly string[]>;
 }
 
-/** `beta(int)` (jdtls) and `beta` name the same member. */
-const baseName = (name: string) => name.replace(/\s*[(<].*$/, "");
 const SKIPPED = new Set(["constructor"]);
 
 /** Key of a type in the current file: its identifier's position. */
 export const typeKey = (item: OutlineItem) => `${item.selection_range.start.line}:${item.selection_range.start.col}`;
+
+export function javaRecordComponents(source: Text): Map<string, string[]> {
+  const records = new Map<string, string[]>();
+  javaLanguage.parser.parse(source.toString()).iterate({
+    enter(node) {
+      if (node.name !== "RecordDeclaration") return;
+      const name = node.node.getChild("Definition");
+      const header = node.node.getChild("RecordHeader");
+      if (!name || !header) return;
+      const line = source.lineAt(name.from);
+      const components = header.getChildren("RecordComponent").flatMap((component) => {
+        const definition = component.getChild("Definition");
+        return definition ? [source.sliceString(definition.from, definition.to)] : [];
+      });
+      records.set(`${line.number - 1}:${name.from - line.from}`, components);
+    },
+  });
+  return records;
+}
 
 /** Every type declared in `items`, nested ones included. */
 export function typesIn(items: readonly OutlineItem[], out: OutlineItem[] = []): OutlineItem[] {
@@ -47,14 +68,29 @@ function typeAt(outline: readonly OutlineItem[], at: Pos): OutlineItem | null {
   return null;
 }
 
-/** Inherited members of `type` (declared in `path`), nearest supertypes first, up to `depth` levels. */
+/**
+ * Inherited members of `type` (declared in `path`), nearest supertypes first, up to `depth` levels.
+ * With `bySignature` (Java), a method hides only one with the same signature (`eat()` leaves the
+ * overload `eat(String)`) and a field never hides a method; otherwise any member hides by name,
+ * as languages without overloading (Python) override by name whatever the parameters.
+ */
 export async function inheritedMembers(
   path: string,
   type: OutlineItem,
   deps: InheritedDeps,
+  bySignature = false,
   depth = 6,
 ): Promise<InheritedMember[]> {
-  const own = new Set(type.children.map((c) => baseName(c.name)));
+  // Signatures read from source text (java-analyzer, tree-sitter) keep the author's spacing, and
+  // `T...` is `T[]` (`String...args` too).
+  const varargs = (text: string) => text.replace(/\.\.\./g, "[] ");
+  const key = (m: OutlineItem) =>
+    bySignature && m.kind === "method"
+      ? `m:${outlineSignature({ ...m, name: varargs(m.name), detail: m.detail && varargs(m.detail) }).replace(/\s+/g, "")}`
+      : baseName(m.name);
+  const own = new Set(type.children.map(key));
+  const components = bySignature ? deps.recordComponents?.get(typeKey(type)) : undefined;
+  const accessors = new Set(components?.map((name) => `m:${name}()`));
   const out: InheritedMember[] = [];
   const seen = new Set<string>();
   const outlines = new Map<string, Promise<OutlineItem[]>>();
@@ -87,10 +123,11 @@ export async function inheritedMembers(
       const decl = typeAt(outlineLists[i]!, s.selectionRange.start);
       // Overloads within one supertype all show; a nearer declaration hides farther ones.
       const declared: string[] = [];
+      const fromInterface = decl?.kind === "interface";
       for (const m of decl?.children ?? []) {
-        const name = baseName(m.name);
-        if (SKIPPED.has(m.kind) || isTypeKind(m.kind) || own.has(name)) continue;
-        declared.push(name);
+        const k = key(m);
+        if (SKIPPED.has(m.kind) || isTypeKind(m.kind) || own.has(k) || (fromInterface && accessors.has(k))) continue;
+        declared.push(k);
         out.push({ item: m, path: s.path, owner: baseName(s.name) });
       }
       declared.forEach((n) => own.add(n));

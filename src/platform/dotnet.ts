@@ -11,6 +11,8 @@ export interface DotnetProject {
   evaluatedFramework?: string;
   configurations: string[];
   references: string[];
+  /** `OutputType` is an application, which can be an EF Core startup project. */
+  executable?: boolean;
   /** `<FrameworkReference Include>` names (Microsoft.AspNetCore.App, …). */
   frameworkReferences?: string[];
   /** Paths of the `Analyzer` items (SDK analyzers; package analyzers appear once restored). */
@@ -130,13 +132,21 @@ export function dotnetAbsolutePath(base: string, relative: string): string {
   return parts.join("/");
 }
 
+/** A project of a .NET language: what MSBuild evaluates for the model, and what runs, tests and restores. */
+const LANGUAGE_PROJECT = /\.(?:cs|fs|vb)proj$/i;
+/**
+ * Any MSBuild project a solution lists: also a JavaScript (`.esproj`), SQL (`.sqlproj`), C++
+ * (`.vcxproj`) or Docker Compose (`.dcproj`) project, which the Solution node shows with its files.
+ */
+const SOLUTION_PROJECT = /\.\w*proj$/i;
+
 export function solutionPaths(text: string, xml: boolean, dir: string): string[] {
   const names = xml
     ? Array.from(new DOMParser().parseFromString(text, "application/xml").getElementsByTagName("Project")).map(
         (p) => p.getAttribute("Path") || "",
       )
     : Array.from(text.matchAll(/^Project\([^\r\n]+?=\s*"[^"]*",\s*"([^"]+)"/gm), (m) => m[1]!);
-  return [...new Set(names.filter((p) => /\.(?:cs|fs|vb)proj$/i.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
+  return [...new Set(names.filter((p) => SOLUTION_PROJECT.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
 }
 
 const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
@@ -147,7 +157,7 @@ const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
  * and projects in each.
  */
 export function solutionFolders(text: string, xml: boolean, dir: string): SolutionFolder[] {
-  const isProject = (p: string) => /\.(?:cs|fs|vb)proj$/i.test(p);
+  const isProject = (p: string) => SOLUTION_PROJECT.test(p);
   if (xml) {
     const out: SolutionFolder[] = [];
     for (const folder of new DOMParser().parseFromString(text, "application/xml").getElementsByTagName("Folder")) {
@@ -262,7 +272,7 @@ export async function evaluateProject(
         "-nologo",
         `-p:Configuration=${configuration}`,
         ...(framework ? [`-p:TargetFramework=${framework}`] : []),
-        "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile",
+        "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile,OutputType",
         "-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer",
       ],
       dirname(path),
@@ -298,6 +308,7 @@ export async function evaluateProject(
     evaluatedFramework: p.TargetFramework || framework || undefined,
     frameworks: (p.TargetFrameworks || p.TargetFramework || "").split(";").filter(Boolean),
     configurations: (p.Configurations || "Debug;Release").split(";"),
+    executable: /^(?:win)?exe$/i.test(p.OutputType ?? ""),
     references: (data.Items?.ProjectReference ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)),
     frameworkReferences: (data.Items?.FrameworkReference ?? []).map((x) => String(x.Identity)),
     analyzers: [...new Set((data.Items?.Analyzer ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)))],
@@ -333,7 +344,7 @@ export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promi
         !/^(?:\.|bin$|obj$|node_modules$|target$|packages$)/.test(entry.name)
       )
         queue.push(entry.path);
-      else if (/\.(?:cs|fs|vb)proj$/i.test(entry.name)) paths.add(entry.path);
+      else if (LANGUAGE_PROJECT.test(entry.name)) paths.add(entry.path);
       else if (/\.slnx?$/i.test(entry.name)) {
         // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
         const text = await call(commands.fsReadText(entry.path));
@@ -341,7 +352,7 @@ export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promi
         const projects = solutionPaths(text, xml, dirname(entry.path));
         const folders = solutionFolders(text, xml, dirname(entry.path));
         solutions.push({ path: entry.path, projects, ...(folders.length && { folders }) });
-        projects.forEach((p) => paths.add(p));
+        projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));
       }
     }
   }
@@ -388,7 +399,7 @@ export async function prepareDotnetTest(config: RunConfig): Promise<RunConfig> {
   const root = useProject.getState().project?.root;
   if (!root || !config.params?.project) return config;
   const path = dotnetAbsolutePath(root, config.params.project);
-  if (!/\.(?:cs|fs|vb)proj$/i.test(path)) {
+  if (!LANGUAGE_PROJECT.test(path)) {
     const runner = await runnerMode(dirname(path));
     return { ...config, params: { ...config.params, runner } };
   }

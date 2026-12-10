@@ -75,7 +75,9 @@ async fn host_with_ssh_box(tmp: &Path, exec: ide_ssh::testing::ExecFn) -> (Arc<H
     let base = tmp.join("app");
     let mut host =
         Arc::new(Host::new(HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) }));
-    Arc::get_mut(&mut host).unwrap().ssh = ssh;
+    let host_mut = Arc::get_mut(&mut host).unwrap();
+    host_mut.ssh = ssh.clone();
+    host_mut.remote = Arc::new(ide_remote::RemoteService::new(ssh, base.join("remote-cache")));
 
     (host, events)
 }
@@ -203,5 +205,75 @@ async fn disconnecting_a_docker_connection_closes_its_tunnel_and_unused_ssh_sess
     docker::disconnect(&host, &ssh).await;
     docker::disconnect(&host, &DockerEndpoint::Default).await;
     assert_eq!(host.ssh.connected(), ["box"]);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_ssh_host_ops_work_without_an_open_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("server/home/dev")).unwrap();
+    let (host, _events) = host_with_ssh_box(tmp.path(), Arc::new(|cmd| (format!("ran: {cmd}\n"), 0))).await;
+    let conn = ide_ssh::FsConnection::Sftp { ssh: "box".into() };
+
+    let root = ide_host::ops::deploy::remote_resolve_root(&host, conn.clone(), "~".into()).await.unwrap();
+    assert_eq!(root, "/home/dev");
+
+    let local_src = tmp.path().join("local-upload");
+    std::fs::create_dir_all(local_src.join("bundle/nested")).unwrap();
+    std::fs::write(local_src.join("bundle/nested/hello.txt"), "from mac").unwrap();
+    std::fs::write(local_src.join("notes.md"), "# hello\n").unwrap();
+
+    // Upload without any project open in window "main".
+    let upload = ide_host::ops::deploy::remote_upload_into(
+        "main",
+        &host,
+        conn.clone(),
+        vec![local_src.join("bundle").into(), local_src.join("notes.md").into()],
+        root.clone(),
+        false,
+        ide_core::RequestId(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!((upload.files, upload.errors.len()), (2, 0), "{upload:?}");
+
+    let entries = ide_host::ops::deploy::remote_list(&host, conn.clone(), root.clone()).await.unwrap();
+    assert!(entries.iter().any(|e| e.name == "bundle" && e.is_dir));
+    assert!(entries.iter().any(|e| e.name == "notes.md" && !e.is_dir));
+
+    // Download into a local folder without any project open.
+    let download_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(&download_dir).unwrap();
+    let dl = ide_host::ops::deploy::remote_download_into(
+        "main",
+        &host,
+        conn.clone(),
+        vec![format!("{root}/notes.md")],
+        download_dir.clone().into(),
+        ide_core::RequestId(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!((dl.files, dl.errors.len()), (1, 0), "{dl:?}");
+    assert_eq!(std::fs::read_to_string(download_dir.join("notes.md")).unwrap(), "# hello\n");
+
+    // Exact-destination promise download (simulating macOS Finder collision rename).
+    let promised_dir = tmp.path().join("finder-drop");
+    std::fs::create_dir_all(&promised_dir).unwrap();
+    let renamed_bundle = promised_dir.join("bundle 2");
+    let promise_report = host
+        .remote
+        .download_entry_to(
+            &conn,
+            &format!("{root}/bundle"),
+            &renamed_bundle,
+            &ide_core::CancellationToken::new(),
+            &mut |_, _, _| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!((promise_report.files, promise_report.errors.len()), (1, 0), "{promise_report:?}");
+    assert_eq!(std::fs::read_to_string(renamed_bundle.join("nested/hello.txt")).unwrap(), "from mac");
+
     host.shutdown().await;
 }

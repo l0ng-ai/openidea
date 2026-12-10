@@ -4,10 +4,10 @@
  * `ide-run`, `ide-remote` and the run feature.
  */
 import { usePluginRunTargets } from "@/platform/pluginRunTargets";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { call, commands, isTauri, type DockerConnection, type RemoteEntry } from "@/platform/ipc";
-import { useTx, tx } from "@/platform/i18n";
+import { call, commands, isTauri, type DockerConnection } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import {
   DEFAULT_RUN_TARGET,
@@ -15,174 +15,15 @@ import {
   type RunTargetKindValid,
   type RunTargetValid,
 } from "@/platform/remoteSettings";
-import { Button, Checkbox, Dialog, Icon, IconButton, Input, T, type SelectOption } from "@/ui";
+import { Button, Checkbox, IconButton, Input, T, type SelectOption } from "@/ui";
 import { Row, Section, Select } from "../components/Form";
 import { useSetting } from "../components/context";
+import { SshFolderDialog } from "../components/SshFolderDialog";
 import { SshConfigSelect, useSshConfigs } from "../components/SshConfigSelect";
-import { parentPath, splitList } from "./runTargetsPaths";
+import { choosePath } from "@/platform/choosePath";
+import { composeServices, DEFAULT_COMPOSE_FILES, relativeToRoot, splitList } from "./runTargetsPaths";
 import styles from "./Workflow.module.css";
 import own from "./RunTargets.module.css";
-
-const UNKNOWN_HOST = /^Unknown SSH host key/;
-const NEEDS_SECRET = /^SSH (password|key passphrase) required|passphrase required|^cannot decrypt SSH key/;
-
-function RemoteFolderDialog({
-  sshConfig,
-  initial,
-  onClose,
-  onChoose,
-}: {
-  sshConfig: string;
-  initial: string;
-  onClose: () => void;
-  onChoose: (path: string) => void;
-}) {
-  const tx = useTx();
-  const [path, setPath] = useState(initial || "~");
-  const [pathText, setPathText] = useState(initial || "~");
-  const [entries, setEntries] = useState<RemoteEntry[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [secret, setSecret] = useState("");
-  // The listed folder; `path` may then switch to its absolute form without listing again.
-  const [request, setRequest] = useState(() => ({ path: initial || "~" }));
-
-  useEffect(() => {
-    let live = true;
-    call(commands.remoteList({ kind: "sftp", ssh: sshConfig }, request.path)).then(
-      (list) => {
-        if (!live) return;
-        setEntries(list.filter((e) => e.isDir).sort((a, b) => a.name.localeCompare(b.name)));
-        // `~` and relative paths become absolute once an entry tells where they are.
-        const absolute = list[0] ? parentPath(list[0].path) : null;
-        if (absolute && absolute !== request.path) {
-          setPath(absolute);
-          setPathText(absolute);
-        }
-      },
-      (e: unknown) => live && setError(e instanceof Error ? e.message : String(e)),
-    );
-    return () => {
-      live = false;
-    };
-  }, [sshConfig, request]);
-
-  const go = useCallback((next: string) => {
-    setEntries(null);
-    setError(null);
-    setSelected(null);
-    setPath(next);
-    setPathText(next);
-    setRequest({ path: next });
-  }, []);
-  const retry = () => go(path);
-  const trust = async () => {
-    try {
-      await call(commands.sshTrustHost(sshConfig));
-      retry();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-  const sendSecret = async () => {
-    await commands.sshSetSecret(sshConfig, secret, false);
-    setSecret("");
-    retry();
-  };
-  const parent = parentPath(path);
-  const chosen = selected ?? path;
-
-  return (
-    <Dialog
-      open
-      title="Select Folder on Target"
-      onClose={onClose}
-      width={520}
-      buttons={[
-        { label: "OK", role: "default", disabled: !!error, onClick: () => onChoose(chosen) },
-        { label: "Cancel", role: "cancel" },
-      ]}
-    >
-      <div className={own.browser}>
-        <div className={own.browserPath}>
-          <IconButton
-            icon="arrow-up"
-            size="small"
-            title="Parent Folder"
-            disabled={!parent}
-            onClick={() => parent && go(parent)}
-          />
-          <Input
-            mono
-            className={own.pathInput}
-            aria-label="Remote path"
-            value={pathText}
-            onChange={(e) => setPathText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && pathText.trim()) {
-                e.preventDefault();
-                go(pathText.trim());
-              }
-            }}
-          />
-          <IconButton icon="refresh" size="small" title="Refresh" onClick={retry} />
-        </div>
-        <div className={own.browserList} role="listbox" aria-label={tx("Remote folders")}>
-          {error ? (
-            <div className={own.browserError} role="alert">
-              <span>{error}</span>
-              {UNKNOWN_HOST.test(error) && (
-                <span>
-                  <Button size="small" onClick={() => void trust()}>
-                    Trust Host
-                  </Button>
-                </span>
-              )}
-              {NEEDS_SECRET.test(error) && (
-                <span className={own.browserAuth}>
-                  <Input
-                    type="password"
-                    aria-label="Password or passphrase"
-                    placeholder={tx("Password or passphrase")}
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && void sendSecret()}
-                  />
-                  <Button size="small" onClick={() => void sendSecret()}>
-                    Connect
-                  </Button>
-                </span>
-              )}
-            </div>
-          ) : entries === null ? (
-            <div className={own.browserStatus}>
-              <T>Loading…</T>
-            </div>
-          ) : entries.length === 0 ? (
-            <div className={own.browserStatus}>
-              <T>No subfolders</T>
-            </div>
-          ) : (
-            entries.map((e) => (
-              <button
-                key={e.path}
-                type="button"
-                role="option"
-                aria-selected={selected === e.path}
-                className={clsx(own.browserRow, selected === e.path && own.browserRowSelected)}
-                onClick={() => setSelected(e.path)}
-                onDoubleClick={() => go(e.path)}
-              >
-                <Icon name="folder" size={14} />
-                <span>{e.name}</span>
-              </button>
-            ))
-          )}
-        </div>
-      </div>
-    </Dialog>
-  );
-}
 
 function TextField({
   label,
@@ -235,7 +76,7 @@ function ProjectFolderField({ target, onChange }: { target: RunTargetValid; onCh
         </Button>
       </span>
       {browsing && (
-        <RemoteFolderDialog
+        <SshFolderDialog
           sshConfig={target.sshConfig}
           initial={target.projectRoot || "~"}
           onClose={() => setBrowsing(false)}
@@ -255,12 +96,15 @@ function ListField({
   onChange,
   placeholder,
   hint,
+  onBrowse,
 }: {
   label: string;
   value: readonly string[];
   onChange: (v: string[]) => void;
   placeholder?: string;
   hint?: string;
+  /** Adds a chosen file to the list. */
+  onBrowse?: () => Promise<string | null>;
 }) {
   const id = useId();
   // Edited as text, which stays as typed while the field has focus; the list is stored on every change, so OK
@@ -279,6 +123,62 @@ function ListField({
           onChange(splitList(e.target.value));
         }}
         onBlur={() => setDraft(null)}
+      />
+      {onBrowse && (
+        <IconButton
+          icon="folder-open"
+          size="small"
+          title="Browse…"
+          onClick={async () => {
+            const path = await onBrowse();
+            if (path && !value.includes(path)) onChange([...value, path]);
+          }}
+        />
+      )}
+    </Row>
+  );
+}
+
+/** The services of a Compose target's files (or the project's default file); empty when none can be read. */
+function useComposeServices(files: readonly string[]): string[] {
+  const root = useProject((s) => s.project?.root ?? null);
+  const key = files.join("\n");
+  const [services, setServices] = useState<{ key: string; names: string[] }>({ key: "", names: [] });
+  useEffect(() => {
+    if (!root || !isTauri()) return;
+    let alive = true;
+    const join = (f: string) => (/^([/\\]|[A-Za-z]:)/.test(f) ? f : `${root.replace(/[/\\]+$/, "")}/${f}`);
+    const paths = (files.length ? files : DEFAULT_COMPOSE_FILES).map(join);
+    void commands.fsReadTexts(paths).then((r) => {
+      if (!alive || r.status !== "ok") return;
+      // Without files, `docker compose` reads only the first default file it finds.
+      const texts = files.length ? r.data : r.data.filter((t) => t != null).slice(0, 1);
+      const names = [...new Set(texts.flatMap((t) => (t == null ? [] : composeServices(t))))];
+      setServices({ key, names });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [root, key, files]);
+  return services.key === key ? services.names : [];
+}
+
+function ServiceField({ target, update }: { target: RunTargetValid; update: (p: Partial<RunTargetValid>) => void }) {
+  const names = useComposeServices(target.composeFiles);
+  if (!names.length)
+    return <TextField label="Service" value={target.service} onChange={(service) => update({ service })} />;
+  const options: SelectOption<string>[] = [
+    ...(target.service && !names.includes(target.service) ? [target.service] : []),
+    ...names,
+  ].map((name) => ({ value: name, label: name, verbatim: true }));
+  if (!target.service) options.unshift({ value: "", label: "Choose a service" });
+  return (
+    <Row label="Service" className={styles.alignedRow}>
+      <Select
+        value={target.service}
+        options={options}
+        onChange={(service) => update({ service })}
+        aria-label="Service"
       />
     </Row>
   );
@@ -408,8 +308,12 @@ function ContainerFields({ target, update }: { target: RunTargetValid; update: (
             onChange={(composeFiles) => update({ composeFiles })}
             placeholder="compose.yaml"
             hint="Relative to the project; empty uses the project's default file."
+            onBrowse={async () => {
+              const path = await choosePath({ directory: false, title: tx("Select Compose File") });
+              return path && relativeToRoot(path, useProject.getState().project?.root);
+            }}
           />
-          <TextField label="Service" value={target.service} onChange={(service) => update({ service })} />
+          <ServiceField target={target} update={update} />
         </>
       ) : (
         <TextField

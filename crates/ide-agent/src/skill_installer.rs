@@ -9,6 +9,7 @@
 //! into `~/.agents/skills/<name>` (User) or `<workspace>/.agents/skills/<name>` (Workspace).
 
 use crate::McpScope;
+use crate::frontmatter::unquote;
 use base64::Engine as _;
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -1125,15 +1126,6 @@ fn is_shell_tool_entry(entry: &str) -> bool {
             | "exec"
             | "execute"
     )
-}
-
-fn unquote(value: &str) -> &str {
-    for q in ['"', '\''] {
-        if let Some(inner) = value.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {
-            return inner;
-        }
-    }
-    value
 }
 
 fn validate_rel_skill_file(rel: &str) -> IdeResult<PathBuf> {

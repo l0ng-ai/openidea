@@ -1,5 +1,5 @@
 diff --git a/vim.js b/vim.js
-index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..64c9c9bbf2bfa5fd6313d36ac6495b605a8a79d7 100644
+index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..6c116e897bd22bc2d43c351f5ca21560fda5615b 100644
 --- a/vim.js
 +++ b/vim.js
 @@ -236,6 +236,8 @@ export function initVim(CM) {
@@ -41,7 +41,14 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..64c9c9bbf2bfa5fd6313d36ac6495b60
      textObjectManipulation: function(cm, head, motionArgs, vim) {
        // TODO: lots of possible exceptions that can be thrown here. Try da(
        //     outside of a () block.
-@@ -3423,6 +3434,8 @@ export function initVim(CM) {
+@@ -2956,3 +2967,6 @@
+       var repeat = actionArgs.repeat || 1;
+       var forward = actionArgs.forward;
++      var request = { forward: forward, repeat: repeat, handled: false };
++      CM.signal(cm, 'openidea-vim-jump-walk', request);
++      if (request.handled) return;
+       var jumpList = vimGlobalState.jumpList;
+@@ -3423,6 +3437,8 @@ export function initVim(CM) {
          cm.replaceSelection(text);
        }
      },
@@ -50,7 +57,12 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..64c9c9bbf2bfa5fd6313d36ac6495b60
      oneNormalCommand: function(cm, actionArgs, vim) {
        exitInsertMode(cm, true);
        vim.insertModeReturn = true;
-@@ -5870,6 +5883,15 @@ export function initVim(CM) {
+@@ -4139,3 +4155,4 @@
+     if (!cursorEqual(oldCur, newCur)) {
+       vimGlobalState.jumpList.add(cm, oldCur, newCur);
++      CM.signal(cm, 'openidea-vim-jump', oldCur);
+     }
+@@ -5870,6 +5887,15 @@ export function initVim(CM) {
            };
          }
        } else {

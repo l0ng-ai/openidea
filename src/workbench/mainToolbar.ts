@@ -106,6 +106,13 @@ export function widgetTitle(id: string, items: ReadonlyMap<string, TitleItemCont
   return items.get(id)?.title ?? id;
 }
 
+/** A widget's icon in Customize Main Toolbar. */
+export function widgetIcon(id: string, items: ReadonlyMap<string, TitleItemContribution>): string {
+  if (id === PROJECT_WIDGET) return "toolwindow-project";
+  if (id === VCS_WIDGET && !items.has(id)) return "branch";
+  return items.get(id)?.icon ?? "main-menu";
+}
+
 /** Shows or removes a widget, keeping the rest of the layout. */
 export function toggleWidget(layout: ToolbarLayout, id: string, defaultSide: "left" | "right"): ToolbarLayout {
   const shown = TOOLBAR_SIDES.some((side) => layout[side].includes(id));

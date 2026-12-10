@@ -18,6 +18,7 @@ import {
 import { getChunks, getOriginalDoc, type Chunk, type MergeView } from "@codemirror/merge";
 import { tx } from "@/platform/i18n";
 import { iconMarkup, type IconName } from "@/ui";
+import { ChunkRows } from "./chunkRows";
 import { transferChunk } from "./diffOptions";
 import styles from "./DiffEditor.module.css";
 
@@ -187,8 +188,10 @@ export function unifiedRevertGutter(
       if (entry?.deleted) return null;
       return controls(checkAt(line.from), entry?.button ?? null);
     },
-    widgetMarker: (view, _widget, block) => {
-      if (block.type !== BlockType.WidgetBefore) return null;
+    widgetMarker: (view, widget, block) => {
+      // Old rows are `ChunkRows`; the library's hidden deletion widget at the same place gets
+      // nothing. A unified diff with the index on the left has no Revert or checkbox.
+      if (block.type !== BlockType.WidgetBefore || !(widget instanceof ChunkRows)) return null;
       const entry = chunkAt(view, block.from);
       return entry?.deleted ? controls(checkAt(block.from), entry.button) : null;
     },

@@ -23,6 +23,11 @@ public class SelfTest {
         private int changes;
         private Path started;
 
+        /** The DatabaseMetaData calls the Redis and Mongo drivers answer with null. */
+        private static final Set<String> NULL_METADATA = Set.of(
+            "getCatalogs", "getSchemas", "getTables", "getColumns", "getPrimaryKeys", "getImportedKeys",
+            "getExportedKeys", "getIndexInfo", "getTableTypes", "getSearchStringEscape");
+
         @SuppressWarnings("unchecked")
         static <T> T proxy(Class<T> type, java.lang.reflect.InvocationHandler handler) {
             return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler);
@@ -30,8 +35,11 @@ public class SelfTest {
 
         public Connection connect(String url, Properties props) {
             String path = url.substring("jdbc:fixture:".length());
-            started = path.isEmpty() ? null : Path.of(path);
-            var meta = proxy(DatabaseMetaData.class, (p, m, a) -> switch (m.getName()) {
+            started = path.isEmpty() || path.equals("null-metadata") ? null : Path.of(path);
+            boolean nullMetadata = path.equals("null-metadata");
+            var meta = proxy(DatabaseMetaData.class, (p, m, a) -> {
+                if (nullMetadata && NULL_METADATA.contains(m.getName())) return null;
+                return switch (m.getName()) {
                 case "getDatabaseProductName" -> "Fixture";
                 case "getDatabaseProductVersion" -> "1";
                 case "getIdentifierQuoteString" -> "\"";
@@ -84,6 +92,7 @@ public class SelfTest {
                         "COLUMN_NAME", "entry\"name", "NON_UNIQUE", true, "ASC_OR_DESC", "D", "ORDINAL_POSITION", 1)));
                 };
                 default -> throw new SQLFeatureNotSupportedException();
+                };
             });
             return proxy(Connection.class, (p, m, a) -> switch (m.getName()) {
                 case "setReadOnly" -> { readonly = (boolean) a[0]; yield null; }
@@ -249,6 +258,27 @@ public class SelfTest {
             OpenIdeaJdbc.class.getName()));
         if (multiplex) command.add("--multiplex");
         return new ProcessBuilder(command).start();
+    }
+
+    /** A driver that answers unsupported metadata calls with null must not crash the bridge. */
+    static void nullMetadata(String java) throws Exception {
+        var child = start(java, false);
+        try (var out = new DataOutputStream(child.getOutputStream());
+             var in = new DataInputStream(child.getInputStream())) {
+            send(out, 1, "open", Fixture.class.getName(), "jdbc:fixture:null-metadata", "", "", "true");
+            assert reply(in)[0] == 1 : "open";
+            long id = 2;
+            for (var op : List.of(
+                    new String[]{"catalogs"}, new String[]{"schemas"}, new String[]{"tables", "app"},
+                    new String[]{"schemaColumns", "app"}, new String[]{"columns", "orders", "app"})) {
+                send(out, id, op);
+                var response = reply(in);
+                assert response[0] == 1 : op[0] + ": " + new String(response, StandardCharsets.UTF_8);
+                id++;
+            }
+        } finally {
+            child.destroyForcibly().waitFor();
+        }
     }
 
     static void multiplex(String java) throws Exception {
@@ -557,6 +587,7 @@ public class SelfTest {
         } finally {
             child.destroyForcibly().waitFor();
         }
+        nullMetadata(java);
         multiplex(java);
         capacity(java);
         brokenStreams(java);

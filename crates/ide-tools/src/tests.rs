@@ -1506,6 +1506,27 @@ esac"#,
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn advertised_checksum_must_be_read_and_match_an_entry() {
+    let env = Env::new();
+    let cancel = CancellationToken::new();
+    let download = sources::Download {
+        version: "1".into(),
+        name: "tool.zip".into(),
+        url: "https://example.test/tool.zip".into(),
+        size: None,
+        sha256: None,
+        checksum_url: Some("https://example.test/checksums".into()),
+    };
+    for script in ["exit 1", "echo missing"] {
+        env.script(&env.sys, "curl", script);
+        let http = env.tools().http().unwrap();
+        assert!(expected_sha256(&http, &download, &cancel).is_err());
+        assert!(http.get_text("http://example.test/tool.zip", &cancel).unwrap_err().message.contains("HTTPS"));
+    }
+}
+
 /// A mirror may only deliver bytes something can vouch for; the official host may not.
 #[test]
 fn a_mirror_never_installs_what_it_alone_vouches_for() {
@@ -1642,6 +1663,53 @@ fn an_intel_mac_cannot_install_an_arm64_only_release() {
         let reason = tools.method_missing(method).unwrap();
         assert_eq!(reason.contains("curl"), buildable, "{reason}");
     }
+}
+
+/// The Rust server fallback languages use: listed with their language, installable
+/// from GitHub releases, and covered for every platform they publish a build for.
+#[test]
+fn rust_server_fallbacks_are_listed_with_their_language_and_installable() {
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 0");
+    let tools = env.tools();
+    let list = tools.list(&langs());
+    let (name, command, language, homepage) = ("shuck", "shuck", "Shell Script", "https://github.com/ewhauser/shuck");
+    let info = find(&list, name);
+    assert_eq!(info.command, command, "{name}");
+    assert_eq!(info.languages, [language], "{name}");
+    assert_eq!(info.homepage.as_deref(), Some(homepage), "{name}");
+    assert_eq!(info.status, ToolStatus::Missing, "{name}");
+    assert!(info.can_install, "{name}: {}", info.unavailable_reason.clone().unwrap_or_default());
+    assert!(!info.alternatives.is_empty(), "{name}: the primary server it stands in for");
+}
+
+/// Asset rules stay honest: every rule picks a file the server actually publishes,
+/// and platforms without a native build (shuck on x64 macOS) are not installable.
+#[test]
+fn rust_server_release_assets_match_published_builds() {
+    let mac_arm = Platform { os: Os::Mac, arch: platform::Arch::Arm64 };
+    let mac_x64 = Platform { os: Os::Mac, arch: platform::Arch::X64 };
+    let linux_arm = Platform { os: Os::Linux, arch: platform::Arch::Arm64 };
+    let linux_x64 = Platform { os: Os::Linux, arch: platform::Arch::X64 };
+    let win_x64 = Platform { os: Os::Windows, arch: platform::Arch::X64 };
+
+    let published = |spec_name: &str, platform: Platform| {
+        let spec = registry::find(spec_name).unwrap();
+        let Method::Release { assets, .. } = spec.method else { panic!("{spec_name} is not a release tool") };
+        assets
+            .iter()
+            .filter(|r| r.os == platform.os && r.arch.is_none_or(|a| a == platform.arch))
+            .map(|r| r.pattern)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    // shuck publishes no x64 macOS build: nothing must be selected there.
+    assert_eq!(published("shuck", mac_x64), "");
+    assert!(published("shuck", mac_arm).contains("shuck-cli-aarch64-apple-darwin.tar.xz"));
+    assert!(published("shuck", linux_arm).contains("shuck-cli-aarch64-unknown-linux-gnu.tar.xz"));
+    assert!(published("shuck", linux_x64).contains("shuck-cli-x86_64-unknown-linux-gnu.tar.xz"));
+    assert!(published("shuck", win_x64).contains("shuck-cli-x86_64-pc-windows-msvc.zip"));
 }
 
 #[cfg(unix)]

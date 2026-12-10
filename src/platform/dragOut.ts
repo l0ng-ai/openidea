@@ -1,11 +1,16 @@
 /**
  * Files dragged out of the window become an OS file drag, so the app they are dropped
  * on (Explorer, Finder, an SFTP client) copies them, as from IDEA's Project view (#2867).
- * Only a local project's files: a remote project's live on its server.
+ * Local projects drag file URLs on every OS; remote files on macOS use `NSFilePromiseProvider`
+ * to stream downloads directly to the drop destination over SFTP.
  */
+import type { RemoteDragItem, RemoteDragSource } from "@/bindings";
 import { call, commands, isTauri } from "./ipc";
-import { isRemoteWindow } from "./remote";
+import { usePlatform } from "./platformInfo";
+import { isRemoteWindow, useRemote } from "./remote";
 import { isWebMode } from "./webBridge";
+
+export type { RemoteDragItem, RemoteDragSource };
 
 /** The running drag, until it ends or the next press shows none is live. */
 let running: object | null = null;
@@ -13,22 +18,25 @@ const pressed = () => {
   running = null;
 };
 
-/** Whether files can be dragged out of this window. */
+/** Whether local files can be dragged out of this window. */
 export function canDragOut(): boolean {
   return isTauri() && !isWebMode() && !isRemoteWindow();
 }
 
-/**
- * Hands `paths` to an OS drag; call while the primary button is held, once the pointer
- * left the window. Resolves when the drag ends: true when another app took the files.
- */
-export async function dragOut(paths: readonly string[]): Promise<boolean> {
+/** Whether remote files can be dragged out of this window as OS file promises (macOS). */
+export function canDragOutRemote(kind: RemoteDragSource["kind"]): boolean {
+  if (!isTauri() || isWebMode() || usePlatform.getState().os !== "macos") return false;
+  if (kind === "remoteProject") return useRemote.getState().session?.target.kind === "ssh";
+  return true;
+}
+
+async function runOsDrag(start: () => Promise<boolean>): Promise<boolean> {
   const drag = {};
   running = drag;
   // A backend that loses the drag never resolves; a fresh press means it is over anyway.
   window.addEventListener("pointerdown", pressed, true);
   try {
-    return await call(commands.windowDragFiles([...paths]));
+    return await start();
   } catch (e) {
     console.warn("could not drag files out", e);
     return false;
@@ -36,6 +44,22 @@ export async function dragOut(paths: readonly string[]): Promise<boolean> {
     if (running === drag) running = null;
     window.removeEventListener("pointerdown", pressed, true);
   }
+}
+
+/**
+ * Hands `paths` to an OS drag; call while the primary button is held, once the pointer
+ * left the window. Resolves when the drag ends: true when another app took the files.
+ */
+export function dragOut(paths: readonly string[]): Promise<boolean> {
+  return runOsDrag(() => call(commands.windowDragFiles([...paths])));
+}
+
+/**
+ * Hands remote `items` to an OS file-promise drag on macOS; resolves once the drag
+ * gesture ends while downloads continue in the background.
+ */
+export function dragOutRemote(source: RemoteDragSource, items: readonly RemoteDragItem[]): Promise<boolean> {
+  return runOsDrag(() => call(commands.windowDragRemoteFiles(source, [...items])));
 }
 
 /**

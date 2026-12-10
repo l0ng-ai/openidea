@@ -327,6 +327,34 @@ export function installIdleSave(config: () => { enabled: boolean; seconds: numbe
   };
 }
 
+/** How long after the last edit of a Rust file "Run external linter on the fly" saves. */
+export const LINTER_ON_THE_FLY_DELAY_MS = 1000;
+
+/**
+ * Languages › Rust › Run external linter on the fly: rust-analyzer's linter runs on save, so
+ * the files are saved a moment after typing in a Rust file stops (all of them, as RustRover's
+ * on-the-fly linter does before it runs).
+ */
+export function installLinterOnTheFly(enabled: () => boolean): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let off: (() => void) | undefined;
+  let disposed = false;
+  // Loaded on demand: the Settings window shares this module and must not pull in the editor.
+  void import("@/editor/api").then(({ onEditorEvent }) => {
+    if (disposed) return;
+    off = onEditorEvent((e) => {
+      if (e.type !== "docChanged" || !/\.rs$/i.test(e.path) || !enabled()) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void executeAction("file.save"), LINTER_ON_THE_FLY_DELAY_MS);
+    });
+  });
+  return () => {
+    disposed = true;
+    clearTimeout(timer);
+    off?.();
+  };
+}
+
 /**
  * Fills `--font-icons` (the end of the UI font stack) with an installed Nerd Font, once the
  * window is idle: listing the installed families and loading a font WKWebView hides by name

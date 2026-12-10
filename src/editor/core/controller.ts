@@ -3,16 +3,12 @@
  * status, navigation history, autosave. The React views and actions talk to
  * this singleton; other features use the EditorService and editor/api.
  */
-import { writeClipboardText } from "@/platform/clipboard";
-import { pasteEditorClipboard } from "./cm/clipboard";
 import { saveOnBlur } from "./saveOnBlur";
 import type { ReactNode } from "react";
-import { EditorSelection } from "@codemirror/state";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
-import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { isSameOrInside } from "@/platform/paths";
-import { basename, dirname, relativePath, useProject } from "@/platform/project";
+import { basename, dirname, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -30,14 +26,11 @@ import {
 import {
   clearProjectViewLead,
   getFileDecoration,
-  gitMenuItems,
-  menuGroupItems,
   notifications,
   openFileExternally,
   opensExternally,
   resolveFileEditor,
   textEditorWrapperFor,
-  vcsMenuLabel,
   uriOpenerFor,
   useContributions,
   useEditorDocuments,
@@ -59,17 +52,15 @@ import { t, tx } from "@/platform/i18n";
 import { call, commands, isErrorKind, isTauri } from "@/platform/ipc";
 import { openLightweightEditor } from "./openLightweightEditor";
 import { windowBackgroundHex } from "@/workbench/theme";
-import { hoverActionsAt } from "@/platform/hoverActions";
 import { chooseSavePath } from "@/platform/choosePath";
 import type { DialogFilter as SaveDialogFilter } from "@/platform/dialog";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { auxiliaryWindow } from "@/platform/auxWindow";
-import { fileIconName, showContextMenu, type MenuItem } from "@/ui";
-import { FILE_COLOR_NAMES, ownFileColor } from "@/platform/fileColors";
-import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
+import { fileIconName, type MenuItem } from "@/ui";
 import {
   activateTab,
+  adjacentPane,
   changeSplitOrientation,
   closeAll,
   closeKey,
@@ -83,6 +74,7 @@ import {
   findTab,
   initialTabsState,
   mergeSessionTabs,
+  movePaneToEdge,
   moveTab,
   moveTabToNewSplit,
   neighbourPane,
@@ -93,10 +85,12 @@ import {
   promoteTab,
   removePane,
   reopenClosed,
+  rotateSplit,
   setActivePane,
   splitAtEdge,
   sortTabs,
   splitPane,
+  swapPane,
   tabOptions,
   togglePin,
   unsplitAll,
@@ -132,11 +126,11 @@ import {
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
-import type { VirtualDocument } from "@/platform/ipc";
+import type { DocId, VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
-import { selectedLineContext, selectedLines } from "./selectedLines";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
-import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
+import { equalizeSplits, maximizeSplitAxis, resizeSplit, toggleMaximizedInSplit } from "./splitSizes";
+import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -265,6 +259,15 @@ interface OpenRequest {
   pane: string;
 }
 
+/** A tab asked to rename itself in place. `nonce` restarts an edit that is already open. */
+export const useTabRename = create<{ target: { paneId: string; tabId: string; nonce: number } | null }>(() => ({
+  target: null,
+}));
+
+export function requestTabRename(paneId: string, tabId: string) {
+  useTabRename.setState((s) => ({ target: { paneId, tabId, nonce: (s.target?.nonce ?? 0) + 1 } }));
+}
+
 /** Tab title of an editor input: the file name, or what its editor kind calls it. */
 export function tabTitle(input: EditorInput, kinds: EditorKinds): string {
   if (input.kind === "file") return basename(input.path ?? input.key);
@@ -329,11 +332,13 @@ export class EditorController implements SlotHost {
   readonly slots = new Map<string, EditorSlot>();
   private pending = new Map<string, Promise<EditorSlot | null>>();
   readonly nav = new NavigationHistory();
+  private readonly vimNav = new NavigationHistory(Date.now, true);
   readonly edits = new EditHistory();
   private navSuppress = 0;
   /** Caret explicitly placed by a user click/navigation, protected from passive `shownLine` scroll overwrites. */
   private pinnedNavCaret: { slot: EditorSlot; line: number } | null = null;
   activeSlot: EditorSlot | null = null;
+  private previousPane: string | null = null;
   private statusScheduled = false;
   private disposers: Array<() => void> = [];
   /** Project root (or {@link LIGHT_EDIT_SESSION}) whose editor session is being tracked (null while switching). */
@@ -363,6 +368,8 @@ export class EditorController implements SlotHost {
   private selectionRequests = new Map<string, number>();
   private activationGeneration = 0;
   private navGeneration = 0;
+  /** The disk conflict each path's notification reports, until its document is clean again. */
+  private diskConflicts = new Map<string, { doc: DocId }>();
   private admitting = false;
   /** Tabs restored from a saved session: not a user's activation, so a pending open still activates its tab. */
   private restoring = false;
@@ -405,6 +412,7 @@ export class EditorController implements SlotHost {
         }
         const prev = prevTabs;
         prevTabs = s;
+        if (s.activePane !== prev.activePane && s.panes[prev.activePane]) this.previousPane = prev.activePane;
         if (
           !this.admitting &&
           !this.restoring &&
@@ -497,6 +505,7 @@ export class EditorController implements SlotHost {
           this.closeCommitted = false;
           this.preparedDocuments.clear();
           this.nav.clear();
+          this.vimNav.clear();
           this.pinnedNavCaret = null;
           this.edits.clear();
           this.restoredTabs.clear();
@@ -528,7 +537,18 @@ export class EditorController implements SlotHost {
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
     if (this.manager.backend.onDiskConflict)
-      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path, e.deleted)));
+      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.doc, e.path, e.deleted)));
+    // A save (from any window), a reload or closing the document ends the conflict.
+    this.disposers.push(
+      this.manager.backend.onDirty((e) => {
+        if (e.dirty) return;
+        for (const [path, conflict] of this.diskConflicts)
+          if (conflict.doc === e.doc) {
+            this.diskConflicts.delete(path);
+            notifications().expire?.(`disk-conflict:${path}`);
+          }
+      }),
+    );
     const onWindowBlur = () => {
       if (this.autoSave() && !this.closeSession) {
         void this.manager.saveAll("auto");
@@ -947,14 +967,20 @@ export class EditorController implements SlotHost {
     saveOnBlur(() => !!slot.view?.hasFocus, save);
   }
 
-  onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }) {
+  onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }, vimOnlyJump = false) {
     if (slot !== this.activeSlot) return;
     if (navigatedFrom && this.navSuppress === 0 && !slot.disposed) {
       // The place left behind is where the caret was right before the navigation.
       const paneId = this.locateTab(slot.tabId)?.paneId;
-      this.nav.update({ path: slot.model.path, ...navigatedFrom, ...(paneId ? { paneId } : {}) });
+      const origin = { path: slot.model.path, ...navigatedFrom, ...(paneId ? { paneId } : {}) };
       this.pinnedNavCaret = { slot, line: slot.caret().line };
-      this.recordNav(slot, true, true);
+      const destination = this.slotLocation(slot, true);
+      this.vimNav.update(origin);
+      this.vimNav.update(destination, true);
+      if (!vimOnlyJump) {
+        this.nav.update(origin);
+        this.nav.update(destination, true);
+      }
     }
     // The status bar reflects the view state synchronously (programmatic and
     // synthetic selection changes included); events / history are throttled.
@@ -981,186 +1007,7 @@ export class EditorController implements SlotHost {
   }
 
   onContextMenu(slot: EditorSlot, e: MouseEvent) {
-    e.preventDefault();
-    const view = slot.view;
-    if (!view) return;
-    // Right-click outside the selection moves the caret, like IDEA.
-    const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-    if (pos !== null && !view.state.selection.ranges.some((r) => r.from <= pos && pos <= r.to))
-      view.dispatch({ selection: EditorSelection.cursor(pos) });
-    const hasSel = !view.state.selection.main.empty;
-    const caretLine = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
-    const { first, last } = selectedLines(view.state);
-    const hoverItems: MenuItem[] = hoverActionsAt(slot.model.doc, caretLine).map(({ plugin, action }) => ({
-      label: action.label,
-      verbatim: true,
-      icon: "run",
-      run: () =>
-        void call(
-          commands.lspExecuteCommand(slot.model.doc, {
-            title: action.tooltip ?? action.label,
-            command: `openidea.plugin-language:${plugin}:${action.command}`,
-            arguments: [JSON.stringify(action.argument)],
-          }),
-        ).catch(console.warn),
-    }));
-    const items: MenuItem[] = [
-      { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
-      ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
-      { kind: "separator" },
-      // Like IDEA, Cut / Copy only with a selection.
-      ...((hasSel
-        ? [
-            {
-              label: "Cut",
-              icon: "cut",
-              shortcut: formatBinding(hostBinding("Meta+X")),
-              disabled: view.state.readOnly,
-              run: () => {
-                view.focus();
-                document.execCommand("cut");
-              },
-            },
-            {
-              label: "Copy",
-              icon: "copy",
-              shortcut: formatBinding(hostBinding("Meta+C")),
-              run: () => {
-                view.focus();
-                document.execCommand("copy");
-              },
-            },
-          ]
-        : []) as MenuItem[]),
-      {
-        label: "Paste",
-        icon: "paste",
-        shortcut: formatBinding(hostBinding("Meta+V")),
-        disabled: view.state.readOnly,
-        run: () => void pasteEditorClipboard(view),
-      },
-      {
-        label: "Copy / Paste Special",
-        submenu: [
-          { kind: "action", action: "editor.copyPathReference" },
-          { kind: "action", action: "editor.copyReference" },
-          // A virtual document's `path` is not a file to point an agent at.
-          ...(slot.model.virtual || isVirtualUri(slot.model.path)
-            ? []
-            : ([
-                {
-                  kind: "action",
-                  action: "agents.copyAgentReference",
-                  label: "Copy Agent Reference",
-                  arg: [{ path: slot.model.path, lines: { from: first, to: last } }],
-                },
-              ] as MenuItem[])),
-          // As in IDEA: only the format Rich-Text Copy doesn't already give; rich text takes one selection.
-          ...(!hasSel
-            ? []
-            : editorPrefs().general.richTextCopy
-              ? ([{ kind: "action", action: "code.copyAsPlainText" }] as MenuItem[])
-              : view.state.selection.ranges.length === 1
-                ? ([{ kind: "action", action: "code.copyAsRichText" }] as MenuItem[])
-                : []),
-          { kind: "action", action: "code.pasteAsPlainText" },
-          { kind: "action", action: "code.pasteFromHistory" },
-        ],
-      },
-      { kind: "action", action: "editor.toggleColumnSelection", label: "Column Selection Mode" },
-      { kind: "separator" },
-      ...(hasSel && useProject.getState().project ? [{ kind: "action" as const, action: "find.inPath" }] : []),
-      { kind: "action", action: "find.usages", label: "Find Usages" },
-      // IDEA's editor popup: secondary commands live in submenus.
-      {
-        label: "Go To",
-        submenu: [
-          { kind: "action", action: "navigate.declaration", label: "Declaration or Usages" },
-          { kind: "action", action: "navigate.implementation", label: "Implementation(s)" },
-          { kind: "action", action: "navigate.typeDeclaration", label: "Type Declaration" },
-          ...(/^(java|type)script(react)?$/.test(slot.model.getMeta()?.language ?? "")
-            ? [{ kind: "action" as const, action: "navigate.sourceDefinition", label: "Source Definition" }]
-            : []),
-          { kind: "action", action: "navigate.superMethod", label: "Super Method" },
-          { kind: "action", action: "navigate.relatedSymbol", label: "Related Symbol…" },
-          { kind: "action", action: "navigate.gotoTest", label: "Test" },
-          { kind: "separator" },
-          { kind: "action", action: "navigate.callHierarchy", label: "Call Hierarchy" },
-          { kind: "action", action: "navigate.typeHierarchy", label: "Type Hierarchy" },
-        ],
-      },
-      { kind: "separator" },
-      {
-        label: "Folding",
-        submenu: [
-          { kind: "action", action: "code.unfold", label: "Expand" },
-          { kind: "action", action: "code.fold", label: "Collapse" },
-          { kind: "action", action: "code.unfoldAll", label: "Expand All" },
-          { kind: "action", action: "code.foldAll", label: "Collapse All" },
-          { kind: "separator" },
-          { kind: "action", action: "code.foldSelection", label: "Fold Selection / Remove Region" },
-        ],
-      },
-      { kind: "separator" },
-      { kind: "action", action: "refactor.rename", label: "Rename…" },
-      {
-        label: "Refactor",
-        submenu: [
-          { kind: "action", action: "refactor.thisMenu", label: "Refactor This…" },
-          { kind: "separator" },
-          { kind: "action", action: "refactor.move" },
-          { kind: "action", action: "refactor.changeSignature" },
-          { kind: "action", action: "refactor.extractVariable" },
-          { kind: "action", action: "refactor.extractConstant" },
-          { kind: "action", action: "refactor.extractMethod" },
-          { kind: "action", action: "refactor.extractInterface" },
-          { kind: "action", action: "refactor.extractTypeAlias" },
-          { kind: "action", action: "refactor.inline" },
-          { kind: "action", action: "refactor.pullMembersUp" },
-          { kind: "action", action: "refactor.pushMembersDown" },
-          { kind: "separator" },
-          { kind: "action", action: "refactor.safeDelete" },
-        ],
-      },
-      { kind: "action", action: "code.generate", label: "Generate…" },
-      { kind: "separator" },
-      // Contributed groups (Run / Debug '…', More Run/Debug).
-      ...menuGroupItems("editor", {
-        paths: [slot.model.path],
-        text: view.state.doc.toString(),
-        line: caretLine,
-      }),
-      ...(slot.model.virtual
-        ? ([
-            { kind: "separator" },
-            { label: "Copy Reference", run: () => void writeClipboardText(slot.model.path) },
-          ] as MenuItem[])
-        : ([
-            { kind: "separator" },
-            { kind: "action", action: "editor.splitRight" },
-            openInMenu(slot.model.path, selectedLineContext(view.state)),
-            { kind: "separator" },
-            localHistoryMenu(slot.model.path),
-            {
-              label: vcsMenuLabel([slot.model.path]),
-              submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
-            },
-            { kind: "separator" },
-            {
-              kind: "action",
-              action: "diff.compareWith",
-              arg: slot.model.path,
-              label: "Compare With…",
-            },
-            {
-              kind: "action",
-              action: "diff.compareWithClipboard",
-              arg: { path: slot.model.path },
-              label: "Compare with Clipboard",
-            },
-          ] as MenuItem[])),
-    ];
-    showContextMenu(e, items);
+    showEditorContextMenu(slot, e);
   }
 
   // --- status / context ------------------------------------------------------------
@@ -1197,7 +1044,10 @@ export class EditorController implements SlotHost {
       col: status.col,
       offset: status.offset,
     });
-    this.recordNav(slot);
+    if (this.navSuppress === 0) {
+      this.refreshCurrentPlace(this.nav);
+      this.refreshCurrentPlace(this.vimNav);
+    }
     this.publishContext();
   }
 
@@ -1246,34 +1096,33 @@ export class EditorController implements SlotHost {
   recordClickedLine(slot: EditorSlot, line: number) {
     if (this.navSuppress > 0 || slot.disposed) return;
     const paneId = this.locateTab(slot.tabId)?.paneId;
-    this.nav.update({ path: slot.model.path, line, col: 0, ...(paneId ? { paneId } : {}) }, true);
+    this.recordLocation({ path: slot.model.path, line, col: 0, ...(paneId ? { paneId } : {}) }, true);
   }
 
   /** `navigation`: the caret got here by a navigation (see NavigationHistory.update). */
   private recordNav(slot: EditorSlot, navigation = false, preferCaret = false) {
     if (this.navSuppress > 0 || slot.disposed) return;
-    this.nav.update(this.slotLocation(slot, preferCaret), navigation);
+    this.recordLocation(this.slotLocation(slot, preferCaret), navigation);
   }
 
-  private recordInput(input: EditorInput, paneId: string | undefined, navigation = true) {
-    if (this.navSuppress > 0 || isTextInput(input)) return;
+  private recordLocation(loc: Omit<NavigationLocation, "time">, navigation: boolean) {
+    this.nav.update(loc, navigation);
+    this.vimNav.update(loc, navigation);
+  }
+
+  private activeNavigationLocation(preferCaret = false): Omit<NavigationLocation, "time"> | undefined {
+    if (this.activeSlot && !this.activeSlot.disposed) return this.slotLocation(this.activeSlot, preferCaret);
+    const input = this.activeInput();
+    if (!input || isTextInput(input)) return;
     const kind = useContributions.getState().editorKinds.get(input.kind);
     const place = kind?.navigationInput?.(input) ?? input;
-    this.nav.update(
-      { path: input.path ?? "", line: 0, col: 0, input: place, ...(paneId ? { paneId } : {}) },
-      navigation,
-    );
+    return { path: input.path ?? "", line: 0, col: 0, input: place, paneId: useTabs.getState().activePane };
   }
 
   private recordActiveEditor(navigation = true, preferCaret = false) {
     if (this.navSuppress > 0) return;
-    if (this.activeSlot && !this.activeSlot.disposed) {
-      this.recordNav(this.activeSlot, navigation, preferCaret);
-      return;
-    }
-    const input = this.activeInput();
-    if (!input || isTextInput(input)) return;
-    this.recordInput(input, useTabs.getState().activePane, navigation);
+    const loc = this.activeNavigationLocation(preferCaret);
+    if (loc) this.recordLocation(loc, navigation);
   }
 
   /**
@@ -1281,20 +1130,11 @@ export class EditorController implements SlotHost {
    * (diff, agent chat, terminal tab…) as a whole, so Back returns to it as IDEA does.
    */
   private recordLeaving() {
-    if (this.navSuppress > 0) return;
-    if (this.activeSlot && !this.activeSlot.disposed) {
-      this.recordNav(this.activeSlot);
-      return;
-    }
-    const input = this.activeInput();
-    if (!input || isTextInput(input)) return;
-    this.recordInput(input, useTabs.getState().activePane, true);
+    this.recordActiveEditor(!this.activeSlot || this.activeSlot.disposed);
   }
 
-  /** Whether the active editor tab and split pane already show `nav.current`. */
-  private showsCurrentPlace(): boolean {
-    const cur = this.nav.current;
-    if (!cur) return false;
+  /** Whether the active editor tab and split pane already show this place. */
+  private showsPlace(cur: NavigationLocation): boolean {
     const matchesTab = cur.input
       ? this.activeInput()?.key === cur.input.key
       : !!this.activeSlot && !this.activeSlot.disposed && this.activeSlot.model.path === cur.path;
@@ -1326,8 +1166,9 @@ export class EditorController implements SlotHost {
     return openElsewhere ? undefined : id;
   }
 
-  async navigateTo(loc: NavigationLocation | null) {
+  private async navigateTo(loc: NavigationLocation | null, history: NavigationHistory) {
     if (!loc) return;
+    const vimOrigin = history === this.nav ? this.activeNavigationLocation() : undefined;
     const gen = ++this.navGeneration;
     this.navSuppress++;
     try {
@@ -1342,40 +1183,53 @@ export class EditorController implements SlotHost {
         });
     } finally {
       this.navSuppress--;
-      if (gen === this.navGeneration && this.activeSlot) {
-        this.pinnedNavCaret = loc.input ? null : { slot: this.activeSlot, line: this.activeSlot.caret().line };
-        this.recordNav(this.activeSlot, false, !loc.input);
+      if (gen === this.navGeneration && this.showsPlace(loc)) {
+        const slot = this.activeSlot;
+        this.pinnedNavCaret = !loc.input && slot ? { slot, line: slot.caret().line } : null;
+        const destination = this.activeNavigationLocation(!loc.input);
+        if (destination) {
+          history.update(destination);
+          if (vimOrigin) {
+            this.vimNav.update(vimOrigin);
+            this.vimNav.update(destination, true);
+          }
+        }
       }
     }
   }
 
-  private refreshCurrentPlace() {
-    const cur = this.nav.current;
-    if (!cur) return;
-    if (this.activeSlot && !this.activeSlot.disposed) {
-      const loc = this.slotLocation(this.activeSlot);
-      if (!cur.input && loc.path === cur.path)
-        this.nav.update({ ...loc, ...(cur.paneId ? { paneId: cur.paneId } : {}) });
-      return;
+  private refreshCurrentPlace(history: NavigationHistory) {
+    const cur = history.current;
+    if (!cur || !this.showsPlace(cur)) return;
+    const loc = this.activeNavigationLocation();
+    if (loc) history.update({ ...loc, paneId: cur.paneId });
+  }
+
+  private walkNavigation(history: NavigationHistory, direction: "back" | "forward", count: number) {
+    const current = history.current;
+    let target: NavigationLocation | null = null;
+    // If nothing shows the current place (e.g. its tab closed), go Back to it first.
+    if (current && this.showsPlace(current)) this.refreshCurrentPlace(history);
+    else if (direction === "back" && current && this.canNavigateTo(current)) target = current;
+    for (let visited = target ? 1 : 0; visited < count; visited++) {
+      const next = history[direction]((loc) => this.canNavigateTo(loc));
+      if (!next) break;
+      target = next;
     }
-    const input = this.activeInput();
-    if (input && !isTextInput(input) && cur.input?.key === input.key) this.recordInput(input, cur.paneId, false);
+    return this.navigateTo(target, history);
   }
 
   back() {
-    // Nothing shows the current place (its last tab was closed, or another tab is active):
-    // going back returns to it first, as in IDEA.
-    if (!this.showsCurrentPlace()) {
-      if (this.nav.current && this.canNavigateTo(this.nav.current)) return this.navigateTo(this.nav.current);
-    } else {
-      this.refreshCurrentPlace();
-    }
-    return this.navigateTo(this.nav.back((loc) => this.canNavigateTo(loc)));
+    return this.walkNavigation(this.nav, "back", 1);
   }
 
   forward() {
-    if (this.showsCurrentPlace()) this.refreshCurrentPlace();
-    return this.navigateTo(this.nav.forward((loc) => this.canNavigateTo(loc)));
+    return this.walkNavigation(this.nav, "forward", 1);
+  }
+
+  walkVimJumps(direction: "back" | "forward", count: unknown) {
+    const steps = typeof count === "number" && Number.isInteger(count) && count > 0 ? count : 1;
+    return this.walkNavigation(this.vimNav, direction, steps);
   }
 
   /** Navigate › Last Edit Location (⇧⌘⌫): repeated, walks back through older edits. */
@@ -1435,6 +1289,28 @@ export class EditorController implements SlotHost {
       generation.sequence === this.openSequence &&
       generation.activation === this.activationGeneration
     );
+  }
+
+  /**
+   * Takes a reference to a document a comparison window hands over with unsaved changes, as a
+   * closed tab with unsaved changes keeps one, then shows it in a text tab without waiting for it.
+   */
+  async adoptDocument(path: string, doc: number): Promise<number> {
+    const generation = this.projectGeneration;
+    // Already held here, perhaps under another spelling of its path (a symlink).
+    const held = this.manager.byId.get(doc) ?? this.manager.get(path);
+    const model = held ?? (await this.manager.acquire(path));
+    if (generation !== this.projectGeneration) {
+      // The old project's document: drop this reference, changes included, as for a moved tab.
+      if (!held) {
+        model.handoffRelease = true;
+        this.manager.release(model);
+      }
+      throw new Error("The project changed while opening the editor");
+    }
+    if (!findTab(useTabs.getState(), fileKey(model.path)))
+      void this.openFile(model.path, { preview: false, external: false, asText: true }).catch(() => {});
+    return model.doc;
   }
 
   async openFile(path: string, o: OpenOptions = {}): Promise<void> {
@@ -1826,12 +1702,50 @@ export class EditorController implements SlotHost {
   }
 
   /** Window › Editor Tabs › Goto Next / Previous Splitter: the active tab of the next split pane, wrapping. */
-  focusSplitter(dir: 1 | -1) {
+  focusSplitter(dir: 1 | -1, count = 1) {
     const s = useTabs.getState();
     const ids = paneIds(s).filter((id) => s.panes[id]?.active);
     if (ids.length < 2) return;
-    const next = ids[(ids.indexOf(s.activePane) + dir + ids.length) % ids.length]!;
+    const step = dir * Math.max(1, count);
+    const idx = ids.indexOf(s.activePane);
+    const next = ids[(((idx + step) % ids.length) + ids.length) % ids.length]!;
+    if (next === s.activePane) return;
+    this.previousPane = s.activePane;
     this.activate(next, s.panes[next]!.active!);
+  }
+
+  /** Moves focus `count` times to the adjacent split pane in `dir` (`<C-w>h/j/k/l`). */
+  focusAdjacentSplitter(dir: SplitEdge, count = 1) {
+    const s = useTabs.getState();
+    let cur = s.activePane;
+    for (let i = 0; i < Math.max(1, count); i++) {
+      const next = adjacentPane(s.layout, cur, dir);
+      if (!next) break;
+      cur = next;
+    }
+    if (cur === s.activePane || !s.panes[cur]?.active) return;
+    this.previousPane = s.activePane;
+    this.activate(cur, s.panes[cur]!.active!);
+  }
+
+  /** Returns focus to the previously active split pane (`<C-w>p`). */
+  focusPreviousSplitter() {
+    const s = useTabs.getState();
+    const target = this.previousPane;
+    if (!target || target === s.activePane || !s.panes[target]?.active) return;
+    this.previousPane = s.activePane;
+    this.activate(target, s.panes[target]!.active!);
+  }
+
+  /** Moves focus to the first (top-left) or last (bottom-right) split pane (`<C-w>t` / `<C-w>b`). */
+  focusEdgeSplitter(which: "first" | "last") {
+    const s = useTabs.getState();
+    const ids = paneIds(s).filter((id) => s.panes[id]?.active);
+    if (ids.length < 2) return;
+    const target = which === "first" ? ids[0]! : ids[ids.length - 1]!;
+    if (target === s.activePane) return;
+    this.previousPane = s.activePane;
+    this.activate(target, s.panes[target]!.active!);
   }
 
   // --- tab commands -----------------------------------------------------------------------------
@@ -2108,8 +2022,10 @@ export class EditorController implements SlotHost {
    * one: the buffer keeps its text (autosave leaves the file alone) until the user loads the disk
    * version or saves over it. A deleted file has nothing to load: saving recreates it.
    */
-  private onDiskConflict(path: string, deleted: boolean) {
+  private onDiskConflict(doc: DocId, path: string, deleted: boolean) {
     const key = `disk-conflict:${path}`;
+    const conflict = { doc };
+    this.diskConflicts.set(path, conflict);
     if (deleted) {
       // Nothing on disk to load: saving recreates the file.
       notifications().notify({
@@ -2140,6 +2056,8 @@ export class EditorController implements SlotHost {
         {
           label: tx("Load Changes from Disk"),
           run: () => {
+            // From the Notifications tool window after a save: the edits since are not the conflict's.
+            if (this.diskConflicts.get(path) !== conflict) return;
             const doc = this.manager.get(path)?.getMeta().doc;
             if (doc === undefined || !this.manager.backend.reloadDiscarding) return;
             this.manager.backend.reloadDiscarding(doc).catch((e: unknown) =>
@@ -2301,6 +2219,38 @@ export class EditorController implements SlotHost {
   maximizeInSplit(paneId: string) {
     toggleMaximizedInSplit(useTabs.getState().layout, paneId);
   }
+  equalizeSplits() {
+    equalizeSplits(useTabs.getState().layout);
+  }
+  resizeSplit(axis: "row" | "column", deltaPercent: number) {
+    const s = useTabs.getState();
+    resizeSplit(s.layout, s.activePane, axis, deltaPercent);
+  }
+  maximizeSplitAxis(axis: "row" | "column") {
+    const s = useTabs.getState();
+    maximizeSplitAxis(s.layout, s.activePane, axis);
+  }
+  private refocusPane(paneId: string) {
+    const tabId = useTabs.getState().panes[paneId]?.active;
+    const slot = tabId ? this.slots.get(tabId) : undefined;
+    if (slot) slot.wantsFocus = true;
+    this.focus();
+    requestAnimationFrame(() => {
+      if (useTabs.getState().activePane === paneId) this.focus();
+    });
+  }
+  swapSplit(paneId: string) {
+    this.apply((s) => swapPane(s, paneId));
+    this.refocusPane(paneId);
+  }
+  rotateSplit(paneId: string, dir: 1 | -1) {
+    this.apply((s) => rotateSplit(s, paneId, dir));
+    this.refocusPane(paneId);
+  }
+  movePaneToEdge(paneId: string, edge: SplitEdge) {
+    this.apply((s) => movePaneToEdge(s, paneId, edge));
+    this.refocusPane(paneId);
+  }
   /** Open a lightweight aux editor (or a full window outside the project), then remove the original tab. */
   async detachTab(paneId: string, tabId: string): Promise<boolean> {
     const tab = useTabs.getState().panes[paneId]?.tabs.find((t) => t.id === tabId);
@@ -2454,6 +2404,7 @@ export class EditorController implements SlotHost {
       });
       if (input.path) {
         this.nav.removePath(input.path);
+        this.vimNav.removePath(input.path);
         this.edits.removePath(input.path);
       }
     }
@@ -2676,189 +2627,35 @@ export class EditorController implements SlotHost {
 
   /** Context menu of a tab (IDEA's EditorTabPopupMenu). */
   tabMenu(paneId: string, tab: Tab): MenuItem[] {
-    const path = tab.input.kind === "virtual" ? undefined : tab.input.path;
-    const tabs = useTabs.getState().panes[paneId]?.tabs ?? [];
-    const index = tabs.findIndex((t) => t.id === tab.id);
-    const split = paneIds(useTabs.getState()).length > 1;
-    const project = useProject.getState().project;
-    const inProject = !!path && !!project && (path === project.root || path.startsWith(`${project.root}/`));
-    const activateThen = (run: () => void) => () => {
-      this.activate(paneId, tab.id, false);
-      run();
-    };
-    return [
-      { label: "Close", shortcut: shortcutLabel("editor.closeTab"), run: () => void this.closeTab(paneId, tab.id) },
-      { label: "Close Other Tabs", disabled: tabs.length < 2, run: () => void this.closeOthers(paneId, tab.id) },
-      { label: "Close All Tabs", run: () => void this.closeAll(paneId) },
-      { label: "Close Unmodified Tabs", run: () => void this.closeUnmodified(paneId) },
-      ...(tabs.some((t) => t.pinned)
-        ? ([{ label: "Close All but Pinned", run: () => void this.closeAll(paneId, true) }] as MenuItem[])
-        : []),
-      { label: "Close Tabs to the Left", disabled: index <= 0, run: () => void this.closeToLeft(paneId, tab.id) },
+    return buildTabContextMenu(
       {
-        label: "Close Tabs to the Right",
-        disabled: index < 0 || index >= tabs.length - 1,
-        run: () => void this.closeToRight(paneId, tab.id),
+        tabsState: () => useTabs.getState(),
+        activate: (p, t, focus) => this.activate(p, t, focus),
+        closeTab: (p, t) => this.closeTab(p, t),
+        closeOthers: (p, t) => this.closeOthers(p, t),
+        closeAll: (p, keepPinned) => this.closeAll(p, keepPinned),
+        closeUnmodified: (p) => this.closeUnmodified(p),
+        closeToLeft: (p, t) => this.closeToLeft(p, t),
+        closeToRight: (p, t) => this.closeToRight(p, t),
+        closeReadOnly: (p) => this.closeReadOnly(p),
+        requestTabRename,
+        split: (p, dir) => this.split(p, dir),
+        moveTabToSplit: (fp, t, tp, edge) => this.moveTabToSplit(fp, t, tp, edge),
+        moveToOpposite: (p, t) => this.moveToOpposite(p, t),
+        openInOpposite: (p, t) => this.openInOpposite(p, t),
+        changeSplitOrientation: (p) => this.changeSplitOrientation(p),
+        maximizeInSplit: (p) => this.maximizeInSplit(p),
+        unsplit: (p) => this.unsplit(p),
+        unsplitAll: (p) => this.unsplitAll(p),
+        togglePin: (p, t) => this.togglePin(p, t),
+        keepTab: (p, t) => this.keepTab(p, t),
+        detachTab: (p, t) => this.detachTab(p, t),
+        tabText: (tabId) => this.slots.get(tabId)?.view?.state.doc.toString(),
       },
-      ...(tabs.some((t) => !t.pinned && !!t.input.path && useDocMeta.getState()[t.input.path]?.readOnly)
-        ? ([{ label: "Close All Read-Only Tabs", run: () => void this.closeReadOnly(paneId) }] as MenuItem[])
-        : []),
-      { kind: "separator" },
-      ...(path
-        ? ([
-            ...(inProject && path !== project!.root
-              ? ([{ label: "File Color", submenu: fileColorMenuItems(path) }, { kind: "separator" }] as MenuItem[])
-              : []),
-            {
-              label: "Copy Path/Reference…",
-              submenu: [
-                { kind: "action", action: "project.copyAbsolutePath", arg: path, label: "Absolute Path" },
-                { kind: "action", action: "project.copyFileName", arg: path, label: "File Name" },
-                ...(inProject
-                  ? ([
-                      {
-                        kind: "action",
-                        action: "project.copyRelativePath",
-                        arg: path,
-                        label: "Path From Content Root",
-                      },
-                    ] as MenuItem[])
-                  : []),
-                // The links the project view and the editor chooser offer (features/vcs: GitHub Link).
-                { kind: "separator" },
-                ...menuGroupItems("copyPath", { paths: [path] }),
-              ],
-            },
-            { kind: "separator" },
-          ] as MenuItem[])
-        : []),
-      {
-        label: "Split Right",
-        icon: "split",
-        shortcut: shortcutLabel("editor.splitRight"),
-        run: activateThen(() => this.split(paneId, "row")),
-      },
-      {
-        label: "Split and Move Right",
-        shortcut: shortcutLabel("editor.splitAndMoveRight"),
-        run: () => this.moveTabToSplit(paneId, tab.id, paneId, "right"),
-      },
-      {
-        label: "Split Down",
-        icon: "split-horizontal",
-        shortcut: shortcutLabel("editor.splitDown"),
-        run: activateThen(() => this.split(paneId, "column")),
-      },
-      {
-        label: "Split and Move Down",
-        shortcut: shortcutLabel("editor.splitAndMoveDown"),
-        run: () => this.moveTabToSplit(paneId, tab.id, paneId, "bottom"),
-      },
-      ...(split
-        ? ([
-            { label: "Move to Opposite Group", run: () => this.moveToOpposite(paneId, tab.id) },
-            { label: "Open in Opposite Group", run: () => this.openInOpposite(paneId, tab.id) },
-            { label: "Change Splitter Orientation", run: () => this.changeSplitOrientation(paneId) },
-            {
-              label: isMaximizedInSplit(useTabs.getState().layout, paneId) ? "Normalize Splits" : "Maximize Editor",
-              run: () => this.maximizeInSplit(paneId),
-            },
-            { label: "Unsplit", run: () => void this.unsplit(paneId) },
-            { label: "Unsplit All", run: () => void this.unsplitAll(paneId) },
-          ] as MenuItem[])
-        : []),
-      { kind: "separator" },
-      { label: tab.pinned ? "Unpin Tab" : "Pin Tab", icon: "pin", run: () => this.togglePin(paneId, tab.id) },
-      ...(tab.preview ? ([{ label: "Keep Tab Open", run: () => this.keepTab(paneId, tab.id) }] as MenuItem[]) : []),
-      ...(useContributions.getState().editorKinds.get(tab.input.kind)?.openInWindow ||
-      (tab.input.path &&
-        (tab.input.kind === "file" || documentLifecycle(tab.input, useContributions.getState().editorKinds)))
-        ? ([{ label: "Open in New Window", run: () => void this.detachTab(paneId, tab.id) }] as MenuItem[])
-        : []),
-      { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
-      { kind: "separator" },
-      { kind: "action", action: "editor.reopenClosedTab", disabled: !reopenClosed(useTabs.getState()) },
-      { kind: "separator" },
-      ...(path
-        ? ([
-            // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-            ...menuGroupItems("editorTab", { paths: [path], text: this.slots.get(tab.id)?.view?.state.doc.toString() }),
-            openInMenu(path),
-            { kind: "separator" },
-            localHistoryMenu(path),
-            ...(inProject
-              ? ([
-                  { label: vcsMenuLabel([path]), submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) },
-                ] as MenuItem[])
-              : []),
-            { kind: "separator" },
-            { kind: "action", action: "diff.compareWith", arg: path, label: "Compare With…" },
-            { kind: "action", action: "diff.compareWithClipboard", arg: { path }, label: "Compare with Clipboard" },
-            { kind: "separator" },
-            { kind: "action", action: "project.rename", arg: path, label: "Rename File…" },
-          ] as MenuItem[])
-        : [
-            // Contributed groups for tabs without a file (e.g. "Open in Tool Window").
-            ...menuGroupItems("editorTab", { paths: [], input: tab.input }),
-          ]),
-    ];
+      paneId,
+      tab,
+    );
   }
-}
-
-/**
- * File Color submenu of a file tab: the project view's File Color rows as action items carrying
- * the path (features/project-tree owns the model and the titles), so both menus agree.
- */
-function fileColorMenuItems(path: string): MenuItem[] {
-  const { project, settings } = useProject.getState();
-  const current = project ? ownFileColor(relativePath(project.root, path), false, settings)?.toLowerCase() : null;
-  return [
-    ...FILE_COLOR_NAMES.map((name): MenuItem => ({
-      kind: "action",
-      action: `file.${name}`,
-      arg: path,
-      checked: current === name,
-    })),
-    { kind: "separator" },
-    ...(current ? [{ kind: "action" as const, action: "file.clearColor", arg: path }] : []),
-    { kind: "action", action: "file.editColors" },
-  ];
-}
-
-/** Open In › for a file: Project View, Finder / Explorer / Files, associated app, Terminal. */
-function openInMenu(path: string, lines?: { line: number; endLine?: number }): MenuItem {
-  return {
-    label: "Open In",
-    submenu: [
-      { kind: "action", action: "navigate.selectIn", arg: { path }, label: "Project View" },
-      ...(canRevealInFileManager()
-        ? [{ kind: "action" as const, action: "project.revealInFinder", arg: path, label: fileManagerName() }]
-        : []),
-      ...(canOpenWithSystemApp()
-        ? [
-            {
-              kind: "action" as const,
-              action: "project.openWithAssociatedApp",
-              arg: path,
-              label: "Associated Application",
-            },
-          ]
-        : []),
-      { kind: "action", action: "project.openInTerminal", arg: path, label: "Terminal" },
-      { kind: "separator" },
-      ...menuGroupItems("openIn", { paths: [path], ...lines }),
-    ],
-  };
-}
-
-function localHistoryMenu(path: string): MenuItem {
-  return {
-    label: "Local History",
-    submenu: [
-      { kind: "action", action: "vcs.localHistory", arg: { path }, label: "Show History" },
-      { kind: "action", action: "localHistory.putLabel", label: "Put Label…" },
-    ],
-  };
 }
 
 function sameStatus(a: EditorStatus, b: EditorStatus): boolean {

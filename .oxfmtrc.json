@@ -7,6 +7,7 @@
   "sortPackageJson": false,
   "ignorePatterns": [
     "dist",
+    "mobile/gen",
     "target",
     "src/bindings.ts",
     "docs/snippets/plugin-catalog.jsx",
@@ -22,7 +23,6 @@
     "fixtures",
     "vendor",
     "plugins/*/web",
-    "plugins/official/*/web",
     "crates/**/tests/fixtures"
   ],
   "overrides": [

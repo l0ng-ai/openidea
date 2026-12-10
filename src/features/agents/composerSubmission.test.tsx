@@ -22,6 +22,7 @@ import {
 const backend = vi.hoisted(() => ({
   tauri: false,
   create: vi.fn(),
+  entries: vi.fn(),
   prompt: vi.fn(),
   unqueue: vi.fn(),
   sendQueued: vi.fn(),
@@ -58,7 +59,7 @@ vi.mock("@/platform/ipc", async (original) => ({
       },
     }),
     agentProbe: async () => ({ status: "ok", data: null }),
-    agentEntries: async () => ({ status: "ok", data: [] }),
+    agentEntries: backend.entries,
     agentChanges: async () => ({ status: "ok", data: [] }),
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
     vcsBranches: async () => ({ status: "ok", data: [] }),
@@ -133,6 +134,7 @@ beforeEach(() => {
   disconnect();
   vi.resetAllMocks();
   backend.tauri = false;
+  backend.entries.mockResolvedValue(ok([]));
   backend.close.mockResolvedValue(false);
   setProject("/project-a");
   useProject.setState({ settings: null });
@@ -480,6 +482,52 @@ describe("queued message actions", () => {
 });
 
 describe("composer UI during submission", () => {
+  it("withdraws the preview on rejection and keeps the newer draft", async () => {
+    const response = deferred();
+    backend.prompt.mockReturnValue(response.promise);
+    updateComposer("A", mixed());
+    const result = sendMessage("A", false);
+    expect(useAgents.getState().pendingPrompts.get("A")).toMatchObject({
+      text: "submitted prompt",
+      attachments: ["sent.ts", "sent.png"],
+      images: [image("sent.png")],
+    });
+    expect(useAgents.getState().entries.get("A")).toEqual([]);
+    updateComposer("A", { text: "Newer draft" });
+    response.reject(new Error("Send failed"));
+    await expect(result).rejects.toThrow("Send failed");
+    expect(useAgents.getState().pendingPrompts.has("A")).toBe(false);
+    expect(composerDraft("A").text).toBe("Newer draft");
+  });
+
+  it("shows a queued send only in the queue, even if the idle status was stale", async () => {
+    backend.prompt.mockResolvedValue(ok(null));
+    updateComposer("A", { text: "follow up" });
+    await sendMessage("A", false);
+    const running = {
+      ...task("A"),
+      status: "running" as const,
+      queue: [{ id: "queued", prompt: { text: "follow up", files: [], images: [] } }],
+    };
+    useAgents.setState({ tasks: new Map([["A", running]]) });
+    expect(useAgents.getState().pendingPrompts.has("A")).toBe(false);
+    updateComposer("A", { text: "another follow up" });
+    await sendMessage("A", false);
+    expect(useAgents.getState().pendingPrompts.has("A")).toBe(false);
+    expect(useAgents.getState().entries.get("A")).toEqual([]);
+  });
+
+  it("loads the first prompt recorded before task creation was acknowledged", async () => {
+    const created = { ...task("created"), provider: "claude", status: "starting" as const };
+    backend.create.mockResolvedValue(ok(created));
+    backend.entries.mockResolvedValue(ok([{ type: "user", text: "Initial request", attachments: [], steered: false }]));
+    updateComposer(HOME, { text: "Initial request" });
+    await startTask();
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey(created.id), data: { task: created.id } }} />);
+    expect(await screen.findByText("Initial request", { exact: true })).toBeVisible();
+    expect(backend.entries).toHaveBeenCalledWith(created.id, null);
+  });
+
   it("keeps typing and attachments in the session after Send completes", async () => {
     const response = deferred();
     backend.prompt.mockReturnValue(response.promise);

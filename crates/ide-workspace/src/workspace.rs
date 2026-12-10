@@ -27,14 +27,15 @@ impl Workspace {
         self.projects.first().is_none_or(|p| p != root)
     }
 
-    pub fn display_name(&self, root: &Path, primary: &str) -> String {
+    /// `name_of`: the name File › Rename Project… gave a member, else its folder name is shown.
+    pub fn display_name(&self, root: &Path, primary: &str, name_of: impl Fn(&Path) -> Option<String>) -> String {
         if self.is_container(root) {
             return self.name.clone();
         }
         match self.projects.get(1) {
             Some(other) => format!(
                 "{primary}, {}{}",
-                other.file_name().unwrap_or_default().to_string_lossy(),
+                name_of(other).unwrap_or_else(|| other.file_name().unwrap_or_default().to_string_lossy().into_owned()),
                 if self.projects.len() > 2 { "..." } else { "" }
             ),
             None => primary.to_owned(),
@@ -234,10 +235,11 @@ mod tests {
         assert!(!nested.is_container(&b));
         let saved = Workspace::attach(&a, "A", vec![a.clone(), b.clone()]).unwrap();
         assert_eq!(Workspace::load(&a).unwrap(), Some(saved.clone()));
-        assert_eq!(saved.display_name(&a, "Primary"), "Primary, b");
+        assert_eq!(saved.display_name(&a, "Primary", |_| None), "Primary, b");
+        assert_eq!(saved.display_name(&a, "Primary", |_| Some("Renamed".into())), "Primary, Renamed");
         assert!(Workspace::save(&a, "A", vec![b.clone()], false).is_err());
         let saved = Workspace::save(&a, "A", vec![a.clone(), b, c], false).unwrap();
-        assert_eq!(saved.display_name(&a, "Primary"), "Primary, b...");
+        assert_eq!(saved.display_name(&a, "Primary", |_| None), "Primary, b...");
         let container = root.join("container");
         Workspace::save(&container, "Container", vec![], true).unwrap();
         assert!(Workspace::save(&a, "A", vec![a.clone(), container], false).is_err());

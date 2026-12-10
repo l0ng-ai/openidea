@@ -25,6 +25,13 @@
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
 }
+.chip.selected,
+.chip.selected:hover {
+  /* Replaced widgets are not always covered by the editor's selection rectangles. */
+  background: var(--composer-selection-bg, var(--bg-editor-selection));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
+  transition: none;
+}
 .chip:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--focus-ring);
@@ -143,6 +150,12 @@
   margin-left: auto;
   padding-left: 12px;
   color: var(--fg-subtle);
+}
+.cardImage {
+  display: block;
+  max-width: min(360px, calc(100vw - 24px));
+  max-height: min(240px, 40vh);
+  margin: 0 auto;
 }
 .cardCode {
   display: flex;

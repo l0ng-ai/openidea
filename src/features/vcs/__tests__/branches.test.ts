@@ -73,6 +73,8 @@ describe("buildBranchRows", () => {
       "> Push…",
       "---",
       "v Recent",
+      // The current branch leads Recent, by its full name (#9034).
+      "  recent:feature/order-paging",
       "  recent:bugfix",
       "> Local",
       "> Remote",
@@ -97,7 +99,7 @@ describe("buildBranchRows", () => {
     const rows = buildBranchRows(branches, ["bugfix"], "", [], null, [], {
       expanded: open("group:local", "group:remote"),
     });
-    expect(summary(rows).slice(2)).toEqual([
+    expect(summary(rows).slice(3)).toEqual([
       "v Local",
       "  local:main ★",
       // Holds the current branch: open.

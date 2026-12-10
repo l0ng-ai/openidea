@@ -1225,7 +1225,17 @@ function ProviderSettings({
   return (
     <>
       {value.trim() === current && agent.installed && agent.canCheckCliUpdate && (
-        <AgentCliUpdate key={agent.program} agent={agent} backend={backend} />
+        <AgentCliUpdate
+          key={agent.id}
+          agent={agent}
+          backend={backend}
+          managed={usesManagedCli(agent)}
+          onChanged={async () => {
+            await refresh();
+            if (agent.id === "copilot") void reloadCopilotStatus();
+            onChanged?.();
+          }}
+        />
       )}
       {!agent.installed && (installCommand || (host && agent.source.kind === "builtin")) && (
         <Section title="CLI version">

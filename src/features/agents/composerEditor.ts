@@ -161,14 +161,21 @@ class ChipWidget extends WidgetType {
     readonly path: string,
     readonly mention: Mention,
     readonly text: string,
+    readonly selected: boolean,
   ) {
     super();
   }
   eq(other: ChipWidget) {
-    return other.path === this.path && other.text === this.text;
+    return other.path === this.path && other.text === this.text && other.selected === this.selected;
+  }
+  updateDOM(dom: HTMLElement, _view: EditorView, from: ChipWidget) {
+    if (from.path !== this.path || from.text !== this.text) return false;
+    dom.classList.toggle(chipStyles.selected!, this.selected);
+    return true;
   }
   toDOM(view: EditorView) {
     const chip: HTMLElement = chipElement(this.path, this.mention, () => removeChip(view, chip));
+    chip.classList.toggle(chipStyles.selected!, this.selected);
     // Keep the editor's focus and caret; a click opens the file.
     chip.addEventListener("mousedown", (e) => e.preventDefault());
     chip.addEventListener("click", (e) => {
@@ -196,14 +203,21 @@ class LinkChipWidget extends WidgetType {
   constructor(
     readonly url: string,
     readonly label: string | null,
+    readonly selected: boolean,
   ) {
     super();
   }
   eq(other: LinkChipWidget) {
-    return other.url === this.url && other.label === this.label;
+    return other.url === this.url && other.label === this.label && other.selected === this.selected;
+  }
+  updateDOM(dom: HTMLElement, _view: EditorView, from: LinkChipWidget) {
+    if (from.url !== this.url || from.label !== this.label) return false;
+    dom.classList.toggle(chipStyles.selected!, this.selected);
+    return true;
   }
   toDOM(view: EditorView) {
     const chip: HTMLElement = linkChipElement(this.url, this.label, () => removeChip(view, chip));
+    chip.classList.toggle(chipStyles.selected!, this.selected);
     // Keep the editor's focus and caret.
     chip.addEventListener("mousedown", (e) => e.preventDefault());
     return chip;
@@ -288,7 +302,9 @@ function paint(state: EditorState): Painted {
   const chips: Chip[] = [];
   const cards: { from: number; to: number }[] = [];
   const { doc } = state;
-  const head = state.selection.main.head;
+  const selection = state.selection.main;
+  const head = selection.head;
+  const selected = (token: LineToken) => !selection.empty && selection.from < token.to && selection.to > token.from;
   // Line numbers (1-based) inside ``` blocks: no chips or quotes there.
   const coded = new Set<number>();
   for (const fence of fencedBlocks(doc.toString().split("\n"))) {
@@ -325,11 +341,13 @@ function paint(state: EditorState): Painted {
       }
       if (token.kind === "link") {
         // Still being typed or pasted (the caret at its end), or opened to edit: as text.
-        if (editing === token.from || (head > token.from && head <= token.to)) {
+        if (editing === token.from || (selection.empty && head > token.from && head <= token.to)) {
           decorations.push(Decoration.mark({ class: chipStyles.pending }).range(token.from, token.to));
           continue;
         }
-        const chip = Decoration.replace({ widget: new LinkChipWidget(token.url!, token.label ?? null) });
+        const chip = Decoration.replace({
+          widget: new LinkChipWidget(token.url!, token.label ?? null, selected(token)),
+        });
         decorations.push(chip.range(token.from, token.to));
         atomic.push(chip.range(token.from, token.to));
         chips.push({ from: token.from, to: token.to });
@@ -342,7 +360,7 @@ function paint(state: EditorState): Painted {
         continue;
       }
       const chip = Decoration.replace({
-        widget: new ChipWidget(ref.path, mention, token.value),
+        widget: new ChipWidget(ref.path, mention, token.value, selected(token)),
       });
       decorations.push(chip.range(token.from, token.to));
       atomic.push(chip.range(token.from, token.to));
@@ -371,6 +389,9 @@ const painted = StateField.define<Painted>({
     const changed =
       tr.docChanged ||
       selectionSensitive ||
+      (tr.selection &&
+        value.chips.length > 0 &&
+        (!tr.startState.selection.main.empty || !tr.newSelection.main.empty)) ||
       tr.effects.some((e) => e.is(setReferences) || e.is(setCommands) || e.is(unfold)) ||
       tr.startState.field(unfolded) !== tr.state.field(unfolded);
     return changed ? paint(tr.state) : value;

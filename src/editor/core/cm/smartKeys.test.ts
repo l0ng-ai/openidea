@@ -9,6 +9,8 @@ import { javascript } from "@codemirror/lang-javascript";
 import { languages as cmLanguages } from "@codemirror/language-data";
 import { kotlin, csharp } from "@codemirror/legacy-modes/mode/clike";
 import { python } from "@codemirror/legacy-modes/mode/python";
+import { rust } from "@codemirror/legacy-modes/mode/rust";
+import { go } from "@codemirror/legacy-modes/mode/go";
 import { validateEditorExtras } from "@/platform/editorSettings";
 import {
   autoIndentBackspace,
@@ -125,6 +127,22 @@ describe("Enter in a string literal", () => {
       'fun f() {\n    val t = "hello" +\n            "|world"\n}',
     );
     expect(enter('val t = """\n  a|b\n  """', "kotlin", kt)).toBeNull();
+  });
+
+  it("breaks a Rust or Go string without copying the line's indentation into the value (#9214)", () => {
+    const rs = StreamLanguage.define(rust);
+    expect(enter('fn main() {\n    let s = "|";\n}', "rust", rs)).toBe('fn main() {\n    let s = "\n|";\n}');
+    expect(enter('fn main() {\n    let s = "ab|cd";\n}', "rust", rs)).toBe('fn main() {\n    let s = "ab\n|cd";\n}');
+    // After a line continuation the next line's leading whitespace is dropped: indenting is fine.
+    expect(enter('    let s = "ab\\|";', "rust", rs)).toBeNull();
+    expect(enter("    s := `ab|cd`", "go", StreamLanguage.define(go))).toBe("    s := `ab\n|cd`");
+  });
+
+  it("indents as usual in triple-quoted strings and outside string literals", () => {
+    const py = StreamLanguage.define(python);
+    expect(enter('def f():\n    """Doc|"""', "python", py)).toBeNull();
+    expect(enter("fn main() {|}", "rust", StreamLanguage.define(rust))).toBeNull();
+    expect(enter('let s = |"ab";', "rust", StreamLanguage.define(rust))).toBeNull();
   });
 
   it("splits after an escaped backslash", () => {
@@ -247,7 +265,6 @@ describe("quote pairs per language", () => {
       prefsExtension({
         prefs: validateEditorExtras({}),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -282,7 +299,6 @@ describe("quote pairs per language", () => {
         prefsExtension({
           prefs: validateEditorExtras({}),
           path: "",
-          softWrap: false,
           showWhitespace: false,
           hardWrapAt: 120,
           readOnly: false,
@@ -338,7 +354,6 @@ describe("Rust lifetimes", () => {
       prefsExtension({
         prefs: validateEditorExtras({}),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -377,7 +392,6 @@ describe("smart angle brackets", () => {
       prefsExtension({
         prefs: validateEditorExtras({ smartKeys }),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -564,7 +578,6 @@ describe("semicolon at statement end", () => {
     prefsExtension({
       prefs: validateEditorExtras({ smartKeys }),
       path: "",
-      softWrap: false,
       showWhitespace: false,
       hardWrapAt: 120,
       readOnly: false,

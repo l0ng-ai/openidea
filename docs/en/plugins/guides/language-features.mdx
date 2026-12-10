@@ -124,8 +124,6 @@ These are methods of `providers::Providers` (WIT `providers`):
   `completion`'s items, complete; `MockHost::completion_list` calls it in tests.
 - **`inline_completion(doc, at)`** returns ghost text at the caret
   (`InlineSuggestion { insert_text, replace }`).
-  [AI Completion](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/ai-completion)
-  is a working example.
 - **`definition(doc, at)`** returns `Location`s, merged with the language server's for
   Go to Declaration (`⌘B` / `Ctrl+B`).
 - **`line_markers(doc)`** returns gutter icons with a `tooltip` and an optional `target`
@@ -149,8 +147,8 @@ impl Providers for Mapper {
 }
 ```
 
-[MyBatis Navigator](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/mybatis)
-uses `definition`, `line-markers` and `completion` for Java and XML.
+A plugin that links MyBatis mapper interfaces to their XML statements can combine
+`definition`, `line-markers` and `completion` for Java and XML this way.
 
 **Marker icons.** `icon` accepts an icon name (including registered plugin icons), the
 aliases `navigate` (default), `implemented`, `implementing`, `overridden`, `overriding`
@@ -237,9 +235,7 @@ Declare any of these kinds with `engines.openidea = "^1.4"`, implement
 | `gutter-actions`      | `gutter_actions(doc)`                            | Gutter buttons that run one of the plugin's declared commands, with an optional argument.                                                                                                                                            |
 | `hover-actions`       | `hover_actions(doc)`                             | Actions at the left edge of a line, revealed while the pointer is in the first four editing-area columns for any line in `start-line..=end-line`; the button is anchored to `line` and never covers text (API 1.14).                 |
 
-A code lens that offers a command, from the
-[Blame Annotations](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/blame-annotations)
-example:
+A code lens that offers a command:
 
 ```rust
 use openidea_plugin::language_features::{CodeLens, Document, LanguageFeatures};
@@ -258,8 +254,7 @@ impl LanguageFeatures for BlameAnnotations {
 register_plugin!(BlameAnnotations, language_features);
 ```
 
-[Test Runner](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/test-runner)
-shows `gutter-actions`. Rules that apply to all of them:
+Rules that apply to all of them:
 
 - A missing or unavailable language server lets plugin results through; other server
   errors stay errors.
@@ -339,8 +334,6 @@ register_plugin!(Solidity, syntax);
 It runs once per document version (cached) on the editing path, so keep it fast; a
 hand-written lexer is typical. Add `activation = ["on-language:<id>"]` so the component
 loads with the first file. Results are validated: clamped to the text, overlaps dropped.
-[Solidity](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/solidity) is the
-complete example.
 
 ## Contributing a language
 

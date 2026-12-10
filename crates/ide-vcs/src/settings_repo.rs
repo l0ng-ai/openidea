@@ -2,7 +2,7 @@
 //! written with plumbing commands only, so no working tree or hook of the repository runs.
 //! Only the files Settings Sync owns are read or written; the rest of the tree is kept as is.
 
-use crate::cli::{Output, run, run_cancellable_raw, run_env, run_raw, run_with_saved_credentials_raw};
+use crate::cli::{Output, run, run_env, run_raw, settings_transport};
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::collections::BTreeMap;
@@ -53,11 +53,7 @@ fn network(dir: &Path, args: &[&str], prompts: bool) -> IdeResult<Output> {
             }
         }
     });
-    let out = if prompts {
-        run_cancellable_raw(dir, args, &cancel)
-    } else {
-        run_with_saved_credentials_raw(dir, args, &cancel)
-    };
+    let out = settings_transport(dir, args, &cancel, prompts);
     drop(done);
     let _ = timer.join();
     if cancel.is_cancelled() {
@@ -234,16 +230,20 @@ mod tests {
         run(&work, &["update-index", "--chmod=+x", "run.sh"], None).unwrap();
         let env: Vec<(&str, &OsStr)> = IDENTITY.iter().map(|(k, v)| (*k, OsStr::new(*v))).collect();
         run_env(&work, &["commit", "-qm", "theirs"], None, &env).unwrap();
-        run(&work, &["push", "-q", &url, "main"], None).unwrap();
+        let fixture_transport = |operation| {
+            let _scope = crate::ExecutionScope::enter(true);
+            run(&work, &[operation, "-q", &url, "main"], None).unwrap();
+        };
+        fixture_transport("push");
         let tree = |rev: &str| text(run(&work, &["ls-tree", "-r", &format!("{rev}^{{tree}}")], None).unwrap());
-        run(&work, &["fetch", "-q", &url, "main"], None).unwrap();
+        fixture_transport("fetch");
         let before = tree("FETCH_HEAD");
 
         let repo = SettingsRepo::open(&tmp.path().join("clone"), &url, false).unwrap();
         let branch = repo.fetch().unwrap();
         let files = BTreeMap::from([("editor.json".to_owned(), "{\"fontSize\": 14}\n".to_owned())]);
         repo.publish(&branch, &files, "Sync settings").unwrap();
-        run(&work, &["fetch", "-q", &url, "main"], None).unwrap();
+        fixture_transport("fetch");
         let after = tree("FETCH_HEAD");
         let without_editor =
             |t: &str| t.lines().filter(|l| !l.ends_with("\teditor.json")).collect::<Vec<_>>().join("\n");

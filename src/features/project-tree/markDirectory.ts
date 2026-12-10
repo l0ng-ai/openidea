@@ -1,15 +1,27 @@
 /** "Mark Directory as" (project view context menu): edits Settings › Project Structure. */
+import { tx, txPart } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import {
   PROJECT_STRUCTURE_KEYS,
   effectiveRoots,
   markFolder,
+  rootFor,
   rootRole,
   validateProjectStructure,
   type FolderRole,
 } from "@/platform/languageSettings";
-import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
-import { loadSettings, relativePath, useProject } from "@/platform/project";
+import { attachedProjectOf, currentDetectedRoots, currentRoots, type AttachedProject } from "@/platform/projectRoots";
+import { loadSettings, useProject } from "@/platform/project";
+import type { MenuItem } from "@/ui";
+import { relativeTo } from "./paths";
+
+const ROLES = [
+  ["source", "Sources Root", "folder-source"],
+  ["test", "Test Sources Root", "folder-test"],
+  ["resources", "Resources Root", "folder-resources"],
+  ["testResources", "Test Resources Root", "folder-test-resources"],
+  ["excluded", "Excluded", "folder-excluded"],
+] as const;
 
 /** Effective role of the folder: marked by the user or detected from a build file. */
 export function directoryRole(path: string): FolderRole | null {
@@ -17,43 +29,101 @@ export function directoryRole(path: string): FolderRole | null {
   if (!project) return null;
   const attached = attachedProjectOf(path);
   if (attached) {
-    return rootRole(effectiveRoots(attached.detected, attached.structure), relativePath(attached.root, path));
+    return rootRole(effectiveRoots(attached.detected, attached.structure), relativeTo(attached.root, path));
   }
-  return rootRole(currentRoots(), relativePath(project.root, path));
+  return rootRole(currentRoots(), relativeTo(project.root, path));
+}
+
+/** Group by settings owner so marking siblings doesn't overwrite earlier marks. */
+function directoryGroups(paths: string[]) {
+  const { project } = useProject.getState();
+  if (!project || !paths.length) return null;
+  const groups = new Map<AttachedProject | null, string[]>();
+  for (const path of paths) {
+    const member = attachedProjectOf(path);
+    const rel = relativeTo(member?.root ?? project.root, path);
+    if (!rel || rel === path) return null;
+    const group = groups.get(member);
+    if (group) group.push(rel);
+    else groups.set(member, [rel]);
+  }
+  return groups;
+}
+
+export function markDirectoryMenu(paths: string[]): MenuItem | null {
+  const groups = directoryGroups(paths);
+  if (!groups) return null;
+  const current = new Set<FolderRole | null>();
+  for (const [member, folders] of groups) {
+    const roots = member ? effectiveRoots(member.detected, member.structure) : currentRoots();
+    for (const folder of folders) current.add(rootRole(roots, folder));
+  }
+  // Attached projects currently support exclusions only.
+  const roles = ROLES.filter(([role]) => role === "excluded" || (groups.size === 1 && groups.has(null)));
+  const items: MenuItem[] = roles
+    .filter(([role]) => !current.has(role))
+    .map(([role, label, icon]) => ({
+      id: role,
+      label,
+      icon,
+      run: () => void markDirectories(paths, role),
+    }));
+  const unmark = current.size === 1 && roles.find(([role]) => current.has(role));
+  if (unmark)
+    items.push({
+      id: "unmark",
+      label: unmark[0] === "excluded" ? "Cancel Exclusion" : tx`Unmark as ${txPart(unmark[1])}`,
+      run: () => void markDirectories(paths, null),
+    });
+  return items.length ? { id: "markAs", label: "Mark Directory as", submenu: items } : null;
 }
 
 /**
- * Gives `path` the `role` (null = Unmark); written to the project's `.openidea/settings.toml`.
- * Unmarking a root detected from a build file keeps it unmarked across re-detection.
+ * "Mark File as" for a selection of files: only Excluded (or Cancel Exclusion), as a file can't be
+ * a source or resource root. Not offered for a file inside an excluded folder.
  */
-export async function markDirectory(path: string, role: FolderRole | null): Promise<void> {
-  const { project, settings } = useProject.getState();
-  if (!project || !isTauri()) return;
-  // A project attached to this one keeps its marks in its own settings.
-  const attached = attachedProjectOf(path);
-  if (attached) {
-    const rel = relativePath(attached.root, path);
-    if (rel === path) return;
-    const next = markFolder(attached.structure, rel, role, attached.detected);
+export function markFileMenu(paths: string[]): MenuItem | null {
+  const groups = directoryGroups(paths);
+  if (!groups) return null;
+  let excluded = 0;
+  for (const [member, files] of groups) {
+    const roots = member ? effectiveRoots(member.detected, member.structure) : currentRoots();
+    for (const file of files) {
+      const role = rootRole(roots, file);
+      if (role === "excluded") excluded++;
+      else if (rootFor(roots, file)?.kind === "excluded") return null;
+    }
+  }
+  const item: MenuItem =
+    excluded === paths.length
+      ? { id: "unmark", label: "Cancel Exclusion", run: () => void markDirectories(paths, null) }
+      : {
+          id: "excluded",
+          label: "Excluded",
+          icon: "folder-excluded",
+          run: () => void markDirectories(paths, "excluded"),
+        };
+  return { id: "markAs", label: "Mark File as", submenu: [item] };
+}
+
+export async function markDirectories(paths: string[], role: FolderRole | null): Promise<void> {
+  const groups = directoryGroups(paths);
+  if (!groups || !isTauri()) return;
+  for (const [member, folders] of groups) {
+    const before = member?.structure ?? validateProjectStructure(useProject.getState().settings?.projectStructure);
+    const detected = member?.detected ?? currentDetectedRoots();
+    const next = folders.reduce((ps, rel) => markFolder(ps, rel, role, detected), before);
     for (const key of PROJECT_STRUCTURE_KEYS) {
-      if (JSON.stringify(attached.structure[key]) !== JSON.stringify(next[key])) {
-        // oxlint-disable-next-line no-await-in-loop -- settings keys are written in order to the same member settings
-        await call(
-          commands.projectWorkspaceMemberSet(attached.root, `projectStructure.${key}`, JSON.stringify(next[key])),
-        );
-      }
-    }
-    return;
-  }
-  const rel = relativePath(project.root, path);
-  if (rel === path) return;
-  const before = validateProjectStructure(settings?.projectStructure);
-  const next = markFolder(before, rel, role, currentDetectedRoots());
-  for (const key of PROJECT_STRUCTURE_KEYS) {
-    if (JSON.stringify(before[key]) !== JSON.stringify(next[key])) {
-      // oxlint-disable-next-line no-await-in-loop -- settings keys are written in order to the same project settings
-      await call(commands.settingsSet("project", `projectStructure.${key}`, JSON.stringify(next[key])));
+      if (JSON.stringify(before[key]) === JSON.stringify(next[key])) continue;
+      const setting = `projectStructure.${key}`;
+      const value = JSON.stringify(next[key]);
+      // oxlint-disable-next-line no-await-in-loop -- preserve settings write order
+      await call(
+        member
+          ? commands.projectWorkspaceMemberSet(member.root, setting, value)
+          : commands.settingsSet("project", setting, value),
+      );
     }
   }
-  await loadSettings();
+  if (groups.has(null)) await loadSettings();
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { Chunk, MergeView, unifiedMergeView } from "@codemirror/merge";
-import { ChangeSet, Text } from "@codemirror/state";
+import { ChangeSet, Text, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { applyChunk, arrowControls, hoverRevert } from "../diffControls";
 import {
@@ -14,13 +14,21 @@ import {
 } from "../diffOptions";
 import { clipboardDiffData, compareFilesData, parseTextsArg } from "../compare";
 import { diffInput, diffTitle, sideFile, sideKey } from "../diffInput";
-import { changedLineGutters, chunkKind, diffWords, viewerBase } from "../cm";
+import { changedLineGutters, chunkKind, diffWordPieces, diffWords, viewerBase } from "../cm";
+import { unifiedChunkRows } from "../chunkRows";
+import { codeSoftWraps } from "@/editor/core/cm/prefs";
 
 const doc = (s: string) => Text.of(s.split("\n"));
 
 function chunks(a: string, b: string, ignore: IgnorePolicy) {
   return ideaChunks(doc(a), doc(b), ignore, "words");
 }
+
+/** The highlighted words of a pane by type, as the word layer paints them (one piece per line). */
+const wordTexts = (v: EditorView, kind: string) =>
+  diffWordPieces(v)
+    .filter((p) => p.kind === kind)
+    .map((p) => v.state.sliceDoc(p.from, p.to));
 
 describe("diff options", () => {
   it("parses stored options with per-field defaults", () => {
@@ -173,8 +181,7 @@ describe("diff options", () => {
     });
     // The left pane highlights its words once the right one exists.
     await Promise.resolve();
-    const words = (v: EditorView, kind: string) =>
-      [...v.dom.querySelectorAll(`.cm-diffWord.cm-diffWord-${kind}`)].map((e) => e.textContent);
+    const words = (v: EditorView, kind: string) => wordTexts(v, kind);
     // The edited identifier is highlighted whole, joined by the comment added before it.
     expect(words(mv.a, "modified")).toEqual(["syncScroll"]);
     expect(words(mv.b, "modified").join("")).toBe("/** Docs. */  syncScrolling");
@@ -196,8 +203,7 @@ describe("diff options", () => {
     });
     // The left pane highlights its words once the right one exists.
     await Promise.resolve();
-    const words = (v: EditorView, kind: string) =>
-      [...v.dom.querySelectorAll(`.cm-diffWord.cm-diffWord-${kind}`)].map((e) => e.textContent);
+    const words = (v: EditorView, kind: string) => wordTexts(v, kind);
     expect(words(mv.a, "deleted").join("")).toContain("extra");
     expect(words(mv.b, "inserted").join("")).toContain("more");
     expect(words(mv.a, "inserted")).toEqual([]);
@@ -249,7 +255,7 @@ describe("diff options", () => {
       "  return a + b;",
     ]);
     // IDEA keeps the space before an inserted word in the fragment.
-    expect([...mv.b.dom.querySelectorAll(".cm-diffWord-inserted")].map((e) => e.textContent).join("")).toBe(" + b");
+    expect(wordTexts(mv.b, "inserted").join("")).toBe(" + b");
     // and marks where it would be on the other side
     expect(mv.a.dom.querySelectorAll(".cm-diffWordEmpty.cm-diffWord-inserted")).toHaveLength(1);
     mv.destroy();
@@ -346,6 +352,31 @@ describe("diff options", () => {
     parent.remove();
   });
 
+  it("paints the unified view's words itself, in the inserted colour, one piece per line", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      doc: "f() {\n  return a + b\n    + c;\n}\n",
+      extensions: [
+        viewerBase({ readOnly: true }),
+        diffWords,
+        unifiedMergeView({
+          original: "f() {\n  return a;\n}\n",
+          highlightChanges: true,
+          diffConfig: ideaDiffConfig("none", "words"),
+        }),
+      ],
+    });
+    const pieces = diffWordPieces(view);
+    expect(pieces.every((p) => p.kind === "inserted")).toBe(true);
+    // The fragment runs onto the next line: cut there, so each row's highlight follows its own line.
+    expect(pieces.every((p) => view.state.doc.lineAt(p.from).number === view.state.doc.lineAt(p.to).number)).toBe(true);
+    expect(pieces.map((p) => view.state.sliceDoc(p.from, p.to)).join("|")).toContain("|");
+    view.destroy();
+    parent.remove();
+  });
+
   it("keeps word highlighting for a single-line replacement", async () => {
     const parent = document.createElement("div");
     document.body.appendChild(parent);
@@ -358,8 +389,8 @@ describe("diff options", () => {
     });
     // The left pane highlights its words once the right one exists.
     await Promise.resolve();
-    expect([...mv.a.dom.querySelectorAll(".cm-diffWord-modified")].map((e) => e.textContent)).toEqual(["old"]);
-    expect([...mv.b.dom.querySelectorAll(".cm-diffWord-modified")].map((e) => e.textContent)).toEqual(["new"]);
+    expect(wordTexts(mv.a, "modified")).toEqual(["old"]);
+    expect(wordTexts(mv.b, "modified")).toEqual(["new"]);
     mv.destroy();
     parent.remove();
   });
@@ -373,9 +404,12 @@ describe("diff options", () => {
       extensions: [
         viewerBase({ readOnly: true }),
         diffWords,
+        unifiedChunkRows(false, true),
         unifiedMergeView({
           original: "dropped\nkeep\nvalue = old\nmid\nend\n  gone();\n  away();\n",
           highlightChanges: true,
+          gutter: false,
+          syntaxHighlightDeletions: false,
           mergeControls: false,
           diffConfig: ideaDiffConfig("none", "words"),
         }),
@@ -385,11 +419,66 @@ describe("diff options", () => {
     // A whole block (IDEA's fragment without inner ones) has no words to compare: a full-width line tint only.
     expect(texts(".cm-diffLine-inserted:not(.cm-diffLine-fine)")).toEqual(["  first();", "  second();"]);
     expect(texts(".cm-changedText")).toEqual(["new"]);
-    expect(texts(".cm-deletedChunk .cm-deletedLine")).toEqual(["dropped", "value = old", "  gone();", "  away();"]);
-    expect(texts(".cm-deletedText")).toEqual(["old"]);
+    expect(texts(".cm-diffChunkRows-deleted > .cm-diffChunkRow")).toEqual([
+      "dropped",
+      "value = old",
+      "  gone();",
+      "  away();",
+    ]);
+    expect(texts(".cm-diffChunkWord")).toEqual(["old"]);
     // The old lines of the compared chunk take its lighter colour, whole deleted blocks the full one.
-    expect(texts(".cm-diffWords .cm-deletedChunk:has(+ .cm-diffLine-fine)")).toEqual(["value = old"]);
+    expect(texts(".cm-diffWords .cm-diffChunkRows-fine")).toEqual(["value = old"]);
     view.destroy();
+    parent.remove();
+  });
+
+  it("draws the unified viewer's other-side rows once, hanging wrapped parts at their indent", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const make = (onLeft: boolean, wraps: Extension) =>
+      new EditorView({
+        doc: "class A {\n    int b;\n}\n",
+        parent,
+        extensions: [
+          viewerBase({ readOnly: true }),
+          wraps,
+          unifiedChunkRows(onLeft, true),
+          unifiedMergeView({
+            original: "class A {\n    int a;\n\tlong c;\n}\n",
+            gutter: false,
+            syntaxHighlightDeletions: false,
+            mergeControls: false,
+            diffConfig: ideaDiffConfig("none", "words"),
+          }),
+        ],
+      });
+    const rows = (view: EditorView, kind: string) =>
+      [...view.dom.querySelectorAll<HTMLElement>(`.cm-diffChunkRows-${kind} > .cm-diffChunkRow`)].map((row) => [
+        row.textContent,
+        row.style.textIndent,
+      ]);
+    const view = make(false, codeSoftWraps(true, true));
+    // The library's deletion widget is hidden in favour of ours, which carries the change bar.
+    expect(view.dom.classList.contains("cm-diffOwnRows")).toBe(true);
+    const bars = (selector: string) => view.dom.querySelectorAll(`.cm-changeGutter ${selector}`).length;
+    expect([bars(".cm-deletedLineGutter"), bars(".cm-changedLineGutter")]).toEqual([1, 1]);
+    expect(view.dom.querySelectorAll(".cm-gutter:not(.cm-changeGutter) .cm-gutterElement:empty")).toHaveLength(0);
+    expect(rows(view, "deleted")).toEqual([
+      ["    int a;", "-4ch"],
+      ["\tlong c;", "-4ch"],
+    ]);
+    expect([...view.dom.querySelectorAll(".cm-diffChunkWord")].map((w) => w.textContent)).toEqual(["a;", "\tlong c"]);
+    view.destroy();
+    const plain = make(false, codeSoftWraps(true, false));
+    expect(rows(plain, "deleted")).toEqual([
+      ["    int a;", ""],
+      ["\tlong c;", ""],
+    ]);
+    plain.destroy();
+    const left = make(true, codeSoftWraps(true, true));
+    expect(left.dom.classList.contains("cm-unified-left")).toBe(true);
+    expect(rows(left, "inserted").map(([text]) => text)).toEqual(["    int a;", "\tlong c;"]);
+    left.destroy();
     parent.remove();
   });
 

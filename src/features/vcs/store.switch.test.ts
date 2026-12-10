@@ -8,11 +8,13 @@ import { getFileDecoration } from "@/workbench/contributions";
 import {
   applyStatus,
   discoverRoots,
+  freezeLocalChanges,
   installVcsStore,
   onConflictsChanged,
   onConflictsCleared,
   refreshNow,
   refreshPathsNow,
+  scheduleRefresh,
   selectRepo,
   useVcs,
   useVcsKind,
@@ -98,6 +100,26 @@ it("updates the notification as conflicts are resolved and reopened", () => {
 
   expect(appeared.mock.calls).toEqual([[[conflicted, sibling]], [[conflicted]], [[conflicted, sibling]]]);
   expect(cleared).toHaveBeenCalledOnce();
+});
+
+it("keeps listing the local changes while an update shelves them, then refreshes once", async () => {
+  useProject.setState({ project: git });
+  await refreshNow();
+  expect(useVcs.getState().status).toHaveLength(2);
+  const thaw = freezeLocalChanges();
+  // The update shelves the changes: git now reports none, and the watcher asks for a refresh.
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([]));
+  const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+  scheduleRefresh(0);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+  expect(useVcs.getState().status).toHaveLength(2);
+  // Restored; the held refresh runs when the update ends.
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([modified]));
+  thaw();
+  thaw();
+  await vi.waitFor(() => expect(useVcs.getState().status).toEqual([modified]));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
 });
 
 it("tells each root's version control system and keys the selected one", async () => {

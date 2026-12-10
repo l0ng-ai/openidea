@@ -1006,6 +1006,7 @@ function CapabilityConsentDialog({
   return (
     <Dialog
       open
+      width={520}
       title={formatMessage(tx("Approve Plugin Capabilities — {name}"), { name: state.plugin.displayName })}
       onClose={onClose}
       footer={
@@ -1128,6 +1129,7 @@ function MarketplacesDialog({
   return (
     <Dialog
       open
+      width={520}
       title={tx("Plugin Marketplaces")}
       onClose={onClose}
       footer={
@@ -1426,6 +1428,7 @@ function InstallPluginDialog({
   return (
     <Dialog
       open
+      width={520}
       title={tx("Install Agent Plugin")}
       onClose={onClose}
       footer={

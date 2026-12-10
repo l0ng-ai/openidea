@@ -64,6 +64,66 @@ fn database_field(source: &DataSource) -> String {
     source.database.clone()
 }
 
+/// The databases of `source` that its introspection scope shows, as the Database tool window
+/// lists them: all, or those matching the Schemas tab's patterns plus the configured one.
+fn databases_in_scope(source: &DataSource, databases: ide_db::Databases) -> Vec<String> {
+    let scope = &source.introspection;
+    if source.options.single_database {
+        return vec![databases.current];
+    }
+    if scope.all_databases {
+        return databases.names;
+    }
+    let patterns: Vec<&str> = scope.databases.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+    databases
+        .names
+        .into_iter()
+        .filter(|name| *name == databases.current || patterns.iter().any(|p| name_matches(p, name)))
+        .collect()
+}
+
+/// `*` and `?` wildcards; any other pattern is an exact name.
+fn name_matches(pattern: &str, name: &str) -> bool {
+    fn wildcard(p: &[char], s: &[char]) -> bool {
+        match (p.first(), s.first()) {
+            (None, None) => true,
+            (Some('*'), _) => wildcard(&p[1..], s) || (!s.is_empty() && wildcard(p, &s[1..])),
+            (Some('?'), Some(_)) => wildcard(&p[1..], &s[1..]),
+            (Some(a), Some(b)) if a == b => wildcard(&p[1..], &s[1..]),
+            _ => false,
+        }
+    }
+    let (p, s): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    wildcard(&p, &s)
+}
+
+/// The target of a call: the data source itself, or with `database` one of the databases its
+/// introspection scope shows (`<id>:<database>`), so PostgreSQL connects to that database.
+async fn target(call: &Call, connection_id: &str, source: &DataSource) -> IdeResult<(String, Option<String>)> {
+    let Some(database) = call.opt_str("database")?.filter(|d| !d.trim().is_empty()) else {
+        return Ok((connection_id.to_owned(), None));
+    };
+    if database.contains(':') {
+        return Err(IdeError::invalid("database must be a name from list_database_schemas' `databases`"));
+    }
+    let databases = bounded(call, METADATA_TIMEOUT, call.project().db.databases(connection_id))
+        .await
+        .map_err(|e| redact_error(e, source))?;
+    if !databases_in_scope(source, databases).contains(&database) {
+        return Err(IdeError::invalid(format!(
+            "database {database} is not in this data source's introspection scope; use one from list_database_schemas' `databases`"
+        )));
+    }
+    Ok((format!("{connection_id}:{database}"), Some(database)))
+}
+
+/// Where a lookup searched, for its errors: `database.schema` with a database, else `schema`.
+fn place(database: Option<&str>, schema: &str) -> String {
+    database.map_or_else(|| schema.to_owned(), |d| format!("{d}.{schema}"))
+}
+
+const DATABASE_PARAM: &str = "A database from `list_database_schemas`' `databases` (PostgreSQL, SQL Server, Snowflake, DuckDB); default: the configured one";
+
 /// Replaces every ASCII-case-insensitive occurrence of `needle` in `haystack`. ASCII case folding
 /// keeps byte lengths, so an offset found in the lowered copy is a valid boundary of the original.
 fn replace_ascii_case_insensitive(haystack: &mut String, needle: &str, replacement: &str) {
@@ -205,23 +265,32 @@ fn list_database_schemas() -> Tool {
     Tool::new(
         "list_database_schemas",
         "Lists the schemas a database connection exposes (its databases on MySQL and Oracle).
-Returns `connectionId`, the configured `database`, and `schemas`. Needs a trusted project; in
-Restricted Mode the call is refused.",
+Returns `connectionId`, the `database` whose schemas are listed, `schemas`, and on servers with several
+databases (PostgreSQL, SQL Server, Snowflake, DuckDB) `databases`: the ones in the data source's
+introspection scope. Pass one of them as `database` here and to the other database tools to work in it.
+Needs a trusted project; in Restricted Mode the call is refused.",
         |call| async move {
             call.project.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let source = connection(&call, &connection_id)?;
-            let schemas = bounded(&call, METADATA_TIMEOUT, call.project().db.schemas(&connection_id))
-                .await
-                .map_err(|e| redact_error(e, &source))?;
-            Output::json(json!({
+            let (target, database) = target(&call, &connection_id, &source).await?;
+            let db = &call.project().db;
+            let schemas =
+                bounded(&call, METADATA_TIMEOUT, db.schemas(&target)).await.map_err(|e| redact_error(e, &source))?;
+            let mut out = json!({
                 "connectionId": connection_id,
-                "database": database_field(&source),
+                "database": database.unwrap_or_else(|| database_field(&source)),
                 "schemas": schemas,
-            }))
+            });
+            // Servers without a list of databases (MySQL, Oracle, SQLite…) leave the field out.
+            if let Ok(databases) = bounded(&call, METADATA_TIMEOUT, db.databases(&connection_id)).await {
+                out["databases"] = json!(databases_in_scope(&source, databases));
+            }
+            Output::json(out)
         },
     )
     .param(Param::required("connectionId", ParamType::String, "Data source id from `list_database_connections`"))
+    .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
 
 fn list_schema_objects() -> Tool {
@@ -239,16 +308,18 @@ returns an empty list. Needs a trusted project; in Restricted Mode the call is r
             let schema = call.str("schema")?;
             let kind = call.opt_str("kind")?;
             let source = connection(&call, &connection_id)?;
+            let (target, database) = target(&call, &connection_id, &source).await?;
             let db = &call.project().db;
-            let tables = bounded(&call, METADATA_TIMEOUT, db.tables(&connection_id, &schema))
+            let tables = bounded(&call, METADATA_TIMEOUT, db.tables(&target, &schema))
                 .await
                 .map_err(|e| redact_error(e, &source))?;
-            let objects = bounded(&call, METADATA_TIMEOUT, db.schema_objects(&connection_id, &schema))
+            let objects = bounded(&call, METADATA_TIMEOUT, db.schema_objects(&target, &schema))
                 .await
                 .map_err(|e| redact_error(e, &source))?;
             let objects = schema_objects(tables, objects, kind.as_deref());
             Output::json(json!({
                 "connectionId": connection_id,
+                "database": database.unwrap_or_else(|| database_field(&source)),
                 "schema": schema,
                 "objects": objects,
             }))
@@ -261,6 +332,7 @@ returns an empty list. Needs a trusted project; in Restricted Mode the call is r
         ParamType::String,
         "Only objects of this kind: table, view, materializedView, function, procedure, package, sequence, routine",
     ))
+    .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
 
 fn schema_objects(tables: Vec<ide_db::TableInfo>, objects: SchemaObjects, wanted: Option<&str>) -> Vec<Value> {
@@ -338,21 +410,28 @@ Restricted Mode the call is refused.",
                 return Err(description_unsupported(&kind));
             }
             let source = connection(&call, &connection_id)?;
+            let (target, database) = target(&call, &connection_id, &source).await?;
             let db = &call.project().db;
-            let details = bounded(&call, METADATA_TIMEOUT, db.table_details(&connection_id, &schema, &object_name))
+            let details = bounded(&call, METADATA_TIMEOUT, db.table_details(&target, &schema, &object_name))
                 .await
                 .map_err(|e| redact_error(e, &source))?;
             if details.columns.is_empty() {
-                let objects = bounded(&call, METADATA_TIMEOUT, db.schema_objects(&connection_id, &schema))
+                let objects = bounded(&call, METADATA_TIMEOUT, db.schema_objects(&target, &schema))
                     .await
                     .map_err(|e| redact_error(e, &source))?;
                 if let Some(kind) = schema_object_kind(&objects, &object_name) {
                     return Err(description_unsupported(kind));
                 }
-                return Err(IdeError::not_found(format!("{schema}.{object_name}")));
+                let configured = database_field(&source);
+                let shown = database.as_deref().or((!configured.is_empty()).then_some(configured.as_str()));
+                let searched = place(shown, &schema);
+                return Err(IdeError::not_found(format!(
+                    "no table, view or materialized view {object_name} in {searched}"
+                )));
             }
             Output::json(json!({
                 "connectionId": connection_id,
+                "database": database.unwrap_or_else(|| database_field(&source)),
                 "schema": schema,
                 "objectName": object_name,
                 "details": details,
@@ -367,6 +446,7 @@ Restricted Mode the call is refused.",
         ParamType::String,
         "Object kind from `list_schema_objects`; only table, view and materializedView are described",
     ))
+    .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
 
 fn is_table_like_kind(kind: &str) -> bool {
@@ -422,11 +502,8 @@ include the data source URL, host or user.",
         ParamType::String,
         "One read-only statement: SELECT, WITH or EXPLAIN; leading SQL comments are allowed",
     ))
-    .param(Param::optional(
-        "maxRows",
-        ParamType::Integer,
-        "Rows to return at most (default 100, clamped to 1..=1000)",
-    ))
+    .param(Param::optional("maxRows", ParamType::Integer, "Rows to return at most (default 100, clamped to 1..=1000)"))
+    .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
 
 async fn execute_query(call: Call) -> IdeResult<Output> {
@@ -473,19 +550,21 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
             return Err(IdeError::invalid("execute_sql_query runs SELECT, WITH and EXPLAIN statements only"));
         }
     }
-    let database = database_field(&source);
-    let database = if database.is_empty() { "(default)" } else { database.as_str() };
-    let detail = format!("Driver: {}\nDatabase: {database}\nSQL:\n{}", source.driver.display_name(), statement.text);
+    let (target, chosen) = target(&call, &connection_id, &source).await?;
+    let database = chosen.clone().unwrap_or_else(|| database_field(&source));
+    let shown = if database.is_empty() { "(default)" } else { database.as_str() };
+    let detail = format!("Driver: {}\nDatabase: {shown}\nSQL:\n{}", source.driver.display_name(), statement.text);
     call.confirm(&format!("SQL on {}", source.name), Some(detail)).await?;
 
     let token = call.cancel.child_token();
-    let work = call.project().db.execute_read_only_query(&connection_id, &statement.text, max_rows, &token);
+    let work = call.project().db.execute_read_only_query(&target, &statement.text, max_rows, &token);
     let mut result =
         until_stopped(QUERY_TIMEOUT, &call.cancel, &token, work).await.map_err(|e| redact_error(e, &source))?;
     result.cap_cells(MAX_CELL_UNITS);
     let row_count = result.rows.len();
     Output::json(json!({
         "connectionId": connection_id,
+        "database": database,
         "statement": result.statement,
         "columns": result.columns,
         "rows": result.rows,
@@ -714,6 +793,23 @@ mod tests {
         let error = until_stopped(Duration::from_secs(30), &cancel, &token, task).await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Cancelled);
         assert!(cleaned.load(Ordering::SeqCst), "the task's cleanup ran before the call returned");
+    }
+
+    #[test]
+    fn database_scope_follows_the_schemas_tab() {
+        let databases = || ide_db::Databases {
+            current: "postgres".into(),
+            names: ["postgres", "svc_a_dev", "svc_a_stage", "svc_b_dev"].map(String::from).to_vec(),
+        };
+        let mut source = DataSource::default();
+        assert_eq!(databases_in_scope(&source, databases()).len(), 4);
+        source.introspection.all_databases = false;
+        source.introspection.databases = vec!["svc_a_*".into(), " ".into()];
+        assert_eq!(databases_in_scope(&source, databases()), ["postgres", "svc_a_dev", "svc_a_stage"]);
+        source.introspection.databases = vec!["svc_?_dev".into()];
+        assert_eq!(databases_in_scope(&source, databases()), ["postgres", "svc_a_dev", "svc_b_dev"]);
+        source.options.single_database = true;
+        assert_eq!(databases_in_scope(&source, databases()), ["postgres"]);
     }
 
     #[test]

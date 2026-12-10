@@ -91,6 +91,19 @@ describe("tools across windows (#7742)", () => {
     localStorage.removeItem("openidea.tools.changed.v1");
   });
 
+  it("clears only the installed update in the shared cache from standalone Settings", async () => {
+    const updated = { name: "rust-analyzer", current: "0.9", latest: "1.0.0" };
+    const other = { name: "gopls", current: "1.0", latest: "1.1" };
+    const key = "openidea.tools.updates.v1";
+    // Settings has no workbench publisher. Another window has also found an update for gopls.
+    useTools.setState({ updates: { [updated.name]: updated } });
+    localStorage.setItem(key, JSON.stringify({ at: 123, updates: [updated, other] }));
+
+    expect(await installTool(updated.name)).toMatchObject({ version: updated.latest });
+    expect(useTools.getState().updates[updated.name]).toBeUndefined();
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ at: 123, updates: [other] });
+  });
+
   it("reads the tools and updates again after another window installed one", async () => {
     const stop = syncToolsAcrossWindows();
     useTools.setState({ updates: { gopls: { name: "gopls", current: "1.0", latest: "1.1" } } });

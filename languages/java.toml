@@ -78,6 +78,10 @@ format = { insertSpaces = true, tabSize = 4 }
 # Calls complete as `name()` with the caret inside and parameter info, not guessed arguments;
 # JDK internals (`sun.*`, `com.sun.*`, `jdk.*`) and AWT's `List` stay out of completion and auto-import.
 completion = { guessMethodArguments = "off", filteredTypes = ["java.awt.List", "com.sun.*", "sun.*", "jdk.*", "org.graalvm.*", "io.micrometer.shaded.*"] }
+# The Gradle import runs JDT LS's protobuf init script, which adds the `com.google.protobuf`
+# plugin's output folders to the classpath; plugin 0.8.x registers them only with the compile
+# task (off by default in JDT LS, on in vscode-java).
+jdt = { ls = { protobufSupport = { enabled = true } } }
 
 [language-servers.initialization-options.settings.java.import]
 # Keep Eclipse metadata (.project, .classpath, .settings) out of the project.

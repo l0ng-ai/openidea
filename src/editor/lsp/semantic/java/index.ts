@@ -39,10 +39,12 @@ const wordAt = (doc: Text, from: number, word: string) =>
  * IntelliJ colours Java's contextual keywords as keywords. `yield` and `when` are identifiers to `@lezer/java`
  * (which doesn't parse switch rules or guards), so they are recognised from the surrounding text.
  */
-export function javaKeywordRanges(tree: Tree, doc: Text): SemanticRange[] {
+export function javaKeywordRanges(tree: Tree, doc: Text, from?: number, to?: number): SemanticRange[] {
   const out: SemanticRange[] = [];
   const seen = new Set<number>();
   tree.iterate({
+    from,
+    to,
     enter(node) {
       if (KEYWORD_NODES.has(node.name)) {
         // `non-sealed` is one keyword; `@lezer/java` has nodes for `non` and `sealed` only.
@@ -78,6 +80,19 @@ const javaSemantics: LanguageSemantics = {
     ...javaUnterminatedLiteralRanges(tree, doc),
   ],
   fallbackRanges: (tree) => javaDeclarationRanges(tree),
+  rangesIn: (tree, doc, windows) => ({
+    syntax: [
+      // Escapes are cached per literal and buffer, so the whole-tree pass stays cheap.
+      ...javaEscapeRanges(tree, doc),
+      ...windows.flatMap(({ from, to }) => [
+        ...javaKeywordRanges(tree, doc, from, to),
+        ...javaUnterminatedLiteralRanges(tree, doc, from, to),
+      ]),
+    ],
+    fallback: windows.flatMap(({ from, to }) => javaDeclarationRanges(tree, from, to)),
+  }),
+  // `javaKeywordRanges` reads up to 300 characters before `yield` and `when`.
+  rangesReach: 300,
   tokenClasses({ type, modifiers, classes, from, doc, tree }) {
     // Relies on jdtls sending only contextual keywords (`sealed`, `permits`, `record`, `non-sealed`) as `modifier` tokens.
     if (type === "modifier" || type === "keyword") classes.push("cm-sem-keyword");

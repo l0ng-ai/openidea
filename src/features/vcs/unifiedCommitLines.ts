@@ -4,7 +4,7 @@ import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate
 import { stagingAreaOn } from "./staging";
 import type { DiffLineSelection } from "./hunkInclusion";
 
-const deletedRow = ".cm-deletedChunk > .cm-deletedLine";
+const deletedRow = ".cm-diffChunkRows-deleted > .cm-diffChunkRow";
 const diffRow = `.cm-line, ${deletedRow}`;
 const selectedClass = "cm-unified-commit-selected";
 const markWorkingRows = StateEffect.define<DecorationSet>();
@@ -72,7 +72,7 @@ const crossSideSelection = ViewPlugin.fromClass(
       if (!anchor || stagingAreaOn()) return;
       const owner = this.view.dom.ownerDocument;
       const drag = (this.drag = new AbortController());
-      const hostOf = (row: Element) => row.closest(".cm-deletedChunk") ?? this.view.contentDOM;
+      const hostOf = (row: Element) => row.closest(".cm-diffChunkRows-deleted") ?? this.view.contentDOM;
       const sourceHost = hostOf(anchor);
       let last = anchor;
       const move = (next: PointerEvent) => {
@@ -156,7 +156,7 @@ function selectionOfRows(view: EditorView, rows: Element[]) {
     if (!chunk) continue;
     const start = original.lineAt(chunk.fromA).number - 1;
     const end = original.lineAt(chunk.endA).number - 1;
-    widget.querySelectorAll(":scope > .cm-deletedLine").forEach((row, offset) => {
+    widget.querySelectorAll(":scope > .cm-diffChunkRow").forEach((row, offset) => {
       const line = start + offset;
       if (line <= end && selected.has(row)) old.push({ first: line, last: line });
     });
