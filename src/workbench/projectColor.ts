@@ -14,28 +14,23 @@ export function projectColorIndex(name: string): number {
 }
 
 /**
- * IDEA's AvatarUtils.initials: two camel-case capitals, else the first letters
- * of the first and last words, else one letter. "py-demo" → "PD",
- * "MyProject" → "MP", "idea" → "I".
+ * Project badge text: the first three letters and digits of the name, the first
+ * letter uppercase and the rest lowercase ("public" → "Pub", "my-project" → "Myp").
+ * The badge is a fixed square, so the text stops at three characters.
  */
 export function projectInitials(name: string): string {
-  const text = name.trim();
-  const camel = camelInitials(text);
-  if (camel.length === 2) return camel;
-  for (const separators of [" ", ",", "-", "_", ".", "`'\""]) {
-    const words = text.split(new RegExp(`[${separators}]`)).filter(Boolean);
-    if (words.length >= 2) return ([...words[0]!][0]! + [...words.at(-1)!][0]!).toUpperCase();
-  }
-  return camel || "?";
-}
-
-/** First letter plus the next capital of the leading word: "MyProject" → "MP", "idea" → "I". */
-function camelInitials(text: string): string {
-  const word = /\p{L}[\p{L}\p{N}]*/u.exec(text)?.[0] ?? "";
-  const [first, ...rest] = [...word];
-  if (!first) return "";
-  const capital = rest.find((c) => c !== c.toLowerCase());
-  return (first + (capital ?? "")).toUpperCase();
+  const chars = [...name].filter((char) => /[\p{L}\p{N}]/u.test(char)).slice(0, 3);
+  let firstLetter = true;
+  return (
+    chars
+      .map((char) => {
+        if (!/\p{L}/u.test(char)) return char;
+        const cased = firstLetter ? char.toUpperCase() : char.toLowerCase();
+        firstLetter = false;
+        return [...cased][0] ?? char;
+      })
+      .join("") || "?"
+  );
 }
 
 /**

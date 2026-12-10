@@ -5073,6 +5073,7 @@
   "Don't Show": "不显示",
   "Show status bar": "显示状态栏",
   "Show project window tabs": "显示项目窗口标签栏",
+  "Show open project windows in the sidebar": "在侧边栏显示已打开的项目窗口",
   "Compact Mode": "紧凑模式",
   "Toolbar": "工具栏",
   "Tool Window Bars": "工具窗口栏",

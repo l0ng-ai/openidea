@@ -112,9 +112,9 @@
   background: linear-gradient(135deg, var(--project-color), var(--project-color-end));
   color: var(--fg-button-primary);
   --icon-color: currentColor;
-  /* WebStorm 2026.3 draws the initials in JetBrains Mono at the label size (cap height 9.5px). */
+  /* Up to three initials in a 20px box: JetBrains Mono at 10px keeps "Pub" inside. */
   font-family: var(--font-mono);
-  font-size: var(--fs-ui);
+  font-size: 10px;
   font-weight: 400;
 }
 /* IDEA compact: the avatar follows MainToolbar.Button.iconSize (20 → 16). */
@@ -129,7 +129,7 @@
 :global(:root[data-compact]) .avatar {
   width: 16px;
   height: 16px;
-  font-size: 10px;
+  font-size: 8px;
 }
 :global(:root[data-compact]) .avatar .remoteCorner {
   right: -2px;

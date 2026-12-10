@@ -110,6 +110,8 @@ export interface AppearanceExtras {
   showStatusBar: boolean;
   /** The tab bar switching between open project windows. */
   showProjectTabs: boolean;
+  /** The project window switcher in the left sidebar. */
+  showProjectWindowRail: boolean;
   /** View › Appearance › Navigation Bar: the file path breadcrumbs, shown above
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
@@ -207,6 +209,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showMainToolbar: true,
   showStatusBar: true,
   showProjectTabs: true,
+  showProjectWindowRail: true,
   navigationBar: "statusBar",
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center" },
   presentationAssistant: {
@@ -298,6 +301,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     showMainToolbar: b("showMainToolbar"),
     showStatusBar: b("showStatusBar"),
     showProjectTabs: b("showProjectTabs"),
+    showProjectWindowRail: b("showProjectWindowRail"),
     // Legacy settings stored this as `showNavigationBar: bool` (`true` = shown,
     // which was the status bar); `navigationBar` is the three-state key.
     navigationBar: (() => {

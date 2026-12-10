@@ -1355,6 +1355,8 @@ pub struct AppearanceSettings {
     pub show_status_bar: bool,
     /// The tab bar switching between open project windows; off hides it in every window.
     pub show_project_tabs: bool,
+    /// The project window switcher in the left sidebar; off hides it in every window.
+    pub show_project_window_rail: bool,
     /// View › Appearance › Navigation Bar: the file path breadcrumbs, shown in
     /// the status bar by default, above the editor, or not at all.
     pub navigation_bar: NavigationBarPosition,
@@ -1496,6 +1498,7 @@ impl Default for AppearanceSettings {
             show_main_toolbar: true,
             show_status_bar: true,
             show_project_tabs: true,
+            show_project_window_rail: true,
             navigation_bar: NavigationBarPosition::StatusBar,
             status_bar_widgets: BTreeMap::new(),
             main_toolbar: None,
@@ -2839,6 +2842,21 @@ mod tests {
             assert_eq!(json["appearance"]["showToolWindowBadges"], enabled);
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.appearance.show_tool_window_badges, enabled);
+        }
+    }
+
+    #[test]
+    fn project_window_rail_defaults_on_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
+        assert!(old.appearance.show_project_window_rail);
+        assert!(Settings::default().appearance.show_project_window_rail);
+        for enabled in [false, true] {
+            let mut settings = Settings::default();
+            settings.appearance.show_project_window_rail = enabled;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["appearance"]["showProjectWindowRail"], enabled);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.appearance.show_project_window_rail, enabled);
         }
     }
 
