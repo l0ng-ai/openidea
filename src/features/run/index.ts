@@ -152,7 +152,7 @@ import {
 import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
-import { compoundTargets, selectedTarget } from "./sessionTargets";
+import { selectedTarget } from "./sessionTargets";
 import { onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
@@ -498,13 +498,9 @@ function configFromArg(arg: unknown): RunConfig | undefined {
 }
 
 /**
- * Stop: in the Run or Debug tool window, the selected tab's process; otherwise the selected
- * configuration's session, or a chooser of every running process.
- */
-/**
- * Stop. In the Run tool window: its active tab. From the run widget (`arg` "widget"): the selected
- * configuration's process. Elsewhere (shortcut, menu, Find Action), like IDEA's Stop: the only
- * stoppable process, or a list of them with Stop All when there are several.
+ * Stop. In the Run tool window: its active tab. Elsewhere (the run widget, shortcut, menu, Find
+ * Action), like IDEA's Stop: the only stoppable process, or a list of them with Stop All when
+ * there are several (under the widget's Stop when it was clicked).
  */
 function stopAction(arg?: unknown) {
   const ctx = getContext();
@@ -522,18 +518,6 @@ function stopAction(arg?: unknown) {
     }
   }
   const debug = useDebugRunSessions.getState().sessions;
-  if (arg === "widget") {
-    const compound = compoundTargets(selectedConfig(), running, debug);
-    if (compound.length) {
-      compound.forEach((s) => s.stop());
-      return;
-    }
-    const target = selectedTarget(useRun.getState().selectedId, running, debug);
-    if (target) {
-      target.stop();
-      return;
-    }
-  }
   const items = [
     ...running.map((s): MenuItem => ({
       label: s.config.name,
@@ -555,8 +539,7 @@ function stopAction(arg?: unknown) {
       debug[0]!.stop();
       return;
     }
-    const anchor = document.querySelector("[data-run-chooser]")?.getBoundingClientRect();
-    const at = anchor ? { x: anchor.left, y: anchor.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
+    const at = stopMenuAt(arg === "widget");
     showContextMenu(at, [
       { kind: "header", label: "Stop Process" },
       ...debug.map((s): MenuItem => ({ label: s.name, verbatim: true, icon: "debug", run: () => s.stop() })),
@@ -567,14 +550,21 @@ function stopAction(arg?: unknown) {
     items[0]!.run();
     return;
   }
-  const anchor = document.querySelector("[data-run-chooser]")?.getBoundingClientRect();
-  const at = anchor ? { x: anchor.left, y: anchor.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
+  const at = stopMenuAt(arg === "widget");
   showContextMenu(at, [
     { kind: "header", label: "Stop Process" },
     ...items,
     { kind: "separator" },
     { label: "Stop All", icon: "stop", danger: true, run: () => items.forEach((i) => i.run()) },
   ]);
+}
+
+/** Under the run widget's Stop when it was clicked, else under the configuration chooser. */
+function stopMenuAt(fromWidget: boolean) {
+  const anchor =
+    (fromWidget && document.querySelector("[data-run-stop]")) || document.querySelector("[data-run-chooser]");
+  const box = anchor?.getBoundingClientRect();
+  return box ? { x: box.left, y: box.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
 }
 
 /** IDEA's Rerun (⌘R / Ctrl+F5 in Run or Services): restarts the active tab or selected service. */
@@ -665,7 +655,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "refresh",
         when: "projectOpen",
-        run: () => discover(),
+        run: () => discover(true),
       },
       {
         id: "unitTests.stopDiscovery",

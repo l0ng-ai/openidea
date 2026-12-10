@@ -1,6 +1,6 @@
 /** Chooser for revision actions, including a selection spanning multiple repositories. */
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import { Dialog, HighlightedText, Icon, List, SearchField, fuzzyMatch, listNavigate } from "@/ui";
+import { Dialog, HighlightedText, Icon, List, SearchField, listNavigate, wordMatch } from "@/ui";
 import { sortLocal, sortRemote } from "./branches";
 import { openDialog } from "./dialogs";
 import { call, commands } from "@/platform/ipc";
@@ -101,7 +101,9 @@ export function revisionItems(
   const filtered = all
     .flatMap((i) => {
       if (i.section) return [i];
-      const matches = fuzzyMatch(i.label ?? i.rev, q);
+      // Contiguous text or word starts, as the branches popup matches (IDEA's matcher): scattered
+      // letters of long branch names would bury the branch the query names.
+      const matches = wordMatch(i.label ?? i.rev, q);
       return matches ? [{ ...i, matches }] : [];
     })
     .filter((i, idx, list) => !i.section || (!!list[idx + 1] && !list[idx + 1]!.section));

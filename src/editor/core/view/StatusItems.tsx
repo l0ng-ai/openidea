@@ -19,7 +19,7 @@ import {
   fileIconName,
   revealHorizontally,
 } from "@/ui";
-import { notifications, useProjectViewLead } from "@/workbench/contributions";
+import { notifications, projectItemMenu, useProjectViewLead } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
@@ -289,6 +289,20 @@ function CrumbNav({
               onDoubleClick={() => {
                 if (s.nav?.kind === "dir") revealNavFolder(s.nav.path, () => setPopup(null));
               }}
+              onContextMenu={(e) => {
+                // A folder or file shows the menu it has in the Project view, as in IDEA; the
+                // status bar's own menu stays for the rest of the bar.
+                const nav = s.nav;
+                const menu = projectItemMenu();
+                if (!menu || (nav?.kind !== "dir" && nav?.kind !== "file")) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setPopup(null);
+                const at = { x: e.clientX, y: e.clientY };
+                void menu(nav.path, nav.kind === "dir", at).then((items) => {
+                  if (items.length) showContextMenu(at, items);
+                });
+              }}
             >
               {icon && (
                 <Icon name={icon} size={s.nav?.kind === "dir" && s.nav.root ? 12 : 16} className={styles.crumbIcon} />
@@ -348,7 +362,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
       for (const item of chain.filter((it, i) => i > 0 || it.name !== stem))
         segments.push({
           label: item.name,
-          icon: `symbol-${badgeKind(item.kind)}`,
+          icon: `symbol-${badgeKind(item.kind, path, item.flavor)}`,
           title: item.detail ?? item.name,
           nav: { kind: "symbol", path, label: item.name, item },
         });

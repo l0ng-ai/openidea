@@ -75,6 +75,11 @@ pub struct CompletionItem {
     #[specta(type = Option<String>)]
     pub data: Option<serde_json::Value>,
     pub server: ServerId,
+    /// How far the candidate's declaration is from the document being edited, when the index
+    /// knows it. The relevance order ranks by this; `None` (a server candidate the index has no
+    /// declaration for) ranks after every known one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]

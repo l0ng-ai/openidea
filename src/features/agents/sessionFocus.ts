@@ -11,6 +11,12 @@ export interface FocusedSession {
 let focused: FocusedSession | null = null;
 /** Sessions on screen that accept input, least recently focused first. */
 let reachable: FocusedSession[] = [];
+const focusListeners = new Set<() => void>();
+
+export function onSessionFocusChange(fn: () => void): () => void {
+  focusListeners.add(fn);
+  return () => focusListeners.delete(fn);
+}
 
 /** The session `Focus Agent Input` targets: the focused one, else the most recently used shown one. */
 export function inputSession(): FocusedSession | null {
@@ -21,6 +27,7 @@ export function inputSession(): FocusedSession | null {
 function publish() {
   setContext("agentSessionFocus", !!focused);
   setContext("agentInputAvailable", !!inputSession());
+  focusListeners.forEach((fn) => fn());
 }
 
 export function setFocusedSession(session: FocusedSession | null) {

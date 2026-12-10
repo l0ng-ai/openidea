@@ -68,6 +68,66 @@ afterEach(() => {
 });
 
 describe("Project Structure module overrides", () => {
+  it("creates a child module through the shared wizard and stages its Maven link until Apply", async () => {
+    const create = vi.fn();
+    const dispose = registerAction({ id: "project.newModule", title: "New Module…", run: ({ arg }) => create(arg) });
+    try {
+      await act(async () => addMenuItem("New Module…"));
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ directory: "/project" }));
+      const options = create.mock.calls[0]![0] as { onCreated: (dir: string, files: string[]) => Promise<void> };
+      await act(async () => options.onCreated("/project/api", ["pom.xml", "src"]));
+      expect(screen.getByRole("button", { name: "apicustom" })).toBeInTheDocument();
+      expect(Object.values(useSettingsDialog.getState().staged)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            key: "projectStructure.modules",
+            value: expect.objectContaining({ api: expect.any(Object) }),
+          }),
+          expect.objectContaining({ key: "languages.java.maven.linkedProjects", value: ["/project/api/pom.xml"] }),
+        ]),
+      );
+      expect(commands.settingsSet).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("offers every framework and edits a module's Web descriptor version in place", async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const items = useContextMenuStore.getState().menu!.items;
+    const labels = items.flatMap((i) => ("label" in i ? [i.label] : []));
+    expect(labels).toEqual(
+      expect.arrayContaining(["Groovy", "Hibernate", "JPA", "JavaEE Application", "Kotlin", "Spring", "Web"]),
+    );
+    await act(async () => addMenuItem("Web"));
+    const version = screen.getByLabelText("Deployment descriptor version");
+    expect(version).toHaveTextContent("6.1");
+    fireEvent.click(version);
+    fireEvent.click(screen.getByRole("option", { name: "4.0" }));
+    expect(version).toHaveTextContent("4.0");
+    expect(Object.values(useSettingsDialog.getState().staged)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: "projectStructure.facets",
+          value: [expect.objectContaining({ kind: "web", module: ".", descriptorVersion: "4.0" })],
+        }),
+      ]),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove Facet" }));
+    expect(screen.queryByLabelText("Deployment descriptor version")).not.toBeInTheDocument();
+  });
+
+  it("keeps descriptor paths relative to the selected child module when browsing", async () => {
+    open.mockResolvedValue("/project/mod");
+    await act(async () => addMenuItem("Add Module Overrides…"));
+    await act(async () => addMenuItem("Web"));
+    expect(screen.getByLabelText("Facet module")).toHaveAttribute("readonly");
+    open.mockResolvedValue("/project/mod/web/WEB-INF/web.xml");
+    await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Browse…" })[0]!));
+    expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ defaultPath: "/project/mod/web/WEB-INF/web.xml" }));
+    expect(screen.getByDisplayValue("web/WEB-INF/web.xml")).toBeInTheDocument();
+  });
+
   it("keeps an outside directory out of module overrides and names the import action", async () => {
     open.mockResolvedValue("/sibling/B");
     await act(async () => {

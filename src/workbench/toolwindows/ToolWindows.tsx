@@ -14,6 +14,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
+import { toolWindowApplies, useToolWindowAvailability } from "./availability";
 import { call, commands } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -41,6 +42,7 @@ import {
 import { useDistractionFree } from "../distractionFree";
 import {
   hideToolWindow,
+  isDetachedMode,
   MAX_SPLIT,
   MIN_SPLIT,
   moveToolWindow,
@@ -61,6 +63,7 @@ import {
   type ToolWindowSlot,
   type ToolWindowViewMode,
 } from "./store";
+import { ToolWindowSurface } from "./DetachedToolWindow";
 import { contentTabRegistry } from "./content";
 import { resetStripeNames, setStripe, STRIPE_MAX, STRIPE_MIN, useStripes, type StripeSide } from "./stripes";
 import { toolWindowTitle } from "./title";
@@ -151,8 +154,7 @@ export function moveToMenu(tw: ToolWindowContribution): MenuItem {
   };
 }
 
-/** IDEA's View Modes that keep the window in the main window (no Float, no Window). */
-const VIEW_MODES: ToolWindowViewMode[] = ["dockPinned", "dockUnpinned", "undock"];
+const VIEW_MODES: ToolWindowViewMode[] = ["dockPinned", "dockUnpinned", "undock", "float", "window"];
 
 /** "View Mode" submenu (IDEA: tool window options › View Mode): the `toolwindow.viewMode.*` actions for this window. */
 function viewModeMenu(id: string, current: ToolWindowViewMode): MenuItem {
@@ -537,7 +539,8 @@ export function ToolWindowStripe({
   /** Button width with names, px. */
   buttonWidth?: number;
 }) {
-  const isActive = (w: ToolWindowContribution) => visible[slotOf(w)] === w.id;
+  const detached = useToolWindowLayout((s) => s.detached);
+  const isActive = (w: ToolWindowContribution) => visible[slotOf(w)] === w.id || detached.includes(w.id);
   const stripeButtons = useToolWindowLayout((s) => s.stripeButtons);
   const onStripe = windows.filter((w) => hasStripeButton(w, stripeButtons) || isActive(w));
   const inSlot = (slot: ToolWindowSlot) => onStripe.filter((w) => slotOf(w) === slot);
@@ -545,7 +548,9 @@ export function ToolWindowStripe({
   const split = inSlot(`${side}-split`);
   const lower = inSlot(lowerSlot(side));
   const moreSide = useStripes((s) => s.moreSide);
-  const moreWindows = windows.filter((w) => !onStripe.includes(w));
+  const unavailable = useToolWindowAvailability((s) => s.unavailable);
+  // Windows the project doesn't use (.NET elsewhere) aren't offered; a button the user kept stays.
+  const moreWindows = windows.filter((w) => !onStripe.includes(w) && toolWindowApplies(w, unavailable));
   const focused = useToolWindowLayout((s) => s.focused);
   const drop = useStripeDrag((s) => s.drop);
   // Show the separator between primary and split windows whenever both have buttons, and while dragging as a drop target.
@@ -660,6 +665,41 @@ export function ToolWindowContentTabs({ children }: { children: ReactNode }) {
   return <TabStripRegistry.Provider value={registry}>{children}</TabStripRegistry.Provider>;
 }
 
+/** A sub-page a tool window shows as a phone page: the shell's top bar leads back from it. */
+export interface ToolWindowPageNav {
+  title: ReactNode;
+  /** Under the title: the sub-page's state. */
+  detail?: ReactNode;
+  back: () => void;
+  /** Right of the title (a "⋮" menu). */
+  actions?: ReactNode;
+}
+
+/** The sub-pages tool windows show now, by tool window id (`useToolWindowPageNav`). */
+export const useToolWindowPageNavs = create<{ navs: ReadonlyMap<string, ToolWindowPageNav> }>(() => ({
+  navs: new Map(),
+}));
+
+/**
+ * Shows the content at a sub-page while `nav` is set: on a phone the shell's top bar turns into
+ * its navigation bar (back, title, actions). Elsewhere it has no effect.
+ */
+export function useToolWindowPageNav(nav: ToolWindowPageNav | null) {
+  const id = useContext(ToolWindowFrame)?.tw.id;
+  useLayoutEffect(() => {
+    if (!id) return;
+    const set = (value: ToolWindowPageNav | null) =>
+      useToolWindowPageNavs.setState((s) => {
+        const navs = new Map(s.navs);
+        if (value) navs.set(id, value);
+        else navs.delete(id);
+        return { navs };
+      });
+    set(nav);
+    return () => set(null);
+  }, [id, nav]);
+}
+
 /**
  * The Options (`⋮` Move To / Maximize / Hide) and Hide (`—`) buttons of a tool
  * window that uses `useOwnToolWindowHeader` without a full `ToolWindowHeader`.
@@ -670,7 +710,14 @@ export function ToolWindowCornerActions({ className }: { className?: string }) {
   return <ToolWindowActionsBar tw={tw} className={className} />;
 }
 
+/**
+ * The window is a whole page (the phone shell), not docked in the layout: its
+ * header leaves out Hide and the layout entries (view mode, Move to, Maximize).
+ */
+export const ToolWindowAsPage = createContext(false);
+
 function ToolWindowActionsBar({ tw, className }: { tw: ToolWindowContribution; className?: string }) {
+  const asPage = useContext(ToolWindowAsPage);
   const maximized = useToolWindowLayout((s) => s.maximized === tw.anchor);
   const viewMode = useToolWindowLayout((s) => viewModeOf(tw.id, s.viewModes));
   const [moreOpen, setMoreOpen] = useState(false);
@@ -679,19 +726,23 @@ function ToolWindowActionsBar({ tw, className }: { tw: ToolWindowContribution; c
 
   const useHeaderMenu = typeof tw.headerMenu === "function" ? tw.headerMenu : staticHeaderMenu(tw.headerMenu);
   const own = useHeaderMenu(tw.id);
-  const more: MenuItem[] = [
-    ...own,
+  const layout: MenuItem[] = [
     ...(own.length ? [{ kind: "separator" } as MenuItem] : []),
     viewModeMenu(tw.id, viewMode),
     moveToMenu(tw),
-    {
-      label: maximized ? "Restore Size" : "Maximize",
-      icon: maximized ? "minimize" : "maximize",
-      run: () => toggleMaximizeToolWindow(tw.id),
-    },
+    ...(!isDetachedMode(viewMode)
+      ? [
+          {
+            label: maximized ? "Restore Size" : "Maximize",
+            icon: maximized ? "minimize" : "maximize",
+            run: () => toggleMaximizeToolWindow(tw.id),
+          } satisfies MenuItem,
+        ]
+      : []),
     { kind: "separator" },
     { label: "Hide", icon: "hide", shortcut: shortcutLabel("toolwindow.hideActive"), run: () => hideToolWindow(tw.id) },
   ];
+  const more = asPage ? own : [...own, ...layout];
 
   return (
     <>
@@ -701,24 +752,28 @@ function ToolWindowActionsBar({ tw, className }: { tw: ToolWindowContribution; c
             <Actions id={tw.id} />
           </div>
         )}
-        <IconButton
-          ref={moreRef}
-          icon="more"
-          title="Options"
-          size="small"
-          iconSize={16}
-          aria-haspopup="menu"
-          aria-expanded={moreOpen}
-          onClick={() => setMoreOpen((v) => !v)}
-        />
-        <IconButton
-          icon="minus"
-          title="Hide"
-          shortcut={shortcutLabel("toolwindow.hideActive")}
-          size="small"
-          iconSize={16}
-          onClick={() => hideToolWindow(tw.id)}
-        />
+        {more.length > 0 && (
+          <IconButton
+            ref={moreRef}
+            icon="more"
+            title="Options"
+            size="small"
+            iconSize={16}
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((v) => !v)}
+          />
+        )}
+        {!asPage && (
+          <IconButton
+            icon="minus"
+            title="Hide"
+            shortcut={shortcutLabel("toolwindow.hideActive")}
+            size="small"
+            iconSize={16}
+            onClick={() => hideToolWindow(tw.id)}
+          />
+        )}
       </div>
       <Menu
         open={moreOpen}
@@ -814,7 +869,8 @@ function HeaderRow({
 /** How long an activated tool window waits for lazily loaded content to focus. */
 const LATE_FOCUS_MS = 5000;
 
-function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hidden: boolean }) {
+/** One tool window: header and content. The phone shell shows it as a page. */
+export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hidden: boolean }) {
   const ref = useRef<HTMLElement>(null);
   const focusRequest = useToolWindowLayout((s) => s.focusRequest);
   const [ownHeader, setOwnHeader] = useState(false);
@@ -857,7 +913,7 @@ function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hidden: bo
       const target = contentTarget();
       if (target || !body) {
         (target ?? root).focus({ preventScroll: true });
-        if (root.contains(document.activeElement)) return;
+        if (root.contains(root.ownerDocument.activeElement)) return;
       }
       if (!body) return;
       if (!body.hasAttribute("tabindex")) body.tabIndex = -1;
@@ -865,7 +921,7 @@ function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hidden: bo
       // Lazily loaded views (the Terminal) render their field after this: focus it when it
       // appears, unless focus has moved on meanwhile.
       observer = new MutationObserver(() => {
-        if (document.activeElement !== body) return stop();
+        if (body.ownerDocument.activeElement !== body) return stop();
         const late = contentTarget();
         if (!late) return;
         stop();
@@ -1095,6 +1151,7 @@ function SidePanel({
   visible: SlotRecord;
 }) {
   const mounted = useToolWindowLayout((s) => s.mounted);
+  const detached = useToolWindowLayout((s) => s.detached);
   const viewModes = useToolWindowLayout((s) => s.viewModes);
   const size = useToolWindowLayout((s) => s.sizes[anchor]);
   const maximized = useEffectiveMaximized(windows) === anchor;
@@ -1107,7 +1164,9 @@ function SidePanel({
   const ratio = useToolWindowLayout((s) => s.splits[anchor]);
   const area = (slot: ToolWindowSlot, grow: number) => {
     const visibleId = visible[slot];
-    const list = windows.filter((w) => slotOf(w) === slot && (mounted.has(w.id) || w.id === visibleId));
+    const list = windows.filter(
+      (w) => slotOf(w) === slot && (mounted.has(w.id) || detached.includes(w.id) || w.id === visibleId),
+    );
     if (!list.length) return null;
     const over = undocked(slot);
     const share = bothUndocked ? (slot === anchor ? ratio : 1 - ratio) : 1;
@@ -1127,9 +1186,15 @@ function SidePanel({
         data-slot={slot}
         hidden={!visibleId}
       >
-        {list.map((w) => (
-          <ToolWindowView key={w.id} tw={w} hidden={w.id !== visibleId} />
-        ))}
+        {list.map((w) => {
+          const mode = viewModeOf(w.id, viewModes);
+          const separate = isDetachedMode(mode) && detached.includes(w.id);
+          return (
+            <ToolWindowSurface key={w.id} id={w.id} title={toolWindowTitle(w)} mode={separate ? mode : undefined}>
+              <ToolWindowView tw={w} hidden={!separate && w.id !== visibleId} />
+            </ToolWindowSurface>
+          );
+        })}
         {over && !maximized && <UndockEdge anchor={anchor} />}
       </div>
     );

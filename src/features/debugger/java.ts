@@ -226,6 +226,7 @@ export async function javaLaunchConfig(
         modulePaths: info.modulePaths,
         // HotSwap reloads the changed class files written here.
         outputDirs: info.outputDirs,
+        shortenCommandLine: rc.params?.shortenCommandLine || undefined,
         javaExec: resolved.command === "java" ? undefined : resolved.command,
         vmArgs: [...consoleVmArgs(rc), ...parsed.vmArgs],
         args: parsed.programArgs,
@@ -263,7 +264,7 @@ export async function javaLaunchConfig(
       vmArgs: joinJavaArgs([...consoleVmArgs(rc), ...parsed.vmArgs]),
       args: joinJavaArgs(parsed.programArgs),
       // java-debug spawns the JVM itself: it must shorten a classpath too long for the OS the same way Run does.
-      shortenCommandLine: info.shortenCommandLine ?? "none",
+      shortenCommandLine: rc.params?.shortenCommandLine || (info.shortenCommandLine ?? "none"),
       console: "internalConsole",
       stopOnEntry: false,
       ...enhanced,

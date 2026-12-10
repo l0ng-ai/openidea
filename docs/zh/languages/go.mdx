@@ -63,6 +63,7 @@ Go 调试使用 Delve（`dlv dap`）。开始调试时如果缺少 Delve，OpenI
 
 - **附加到进程…**（`⌥⇧F5` / `Ctrl+Alt+F5`）会在 **Go (Delve)** 分组下列出本机的 Go 进程。
 - **Go 远程** 配置可以附加到本机或其他机器上的 Delve 服务器（`dlv --headless`，Delve 1.7.3 及以上），并支持本地与远程根目录映射。表单中会给出启动远程端的命令。
+- **运行于** 设为 SSH 主机或 Docker、Compose 目标的 `go run`、`go test` 配置会在目标上调试：程序在 `dlv debug` / `dlv test` 下启动，无头服务器监听转发或发布的端口，调试器连上后按项目文件夹映射路径。`go test` 需要指定一个包（不能是 `./...`）。主机或镜像里没有 `dlv` 时，会先用 `go install` 在那里安装。
 
 <Tip>在 macOS 上，Delve 可能需要先开启开发者模式才能调试：执行一次 `sudo DevToolsSecurity -enable`。</Tip>
 

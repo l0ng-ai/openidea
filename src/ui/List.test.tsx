@@ -122,6 +122,24 @@ describe("List", () => {
     expect(scroll).toHaveBeenCalledOnce();
   });
 
+  it("keeps the viewport where the user scrolled it while rows stream in (#9124)", () => {
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => `Item ${i}`);
+    const { rerender } = render(<List items={rows(40)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    const list = screen.getByRole("listbox");
+    Object.defineProperty(list, "clientHeight", { value: 200 });
+    Object.defineProperty(list, "scrollHeight", { value: 800 });
+    rerender(<List items={rows(41)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    list.scrollTop = 300;
+    fireEvent.scroll(list);
+    const scroll = vi.spyOn(list, "scrollTo");
+    rerender(<List items={rows(60)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    rerender(<List items={rows(80)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    expect(scroll).not.toHaveBeenCalled();
+    // Moving the selection still reveals it.
+    fireEvent.keyDown(list, { key: "End" });
+    expect(scroll).toHaveBeenCalled();
+  });
+
   it("highlights matched characters in rows", () => {
     renderList();
     const first = screen.getAllByRole("option")[0]!;

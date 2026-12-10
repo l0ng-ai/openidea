@@ -87,22 +87,66 @@ describe("JavaScript and TypeScript semantic tokens (#4059)", () => {
     expect(at(1, "parseInt")).toBe("cm-sem-function cm-sem-builtin");
   });
 
-  it("colours a module's top-level bindings as variables, not globals", () => {
-    const lines = [
-      "import { FETCH_ITEMS } from './actions';",
-      "const initialState = { items: [] };",
-      "export function itemsReducer(state = initialState, action: any) {",
-      "  return action.type === FETCH_ITEMS ? state : state;",
-      "}",
-    ];
-    const at = classes("typescript", lines, [
-      [0, "FETCH_ITEMS", "variable", ["readonly"]],
-      [1, "initialState", "variable", ["declaration", "readonly"]],
-      [2, "itemsReducer", "function", ["declaration"]],
-    ]);
-    expect(at(0, "FETCH_ITEMS")).toBeUndefined();
-    expect(at(1, "initialState")).toBe("cm-sem-declaration");
-    expect(at(2, "itemsReducer")).toBe("cm-sem-function cm-sem-declaration");
+  it.each(["typescript", "javascript"])(
+    "styles imported and exported module variables as exported, others as ordinary, and non-local functions in %s",
+    (language) => {
+      const lines = [
+        "import { ITEM_LIMIT, makeItem } from './helpers.js';",
+        "const extra = 1;",
+        "export const item = makeItem(ITEM_LIMIT + extra);",
+        "export function currentItem() { return item; }",
+      ];
+      const at = classes(language, lines, [
+        [0, "ITEM_LIMIT", "variable", ["readonly"]],
+        [1, "extra", "variable", ["declaration", "readonly"]],
+        [2, "item", "variable", ["declaration", "readonly"]],
+        [2, "makeItem", "function", []],
+        [2, "ITEM_LIMIT", "variable", ["readonly"]],
+        [3, "currentItem", "function", ["declaration"]],
+      ]);
+      expect(at(0, "ITEM_LIMIT")).toBe("cm-sem-js-exported-variable");
+      expect(at(1, "extra")).toBe("cm-sem-declaration");
+      expect(at(2, "item")).toBe("cm-sem-declaration cm-sem-js-exported-variable");
+      expect(at(2, "ITEM_LIMIT")).toBe("cm-sem-js-exported-variable");
+      expect(at(2, "makeItem")).toBe("cm-sem-function cm-sem-global-function");
+      expect(at(3, "currentItem")).toBe("cm-sem-function cm-sem-declaration cm-sem-global-function");
+    },
+  );
+
+  it.each(["typescript", "javascript"])(
+    "finds every variable a module imports or exports in %s (#9237)",
+    (language) => {
+      const lines = [
+        "import * as ns from './ns';",
+        "const shared = 2, kept = 3;",
+        "export const { first, b: [third] } = ns.o, f = (param) => param;",
+        "export { shared as renamed };",
+        "export { other } from './other';",
+        "const other = 3;",
+        "function g() { const shared = 1; return shared + kept; }",
+      ];
+      const at = classes(language, lines, [
+        [1, "shared", "variable", ["declaration", "readonly"]],
+        [1, "kept", "variable", ["declaration", "readonly"]],
+        [2, "first", "variable", ["declaration", "readonly"]],
+        [2, "third", "variable", ["declaration", "readonly"]],
+        [5, "other", "variable", ["declaration", "readonly"]],
+        [6, "shared", "variable", ["declaration", "readonly", "local"]],
+      ]);
+      const exported = "cm-sem-declaration cm-sem-js-exported-variable";
+      expect(at(1, "shared")).toBe(exported);
+      expect(at(1, "kept")).toBe("cm-sem-declaration");
+      expect(at(2, "first")).toBe(exported);
+      expect(at(2, "third")).toBe(exported);
+      // `other` is re-exported from another module, not this one's; a local shadow is a local.
+      expect(at(5, "other")).toBe("cm-sem-declaration");
+      expect(at(6, "shared")).not.toContain("exported");
+    },
+  );
+
+  it("keeps Global variable for a script's variables", () => {
+    const at = classes("javascript", ["const limit = 3;"], [[0, "limit", "variable", ["declaration", "readonly"]]]);
+    expect(at(0, "limit")).toBe("cm-sem-declaration cm-sem-global");
   });
 });
 
@@ -203,5 +247,43 @@ describe("TypeScript kinds of type (#5619)", () => {
       Promise: "cm-sem-type cm-sem-builtin",
       Quiz: "cm-sem-type",
     });
+  });
+});
+
+describe("TypeScript parameter properties (#9220)", () => {
+  it("styles a parameter property's declaration as the field it declares, a plain parameter as a parameter", () => {
+    const lines = [
+      "class Example {",
+      "  constructor(private readonly service: string, plain: number) {}",
+      "  read() { return this.service; }",
+      "}",
+    ];
+    const doc = Text.of(lines);
+    const types = ["parameter", "property"];
+    const mods = ["declaration", "readonly", "local"];
+    const at = (line: number, word: string, nth = 0) => {
+      let col = -1;
+      for (let i = 0; i <= nth; i++) col = lines[line]!.indexOf(word, col + 1);
+      return col;
+    };
+    const data = [
+      [1, at(1, "service"), 7, 0, 0b11],
+      [1, at(1, "plain"), 5, 0, 0b1],
+      [2, at(2, "service"), 7, 1, 0b10],
+    ].flat();
+    const ranges = semanticRanges(
+      doc,
+      { data, tokenTypes: types, tokenModifiers: mods },
+      true,
+      "typescript",
+      typescriptLanguage.parser.parse(doc.toString()),
+    );
+    const classOf = (line: number, word: string) =>
+      ranges.find((r) => r.from === doc.line(line + 1).from + at(line, word))?.className ?? "";
+    expect(classOf(1, "service")).toContain("cm-sem-property");
+    expect(classOf(1, "service")).not.toMatch(/cm-sem-parameter|cm-sem-rainbow/);
+    expect(classOf(2, "service")).toContain("cm-sem-property");
+    expect(classOf(1, "plain")).toContain("cm-sem-parameter");
+    expect(classOf(1, "plain")).toMatch(/cm-sem-rainbow-\d/);
   });
 });

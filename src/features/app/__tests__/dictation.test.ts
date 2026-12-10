@@ -8,11 +8,13 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { usePlatform } from "@/platform/platformInfo";
 import { provideNotificationService, type NotificationService } from "@/workbench/contributions";
+import { appActions } from "../appActions";
 import { canDictate, startDictation } from "../dictation";
 
 afterEach(() => {
   ipc.tauri = true;
   ipc.start.mockReset();
+  vi.unstubAllEnvs();
 });
 
 describe("dictation", () => {
@@ -23,6 +25,12 @@ describe("dictation", () => {
   ])("is available on %s: %s", (os, available) => {
     usePlatform.setState({ os });
     expect(canDictate()).toBe(available);
+  });
+
+  it.each(["macos", "windows"])("omits the action on phones paired with %s", (os) => {
+    vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+    usePlatform.setState({ os });
+    expect(appActions().some((action) => action.id === "edit.startDictation")).toBe(false);
   });
 
   it("is not available outside the desktop app", () => {

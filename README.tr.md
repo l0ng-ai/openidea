@@ -66,12 +66,16 @@ temalar, dosya simgeleri ve diller ekler. Korumalı (sandbox) WebAssembly bileş
 temalar, simge temaları ve diller için hiç kod yazmak gerekmez.
 
 Eklentileri Ayarlar › Eklentiler (Settings › Plugins) bölümünden kur ya da
-`openidea-plugin new` ile kendininkini başlat. Ayrıntılar için [OpenIDEA eklentisi yazmak](https://openidea.sh/en/plugins) sayfasına ve
-[resmi eklentilere](plugins/official) bak. Eklenti API'si hâlâ önizleme aşamasında.
+`openidea-plugin new` ile kendininkini başlat. Ayrıntılar için [OpenIDEA eklentisi yazmak](https://openidea.sh/en/plugins) sayfasına
+bak. Eklenti API'si hâlâ önizleme aşamasında.
 
 ## Topluluk
 
 - [Discord](https://discord.gg/AsZqMgxZm): sorular, geri bildirim ve sürüm haberleri.
+- QQ grubu (grup numarası `959996167`), katılmak için kodu okut:
+
+  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ grubu QR kodu" width="200">
+
 - WeChat grubu, katılmak için kodu okut:
 
   <img src=".github/assets/wechat-group-6.png" alt="WeChat grubu QR kodu" width="200">

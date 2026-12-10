@@ -1269,6 +1269,14 @@ fn api_retries_are_announced() {
 }
 
 #[test]
+fn a_turnless_session_state_is_autonomous() {
+    assert_eq!(autonomous_state(&json!({"state": "running"}), false), Some("running"));
+    assert_eq!(autonomous_state(&json!({"state": "idle"}), false), Some("idle"));
+    assert_eq!(autonomous_state(&json!({"state": "running"}), true), None);
+    assert_eq!(autonomous_state(&json!({"state": "requires_action"}), false), None);
+}
+
+#[test]
 fn background_tasks_are_announced_wholesale() {
     let mut t = Translator::new("s", PathBuf::from("/w"), true);
     let tasks = json!([{"task_id": "bsh1", "task_type": "local_bash", "description": "sleep 900"}]);
@@ -1586,4 +1594,19 @@ async fn session_merges_skills_and_auto_memory_into_claude_settings() {
     assert_eq!(parsed["autoMemoryEnabled"], false);
     assert!(parsed.get("claudeMdExcludes").is_none());
     assert!(parsed.get("pluginConfigs").is_none());
+}
+
+#[test]
+fn an_exit_says_what_claude_code_printed_last() {
+    let output = Mutex::new(VecDeque::new());
+    assert_eq!(exit_message(&output.lock()), "Claude Code exited.");
+    for i in 0..OUTPUT_TAIL + 5 {
+        keep_output(&output, &format!("line {i}\r"));
+    }
+    keep_output(&output, "Invalid API key · Please run /login");
+    let message = exit_message(&output.lock());
+    // Only the last lines, newest last, without line endings.
+    assert!(message.starts_with("Claude Code exited:\nline 6\n"), "{message}");
+    assert!(message.ends_with("line 24\nInvalid API key · Please run /login"), "{message}");
+    assert_eq!(message.lines().count(), OUTPUT_TAIL + 1);
 }

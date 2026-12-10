@@ -3,6 +3,7 @@ import { t, tx } from "@/platform/i18n";
 import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { connectRemote, isRemoteWindow } from "@/platform/remote";
+import { useFormFactor } from "@/platform/formFactor";
 import { isMacHost } from "@/platform/keymap";
 import { ask } from "./messages";
 import { maybeEditorService } from "./contributions";
@@ -40,6 +41,8 @@ export async function chooseProjectWindow(
 ): Promise<"new" | "same" | "attach" | "tab" | null> {
   const { project, lightEdit } = useProject.getState();
   if (!project && !lightEdit) return "same";
+  // A phone shows one project at a time.
+  if (useFormFactor.getState().formFactor === "phone") return "same";
   // Attach adds a local folder to this local window's workspace; a project tab is a window of its
   // own joined to this one's group, so it takes remote projects and remote windows too.
   const canTab = !!project;

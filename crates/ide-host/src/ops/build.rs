@@ -1075,6 +1075,24 @@ pub(crate) fn analyzed_dependencies(
     Ok(graph)
 }
 
+/// Maven models and resolved local repository paths for `project` at `root`.
+pub(crate) fn maven_models(
+    project: &Project,
+    config: &Path,
+    root: &Path,
+) -> IdeResult<Vec<(PathBuf, ide_build::MavenModel, Option<PathBuf>)>> {
+    let mut out = Vec::new();
+    for scope in workspace::scopes(project, config)?.iter().filter(|s| root == project.root || s.root == root) {
+        let model = load_synced(&scope.root, &scope.cache, &scope.settings);
+        let repo = ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings)
+            .or_else(ide_build::maven::default_local_repo);
+        if let Some(maven) = model.maven {
+            out.push((scope.root.clone(), maven, repo));
+        }
+    }
+    Ok(out)
+}
+
 /// Where the direct dependency `dependency` of the Maven module `pom` is declared.
 #[command(trust = trusted)]
 pub async fn maven_dependency_declaration(
@@ -1297,6 +1315,7 @@ pub(crate) fn structure_inputs(
             kind: "web".into(),
             module: ".".into(),
             descriptor: format!("{web}/WEB-INF/web.xml"),
+            descriptor_version: String::new(),
             web_root: web,
         });
         if ps.artifacts.is_empty() {
@@ -1454,10 +1473,18 @@ pub async fn build_run(
             });
         }
         let mut launch_caches = Vec::new();
+        let _ = on_event.send(BuildEvent::Progress { message: "Preparing build…".into(), fraction: None });
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
-            let configs = super::run::project_configs(&root, &settings, &config_dir)?;
-            cmake_plan(&root, kind, &configs, &id, &settings)?
+            let configs = super::run::cmake_configs(&root, &settings, &config_dir)?;
+            match cmake_plan(&root, kind, &configs, &id, &settings) {
+                Ok(plan) => plan,
+                Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
+                    let configs = super::run::project_configs(&root, &settings, &config_dir)?;
+                    cmake_plan(&root, kind, &configs, &id, &settings)?
+                }
+                Err(e) => return Err(e),
+            }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {

@@ -1,7 +1,8 @@
 /**
  * Edit › Copy Reference (⌥⇧⌘C): with the caret on a declaration's name, its
  * fully qualified name, built from the file's outline and the language's module
- * conventions; anywhere else `path:line`, as in IDEA.
+ * conventions; a configuration key in `.properties` and YAML (`server.port`);
+ * anywhere else `path:line`, as in IDEA.
  */
 import { writeClipboardText } from "@/platform/clipboard";
 
@@ -83,6 +84,35 @@ function jvmReference(pkg: string | null, chain: string[]): string {
   return rest.length ? `${[typePath, ...rest.slice(0, -1)].join(".")}#${rest[rest.length - 1]}` : typePath;
 }
 
+/** `\App\Http\Controller::action`: the fully qualified class (or function) name, then its member (PhpStorm). */
+function phpReference(namespace: string | null, chain: string[]): string {
+  const [first, ...members] = chain;
+  const name = `\\${[namespace?.replace(/^\\+|\\+$/g, ""), first].filter(Boolean).join("\\")}`;
+  return [name, ...members].join("::");
+}
+
+/**
+ * The key of the `.properties` entry on `line` (`task.pool.corePoolSize = 8`), escapes resolved;
+ * null on a comment or blank line.
+ */
+export function propertiesKey(line: string): string | null {
+  const text = line.replace(/^[ \t\f]+/, "");
+  if (!text || text[0] === "#" || text[0] === "!") return null;
+  let key = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === "\\") {
+      const next = text[++i];
+      if (next === undefined) break;
+      key += next === "t" ? "\t" : next === "n" ? "\n" : next;
+      continue;
+    }
+    if (c === "=" || c === ":" || c === " " || c === "\t" || c === "\f") break;
+    key += c;
+  }
+  return key || null;
+}
+
 export function qualifiedReference(r: ReferenceInput): string {
   const fallback = `${relativePath(r.path, r.root)}:${r.line + 1}`;
   const chain = r.chain.filter(Boolean);
@@ -107,8 +137,12 @@ export function qualifiedReference(r: ReferenceInput): string {
     case "cpp":
     case "c":
     case "objective-cpp":
-    case "php":
       return chain.join("::");
+    case "php":
+      return phpReference(declared(r.text, /^\s*namespace\s+([\w\\]+)\s*[;{]/m), chain);
+    // The configuration key, as Spring's `@Value("${server.port}")` names it (IDEA's YAML plugin).
+    case "yaml":
+      return chain.join(".");
     default:
       return `${relativePath(r.path, r.root)}:${chain.join(".")}`;
   }

@@ -36,8 +36,8 @@ Project layout, coding rules, commands, checks and the evidence a PR needs are i
 - If a change needs a product decision you can't make, ask in the issue and stop
   rather than guessing.
 
-Plugins: pull requests here add or change official plugins (`plugins/official/`)
-and the plugin API. Community plugins live in their authors' repositories and
+Plugins: pull requests here change the plugin API, its SDK and the plugin host.
+Plugins live in their authors' repositories and
 are listed through [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins);
 see [`plugins/README.md`](plugins/README.md) § 8.1.
 

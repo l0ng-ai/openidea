@@ -610,8 +610,7 @@ test("rolls back selected unstaged rows and can stage a path without its content
   await expect.poll(() => ipcCalls(page, "vcs_unstage")).toEqual([]);
   await expect.poll(() => ipcCalls(page, "vcs_discard")).toEqual([]);
 
-  await changes.getByRole("treeitem", { name: /^Unversioned Files/ }).click();
-  await page.keyboard.press("ArrowRight");
+  // The staging area lists untracked files under Unstaged Changes.
   await changes.getByText("fresh.txt", { exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Stage Without Content", exact: true }).click();
   await expect.poll(() => ipcCalls(page, "vcs_stage_without_content")).toEqual([{ paths: [untracked] }]);
@@ -688,7 +687,7 @@ test("staging shortcuts allow requiring index changes and staging tracked files 
   await expect.poll(() => ipcCalls(page, "vcs_stage")).toEqual([{ paths: [tracked] }]);
   await expect(commit).toBeEnabled();
   await expect(stageTracked).toBeDisabled();
-  await expect(panel.getByRole("treeitem", { name: /Unversioned Files/ })).toBeVisible();
+  await expect(panel.getByRole("treeitem", { name: /^Unstaged Changes/ })).toBeVisible();
 
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
@@ -696,7 +695,7 @@ test("staging shortcuts allow requiring index changes and staging tracked files 
     await executeActionOrThrow("vcs.stageAll");
   });
   await expect.poll(() => ipcCalls(page, "vcs_stage")).toEqual([{ paths: [tracked] }, { paths: [untracked] }]);
-  await expect(panel.getByRole("treeitem", { name: /Unversioned Files/ })).toBeHidden();
+  await expect(panel.getByRole("treeitem", { name: /^Unstaged Changes/ })).toBeHidden();
 });
 
 test("shows ignored paths on demand without including them in the staging workflow", async ({ workbench: page }) => {
