@@ -5992,8 +5992,6 @@
   "Editing queued message": "Editing queued message",
   "Draft preserved": "Draft preserved",
   "Couldn't restore the queued message": "Couldn't restore the queued message",
-  "1 attachment": "1 attachment",
-  "{attachmentCount} attachments": "{attachmentCount} attachments",
   "Stash Draft": "Stash Draft",
   "Stashed Prompts": "Stashed Prompts",
   "Stashed Prompts ({length})": "Stashed Prompts ({length})",
