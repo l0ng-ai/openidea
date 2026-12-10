@@ -5,17 +5,18 @@ use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
-    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView,
-    AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry,
-    AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
+    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBatchCreated, AgentChange, AgentChanges,
+    AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage,
+    AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
     AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
     AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
     CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
-    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
+    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
+    NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
+    SessionSchedule, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -552,6 +553,31 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
     project.agents.create(request).await
 }
 
+#[command(trust = trusted)]
+pub async fn agent_create_batch(host: &Host, window: &str, request: NewAgentBatch) -> IdeResult<AgentBatchCreated> {
+    host.require_trust(window)?;
+    let mut request = request;
+    let project = host.project(window)?;
+    let root = project.root.clone();
+    let requested = request.project_root.take();
+    request.project_root = Some(IpcPath(
+        host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
+    ));
+    project.agents.create_batch(request).await
+}
+
+/// Evaluates finished parallel attempts in `batch_id` using `target` (or the batch's pre-configured judge).
+#[command(trust = trusted)]
+pub async fn agent_judge_batch(
+    host: &Host,
+    window: &str,
+    batch_id: String,
+    target: Option<NewAgentBatchTarget>,
+) -> IdeResult<AgentTask> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.judge_batch(&batch_id, target).await
+}
+
 /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
 #[command(trust = trusted)]
 pub async fn agent_checkout_branch(
@@ -961,6 +987,27 @@ pub async fn agent_accept_changes(
 ) -> IdeResult<AgentAcceptOutcome> {
     host.require_trust(window)?;
     host.project(window)?.agents.accept_changes(&task, paths).await
+}
+
+/// Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
+/// leaving untouched any file edited by the user afterwards.
+#[command(trust = trusted)]
+pub async fn agent_unaccept_changes(host: &Host, window: &str, task: String) -> IdeResult<AgentAcceptOutcome> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.unaccept_changes(&task).await
+}
+
+/// Swaps accepted changes in the local checkout from `from_task` to `to_task`.
+#[command(trust = trusted)]
+pub async fn agent_swap_accepted_changes(
+    host: &Host,
+    window: &str,
+    from_task: String,
+    to_task: String,
+    paths: Option<Vec<String>>,
+) -> IdeResult<AgentAcceptOutcome> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swap_accepted_changes(&from_task, &to_task, paths).await
 }
 
 type McpServerMap = std::collections::BTreeMap<String, ide_core::settings::AgentMcpServer>;
@@ -3039,6 +3086,8 @@ pub fn agent_swarm_available(host: &Host, window: &str) -> IdeResult<bool> {
 ide_command::domain!(
     agent:
     agent_accept_changes,
+    agent_swap_accepted_changes,
+    agent_unaccept_changes,
     agent_answer_question,
     agent_archive,
     agent_base_text,
@@ -3064,6 +3113,7 @@ ide_command::domain!(
     agent_commands,
     agent_copilot_auth_status,
     agent_create,
+    agent_create_batch,
     agent_custom_import,
     agent_custom_remove,
     agent_custom_save,
@@ -3077,6 +3127,7 @@ ide_command::domain!(
     agent_grouped_changes,
     agent_hermes_profiles,
     agent_import_session,
+    agent_judge_batch,
     agent_login_spawn,
     agent_mark_read,
     agent_mcp_discover_sources,

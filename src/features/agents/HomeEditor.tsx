@@ -7,10 +7,11 @@ import { call, commands } from "@/platform/ipc";
 import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
+import { Button, Icon, IconButton, Select, Spinner, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
 import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { AgentBranchPicker } from "./AgentBranchPicker";
+import { CompareModelsPopup } from "./CompareModelsPopup";
 import { Composer } from "./Composer";
 import { useForwardComposerFocus } from "./sessionFocus";
 import { SubmitButton } from "./SubmitButton";
@@ -31,14 +32,17 @@ import { ADD_AGENT, providerOptions as agentOptions } from "./providerOptions";
 import {
   HOME,
   NO_COMMANDS,
+  clearCompareTargets,
   draftConfig,
   focusComposer,
   refreshProviders,
   refreshModels,
+  setCompareTargets,
   setDraftMcpOverrides,
   setDraftMemoryOverrides,
   setDraftSkillOverrides,
   setDraftOption,
+  startCompareTasks,
   startTask,
   updateComposer,
   updateDraft,
@@ -161,6 +165,8 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const compareAnchorRef = useRef<HTMLSpanElement>(null);
   // Kept mounted while another tab shows: what changed meanwhile is read again when it shows.
   const shown = usePaneShown();
 
@@ -301,40 +307,63 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   // Without git under the project there are no worktrees: force the local checkout.
   const gitOn = useGitEnabled();
   const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
+  const compareTargets = draft.compareTargets ?? [];
+  const compareActive = compareTargets.length >= 2;
   const isolation = isGit ? draft.isolation : "local";
   const base = draft.base ?? current;
   const reusableWorktrees = useMemo(
     () =>
-      isGit && repoLoaded
+      !compareActive && isGit && repoLoaded
         ? selectReusableWorktrees(tasks.values(), worktrees, worktreesLoaded, root, project?.root ?? "")
         : [],
-    [isGit, repoLoaded, tasks, worktrees, worktreesLoaded, root, project?.root],
+    [compareActive, isGit, repoLoaded, tasks, worktrees, worktreesLoaded, root, project?.root],
   );
   const selectedWorktree =
-    isolation === "worktree" && draft.worktreePath
+    !compareActive && isolation === "worktree" && draft.worktreePath
       ? (reusableWorktrees.find((w) => normalizeWorktreePath(w.cwd) === normalizeWorktreePath(draft.worktreePath!)) ??
         null)
       : null;
   const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
-  const swarmPrompt = remote ? null : stripSwarmCommand(composer.text);
-  const swarmOn = !remote && (!!draft.swarm || swarmPrompt !== null);
+  const swarmPrompt = remote || compareActive ? null : stripSwarmCommand(composer.text);
+  const swarmOn = !remote && !compareActive && (!!draft.swarm || swarmPrompt !== null);
   const mentions = useSwarmMentions(swarmOn);
   const setSwarm = (on: boolean) => {
+    if (on && compareActive) clearCompareTargets();
     updateDraft({ swarm: on });
     const rest = stripSwarmCommand(composer.text);
     if (!on && rest !== null) updateComposer(HOME, { text: rest });
   };
+  const compareValid =
+    !compareActive ||
+    compareTargets.every((slot) => {
+      const p = providers.find((item) => item.id === slot.provider);
+      return !!p && (p.installed || p.source.kind !== "builtin" || p.commandOverridden);
+    });
   const canStart =
     canSend(composer) &&
-    (swarmPrompt === null || swarmPrompt.trim() !== "" || composer.images.length > 0) &&
-    !!provider?.installed &&
-    !unavailableModel &&
+    (compareActive
+      ? compareValid && isGit && isolation === "worktree"
+      : (swarmPrompt === null || swarmPrompt.trim() !== "" || composer.images.length > 0) &&
+        !!provider?.installed &&
+        !unavailableModel) &&
     !starting &&
     (!project?.workspace || repoState?.root === root);
 
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
   const openMemory = () => setMemoryOpenRequest((n) => n + 1);
+  const openCompare = () => {
+    if (draft.swarm) updateDraft({ swarm: false });
+    // Seed with current single-agent selection when opening Compare Models for the first time.
+    if (compareTargets.length === 0 && provider?.installed) {
+      const seedConfig: Record<string, string> = { ...draft.config };
+      if (model && selectedModel && seedConfig[model.id] === undefined) {
+        seedConfig[model.id] = selectedModel;
+      }
+      setCompareTargets([{ id: `cmp-seed-${Date.now()}`, provider: provider.id, config: seedConfig }]);
+    }
+    setCompareOpen(true);
+  };
   useForwardComposerFocus(homeRoot, shown);
   // The agent shows as its icon; its name and version are in the tooltip.
   const agentTitle = [provider?.name ?? tx("Agent"), probe?.version].filter(Boolean).join(" ");
@@ -343,9 +372,11 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     if (!canStart) return;
     setStarting(true);
     setError(null);
-    startTask(isolation, project?.workspace ? root : null, selectedWorktree?.cwd ?? null)
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setStarting(false));
+    const projectArg = project?.workspace ? root : null;
+    const run = compareActive
+      ? startCompareTasks(isolation, projectArg)
+      : startTask(isolation, projectArg, selectedWorktree?.cwd ?? null);
+    run.catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setStarting(false));
   };
 
   return (
@@ -387,6 +418,8 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           onOpenMemory={openMemory}
           disabled={!canStart}
           addMenu={[
+            { id: "compare", label: "Compare Models…", icon: "scale", run: openCompare },
+            { kind: "separator" },
             ...(provider
               ? [
                   { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
@@ -419,60 +452,119 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           ]}
           toolbar={
             <>
-              <ComposerConfigPickers
-                agentName={provider?.name ?? tx("Agent")}
-                agentPicker={(phone) => (
-                  <>
-                    {!remote && !phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
-                    <span
-                      className={styles.agentPicker}
-                      {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
-                    >
-                      <Select
-                        variant="ghost"
-                        aria-label={swarmOn ? tx("Coordinator") : "Agent"}
-                        value={provider?.id ?? null}
-                        options={providerOptions}
-                        renderValue={(o) =>
-                          phone ? (o?.label ?? agentTitle) : o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>
-                        }
-                        onChange={(id) =>
-                          id === ADD_AGENT
-                            ? void executeAction("agents.addAgent")
-                            : updateDraft({ provider: id, config: {} })
-                        }
+              {!compareActive && (
+                <ComposerConfigPickers
+                  agentName={provider?.name ?? tx("Agent")}
+                  agentPicker={(phone) => (
+                    <>
+                      {!remote && !phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
+                      <span
+                        className={styles.agentPicker}
+                        {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
+                      >
+                        <Select
+                          variant="ghost"
+                          aria-label={swarmOn ? tx("Coordinator") : "Agent"}
+                          value={provider?.id ?? null}
+                          options={providerOptions}
+                          renderValue={(o) =>
+                            phone ? (o?.label ?? agentTitle) : o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>
+                          }
+                          onChange={(id) =>
+                            id === ADD_AGENT
+                              ? void executeAction("agents.addAgent")
+                              : updateDraft({ provider: id, config: {} })
+                          }
+                        />
+                      </span>
+                    </>
+                  )}
+                  extraControls={(phone) => (
+                    <>
+                      <HermesProfilePicker
+                        phone={phone}
+                        provider={provider?.id}
+                        onChange={(id) => updateDraft({ provider: id, config: {} })}
                       />
-                    </span>
-                  </>
-                )}
-                extraControls={(phone) => (
+                      {!remote && phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
+                    </>
+                  )}
+                  config={config}
+                  provider={provider?.id}
+                  onChange={setDraftOption}
+                  modelRefresh={
+                    provider?.installed
+                      ? {
+                          draft: true,
+                          refreshing: requestingModels || (catalog?.refreshing ?? false),
+                          loadingSettings: unknownModelSettings && (requestingModels || (catalog?.refreshing ?? false)),
+                          retryAtMs:
+                            currentModelRequest || (!unknownModelSettings && !catalog?.error)
+                              ? (catalog?.retryAtMs ?? null)
+                              : null,
+                          error: !requestingModels && currentModelRequest ? (catalog?.error ?? null) : null,
+                          onRefresh: () => void executeAction("agents.refreshModels", null),
+                          onCompareModels: openCompare,
+                        }
+                      : undefined
+                  }
+                />
+              )}
+              {/* One anchor element in both modes, so the open popup stays put when the mode changes. */}
+              <span ref={compareAnchorRef} className={styles.compareAnchor}>
+                {compareActive ? (
                   <>
-                    <HermesProfilePicker
-                      phone={phone}
-                      provider={provider?.id}
-                      onChange={(id) => updateDraft({ provider: id, config: {} })}
-                    />
-                    {!remote && phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
+                    <button
+                      type="button"
+                      className={styles.compareChip}
+                      aria-haspopup="dialog"
+                      aria-expanded={compareOpen}
+                      onClick={() => setCompareOpen((v) => !v)}
+                      title={tx("Configure model comparison")}
+                    >
+                      <Icon name="scale" size={13} />
+                      <span>
+                        {draft.compareJudge
+                          ? tx`${compareTargets.length} models · Judge`
+                          : tx`${compareTargets.length} models`}
+                      </span>
+                    </button>
+                    <IconButton size="small" icon="close" title="Exit model comparison" onClick={clearCompareTargets} />
                   </>
+                ) : (
+                  <IconButton
+                    size="small"
+                    icon="scale"
+                    title="Compare Models"
+                    pressed={compareOpen}
+                    onClick={() => (compareOpen ? setCompareOpen(false) : openCompare())}
+                  />
                 )}
-                config={config}
-                provider={provider?.id}
-                onChange={setDraftOption}
-                modelRefresh={
-                  provider?.installed
-                    ? {
-                        draft: true,
-                        refreshing: requestingModels || (catalog?.refreshing ?? false),
-                        loadingSettings: unknownModelSettings && (requestingModels || (catalog?.refreshing ?? false)),
-                        retryAtMs:
-                          currentModelRequest || (!unknownModelSettings && !catalog?.error)
-                            ? (catalog?.retryAtMs ?? null)
-                            : null,
-                        error: !requestingModels && currentModelRequest ? (catalog?.error ?? null) : null,
-                        onRefresh: () => void executeAction("agents.refreshModels", null),
-                      }
-                    : undefined
-                }
+              </span>
+              <CompareModelsPopup
+                open={compareOpen}
+                anchor={compareAnchorRef}
+                targets={compareTargets}
+                judge={draft.compareJudge ?? null}
+                onChange={(nextTargets, nextJudge) => setCompareTargets(nextTargets, nextJudge)}
+                onClear={() => {
+                  clearCompareTargets();
+                  setCompareOpen(false);
+                }}
+                onClose={() => {
+                  // If only 1 model was left selected, return cleanly to single-model mode on that model.
+                  if (compareTargets.length === 1) {
+                    const sole = compareTargets[0]!;
+                    updateDraft({
+                      provider: sole.provider,
+                      config: sole.config,
+                      compareTargets: [],
+                      compareJudge: null,
+                      compareIsolationChosen: false,
+                    });
+                  }
+                  setCompareOpen(false);
+                }}
               />
               {provider && (
                 <McpPicker
@@ -505,12 +597,25 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             </>
           }
           actions={
-            <SubmitButton
-              label={starting ? "Starting…" : swarmOn ? "Start Swarm" : "Start"}
-              pending={starting}
-              disabled={!canStart}
-              onClick={start}
-            />
+            compareActive ? (
+              <Button
+                variant="primary"
+                size="small"
+                icon={starting ? undefined : "arrow-up"}
+                disabled={!canStart}
+                onClick={start}
+              >
+                {starting && <Spinner size={12} />}
+                <span>{starting ? tx("Starting…") : tx`Run ${compareTargets.length} Attempts`}</span>
+              </Button>
+            ) : (
+              <SubmitButton
+                label={starting ? "Starting…" : swarmOn ? "Start Swarm" : "Start"}
+                pending={starting}
+                disabled={!canStart}
+                onClick={start}
+              />
+            )
           }
         />
         {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}
@@ -556,7 +661,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   value: "worktree",
                   label: tx("New worktree"),
                   icon: "branch",
-                  detail: tx("away from your changes"),
+                  detail: compareActive ? tx("one worktree per attempt") : tx("away from your changes"),
                 },
                 ...(reusableWorktrees.length > 0
                   ? [
@@ -585,6 +690,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   updateDraft({
                     isolation: next as "local" | "worktree",
                     isolationChosen: true,
+                    ...(compareActive ? { compareIsolationChosen: true } : {}),
                     worktreePath: null,
                   });
                 }
@@ -628,7 +734,17 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               {tx("Effort: {level}").replace("{level}", effortAnnouncement)}
             </p>
           )}
-          {unavailableModel && (
+          {compareActive && !isGit && (
+            <p className={styles.note} role="status">
+              <T>Comparing models requires a Git repository so each attempt runs in its own worktree.</T>
+            </p>
+          )}
+          {compareActive && isGit && isolation !== "worktree" && (
+            <p className={styles.note} role="status">
+              <T>Choose New worktree to run multiple attempts in parallel.</T>
+            </p>
+          )}
+          {!compareActive && unavailableModel && (
             <p className={styles.warning} role="alert">
               <T>Choose another model before starting.</T>
             </p>
