@@ -13414,5 +13414,14 @@
   "Running openidea-plugin new": "正在运行 openidea-plugin new",
   "OpenIDEA Plugin": "OpenIDEA 插件",
   "Command plugin (Rust, WebAssembly)": "命令插件（Rust，WebAssembly）",
-  "Icon theme": "图标主题"
+  "Icon theme": "图标主题",
+  "File Nesting…": "文件嵌套…",
+  "File Nesting": "文件嵌套",
+  "Enable File Nesting": "启用文件嵌套",
+  "Within a directory, a file nests under a parent when stripping the suffixes leaves the same name.": "在同一目录中，去掉后缀后名称相同的文件会嵌套在父文件下。",
+  "Parent file suffix": "父文件后缀",
+  "Child file suffix": "子文件后缀",
+  "File Nesting Rules": "文件嵌套规则",
+  "Add Rule": "添加规则",
+  "Remove Rule": "移除规则"
 }

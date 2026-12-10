@@ -6523,5 +6523,14 @@
   "Running openidea-plugin new": "Running openidea-plugin new",
   "OpenIDEA Plugin": "OpenIDEA Plugin",
   "Command plugin (Rust, WebAssembly)": "Command plugin (Rust, WebAssembly)",
-  "Icon theme": "Icon theme"
+  "Icon theme": "Icon theme",
+  "File Nesting…": "File Nesting…",
+  "File Nesting": "File Nesting",
+  "Enable File Nesting": "Enable File Nesting",
+  "Within a directory, a file nests under a parent when stripping the suffixes leaves the same name.": "Within a directory, a file nests under a parent when stripping the suffixes leaves the same name.",
+  "Parent file suffix": "Parent file suffix",
+  "Child file suffix": "Child file suffix",
+  "File Nesting Rules": "File Nesting Rules",
+  "Add Rule": "Add Rule",
+  "Remove Rule": "Remove Rule"
 }
