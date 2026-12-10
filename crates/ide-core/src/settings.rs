@@ -2846,16 +2846,22 @@ mod tests {
     }
 
     #[test]
-    fn project_window_rail_defaults_on_and_round_trips() {
+    fn project_window_switchers_default_on_and_round_trip() {
         let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
+        assert!(old.appearance.show_project_tabs);
         assert!(old.appearance.show_project_window_rail);
-        assert!(Settings::default().appearance.show_project_window_rail);
+        let defaults = Settings::default().appearance;
+        assert!(defaults.show_project_tabs);
+        assert!(defaults.show_project_window_rail);
         for enabled in [false, true] {
             let mut settings = Settings::default();
+            settings.appearance.show_project_tabs = enabled;
             settings.appearance.show_project_window_rail = enabled;
             let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["appearance"]["showProjectTabs"], enabled);
             assert_eq!(json["appearance"]["showProjectWindowRail"], enabled);
             let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.appearance.show_project_tabs, enabled);
             assert_eq!(restored.appearance.show_project_window_rail, enabled);
         }
     }
