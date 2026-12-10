@@ -128,6 +128,7 @@ import {
   useProjectTree,
   type Editing,
 } from "./store";
+import { ancestorsInTree } from "./projectViewProjection";
 import styles from "./ProjectView.module.css";
 import { webResourceRoots } from "@/platform/projectFacets";
 
@@ -720,8 +721,21 @@ export function ProjectView() {
     const loadingAncestors = info.pending.some((p) => p === waitPath || isInside(waitPath, p));
     if (!exact && loadingAncestors) return;
     const key = exact ?? nodeKeyFor(model, path);
+    if (!key) {
+      clearRevealRequest(seq);
+      return;
+    }
+    if (!info.visible.has(key)) {
+      const current = useProjectTree.getState().expanded;
+      const hidden = ancestorsInTree(model)(key).filter((a) => !current.has(a));
+      if (hidden.length) {
+        setExpanded(new Set([...current, ...hidden]));
+        return;
+      }
+      clearRevealRequest(seq);
+      return;
+    }
     clearRevealRequest(seq);
-    if (!key || !info.visible.has(key)) return;
     revealing.current = true;
     handle.current?.reveal(key);
     revealing.current = false;
@@ -766,22 +780,24 @@ export function ProjectView() {
     (n: ProjectNode) => {
       if (n.member) return memberNodes(n.path, n.member.children);
       const children = model.children.get(n.key);
-      if (!n.dir && !children) return n.group ? undefined : outlineRows.get(n.path);
+      const rows = !n.dir && !n.group ? outlineRows.get(n.path) : undefined;
+      if (!children) return rows;
+      const merged = rows ? [...children, ...rows] : children;
       if (
-        !children ||
         model.projectedDirectories?.has(n.key) ||
         !decorationProviders.size ||
         options.sortBy !== "name" ||
         !children.some((child) => decoratedLabel(child) !== child.label)
       )
-        return children;
+        return merged;
       const labels = new Map(children.map((child) => [child, decoratedLabel(child)]));
-      return [...children].sort((a, b) => {
+      const sorted = [...children].sort((a, b) => {
         if (!!a.placeholder !== !!b.placeholder) return a.placeholder ? -1 : 1;
         if (!!a.group !== !!b.group) return a.group ? -1 : 1;
         if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
         return compareNames(labels.get(a)!, labels.get(b)!);
       });
+      return rows ? [...sorted, ...rows] : sorted;
     },
     [decorationProviders, model, options.foldersFirst, options.sortBy, outlineRows],
   );
