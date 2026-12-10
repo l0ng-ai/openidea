@@ -44,22 +44,24 @@ function mockWorkers() {
   return workers;
 }
 
-it("prioritizes the reading position and applies deduplicated batches in place", () => {
+it("prioritizes the reading position and applies deduplicated batches in place", async () => {
   const workers = mockWorkers();
   const { content, viewport } = fixtures(100);
   viewport.scrollTop = 200;
   content.lastElementChild!.appendChild(content.lastElementChild!.firstChild!.cloneNode(true));
   const finish = vi.fn();
-  expect(renderParallelMath(content, viewport, 99, finish)).toBeTypeOf("function");
+  const flight = renderParallelMath(content, viewport, 99, finish)!;
   expect(workers.map((worker) => worker.postMessage.mock.lastCall?.[0].length)).toEqual([48, 48, 4]);
   expect(workers[0]!.postMessage.mock.lastCall?.[0][0]).toEqual({ source: "x_{99}", display: false });
 
   workers[2]!.reply();
   expect(viewport.scrollTop).toBe(208);
   workers[0]!.reply();
+  await flight.first;
   expect(content.querySelectorAll("[data-math-svg]")).toHaveLength(53);
   expect(viewport.scrollTop).toBe(208);
   workers[1]!.reply();
+  await flight.done;
 
   expect(content.querySelectorAll("[data-math-svg] svg")).toHaveLength(101);
   expect(content.querySelectorAll("mjx-assistive-mml math")).toHaveLength(101);
@@ -94,12 +96,13 @@ it("leaves unsupported results and unfinished batches for the fallback on error"
   expect(workers.map((worker) => worker.terminate.mock.calls.length)).toEqual([1, 1]);
 });
 
-it("discards a reply when the preview revision has been replaced", () => {
+it("discards a reply when the preview revision has been replaced", async () => {
   const workers = mockWorkers();
   const { content, viewport } = fixtures(49);
   const finish = vi.fn();
-  const stop = renderParallelMath(content, viewport, 0, finish)!;
-  stop();
+  const flight = renderParallelMath(content, viewport, 0, finish)!;
+  flight.stop();
+  await Promise.all([flight.first, flight.done]);
   workers[0]!.reply();
   workers[1]!.onerror?.();
 

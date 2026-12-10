@@ -660,6 +660,7 @@ pub enum AuxKind {
     NewProject,
     Clone,
     Connect,
+    MarkdownPreview,
 }
 
 impl AuxKind {
@@ -687,6 +688,7 @@ impl AuxKind {
             AuxKind::NewProject => "new-project",
             AuxKind::Clone => "clone",
             AuxKind::Connect => "connect",
+            AuxKind::MarkdownPreview => "markdown-preview",
         }
     }
 
@@ -698,23 +700,27 @@ impl AuxKind {
     /// Shows the project's documents: gets its parent's events and edits made in sibling windows,
     /// and asks about its own unsaved changes before the parent closes it.
     pub fn shares_documents(self) -> bool {
-        !self.dialog() && self != Self::ToolWindow
+        self.needs_project() && self != Self::ToolWindow
     }
 
-    /// Has no actions of its own: menu items run in its project window, which owns the menu.
+    /// Runs workbench menu actions in the owning project window.
     pub fn runs_menu_in_parent(self) -> bool {
-        self.dialog() || self == Self::ToolWindow
+        !self.needs_project() || self == Self::ToolWindow
     }
 
     /// Needs its parent to have a project open.
     fn needs_project(self) -> bool {
-        !self.dialog()
+        !self.dialog() && self != Self::MarkdownPreview
     }
 
     /// A dialog in its own window (Settings, New Project, Get from VCS, Remote Development):
     /// works without the parent's project or documents, and leaves the menu to the parent.
     fn dialog(self) -> bool {
         matches!(self, AuxKind::Settings | AuxKind::NewProject | AuxKind::Clone | AuxKind::Connect)
+    }
+
+    fn destroy_with_parent(self) -> bool {
+        self.shares_documents() || self == Self::MarkdownPreview
     }
 
     pub fn min_size(self) -> (f64, f64) {
@@ -728,6 +734,7 @@ impl AuxKind {
             AuxKind::NewProject => NEW_PROJECT_MIN_SIZE,
             AuxKind::Clone => CLONE_MIN_SIZE,
             AuxKind::Connect => CONNECT_MIN_SIZE,
+            AuxKind::MarkdownPreview => (1., 1.),
         }
     }
 
@@ -742,12 +749,16 @@ impl AuxKind {
             AuxKind::NewProject => NEW_PROJECT_SIZE,
             AuxKind::Clone => CLONE_SIZE,
             AuxKind::Connect => CONNECT_SIZE,
+            AuxKind::MarkdownPreview => (1., 1.),
         }
     }
 }
 
 /// The kind and parent of an auxiliary window (`comparison-project-2-3` → `Comparison`, `project-2`).
 pub fn auxiliary(label: &str) -> Option<(AuxKind, &str)> {
+    if let Some(parent) = crate::commands::markdown_preview::preview_parent(label) {
+        return Some((AuxKind::MarkdownPreview, parent));
+    }
     AuxKind::ALL.into_iter().find_map(|kind| {
         let rest = label.strip_prefix(kind.name())?.strip_prefix('-')?;
         let parent = if kind.multiple() {
@@ -766,6 +777,8 @@ pub fn auxiliary(label: &str) -> Option<(AuxKind, &str)> {
 pub enum MenuDestination<'a> {
     /// The window's own frontend.
     Own,
+    /// Find in the rendered document of the focused Markdown preview.
+    PreviewFind,
     /// The project window `label`; `raise` brings it to the front so what the action shows is seen.
     Parent { label: &'a str, raise: bool },
     /// The window itself is the tab: Close Tab closes it.
@@ -826,6 +839,7 @@ const APP_ACTIONS: [&str; 30] = [
 pub fn menu_destination<'a>(label: &'a str, action: &str) -> MenuDestination<'a> {
     match auxiliary(label) {
         None => MenuDestination::Own,
+        Some((AuxKind::MarkdownPreview, _)) if action == "find.inFile" => MenuDestination::PreviewFind,
         Some((_, parent)) if PARENT_ACTIONS.contains(&action) => {
             MenuDestination::Parent { label: parent, raise: false }
         }
@@ -852,7 +866,9 @@ pub fn effective_menu_disabled(
             let source = match menu_destination(label, action) {
                 MenuDestination::Own => label,
                 MenuDestination::Parent { label: parent, .. } => parent,
-                MenuDestination::Close | MenuDestination::CycleWindows { .. } => return false,
+                MenuDestination::Close | MenuDestination::CycleWindows { .. } | MenuDestination::PreviewFind => {
+                    return false;
+                }
             };
             by_window.get(source).is_some_and(|disabled| disabled.contains(action))
         })
@@ -868,7 +884,7 @@ pub fn key_equivalent_runs(label: &str, action: &str) -> bool {
     match menu_destination(label, action) {
         MenuDestination::CycleWindows { .. } => true,
         MenuDestination::Parent { .. } => PARENT_ACTIONS.contains(&action) || APP_ACTIONS.contains(&action),
-        MenuDestination::Own | MenuDestination::Close => false,
+        MenuDestination::Own | MenuDestination::Close | MenuDestination::PreviewFind => false,
     }
 }
 
@@ -934,12 +950,12 @@ pub fn document_windows(app: &AppHandle, parent: &str) -> Vec<String> {
 }
 
 /// Closes `parent`'s auxiliary windows: they show (and would apply to) the project it is leaving.
-/// Windows with documents are destroyed: the parent's leave guard has already settled their
-/// unsaved changes (`closeAuxiliaryWindows` in the UI).
+/// The parent's leave guard has already settled unsaved changes in document windows. Native
+/// Markdown previews are destroyed with them because the parent owns their content.
 pub fn close_auxiliary_windows(app: &AppHandle, parent: &str) {
     for (label, window) in app.webview_windows() {
         match auxiliary(&label) {
-            Some((kind, p)) if p == parent && kind.shares_documents() => {
+            Some((kind, p)) if p == parent && kind.destroy_with_parent() => {
                 tracing::debug!(label, parent, kind = kind.name(), "destroying auxiliary window");
                 drop(window.destroy());
             }
@@ -1198,6 +1214,11 @@ fn hex_color(hex: &str) -> Option<Color> {
 /// Builds a project window painted in the saved theme's frame colour, so it
 /// doesn't flash the light default before its page (and splash) loads.
 fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<WebviewWindow> {
+    // Wry sets first-click behavior at construction, before a project can open a native preview.
+    #[cfg(target_os = "macos")]
+    {
+        config.accept_first_mouse = true;
+    }
     let visible = cfg!(target_os = "macos") && config.visible;
     let focused = config.focus;
     if visible {
@@ -4134,6 +4155,17 @@ mod tests {
         ] {
             assert_eq!(menu_destination(label, action), expected, "{label} {action}");
         }
+    }
+
+    #[test]
+    fn markdown_preview_keeps_find_and_routes_workbench_menu_items_to_its_editor() {
+        use MenuDestination::*;
+        let preview = "markdown-preview-editor-project-2-1-0123456789abcdef0123456789abcdef";
+        assert_eq!(menu_destination(preview, "find.inFile"), PreviewFind);
+        let parent = Parent { label: "editor-project-2-1", raise: true };
+        assert_eq!(menu_destination(preview, "find.inPath"), parent);
+        assert_eq!(menu_destination(preview, "editor.closeTab"), parent);
+        assert_eq!(menu_destination(preview, "app.quit"), Parent { label: "editor-project-2-1", raise: false });
     }
 
     #[test]

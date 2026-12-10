@@ -4,7 +4,8 @@
  * turns placeholders into SVG. The library is imported on first use only.
  */
 import { fontsLoaded } from "@/platform/fonts";
-import type { Mermaid } from "mermaid";
+import type { Mermaid, MermaidConfig } from "mermaid";
+import { drawMermaidInPreview } from "./mermaidRenderer";
 import { resolveTokenColor, toRgb } from "@/platform/cssColor";
 import { themeKey } from "@/platform/themeWatch";
 import { attachPanZoom } from "../panZoom";
@@ -17,7 +18,8 @@ export const MERMAID_SELECTOR = "[data-mermaid]";
 const OUTPUT_CLASS = "mermaid-output";
 const RENDERED_ATTR = "data-mermaid-state";
 
-type Result = { svg: string } | { error: string };
+export type MermaidDrawing = { svg: string } | { error: string };
+type Result = MermaidDrawing;
 
 let loading: Promise<Mermaid> | null = null;
 let configured = "";
@@ -177,9 +179,11 @@ function themeVariables(): Record<string, string | boolean> {
   return out;
 }
 
-function configure(mermaid: Mermaid, key: string) {
-  if (configured === key) return;
-  mermaid.initialize({
+let diagramConfig: { key: string; config: MermaidConfig } | undefined;
+
+function configFor(key: string): MermaidConfig {
+  if (diagramConfig?.key === key) return diagramConfig.config;
+  const config: MermaidConfig = {
     startOnLoad: false,
     securityLevel: "strict",
     // These go into the diagram's stylesheet as written: a diagram setting them could fetch from any host.
@@ -190,8 +194,9 @@ function configure(mermaid: Mermaid, key: string) {
     // black, and strokes become a gradient of the border colour.
     look: "classic",
     themeVariables: themeVariables(),
-  });
-  configured = key;
+  };
+  diagramConfig = { key, config };
+  return config;
 }
 
 function removeTemp(id: string) {
@@ -218,12 +223,39 @@ function yieldForPaint(): Promise<void> {
 }
 
 async function renderOne(source: string, key: string, live: () => boolean): Promise<Result | null> {
-  const mermaid = await loadMermaid();
-  await fontsLoaded(getComputedStyle(document.documentElement).getPropertyValue("--font-ui").trim(), 16);
+  const config = configFor(key);
+  if (globalThis.openideaMarkdownPreviewId) {
+    const drawing = await drawMermaidInPreview(source, config);
+    if (drawing) return drawing;
+  }
+  const mermaid = await prepareMermaid(config);
   if (!live()) return null;
   await yieldForPaint();
   if (!live()) return null;
-  configure(mermaid, key);
+  return renderDiagram(mermaid, source, key, config);
+}
+
+export async function drawMermaid(source: string, key: string, config: MermaidConfig): Promise<MermaidDrawing> {
+  return renderDiagram(await prepareMermaid(config), source, key, config);
+}
+
+async function prepareMermaid(config: MermaidConfig): Promise<Mermaid> {
+  const mermaid = await loadMermaid();
+  const font = config.themeVariables?.fontFamily;
+  if (typeof font === "string") await fontsLoaded(font, 16);
+  return mermaid;
+}
+
+async function renderDiagram(
+  mermaid: Mermaid,
+  source: string,
+  key: string,
+  config: MermaidConfig,
+): Promise<MermaidDrawing> {
+  if (configured !== key) {
+    mermaid.initialize(structuredClone(config));
+    configured = key;
+  }
   const id = `openidea-mermaid-${++seq}`;
   try {
     const { svg } = await mermaid.render(id, source);
@@ -405,5 +437,6 @@ export function renderMermaidIn(
 export function resetMermaidForTests() {
   cache.clear();
   configured = "";
+  diagramConfig = undefined;
   loading = null;
 }

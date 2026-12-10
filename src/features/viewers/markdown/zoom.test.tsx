@@ -14,7 +14,7 @@ import { fontZoom, resetAllEditorsFontZoom, setFontZoom } from "@/editor/core/cm
 import { fontExtension } from "@/editor/core/cm/setup";
 import type { EditorSlot } from "@/editor/core/model/slot";
 import { executeAction, registerActions } from "@/platform/actions";
-import { applyKeymapSettings, installKeyboardDispatcher } from "@/platform/keymap";
+import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { useContextKeys } from "@/platform/context";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import { intellijWindows } from "@/platform/keymaps/intellij-windows";
@@ -38,7 +38,7 @@ const { registerEditorActions } = await import("@/editor/core/actions");
 const { registerMarkdownLiveSource, useLiveMarkdown } = await import("./live");
 const { MarkdownEditor } = await import("./MarkdownEditor");
 const { useMarkdownModes } = await import("./modes");
-const { markdownPreviewFontActions } = await import("./previewFontActions");
+const { markdownPreviewFontActions, previewFontZoomStep } = await import("./previewFontActions");
 
 const mdCtx: EditorDocContext = { doc: 1, path: "/p/README.md", language: "markdown", uiMode: null, readOnly: false };
 const tsCtx: EditorDocContext = { doc: 2, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false };
@@ -289,6 +289,15 @@ describe("editor font size actions", () => {
     await press("intellij-windows", "=", "ctrlKey");
     expect(unfold).toHaveBeenCalledOnce();
     expect(preview.style.getPropertyValue("--markdown-font-zoom")).toBe("1px");
+  });
+
+  it.each(["intellij-macos", "eclipse-macos"])("resolves native preview zoom shortcuts with %s", (preset) => {
+    const previous = useKeymap.getState();
+    disposers.push(() => useKeymap.setState(previous));
+    applyKeymapSettings(preset, {});
+    const zoom = (key: string, code: string, metaKey: boolean) =>
+      previewFontZoomStep(new KeyboardEvent("keydown", { key, code, metaKey }));
+    expect([zoom("=", "Equal", true), zoom("-", "Minus", true), zoom("=", "Equal", false)]).toEqual([1, -1, 0]);
   });
 
   it("sizes embedded excalidraw.svg, graph SVGs and raster images so they scale with font zoom", async () => {

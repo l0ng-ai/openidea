@@ -11,7 +11,7 @@ export function renderParallelMath(
   viewport: HTMLElement,
   line: number,
   renderRemaining: () => void,
-): (() => void) | undefined {
+) {
   if (typeof Worker === "undefined") return;
   const inputs = content.querySelectorAll<HTMLElement>("[data-math]");
   if (inputs.length <= BATCH_SIZE) return;
@@ -50,11 +50,17 @@ export function renderParallelMath(
   let cursor = 0;
   let remaining = jobs.length;
   let live = true;
+  let showFirst!: () => void;
+  let complete!: () => void;
+  const first = new Promise<void>((resolve) => (showFirst = resolve));
+  const done = new Promise<void>((resolve) => (complete = resolve));
   const template = content.ownerDocument.createElement("template");
   const stop = () => {
     if (!live) return;
     live = false;
     workers.forEach((worker) => worker.terminate());
+    showFirst();
+    complete();
   };
   const finish = () => {
     if (!live) return;
@@ -64,7 +70,8 @@ export function renderParallelMath(
 
   const send = (worker: Worker) => {
     if (!live || cursor >= jobs.length) return;
-    const batch = jobs.slice(cursor, cursor + BATCH_SIZE);
+    const from = cursor;
+    const batch = jobs.slice(from, from + BATCH_SIZE);
     cursor += batch.length;
     worker.onmessage = ({ data }: MessageEvent<(string | null)[]>) => {
       if (!live) return;
@@ -87,6 +94,7 @@ export function renderParallelMath(
           }
         }
       });
+      if (from === 0) showFirst();
       remaining -= batch.length;
       if (remaining === 0) finish();
       else send(worker);
@@ -102,7 +110,7 @@ export function renderParallelMath(
     worker.onmessageerror = finish;
     send(worker);
   }
-  return stop;
+  return { first, done, stop };
 }
 
 function preserveScroll(content: HTMLElement, viewport: HTMLElement, update: () => void) {

@@ -23,8 +23,8 @@ describe("auxiliaryWindow", () => {
   it.each(["settings", "comparison", "diff", "editor", "deployment", "new-project", "clone", "connect"])(
     "grants %s windows permission to close",
     (kind) => {
-      expect(capability.windows).toContain(`${kind}-*`);
-      expect(bridgeCapability.windows).toContain(`${kind}-*`);
+      expect(capability.webviews).toContain(`${kind}-*`);
+      expect(bridgeCapability.webviews).toContain(`${kind}-*`);
       expect(capability.permissions).toContain("core:window:allow-close");
       expect(capability.permissions).toContain("core:window:allow-destroy");
     },
