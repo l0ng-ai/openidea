@@ -11,6 +11,7 @@ import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/
 import { pluginsBackend } from "../backend";
 import { errorText, usePlugins } from "../store";
 import { WebView, type FrameWebTab, type WebTabSnapshot } from "./WebView";
+import styles from "./webTabEditor.module.css";
 import {
   ensureWebTabState,
   getWebTabDecl,
@@ -92,7 +93,7 @@ export function PluginWebTabTrailing({ input }: { input: EditorInput }) {
   if (!badge || badge === "none") return null;
   const label = live?.badgeTooltip ?? data?.badgeTooltip ?? translate("Unread activity");
   return (
-    <span {...tooltipAttrs(label, undefined, true)} style={{ display: "inline-flex", alignItems: "center" }}>
+    <span {...tooltipAttrs(label, undefined, true)} className={styles.badge}>
       <Badge dot tone={badge}>
         {label}
       </Badge>
