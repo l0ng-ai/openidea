@@ -1,6 +1,6 @@
 /** The phone app: pairing and the project list first, then the workbench of the chosen project. */
 import { useEffect, useRef, useState, type ComponentType } from "react";
-import { mountWindowRoot, useWindowWarmup } from "../windowBoot";
+import { mountWindowRoot } from "../windowBoot";
 import { registerAction } from "@/platform/actions";
 import { closeProject, confirmLeaveProject, useProject } from "@/platform/project";
 import { onIdeEvent, type ProjectInfo } from "@/platform/ipc";
@@ -24,7 +24,11 @@ function PhoneApp() {
   const [Workbench, setWorkbench] = useState<ComponentType | null>(null);
   const [picking, setPicking] = useState(true);
   const startup = useRef<Promise<ComponentType> | null>(null);
-  useWindowWarmup(Workbench !== null);
+  // Fetch the workbench code while the phone connects or shows its picker. Activating it
+  // needs a project and its route, so that still happens in opened().
+  useEffect(() => {
+    void import("../workbenchBoot").catch(() => {});
+  }, []);
 
   useEffect(() => {
     return registerAction({
@@ -53,7 +57,12 @@ function PhoneApp() {
 
   const opened = async (project: ProjectInfo) => {
     useProject.setState({ project, settings: project.settings, lightEdit: false });
-    startup.current ??= import("../workbenchBoot").then((m) => m.initializeWorkbenchWindow());
+    startup.current ??= import("../workbenchBoot")
+      .then((m) => m.initializeWorkbenchWindow())
+      .catch((error) => {
+        startup.current = null;
+        throw error;
+      });
     const view = await startup.current;
     setWorkbench(() => view);
     setPicking(false);

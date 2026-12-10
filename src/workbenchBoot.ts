@@ -11,7 +11,7 @@ import { Workbench } from "./workbench/Workbench";
 export async function initializeWorkbenchWindow() {
   if (isTauri()) {
     try {
-      await loadSettings();
+      if (!useProject.getState().settings) await loadSettings();
       await setLocale(useProject.getState().settings?.appearance?.locale);
     } catch (error) {
       console.warn("cannot load startup settings", error);
