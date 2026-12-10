@@ -125,6 +125,12 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
     fg: "--fg-line-number-current",
   },
   { id: "gutter", name: "Gutter background", path: ["General", "Code"], bg: "--bg-editor-gutter" },
+  {
+    id: "injectedFragment",
+    name: "Injected language fragment",
+    path: ["General", "Code"],
+    bg: "--bg-injected-fragment",
+  },
   { id: "matchedBrace", name: "Matched brace", path: ["General", "Code"], bg: "--bg-matched-brace" },
   {
     id: "identifierUnderCaret",
@@ -467,6 +473,8 @@ const SCHEME_LANGUAGES = {
   julia: "Julia",
   kotlin: "Kotlin",
   php: "PHP",
+  rust: "Rust",
+  sql: "SQL",
 } as const;
 /** Languages that scope their overrides into a per-language editor block; Python ships its own attributes. */
 const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, python: "Python" } as const;
@@ -583,6 +591,26 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ...syn(`java.${id}`, name, ["Java"], token, { inherit, defaultEffect: "underline" }),
     language: "Java",
   })),
+  // RustRover's own Rust keys: unset, each keeps the colour the generic mapping gives it.
+  ...(
+    [
+      ["rust.macro", "Functions › Macro", "rust-macro", "decorator"],
+      ["rust.self", "Parameters › Self parameter", "rust-self", "keyword"],
+      ["rust.enum", "Types › Enum", "rust-enum", "type"],
+      ["rust.enumVariant", "Types › Enum variant", "rust-enum-variant", "constant"],
+      ["rust.trait", "Types › Trait", "rust-trait", "type"],
+      ["rust.typeParameter", "Types › Type parameter", "rust-type-parameter", "type"],
+      ["rust.lifetime", "Lifetime", "rust-lifetime", "decorator"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({ ...syn(id, name, ["Rust"], token, { inherit }), language: "Rust" })),
+  // DataGrip's SQL names.
+  ...(
+    [
+      ["table", "Table", "sql-table", "type"],
+      ["column", "Column", "sql-column", "property"],
+      ["alias", "Alias", "sql-alias", "variable"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({ ...syn(`sql.${id}`, name, ["SQL"], token, { inherit }), language: "SQL" })),
   // IntelliJ's Java › Class Fields: unset, each keeps the Language Defaults instance / static field style.
   ...(
     [
@@ -877,6 +905,292 @@ export const EFFECT_CSS: Record<string, (c: string) => string> = {
   none: () => "none",
 };
 
+type LanguageAttributes = Record<string, TextAttributesOverride>;
+
+const plain = { bold: false, italic: false };
+
+/** Rider's C# colours (its Rider Islands Dark / Rider Light schemes: DEFAULT_* and ReSharper keys). */
+function riderCsharp(c: {
+  keyword: string;
+  text: string;
+  member: string;
+  method: string;
+  type: string;
+  valueType: string;
+  number: string;
+  string: string;
+  escape: string;
+  comment: string;
+  docTag: string;
+  predefined: string;
+}): LanguageAttributes {
+  const attrs: LanguageAttributes = {
+    keyword: { foreground: c.keyword, ...plain },
+    literalKeyword: { foreground: c.keyword, ...plain },
+    identifier: { foreground: c.text, ...plain },
+    parameter: { foreground: c.text, ...plain },
+    globalVariable: { foreground: c.text, ...plain },
+    operator: { foreground: c.text, ...plain },
+    packageReference: { foreground: c.type, ...plain },
+    className: { foreground: c.type, ...plain },
+    interface: { foreground: c.type, ...plain },
+    typeParameter: { foreground: c.type, ...plain },
+    metadata: { foreground: c.type, ...plain },
+    enum: { foreground: c.valueType, ...plain },
+    struct: { foreground: c.valueType, ...plain },
+    constant: { foreground: c.member, bold: true, italic: false },
+    field: { foreground: c.member, ...plain },
+    staticField: { foreground: c.member, ...plain },
+    functionDeclaration: { foreground: c.method, ...plain },
+    functionCall: { foreground: c.method, ...plain },
+    predefined: { foreground: c.predefined },
+    number: { foreground: c.number, ...plain },
+    string: { foreground: c.string, ...plain },
+    docCommentTagValue: { foreground: c.string },
+    escape: { foreground: c.escape, ...plain },
+    lineComment: { foreground: c.comment, bold: false, italic: true },
+    docComment: { foreground: c.comment, bold: false, italic: true },
+    docCommentTag: { foreground: c.docTag },
+    docCommentMarkup: { foreground: c.docTag },
+  };
+  return scopedTo("csharp", attrs);
+}
+
+const scopedTo = (language: string, attrs: LanguageAttributes): LanguageAttributes =>
+  Object.fromEntries(Object.entries(attrs).map(([id, value]) => [`${language}.${id}`, value]));
+
+/**
+ * RustRover's Rust colours: the Islands Dark / IntelliJ Light DEFAULT_* keys under its org.rust.*
+ * keys (RustDarcula and RustIslandsDark, the parent and own keys of Islands Dark / RustDefault).
+ * Complete, so an imported scheme's base (Rider's) leaves Rust editors as RustRover shows them.
+ */
+function rustRover(c: {
+  keyword: string;
+  text: string;
+  crate: string;
+  member: string;
+  function: string;
+  type: string;
+  number: string;
+  string: string;
+  escape: string;
+  comment: { foreground: string; italic: boolean };
+  docComment: string;
+  docTag: string;
+  docTagValue: string;
+  metadata: string;
+  macro: string;
+  self: string;
+  static: string;
+  enumVariant: string;
+  trait: string;
+  typeParameter: string;
+}): LanguageAttributes {
+  return scopedTo("rust", {
+    keyword: { foreground: c.keyword, ...plain },
+    literalKeyword: { foreground: c.keyword, ...plain },
+    predefinedType: { foreground: c.keyword, ...plain },
+    identifier: { foreground: c.text, ...plain },
+    parameter: { foreground: c.text, ...plain },
+    globalVariable: { foreground: c.text, ...plain },
+    operator: { foreground: c.text, ...plain },
+    packageReference: { foreground: c.crate, ...plain },
+    className: { foreground: c.type, ...plain },
+    constant: { foreground: c.member, bold: false, italic: true },
+    field: { foreground: c.member, ...plain },
+    staticField: { foreground: c.static, ...plain },
+    functionDeclaration: { foreground: c.function, ...plain },
+    functionCall: { foreground: c.function, ...plain },
+    number: { foreground: c.number, ...plain },
+    string: { foreground: c.string, ...plain },
+    escape: { foreground: c.escape, ...plain },
+    lineComment: { ...c.comment, bold: false },
+    docComment: { foreground: c.docComment, bold: false, italic: true },
+    docCommentTag: { foreground: c.docTag },
+    docCommentTagValue: { foreground: c.docTagValue },
+    docCommentMarkup: { foreground: c.docTag },
+    metadata: { foreground: c.metadata, ...plain },
+    macro: { foreground: c.macro, ...plain },
+    self: { foreground: c.self, ...plain },
+    enum: { foreground: c.type, bold: false, italic: true },
+    enumVariant: { foreground: c.enumVariant, bold: false, italic: true },
+    trait: { foreground: c.trait, ...plain },
+    typeParameter: { foreground: c.typeParameter, ...plain },
+    lifetime: { foreground: c.typeParameter, bold: false, italic: true },
+  });
+}
+
+/** Rider's SQL colours, as it shows SQL injected into a C# string (Rider Islands Dark / Rider Light). */
+function riderSql(c: {
+  keyword: string;
+  text: string;
+  table: string;
+  column: string;
+  function: string;
+  number: string;
+  string: string;
+  comment: string;
+}): LanguageAttributes {
+  return scopedTo("sql", {
+    keyword: { foreground: c.keyword, ...plain },
+    literalKeyword: { foreground: c.keyword, ...plain },
+    identifier: { foreground: c.text, ...plain },
+    parameter: { foreground: c.text, ...plain },
+    operator: { foreground: c.text, ...plain },
+    predefinedType: { foreground: c.keyword, ...plain },
+    functionCall: { foreground: c.function, ...plain },
+    predefinedFunction: { foreground: c.function, ...plain },
+    number: { foreground: c.number, ...plain },
+    string: { foreground: c.string, ...plain },
+    lineComment: { foreground: c.comment, ...plain },
+    table: { foreground: c.table, ...plain },
+    column: { foreground: c.column, ...plain },
+    alias: { foreground: c.column, bold: false, italic: true },
+  });
+}
+
+/**
+ * The colours Rider gives C# and RustRover gives Rust in the built-in schemes: the defaults of those pages,
+ * scoped to that language's editors.
+ */
+const LANGUAGE_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
+  dark: {
+    ...riderCsharp({
+      keyword: "#6c95eb",
+      text: "#bdbdbd",
+      member: "#66c3cc",
+      method: "#39cc9b",
+      type: "#c191ff",
+      valueType: "#e1bfff",
+      number: "#ed94c0",
+      string: "#c9a26d",
+      escape: "#d688d4",
+      comment: "#85c46c",
+      docTag: "#487d34",
+      predefined: "#f0f0f0",
+    }),
+    ...rustRover({
+      keyword: "#cf8e6d",
+      text: "#bcbec4",
+      crate: "#8d91dc",
+      member: "#c77dbb",
+      function: "#56a8f5",
+      type: "#86985d",
+      number: "#2aacb8",
+      string: "#6aab73",
+      escape: "#cf8e6d",
+      comment: { foreground: "#7a7e85", italic: false },
+      docComment: "#5f826b",
+      docTag: "#67a37c",
+      docTagValue: "#abadb3",
+      metadata: "#b3ae60",
+      macro: "#4eade5",
+      self: "#d98eb3",
+      static: "#9876aa",
+      enumVariant: "#6da1ab",
+      trait: "#8d91dc",
+      typeParameter: "#20999d",
+    }),
+  },
+  light: {
+    ...riderCsharp({
+      keyword: "#0f54d6",
+      text: "#383838",
+      member: "#0093a1",
+      method: "#00855f",
+      type: "#6b2fba",
+      valueType: "#300073",
+      number: "#ab2f6b",
+      string: "#8c6c41",
+      escape: "#941290",
+      comment: "#248700",
+      docTag: "#8bc775",
+      predefined: "#000000",
+    }),
+    ...rustRover({
+      keyword: "#0033b3",
+      text: "#080808",
+      crate: "#835dda",
+      member: "#871094",
+      function: "#00627a",
+      type: "#a04908",
+      number: "#1750eb",
+      string: "#067d17",
+      escape: "#0037a6",
+      comment: { foreground: "#8c8c8c", italic: true },
+      docComment: "#8c8c8c",
+      docTag: "#8c8c8c",
+      docTagValue: "#3d3d3d",
+      metadata: "#9e880d",
+      macro: "#c27203",
+      self: "#1c5dfe",
+      static: "#871094",
+      enumVariant: "#0e7fc5",
+      trait: "#835dda",
+      typeParameter: "#007e8a",
+    }),
+  },
+};
+
+/**
+ * Rider's SQL colours in the built-in schemes. Rider shows them on SQL injected into a C# string, so they
+ * apply to that fragment only (see `EMBEDDED_SQL`): SQL files and consoles keep the Language Defaults.
+ */
+const EMBEDDED_SQL_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
+  dark: riderSql({
+    keyword: "#6c95eb",
+    text: "#bdbdbd",
+    table: "#c191ff",
+    column: "#6c95eb",
+    function: "#39cc9b",
+    number: "#ed94c0",
+    string: "#c9a26d",
+    comment: "#85c46c",
+  }),
+  light: riderSql({
+    keyword: "#0f54d6",
+    text: "#383838",
+    table: "#6b2fba",
+    column: "#0f54d6",
+    function: "#00855f",
+    number: "#ab2f6b",
+    string: "#8c6c41",
+    comment: "#248700",
+  }),
+};
+
+function withCustom(
+  defaults: LanguageAttributes | undefined,
+  custom: CustomColorSchemes[string] | undefined,
+): LanguageAttributes | undefined {
+  if (!custom) return defaults;
+  return defaults ? { ...defaults, ...custom.attributes } : custom.attributes;
+}
+
+/**
+ * The language-scoped attributes a scheme gives a file of the language before user overrides: the colours
+ * of the language's JetBrains IDE (Rider's C#, RustRover's Rust) for the scheme or, imported, its parent,
+ * under the imported scheme's own. What the settings resolve and preview.
+ */
+export function fileLanguageAttributes(id: string, customs: CustomColorSchemes = {}): LanguageAttributes | undefined {
+  const custom = customs[id];
+  return withCustom(LANGUAGE_DEFAULTS[custom?.parent ?? id], custom);
+}
+
+/**
+ * Every language-scoped attribute the scheme's CSS carries: {@link fileLanguageAttributes} and, for the SQL
+ * fragment of a C# string, Rider's SQL colours under the imported scheme's own.
+ */
+export function schemeLanguageAttributes(id: string, customs: CustomColorSchemes = {}): LanguageAttributes | undefined {
+  const custom = customs[id];
+  const parent = custom?.parent ?? id;
+  const defaults = LANGUAGE_DEFAULTS[parent];
+  return withCustom(defaults && { ...defaults, ...EMBEDDED_SQL_DEFAULTS[parent] }, custom);
+}
+
+/** Rider's SQL colours are its look of SQL injected into a C# string: the fragment, not SQL files or consoles. */
+const EMBEDDED_SQL = '.cm-editor .cm-embedded-sql[data-language="SQL"]';
+
 /** Explicitly removes a scheme colour; unlike an unset field, this must survive as an override. */
 export const CLEAR_COLOR = "transparent";
 
@@ -1092,7 +1406,7 @@ export function resolvedAttribute(
   // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
   const vars = resolvedSchemeTokens(id, customs, redGreen, attr.language ? baseOverrides : undefined, themeTokens);
   if (attr.language) {
-    const scoped = overrideDeclarations(custom?.attributes, attr.language);
+    const scoped = overrideDeclarations(fileLanguageAttributes(id, customSchemes(customs)), attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
     if (attr.language === "Python")
       for (const [key, fallback] of pythonFallbacks(
@@ -1153,7 +1467,12 @@ export function resolvedAttribute(
 
 const SAFE = /^[^;{}<>]*$/;
 
-/** Stylesheet text for the chosen scheme and its overrides ("" when the theme's own is used unchanged). */
+/**
+ * Stylesheet text for the chosen scheme and its overrides: a `:root` block unless the theme's own colours are
+ * used unchanged, then a block per language with anything to set — the built-in scheme's language defaults
+ * (Rider's C#, RustRover's Rust, and Rider's SQL on the SQL fragment of a C# string only), the imported
+ * scheme's own and the user's language overrides. "" only when none of these applies.
+ */
 export function schemeCss(
   setting: string | undefined,
   overrides: Record<string, Record<string, TextAttributesOverride>> | undefined,
@@ -1186,11 +1505,17 @@ export function schemeCss(
     .filter(([k, v]) => /^--[\w-]+$/.test(k) && SAFE.test(v))
     .map(([k, v]) => `  ${k}: ${v} !important;`);
   let css = body.length ? `:root {\n${body.join("\n")}\n}\n` : "";
+  // A plugin theme keeps its own editor colours in every language, unless a scheme was chosen over it.
+  const keepsBuiltIn = !el?.dataset.pluginTheme || pluginTheme;
+  const builtIn = keepsBuiltIn ? LANGUAGE_DEFAULTS[valid[id]?.parent ?? id] : undefined;
+  const builtInSql = keepsBuiltIn ? EMBEDDED_SQL_DEFAULTS[valid[id]?.parent ?? id] : undefined;
   for (const language of Object.values(SCHEME_LANGUAGE_SCOPES)) {
-    const scoped = [
+    const own = [
       ...overrideDeclarations(valid[id]?.attributes, language),
       ...overrideDeclarations(overrides?.[id], language),
     ];
+    // Built-in defaults first, so the imported scheme's and the user's values replace them.
+    const scoped = [...overrideDeclarations(builtIn, language), ...own];
     if (language === "Python" && scoped.length) {
       const redGreen = !!el?.hasAttribute("data-red-green");
       for (const [key, fallback] of pythonFallbacks(
@@ -1201,15 +1526,23 @@ export function schemeCss(
       ))
         scoped.push([key, `var(${fallback})`]);
     }
-    const languageBody = scoped
-      .filter(([k, v]) => /^--[\w-]+$/.test(k) && SAFE.test(v))
-      .map(([k, v]) => `  ${k}: ${v} !important;`);
     // The editor of that language, and a block of it in another editor (a Markdown code fence).
     const selectors = (SCHEME_EDITORS[language] ?? [language]).flatMap((name) => [
       `.cm-editor[data-language="${name}"]`,
       `.cm-editor [data-language="${name}"]`,
     ]);
-    if (languageBody.length) css += `${selectors.join(", ")} {\n${languageBody.join("\n")}\n}\n`;
+    css += languageRule(selectors, scoped);
+    // The SQL fragment in a C# string matches the SQL rule too: its own, more specific rule carries Rider's
+    // defaults under everything that rule sets, so the imported scheme's and the user's values still win.
+    const embedded = language === "SQL" ? overrideDeclarations(builtInSql, language) : [];
+    if (embedded.length) css += languageRule([EMBEDDED_SQL], [...embedded, ...own]);
   }
   return css;
+}
+
+function languageRule(selectors: string[], decls: Array<[string, string]>): string {
+  const body = [...new Map(decls)]
+    .filter(([k, v]) => /^--[\w-]+$/.test(k) && SAFE.test(v))
+    .map(([k, v]) => `  ${k}: ${v} !important;`);
+  return body.length ? `${selectors.join(", ")} {\n${body.join("\n")}\n}\n` : "";
 }

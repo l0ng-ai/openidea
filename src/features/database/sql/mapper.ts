@@ -6,18 +6,12 @@
  * `<set>`, `<trim prefix>` and `<foreach open / close>`, which read as what they add — and
  * each statement ends with a `;`.
  */
+import type { EmbeddedSql } from "../embeddedSql";
 
 const STATEMENTS = new Set(["select", "insert", "update", "delete", "sql"]);
 /** Their content is not part of the statement's SQL. */
 const SKIPPED = new Set(["selectKey"]);
 const ENTITIES: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
-
-export interface MapperSql {
-  /** The file's text with only SQL left (same length). */
-  text: string;
-  /** The SQL text taken from the file, as ranges of offsets: the positions the SQL tools apply to. */
-  segments: Array<{ from: number; to: number }>;
-}
 
 /** Whether `text` is a MyBatis (or iBatis) mapper. */
 export function isMapper(text: string): boolean {
@@ -32,9 +26,9 @@ function attr(attrs: string, name: string): string | null {
   return m ? (m[2] ?? m[3] ?? "") : null;
 }
 
-export function mapperSql(doc: string): MapperSql {
+export function mapperSql(doc: string): EmbeddedSql {
   const out = doc.replace(/[^\n]/g, " ").split("");
-  const segments: MapperSql["segments"] = [];
+  const segments: EmbeddedSql["segments"] = [];
   /** Writes `what` at `at`, as far as `room` characters allow. */
   const put = (at: number, what: string, room: number) => {
     if (what.length > room) return;
@@ -146,9 +140,4 @@ export function mapperSql(doc: string): MapperSql {
     if (out[i] === ",") out[i] = " ";
   }
   return { text: out.join(""), segments };
-}
-
-/** Whether offset `pos` is in (or right after) SQL text of the mapper. */
-export function inMapperSql(sql: MapperSql, pos: number): boolean {
-  return sql.segments.some((s) => pos >= s.from && pos <= s.to);
 }

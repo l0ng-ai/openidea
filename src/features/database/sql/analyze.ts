@@ -83,7 +83,25 @@ export interface Analysis {
   selectColumns?: string[];
 }
 
-const WORD_BEFORE = /[\p{L}\p{N}_$]*$/u;
+const WORD_CHAR = /^[\p{L}\p{N}_$]$/u;
+
+/**
+ * The word ending at `pos` (at most 256 characters back). Read backwards: an end-anchored regex
+ * would try every start position, and analysing each name of a long text made that the hot spot.
+ */
+function wordBefore(text: string, pos: number): string {
+  const limit = Math.max(0, pos - 256);
+  let i = pos;
+  while (i > limit) {
+    const low = text.charCodeAt(i - 1);
+    const high = i - 2 >= limit ? text.charCodeAt(i - 2) : 0;
+    // A character past U+FFFF is a surrogate pair.
+    const at = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? i - 2 : i - 1;
+    if (!WORD_CHAR.test(text.slice(at, i))) break;
+    i = at;
+  }
+  return text.slice(i, pos);
+}
 const TABLE_INTRO = new Set(["FROM", "JOIN", "UPDATE", "INTO", "TABLE", "TRUNCATE", "DESCRIBE", "STRAIGHT_JOIN"]);
 const CLAUSES: Record<string, Clause> = {
   SELECT: "select",
@@ -158,21 +176,58 @@ export function statementTokenRange(tokens: readonly Token[], pos: number) {
   return { start, end: tokens.length };
 }
 
-export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lexed = lex(text, driver)): Analysis {
-  const word = WORD_BEFORE.exec(text.slice(Math.max(0, pos - 256), pos))![0];
-  const prefix = { from: pos - word.length, text: word };
-  const all = lexed.tokens;
+/** What does not depend on the caret within a statement: shared by every analysis of its names. */
+interface StatementParts {
+  text: string;
+  driver: SqlDriver;
+  st: Token[];
+  parens: Parens;
+  statement: Analysis["statement"];
+  verb: string;
+  lowerKeywords: boolean;
+  ctes: TableRef[];
+  bodyStart: number;
+  /** `parseRefs` by block, range and depth. */
+  refs: Map<string, Array<{ ref: TableRef; end: number }>>;
+}
 
-  const { start: a, end: b } = statementTokenRange(all, prefix.from);
+/** By lexed text, then by the statement's token range: name colouring analyses every name of it. */
+const statementParts = new WeakMap<Lexed, Map<number, StatementParts>>();
+
+function partsOf(text: string, driver: SqlDriver, lexed: Lexed, a: number, b: number): StatementParts {
+  let byStart = statementParts.get(lexed);
+  if (!byStart) statementParts.set(lexed, (byStart = new Map()));
+  const cached = byStart.get(a);
+  if (cached && cached.text === text && cached.driver === driver && cached.st.length === b - a) return cached;
+  const all = lexed.tokens;
   const st = all.slice(a, b);
   const sFrom = a > 0 ? all[a - 1]!.to : 0;
   const sTo = b < all.length ? all[b]!.from : text.length;
-  const statement = { from: sFrom, to: sTo, text: text.slice(sFrom, sTo) };
-  const verb = st[0]?.kind === "word" ? st[0].upper : "";
   const firstKeyword = st.find((t) => t.kind === "word" && CLAUSE_WORDS.has(t.upper));
-  const lowerKeywords = !!firstKeyword && firstKeyword.text === firstKeyword.text.toLowerCase();
-
   const parens = new Parens(st);
+  const parts: StatementParts = {
+    text,
+    driver,
+    st,
+    parens,
+    statement: { from: sFrom, to: sTo, text: text.slice(sFrom, sTo) },
+    verb: st[0]?.kind === "word" ? st[0].upper : "",
+    lowerKeywords: !!firstKeyword && firstKeyword.text === firstKeyword.text.toLowerCase(),
+    ...parseCtes(st, parens, driver),
+    refs: new Map(),
+  };
+  byStart.set(a, parts);
+  return parts;
+}
+
+export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lexed = lex(text, driver)): Analysis {
+  const word = wordBefore(text, pos);
+  const prefix = { from: pos - word.length, text: word };
+
+  const { start: a, end: b } = statementTokenRange(lexed.tokens, prefix.from);
+  const shared = partsOf(text, driver, lexed, a, b);
+  const { st, parens, verb, lowerKeywords, ctes, bodyStart } = shared;
+  const statement = { ...shared.statement };
   // Tokens before the caret word (a word the caret is inside of is the prefix).
   let nb = 0;
   while (nb < st.length && st[nb]!.to <= prefix.from) nb++;
@@ -191,13 +246,15 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   const block = blocks[0]!;
   const range = blockRange(st, parens, block, nb);
 
-  const { ctes, bodyStart } = parseCtes(st, parens, driver);
   const refs: TableRef[] = [];
   const refEnds = new Map<number, TableRef>();
   blocks.forEach((g, depth) => {
     // Within an enclosing block, the "caret" is the paren of the block nested in it.
     const [ra, rb] = depth === 0 ? range : blockRange(st, parens, g, blocks[depth - 1]!);
-    for (const r of parseRefs(st, parens, g, ra, rb, ctes, depth, driver)) {
+    const key = `${g}:${ra}:${rb}:${depth}`;
+    let parsed = shared.refs.get(key);
+    if (!parsed) shared.refs.set(key, (parsed = parseRefs(st, parens, g, ra, rb, ctes, depth, driver)));
+    for (const r of parsed) {
       refs.push(r.ref);
       if (depth === 0) refEnds.set(r.end, r.ref);
     }
@@ -265,7 +322,7 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
     qualifier: qualifier.length ? qualifier : null,
     prefix,
     refs,
-    ctes,
+    ctes: [...ctes],
     statement,
     verb,
     fromInsert: fromInsertPos(st, parens, block, pos),

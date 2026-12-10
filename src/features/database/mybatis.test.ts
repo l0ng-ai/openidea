@@ -1,5 +1,4 @@
 import { CompletionContext, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
-import { PostgreSQL } from "@codemirror/lang-sql";
 import { syntaxHighlighting } from "@codemirror/language";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -8,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTRIBUTED_HOVER, type ContributedHover } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { mapperExtension } from "./mybatis";
+import { SqlResolver } from "./sql/resolve";
 import { useDatabase } from "./store";
 
 const published = vi.hoisted(() => new Map<string, Array<{ message: string }>>());
@@ -68,15 +68,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function open(doc: string, extensions: Extension = []) {
+function open(doc: string, extra: Extension = []) {
   view = new EditorView({
     parent: document.body,
-    state: EditorState.create({
-      doc,
-      extensions: [mapperExtension({ path: PATH, language: "xml" } as never), extensions],
-    }),
+    state: EditorState.create({ doc, extensions: [extra, mapperExtension({ path: PATH, language: "xml" } as never)] }),
   });
   return view;
+}
+
+/** The class of the innermost element around the first text holding `word`. */
+function classOf(v: EditorView, word: string): string | null {
+  const walker = document.createTreeWalker(v.contentDOM, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode())
+    if (n.textContent?.split(/\W+/).includes(word)) return (n.parentElement as HTMLElement).className;
+  return null;
 }
 
 function completionAt(state: EditorState, pos: number): Promise<CompletionResult | null> {
@@ -136,7 +141,7 @@ describe("SQL in MyBatis mappers", () => {
     const statements = Array.from({ length: 3000 }, (_, i) => `  <select id="s${i}">select * from users</select>`);
     const doc = DOC.replace("</mapper>", `${statements.join("\n")}\n</mapper>`);
     const v = open(doc);
-    const parse = vi.spyOn(PostgreSQL.language.parser, "parse");
+    const parse = vi.spyOn(SqlResolver.prototype, "names");
     v.dispatch({ effects: EditorView.scrollIntoView(doc.length - 10, { y: "start" }) });
     expect(v.viewport.from).toBeGreaterThan(doc.length / 2);
     expect(parse).not.toHaveBeenCalled();
@@ -146,16 +151,34 @@ describe("SQL in MyBatis mappers", () => {
   });
 
   it("colours the statements in the new dialect when the data source changes", async () => {
-    const doc = DOC.replace("where id = #{id}", "where nam ilike #{id}");
+    // ERRLVL is reserved in SQL Server only: elsewhere a plain word.
+    const doc = DOC.replace("where id = #{id}", "where errlvl = #{id}");
     const v = open(doc, syntaxHighlighting(classHighlighter));
     const classOf = (word: string) =>
-      [...v.contentDOM.querySelectorAll("span")].find((s) => s.textContent === word)?.className;
-    expect(classOf("where")).toBe("tok-keyword");
-    expect(classOf("ilike")).toBe("tok-keyword");
-    useDatabase.setState({ sources: [{ id: "pg", name: "Local", driver: "mysql" }] });
+      [...v.contentDOM.querySelectorAll("span")].find((s) => s.textContent === word)?.className ?? "";
+    expect(classOf("where")).toContain("tok-keyword");
+    expect(classOf("errlvl")).not.toContain("tok-keyword");
+    useDatabase.setState({ sources: [{ id: "pg", name: "Local", driver: "sqlServer" }] });
     await Promise.resolve();
-    expect(classOf("where")).toBe("tok-keyword");
-    expect(classOf("ilike")).not.toBe("tok-keyword");
+    expect(classOf("where")).toContain("tok-keyword");
+    expect(classOf("errlvl")).toContain("tok-keyword");
+  });
+
+  it("colours the statements' keywords, names and literals, and not the tags around them", () => {
+    const doc = `<mapper namespace="com.example.UserMapper">
+  <select id="find" resultType="User">
+    SELECT u.id, u.name FROM users u WHERE u.name = 'bob'
+  </select>
+</mapper>
+`;
+    const v = open(doc, syntaxHighlighting(classHighlighter));
+    for (const keyword of ["SELECT", "FROM", "WHERE"]) expect(classOf(v, keyword)).toContain("tok-keyword");
+    expect(classOf(v, "users")).toBe("cm-sql-table");
+    expect(classOf(v, "u")).toBe("cm-sql-alias");
+    expect(classOf(v, "name")).toBe("cm-sql-column");
+    expect(classOf(v, "bob")).toContain("tok-string");
+    // The tags' text is XML: in no SQL mark, only in its line.
+    for (const xml of ["resultType", "mapper"]) expect(classOf(v, xml)?.split(" ")[0]).toBe("cm-line");
   });
 
   it("leaves other XML files alone", () => {
