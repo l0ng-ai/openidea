@@ -1,7 +1,8 @@
 id = "asm"
 name = "Assembly"
 extensions = ["asm", "s"]
-line-comment = ";"
+# No line comment: `;` comments NASM but separates statements in x86 GAS, and `#` is an
+# immediate prefix on AArch64, so toggling one would leave code running in some flavors.
 indent = { tab-size = 8, insert-spaces = false }
 # No bundled tree-sitter grammar yet: plain-text highlighting via the C-like mode.
 ui-mode = "C"
