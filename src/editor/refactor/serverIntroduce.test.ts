@@ -66,6 +66,19 @@ describe("introducedName", () => {
     expect(introducedName("a + b", "(a + b)")).toBeNull();
     expect(introducedName("x", "x")).toBeNull();
   });
+
+  it("picks the declared variable, not a repeated type argument (postfix .var)", () => {
+    // A whole-statement `.var` has no use of the new name — only the declaration.
+    // The two `Object` type arguments must not be mistaken for it.
+    const before = "    new HashMap<>();\n";
+    const after = "    HashMap<Object, Object> hashMap = new HashMap<>();\n";
+    const found = introducedName(before, after)!;
+    expect(found?.name).toBe("hashMap");
+    expect(spansText(after, found.spans)).toEqual(["hashMap"]);
+    // Nested generics and repeated element types too.
+    const after2 = "    Map<String, List<String>> map = new HashMap<>();\n";
+    expect(introducedName("    new HashMap<>();\n", after2)?.name).toBe("map");
+  });
 });
 
 describe("occurrenceVariants", () => {
