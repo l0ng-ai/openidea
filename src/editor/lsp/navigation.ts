@@ -69,6 +69,7 @@ import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLs
 import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./positions";
 import { componentRegistration, tagNameAt } from "./vueComponentRegistration";
 import { revealJavaPackage } from "./javaPackageNavigation";
+import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import {
   SYNTAX_NOTE,
   declarationFallback,
@@ -918,6 +919,30 @@ async function gotoResolved(
     if (declaration && !fromSyntax && doc.language === "java" && (await revealJavaPackage(view, doc.path, offset)))
       return;
     if (superseded()) return;
+    // A property key in a string literal (`getProperty("a.b")`, Spring's `${a.b}`): IDEA resolves it
+    // to the key in the project's `.properties` (and for a placeholder `application.yml`).
+    const propertyKey =
+      declaration && !fromSyntax && (doc.language === "java" || doc.language === "kotlin")
+        ? propertyKeyAt(view.state.doc.lineAt(offset).text, offset - view.state.doc.lineAt(offset).from)
+        : null;
+    if (propertyKey) {
+      const keys = await propertyKeyTargets(propertyKey);
+      if (superseded()) return;
+      if (keys.length === 1) {
+        await navigateTo(keys[0]!);
+        return;
+      }
+      if (keys.length > 1) {
+        openPopup({
+          kind: "list",
+          anchor: caretAnchor(view, offset),
+          title: chooserTitle(kind, propertyKey.key, keys.length),
+          items: await locationItems(keys),
+          pin: pinToFind(propertyKey.key, keys),
+        });
+        return;
+      }
+    }
     // ⌘B on a declaration's own name shows its usages also when the server has no definition
     // there instead of answering the declaration itself (kotlin-language-server).
     if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {

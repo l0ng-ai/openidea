@@ -2126,28 +2126,28 @@
   color: var(--fg);
 }
 
-/* Work in progress: a light sweeps across its label. The conversation's one spinner is the
-   working row at its end. */
+/* Work in progress: the label pulses softly on the compositor (`opacity` only — animating
+   `background-position` forces WebKit's main thread to run full style, compositing and
+   IntersectionObserver updates every frame). The conversation's one spinner is the working
+   row at its end. */
 .shimmer {
-  background: linear-gradient(90deg, var(--fg-muted) 40%, var(--fg) 50%, var(--fg-muted) 60%) 0 0 / 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer 2s linear infinite;
+  color: var(--fg);
+  animation: shimmer 1.8s ease-in-out infinite;
 }
 @keyframes shimmer {
-  from {
-    background-position: 100% 0;
+  0%,
+  100% {
+    opacity: 0.48;
   }
-  to {
-    background-position: 0 0;
+  50% {
+    opacity: 0.92;
   }
 }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .shimmer {
     animation: none;
-    background: none;
     color: var(--fg-muted);
+    opacity: 1;
   }
 }
 

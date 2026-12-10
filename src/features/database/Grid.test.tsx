@@ -26,7 +26,13 @@ beforeEach(() => {
 });
 afterEach(() => disposeCellActions());
 
-const { measure } = vi.hoisted(() => ({ measure: vi.fn() }));
+const { measure, hitElement } = vi.hoisted(() => {
+  const hitElement = { current: null as Element | null };
+  // The header drag reads the element under the cursor off the document.
+  document.elementFromPoint = () => hitElement.current;
+  return { measure: vi.fn(), hitElement };
+});
+
 vi.mock("@tanstack/react-virtual", async () => {
   const { useMemo } = await import("react");
   return {
@@ -115,6 +121,62 @@ describe("database grid", () => {
     fireEvent.keyDown(screen.getByRole("grid"), { key: "c", code: "KeyC", ctrlKey: true });
     expect(writeText).toHaveBeenCalledWith("one\ttwo\nthree\tfour");
     expect(globalCopy).not.toHaveBeenCalled();
+  });
+  it("drags a column header onto another to reorder it", () => {
+    const onMoveColumn = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "a", type: "text" },
+          { name: "b", type: "text" },
+          { name: "c", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => "x"}
+        onMoveColumn={onMoveColumn}
+        onSort={vi.fn()}
+      />,
+    );
+    const headers = screen.getAllByRole("columnheader");
+    // The drag is plain mouse tracking: press a header, move onto another, release there.
+    fireEvent.mouseDown(headers[2]!, { button: 0, clientX: 200, clientY: 10 });
+    hitElement.current = headers[0]!;
+    act(() => {
+      fireEvent.pointerMove(window, { clientX: 10, clientY: 10 });
+    });
+    expect(screen.getAllByRole("columnheader")[0]!.className).toContain("headerDrop");
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onMoveColumn).toHaveBeenCalledWith(2, 0);
+  });
+  it("sorts the column when the header is pressed and released without moving", () => {
+    const onSort = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "a", type: "text" }]}
+        rowCount={1}
+        value={() => "x"}
+        onSort={onSort}
+        onMoveColumn={vi.fn()}
+      />,
+    );
+    const header = screen.getByRole("columnheader");
+    fireEvent.mouseDown(header, { button: 0 });
+    // hitElement stays null: the pointer never moved onto another header.
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onSort).toHaveBeenCalledWith("a", false);
+  });
+  it("leaves the header non-draggable when the caller cannot reorder columns", () => {
+    render(<Grid columns={[{ name: "a", type: "text" }]} rowCount={1} value={() => "x"} />);
+    const onMoveColumn = vi.fn();
+    fireEvent.mouseDown(screen.getByRole("columnheader"), { button: 0 });
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onMoveColumn).not.toHaveBeenCalled();
   });
   it("adds and removes separate rows with ⌘-click on their numbers, and drags across numbers for a range", () => {
     const writeText = vi.fn();

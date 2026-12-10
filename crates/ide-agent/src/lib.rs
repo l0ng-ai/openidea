@@ -177,7 +177,9 @@ const RECORDED_SESSION_AGENTS: [&str; 4] = ["claude", "codex", "copilot", "jcode
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
 
-const CURSOR_CAPACITY_MESSAGE: &str = "Error: RetriableError: [resource_exhausted] Error";
+/// Cursor ACP streams a failed model request as the turn's last reply line and ends the turn
+/// normally: `Error: RetriableError: [resource_exhausted] Error`, `… Connection stalled`, ….
+const CURSOR_RETRIABLE_ERROR: &str = "Error: RetriableError:";
 const CURSOR_RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
 /// A session open can arrive before the agent finishes activating its plugins and MCP
 /// servers (OpenCode: "Location plugins did not finish activating"). That is a transient
@@ -207,6 +209,9 @@ pub(crate) const LIMITS_UPDATE: &str = "openidea_limits";
 /// A native agent's own update: the background tasks its session runs
 /// (see [`TaskState::background_tasks`]).
 pub(crate) const BACKGROUND_TASKS_UPDATE: &str = "openidea_background_tasks";
+/// A native agent's own update: an autonomous turn — one it started itself after a turn
+/// ended, such as when a background task woke it — began or ended.
+pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
 pub(crate) const WARNING_NOTIFICATION: &str = "_openidea/warning";
 /// Referenced files up to this size are embedded in the prompt (when the agent takes it).
@@ -959,6 +964,9 @@ struct TaskState {
     needs_handoff: bool,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
+    /// `busy` is an autonomous turn the agent started itself (a background task woke it),
+    /// not one of our prompts: its own idle report ends it.
+    autonomous: bool,
     /// Prompt handed to a spawned `run()` before `show_prompt` has appended it to `entries`,
     /// so a shutdown landing in between still preserves it.
     pending_prompt: Option<AgentPrompt>,
@@ -2983,6 +2991,13 @@ impl AgentManager {
                 let unsent_initial = s.session_id.is_none()
                     && s.history.conversation.main.entries.len() == 1
                     && matches!(&s.history.conversation.main.entries[0], AgentEntry::User { steered: false, .. });
+                // A turn that failed (rather than one stopped by a window close or quit) before any
+                // output may never have reached the agent's history.
+                let failed = matches!(
+                    interrupted.reason,
+                    InterruptionReason::NetworkTimeout | InterruptionReason::CursorCapacity
+                );
+                let unanswered = unanswered_prompt(&s.history.conversation.main.entries).filter(|_| failed);
                 let (prompt, recovery, truncated) = if unsent_initial {
                     let popped = s.history.conversation.main.entries.pop();
                     s.history.conversation.truncate(0);
@@ -2993,6 +3008,9 @@ impl AgentManager {
                         }
                         _ => (continuation_prompt_for(interrupted.reason), Some(interrupted.reason), false),
                     }
+                } else if let Some((text, images)) = unanswered {
+                    // The agent may never have recorded that prompt: send it again.
+                    (AgentPrompt { text, images, ..Default::default() }, Some(interrupted.reason), false)
                 } else {
                     (continuation_prompt_for(interrupted.reason), Some(interrupted.reason), false)
                 };
@@ -3776,6 +3794,17 @@ impl AgentManager {
         task.file.lock().deleted = true;
         let snapshot = task.state.lock().task.clone();
         self.forget_swarm_of(&snapshot);
+        let remove_remote = snapshot.remote.as_deref().cloned().filter(|remote| {
+            (remove_worktree || isolation == Isolation::Local)
+                && !self.tasks.read().values().any(|t| {
+                    t.state
+                        .lock()
+                        .task
+                        .remote
+                        .as_deref()
+                        .is_some_and(|other| other.machine == remote.machine && other.cwd == remote.cwd)
+                })
+        });
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
@@ -3812,6 +3841,15 @@ impl AgentManager {
         if remove_worktree {
             let worktrees = self.shared.paths.worktrees_dir.clone();
             vcs(&self.shared, move || worktree::remove(&root, &worktrees, &cwd)).await?;
+        }
+        if let Some(remote) = remove_remote
+            && let Some(machines) = self.shared.machines.read().clone()
+        {
+            self.shared.runtime.spawn(async move {
+                if let Err(e) = machines.remove_dir(&remote.machine, &remote.cwd).await {
+                    tracing::debug!("removing remote swarm folder on {}: {e}", remote.label);
+                }
+            });
         }
         Ok(())
     }
@@ -4464,6 +4502,7 @@ impl Task {
                 pending_native_fork: file.pending_native_fork,
                 needs_handoff: file.needs_handoff,
                 busy: false,
+                autonomous: false,
                 pending_prompt: None,
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
@@ -4660,6 +4699,75 @@ impl Task {
         let cleared = !std::mem::take(&mut self.state.lock().task.background).is_empty();
         if cleared {
             self.emit_task();
+        }
+    }
+
+    /// Starts or ends an autonomous turn: one the agent began itself, such as when a
+    /// background task woke it. It is busy like a prompted turn, so messages sent now queue
+    /// and Stop cancels it; the agent's own idle report ends it.
+    fn set_autonomous(self: &Arc<Self>, running: bool, epoch: u64) {
+        if running {
+            let started = {
+                let mut s = self.state.lock();
+                if self.shared.shut_down_since(epoch) || s.busy || s.task.status != AgentStatus::Ready {
+                    return;
+                }
+                s.autonomous = true;
+                s.busy = true;
+                s.active_scheduled_turn = None;
+                s.change_status(AgentStatus::Running, None);
+                true
+            };
+            if started {
+                self.persist_for_epoch(epoch);
+                self.emit_task();
+            }
+            return;
+        }
+        let (dirty, stopped, next) = {
+            let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) || !s.autonomous {
+                return;
+            }
+            if s.task.status == AgentStatus::Archived {
+                s.autonomous = false;
+                s.busy = false;
+                return;
+            }
+            s.autonomous = false;
+            let stopped = self.explicit_stop.swap(false, Ordering::AcqRel);
+            self.cancel_pending.store(false, Ordering::Release);
+            self.send_now.store(false, Ordering::Release);
+            let dirty = self.end_turn(&mut s, Some(now_ms()));
+            s.busy = false;
+            s.active_scheduled_turn = None;
+            let next = if stopped || s.task.queue.is_empty() {
+                s.change_status(AgentStatus::Ready, None);
+                if !stopped {
+                    s.task.unread = true;
+                }
+                None
+            } else {
+                let item = s.task.queue.remove(0);
+                s.busy = true;
+                s.pending_prompt = Some(item.prompt.clone());
+                s.active_scheduled_turn = item.scheduled.clone();
+                s.change_status(AgentStatus::Running, None);
+                Some((item.prompt, item.scheduled))
+            };
+            (dirty, stopped, next)
+        };
+        self.mark_dirty(dirty);
+        self.persist_for_epoch(epoch);
+        self.emit_task();
+        if !stopped && next.is_none() {
+            self.emit_attention(AgentAttentionReason::Finished);
+        }
+        if let Some((prompt, scheduled)) = next {
+            let task = self.clone();
+            self.shared.runtime.spawn(async move { task.run_scheduled(prompt, scheduled, epoch).await });
+        } else {
+            self.release_when_idle();
         }
     }
 
@@ -4867,6 +4975,7 @@ impl Task {
             if was_live || s.busy || in_flight {
                 let was_waiting_for_input = s.task.status == AgentStatus::NeedsInput;
                 s.busy = false;
+                s.autonomous = false;
                 if let Some(unsent) = s.pending_prompt.take()
                     && !archived
                 {
@@ -5295,16 +5404,17 @@ impl Task {
             }
             // Cursor ACP ends the turn successfully even when its final response is a
             // capacity error. Check after TURN_GRACE so trailing chunks have arrived.
-            if self.cursor_at_capacity(&result) {
+            if let Some(error) = self.cursor_retriable_error(&result) {
                 if self.cancel_pending.load(Ordering::Acquire) || self.send_now.load(Ordering::Acquire) {
                     result = Ok("cancelled".into());
                 } else if let Some(&delay) = CURSOR_RETRY_DELAYS.get(capacity_retries) {
                     capacity_retries += 1;
-                    if self.wait_for_cursor_retry(capacity_retries, delay, epoch).await {
+                    if self.wait_for_cursor_retry(capacity_retries, delay, &error, epoch).await {
+                        let quiet = self.turn_was_quiet();
                         let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
                         self.mark_dirty(changed);
                         recovery = Some(InterruptionReason::CursorCapacity);
-                        prompt = continuation_prompt_for(InterruptionReason::CursorCapacity);
+                        prompt = retry_prompt(prompt, quiet, InterruptionReason::CursorCapacity);
                         continue;
                     }
                     if self.shared.shut_down_since(epoch) {
@@ -5347,10 +5457,11 @@ impl Task {
                         }
                         NetworkWaitOutcome::Recovered { forced } => {
                             if forced || self.record_auto_resume_attempt(now_ms()) {
+                                let quiet = self.turn_was_quiet();
                                 let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
                                 self.mark_dirty(changed);
                                 network_resumes_this_turn += 1;
-                                prompt = continuation_prompt_for(InterruptionReason::NetworkTimeout);
+                                prompt = retry_prompt(prompt, quiet, InterruptionReason::NetworkTimeout);
                                 recovery = Some(InterruptionReason::NetworkTimeout);
                                 continue;
                             } else {
@@ -5536,20 +5647,25 @@ impl Task {
         }
     }
 
-    fn cursor_at_capacity(&self, result: &Result<String, Failure>) -> bool {
+    /// Cursor's streamed request failure that ended this turn (see `CURSOR_RETRIABLE_ERROR`).
+    fn cursor_retriable_error(&self, result: &Result<String, Failure>) -> Option<String> {
         let provider = self.state.lock().task.provider.clone();
-        if self.shared.base_id(&provider) != "cursor" {
-            return false;
+        if self.shared.base_id(&provider) != "cursor" || !matches!(result, Ok(stop) if stop == "end_turn") {
+            return None;
         }
         let s = self.state.lock();
-        matches!(result, Ok(stop) if stop == "end_turn")
-            && matches!(
-                s.history.conversation.main.entries.last(),
-                Some(AgentEntry::Agent { text }) if text.trim() == CURSOR_CAPACITY_MESSAGE
-            )
+        match s.history.conversation.main.entries.last() {
+            Some(AgentEntry::Agent { text }) => cursor_error_line(text).map(str::to_owned),
+            _ => None,
+        }
     }
 
-    async fn wait_for_cursor_retry(&self, attempt: usize, delay: Duration, epoch: u64) -> bool {
+    /// Whether the turn just ended produced nothing but failures (see `unanswered_prompt`).
+    fn turn_was_quiet(&self) -> bool {
+        unanswered_prompt(&self.state.lock().history.conversation.main.entries).is_some()
+    }
+
+    async fn wait_for_cursor_retry(&self, attempt: usize, delay: Duration, error: &str, epoch: u64) -> bool {
         #[cfg(test)]
         let delay = delay.min(Duration::from_millis(150));
         let until = tokio::time::Instant::now() + delay;
@@ -5557,7 +5673,7 @@ impl Task {
             attempt: attempt as u32,
             max_retries: Some(CURSOR_RETRY_DELAYS.len() as u32),
             retry_at_ms: now_ms() + delay.as_secs_f64() * 1000.0,
-            error: Some(CURSOR_CAPACITY_MESSAGE.into()),
+            error: Some(error.to_owned()),
             deadline_ms: None,
         }));
         loop {
@@ -5596,6 +5712,7 @@ impl Task {
             let dirty = s.history.conversation.settle(now);
             let approval_mode = config::approval_fingerprint(&s.task.config);
             s.busy = false;
+            s.autonomous = false;
             s.active_scheduled_turn = None;
             if reason == InterruptionReason::NetworkTimeout {
                 s.task.background.clear();
@@ -5864,6 +5981,7 @@ impl Task {
             dirty.push((None, i));
             s.task.background.clear();
             s.busy = false;
+            s.autonomous = false;
             s.active_scheduled_turn = None;
             match failure.limit {
                 Some(resets) => {
@@ -6919,6 +7037,16 @@ impl Task {
             }
             return;
         }
+        if kind == SESSION_STATE_UPDATE {
+            if !self.replaying.load(Ordering::Acquire) {
+                match update.get("state").and_then(Value::as_str) {
+                    Some("running") => self.set_autonomous(true, epoch),
+                    Some("idle") => self.set_autonomous(false, epoch),
+                    _ => {}
+                }
+            }
+            return;
+        }
         if kind == "session_info_update" {
             let depth = update.pointer("/_meta/hermes/sessionProvenance/compressionDepth").and_then(Value::as_u64);
             if let Some(depth) = depth.and_then(|d| u32::try_from(d).ok()) {
@@ -7846,6 +7974,42 @@ fn proxy_host_port(raw: &str) -> Option<String> {
         return None;
     }
     if host_port.contains(':') { Some(host_port.to_owned()) } else { Some(format!("{host_port}:80")) }
+}
+
+/// The `Error: RetriableError: …` line Cursor streamed at the end of `text`, if any.
+fn cursor_error_line(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let start = text.rfind(CURSOR_RETRIABLE_ERROR)?;
+    let line = &text[start..];
+    ((start == 0 || text[..start].ends_with('\n')) && !line.contains('\n')).then_some(line)
+}
+
+/// The last prompt's text and images when nothing but failures followed it: no reply, thought,
+/// tool call or plan. The agent may not have recorded such a prompt (the session existed, but
+/// the request failed before the agent saved the turn), so a retry sends it again instead of
+/// asking the agent to continue from a turn it never saw.
+fn unanswered_prompt(entries: &[AgentEntry]) -> Option<(String, Vec<AgentImage>)> {
+    let i = entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. }))?;
+    let quiet = entries[i + 1..].iter().all(|e| match e {
+        AgentEntry::Agent { text } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
+        AgentEntry::Error { .. } => true,
+        _ => false,
+    });
+    match &entries[i] {
+        AgentEntry::User { text, images, .. } if quiet => Some((text.clone(), images.clone())),
+        _ => None,
+    }
+}
+
+/// What an automatic retry sends: the same prompt when its turn produced nothing (`quiet`),
+/// otherwise a request to continue the interrupted turn.
+fn retry_prompt(prompt: AgentPrompt, quiet: bool, reason: InterruptionReason) -> AgentPrompt {
+    if quiet {
+        // A provider switch it asked for has already happened.
+        AgentPrompt { target_provider: None, target_config: Vec::new(), ..prompt }
+    } else {
+        continuation_prompt_for(reason)
+    }
 }
 
 fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {

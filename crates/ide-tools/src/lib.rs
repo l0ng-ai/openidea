@@ -1819,7 +1819,7 @@ impl Tools {
                 .iter()
                 .map(|(spec, method, current)| {
                     scope.spawn(move || match self.for_method(*method).latest_version(*method, cancel) {
-                        Ok(Some(latest)) if latest != *current => {
+                        Ok(Some(latest)) if ide_core::updates::is_newer(&latest, current) => {
                             Some(ToolUpdate { name: spec.name.into(), current: current.clone(), latest })
                         }
                         Ok(_) => None,

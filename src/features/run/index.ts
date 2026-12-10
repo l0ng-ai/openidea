@@ -655,7 +655,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "refresh",
         when: "projectOpen",
-        run: () => discover(),
+        run: () => discover(true),
       },
       {
         id: "unitTests.stopDiscovery",

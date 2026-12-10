@@ -670,10 +670,30 @@ describe("view modes", () => {
   it("ignores unknown stored modes", () => {
     localStorage.setItem(
       "openidea.layout.v1:/work/c",
-      JSON.stringify({ v: 2, viewModes: { project: "float", terminal: "undock", problems: 3 } }),
+      JSON.stringify({ v: 2, viewModes: { project: "unknown", terminal: "undock", problems: 3 } }),
     );
     loadToolWindowLayout("/work/c");
     expect(useToolWindowLayout.getState().viewModes).toEqual({ terminal: "undock" });
+  });
+
+  it.each(["float", "window"] as const)("keeps %s open alongside another panel in its home slot", (mode) => {
+    showToolWindow("terminal");
+    setToolWindowViewMode("terminal", mode);
+    showToolWindow("problems");
+    setFocusedToolWindow(null, true);
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    expect(isToolWindowVisible("problems")).toBe(true);
+    loadToolWindowLayout("/work/a");
+    expect(viewModeOf("terminal")).toBe(mode);
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    hideAllToolWindows();
+    expect(isToolWindowVisible("terminal")).toBe(false);
+    hideAllToolWindows();
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    setToolWindowViewMode("terminal", "dockPinned");
+    expect(useToolWindowLayout.getState().detached).toEqual([]);
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    expect(isToolWindowVisible("problems")).toBe(false);
   });
 
   it("unpinned and undocked windows hide when focus moves to the editor or another tool window", () => {

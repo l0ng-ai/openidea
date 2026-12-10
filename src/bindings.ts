@@ -1232,7 +1232,7 @@ export const commands = {
 	lspCodeLens: (doc: DocId) => typedError<CodeLens[], IdeError>(__TAURI_INVOKE("lsp_code_lens", { doc })),
 	/**  How the server that reported `color` writes it with new components. */
 	lspColorPresentations: (doc: DocId, color: DocumentColor) => typedError<ColorPresentation[], IdeError>(__TAURI_INVOKE("lsp_color_presentations", { doc, color })),
-	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null) => typedError<CompletionList, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger })),
+	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger })),
 	/**  The XML documentation comment stub for the `///` typed just before `pos` (Roslyn). */
 	lspDocCommentStub: (doc: DocId, pos: Pos, tabSize: number, insertSpaces: boolean) => typedError<{
 	range: Range,
@@ -1403,7 +1403,7 @@ export const commands = {
 	formFields: FormField[],
 	formAnswers: FormAnswer[],
 } | null, IdeError>(__TAURI_INVOKE("lsp_resolve_command", { request, doc, server, command, answers })),
-	lspResolveCompletion: (doc: DocId, item: CompletionItem) => typedError<CompletionItem, IdeError>(__TAURI_INVOKE("lsp_resolve_completion", { doc, item })),
+	lspResolveCompletion: (doc: DocId, item: CompletionItem_Deserialize) => typedError<CompletionItem_Serialize, IdeError>(__TAURI_INVOKE("lsp_resolve_completion", { doc, item })),
 	lspRestart: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart", { server })),
 	/**  Restarts the language servers named `name` in every open project (after a tool update). */
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
@@ -1420,7 +1420,7 @@ export const commands = {
 	activeParameter: number,
 } | null, IdeError>(__TAURI_INVOKE("lsp_signature_help", { doc, pos })),
 	lspSignatureInfo: (request: RequestId, doc: DocId, pos: Pos) => typedError<MethodSignature, IdeError>(__TAURI_INVOKE("lsp_signature_info", { request, doc, pos })),
-	lspSnapshotCompletion: (path: string, text: string, pos: Pos, request: RequestId) => typedError<CompletionItem[], IdeError>(__TAURI_INVOKE("lsp_snapshot_completion", { path, text, pos, request })),
+	lspSnapshotCompletion: (path: string, text: string, pos: Pos, request: RequestId) => typedError<CompletionItem_Serialize[], IdeError>(__TAURI_INVOKE("lsp_snapshot_completion", { path, text, pos, request })),
 	lspSnapshotDiagnostics: (path: string, text: string, request: RequestId) => typedError<Diagnostic[], IdeError>(__TAURI_INVOKE("lsp_snapshot_diagnostics", { path, text, request })),
 	lspSourceActionText: (path: string, text: string, kind: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_source_action_text", { path, text, kind, request })),
 	/**
@@ -1594,6 +1594,12 @@ export const commands = {
 	 *  for native inheritance gutter markers.
 	 */
 	navInheritance: () => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_inheritance")),
+	/**
+	 *  The classes of `paths` only, as [`nav_inheritance`] reports them: an open buffer by its live
+	 *  text, any other file from the index. Lets a save of open files update their entries in a
+	 *  cached whole-project graph without fetching the whole project again.
+	 */
+	navInheritanceOf: (paths: string[]) => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_inheritance_of", { paths })),
 	/**
 	 *  Rename of the pytest fixture at `pos`: its definition, every place that gets it and the
 	 *  reads of those parameters in their functions; or the parameter or fixture the new name
@@ -2033,7 +2039,7 @@ export const commands = {
 	 *  merged tree against `Settings`; that stack-hungry work must not run on the IPC (main) thread,
 	 *  whose 1 MiB stack overflows on project open (STATUS_STACK_OVERFLOW).
 	 */
-	projectWorkspaceMembers: () => typedError<WorkspaceMember[], IdeError>(__TAURI_INVOKE("project_workspace_members")),
+	projectWorkspaceMembers: () => typedError<WorkspaceMember_Serialize[], IdeError>(__TAURI_INVOKE("project_workspace_members")),
 	/**
 	 *  System Settings › HTTP Proxy › Check connection: GETs `url` through `proxy` as
 	 *  edited (not yet applied); the response status, or why there was none.
@@ -2263,8 +2269,12 @@ export const commands = {
 	 *  the run starts: the debugger listens first, then Xdebug connects to it.
 	 */
 	runContainerXdebug: (target: string) => typedError<ContainerXdebug, IdeError>(__TAURI_INVOKE("run_container_xdebug", { target })),
-	/**  Builds a .NET test project and lists its tests without running them (Unit Tests tool window). */
-	runDotnetDiscoverTests: (project: string, framework: string, request: RequestId) => typedError<DotnetTestDiscovery, IdeError>(__TAURI_INVOKE("run_dotnet_discover_tests", { project, framework, request })),
+	/**
+	 *  Lists a .NET test project's tests without running them (Unit Tests tool window): its last
+	 *  listing while its assembly is unchanged, the rebuilt assembly's tests after a build, and with
+	 *  `refresh` (or nothing listed yet) the tests of a fresh build.
+	 */
+	runDotnetDiscoverTests: (project: string, framework: string, refresh: boolean, request: RequestId) => typedError<DotnetTestDiscovery, IdeError>(__TAURI_INVOKE("run_dotnet_discover_tests", { project, framework, refresh, request })),
 	runDotnetResolve: (config: RunConfig_Deserialize, debug: boolean) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_dotnet_resolve", { config, debug })),
 	/**  Variables of the `.env` files a debug launch names, for the debugger to start with. */
 	runEnvFiles: (files: string[]) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("run_env_files", { files })),
@@ -3382,9 +3392,17 @@ export const commands = {
 	windowToggleFullscreen: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_toggle_fullscreen")),
 	/**  Fills the work area without the platform zoom animation. Returns whether it is filled now. */
 	windowToggleZoom: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_toggle_zoom")),
+	/**  Attaches the trusted folder `path` to the window's project as a workspace member. */
 	workspaceAttach: (path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("workspace_attach", { path })),
+	/**  New Workspace…: writes a workspace of `projects` named `name` at `path` and returns its root. */
 	workspaceCreate: (path: string, name: string, projects: string[]) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("workspace_create", { path, name, projects })),
+	/**
+	 *  The projects in `folders` (Build tool files, solutions, Cargo / Go / Node manifests…), for the
+	 *  workspace dialog's Add Projects. On the host the window's commands run on, so a remote window
+	 *  lists the remote machine's folders. Cancel with `cancel_request(request)`.
+	 */
 	workspaceDiscoverProjects: (request: RequestId, folders: string[]) => typedError<ProjectDiscovery, IdeError>(__TAURI_INVOKE("workspace_discover_projects", { request, folders })),
+	/**  Manage Workspace: renames the window's workspace and sets its projects. */
 	workspaceUpdate: (name: string, projects: string[]) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("workspace_update", { name, projects })),
 	/**
 	 *  Installed WSL distros, for the "Connect to WSL" picker. `wsl.exe` can stall while the WSL
@@ -5117,7 +5135,7 @@ export type AgentSettings_Deserialize = {
 	plugins?: AgentPluginSettings_Deserialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations?: AgentAutomationSettings_Deserialize,
-	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm?: AgentSwarmSettings_Deserialize,
 };
 
@@ -5212,7 +5230,7 @@ export type AgentSettings_Serialize = {
 	plugins: AgentPluginSettings_Serialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations: AgentAutomationSettings_Serialize,
-	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm: AgentSwarmSettings_Serialize,
 };
 
@@ -7411,7 +7429,9 @@ export type ComparisonScope = {
 	repositories: IpcPath[] | null,
 };
 
-export type CompletionItem = {
+export type CompletionItem = CompletionItem_Serialize | CompletionItem_Deserialize;
+
+export type CompletionItem_Deserialize = {
 	label: string,
 	/**  e.g. `(req: CreateOrderRequest)` shown right after the label. */
 	labelDetail: string | null,
@@ -7444,13 +7464,67 @@ export type CompletionItem = {
 	/**  Opaque server data for `completionItem/resolve`. */
 	data: string | null,
 	server: ServerId,
+	/**
+	 *  How far the candidate's declaration is from the document being edited, when the index
+	 *  knows it. The relevance order ranks by this; `None` (a server candidate the index has no
+	 *  declaration for) ranks after every known one.
+	 */
+	distance?: number | null,
+};
+
+export type CompletionItem_Serialize = {
+	label: string,
+	/**  e.g. `(req: CreateOrderRequest)` shown right after the label. */
+	labelDetail: string | null,
+	/**
+	 *  `labelDetails.description`: a return type or module path, shown right-aligned. Servers
+	 *  such as JDT.LS also send the whole signature as `detail`, which would repeat the label.
+	 */
+	labelDescription: string | null,
+	/**
+	 *  The signature or type when the server sent no `label_description`; the documentation panel
+	 *  shows it either way.
+	 */
+	detail: string | null,
+	kind: CompletionKind | null,
+	documentation: Markup | null,
+	sortText: string | null,
+	filterText: string | null,
+	preselect: boolean,
+	deprecated: boolean,
+	/**  Text to insert; snippet syntax when `is_snippet`. */
+	insertText: string,
+	isSnippet: boolean,
+	/**  Range replaced on accept; `None` = word at cursor. */
+	replaceRange: Range | null,
+	/**  IDEA "Replace" (⇥) range when it differs from insert range. */
+	replaceRangeTab: Range | null,
+	additionalEdits: TextEdit[],
+	commitCharacters: string[],
+	command: Command | null,
+	/**  Opaque server data for `completionItem/resolve`. */
+	data: string | null,
+	server: ServerId,
+	/**
+	 *  How far the candidate's declaration is from the document being edited, when the index
+	 *  knows it. The relevance order ranks by this; `None` (a server candidate the index has no
+	 *  declaration for) ranks after every known one.
+	 */
+	distance?: number | null,
 };
 
 export type CompletionKind = "text" | "method" | "function" | "constructor" | "field" | "variable" | "class" | "interface" | "module" | "property" | "unit" | "value" | "enum" | "keyword" | "snippet" | "color" | "file" | "reference" | "folder" | "enumMember" | "constant" | "struct" | "event" | "operator" | "typeParameter";
 
-export type CompletionList = {
+export type CompletionList = CompletionList_Serialize | CompletionList_Deserialize;
+
+export type CompletionList_Deserialize = {
 	isIncomplete: boolean,
-	items: CompletionItem[],
+	items: CompletionItem_Deserialize[],
+};
+
+export type CompletionList_Serialize = {
+	isIncomplete: boolean,
+	items: CompletionItem_Serialize[],
 };
 
 /**  Editor › General › Code Completion. */
@@ -10140,7 +10214,14 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
  *  Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21):
  *  a JSON array of absolute paths (`Event::Other`).
  */
-"project-tree-expanded" | "scheduled" | 
+"project-tree-expanded" | 
+/**  A Maven or Gradle build sync finished (API 1.23): JSON `{tool, ok}` (`Event::Other`). */
+"build-synced" | 
+/**
+ *  A Java debug session redefined classes through HotSwap (API 1.23):
+ *  JSON `{session, config, classes, error}` (`Event::Other`).
+ */
+"java-classes-redefined" | "scheduled" | 
 /**  A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing. */
 "timer";
 
@@ -10319,8 +10400,11 @@ export type ExtractInterfaceInfo = {
 };
 
 /**  Framework facet attached to a module (Project Structure › Facets). */
-export type FacetConfig = {
-	/**  `"web"` | `"spring"` | `"jpa"`. */
+export type FacetConfig = FacetConfig_Serialize | FacetConfig_Deserialize;
+
+/**  Framework facet attached to a module (Project Structure › Facets). */
+export type FacetConfig_Deserialize = {
+	/**  `"groovy"` | `"hibernate"` | `"jpa"` | `"javaee"` | `"kotlin"` | `"spring"` | `"web"`. */
 	kind?: string,
 	/**  Module relative path (`"."` for root module). */
 	module?: string,
@@ -10328,6 +10412,22 @@ export type FacetConfig = {
 	descriptor?: string,
 	/**  Web resource root directory for Web facets (e.g. `src/main/webapp`). */
 	webRoot?: string,
+	/**  Servlet version used when creating a missing web.xml; empty for older settings. */
+	descriptorVersion?: string,
+};
+
+/**  Framework facet attached to a module (Project Structure › Facets). */
+export type FacetConfig_Serialize = {
+	/**  `"groovy"` | `"hibernate"` | `"jpa"` | `"javaee"` | `"kotlin"` | `"spring"` | `"web"`. */
+	kind: string,
+	/**  Module relative path (`"."` for root module). */
+	module: string,
+	/**  Deployment descriptor path (e.g. `src/main/webapp/WEB-INF/web.xml`, `src/main/resources/META-INF/persistence.xml`). */
+	descriptor: string,
+	/**  Web resource root directory for Web facets (e.g. `src/main/webapp`). */
+	webRoot: string,
+	/**  Servlet version used when creating a missing web.xml; empty for older settings. */
+	descriptorVersion?: string,
 };
 
 export type FetchRemoteResult = {
@@ -12560,6 +12660,20 @@ export type IssueLink = {
 export type JavaBuildStatus = "failed" | "succeeded" | 
 /**  Compiled, but some project has compile errors. */
 "withErrors" | "cancelled";
+
+/**
+ *  One Java debug session's HotSwap reload (API 1.23): which session (its debug session id and
+ *  run configuration, as the Debug tool window shows them), the fully qualified names of the
+ *  classes it redefined, and the failure message when the reload failed (or the "JVM contains
+ *  obsolete methods" note). A plugin's agent refreshes its framework registrations in that JVM
+ *  without redefining the classes again, which would drop their breakpoints.
+ */
+export type JavaClassesRedefined = {
+	session: string,
+	config: string | null,
+	classes: string[],
+	error: string | null,
+};
 
 /**  One error diagnostic; `line` / `column` are 1-based for display. */
 export type JavaCompileError = {
@@ -14838,6 +14952,8 @@ export type OutlineItem = {
 	implements?: Range | null,
 	/**  Rust `impl [Trait for] Type`: the implementing type's name (its last path segment), from the syntax tree. */
 	self_type?: Range | null,
+	/**  Kotlin `object`, `annotation class` and `abstract class`, from the syntax tree. */
+	flavor?: TypeFlavor | null,
 };
 
 export type OutputChunk = { kind: "stdout"; text: string } | { kind: "stderr"; text: string } | 
@@ -16044,7 +16160,9 @@ export type ProjectRoots = {
 	detected: SourceFolder[],
 };
 
-export type ProjectStructureSettings = {
+export type ProjectStructureSettings = ProjectStructureSettings_Serialize | ProjectStructureSettings_Deserialize;
+
+export type ProjectStructureSettings_Deserialize = {
 	/**  Project-relative folders, `/`-separated. */
 	sourceRoots?: string[],
 	testRoots?: string[],
@@ -16072,9 +16190,42 @@ export type ProjectStructureSettings = {
 	/**  Project-level libraries (`JAR`s / class folders / source archives). */
 	libraries?: ProjectLibrary[],
 	/**  Module framework facets (`web`, `spring`, `jpa`). */
-	facets?: FacetConfig[],
+	facets?: FacetConfig_Deserialize[],
 	/**  Packaging artifacts (`jar`, `war`, `warExploded`). */
 	artifacts?: ArtifactConfig[],
+};
+
+export type ProjectStructureSettings_Serialize = {
+	/**  Project-relative folders, `/`-separated. */
+	sourceRoots: string[],
+	testRoots: string[],
+	resourceRoots: string[],
+	testResourceRoots: string[],
+	/**  Excluded from the project tree, search and indexing. */
+	excluded: string[],
+	/**  Auto-detected roots (from `pom.xml`, `build.gradle`, `Cargo.toml`, …) the user unmarked. */
+	unmarked: string[],
+	/**  Content roots besides the project folder (absolute paths), shown and searched with it. */
+	contentRoots: string[],
+	/**  Other projects (absolute paths) this project depends on; indexed and navigable like content roots. */
+	dependencies: string[],
+	/**
+	 *  Per-workspace-member dependencies: member root (IPC path) → the roots it depends on.
+	 *  A member not listed here (or with an empty list) navigates only into itself.
+	 */
+	memberDependencies: { [key in string]: string[] },
+	/**  "Exclude files": `;`-separated name patterns (`*.log;tmp*`) excluded at any depth. */
+	excludeFiles: string,
+	/**  Project compiler output directory (relative to project root or absolute; empty = default). */
+	compilerOutput: string,
+	/**  Per-module SDK, language level, output paths and dependency overrides, keyed by module relative path (`"."` for root). */
+	modules: { [key in string]: ModuleStructureSettings },
+	/**  Project-level libraries (`JAR`s / class folders / source archives). */
+	libraries: ProjectLibrary[],
+	/**  Module framework facets (`web`, `spring`, `jpa`). */
+	facets: FacetConfig_Serialize[],
+	/**  Packaging artifacts (`jar`, `war`, `warExploded`). */
+	artifacts: ArtifactConfig[],
 };
 
 export type ProjectUpdateTarget = {
@@ -17934,7 +18085,7 @@ export type Settings_Deserialize = {
 	/**  Interpreters / toolchains per language (Python, Node.js, Rust, Go, TypeScript). */
 	languages?: LanguagesSettings_Deserialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
-	projectStructure?: ProjectStructureSettings,
+	projectStructure?: ProjectStructureSettings_Deserialize,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
 	vcs?: VcsSettings,
 	/**  Build, Execution, Deployment › Compiler (Build tool window). */
@@ -18017,7 +18168,7 @@ export type Settings_Serialize = {
 	/**  Interpreters / toolchains per language (Python, Node.js, Rust, Go, TypeScript). */
 	languages: LanguagesSettings_Serialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
-	projectStructure: ProjectStructureSettings,
+	projectStructure: ProjectStructureSettings_Serialize,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
 	vcs: VcsSettings,
 	/**  Build, Execution, Deployment › Compiler (Build tool window). */
@@ -18994,6 +19145,11 @@ export type SwarmMachineSettings_Deserialize = {
 	parallel?: number,
 	/**  Agent ids that may not be members here. */
 	excludedAgents?: string[],
+	/**
+	 *  Existing Git checkout of this project on the machine; its Git object store is
+	 *  borrowed via `objects/info/alternates` and its refs are excluded from push bundles.
+	 */
+	remoteRepoPath?: string | null,
 };
 
 /**  One machine of Settings › Agents › Swarm. */
@@ -19004,6 +19160,11 @@ export type SwarmMachineSettings_Serialize = {
 	parallel: number,
 	/**  Agent ids that may not be members here. */
 	excludedAgents?: string[],
+	/**
+	 *  Existing Git checkout of this project on the machine; its Git object store is
+	 *  borrowed via `objects/info/alternates` and its refs are excluded from push bundles.
+	 */
+	remoteRepoPath?: string | null,
 };
 
 export type SwarmMember = SwarmMember_Serialize | SwarmMember_Deserialize;
@@ -19143,6 +19304,8 @@ export type SymbolMatch = {
 	range: Range,
 	/**  Whether the declaration carries its implementation (not a C/C++ prototype). */
 	definition: boolean,
+	/**  Kotlin `object`, `annotation class` or `abstract class` (the kind is `class`). */
+	flavor?: TypeFlavor | null,
 	score: number,
 	/**  Matched char indices within `name`. */
 	indices: number[],
@@ -19790,6 +19953,9 @@ export type TrustStatus = {
 /**  tsserver's log verbosity, as vtsls' `typescript.tsserver.log` spells it. */
 export type TsServerLog = "off" | "terse" | "normal" | "requestTime" | "verbose";
 
+/**  What sets a `Class` symbol apart for its icon; the kind stays `Class`, so nothing that treats classes alike changes. */
+export type TypeFlavor = "object" | "annotation" | "abstract";
+
 export type TypeKind = "class" | "interface" | "struct" | "delegate" | "enum";
 
 /**  A file vtsls opens for a document: its project's configuration or the TS Server log. */
@@ -20280,32 +20446,40 @@ export type WindowRequest = WindowRequest_Serialize | WindowRequest_Deserialize;
 /**  A request that the invoking window acknowledges through plugin_answer_command. */
 export type WindowRequest_Deserialize = 
 /**  Connect and introspect using the normal Database action in this window. */
-({ kind: "databaseConnect"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "databaseConnect"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Open and acknowledge validation by the shared content editor. */
-({ kind: "contentTab"; tab: ContentTab }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; title?: never } | 
+({ kind: "contentTab"; tab: ContentTab }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; title?: never } | 
 /**  Open the native comparison of two commits in this window's Compare tool window. */
-({ kind: "revisionComparison"; comparison: RevisionComparison; project: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Deserialize; debug: boolean }) & { args?: never; comparison?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; program?: never; project?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { comparison?: never; config?: never; configId?: never; debug?: never; draft?: never; id?: never; project?: never; tab?: never } | 
+({ kind: "revisionComparison"; comparison: RevisionComparison; project: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; saveConfiguration?: never; tab?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Deserialize; debug: boolean }) & { args?: never; comparison?: never; configId?: never; cwd?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { comparison?: never; config?: never; configId?: never; debug?: never; draft?: never; goals?: never; id?: never; name?: never; pom?: never; project?: never; saveConfiguration?: never; tab?: never } | 
 /**  Stop an active run/debug session belonging to this plugin (API 1.21). */
-({ kind: "stopRun"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "stopRun"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Create or update a saved run configuration for one of this plugin's own types (API 1.21). */
-({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21). */
-({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; comparison?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never };
+({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; comparison?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
+/**  Trigger native Maven reload in the invoking window (API 1.23). */
+({ kind: "mavenReload" }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
+/**  Run, debug, or save a Maven goal configuration in the invoking window (API 1.23). */
+({ kind: "mavenRun"; pom: string; goals: string[]; debug: boolean; name: string | null; saveConfiguration: boolean }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never };
 
 /**  A request that the invoking window acknowledges through plugin_answer_command. */
 export type WindowRequest_Serialize = 
 /**  Connect and introspect using the normal Database action in this window. */
-({ kind: "databaseConnect"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "databaseConnect"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Open and acknowledge validation by the shared content editor. */
-({ kind: "contentTab"; tab: ContentTab }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; title?: never } | 
+({ kind: "contentTab"; tab: ContentTab }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; title?: never } | 
 /**  Open the native comparison of two commits in this window's Compare tool window. */
-({ kind: "revisionComparison"; comparison: RevisionComparison; project: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Serialize; debug: boolean }) & { args?: never; comparison?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; program?: never; project?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { comparison?: never; config?: never; configId?: never; debug?: never; draft?: never; id?: never; project?: never; tab?: never } | 
+({ kind: "revisionComparison"; comparison: RevisionComparison; project: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; saveConfiguration?: never; tab?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Serialize; debug: boolean }) & { args?: never; comparison?: never; configId?: never; cwd?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { comparison?: never; config?: never; configId?: never; debug?: never; draft?: never; goals?: never; id?: never; name?: never; pom?: never; project?: never; saveConfiguration?: never; tab?: never } | 
 /**  Stop an active run/debug session belonging to this plugin (API 1.21). */
-({ kind: "stopRun"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "stopRun"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Create or update a saved run configuration for one of this plugin's own types (API 1.21). */
-({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21). */
-({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; comparison?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never };
+({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; comparison?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
+/**  Trigger native Maven reload in the invoking window (API 1.23). */
+({ kind: "mavenReload" }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
+/**  Run, debug, or save a Maven goal configuration in the invoking window (API 1.23). */
+({ kind: "mavenRun"; pom: string; goals: string[]; debug: boolean; name: string | null; saveConfiguration: boolean }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never };
 
 export type WindowTab = WindowTab_Serialize | WindowTab_Deserialize;
 
@@ -20339,7 +20513,14 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
  */
 { kind: "watchedFilesChanged"; value: FilesChanged } | 
 /**  Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21). */
-{ kind: "projectTreeExpanded"; value: string[] } | { kind: "scheduled" } | 
+{ kind: "projectTreeExpanded"; value: string[] } | 
+/**  A Maven or Gradle build sync finished (API 1.23). */
+{ kind: "buildSynced"; value: {
+	tool: string,
+	ok: boolean,
+} } | 
+/**  A Java debug session redefined classes through HotSwap (API 1.23). */
+{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | { kind: "scheduled" } | 
 /**  A timer this plugin set with `events.schedule` fired (API 1.21): its id. */
 { kind: "timer"; value: string };
 
@@ -20366,10 +20547,24 @@ export type WorkspaceEditPrecondition = {
 };
 
 /**  A project attached to the window's project, with its own Project Structure. */
-export type WorkspaceMember = {
+export type WorkspaceMember = WorkspaceMember_Serialize | WorkspaceMember_Deserialize;
+
+/**  A project attached to the window's project, with its own Project Structure. */
+export type WorkspaceMember_Deserialize = {
 	root: IpcPath,
 	/**  Its project settings' Project Structure (not merged with the user settings). */
-	structure: ProjectStructureSettings,
+	structure: ProjectStructureSettings_Deserialize,
+	/**  Roots detected from its build files. */
+	detected: SourceFolder[],
+	/**  The name File › Rename Project… gave it, if any (else its folder name is shown). */
+	name: string | null,
+};
+
+/**  A project attached to the window's project, with its own Project Structure. */
+export type WorkspaceMember_Serialize = {
+	root: IpcPath,
+	/**  Its project settings' Project Structure (not merged with the user settings). */
+	structure: ProjectStructureSettings_Serialize,
 	/**  Roots detected from its build files. */
 	detected: SourceFolder[],
 	/**  The name File › Rename Project… gave it, if any (else its folder name is shown). */

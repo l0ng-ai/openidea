@@ -240,6 +240,9 @@ function renderMatch(match: MatchResult, state: EditorState): readonly Range<Dec
   return out;
 }
 
+/** Matching-bracket highlight alone, for panes that lack the editor's scope preview (VCS viewers). */
+export const braceMatching: Extension = bracketMatching({ renderMatch });
+
 export function heavyExtension(
   docLength: number,
   settings?: EditorSettings,
@@ -249,7 +252,7 @@ export function heavyExtension(
   const prefs = prefsOf(settings);
   const appearance = effectiveAppearance(prefs, settings?.showWhitespace, appearanceOverride);
   return [
-    prefs.codeEditing.highlightBraces ? [bracketMatching({ renderMatch }), scopeContext] : [],
+    prefs.codeEditing.highlightBraces ? [braceMatching, scopeContext] : [],
     appearance.indentGuides
       ? prefs.appearance.rainbowIndentGuides
         ? prefs.appearance.rainbowIndentGuidesFill

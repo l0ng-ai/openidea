@@ -419,6 +419,13 @@ impl PluginWorkspace for HostWorkspace {
         crate::ops::build::analyzed_dependencies(&project, &host.config_dir, root).map_err(failed)
     }
 
+    fn maven_models(&self, root: &Path) -> Result<Vec<(PathBuf, ide_build::MavenModel, Option<PathBuf>)>, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = HostWorkspace::project_covering(self, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        crate::ops::build::maven_models(&project, &host.config_dir, root).map_err(failed)
+    }
+
     fn sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
         let project = HostWorkspace::project_covering(self, root)

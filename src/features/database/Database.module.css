@@ -39,6 +39,31 @@
   white-space: nowrap;
   color: var(--fg-strong);
 }
+
+/* A header the caller can drag onto another one: the pointer holds it, never selects its name. */
+.headerCell[data-movable] {
+  user-select: none;
+  cursor: grab;
+}
+.headerDrag[data-movable] {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+/* The column being dragged over shows where it lands: an accent line on its leading edge. */
+.headerDrop[data-movable],
+.headerDrop[data-movable] * {
+  cursor: grabbing;
+}
+.headerDrop::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: var(--accent);
+}
+
 .sortable:hover {
   background: var(--bg-hover);
 }
@@ -52,6 +77,7 @@
 }
 .headerSort {
   flex: none;
+  cursor: pointer;
   margin-left: auto;
   color: var(--fg-muted);
 }
@@ -1169,6 +1195,7 @@
   min-height: 0;
 }
 .headerFilter {
+  cursor: pointer;
   flex: none;
   display: inline-flex;
   align-items: center;

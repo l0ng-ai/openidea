@@ -36,6 +36,7 @@ import type {
   WhileRunning,
 } from "@/bindings";
 import { openEditorPaths } from "@/editor/api";
+import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
@@ -65,6 +66,7 @@ import {
   List,
   Menu,
   Popup,
+  badgeKind,
   type MenuItem,
   firstSelectable,
   listNavigate,
@@ -422,6 +424,7 @@ export function Composer(props: ComposerProps) {
         extensions: [
           history(),
           drawSelection(),
+          imeSyllableSpaces,
           EditorView.lineWrapping,
           placeholderSlot.current.of([]),
           readOnlySlot.current.of([]),
@@ -1886,7 +1889,7 @@ export function Composer(props: ComposerProps) {
               if (item.kind === "symbol")
                 return (
                   <>
-                    <Icon name={`symbol-${item.symbol.kind}`} size={16} />
+                    <Icon name={`symbol-${badgeKind(item.symbol.kind, item.path, item.symbol.flavor)}`} size={16} />
                     <span className={styles.itemName}>
                       <Matched text={item.symbol.name} indices={item.symbol.indices} />
                     </span>

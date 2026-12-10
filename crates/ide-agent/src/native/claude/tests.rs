@@ -1269,6 +1269,14 @@ fn api_retries_are_announced() {
 }
 
 #[test]
+fn a_turnless_session_state_is_autonomous() {
+    assert_eq!(autonomous_state(&json!({"state": "running"}), false), Some("running"));
+    assert_eq!(autonomous_state(&json!({"state": "idle"}), false), Some("idle"));
+    assert_eq!(autonomous_state(&json!({"state": "running"}), true), None);
+    assert_eq!(autonomous_state(&json!({"state": "requires_action"}), false), None);
+}
+
+#[test]
 fn background_tasks_are_announced_wholesale() {
     let mut t = Translator::new("s", PathBuf::from("/w"), true);
     let tasks = json!([{"task_id": "bsh1", "task_type": "local_bash", "description": "sleep 900"}]);

@@ -1,10 +1,11 @@
 /**
- * Debugging Python and Node.js on run targets: the run starts the program under debugpy (the
- * bootstrap of `ide_remote::docker`), or Node.js with `--inspect-brk`, in a new container, or on
- * the SSH host with an SSH forward of the port. Once debugpy listens the bootstrap prints the
- * port; Node prints its own `Debugger listening` line, after the IDE's line naming the project
- * folder there. The debugger then attaches like Python Remote Debug or Attach to Node.js, with
- * the project folder mapped. Output stays in the Run tab; stopping the debugger stops the program.
+ * Debugging Python, Node.js and Go on run targets: the run starts the program under debugpy (the
+ * bootstrap of `ide_remote::docker`), Node.js with `--inspect-brk`, or Go under a Delve headless
+ * server, in a new container, or on the SSH host with an SSH forward of the port. Once debugpy
+ * listens the bootstrap prints the port; Node and Delve print their own line once they listen,
+ * after the IDE's line naming the project folder there. The debugger then attaches like Python
+ * Remote Debug, Attach to Node.js or Go Remote, with the project folder mapped. Output stays in
+ * the Run tab; stopping the debugger stops the program.
  */
 import { executeAction } from "@/platform/actions";
 import { call, commands, type RunConfig, type RunId } from "@/platform/ipc";
@@ -28,6 +29,12 @@ const NODE_FOLDER = "Starting Node.js for the debugger, project folder ";
 /** Node's line once the inspector listens (`Debugger listening on ws://0.0.0.0:9229/<id>`). */
 const INSPECTOR = /^Debugger listening on ws:\/\/(?:\[[^\]]*\]|[^/:]+):(\d+)\//;
 
+/** The IDE's line before a Go debug run starts (`ide_remote::delve::GO_DEBUG_FOLDER`). */
+const GO_FOLDER = "Starting Delve for the debugger, project folder ";
+
+/** Delve's line once its headless server listens (`API server listening at: [::]:40000`). */
+const DELVE = /^API server listening at: .*:(\d+)$/;
+
 interface Ready {
   port: number;
   remoteRoot: string;
@@ -48,6 +55,18 @@ export function nodeDebugFolder(line: string): string | null {
 /** The inspector's port, from Node's line once it listens. */
 export function inspectorPort(line: string): number | null {
   const m = INSPECTOR.exec(line.trim());
+  return m ? Number(m[1]) : null;
+}
+
+/** The project folder on the target, from the IDE's line before a Go debug run. */
+export function goDebugFolder(line: string): string | null {
+  const text = line.trim();
+  return text.startsWith(GO_FOLDER) ? text.slice(GO_FOLDER.length) : null;
+}
+
+/** Delve's port, from its line once the headless server listens. */
+export function delvePort(line: string): number | null {
+  const m = DELVE.exec(line.trim());
   return m ? Number(m[1]) : null;
 }
 
@@ -119,13 +138,16 @@ async function debugPhpInContainer(config: RunConfig, target: string): Promise<v
   });
 }
 
-/** Runs `config` on its run target under debugpy (Node.js: with its inspector) and attaches the debugger. */
+/** Runs `config` on its run target under debugpy (Node.js: with its inspector; Go: under Delve) and attaches the debugger. */
 export async function debugOnTarget(config: RunConfig): Promise<void> {
   config = withRunTarget(config);
   const target = targetOf(config);
   if (config.debugAdapter === "php-debug" && target) return debugPhpInContainer(config, target.id);
   const container = !target || inContainer(target);
   const node = config.debugAdapter === "js-debug";
+  const go = config.debugAdapter === "delve";
+  // Node.js and Delve: the IDE names the project folder first, then the program says it listens.
+  const announced = node || go;
   let sessionId: string | null = null;
   let ready: Ready | null = null;
   let nodeFolder: string | null = null;
@@ -151,7 +173,7 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
     const runId = useRun.getState().sessions.find((s) => s.id === sessionId)?.runId ?? null;
     void executeAction("debug.attach", {
       name: config.name,
-      adapter: node ? "js-debug" : "debugpy",
+      adapter: node ? "js-debug" : go ? "delve" : "debugpy",
       hostName: "127.0.0.1",
       port,
       remoteRoot,
@@ -165,13 +187,15 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
       fail(
         node
           ? tx("The Node.js inspector did not become ready within 120 seconds. Check the Run console.")
-          : container
-            ? tx(
-                "debugpy did not become ready within 120 seconds. Check the Run console and the container's Python interpreter.",
-              )
-            : tx(
-                "debugpy did not become ready within 120 seconds. Check the Run console and the SSH host's Python interpreter.",
-              ),
+          : go
+            ? tx("Delve did not become ready within 120 seconds. Check the Run console.")
+            : container
+              ? tx(
+                  "debugpy did not become ready within 120 seconds. Check the Run console and the container's Python interpreter.",
+                )
+              : tx(
+                  "debugpy did not become ready within 120 seconds. Check the Run console and the SSH host's Python interpreter.",
+                ),
       );
       if (sessionId) void stopSession(sessionId);
     }, 120_000);
@@ -182,15 +206,15 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
       if (done) return;
       // Over SSH the project and debugpy may be uploaded first, for as long as the link needs:
       // the wait starts with the program.
-      if (!node && line.trim() === STARTING) startTimer();
-      const port = node && nodeFolder !== null ? inspectorPort(line) : null;
-      const parsed = node ? (port === null ? null : { port, remoteRoot: nodeFolder! }) : debugpyReady(line);
+      if (!announced && line.trim() === STARTING) startTimer();
+      const port = nodeFolder === null ? null : node ? inspectorPort(line) : go ? delvePort(line) : null;
+      const parsed = announced ? (port === null ? null : { port, remoteRoot: nodeFolder! }) : debugpyReady(line);
       if (!parsed) return;
       ready = parsed;
       if (sessionId) attach(ready);
     },
     onSystemLine: (line) => {
-      const folder = node && !done ? nodeDebugFolder(line) : null;
+      const folder = done ? null : node ? nodeDebugFolder(line) : go ? goDebugFolder(line) : null;
       if (folder === null) return;
       nodeFolder = folder;
       startTimer();
@@ -207,9 +231,13 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
           ? container
             ? tx("The container exited before the Node.js inspector was ready. Check the Run console for errors.")
             : tx("The program exited before the Node.js inspector was ready. Check the Run console for errors.")
-          : container
-            ? tx("The container exited before debugpy was ready. Check the Run console for errors.")
-            : tx("The program exited before debugpy was ready. Check the Run console for errors."),
+          : go
+            ? container
+              ? tx("The container exited before Delve was ready. Check the Run console for errors.")
+              : tx("The program exited before Delve was ready. Check the Run console for errors.")
+            : container
+              ? tx("The container exited before debugpy was ready. Check the Run console for errors.")
+              : tx("The program exited before debugpy was ready. Check the Run console for errors."),
       );
   };
   pending.unsubscribe = useRun.subscribe(check);

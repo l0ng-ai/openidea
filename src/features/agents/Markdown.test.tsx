@@ -535,6 +535,70 @@ describe("symbol links", () => {
     const { container } = render(<Markdown text={"Open `Config.load`."} cwd="/repo/three" />);
     await waitFor(() => expect(code(container, "Config.load").dataset.path).toBe("/repo/three/Config.load"));
   });
+
+  it("shares one IntersectionObserver across Markdown blocks and observes containers instead of inline code spans", async () => {
+    const instances: Array<{
+      callback: IntersectionObserverCallback;
+      observed: Element[];
+      unobserved: Element[];
+      disconnected: boolean;
+    }> = [];
+    class FakeIntersectionObserver {
+      private record;
+      constructor(callback: IntersectionObserverCallback) {
+        this.record = { callback, observed: [] as Element[], unobserved: [] as Element[], disconnected: false };
+        instances.push(this.record);
+      }
+      observe(target: Element) {
+        this.record.observed.push(target);
+      }
+      unobserve(target: Element) {
+        this.record.unobserved.push(target);
+      }
+      disconnect() {
+        this.record.disconnected = true;
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    try {
+      const { container, unmount } = render(
+        <>
+          <Markdown text={"Check `FooView`, `BarView`, and `StreamView`."} cwd="/repo" />
+          <Markdown text={"Then inspect `SinkView` and `FooView`."} cwd="/repo" />
+        </>,
+      );
+      await waitFor(() => expect(instances).toHaveLength(1));
+      await waitFor(() => expect(instances[0]!.observed).toHaveLength(2));
+      // Only the two Markdown block containers are observed, not the five inline <code> spans.
+      expect(instances[0]!.observed.every((el) => el.tagName === "DIV")).toBe(true);
+      expect(lookups).toHaveLength(0);
+
+      // Reveal the first block: its symbols resolve in one lookup and the block is unobserved.
+      const firstBlock = instances[0]!.observed[0]!;
+      act(() => {
+        instances[0]!.callback(
+          [{ target: firstBlock, isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+      await waitFor(() => expect(code(container, "FooView").dataset.path).toBe("/repo/src/view.ts"));
+      expect(instances[0]!.unobserved).toContain(firstBlock);
+      expect(instances[0]!.disconnected).toBe(false);
+
+      // Reveal the second block: observer disconnects once no blocks remain.
+      const secondBlock = instances[0]!.observed[1]!;
+      act(() => {
+        instances[0]!.callback(
+          [{ target: secondBlock, isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+      await waitFor(() => expect(instances[0]!.disconnected).toBe(true));
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("inline semantic entities", () => {

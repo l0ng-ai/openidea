@@ -25,6 +25,8 @@ export interface TreeOptions {
   compact: boolean;
   /** Folders explicitly shown as separate rows for the current project session. */
   individualFolders?: ReadonlySet<string>;
+  /** Configured resource roots remain separate rows when compacting folders. */
+  resourceRoots?: ReadonlySet<string>;
   foldersFirst: boolean;
   /** Order within a folder: name, file type (extension), or newest modification first. */
   sortBy: SortKey;
@@ -222,14 +224,19 @@ export function buildModel(
     let end = entry;
     if (opts.compact && !(placeholder && placeholder.parent === entry.path)) {
       for (;;) {
-        if (opts.individualFolders?.has(end.path) || SOURCE_ROOT.test(relativeTo(root.path, end.path))) break;
+        if (
+          opts.individualFolders?.has(end.path) ||
+          opts.resourceRoots?.has(end.path) ||
+          SOURCE_ROOT.test(relativeTo(root.path, end.path))
+        )
+          break;
         const listing = listings.get(end.path);
         if (!listing) break;
         const visible = visibleEntries(listing, opts);
         if (visible.length !== 1) break;
         const only = visible[0]!;
         if (only.kind !== "dir" || only.ignored !== entry.ignored || only.excluded !== entry.excluded) break;
-        if (opts.individualFolders?.has(only.path)) break;
+        if (opts.individualFolders?.has(only.path) || opts.resourceRoots?.has(only.path)) break;
         if (placeholder && placeholder.parent === only.path) break;
         end = only;
         chain.push(only.path);
