@@ -25,6 +25,8 @@ export interface TreeOptions {
   compact: boolean;
   /** Folders explicitly shown as separate rows for the current project session. */
   individualFolders?: ReadonlySet<string>;
+  /** Configured resource roots remain separate rows when compacting folders. */
+  resourceRoots?: ReadonlySet<string>;
   foldersFirst: boolean;
   /** Order within a folder: name, file type (extension), or newest modification first. */
   sortBy: SortKey;
@@ -222,14 +224,19 @@ export function buildModel(
     let end = entry;
     if (opts.compact && !(placeholder && placeholder.parent === entry.path)) {
       for (;;) {
-        if (opts.individualFolders?.has(end.path) || SOURCE_ROOT.test(relativeTo(root.path, end.path))) break;
+        if (
+          opts.individualFolders?.has(end.path) ||
+          opts.resourceRoots?.has(end.path) ||
+          SOURCE_ROOT.test(relativeTo(root.path, end.path))
+        )
+          break;
         const listing = listings.get(end.path);
         if (!listing) break;
         const visible = visibleEntries(listing, opts);
         if (visible.length !== 1) break;
         const only = visible[0]!;
         if (only.kind !== "dir" || only.ignored !== entry.ignored || only.excluded !== entry.excluded) break;
-        if (opts.individualFolders?.has(only.path)) break;
+        if (opts.individualFolders?.has(only.path) || opts.resourceRoots?.has(only.path)) break;
         if (placeholder && placeholder.parent === only.path) break;
         end = only;
         chain.push(only.path);
@@ -418,6 +425,24 @@ export function memberNodes(file: string, items: readonly OutlineItem[]): Projec
       member: item,
     };
   });
+}
+
+const JVM_SOURCE = /\.(java|kt)$/;
+const TYPE_KINDS: ReadonlySet<OutlineItem["kind"]> = new Set(["class", "interface", "enum", "struct"]);
+
+/**
+ * The member rows under a file with Show Members. A Java or Kotlin file whose only top-level
+ * declaration is a type named after the file is shown as that type, so its rows are the
+ * type's members, as in IntelliJ IDEA, not the type again.
+ */
+export function fileMemberNodes(file: string, items: readonly OutlineItem[]): ProjectNode[] {
+  if (JVM_SOURCE.test(file)) {
+    const stem = file.slice(file.lastIndexOf("/") + 1).replace(JVM_SOURCE, "");
+    const declared = items.filter((i) => i.kind !== "package" && i.kind !== "module");
+    const sole = declared.length === 1 ? declared[0]! : null;
+    if (sole && sole.name === stem && TYPE_KINDS.has(sole.kind)) return memberNodes(file, sole.children);
+  }
+  return memberNodes(file, items);
 }
 
 /**

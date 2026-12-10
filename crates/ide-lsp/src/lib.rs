@@ -73,8 +73,8 @@ pub use uri::{path_to_uri_string, uri_target, uri_to_path};
 
 use caps::{ServerCaps, SyncKind};
 use convert::{Conv, lsp_range};
-use futures::StreamExt;
 use futures::future::join_all;
+use futures::{FutureExt, StreamExt};
 use ide_core::error::ErrorKind;
 use ide_core::{
     CancellationToken, DocId, IdeError, IdeResult, LanguageId, Location, OutlineItem, Pos, Range, SharedSink, TextEdit,
@@ -165,6 +165,9 @@ struct DocState {
     /// When the servers last got new text (open or change): diagnostics published before are stale.
     changed: std::time::Instant,
     flutter_outline: Option<FlutterOutline>,
+    /// The `textDocument/documentSymbol` request in flight for the current text, joined by every
+    /// caller: the outline, Code Vision, gutter markers and Next Method each ask after an edit.
+    symbols: Option<SymbolsRequest>,
     /// The Dart server's closing labels for the current text; dropped on the next change.
     closing_labels: Option<ClosingLabels>,
 }
@@ -173,6 +176,17 @@ struct ClosingLabels {
     server: ide_core::ServerId,
     generation: u64,
     hints: Vec<InlayHint>,
+}
+
+type SymbolsAnswer = IdeResult<Option<Vec<OutlineItem>>>;
+type SharedSymbols = futures::future::Shared<futures::future::BoxFuture<'static, SymbolsAnswer>>;
+
+struct SymbolsRequest {
+    version: i32,
+    /// The instances asked; a restart or another server becoming ready asks again.
+    servers: Vec<(ide_core::ServerId, u64)>,
+    /// Weak: when every caller gives up, the request is dropped (and cancelled) as before.
+    answer: futures::future::WeakShared<futures::future::BoxFuture<'static, SymbolsAnswer>>,
 }
 
 /// The widget tree last published for a document, valid while that server instance runs.
@@ -1570,6 +1584,7 @@ impl LspManager {
             notebook: None,
             changed: std::time::Instant::now(),
             flutter_outline: None,
+            symbols: None,
             closing_labels: None,
         };
         let compose_added = {
@@ -1623,6 +1638,7 @@ impl LspManager {
         d.version = version as i32;
         d.changed = std::time::Instant::now();
         d.closing_labels = None;
+        d.symbols = None;
 
         // Servers that have this document open on their current instance.
         let targets: Vec<(Arc<Server>, Running, SyncKind, Encoding)> = d
@@ -1702,11 +1718,12 @@ impl LspManager {
         if run.caps.read().sync == SyncKind::None {
             return;
         }
-        let docs = self.docs.lock();
-        for d in docs.values().filter(|d| d.notebook.is_none()) {
+        let mut docs = self.docs.lock();
+        for d in docs.values_mut().filter(|d| d.notebook.is_none()) {
             if !d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)) {
                 continue;
             }
+            d.symbols = None;
             let params = json!({
                 "textDocument": { "uri": d.uri, "version": d.version },
                 "contentChanges": [{ "text": d.text.as_str() }],
@@ -1729,8 +1746,9 @@ impl LspManager {
         if run.caps.read().sync == SyncKind::None {
             return;
         }
-        let docs = self.docs.lock();
-        for d in docs.values().filter(|d| d.notebook.is_none() && d.language.as_str() == "java" && d.path.is_absolute())
+        let mut docs = self.docs.lock();
+        for d in
+            docs.values_mut().filter(|d| d.notebook.is_none() && d.language.as_str() == "java" && d.path.is_absolute())
         {
             if !d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)) {
                 continue;
@@ -1738,6 +1756,7 @@ impl LspManager {
             if !run.opens_document(&d.language, &d.path) {
                 continue;
             }
+            d.symbols = None;
             if let Err(e) = run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } })) {
                 tracing::debug!("{}: didClose: {e}", server.name);
                 continue;
@@ -1752,6 +1771,8 @@ impl LspManager {
     pub fn did_save(&self, doc: DocId, text: &str) {
         let mut docs = self.docs.lock();
         let Some(d) = docs.get_mut(&doc) else { return };
+        // A save can rebuild the project (and the text may differ): ask for symbols again.
+        d.symbols = None;
         if d.text.as_str() != text {
             Arc::make_mut(&mut d.text).set(text);
         }
@@ -2835,8 +2856,67 @@ impl LspManager {
     pub async fn document_symbols(&self, doc: DocId) -> IdeResult<Option<Vec<OutlineItem>>> {
         let snap = self.snapshot(doc)?;
         let targets = self.doc_ready_targets(&snap, &snap.servers, |c| c.has("documentSymbolProvider")).await;
+        let servers: Vec<_> = targets.iter().map(|t| (t.server.id, t.run.generation)).collect();
+        let version = snap.version;
+        let started = std::time::Instant::now();
+        let me = self.me.upgrade().ok_or_else(IdeError::cancelled)?;
+        let (answer, joined) = {
+            let mut docs = self.docs.lock();
+            // A notebook cell's version moves before its servers get the text: don't join across that.
+            let mut d = docs.get_mut(&doc).filter(|d| d.version == version && d.notebook.is_none());
+            let asking = d
+                .as_ref()
+                .and_then(|d| d.symbols.as_ref())
+                .filter(|r| r.version == version && r.servers == servers)
+                .and_then(|r| r.answer.upgrade())
+                .filter(|s| s.peek().is_none());
+            match asking {
+                Some(shared) => (shared, Some((snap, targets))),
+                None => {
+                    let shared: SharedSymbols =
+                        async move { me.ask_document_symbols(&snap, &targets).await }.boxed().shared();
+                    if let Some(d) = d.as_mut() {
+                        d.symbols = shared.downgrade().map(|answer| SymbolsRequest { version, servers, answer });
+                    }
+                    (shared, None)
+                }
+            }
+        };
+        let result = answer.clone().await;
+        // Only requests in flight are shared: a server can answer differently for the same text
+        // later (a build, a classpath or settings change), so the next caller asks again.
+        {
+            let mut docs = self.docs.lock();
+            if let Some(d) = docs.get_mut(&doc)
+                && d.symbols.as_ref().and_then(|r| r.answer.upgrade()).is_some_and(|s| s.ptr_eq(&answer))
+            {
+                d.symbols = None;
+            }
+        }
+        // A caller that joined late would have had its own timeout: a failure isn't its answer.
+        // It asks again within what is left of that timeout.
+        match (result, joined) {
+            (Err(e), Some((snap, targets))) => match DEFAULT_TIMEOUT.checked_sub(started.elapsed()) {
+                Some(left) => {
+                    tokio::time::timeout(left, self.ask_document_symbols(&snap, &targets)).await.unwrap_or(Err(e))
+                }
+                None => Err(e),
+            },
+            (result, _) => result,
+        }
+    }
+
+    /// Callers after this don't join a symbols request of `path` (of every document for `None`)
+    /// sent before: the server analysed again (a build, a classpath change).
+    pub(crate) fn forget_document_symbols(&self, path: Option<&Path>) {
+        for d in self.docs.lock().values_mut().filter(|d| path.is_none_or(|p| d.path == p)) {
+            d.symbols = None;
+        }
+    }
+
+    async fn ask_document_symbols(&self, snap: &DocSnap, targets: &[Target]) -> SymbolsAnswer {
         let mut out = Outcome::new();
-        for t in &targets {
+        for t in targets {
             let params = json!({ "textDocument": snap.ident() });
             match self
                 .call::<_, Option<lsp::DocumentSymbolResponse>>(
@@ -3728,6 +3808,7 @@ impl LspManager {
                 .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
+            let mut projects: Vec<PathBuf>;
             let mut changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
                 // Dart watches the filesystem itself and rejects this unregistered notification.
                 if s.name == "dart" {
@@ -3748,6 +3829,46 @@ impl LspManager {
             drop(watchers);
             if s.name == roslyn::NAME {
                 changes.extend(reload.iter().map(|p| (p, Change::Changed)));
+                // Roslyn built its project model when the server started, so a source file
+                // created outside the editor stays outside it (#9159): its declaration is
+                // unresolved until the analyzer restarts. The projects above the file are
+                // reported as changed, which has Roslyn reload them with the file. The same
+                // open/canonical filter as above keeps a restored or atomic-replace copy of
+                // an open document from reloading the project behind the editor's back.
+                let languages = s.languages();
+                // Each directory once: a checkout creates many files under the same folders.
+                let dirs: std::collections::BTreeSet<&Path> = created
+                    .iter()
+                    .filter(|p| {
+                        roots.iter().any(|root| p.starts_with(root))
+                            && languages.contains(&self.languages.detect(p, None))
+                            && send(p, Change::Created)
+                    })
+                    .flat_map(|p| {
+                        p.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
+                    })
+                    .collect();
+                projects = dirs
+                    .into_iter()
+                    .filter_map(|dir| std::fs::read_dir(dir).ok())
+                    .flatten()
+                    .filter_map(|entry| entry.ok().map(|e| e.path()))
+                    .filter(|path| {
+                        path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                            ["csproj", "fsproj", "vbproj"]
+                                .iter()
+                                .any(|project_ext| ext.eq_ignore_ascii_case(project_ext))
+                        }) && path.is_file()
+                    })
+                    .collect();
+                projects.sort();
+                projects.dedup();
+                let new: Vec<(&PathBuf, Change)> = projects
+                    .iter()
+                    .map(|p| (p, Change::Changed))
+                    .filter(|(p, _)| !changes.iter().any(|(c, _)| c == p))
+                    .collect();
+                changes.extend(new);
             }
             if changes.is_empty() {
                 continue;
@@ -5065,6 +5186,26 @@ impl LspManager {
         }
     }
 
+    /// Stops the running servers launched from `dir` or loading files from it, and returns
+    /// them to be started again: Windows keeps a running program's files locked, so a tool
+    /// can't be replaced under its server (updating jdtls while it runs).
+    pub async fn stop_using(&self, dir: &Path) -> Vec<ide_core::ServerId> {
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        let servers: Vec<Arc<Server>> = self
+            .servers
+            .lock()
+            .iter()
+            .filter(|s| s.running().is_some() || s.is_starting())
+            .filter(|s| {
+                s.resolved_binary.read().as_deref().is_some_and(|b| b.starts_with(dir))
+                    || config_mentions(&s.effective_config(), dir)
+            })
+            .cloned()
+            .collect();
+        join_all(servers.iter().map(|s| self.stop_instance(s, true))).await;
+        servers.iter().map(|s| s.id).collect()
+    }
+
     /// Stops `server` on request. It stays down until a document it serves is opened again,
     /// which starts it like any first start.
     pub async fn stop(&self, server: ide_core::ServerId) -> IdeResult<()> {
@@ -5179,6 +5320,35 @@ fn source_actions_only(only: &[String]) -> bool {
 /// then retries at the enclosing declaration.
 fn no_hierarchy_target() -> IdeError {
     IdeError::not_found("No symbol to show the hierarchy of at the caret")
+}
+
+/// Whether a server's launch names a path inside `dir` (a bundle it loads, a jar on its command line).
+fn config_mentions(config: &LanguageServerConfig, dir: &Path) -> bool {
+    let Ok(text) = serde_json::to_string(config) else { return false };
+    let dir = dir.to_string_lossy();
+    // In JSON a Windows path's backslashes are escaped; the launch may also use forward slashes.
+    [dir.replace('\\', "\\\\"), dir.replace('\\', "/")].iter().any(|d| text.contains(d.as_str()))
+}
+
+#[cfg(test)]
+mod tool_dir_tests {
+    use super::*;
+
+    #[test]
+    fn a_launch_naming_a_file_of_the_tool_uses_it() {
+        let mut config: LanguageServerConfig = toml::from_str(
+            r#"name = "jdtls"
+command = "jdtls""#,
+        )
+        .unwrap();
+        let tool = Path::new(r"C:\Users\me\AppData\Roaming\openidea\tools\java-debug");
+        assert!(!config_mentions(&config, tool));
+        config.args = vec![r"-javaagent:C:\Users\me\AppData\Roaming\openidea\tools\java-debug\bin\x.jar".into()];
+        assert!(config_mentions(&config, tool));
+        config.args = vec!["--bundle=C:/Users/me/AppData/Roaming/openidea/tools/java-debug/bin/x.jar".into()];
+        assert!(config_mentions(&config, tool));
+        assert!(!config_mentions(&config, Path::new(r"C:\Users\me\AppData\Roaming\openidea\tools\jdtls")));
+    }
 }
 
 #[cfg(test)]

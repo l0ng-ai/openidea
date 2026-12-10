@@ -141,9 +141,15 @@ impl SshMachines {
         Ok(found)
     }
 
+    fn remote_repo_path(&self, machine: &str) -> Option<String> {
+        self.settings().machine(machine).remote_repo_path.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty())
+    }
+
     /// The folder of the project whose repository holds `repo` there, created with its
     /// repository on first use. The commits made there carry this computer's Git identity.
-    async fn base(&self, session: &Session, repo: &Path) -> IdeResult<String> {
+    /// When `remote_repo_path` points to a complete Git clone on the machine, its object
+    /// store is borrowed via `objects/info/alternates` and `true` is returned alongside `base`.
+    async fn base(&self, session: &Session, repo: &Path, remote_repo_path: Option<&str>) -> IdeResult<(String, bool)> {
         let common = git(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
         let common = String::from_utf8_lossy(&common).trim().to_owned();
         let name = Path::new(&common)
@@ -166,13 +172,49 @@ impl SshMachines {
                 config.push_str(&format!(" && git -C \"$base/repo\" config {key} {}", quote(&value)));
             }
         }
+        let alt_setup = match remote_repo_path {
+            Some(path) => {
+                let p = tilde_quote(path);
+                format!(
+                    r#" && {{
+                      alt_ok=0
+                      if [ "$(git -C {p} rev-parse --is-shallow-repository 2>/dev/null)" = false ] &&
+                         ! git -C {p} config --get-regexp '^remote\..*\.promisor$' >/dev/null 2>&1; then
+                        alt_obj=$(git -C {p} rev-parse --path-format=absolute --git-path objects) &&
+                        alt_obj=$(cd "$alt_obj" && pwd -P) &&
+                        own_obj=$(cd "$base/repo/.git/objects" && pwd -P) &&
+                        if [ "$alt_obj" != "$own_obj" ] && [ "$(printf '%s\n' "$alt_obj" | wc -l)" -eq 1 ]; then
+                          alt_file="$own_obj/info/alternates"
+                          mkdir -p "$own_obj/info" &&
+                          {{ grep -Fxq "$alt_obj" "$alt_file" 2>/dev/null || printf '%s\n' "$alt_obj" >> "$alt_file"; }} &&
+                          alt_ok=1
+                        fi
+                      fi
+                    }}"#
+                )
+            }
+            None => " && alt_ok=0".to_owned(),
+        };
         let script = format!(
             "umask 077 && base=\"$HOME/.openidea/swarm/{key}\" && mkdir -p \"$base/tmp\" \"$base/work\" && \
              chmod 700 \"$base\" && \
-             {{ [ -d \"$base/repo/.git\" ] || git init -q \"$base/repo\"; }}{config} && printf %s \"$base\""
+             {{ [ -d \"$base/repo/.git\" ] || git init -q \"$base/repo\"; }}{config}{alt_setup} && \
+             printf '%s\\n%s\\n' \"$base\" \"$alt_ok\""
         );
         let out = self.run(session, &ShellMode::Login.wrap(&script)).await?;
-        Ok(String::from_utf8_lossy(&out).trim().to_owned())
+        let text = String::from_utf8_lossy(&out);
+        let mut lines = text.trim_end_matches(['\r', '\n']).rsplit('\n');
+        let alt_attached = lines.next().is_some_and(|line| line.trim() == "1");
+        let base = lines.next().unwrap_or_default().trim().to_owned();
+        if let Some(path) = remote_repo_path
+            && !alt_attached
+        {
+            tracing::warn!(
+                "swarm: remote repository path {path:?} on {} is not a complete Git repository; falling back to full bundle sync",
+                session.label()
+            );
+        }
+        Ok((base, alt_attached))
     }
 
     /// Writes `launch`'s environment and files to a private folder there and returns the script
@@ -227,14 +269,21 @@ impl SshMachines {
         Ok(line)
     }
 
-    async fn push_branches(&self, session: &Session, base: &str, repo: &Path, branches: &[String]) -> IdeResult<()> {
+    async fn push_branches(
+        &self,
+        session: &Session,
+        base: &str,
+        repo: &Path,
+        branches: &[String],
+        alt_repo: Option<&str>,
+    ) -> IdeResult<()> {
+        let remote_repo = quote(&format!("{base}/repo"));
         // What is there already: the tips copied before, which the bundle needn't carry.
         let there = self
             .run(
                 session,
                 &ShellMode::Login.wrap(&format!(
-                    "git -C {} for-each-ref --format='%(objectname) %(refname)' refs/swarm/heads/",
-                    quote(&format!("{base}/repo"))
+                    "git -C {remote_repo} for-each-ref --format='%(objectname) %(refname)' refs/swarm/heads/"
                 )),
             )
             .await?;
@@ -269,55 +318,120 @@ impl SshMachines {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        let mut known = Vec::new();
-        for sha in there.values().filter(|_| shallow.is_none()) {
-            if git(repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).await.is_ok() && !known.contains(sha) {
-                known.push(sha.clone());
+
+        let mut ref_only: Vec<(String, String)> = Vec::new();
+        let need_bundle: Vec<(String, String)> = if shallow.is_some() {
+            wanted
+        } else {
+            // Commits already present in `$base/repo` (including borrowed alternates) need no
+            // bundle transfer at all: only `refs/swarm/heads/<branch>` moves.
+            let mut probe = String::new();
+            let mut unique_tips = std::collections::HashSet::new();
+            for (_, tip) in &wanted {
+                if unique_tips.insert(tip.as_str()) {
+                    probe.push_str(tip);
+                    probe.push('\n');
+                }
+            }
+            let existing = self
+                .run_with_input(
+                    session,
+                    &ShellMode::Login
+                        .wrap(&format!("git -C {remote_repo} cat-file --batch-check='%(objecttype) %(objectname)'")),
+                    Some(probe.as_bytes()),
+                )
+                .await?;
+            let existing: std::collections::HashSet<String> = parse_batch_commits(&existing).into_iter().collect();
+            let mut missing = Vec::new();
+            for item in wanted {
+                if existing.contains(&item.1) {
+                    ref_only.push(item);
+                } else {
+                    missing.push(item);
+                }
+            }
+            missing
+        };
+
+        if !need_bundle.is_empty() {
+            let known = if shallow.is_some() {
+                Vec::new()
+            } else {
+                let mut candidates: Vec<String> = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for sha in there.values() {
+                    if seen.insert(sha.clone()) {
+                        candidates.push(sha.clone());
+                    }
+                }
+                if let Some(alt) = alt_repo {
+                    let p = tilde_quote(alt);
+                    let script = format!(
+                        "{{ git -C {p} rev-parse --verify --quiet 'HEAD^{{commit}}' 2>/dev/null || true; \
+                         git -C {p} for-each-ref --sort=-committerdate --count=256 --format='%(objectname)' \
+                         refs/heads/ refs/remotes/ 2>/dev/null || true; }}"
+                    );
+                    if let Ok(out) = self.run(session, &ShellMode::Login.wrap(&script)).await {
+                        for line in String::from_utf8_lossy(&out).lines() {
+                            let sha = line.trim();
+                            if is_commit_oid(sha) && seen.insert(sha.to_owned()) {
+                                candidates.push(sha.to_owned());
+                            }
+                        }
+                    }
+                }
+                let missing_tips: std::collections::HashSet<&str> =
+                    need_bundle.iter().map(|(_, tip)| tip.as_str()).collect();
+                filter_local_commits(repo, &candidates)
+                    .await?
+                    .into_iter()
+                    .filter(|sha| !missing_tips.contains(sha.as_str()))
+                    .collect()
+            };
+
+            let file = tempfile::Builder::new().suffix(".bundle").tempfile()?;
+            let path = file.path().to_string_lossy().into_owned();
+            let mut args: Vec<String> = vec!["bundle".into(), "create".into(), "-q".into(), path.clone()];
+            args.extend(need_bundle.iter().map(|(b, _)| format!("refs/heads/{b}")));
+            args.extend(known.iter().map(|sha| format!("^{sha}")));
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            match git(repo, &refs).await {
+                Ok(_) => {
+                    let mut bundle_file = tokio::fs::File::open(&path).await?;
+                    let remote = format!("{base}/tmp/push-{}.bundle", uuid::Uuid::new_v4().simple());
+                    session.put_stream(&remote, &mut bundle_file).await?;
+                    let file = quote(&remote);
+                    let script = if shallow.is_some() {
+                        format!(
+                            r#"file={file}; stage="$file.git"; trap 'rm -rf "$stage"; rm -f "$file"' 0
+                            git init -q --bare "$stage" && cat > "$stage/shallow" &&
+                            git -C "$stage" bundle unbundle "$file" > "$stage/bundle-refs" &&
+                            while read -r oid name; do git -C "$stage" update-ref "$name" "$oid" || exit 1; done < "$stage/bundle-refs" &&
+                            git -C {remote_repo} fetch -q --update-shallow "$stage" '+refs/heads/*:refs/swarm/heads/*'"#
+                        )
+                    } else {
+                        format!(
+                            "git -C {remote_repo} fetch -q {file} '+refs/heads/*:refs/swarm/heads/*'; code=$?; rm -f {file}; exit $code"
+                        )
+                    };
+                    self.run_with_input(session, &ShellMode::Login.wrap(&script), shallow.as_deref()).await?;
+                }
+                // Every commit is there already (e.g. a branch moved back or alt repo caught up): only the names move.
+                Err(e) if e.message.contains("empty bundle") => {
+                    ref_only.extend(need_bundle);
+                }
+                Err(e) => return Err(e),
             }
         }
-        let file = tempfile::Builder::new().suffix(".bundle").tempfile()?;
-        let path = file.path().to_string_lossy().into_owned();
-        let mut args: Vec<String> = vec!["bundle".into(), "create".into(), "-q".into(), path.clone()];
-        args.extend(wanted.iter().map(|(b, _)| format!("refs/heads/{b}")));
-        args.extend(known.iter().map(|sha| format!("^{sha}")));
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        match git(repo, &refs).await {
-            Ok(_) => {
-                let bytes = tokio::fs::read(&path).await?;
-                let remote = format!("{base}/tmp/push-{}.bundle", uuid::Uuid::new_v4().simple());
-                session.put(&remote, &bytes).await?;
-                let file = quote(&remote);
-                let repo = quote(&format!("{base}/repo"));
-                let script = if shallow.is_some() {
-                    format!(
-                        r#"file={file}; stage="$file.git"; trap 'rm -rf "$stage"; rm -f "$file"' 0
-                        git init -q --bare "$stage" && cat > "$stage/shallow" &&
-                        git -C "$stage" bundle unbundle "$file" > "$stage/bundle-refs" &&
-                        while read -r oid name; do git -C "$stage" update-ref "$name" "$oid" || exit 1; done < "$stage/bundle-refs" &&
-                        git -C {repo} fetch -q --update-shallow "$stage" '+refs/heads/*:refs/swarm/heads/*'"#
-                    )
-                } else {
-                    format!(
-                        "git -C {repo} fetch -q {file} '+refs/heads/*:refs/swarm/heads/*'; code=$?; rm -f {file}; exit $code"
-                    )
-                };
-                self.run_with_input(session, &ShellMode::Login.wrap(&script), shallow.as_deref()).await?;
-            }
-            // Every commit is there already (a branch moved back): only the names move.
-            Err(e) if e.message.contains("empty bundle") => {
-                let updates: Vec<String> = wanted
-                    .iter()
-                    .map(|(b, sha)| {
-                        format!(
-                            "git -C {} update-ref {} {sha}",
-                            quote(&format!("{base}/repo")),
-                            quote(&format!("refs/swarm/heads/{b}"))
-                        )
-                    })
-                    .collect();
-                self.run(session, &ShellMode::Login.wrap(&updates.join(" && "))).await?;
-            }
-            Err(e) => return Err(e),
+
+        if !ref_only.is_empty() {
+            let updates: Vec<String> = ref_only
+                .iter()
+                .map(|(b, sha)| {
+                    format!("git -C {remote_repo} update-ref {} {sha}", quote(&format!("refs/swarm/heads/{b}")))
+                })
+                .collect();
+            self.run(session, &ShellMode::Login.wrap(&updates.join(" && "))).await?;
         }
         Ok(())
     }
@@ -363,8 +477,10 @@ impl Machines for SshMachines {
         Box::pin(async move {
             let session = self.session(machine).await?;
             let _lock = self.sync_lock(machine).await;
-            let base = self.base(&session, repo).await?;
-            self.push_branches(&session, &base, repo, &[branch.to_owned()]).await?;
+            let remote_repo = self.remote_repo_path(machine);
+            let (base, alt_attached) = self.base(&session, repo, remote_repo.as_deref()).await?;
+            let alt_repo = alt_attached.then_some(remote_repo.as_deref()).flatten();
+            self.push_branches(&session, &base, repo, &[branch.to_owned()], alt_repo).await?;
             let folder = format!("{base}/work/{}", branch.replace('/', "-"));
             let (r, f, b) = (quote(&format!("{base}/repo")), quote(&folder), quote(branch));
             let at = quote(&format!("refs/swarm/heads/{branch}"));
@@ -382,8 +498,10 @@ impl Machines for SshMachines {
         Box::pin(async move {
             let session = self.session(machine).await?;
             let _lock = self.sync_lock(machine).await;
-            let base = self.base(&session, repo).await?;
-            self.push_branches(&session, &base, repo, &branches).await
+            let remote_repo = self.remote_repo_path(machine);
+            let (base, alt_attached) = self.base(&session, repo, remote_repo.as_deref()).await?;
+            let alt_repo = alt_attached.then_some(remote_repo.as_deref()).flatten();
+            self.push_branches(&session, &base, repo, &branches, alt_repo).await
         })
     }
 
@@ -455,20 +573,65 @@ impl Machines for SshMachines {
             Ok(SwarmForward { port: lease.port, lease: Box::new(lease) })
         })
     }
+
+    fn remove_dir<'a>(&'a self, machine: &'a str, remote_cwd: &'a str) -> BoxFuture<'a, IdeResult<()>> {
+        Box::pin(async move {
+            let session = self.session(machine).await?;
+            let _lock = self.sync_lock(machine).await;
+            let target = quote(remote_cwd);
+            let script = format!(
+                r#"target={target}
+                 root="$HOME/.openidea/swarm"
+                 case "$target" in "$root"/*) ;; *) exit 1 ;; esac
+                 [ -d "$target" ] || exit 0
+                 [ "$(cd "$target" && pwd -P)" = "$(cd "$root" && pwd -P)/${{target#"$root"/}}" ] || exit 1
+                 relative=${{target#"$root"/}}
+                 case "$relative" in
+                   scratch/*)
+                     id=${{relative#scratch/}}
+                     [ "${{#id}}" -eq 32 ] || exit 1
+                     case "$id" in *[!0-9a-f]*) exit 1 ;; esac
+                     rm -rf "$target" ;;
+                   */work/*)
+                     project=${{relative%%/*}}
+                     name=${{relative#"$project"/work/}}
+                     case "$name" in ""|*/*) exit 1 ;; esac
+                     git -C "$root/$project/repo" worktree remove "$target" ;;
+                   *) exit 1 ;;
+                 esac"#
+            );
+            self.run(&session, &ShellMode::Login.wrap(&script)).await?;
+            Ok(())
+        })
+    }
 }
 
 /// Runs `git` in `dir` here; its stdout, or its stderr as the error.
 async fn git(dir: &Path, args: &[&str]) -> IdeResult<Vec<u8>> {
+    git_with_input(dir, args, None).await
+}
+
+async fn git_with_input(dir: &Path, args: &[&str], input: Option<&[u8]>) -> IdeResult<Vec<u8>> {
+    use tokio::io::AsyncWriteExt as _;
     let mut cmd = tokio::process::Command::new("git");
     ide_core::process::prepare(cmd.as_std_mut());
-    let out = cmd
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await?;
+    cmd.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
+    let out = if let Some(bytes) = input {
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn()?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let write = async move { stdin.write_all(bytes).await };
+        let (written, output) = tokio::join!(write, child.wait_with_output());
+        let output = output?;
+        if output.status.success() {
+            written?;
+        }
+        output
+    } else {
+        cmd.stdin(std::process::Stdio::null()).output().await?
+    };
     if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -478,6 +641,31 @@ async fn git(dir: &Path, args: &[&str]) -> IdeResult<Vec<u8>> {
             String::from_utf8_lossy(&out.stderr).trim()
         )))
     }
+}
+
+fn parse_batch_commits(output: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(output)
+        .lines()
+        .filter_map(|line| line.strip_prefix("commit ").map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+        .collect()
+}
+
+async fn filter_local_commits(repo: &Path, candidates: &[String]) -> IdeResult<Vec<String>> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut input = String::new();
+    for sha in candidates {
+        input.push_str(sha);
+        input.push('\n');
+    }
+    let out = git_with_input(repo, &["cat-file", "--batch-check=%(objecttype) %(objectname)"], Some(input.as_bytes()))
+        .await?;
+    Ok(parse_batch_commits(&out))
+}
+
+fn is_commit_oid(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn is_env_name(name: &str) -> bool {

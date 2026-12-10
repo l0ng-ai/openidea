@@ -1,4 +1,6 @@
 use super::blocking;
+mod nearest;
+
 use crate::Host;
 use crate::plugins::{ProviderKind, editor_providers_for as editor_providers};
 use ide_command::command;
@@ -63,6 +65,21 @@ async fn prepare_actions(
 
 #[command(trust = trusted)]
 pub async fn lsp_completion(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    trigger: Option<String>,
+) -> IdeResult<CompletionList> {
+    let mut list = completion_answer(host, window, request, doc, pos, trigger).await?;
+    // The relevance order ranks the list client-side; it needs where each candidate is declared,
+    // which only the index knows. One lookup for the whole list, not one per candidate.
+    nearest::annotate(host, window, doc, pos.line, &mut list.items);
+    Ok(list)
+}
+
+async fn completion_answer(
     host: &Host,
     window: &str,
     request: RequestId,
@@ -357,6 +374,7 @@ fn plugin_completion(plugin: String, item: ide_plugin::CompletionItem, data: Opt
         command: None,
         data: data.and_then(|d| serde_json::to_value(PluginCompletionRef { plugin, data: d }).ok()),
         server: PLUGIN_SERVER,
+        distance: None,
     }
 }
 

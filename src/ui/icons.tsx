@@ -82,6 +82,7 @@ const ICONS = {
   "folder-source": "nodes/sourceRoot",
   "folder-test": "nodes/testRoot",
   "folder-resources": "nodes/resourcesRoot",
+  "folder-web": "openidea/nodes/webRoot",
   "folder-test-resources": "openidea/nodes/testResourcesRoot",
   "folder-excluded": "nodes/excludeRoot",
   "folder-library": "nodes/libraryFolder",
@@ -1300,7 +1301,7 @@ const EXT_ICONS = table({
   "file-sass": "sass",
   "file-scss": "scss",
   "file-xml":
-    "xml xsl xslt plist entitlements xcprivacy csproj fsproj vbproj props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
+    "xml xsl xslt plist entitlements xcprivacy csproj fsproj vbproj esproj sqlproj vcxproj dcproj shproj proj slnx props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
     "xliff xlf storyboard xib tld pom",
   "file-xsd": "xsd",
   "file-shell": "sh bash zsh ksh ash dash bats fish command",
@@ -1458,6 +1459,7 @@ export type FolderKind =
   | "source"
   | "test"
   | "resources"
+  | "web"
   | "testResources"
   | "excluded"
   | "library"
@@ -1478,6 +1480,8 @@ export function folderIconName(kind: FolderKind = "plain"): IconName {
       return "folder-test";
     case "resources":
       return "folder-resources";
+    case "web":
+      return "folder-web";
     case "testResources":
       return "folder-test-resources";
     case "excluded":

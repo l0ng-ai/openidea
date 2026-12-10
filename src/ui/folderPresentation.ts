@@ -1,6 +1,7 @@
 /** Shared folder-role, module-glyph, and package-icon resolution for Project and Commit trees. */
 import { effectiveRoots, rootFor, rootRole, type FolderRole, type RootFolder } from "@/platform/languageSettings";
-import { basename, relativePath } from "@/platform/project";
+import { basename, relativePath, useProject } from "@/platform/project";
+import { webResourceRoots } from "@/platform/projectFacets";
 import { moduleFolderIcon, useBuildPresentation, type BuildPresentation } from "@/platform/projectPresentation";
 import type { AttachedProject } from "@/platform/projectRoots";
 import { folderIconName, themedFolderIconName, type FolderKind, type IconName } from "./icons";
@@ -122,6 +123,7 @@ export function directoryFolderKind(
   _detected: readonly RootFolder[] = [],
   excluded = false,
   attachedMember = false,
+  webRoots: readonly string[] = [],
 ): FolderKind {
   const rel = root ? (path === root ? "" : relativePath(root, path)) : null;
   const role = rel === null ? null : rootRole(roots, rel);
@@ -131,6 +133,7 @@ export function directoryFolderKind(
     return ROLE_KIND[role];
   const containing = rel === null ? null : rootFor(roots, rel);
   if (excluded || containing?.kind === "excluded") return "excluded";
+  if (webRoots.includes(path)) return "web";
   if (role) return ROLE_KIND[role];
   if (output) return output;
   if (rel !== null && (containing?.kind === "source" || containing?.kind === "test")) {
@@ -162,7 +165,22 @@ export function directoryIconName(opts: DirectoryIconOptions): IconName {
     detected,
     attached,
   );
-  const kind = directoryFolderKind(path, ownerRoots, ownerRoot, build, ownerDetected, !!opts.excluded, attachedMember);
+  const facets = attachedMember
+    ? attached.find((p) => p.root === ownerRoot)?.structure.facets
+    : useProject.getState().project?.root === root
+      ? useProject.getState().settings?.projectStructure?.facets
+      : undefined;
+  const webRoots = ownerRoot && facets ? webResourceRoots(ownerRoot, facets) : [];
+  const kind = directoryFolderKind(
+    path,
+    ownerRoots,
+    ownerRoot,
+    build,
+    ownerDetected,
+    !!opts.excluded,
+    attachedMember,
+    webRoots,
+  );
   const named = (role: IconName) =>
     themedFolderIconName(basename(path), !!opts.expanded, !!opts.holdsOpen, path, role) ?? role;
   if (kind !== "plain") return named(folderIconName(kind));

@@ -5267,6 +5267,7 @@ dependencies = [
  "serde_json",
  "specta",
  "tempfile",
+ "tokio",
  "tracing",
  "which",
 ]
@@ -7573,7 +7574,6 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-barcode-scanner",
  "tokio",
- "tracing",
 ]
 
 [[package]]

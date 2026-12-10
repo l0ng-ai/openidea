@@ -4,6 +4,7 @@
  * so `validateSettings` never throws — anything unknown or malformed falls
  * back to the default (mirrors `ide-core::settings` defaults).
  */
+import { DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
@@ -291,56 +292,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   spelling: { ideWords: [], projectWords: [], customDictionaries: [], defaultDictionary: "" },
   tools: {},
   languageServers: {},
-  agents: {
-    showContextUsage: true,
-    showWorkTime: true,
-    showUsageLimits: true,
-    showCost: false,
-    smoothText: true,
-    fitWindowWidth: false,
-    dictationButton: true,
-    readAloudVoice: "",
-    readAloudSpeed: "normal",
-    readRepliesAloud: false,
-    chatUseUiFont: true,
-    chatFontFamily: "Inter",
-    chatFontFallback: "",
-    chatFontSize: 13,
-    codeUseDefaultFont: true,
-    codeFontFamily: "JetBrains Mono",
-    codeFontFallback: "",
-    codeFontSize: 13,
-    thinking: "auto",
-    toolCalls: "grouped",
-    expandToolOutput: false,
-    sendWith: "enter",
-    whileRunning: "queue",
-    newTaskApprovals: "bypass",
-    networkRetryWindow: "1h",
-    resumeInterrupted: "ask",
-    confirmTerminateOnClose: true,
-    defaults: {},
-    mcpServers: {},
-    mcpRegistryUrl: "",
-    skills: {},
-    memory: {
-      providers: {},
-    },
-    plugins: {
-      marketplaces: [],
-      entries: {},
-    },
-    automations: {
-      autoStartService: false,
-      keepAliveInBackground: true,
-      keepRemoteDaemonAlive: true,
-      preventSleep: "ac",
-      misfirePolicy: "runOnce",
-      autoCleanWorktrees: true,
-      maxDirtyWorktrees: 5,
-    },
-    swarm: { machines: {}, memberModels: {} },
-  },
+  agents: DEFAULT_AGENT_SETTINGS,
   mcpServer: {
     enabled: false,
     runWithoutConfirmation: false,
@@ -471,12 +423,15 @@ function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm
   const machines: Record<string, SwarmMachineSettings> = {};
   for (const [name, raw] of Object.entries(obj(a.machines))) {
     const m = obj(raw);
+    const remoteRepoPath =
+      typeof m.remoteRepoPath === "string" && m.remoteRepoPath.trim() ? m.remoteRepoPath.trim() : undefined;
     machines[name] = {
       enabled: bool(m.enabled, name === "local"),
       parallel: num(m.parallel, 4, { min: 1, max: 32 }, true),
       ...(Array.isArray(m.excludedAgents)
         ? { excludedAgents: m.excludedAgents.filter((x): x is string => typeof x === "string") }
         : {}),
+      ...(remoteRepoPath ? { remoteRepoPath } : {}),
     };
   }
   const memberModels: Record<string, string> = {};
