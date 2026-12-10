@@ -2570,6 +2570,9 @@
   padding: 2px var(--space-2);
   font-size: var(--fs-small);
 }
+.activityStrip + .background {
+  margin-block-start: calc(-1 * var(--space-1));
+}
 .activityStripMain {
   display: flex;
   flex: 1 1 auto;
