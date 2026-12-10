@@ -513,7 +513,10 @@ function ProtectedBranchesRow() {
   );
 }
 
-/** Saved git HTTPS credentials (Settings › Git › Passwords): list and forget. */
+/** Key prefix of a saved SSH private key passphrase (`ide-ssh::git_creds::SSH_KEY`). */
+const SSH_KEY = "ssh-key:";
+
+/** Saved git HTTPS credentials and SSH key passphrases (Settings › Git › Passwords): list and forget. */
 function GitCredentialsRow() {
   const [hosts, setHosts] = useState<string[]>([]);
   useEffect(() => {
@@ -529,7 +532,7 @@ function GitCredentialsRow() {
       <Row
         label="Passwords"
         hint={
-          'Credentials the IDE answers git\'s HTTPS prompts with. Saved after a successful fetch / pull / push when "Remember for this host" was checked.'
+          'Credentials the IDE answers git\'s HTTPS prompts and SSH key passphrase prompts with. Saved after a successful fetch / pull / push when "Remember for this host" or "Save passphrase" was checked.'
         }
       >
         <span className={styles.empty}>
@@ -542,7 +545,7 @@ function GitCredentialsRow() {
       label="Passwords"
       stacked
       hint={
-        "Credentials the IDE answers git's HTTPS prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically."
+        "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically."
       }
     >
       <div className={styles.tableBox}>
@@ -550,7 +553,15 @@ function GitCredentialsRow() {
           <tbody>
             {hosts.map((h) => (
               <tr key={h}>
-                <td className={styles.mono}>{h}</td>
+                <td>
+                  {h.startsWith(SSH_KEY) ? (
+                    <>
+                      <T>SSH Key Passphrase</T> <span className={styles.mono}>{h.slice(SSH_KEY.length)}</span>
+                    </>
+                  ) : (
+                    <span className={styles.mono}>{h}</span>
+                  )}
+                </td>
                 <td style={{ width: 90 }}>
                   <Button size="small" onClick={() => void forget(h)}>
                     <T>Forget</T>
