@@ -745,29 +745,37 @@ pub fn script_dependencies(text: &str, properties: &BTreeMap<String, String>) ->
             let after = rest[i + key.len()..].trim_start().strip_prefix([':', '='])?;
             literals(after).into_iter().next()
         };
-        let coordinate = match (map_value("group"), map_value("name"), map_value("version")) {
-            (Some(g), Some(a), Some(v)) => Some((g, a, v)),
-            _ => lits.first().and_then(|l| {
-                let l = l.split('@').next().unwrap_or(l);
-                let mut parts = l.split(':');
-                Some((parts.next()?.to_owned(), parts.next()?.to_owned(), parts.next()?.to_owned()))
-            }),
-        }
-        .or_else(|| {
-            // `compile libraries.exampleCommon`: the whole statement references an entry of
-            // an `ext` map from an applied script (a shared libraries.gradle). The entry
-            // holds the full coordinate, its versions interpolated from the sibling entries.
-            let name = rest.trim_start();
-            if name.is_empty() || name.contains([' ', '\t', '(', '"', '\'']) || !name.contains('.') {
-                return None;
-            }
-            let value =
-                properties.get(name).or_else(|| name.rsplit('.').next().and_then(|last| properties.get(last)))?;
-            let value = interpolate(&value, properties);
-            let mut parts = value.split('@').next().unwrap_or(&value).split(':');
+        let split = |l: &str| {
+            let l = l.split('@').next().unwrap_or(l);
+            let mut parts = l.split(':');
             Some((parts.next()?.to_owned(), parts.next()?.to_owned(), parts.next()?.to_owned()))
-        });
-        if let Some((g, a, v)) = coordinate {
+        };
+        let coordinates: Vec<(String, String, String)> =
+            match (map_value("group"), map_value("name"), map_value("version")) {
+                (Some(g), Some(a), Some(v)) => vec![(g, a, v)],
+                _ => match lits.first() {
+                    Some(l) => split(l).into_iter().collect(),
+                    None => {
+                        // `compile libraries.exampleCommon`: the whole statement references an
+                        // entry of an `ext` map from an applied script (a shared libraries.gradle).
+                        // The entry holds the full coordinate, or one per line for a list entry,
+                        // its versions interpolated from the sibling entries.
+                        let name = rest.trim_start();
+                        let value = (!name.is_empty() && !name.contains([' ', '\t', '(']) && name.contains('.'))
+                            .then(|| {
+                                properties
+                                    .get(name)
+                                    .or_else(|| name.rsplit('.').next().and_then(|last| properties.get(last)))
+                            })
+                            .flatten();
+                        value
+                            .map(|value| interpolate(value, properties))
+                            .map(|value| value.lines().filter_map(split).collect())
+                            .unwrap_or_default()
+                    }
+                },
+            };
+        for (g, a, v) in coordinates {
             let v = interpolate(&v, properties);
             let plain = |s: &str| {
                 !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
@@ -1073,7 +1081,7 @@ fn assigned_map(text: &str) -> Option<Vec<(String, String)>> {
     while let Some((index, c)) = chars.next() {
         match c {
             '"' | '\'' => {
-                while let Some((_, skipped)) = chars.next() {
+                for (_, skipped) in chars.by_ref() {
                     if skipped == c {
                         break;
                     }
@@ -1093,15 +1101,50 @@ fn assigned_map(text: &str) -> Option<Vec<(String, String)>> {
     }
     let inner = &inner[..end?];
     let mut out = Vec::new();
-    for statement in statements(inner) {
+    for statement in map_entries(inner) {
         let (name, rest) = identifier(statement.trim_start());
         if name.is_empty() {
             continue;
         }
-        let Some(value) = literals(rest).into_iter().next() else { continue };
+        // A list entry (`poi : ["g:a:v", "g:b:v"]`) adds each of its coordinates, one per line.
+        let value = if rest.trim_start().strip_prefix(':').is_some_and(|v| v.trim_start().starts_with('[')) {
+            literals(rest).join("\n")
+        } else {
+            let Some(value) = literals(rest).into_iter().next() else { continue };
+            value
+        };
+        if value.is_empty() {
+            continue;
+        }
         out.push((name.to_owned(), value));
     }
     Some(out)
+}
+
+/// The entries of a map literal's body: split at the commas outside strings and nested
+/// `[…]`, `(…)` and `{…}`, so a list or a closure stays in its entry across lines.
+fn map_entries(inner: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut depth, mut index) = (0, 0usize, 0);
+    while index < inner.len() {
+        let c = inner[index..].chars().next().unwrap();
+        match c {
+            '"' | '\'' => {
+                index += literal(&inner[index..]).map_or(inner.len() - index, |(_, used)| used);
+                continue;
+            }
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&inner[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+        index += c.len_utf8();
+    }
+    out.push(&inner[start..]);
+    out
 }
 
 /// The quoted string at the start of `s`, and how many bytes it spans.
@@ -1584,6 +1627,7 @@ dependencies {
                 ("com.example".into(), "example-common".into(), "1.0.30-SNAPSHOT".into()),
                 ("org.springframework".into(), "spring-web".into(), "2.0.8.RELEASE".into()),
                 ("org.example".into(), "easypoi-base".into(), "2.0.8.RELEASE".into()),
+                ("org.example".into(), "easypoi-web".into(), "2.0.8.RELEASE".into()),
                 ("com.example".into(), "internal-flextable".into(), "0.2.8-SNAPSHOT".into()),
                 ("org.apache.commons".into(), "commons-collections4".into(), "4.1".into())
             ]
