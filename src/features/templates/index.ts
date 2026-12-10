@@ -26,6 +26,7 @@ import { SaveFileTemplateDialogHost, openSaveFileTemplateDialog } from "./files/
 import { defaultDirectory } from "./files/create";
 import { fileTemplates, useFileTemplates, watchTemplateProject } from "./files/store";
 import type { FileTemplate } from "./files/model";
+import { templateIcon } from "./files/icon";
 import { syncTemplatesFromStorage } from "./sync";
 import { tagAtCaret, updateTag } from "./emmet/editor";
 import { loadEmmet } from "./emmet/model";
@@ -88,7 +89,7 @@ function newFileAction(t: FileTemplate): Action {
     id: `templates.new.${t.id}`,
     title: t.id === "file" ? "New Empty File…" : tx`New ${txPart(t.name)}…`,
     category: "File",
-    icon: t.icon,
+    icon: templateIcon(t),
     when: "projectOpen",
     keywords: [
       ...new Set(["new", "create", "template", t.extension, ...t.kinds.map((k) => k.extension), t.defaultName]),
@@ -139,7 +140,7 @@ function registerNewMenuGroups(): () => void {
             action: `templates.new.${t.id}`,
             arg: arg(ctx),
             label: t.name,
-            icon: t.icon,
+            icon: templateIcon(t),
           }));
       },
     }),
