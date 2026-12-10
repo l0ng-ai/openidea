@@ -27,17 +27,27 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
   },
 }));
 
-const { implementationsLens, implementationsLabel } = await import("./implementationLens");
+const { implementationsLens } = await import("./implementationLens");
 const { useLspPopup } = await import("./popupStore");
 const { useProject } = await import("@/platform/project");
 const { noteOtherChanges } = await import("@/editor/navigation/implementationGutter");
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
 
-const ctx = { doc: 7, path: "/p/a.rs", language: "rust", uiMode: "Rust", readOnly: false };
+const ctx = { doc: 7, path: "/p/A.java", language: "java", uiMode: "Java", readOnly: false };
 const views: EditorView[] = [];
 const ok = <T>(data: T) => ({ status: "ok" as const, data });
 
-const DOC = ["interface Foo {}", "abstract class Bar {}", "final class Baz {}", "class Qux extends Bar {}"].join("\n");
+const DOC = [
+  "interface Foo {}",
+  "abstract class Bar {}",
+  "final class Baz {}",
+  "class Qux extends Bar {}",
+  "abstract class Base {",
+  "  void run() {}",
+  "  abstract void go();",
+  "  final void stop() {}",
+  "}",
+].join("\n");
 
 const item = (name: string, kind: OutlineItem["kind"], line: number, col: number): OutlineItem => {
   const range = { start: { line, col: 0 }, end: { line, col: DOC.split("\n")[line]!.length } };
@@ -56,6 +66,11 @@ const outline: OutlineItem[] = [
   item("Bar", "class", 1, 15),
   item("Baz", "class", 2, 12),
   item("Qux", "class", 3, 6),
+  {
+    ...item("Base", "class", 4, 15),
+    range: { start: { line: 4, col: 0 }, end: { line: 8, col: 1 } },
+    children: [item("run", "method", 5, 7), item("go", "method", 6, 16), item("stop", "method", 7, 13)],
+  },
 ];
 
 const loc = (path: string, line: number): Location => ({
@@ -79,7 +94,7 @@ const settle = () => vi.advanceTimersByTimeAsync(1200);
 const titles = (view: EditorView) =>
   view.state
     .facet(codeLenses)
-    .filter((l) => l.kind === "implementations")
+    .filter((l) => l.kind === "inheritors")
     .map((l) => l.title);
 
 async function flush() {
@@ -105,7 +120,7 @@ beforeEach(() => {
       ),
     );
   useProject.setState({
-    settings: { editor: { inlay: { codeVision: true, codeVisionImplementations: true } } } as never,
+    settings: { editor: { inlay: { codeVision: true, codeVisionInheritors: true } } } as never,
   });
 });
 
@@ -116,20 +131,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("implementationsLabel", () => {
-  it("sings plurals", () => {
-    expect(implementationsLabel(1)).toBe("1 implementation");
-    expect(implementationsLabel(3)).toBe("3 implementations");
-  });
-});
-
 describe("implementationsLens", () => {
-  it("shows counts above interfaces and abstract classes only", async () => {
+  it("counts the inheritors of every extensible class and the overriders of its methods, worded as IntelliJ IDEA's", async () => {
     const view = editor();
     await settle();
-    expect(titles(view)).toEqual(["2 implementations", "1 implementation"]);
-    const lenses = view.state.facet(codeLenses).filter((l) => l.kind === "implementations");
-    expect(lenses.every((l) => l.tooltip?.includes("Foo") || l.tooltip?.includes("Bar"))).toBe(true);
+    // Foo (interface): implementations. Bar, Qux, Base (classes, abstract or not): inheritors. Baz is final.
+    // run(): overrides; go() (abstract): implementations; stop() is final.
+    expect(titles(view)).toEqual([
+      "2 implementations",
+      "1 inheritor",
+      "1 inheritor",
+      "1 inheritor",
+      "1 override",
+      "1 implementation",
+    ]);
   });
 
   it("shows no lens without implementations", async () => {
@@ -145,18 +160,25 @@ describe("implementationsLens", () => {
         editor: {
           showGutterIcons: false,
           gutterIconsDisabled: ["inheritors"],
-          inlay: { codeVision: true, codeVisionImplementations: true },
+          inlay: { codeVision: true, codeVisionInheritors: true },
         },
       } as never,
     });
     const view = editor();
     await settle();
-    expect(titles(view)).toEqual(["2 implementations", "1 implementation"]);
+    expect(titles(view)).toEqual([
+      "2 implementations",
+      "1 inheritor",
+      "1 inheritor",
+      "1 inheritor",
+      "1 override",
+      "1 implementation",
+    ]);
   });
 
-  it("hides the lens when the Code Vision implementations setting is off", async () => {
+  it("hides the lens when the Code Vision Inheritors setting is off", async () => {
     useProject.setState({
-      settings: { editor: { inlay: { codeVision: true, codeVisionImplementations: false } } } as never,
+      settings: { editor: { inlay: { codeVision: true, codeVisionInheritors: false } } } as never,
     });
     const view = editor();
     await settle();
@@ -173,13 +195,10 @@ describe("implementationsLens", () => {
     expect(ipc.lspImplementations.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("opens the popup with every implementation on click, one result included", async () => {
-    ipc.lspImplementations.mockImplementation(async (_req: number, _doc: number, positions: []) =>
-      ok(positions.map((p: { line: number }) => (p.line === 0 ? [loc("/p/one.rs", 0)] : []))),
-    );
+  it("opens the gutter marker's chooser on click", async () => {
     const view = editor();
     await settle();
-    const lens = view.state.facet(codeLenses).find((l) => l.kind === "implementations");
+    const lens = view.state.facet(codeLenses).find((l) => l.kind === "inheritors");
     expect(lens).toBeDefined();
     const target = document.createElement("button");
     vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
@@ -199,8 +218,7 @@ describe("implementationsLens", () => {
     expect(popup?.kind).toBe("list");
     if (popup?.kind === "list") {
       expect(popup.title).toContain("Choose Implementation");
-      expect(popup.items).toHaveLength(1);
-      expect(popup.items[0]!.location).toEqual({ path: "/p/one.rs", line: 0 });
+      expect(popup.items.map((i) => i.location?.path)).toEqual(["/p/one.rs", "/p/two.rs"]);
     }
   });
 });

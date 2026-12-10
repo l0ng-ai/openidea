@@ -1075,6 +1075,7 @@ const INLAY_HINTS = editorPage({
     "code vision",
     "code lens",
     "usages",
+    "inheritors",
     "implementations",
     "code author",
     "parameter hints",
@@ -1116,8 +1117,8 @@ const INLAY_HINTS = editorPage({
             },
             {
               t: "check",
-              key: `${P}.inlay.codeVisionImplementations`,
-              label: "Implementations",
+              key: `${P}.inlay.codeVisionInheritors`,
+              label: "Inheritors",
             },
             {
               t: "check",

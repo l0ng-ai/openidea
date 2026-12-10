@@ -7,18 +7,17 @@ import {
   markerBatches,
   markerDeps,
   markersOf,
+  openMarkerTargets,
   outlinedMarkers,
   watchChanges,
   type DocMarkers,
 } from "@/editor/navigation/implementationGutter";
-import { candidateKey, type LineMarker, type MarkerCandidate, type MarkerGroup } from "@/editor/navigation/lineMarkers";
+import { candidateKey, type MarkerCandidate, type MarkerGroup } from "@/editor/navigation/lineMarkers";
 import { featureBackoff, onLspRefresh, onServerSettled } from "./availability";
 import { docOf, debounce, isUnavailable } from "./lsp";
 import { inForeground, onForeground } from "./foreground";
-import { chooserTitle, locationItems, pinToFind } from "./navigation";
-import { openPopup } from "./popupStore";
 import { posToOffset } from "./positions";
-import { commands, isCancelled, nextRequestId, onIdeEvent, type RequestId } from "@/platform/ipc";
+import { commands, isCancelled, nextRequestId, onIdeEvent, type DocId, type RequestId } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
@@ -27,27 +26,22 @@ const DEBOUNCE_MS = 500;
 const INHERITOR_GROUPS: ReadonlySet<MarkerGroup> = new Set<MarkerGroup>(["inheritors"]);
 const implementationsBackoff = featureBackoff();
 
-export function implementationsLabel(n: number): string {
-  return n === 1 ? tx("1 implementation") : tx`${n} implementations`;
+/**
+ * The Inheritors hint of a declaration with `n` of them, worded as IntelliJ IDEA's: an interface
+ * has implementations and other classes inheritors; an abstract method (or an interface method
+ * without a default body) has implementations and other methods overrides.
+ */
+export function inheritorsLabel(c: MarkerCandidate, n: number): string {
+  if (c.method ? c.abstract : c.interface) return n === 1 ? tx("1 implementation") : tx`${n} implementations`;
+  if (c.method) return n === 1 ? tx("1 override") : tx`${n} overrides`;
+  return n === 1 ? tx("1 inheritor") : tx`${n} inheritors`;
 }
 
-async function openImplementations(marker: LineMarker, e: MouseEvent) {
-  const el = e.currentTarget instanceof Element ? e.currentTarget : null;
-  const rect = el?.getBoundingClientRect();
-  const anchor = rect ? { x: rect.left, y: rect.bottom + 2 } : { x: e.clientX, y: e.clientY };
-  openPopup({
-    kind: "list",
-    anchor,
-    title: chooserTitle("implementation", marker.name, marker.targets.length),
-    items: await locationItems(marker.targets, true),
-    pin: pinToFind(marker.name, marker.targets),
-  });
-}
+const inheritorsEnabled = () => editorPrefs().inlay.codeVision && editorPrefs().inlay.codeVisionInheritors;
 
-const implementationsEnabled = () => editorPrefs().inlay.codeVision && editorPrefs().inlay.codeVisionImplementations;
-
-export function implementationTypes(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
-  return candidates.filter((c) => !c.method && c.abstract && c.inheritable);
+/** Declarations that can have inheritors: extensible types and the methods they can override. */
+export function inheritorCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
+  return candidates.filter((c) => c.inheritable && !c.implicit);
 }
 
 const setLenses = StateEffect.define<CodeLens[]>();
@@ -71,18 +65,27 @@ function sameLenses(a: readonly CodeLens[], b: readonly CodeLens[]) {
   return a.length === b.length && a.every((l, i) => l.pos === b[i]!.pos && l.title === b[i]!.title);
 }
 
-function lensesOf(text: Text, types: readonly MarkerCandidate[], entry: DocMarkers): CodeLens[] {
+function lensesOf(text: Text, types: readonly MarkerCandidate[], entry: DocMarkers, doc: DocId): CodeLens[] {
   const lenses: CodeLens[] = [];
   for (const c of types) {
     const marker = entry.cache.entries.get(candidateKey(c))?.inheritors;
     if (!marker || !marker.targets.length) continue;
     lenses.push({
       pos: posToOffset(text, { line: c.line, col: c.col }),
-      title: implementationsLabel(marker.targets.length),
-      tooltip: tx`Show implementations of ${marker.name}`,
-      order: 10,
-      kind: "implementations",
-      run: (_view, e) => void openImplementations(marker, e),
+      title: inheritorsLabel(c, marker.targets.length),
+      tooltip: marker.tooltip,
+      // After usages (10), before the author (20).
+      order: 15,
+      kind: "inheritors",
+      // The same chooser as the gutter marker's.
+      run: (_view, e) => {
+        const rect = e.currentTarget instanceof Element ? e.currentTarget.getBoundingClientRect() : null;
+        void openMarkerTargets(
+          [marker],
+          rect ? { x: rect.left, y: rect.bottom + 2 } : { x: e.clientX, y: e.clientY },
+          doc,
+        );
+      },
     });
   }
   return lenses;
@@ -152,8 +155,8 @@ class ImplementationsLensPlugin {
     }
     const gen = ++this.generation;
     this.cancelRequest();
-    if (!implementationsEnabled() || implementationsBackoff.active(ctx.doc)) {
-      if (!implementationsEnabled() && view.state.field(lensField).length) view.dispatch({ effects: setLenses.of([]) });
+    if (!inheritorsEnabled() || implementationsBackoff.active(ctx.doc)) {
+      if (!inheritorsEnabled() && view.state.field(lensField).length) view.dispatch({ effects: setLenses.of([]) });
       return;
     }
     const text = view.state.doc;
@@ -162,11 +165,11 @@ class ImplementationsLensPlugin {
     try {
       const { candidates, items } = await outlinedMarkers(ctx, text, entry, stale);
       if (stale()) return;
-      const types = implementationTypes(candidates);
+      const types = inheritorCandidates(candidates);
       const { from, to } = view.viewport;
       const [first, last] = [text.lineAt(from).number - 1, text.lineAt(to).number - 1];
       const batches = markerBatches(types, first, last);
-      if (!batches.length) this.show(text, types, entry);
+      if (!batches.length) this.show(text, types, entry, ctx.doc);
       for (const batch of batches) {
         const request = (this.request = nextRequestId());
         // oxlint-disable-next-line no-await-in-loop -- batches are ordered; cancellation, staleness and UI updates follow each
@@ -179,7 +182,7 @@ class ImplementationsLensPlugin {
         );
         if (this.request === request) this.request = null;
         if (stale()) return;
-        this.show(text, types, entry);
+        this.show(text, types, entry, ctx.doc);
         if ((this.skipped = !view.dom.isConnected)) return;
       }
     } catch (e) {
@@ -188,8 +191,8 @@ class ImplementationsLensPlugin {
     }
   }
 
-  private show(text: Text, types: readonly MarkerCandidate[], entry: DocMarkers) {
-    const lenses = lensesOf(text, types, entry);
+  private show(text: Text, types: readonly MarkerCandidate[], entry: DocMarkers, doc: DocId) {
+    const lenses = lensesOf(text, types, entry, doc);
     if (!sameLenses(this.view.state.field(lensField), lenses)) this.view.dispatch({ effects: setLenses.of(lenses) });
   }
 

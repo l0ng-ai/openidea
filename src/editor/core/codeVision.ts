@@ -6,7 +6,7 @@ import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
 
-type CodeVisionKey = "codeVision" | "codeVisionUsages" | "codeVisionAuthor" | "codeVisionImplementations";
+type CodeVisionKey = "codeVision" | "codeVisionUsages" | "codeVisionAuthor" | "codeVisionInheritors";
 
 export async function setCodeVisionSetting(key: CodeVisionKey, on: boolean): Promise<void> {
   try {
@@ -34,13 +34,8 @@ export function codeVisionMenuItems(kind: string | undefined): MenuItem[] {
       ? [{ label: "Hide Usages", run: () => void setCodeVisionSetting("codeVisionUsages", false) }]
       : kind === "author"
         ? [{ label: "Hide Code Author", run: () => void setCodeVisionSetting("codeVisionAuthor", false) }]
-        : kind === "implementations"
-          ? [
-              {
-                label: "Hide Implementations",
-                run: () => void setCodeVisionSetting("codeVisionImplementations", false),
-              },
-            ]
+        : kind === "inheritors"
+          ? [{ label: "Hide Inheritors", run: () => void setCodeVisionSetting("codeVisionInheritors", false) }]
           : [];
   return [
     ...own,
