@@ -210,11 +210,14 @@ pub enum DiffLineSide {
     Right,
 }
 
-/// The two files of a command-line diff (`openidea diff a.txt b.txt`), both sides editable.
+/// The files of a command-line diff (`openidea diff a.txt b.txt [base.txt]`), both sides editable;
+/// with `base`, left and right are compared against it in three panes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DiffFilesLaunch {
     pub left: ide_core::IpcPath,
     pub right: ide_core::IpcPath,
+    #[serde(default)]
+    pub base: Option<ide_core::IpcPath>,
 }
 
 /// A caret position for a file opened from the command line: 0-based line and column.
@@ -1001,8 +1004,12 @@ pub fn cli_path(args: &[String], cwd: &Path) -> Option<PathBuf> {
 pub fn cli_launch(args: &[String], cwd: &Path) -> IdeResult<Option<Launch>> {
     if let Some(paths) = cli::diff_paths(args, cwd) {
         return Ok(match paths.as_slice() {
-            [left, right, ..] => Some(Launch {
-                diff: Some(Box::new(DiffFilesLaunch { left: left.clone().into(), right: right.clone().into() })),
+            [left, right, rest @ ..] => Some(Launch {
+                diff: Some(Box::new(DiffFilesLaunch {
+                    left: left.clone().into(),
+                    right: right.clone().into(),
+                    base: rest.first().cloned().map(Into::into),
+                })),
                 ..Default::default()
             }),
             [one] => {
@@ -3566,14 +3573,27 @@ mod tests {
             let launch = cli_launch(&s(&args), cwd).unwrap().unwrap();
             assert_eq!(
                 launch.diff,
-                Some(Box::new(DiffFilesLaunch { left: "/work/a.txt".into(), right: "/work/b.txt".into() }))
+                Some(Box::new(DiffFilesLaunch { left: "/work/a.txt".into(), right: "/work/b.txt".into(), base: None }))
             );
             assert!(launch.files.is_empty());
         }
         let launch = cli_launch(&s(&["openidea", "diff", "/abs/my a.txt", "my b.txt"]), cwd).unwrap().unwrap();
         assert_eq!(
             launch.diff,
-            Some(Box::new(DiffFilesLaunch { left: "/abs/my a.txt".into(), right: "/work/my b.txt".into() }))
+            Some(Box::new(DiffFilesLaunch {
+                left: "/abs/my a.txt".into(),
+                right: "/work/my b.txt".into(),
+                base: None
+            }))
+        );
+        let launch = cli_launch(&s(&["openidea", "diff", "a.txt", "b.txt", "base.txt"]), cwd).unwrap().unwrap();
+        assert_eq!(
+            launch.diff,
+            Some(Box::new(DiffFilesLaunch {
+                left: "/work/a.txt".into(),
+                right: "/work/b.txt".into(),
+                base: Some("/work/base.txt".into()),
+            }))
         );
         let launch = cli_launch(&s(&["openidea", "diff", "a.txt", "--line=3"]), cwd).unwrap().unwrap();
         assert_eq!(launch.files, [ide_core::IpcPath::from("/work/a.txt")]);
@@ -3615,7 +3635,7 @@ mod tests {
     #[test]
     fn diff_and_file_requests_keep_each_others_pending_data() {
         let state = WindowsState::default();
-        let diff = DiffFilesLaunch { left: "/a.txt".into(), right: "/b.txt".into() };
+        let diff = DiffFilesLaunch { left: "/a.txt".into(), right: "/b.txt".into(), base: None };
         let position = FilePosition { path: "/project/a.cs".into(), line: 8, column: 2 };
         for diff_first in [true, false] {
             state.set_launch("main", path_launch_of(Some(p("/project")), vec![]));
@@ -4025,7 +4045,7 @@ mod tests {
             path_launch_of(Some(p("/project")), vec![p("/project/a.cs")]),
             path_launch_of(None, vec![p("/loose/a.cs")]),
             Launch {
-                diff: Some(Box::new(DiffFilesLaunch { left: "/a.txt".into(), right: "/b.txt".into() })),
+                diff: Some(Box::new(DiffFilesLaunch { left: "/a.txt".into(), right: "/b.txt".into(), base: None })),
                 ..Default::default()
             },
             Launch {
