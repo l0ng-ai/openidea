@@ -3,6 +3,7 @@ import { deferred } from "@/test/deferred";
 import { renderMarkdown } from "./render";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { hasMermaid, renderMermaidIn, resetMermaidForTests } from "./mermaid";
+import { findMatchesInNode } from "./highlight";
 
 const m = vi.hoisted(() => ({
   loads: 0,
@@ -223,6 +224,20 @@ describe("mermaid in the markdown preview", () => {
     for (const svg of drawings) expect(svg.querySelector("style")).not.toBeNull();
     expect(document.body.querySelectorAll("style")).toHaveLength(0);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  });
+
+  it("lets Find in Preview match the labels of a drawing", async () => {
+    const root = preview(SEQ);
+    await renderMermaidIn(root).done;
+    const [match, ...rest] = findMatchesInNode(root, {
+      search: "sequenceDiagram",
+      caseSensitive: false,
+      wholeWord: false,
+      regexp: false,
+    });
+    expect(rest).toHaveLength(0);
+    expect(match!.startContainer.parentElement?.localName).toBe("text");
+    expect(match!.startContainer.getRootNode()).toBe(root.querySelector(".mermaid-drawing")!.shadowRoot);
   });
 
   it("renders repeated diagrams with math labels once in the same pass", async () => {
