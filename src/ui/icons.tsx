@@ -353,6 +353,7 @@ const ICONS = {
   "chevron-up": "general/chevronUp",
   "chevron-left": "general/chevronLeft",
   close: "general/close",
+  "message-close": "windows/closeActive",
   "project-tab-close": "general/windowClose",
   "project-tab-close-hovered": "general/windowCloseHovered",
   plus: "general/add",

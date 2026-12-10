@@ -16411,9 +16411,9 @@ export type PromoteAgentMemoryInput = {
 
 /**
  *  What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
- *  `ui.input-multiline`, `ui.confirm`).
+ *  `ui.input-multiline`, `ui.confirm`, `ui.message`).
  */
-export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean; anchor: PickAnchor | null } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
+export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean; anchor: PickAnchor | null } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "message"; level: NotificationLevel; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
 /**
  *  The host's own question under `net:ask` (never plugin-initiated): the
  *  plugin reached an HTTPS host its manifest does not list.

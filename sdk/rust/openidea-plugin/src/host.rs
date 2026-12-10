@@ -286,6 +286,15 @@ mod imp {
         wit::ui::confirm(title, body).map_err(error)
     }
 
+    pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), Error> {
+        let kind = match kind {
+            NotificationLevel::Info => wit::types::NotificationLevel::Info,
+            NotificationLevel::Warning => wit::types::NotificationLevel::Warning,
+            NotificationLevel::Error => wit::types::NotificationLevel::Error,
+        };
+        wit::ui::message(kind, title, body).map_err(error)
+    }
+
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         wit::views::reveal(view).map_err(error)
     }
@@ -2603,6 +2612,13 @@ pub fn input_multiline(prompt: &str, value: Option<&str>) -> Result<Option<Strin
 /// Same rules as [`pick`].
 pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
     imp::confirm(title, body)
+}
+
+/// Shows an info, warning or error dialog with an OK button (API 1.23).
+/// OK or Escape completes successfully; cancelling the request or closing its
+/// window returns an error. Same window and budget rules as [`pick`]. Needs no capability.
+pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), Error> {
+    imp::message(kind, title, body)
 }
 
 /// Brings one of the plugin's declared views to the front in the window the

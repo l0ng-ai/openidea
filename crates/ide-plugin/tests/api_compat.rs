@@ -44,6 +44,7 @@ fn components() -> Vec<PathBuf> {
         repo().join("crates/ide-plugin/tests/fixtures/run-anything/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/watch-paths/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/web-tabs/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/message/dist/plugin.wasm"),
     ];
     // Full plugins built with the SDK, not just one feature each.
     for name in ["ai-completion", "checkstyle", "csv-editor", "key-promoter", "solidity"] {

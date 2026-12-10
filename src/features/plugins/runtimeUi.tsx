@@ -67,7 +67,7 @@ import {
 } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { openRevisionComparison } from "@/workbench/gitActions";
-import { confirm } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
@@ -665,6 +665,19 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
       return (await confirm({ title: prompt.title, message: prompt.message, ok: tx("OK"), signal, verbatim: true }))
         ? []
         : null;
+    case "message": {
+      const result = await ask({
+        title: prompt.title,
+        body: prompt.message,
+        presentation: "message",
+        icon: prompt.level,
+        cancel: false,
+        buttons: [{ id: "ok", label: tx("OK"), primary: true }],
+        signal,
+        verbatim: true,
+      });
+      return result.button === "ok" ? [] : null;
+    }
     case "netPermission":
       // The host's own question: answered before this (`answerPrompt`).
       return null;
