@@ -238,7 +238,7 @@ export function treeRoots(
   const projectEntry = (path: string): ProjectViewRootEntry => {
     const project = model.projects.find((p) => p.path === path);
     // As in Rider: the files MSBuild includes, not the project file or `.idea`; files linked from
-    // outside the folder (a shared stylecop.json) after Dependencies.
+    // outside the folder (a shared stylecop.json) among them by name.
     const linked = (project?.linkedItems ?? []).map(({ path: file, link }) => ({
       label: link.slice(link.lastIndexOf("/") + 1),
       icon: fileIconName(basename(file), file),

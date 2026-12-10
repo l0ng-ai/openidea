@@ -637,6 +637,32 @@ describe("solution project folders with Dependencies, bin/obj exclusion, and Sel
     initProjectTree(null);
   });
 
+  it("sorts a linked file among the project's files by name, as Rider does", async () => {
+    unregister();
+    unregister = registerProjectViewRoot({
+      id: "dotnetProject:/p/src/App/App.csproj",
+      label: "App",
+      icon: "project-dotnet",
+      path: "/p/src/App",
+      menuPath: "/p/src/App/App.csproj",
+      beforeProject: true,
+      excludeNames: ["bin", "obj"],
+      children: [deps, { label: "stylecop.json", icon: "json", path: "/p/stylecop.json", file: true }],
+    });
+    await loadDir("/p");
+    await loadDir("/p/src");
+    await loadDir("/p/src/App");
+    const model = currentModel();
+    const app = model.roots.find((r) => r.label === "App")!;
+    expect(model.children.get(app.key)!.map((k) => k.label)).toEqual([
+      "Dependencies",
+      "Models",
+      "App.csproj",
+      "Program.cs",
+      "stylecop.json",
+    ]);
+  });
+
   it("defers loading until expanded, then shows Dependencies first and omits bin and obj", async () => {
     const initial = currentModel();
     const sln = initial.roots[0]!;

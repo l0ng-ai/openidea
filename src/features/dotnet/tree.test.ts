@@ -326,7 +326,7 @@ describe("the .NET solution tree", () => {
     expect(alone.children).toBeUndefined();
   });
 
-  it("lists only a project's items, its linked files after Dependencies, as Rider does", async () => {
+  it("lists only a project's items and its linked files, as Rider does", async () => {
     indexed(["/repo/App.csproj"]);
     vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
       projects: [

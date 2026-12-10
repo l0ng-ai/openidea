@@ -165,6 +165,20 @@ export function sortEntries(
   });
 }
 
+/**
+ * `files` placed among a listed folder's `nodes` by name, after its folders when they come first.
+ * Another sort keeps them after the listing, which has no name order to join.
+ */
+function sortedAmong(nodes: readonly ProjectNode[], files: readonly ProjectNode[], opts: TreeOptions): ProjectNode[] {
+  if (opts.sortBy !== "name") return [...nodes, ...files];
+  const out = [...nodes];
+  for (const file of files) {
+    const at = out.findIndex((n) => (!opts.foldersFirst || !n.dir) && compareNames(n.label, file.label) > 0);
+    out.splice(at >= 0 ? at : out.length, 0, file);
+  }
+  return out;
+}
+
 /** Visible, sorted entries of a loaded folder. */
 export function visibleEntries(listing: readonly FileEntry[], opts: TreeOptions): FileEntry[] {
   const filtered = listing.filter((e) => isVisible(e, opts));
@@ -560,13 +574,20 @@ export function withExtraRoots(
           rekey(k),
           v.map((n) => nodes.get(n.key) ?? n),
         );
-      // Prepend leading virtual children (e.g. a .NET project's Dependencies) only once the folder
-      // listing is loaded, so an unloaded folder still triggers `loadDir` on expand and in `visibleInfo`.
+      // Add virtual children (e.g. a .NET project's Dependencies) only once the folder listing is
+      // loaded, so an unloaded folder still triggers `loadDir` on expand and in `visibleInfo`.
       if (extra.children?.length && out.children.has(rootNode.key)) {
-        const leading = extra.children
-          .map((child) => add(child, rootNode.key, ro, before))
-          .filter((n): n is ProjectNode => !!n);
-        if (leading.length) out.children.set(rootNode.key, [...leading, ...out.children.get(rootNode.key)!]);
+        const added = extra.children
+          .map((child) => [child, add(child, rootNode.key, ro, before)] as const)
+          .filter((pair): pair is readonly [ExtraRoot, ProjectNode] => !!pair[1]);
+        const leading = added.filter(([child]) => !child.file).map(([, node]) => node);
+        // File leaves (a linked stylecop.json) sort among the listed files, as Rider shows them.
+        const listed = sortedAmong(
+          out.children.get(rootNode.key)!,
+          added.filter(([child]) => child.file).map(([, node]) => node),
+          opts,
+        );
+        if (added.length) out.children.set(rootNode.key, [...leading, ...listed]);
       }
       const rootDepth = path.split("/").length;
       for (const [p, k] of sub.keyOfPath) {
