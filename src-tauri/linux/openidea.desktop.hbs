@@ -1,3 +1,4 @@
+# Based on Tauri's template: https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.0/crates/tauri-bundler/src/bundle/linux/freedesktop/main.desktop
 [Desktop Entry]
 Categories={{categories}}
 {{#if comment}}
@@ -16,4 +17,5 @@ Actions=new-window;
 
 [Desktop Action new-window]
 Name=New Window
+Name[zh]=新建窗口
 Exec={{exec}} --new-window
