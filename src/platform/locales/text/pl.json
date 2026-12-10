@@ -5459,7 +5459,7 @@
   "Usage access filters": "Filtry dostępu użycia",
   "Show read accesses": "Pokaż odczyty",
   "Show write accesses": "Pokaż zapisy",
-  "No usages match the access filters": "Brak użyć pasujących do filtrów dostępu",
+  "No usages match the filters": "Brak użyć pasujących do filtrów",
   "On 'Update' action": "Przy akcji 'Aktualizuj'",
   "Show chooser": "Pokaż okno wyboru",
   "On frame deactivation": "Przy utracie fokusu przez okno",

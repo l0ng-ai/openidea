@@ -5574,7 +5574,7 @@
   "Usage access filters": "사용 위치 액세스 필터",
   "Show read accesses": "읽기 액세스 표시",
   "Show write accesses": "쓰기 액세스 표시",
-  "No usages match the access filters": "액세스 필터와 일치하는 사용 위치가 없습니다",
+  "No usages match the filters": "필터와 일치하는 사용 위치가 없습니다",
   "On 'Update' action": "'업데이트' 액션 시",
   "Show chooser": "선택기 표시",
   "On frame deactivation": "프레임 비활성화 시",

@@ -5508,7 +5508,7 @@
   "Usage access filters": "Filtros de acceso de uso",
   "Show read accesses": "Mostrar accesos de lectura",
   "Show write accesses": "Mostrar accesos de escritura",
-  "No usages match the access filters": "Ningún uso coincide con los filtros de acceso",
+  "No usages match the filters": "Ningún uso coincide con los filtros",
   "On 'Update' action": "Al realizar la acción 'Actualizar'",
   "Show chooser": "Mostrar selector",
   "On frame deactivation": "Al desactivar la ventana",

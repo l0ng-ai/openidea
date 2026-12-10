@@ -5394,7 +5394,7 @@
   "Usage access filters": "Filtres d'accès des utilisations",
   "Show read accesses": "Afficher les accès en lecture",
   "Show write accesses": "Afficher les accès en écriture",
-  "No usages match the access filters": "Aucune utilisation ne correspond aux filtres d'accès",
+  "No usages match the filters": "Aucune utilisation ne correspond aux filtres",
   "On 'Update' action": "À l'action « Mettre à jour »",
   "Show chooser": "Afficher le sélecteur",
   "On frame deactivation": "À la désactivation de la fenêtre",

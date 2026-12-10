@@ -8095,7 +8095,7 @@
   "Usage access filters": "Kullanım erişimi filtreleri",
   "Show read accesses": "Okuma erişimlerini göster",
   "Show write accesses": "Yazma erişimlerini göster",
-  "No usages match the access filters": "Erişim filtreleriyle eşleşen kullanım yok",
+  "No usages match the filters": "Filtrelerle eşleşen kullanım yok",
   "On 'Update' action": "“Güncelle” eyleminde",
   "Show chooser": "Seçiciyi göster",
   "On frame deactivation": "Çerçeve devre dışı kaldığında",
