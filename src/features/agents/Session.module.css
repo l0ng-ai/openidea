@@ -231,8 +231,8 @@
 .conversationRow[data-near] {
   will-change: transform;
 }
-/* The stream's other children (the working indicator, the empty states, the turn rail) never
-   are `data-near`, so they keep their layer: the stream's scrolled contents stay empty. */
+/* The stream's other children (the working indicator, the empty states, the spinner) never are
+   `data-near`, so they keep their layer: the stream's scrolled contents stay empty. */
 .stream > :not(.conversationRow) {
   will-change: transform;
 }

@@ -39,8 +39,13 @@ describe("revealRowsAt", () => {
 });
 
 /** The declarations of the rule whose selector is exactly `selector` in the session stylesheet. */
-function rule(css: string, selector: string): string | undefined {
-  return css.match(new RegExp(`(?:^|\\n)${selector.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`))?.[1];
+function rule(css: string, selector: string): string {
+  const declarations = css.match(
+    new RegExp(`(?:^|\\n)${selector.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`),
+  )?.[1];
+  // A renamed selector fails by name; an `undefined` here would make every assertion on it throw.
+  if (declarations === undefined) throw new Error(`No rule with the selector \`${selector}\` in Session.module.css`);
+  return declarations;
 }
 
 describe("session row layers", () => {
@@ -57,7 +62,7 @@ describe("session row layers", () => {
   });
 
   it("keeps the stream's other children on their own layer", () => {
-    // The working indicator, the empty states and the turn rail are not conversation rows and
+    // The working indicator, the empty states and the spinner are not conversation rows and
     // never become `data-near`: without a layer they paint into the stream's layer again.
     expect(rule(css, ".stream > :not(.conversationRow)")).toMatch(/will-change:\s*transform\s*;/);
   });

@@ -224,7 +224,11 @@ function useOffscreenRows(
       doc.removeEventListener("visibilitychange", onVisibilityChange);
       rows.disconnect();
       near?.disconnect();
-      for (const row of watched) row.removeAttribute("data-near");
+      // Every row, watched or marked by the fallback below: a mark the observer never set is one
+      // it never clears.
+      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}[data-near]`)) {
+        row.removeAttribute("data-near");
+      }
       authors.disconnect();
       resize.disconnect();
     };
