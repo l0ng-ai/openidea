@@ -44,6 +44,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentPrompt: backend.prompt,
     agentUnqueue: backend.unqueue,
     agentSendQueuedNow: backend.sendQueued,
+    fsProbe: async () => ({ status: "ok", data: null }),
     agentSubscribe: async () => ({ status: "ok", data: [] }),
     agentProviders: async () => ({ status: "ok", data: [provider] }),
     agentRefreshModels: async (id: string) => ({
@@ -397,6 +398,19 @@ describe("queued message actions", () => {
     return within(screen.getByLabelText("Queued messages"));
   }
 
+  it("labels an attachment-only message as queued", () => {
+    const queued = {
+      id: "image-only",
+      prompt: { text: "[Image #1]", files: [], images: [{ ...image("queued.png"), inlineNumber: 1 }] },
+    };
+    useAgents.setState({ tasks: new Map([["A", { ...task("A"), status: "running", queue: [queued] }]]) });
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+    const queue = within(screen.getByLabelText("Queued messages"));
+    expect(queue.getByText("Queued")).toBeInTheDocument();
+    expect(queue.queryByText("[Image #1]")).not.toBeInTheDocument();
+    expect(queue.getByRole("button", { name: "Edit" })).toBeEnabled();
+  });
+
   it("locks only the pending row and leaves the draft alone when another turn takes it", async () => {
     const response = deferred();
     backend.unqueue.mockReturnValue(response.promise);
@@ -439,34 +453,40 @@ describe("queued message actions", () => {
   });
 
   it("restores a preserved draft after sending an edited queued message and supports Alt+Up", async () => {
-    const withFiles = {
+    const withAttachments = {
       id: "second",
-      prompt: { text: "second queued", files: ["/project-a/a.ts"], images: [] },
+      prompt: {
+        text: "[Image #1] @a.ts:2-4 second queued @teammate",
+        files: ["/project-a/a.ts"],
+        images: [{ ...image("queued.png"), inlineNumber: 1 }],
+      },
     };
     useAgents.setState({
-      tasks: new Map([["A", { ...task("A"), queue: [item("first"), withFiles] }]]),
+      tasks: new Map([["A", { ...task("A"), queue: [item("first"), withAttachments] }]]),
     });
     updateComposer("A", { text: "in progress draft" });
     render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
 
-    expect(screen.getByLabelText("1 attachment")).toBeInTheDocument();
-    backend.unqueue.mockResolvedValueOnce(ok(withFiles));
-    backend.prompt.mockResolvedValueOnce(ok(null));
     const queue = within(screen.getByLabelText("Queued messages"));
+    expect(queue.getByText("second queued @teammate")).toHaveAttribute("title", "second queued @teammate");
+    expect(queue.queryByLabelText("2 attachments")).not.toBeInTheDocument();
+    backend.unqueue.mockResolvedValueOnce(ok(withAttachments));
+    backend.prompt.mockResolvedValueOnce(ok(null));
     fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[1]!);
-    await waitFor(() => expect(composerDraft("A").text).toBe("second queued"));
+    await waitFor(() => expect(composerDraft("A").text).toBe(withAttachments.prompt.text));
 
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(composerDraft("A").text).toBe("in progress draft"));
+    expect(backend.prompt).toHaveBeenLastCalledWith("A", withAttachments.prompt, false);
 
     // Alt+Up at the start of an empty composer edits the most recently queued item.
     act(() => updateComposer("A", emptyDraft()));
-    backend.unqueue.mockResolvedValueOnce(ok(withFiles));
+    backend.unqueue.mockResolvedValueOnce(ok(withAttachments));
     const box = screen.getByRole("textbox", { name: "Message" });
     fireEvent.keyDown(box, { key: "ArrowUp", altKey: true });
     await waitFor(() => expect(backend.unqueue).toHaveBeenCalledTimes(2));
     expect(backend.unqueue).toHaveBeenLastCalledWith("A", "second");
-    await waitFor(() => expect(composerDraft("A").text).toBe("second queued"));
+    await waitFor(() => expect(composerDraft("A").text).toBe(withAttachments.prompt.text));
   });
 
   it("re-queues a prior edited item when opening a second queued item and avoids executing on idle cancel", async () => {

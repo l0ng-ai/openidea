@@ -12895,8 +12895,6 @@
   "Editing queued message": "正在编辑队列中的消息",
   "Draft preserved": "已保留原草稿",
   "Couldn't restore the queued message": "无法恢复队列中的消息",
-  "1 attachment": "1 个附件",
-  "{attachmentCount} attachments": "{attachmentCount} 个附件",
   "Stash Draft": "暂存草稿",
   "Stashed Prompts": "已暂存的提示词",
   "Stashed Prompts ({length})": "已暂存的提示词（{length}）",
