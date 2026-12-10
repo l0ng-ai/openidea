@@ -705,7 +705,8 @@ export function IndentStatus() {
   const tabs = tx`Tab (${tabSize})`;
   const widths = [...new Set(insertSpaces ? [2, 4, 8, tabSize] : [2, 4, 8])].sort((a, b) => a - b);
   const label = insertSpaces ? spaces(tabSize) : tabs;
-  const set = (indent: { tabSize: number; insertSpaces: boolean }) => editorController().manager.setIndent(indent);
+  const set = (indent: { tabSize: number; insertSpaces: boolean }) =>
+    editorController().manager.setIndent(meta.path, indent);
   const choice = (id: string, text: string, indent: { tabSize: number; insertSpaces: boolean }) => ({
     id,
     label: text,
