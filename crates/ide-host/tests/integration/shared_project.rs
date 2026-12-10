@@ -8,6 +8,7 @@ use ide_host::{Host, HostConfig, ops};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 const DESKTOP: &str = "main";
