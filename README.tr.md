@@ -72,6 +72,10 @@ bak. Eklenti API'si hâlâ önizleme aşamasında.
 ## Topluluk
 
 - [Discord](https://discord.gg/AsZqMgxZm): sorular, geri bildirim ve sürüm haberleri.
+- QQ grubu (grup numarası `959996167`), katılmak için kodu okut:
+
+  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ grubu QR kodu" width="200">
+
 - WeChat grubu, katılmak için kodu okut:
 
   <img src=".github/assets/wechat-group-6.png" alt="WeChat grubu QR kodu" width="200">

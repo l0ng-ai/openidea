@@ -263,8 +263,19 @@ function caretToStatementEnd(view: EditorView): void {
   const head = view.state.selection.main.head;
   const line = view.state.doc.lineAt(head);
   const rest = view.state.doc.sliceString(head, line.to);
-  const semicolon = rest.indexOf(";");
-  const to = semicolon >= 0 ? head + semicolon + 1 : line.to;
+  let quote = "";
+  let to = line.to;
+  for (let i = 0; i < rest.length; i++) {
+    const c = rest[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === ";") {
+      to = head + i + 1;
+      break;
+    }
+  }
   view.dispatch({ selection: EditorSelection.cursor(to), scrollIntoView: true });
 }
 

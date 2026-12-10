@@ -112,6 +112,23 @@ describe("in-place rename", () => {
     // The first statement's semicolon is at 11; the caret lands right after it.
     expect(view.state.selection.main.head).toBe(12);
   });
+
+  it("skips semicolons inside string literals when moving past the statement", () => {
+    const doc = 'let foo = f(";"); foo;';
+    const view = new EditorView({ state: EditorState.create({ doc, extensions: [inplaceRenameExtension()] }) });
+    views.push(view);
+    startInplaceRename(view, {
+      primary: { from: 4, to: 7 },
+      others: [{ from: 18, to: 21 }],
+      hint: "",
+      caretAfterCommit: true,
+      commit: vi.fn(),
+      dialog: vi.fn(),
+    });
+    type(view, 4, 7, "bar");
+    endInplaceRename(view, "commit");
+    expect(view.state.selection.main.head).toBe(view.state.doc.toString().indexOf("); ") + 2);
+  });
 });
 
 describe("in-place rename edits elsewhere", () => {

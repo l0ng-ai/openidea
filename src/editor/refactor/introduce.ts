@@ -421,10 +421,9 @@ async function variableContext(
   const root = useProject.getState().project?.root ?? null;
   if (ctx.language === "java") {
     const level = await javaLanguageLevel(ctx.path, root).catch(() => null);
-    const constructed = javaConstructedType(text);
-    const literal = literalType("java", expr.kind, text);
-    const type = literal ?? constructed ?? (await javaHoverType(p, expr, text));
     if (level !== null && level >= 10) return { javaVar: true };
+    const type =
+      literalType("java", expr.kind, text) ?? javaConstructedType(text) ?? (await javaHoverType(p, expr, text));
     return { type };
   }
   if (ctx.language === "c") {
