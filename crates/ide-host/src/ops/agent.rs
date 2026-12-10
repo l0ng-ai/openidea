@@ -15,8 +15,9 @@ use ide_agent::{
     CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
     McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
-    NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
-    SessionSchedule, SkillsPolicy,
+    NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
+    SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -3234,6 +3235,221 @@ pub fn agent_swarm_available(host: &Host, window: &str) -> IdeResult<bool> {
     Ok(host.project(window)?.agents.swarm_available())
 }
 
+// ---------------------------------------------------------------------------
+// Agent Observability (Session, Workspace & OTel Export)
+// ---------------------------------------------------------------------------
+
+async fn build_observability_catalog(host: &Host, window: &str) -> ObservabilityCatalog {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (user_mcp, ws_mcp, _) = mcp_maps(host, window);
+    let mcp_servers = listed(host, project.as_ref(), &user_mcp, ws_mcp);
+    let skills_policy = host_skills_policy(host, project.as_deref());
+    let mem_policy = host_memory_policy(host, project.as_deref());
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let home = host.home_dir();
+    let secrets = host.agent_secrets.clone();
+
+    let ide_mcp_enabled = project
+        .as_ref()
+        .map(|p| p.settings.effective().mcp_server.enabled)
+        .unwrap_or_else(|| host.global_settings.effective().mcp_server.enabled);
+    let ide_mcp_tool_count = crate::mcp::list_tools_for_window(host, window).len() as u32;
+
+    let ide_wasm_plugins = match host.plugin_host() {
+        Some(plugin_host) => {
+            let root = project.as_ref().map(|p| p.root.as_path());
+            let mut tools_by_plugin: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            if let Some(root) = root {
+                for (pid, _tool_short, meta) in plugin_host.mcp_tools(root) {
+                    tools_by_plugin.entry(pid).or_default().push(meta.name);
+                }
+            }
+            plugin_host
+                .list(root)
+                .plugins
+                .into_iter()
+                .filter_map(|p| {
+                    let mcp_tools = tools_by_plugin.remove(&p.id).unwrap_or_default();
+                    (p.enabled || !mcp_tools.is_empty()).then_some(ide_agent::IdeWasmPluginInfo {
+                        id: p.id,
+                        name: p.name,
+                        enabled: p.enabled,
+                        mcp_tools,
+                    })
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+
+    let (skills, memories, agent_plugins) = blocking_value(move || {
+        let discovered_plugins = ide_agent::plugins::discover_plugins(&plug_policy.workspace_roots, home.as_deref());
+        let plugin_states = ide_agent::plugins::resolve_plugins(discovered_plugins, &plug_policy, Some(&*secrets));
+        let projected_memories = ide_agent::plugins::projected_memory_entries(&plugin_states);
+        let skills = resolve_skills_with_host_plugins(&skills_policy, &plug_policy, home.as_deref(), Some(&*secrets));
+        let mem_entries = ide_agent::memory::discover_memories_with_plugins(
+            &mem_policy.workspace_roots,
+            home.as_deref(),
+            projected_memories,
+        );
+        let memories = ide_agent::memory::resolve_catalog(mem_entries, None, &mem_policy, home.as_deref());
+        let agent_plugins = AgentPluginCatalog {
+            plugins: plugin_states,
+            marketplaces: Vec::new(),
+            projected_skills: 0,
+            projected_mcp_servers: 0,
+            projected_rules: 0,
+        };
+        (skills, memories, agent_plugins)
+    })
+    .await
+    .unwrap_or_default();
+
+    ObservabilityCatalog {
+        mcp_servers,
+        skills,
+        memories,
+        agent_plugins,
+        ide_wasm_plugins,
+        ide_mcp_enabled,
+        ide_mcp_tool_count,
+    }
+}
+
+/// Returns the per-session / per-turn / per-subagent observability report for `task`.
+#[command(trust = always)]
+pub async fn agent_session_observability(
+    host: &Host,
+    window: &str,
+    task: String,
+    scope: ObservabilityScope,
+) -> IdeResult<SessionObservabilityReport> {
+    let project = host.project(window)?;
+    let snapshot = project.agents.task_observability_snapshot(&task)?;
+    let store_dir = project.agents.store_dir();
+    let persist_index = project.settings.effective().agents.observability.enabled;
+    let catalog = build_observability_catalog(host, window).await;
+    blocking_value(move || {
+        let report = ide_agent::build_session_report(&snapshot, &catalog, scope.clone());
+        if persist_index && matches!(scope, ObservabilityScope::Session) {
+            ide_agent::append_index_record(&store_dir, &snapshot.task, &report);
+        }
+        report
+    })
+    .await
+}
+
+/// Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
+/// Reliability & Latency Hotspots, and Unified Plugin Impact).
+#[command(trust = always)]
+pub async fn agent_workspace_observability(
+    host: &Host,
+    window: &str,
+    filter: WorkspaceObservabilityFilter,
+) -> IdeResult<WorkspaceObservabilityReport> {
+    let project = host.project(window)?;
+    let obs_settings = project.settings.effective().agents.observability;
+    let snapshots = project.agents.all_task_observability_snapshots();
+    let catalog = build_observability_catalog(host, window).await;
+    let mut effective_filter = filter;
+    if effective_filter.dead_weight_min_sessions.is_none() {
+        effective_filter.dead_weight_min_sessions = Some(obs_settings.dead_weight_min_sessions.max(1));
+    }
+    let otlp_configured = !obs_settings.otlp_endpoint.trim().is_empty();
+    let otlp_auto_export = obs_settings.otlp_auto_export;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+    blocking_value(move || {
+        ide_agent::build_workspace_report(
+            &snapshots,
+            &catalog,
+            &effective_filter,
+            now_ms,
+            otlp_configured,
+            otlp_auto_export,
+        )
+    })
+    .await
+}
+
+/// Exports OpenTelemetry GenAI (`gen_ai.*`) OTLP/JSON traces for one task (or all workspace tasks),
+/// optionally pushing the payload to the configured `agents.observability.otlpEndpoint`.
+#[command(trust = always)]
+pub async fn agent_observability_export_otel(
+    host: &Host,
+    window: &str,
+    task: Option<String>,
+    push_otlp: bool,
+) -> IdeResult<OtelExportResult> {
+    let project = host.project(window)?;
+    let obs_settings = project.settings.effective().agents.observability;
+    let snapshots = match task {
+        Some(id) => vec![project.agents.task_observability_snapshot(&id)?],
+        None => project.agents.all_task_observability_snapshots(),
+    };
+    let catalog = build_observability_catalog(host, window).await;
+    let (json, span_count) = blocking_value(move || {
+        let reports: Vec<SessionObservabilityReport> = snapshots
+            .iter()
+            .map(|snap| ide_agent::build_session_report(snap, &catalog, ObservabilityScope::Session))
+            .collect();
+        ide_agent::export_otel_trace_json(&reports)
+    })
+    .await?;
+
+    let mut pushed_to_otlp = false;
+    let mut otlp_status = None;
+    let mut otlp_error = None;
+    if push_otlp {
+        let endpoint = obs_settings.otlp_endpoint.trim().to_owned();
+        if endpoint.is_empty() {
+            otlp_error = Some("No OTLP endpoint configured in Settings › Agents › Observability".into());
+        } else {
+            let proxy = ide_core::proxy_settings::proxy();
+            match push_otlp_traces(&endpoint, &obs_settings.otlp_headers, &json, &proxy).await {
+                Ok(status) => {
+                    pushed_to_otlp = (200..300).contains(&status);
+                    otlp_status = Some(status);
+                    if !pushed_to_otlp {
+                        otlp_error = Some(format!("OTLP endpoint returned HTTP {status}"));
+                    }
+                }
+                Err(err) => {
+                    otlp_error = Some(err);
+                }
+            }
+        }
+    }
+
+    Ok(OtelExportResult { json, span_count, pushed_to_otlp, otlp_status, otlp_error })
+}
+
+async fn push_otlp_traces(
+    endpoint: &str,
+    extra_headers: &std::collections::BTreeMap<String, String>,
+    payload: &str,
+    proxy: &ide_core::proxy_settings::ProxySettings,
+) -> Result<u16, String> {
+    let client = ide_http::client::build(proxy).map_err(|e| e.message)?;
+    let mut req = client
+        .post(endpoint)
+        .timeout(std::time::Duration::from_secs(15))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload.to_owned());
+    for (k, v) in extra_headers {
+        if let (Ok(name), Ok(val)) = (
+            reqwest::header::HeaderName::from_bytes(k.trim().as_bytes()),
+            reqwest::header::HeaderValue::from_str(v.trim()),
+        ) {
+            req = req.header(name, val);
+        }
+    }
+    let resp = req.send().await.map_err(|e| ide_http::client::describe(&e.without_url()))?;
+    Ok(resp.status().as_u16())
+}
+
 ide_command::domain!(
     agent:
     agent_accept_changes,
@@ -3298,6 +3514,7 @@ ide_command::domain!(
     agent_memory_promote,
     agent_memory_reset_provider,
     agent_memory_set_auto,
+    agent_observability_export_otel,
     agent_plugins_add_marketplace,
     agent_plugins_browse_marketplace,
     agent_plugins_install,
@@ -3323,6 +3540,7 @@ ide_command::domain!(
     agent_rollback,
     agent_rollback_changes,
     agent_send_queued_now,
+    agent_session_observability,
     agent_session_schedule_create,
     agent_session_schedule_delete,
     agent_session_schedule_run_now,
@@ -3357,4 +3575,5 @@ ide_command::domain!(
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,
+    agent_workspace_observability,
 );

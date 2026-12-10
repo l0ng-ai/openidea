@@ -74,6 +74,7 @@ export function useAgentsHeaderMenu(): MenuItem[] {
           { kind: "separator" },
         ] satisfies MenuItem[])),
     { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+    { kind: "action", action: "agents.openObservability", label: "Observability…", icon: "toolwindow-profiler" },
     {
       kind: "item",
       id: "automated-runs-filter",

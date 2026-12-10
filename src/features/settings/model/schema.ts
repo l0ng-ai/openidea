@@ -422,6 +422,22 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
   };
 }
 
+function agentObservabilitySettings(v: unknown): Required<Required<AgentSettings>["observability"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.observability;
+  const otlpHeaders: Record<string, string> = {};
+  for (const [k, raw] of Object.entries(obj(a.otlpHeaders))) {
+    if (k.trim() && typeof raw === "string") otlpHeaders[k.trim()] = raw;
+  }
+  return {
+    enabled: bool(a.enabled, d.enabled ?? true),
+    deadWeightMinSessions: num(a.deadWeightMinSessions, d.deadWeightMinSessions ?? 3, { min: 1, max: 50 }, true),
+    otlpEndpoint: typeof a.otlpEndpoint === "string" ? a.otlpEndpoint.trim() : (d.otlpEndpoint ?? ""),
+    otlpHeaders,
+    otlpAutoExport: bool(a.otlpAutoExport, d.otlpAutoExport ?? false),
+  };
+}
+
 function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm"]> {
   const a = obj(v);
   const machines: Record<string, SwarmMachineSettings> = {};
@@ -633,6 +649,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       plugins: agentPluginSettings(agents.plugins),
       automations: agentAutomationSettings(agents.automations),
       swarm: agentSwarmSettings(agents.swarm),
+      observability: agentObservabilitySettings(agents.observability),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

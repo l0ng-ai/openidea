@@ -196,6 +196,10 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentSwarmSettings)]
     pub swarm: AgentSwarmSettings,
+    /// Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`).
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentObservabilitySettings)]
+    pub observability: AgentObservabilitySettings,
 }
 
 impl Default for AgentSettings {
@@ -236,6 +240,36 @@ impl Default for AgentSettings {
             plugins: AgentPluginSettings::default(),
             automations: AgentAutomationSettings::default(),
             swarm: AgentSwarmSettings::default(),
+            observability: AgentObservabilitySettings::default(),
+        }
+    }
+}
+
+/// Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
+/// and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentObservabilitySettings {
+    /// Persist compact local per-task summaries for cross-task workspace analytics.
+    pub enabled: bool,
+    /// Minimum attached sessions with 0 invocations before an asset appears in the Dead-Weight Report.
+    pub dead_weight_min_sessions: u32,
+    /// Opt-in OTLP/HTTP JSON traces endpoint (e.g. `http://127.0.0.1:4318/v1/traces`); empty = local only.
+    pub otlp_endpoint: String,
+    /// Optional non-secret HTTP headers sent with OTLP trace export requests.
+    pub otlp_headers: BTreeMap<String, String>,
+    /// Automatically push finished task turns to `otlp_endpoint` when configured.
+    pub otlp_auto_export: bool,
+}
+
+impl Default for AgentObservabilitySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dead_weight_min_sessions: 3,
+            otlp_endpoint: String::new(),
+            otlp_headers: BTreeMap::new(),
+            otlp_auto_export: false,
         }
     }
 }

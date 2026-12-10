@@ -1084,6 +1084,22 @@ impl AutomationService {
         None
     }
 
+    /// Routes a server-verified built-in `ide-mcp` invocation record back to the owning task's
+    /// `AgentManager` (project window, headless scheduler, or ChatOnly manager).
+    pub fn record_ide_mcp_invocation(&self, host: &Host, task_id: &str, record: ide_agent::McpInvocationRecord) {
+        for p in host.projects() {
+            if p.agents.record_ide_mcp_invocation(task_id, record.clone()) {
+                return;
+            }
+        }
+        if self.headless_agents.lock().values().any(|mgr| mgr.record_ide_mcp_invocation(task_id, record.clone())) {
+            return;
+        }
+        if let Some(mgr) = self.chat_agents.lock().as_ref() {
+            let _ = mgr.record_ide_mcp_invocation(task_id, record);
+        }
+    }
+
     /// Unattended self-rescheduling invoked by `schedule_next_run` ONLY while `caller` is actively
     /// executing a scheduled turn of an [`AgentAutomation`] whose `allow_agent_schedule` is `true`.
     ///

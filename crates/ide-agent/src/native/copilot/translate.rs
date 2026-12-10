@@ -164,6 +164,7 @@ impl EventTranslator {
                     "title": info.title,
                     "kind": info.kind,
                     "status": "in_progress",
+                    "_meta": { "openidea": { "attribution": copilot_tool_attribution(tool_name, data, args) } },
                 });
                 if info.kind == "execute" {
                     update["rawInput"] = args.clone();
@@ -468,9 +469,72 @@ fn describe_tool(name: &str, args: &Value) -> ToolInfo {
             let url = str_of(args, "url").unwrap_or("URL");
             ("fetch", format!("Fetch {url}"))
         }
+        "skill" => {
+            let skill = str_of(args, "skill").unwrap_or("skill");
+            ("other", format!("Load skill: {skill}"))
+        }
         _ => ("other", str_of(args, "description").unwrap_or(name).to_owned()),
     };
     ToolInfo { kind, title, locations, output: String::new(), diffs }
+}
+
+fn copilot_tool_attribution(name: &str, data: &Value, args: &Value) -> Value {
+    if name == "skill" {
+        let mut attr = json!({
+            "rawName": name,
+            "category": "skill",
+            "confidence": "observed",
+        });
+        if let Some(skill) = str_of(args, "skill").filter(|s| !s.is_empty()) {
+            attr["skillName"] = json!(skill);
+        }
+        return attr;
+    }
+    if let Some(server) = str_of(data, "mcpServerName").or_else(|| str_of(data, "serverName")).filter(|s| !s.is_empty())
+    {
+        let tool = str_of(data, "mcpToolName")
+            .or_else(|| name.strip_prefix(&format!("{server}-")))
+            .or_else(|| name.strip_prefix(&format!("{server}__")))
+            .unwrap_or(name);
+        return json!({
+            "rawName": name,
+            "category": "mcp",
+            "mcpServer": server,
+            "mcpTool": tool,
+            "confidence": "observed",
+        });
+    }
+    if let Some((server, tool)) = name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+        return json!({
+            "rawName": name,
+            "category": "mcp",
+            "mcpServer": server,
+            "mcpTool": tool,
+            "confidence": "observed",
+        });
+    }
+    if let Some(tool) = name.strip_prefix("OpenIDEA-").or_else(|| name.strip_prefix("openidea-")) {
+        return json!({
+            "rawName": name,
+            "category": "mcp",
+            "mcpServer": "openidea",
+            "mcpTool": tool,
+            "confidence": "observed",
+        });
+    }
+    let category = match name {
+        "bash" | "powershell" | "shell" | "view" | "read_file" | "grep" | "glob" | "semantic_search" | "edit"
+        | "create" | "web_fetch" | "web_search" | "sql" | "ask_user" | "read_bash" | "stop_bash" | "list_bash" => {
+            "builtin"
+        }
+        "task" | "read_agent" | "write_agent" | "list_agents" => "subagent",
+        _ => "other",
+    };
+    json!({
+        "rawName": name,
+        "category": category,
+        "confidence": "observed",
+    })
 }
 
 fn extract_tool_result_text(data: &Value) -> Option<String> {

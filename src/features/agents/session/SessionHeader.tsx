@@ -13,6 +13,8 @@ import { editorService, notifications } from "@/workbench/contributions";
 import clsx from "clsx";
 import { AgentBranchPicker } from "../AgentBranchPicker";
 import { attemptDisplayLabel, collectBatchTasks } from "../compareModel";
+import obsStyles from "../Observability.module.css";
+import { summarizeEntriesUsage } from "../observabilityModel";
 import styles from "../Session.module.css";
 import { SessionAssets } from "../SessionAssets";
 import { formatSentAt } from "../conversation";
@@ -25,6 +27,8 @@ export function SessionHeader({
   entries,
   entriesRevision,
   head,
+  usageOpen = false,
+  onToggleUsage,
   onFocusComposer,
 }: {
   task: AgentTask;
@@ -32,8 +36,15 @@ export function SessionHeader({
   /** Bumped when `entries` was grown in place. */
   entriesRevision: number;
   head: string | null;
+  usageOpen?: boolean;
+  onToggleUsage?: () => void;
   onFocusComposer: () => void;
 }) {
+  const usageSummary = useMemo(
+    () => summarizeEntriesUsage(entries),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `entriesRevision` marks in-place appends
+    [entries, entriesRevision],
+  );
   const tx = useTx();
   const icon = useAgents((s) => agentIcon(task.provider, s.providers));
   const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
@@ -197,6 +208,23 @@ export function SessionHeader({
           placement="bottom-end"
           onFocusComposer={onFocusComposer}
         />
+        {onToggleUsage && (
+          <button
+            type="button"
+            className={clsx(obsStyles.usagePill, usageOpen && obsStyles.usagePillActive)}
+            aria-pressed={usageOpen}
+            aria-label={tx("Show Agent Session Usage")}
+            title={tx("Inspect MCP, tool, skill, memory, and plugin usage for this session")}
+            data-testid="session-usage-toggle"
+            onClick={onToggleUsage}
+          >
+            <Icon name="toolwindow-profiler" size={12} />
+            <span>
+              <T>Usage</T>
+            </span>
+            {usageSummary.totalCalls > 0 && <span className={obsStyles.usagePillCount}>{usageSummary.totalCalls}</span>}
+          </button>
+        )}
         {hasTaskTerminal(task, projectRoot) && (
           <IconButton
             size="small"

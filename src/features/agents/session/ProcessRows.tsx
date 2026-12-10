@@ -1,7 +1,9 @@
 import { useTx } from "@/platform/i18n";
-import { Icon } from "@/ui";
+import { Icon, T } from "@/ui";
 import clsx from "clsx";
 import { memo } from "react";
+import obsStyles from "../Observability.module.css";
+import { summarizeProcessEntries } from "../observabilityModel";
 import styles from "../Session.module.css";
 import { formatDuration } from "../conversation";
 import { runDuration, summarizeWork, workParts, type WorkSummary } from "../timeline";
@@ -32,6 +34,10 @@ interface ProcessRunProps {
   thinking: ReadonlyMap<number, number> | null;
   /** Latest plan step progress within this turn, when a plan exists. */
   planSteps?: { done: number; total: number } | null;
+  /** 1-based turn index owning this process run. */
+  turnIndex?: number;
+  /** Opens the Level 1 Session Usage Inspector scoped to this turn. */
+  onInspectTurn?: (turn: number) => void;
   onDiagramDrawn: () => void;
 }
 
@@ -45,6 +51,8 @@ const sameRun = samePropsExcept<ProcessRunProps>({
   busy: () => true,
   lastIndex: (a, b) => holdsLive(a) === holdsLive(b),
   planSteps: (a, b) => a.planSteps?.done === b.planSteps?.done && a.planSteps?.total === b.planSteps?.total,
+  turnIndex: (a, b) => a.turnIndex === b.turnIndex,
+  onInspectTurn: () => true,
   thinking: (a, b) =>
     a.row.entries.every(
       ({ index, entry }) => entry.type !== "thought" || a.thinking?.get(index) === b.thinking?.get(index),
@@ -59,6 +67,8 @@ export const ProcessRun = memo(function ProcessRun({
   busy,
   thinking,
   planSteps,
+  turnIndex = 1,
+  onInspectTurn,
   onDiagramDrawn,
 }: ProcessRunProps) {
   const tx = useTx();
@@ -67,6 +77,7 @@ export const ProcessRun = memo(function ProcessRun({
   );
   const rawEntries = row.entries.map(({ entry }) => entry);
   const work = summarizeWork(rawEntries);
+  const attrSummary = summarizeProcessEntries(rawEntries, turnIndex);
   const elapsed = runDuration(rawEntries);
   const { added, removed } = work;
   const working = busy && row.entries.some(({ index }) => index === lastIndex);
@@ -86,6 +97,8 @@ export const ProcessRun = memo(function ProcessRun({
       ? tx("Worked {duration}").replace("{duration}", formatDuration(elapsed))
       : null;
   const summaryLabel = durationLabel ? `${durationLabel} · ${parts.join(" · ")}` : parts.join(" · ");
+  const hasTelemetryChips =
+    attrSummary.mcpCalls > 0 || attrSummary.skills.length > 0 || attrSummary.memoryOps > 0 || attrSummary.failures > 0;
   return (
     <Fold
       id={`run:${row.index}`}
@@ -104,8 +117,43 @@ export const ProcessRun = memo(function ProcessRun({
                 .replace("{total}", String(planSteps.total))}
             </span>
           )}
+          {hasTelemetryChips && (
+            <span className={obsStyles.processMetaChips}>
+              {attrSummary.mcpCalls > 0 && (
+                <span className={clsx(obsStyles.chip, obsStyles.chipAccent)}>
+                  {attrSummary.mcpServers.length === 1
+                    ? `${attrSummary.mcpServers[0]} ×${attrSummary.mcpCalls}`
+                    : `MCP ×${attrSummary.mcpCalls}`}
+                </span>
+              )}
+              {attrSummary.skills.slice(0, 2).map((sk) => (
+                <span key={sk} className={clsx(obsStyles.chip, obsStyles.chipObserved)}>
+                  skill: {sk}
+                </span>
+              ))}
+              {attrSummary.memoryOps > 0 && <span className={obsStyles.chip}>{attrSummary.memoryOps} mem</span>}
+              {attrSummary.failures > 0 && (
+                <span className={clsx(obsStyles.chip, obsStyles.chipError)}>{attrSummary.failures} fail</span>
+              )}
+            </span>
+          )}
           {added > 0 && <span className={styles.added}>+{added}</span>}
           {removed > 0 && <span className={styles.removed}>−{removed}</span>}
+          {!working && onInspectTurn && tools.length > 0 && (
+            <button
+              type="button"
+              className={obsStyles.processTraceBtn}
+              title={tx("Inspect turn trace and tool attribution")}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onInspectTurn(turnIndex);
+              }}
+            >
+              <Icon name="toolwindow-profiler" size={10} />
+              <T>Trace</T>
+            </button>
+          )}
           {current && <span className={clsx(styles.processCurrent, styles.shimmer)}>{current}</span>}
         </summary>
       }

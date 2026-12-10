@@ -206,6 +206,11 @@ impl Conversation {
         self.subagents.retain(|_| keep.next().unwrap_or(true));
     }
 
+    /// Records permission wait latency onto the matching tool call in `session`.
+    pub fn record_permission_wait(&mut self, session: &Session, tool_call_id: &str, wait_ms: u32) -> Option<usize> {
+        self.timeline_mut(session)?.record_permission_wait(tool_call_id, wait_ms)
+    }
+
     /// Settles what an ended turn of the task left open. Subagents work on (in the background),
     /// and the requests in `open`, which they asked, stay open.
     pub fn end_turn(&mut self, done: Option<f64>, open: &HashSet<u32>) -> Vec<(Session, usize)> {

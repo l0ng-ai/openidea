@@ -160,6 +160,7 @@ mod tests {
                 steered: false,
                 recovery: None,
                 retry_attempt: None,
+                turn_tokens: None,
             },
             AgentEntry::Agent { text: "Old answer".into() },
         ];

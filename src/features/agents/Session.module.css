@@ -15,6 +15,17 @@
   font-size: var(--agent-fs-ui);
 }
 
+.sessionWithInspector {
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 46%);
+}
+
+@media (max-width: 960px) {
+  .sessionWithInspector {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(260px, 48%);
+  }
+}
+
 .conversation {
   container-type: inline-size;
   display: flex;

@@ -712,6 +712,104 @@ pub struct AgentFormOption {
     pub description: String,
 }
 
+/// High-level semantic category of an agent tool call for observability attribution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentToolCategory {
+    Builtin,
+    Mcp,
+    Skill,
+    Memory,
+    Subagent,
+    #[default]
+    Other,
+}
+
+/// Epistemic confidence of an observability attribution record.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AttributionConfidence {
+    /// Directly observed via protocol metadata, explicit tool name, canonical file op, or IDE MCP server.
+    #[default]
+    Observed,
+    /// Inferred from display title or heuristic matching on a generic ACP adapter.
+    Inferred,
+    /// Injected at session startup (e.g., `AGENTS.md` / `CLAUDE.md`); actual model attention cannot be proven.
+    LoadedOnly,
+}
+
+/// Kind of operation performed on a memory or instruction file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentMemoryOp {
+    Read,
+    Write,
+    List,
+    Reset,
+    Loaded,
+}
+
+/// Ecosystem that owns a plugin contributing tools, skills, or memory entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentPluginEcosystem {
+    AgentBundle,
+    IdeWasm,
+    IdeCore,
+}
+
+/// Reference attributing an MCP tool, skill, or memory file to its originating plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPluginRef {
+    pub ecosystem: AgentPluginEcosystem,
+    pub id: String,
+    pub name: String,
+}
+
+/// Structured provenance attached to an [`AgentEntry::Tool`] call so MCP, tool, skill, memory,
+/// and plugin usage is preserved without reparsing human-readable display titles.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentToolAttribution {
+    pub raw_name: String,
+    pub category: AgentToolCategory,
+    pub mcp_server: Option<String>,
+    pub mcp_tool: Option<String>,
+    pub skill_name: Option<String>,
+    pub memory_entry_id: Option<String>,
+    pub memory_op: Option<AgentMemoryOp>,
+    pub plugin: Option<AgentPluginRef>,
+    pub confidence: AttributionConfidence,
+    /// Time spent blocked awaiting user approval for this call (ms).
+    pub permission_wait_ms: Option<u32>,
+    /// Output payload byte length (context footprint proxy).
+    pub result_bytes: Option<u32>,
+}
+
+/// Authoritative server-side record emitted by OpenIDEA's built-in `ide-mcp` server when an
+/// agent session invokes a built-in IDE tool or IDE WASM plugin MCP tool.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpInvocationRecord {
+    pub tool_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin: Option<AgentPluginRef>,
+    pub started_ms: f64,
+    pub duration_ms: u32,
+    #[serde(default)]
+    pub confirm_wait_ms: u32,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub error: Option<String>,
+    pub result_bytes: u32,
+    /// 1-based turn number active when the server received this invocation (0 if before turn 1).
+    #[serde(default)]
+    pub turn_index: u32,
+}
+
 /// One item of a task's conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -738,6 +836,9 @@ pub enum AgentEntry {
         /// One-based automatic retry number for this continuation.
         #[serde(default)]
         retry_attempt: Option<u32>,
+        /// Token counts reported for the turn this message started, when available.
+        #[serde(default)]
+        turn_tokens: Option<AgentTokens>,
     },
     Agent {
         text: String,
@@ -780,6 +881,9 @@ pub enum AgentEntry {
         /// The purpose the agent supplied for this command.
         #[serde(default)]
         description: Option<String>,
+        /// Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait).
+        #[serde(default)]
+        attribution: Option<Box<AgentToolAttribution>>,
     },
     Plan {
         items: Vec<AgentPlanItem>,

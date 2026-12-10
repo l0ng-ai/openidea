@@ -52,6 +52,13 @@ describe("agent chat settings", () => {
         maxDirtyWorktrees: 5,
       },
       swarm: { machines: {}, memberModels: {}, memberEfforts: {} },
+      observability: {
+        enabled: true,
+        deadWeightMinSessions: 3,
+        otlpEndpoint: "",
+        otlpHeaders: {},
+        otlpAutoExport: false,
+      },
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },

@@ -61,6 +61,7 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
+agent_observability_export_otel              always             project_host bindings async
 agent_plugins_add_marketplace                always             project_host bindings async
 agent_plugins_browse_marketplace             always             project_host bindings async
 agent_plugins_install                        always             project_host bindings async
@@ -86,6 +87,7 @@ agent_resume_task                            trusted            project_host bin
 agent_rollback                               trusted            project_host bindings async
 agent_rollback_changes                       trusted            project_host bindings async
 agent_send_queued_now                        trusted            project_host bindings async
+agent_session_observability                  always             project_host bindings async
 agent_session_schedule_create                trusted            project_host bindings async
 agent_session_schedule_delete                trusted            project_host bindings async
 agent_session_schedule_run_now               trusted            project_host bindings async
@@ -122,6 +124,7 @@ agent_unaccept_changes                       trusted            project_host bin
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync
+agent_workspace_observability                always             project_host bindings async
 analysis_locate_duplicates                   always             project_host bindings async
 android_devices                              trusted            desktop      bindings async
 android_logcat                               trusted            desktop      bindings async

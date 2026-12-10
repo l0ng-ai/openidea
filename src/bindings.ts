@@ -178,6 +178,11 @@ export const commands = {
 	 *  For native-config providers (Hermes), writes the agent's own config file directly.
 	 */
 	agentMemorySetAuto: (scope: McpScope, provider: string, mode: AutoMemoryMode) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_auto", { scope, provider, mode })),
+	/**
+	 *  Exports OpenTelemetry GenAI (`gen_ai.*`) OTLP/JSON traces for one task (or all workspace tasks),
+	 *  optionally pushing the payload to the configured `agents.observability.otlpEndpoint`.
+	 */
+	agentObservabilityExportOtel: (task: string | null, pushOtlp: boolean) => typedError<OtelExportResult_Serialize, IdeError>(__TAURI_INVOKE("agent_observability_export_otel", { task, pushOtlp })),
 	/**  Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`. */
 	agentPluginsAddMarketplace: (scope: McpScope, source: string) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_add_marketplace", { scope, source })),
 	/**  Browses installable plugins inside a marketplace (`owner/repo[#ref]`, GitHub URL, or local directory/manifest). */
@@ -269,6 +274,8 @@ export const commands = {
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
+	/**  Returns the per-session / per-turn / per-subagent observability report for `task`. */
+	agentSessionObservability: (task: string, scope: ObservabilityScope) => typedError<SessionObservabilityReport_Serialize, IdeError>(__TAURI_INVOKE("agent_session_observability", { task, scope })),
 	/**  Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session. */
 	agentSessionScheduleCreate: (input: CreateSessionScheduleInput_Deserialize) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
 	/**  Cancels and deletes an in-session `Send Later` or `/loop` schedule. */
@@ -366,6 +373,11 @@ export const commands = {
 	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued_Serialize, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
 	/**  Stops the events of a window that closed. */
 	agentUnsubscribe: (subscriber: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unsubscribe", { subscriber })),
+	/**
+	 *  Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
+	 *  Reliability & Latency Hotspots, and Unified Plugin Impact).
+	 */
+	agentWorkspaceObservability: (filter: WorkspaceObservabilityFilter_Deserialize) => typedError<WorkspaceObservabilityReport_Serialize, IdeError>(__TAURI_INVOKE("agent_workspace_observability", { filter })),
 	/**  Locate Duplicates over the files of `scope`. */
 	analysisLocateDuplicates: (request: RequestId, scope: SearchScope, options: DuplicateOptions) => typedError<DuplicatesReport, IdeError>(__TAURI_INVOKE("analysis_locate_duplicates", { request, scope, options })),
 	/**  Devices `adb` knows about, online ones first. */
@@ -4009,7 +4021,9 @@ steered?: boolean;
 /**  Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn. */
 recovery?: InterruptionReason | null; 
 /**  One-based automatic retry number for this continuation. */
-retryAttempt?: number | null } | { type: "agent"; text: string } | 
+retryAttempt?: number | null; 
+/**  Token counts reported for the turn this message started, when available. */
+turnTokens?: AgentTokens | null } | { type: "agent"; text: string } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 { type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
@@ -4027,7 +4041,9 @@ startedMs?: number | null; endedMs?: number | null;
 /**  The command an `execute` call runs, from its structured input; `None` when the agent gave none. */
 command?: string | null; 
 /**  The purpose the agent supplied for this command. */
-description?: string | null } | { type: "plan"; items: AgentPlanItem[] } | 
+description?: string | null; 
+/**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
+attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[] } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
 { type: "subagent"; 
 /**  The subagent's session id. */
@@ -4430,6 +4446,9 @@ export type AgentMemoryKind =
 /**  Agent-authored cross-session memory note (`MEMORY.md`, Claude topic files, Codex summaries, Hermes `USER.md`). */
 "autoNote";
 
+/**  Kind of operation performed on a memory or instruction file. */
+export type AgentMemoryOp = "read" | "write" | "list" | "reset" | "loaded";
+
 /**  Which layer decided a provider's effective [`AutoMemoryMode`]. */
 export type AgentMemoryOrigin = "none" | "session" | "workspace" | "user" | 
 /**  Configured directly in the agent's own native config file (e.g. `~/.hermes/config.yaml`). */
@@ -4509,6 +4528,23 @@ export type AgentModelPricing = {
 	multiplier?: number | null,
 	/**  Token pricing keyed by context tier (`"default"`, `"long_context"`). */
 	tiers?: { [key in string]: AgentTokenPricing },
+};
+
+/**
+ *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
+ *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
+ */
+export type AgentObservabilitySettings = {
+	/**  Persist compact local per-task summaries for cross-task workspace analytics. */
+	enabled?: boolean,
+	/**  Minimum attached sessions with 0 invocations before an asset appears in the Dead-Weight Report. */
+	deadWeightMinSessions?: number,
+	/**  Opt-in OTLP/HTTP JSON traces endpoint (e.g. `http://127.0.0.1:4318/v1/traces`); empty = local only. */
+	otlpEndpoint?: string,
+	/**  Optional non-secret HTTP headers sent with OTLP trace export requests. */
+	otlpHeaders?: { [key in string]: string },
+	/**  Automatically push finished task turns to `otlp_endpoint` when configured. */
+	otlpAutoExport?: boolean,
 };
 
 export type AgentPermissionOption = {
@@ -4630,6 +4666,9 @@ export type AgentPluginConfigField_Serialize = {
 	/**  True when a secret is stored in OS Keychain for this field. */
 	hasSecret: boolean,
 };
+
+/**  Ecosystem that owns a plugin contributing tools, skills, or memory entries. */
+export type AgentPluginEcosystem = "agentBundle" | "ideWasm" | "ideCore";
 
 /**
  *  One agent plugin bundle's policy in Settings › Agents › Plugins
@@ -4769,6 +4808,13 @@ export type AgentPluginPreview_Serialize = {
 	scanWarnings: SkillScanWarning[],
 	/**  Per-harness install eligibility and existing installs for this plugin and marketplace. */
 	targets: AgentPluginInstallTarget_Serialize[],
+};
+
+/**  Reference attributing an MCP tool, skill, or memory file to its originating plugin. */
+export type AgentPluginRef = {
+	ecosystem: AgentPluginEcosystem,
+	id: string,
+	name: string,
 };
 
 /**  Agent plugin bundle settings (`[agents.plugins]`). */
@@ -5211,6 +5257,8 @@ export type AgentSettings_Deserialize = {
 	automations?: AgentAutomationSettings_Deserialize,
 	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm?: AgentSwarmSettings_Deserialize,
+	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
+	observability?: AgentObservabilitySettings,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -5306,6 +5354,8 @@ export type AgentSettings_Serialize = {
 	automations: AgentAutomationSettings_Serialize,
 	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm: AgentSwarmSettings_Serialize,
+	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
+	observability: AgentObservabilitySettings,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -5818,6 +5868,29 @@ export type AgentTokens = {
 	output: number,
 };
 
+/**
+ *  Structured provenance attached to an [`AgentEntry::Tool`] call so MCP, tool, skill, memory,
+ *  and plugin usage is preserved without reparsing human-readable display titles.
+ */
+export type AgentToolAttribution = {
+	rawName?: string,
+	category?: AgentToolCategory,
+	mcpServer?: string | null,
+	mcpTool?: string | null,
+	skillName?: string | null,
+	memoryEntryId?: string | null,
+	memoryOp?: AgentMemoryOp | null,
+	plugin?: AgentPluginRef | null,
+	confidence?: AttributionConfidence,
+	/**  Time spent blocked awaiting user approval for this call (ms). */
+	permissionWaitMs?: number | null,
+	/**  Output payload byte length (context footprint proxy). */
+	resultBytes?: number | null,
+};
+
+/**  High-level semantic category of an agent tool call for observability attribution. */
+export type AgentToolCategory = "builtin" | "mcp" | "skill" | "memory" | "subagent" | "other";
+
 export type AgentToolDiff = {
 	path: IpcPath,
 	added: number,
@@ -6159,6 +6232,9 @@ export type AssemblyType = {
 	forwardedTo: string | null,
 };
 
+/**  Three-state accounting status for any attached asset. */
+export type AssetUsageState = "invoked" | "loadedOnly" | "unused";
+
 export type AttachKind = "unity" | "java" | "node" | "python" | "dotnet" | "go" | "native";
 
 export type AttachableProcess = {
@@ -6173,6 +6249,15 @@ export type AttachableProcess = {
 	host: string | null,
 	port: number | null,
 };
+
+/**  Epistemic confidence of an observability attribution record. */
+export type AttributionConfidence = 
+/**  Directly observed via protocol metadata, explicit tool name, canonical file op, or IDE MCP server. */
+"observed" | 
+/**  Inferred from display title or heuristic matching on a generic ACP adapter. */
+"inferred" | 
+/**  Injected at session startup (e.g., `AGENTS.md` / `CLAUDE.md`); actual model attention cannot be proven. */
+"loadedOnly";
 
 /**  Editor › General › Auto Import (LSP code actions). */
 export type AutoImportSettings = {
@@ -8864,6 +8949,32 @@ export type DbWorkspaceJoinRelation = {
 	database: string,
 	schema: string,
 	table: string,
+};
+
+export type DeadWeightAsset = DeadWeightAsset_Serialize | DeadWeightAsset_Deserialize;
+
+export type DeadWeightAssetKind = "mcpServer" | "agentPlugin" | "ideWasmPlugin" | "skill";
+
+export type DeadWeightAsset_Deserialize = {
+	id: string,
+	name: string,
+	kind: DeadWeightAssetKind,
+	attachedTasks: number,
+	estTokensPerTurn: number,
+	/**  Action target identifier (e.g., MCP server ID, skill name, or plugin ID) for 1-click disable. */
+	disableTarget?: string | null,
+	scope?: McpScope | null,
+};
+
+export type DeadWeightAsset_Serialize = {
+	id: string,
+	name: string,
+	kind: DeadWeightAssetKind,
+	attachedTasks: number,
+	estTokensPerTurn: number,
+	/**  Action target identifier (e.g., MCP server ID, skill name, or plugin ID) for 1-click disable. */
+	disableTarget?: string | null,
+	scope?: McpScope | null,
 };
 
 /**  What a session's adapter supports, for enabling actions. */
@@ -14485,6 +14596,51 @@ export type McpServerStatus = {
 	stdioCommand: string[],
 };
 
+/**  Aggregated usage for one MCP server (built-in `openidea` or external). */
+export type McpServerUsage = McpServerUsage_Serialize | McpServerUsage_Deserialize;
+
+/**  Aggregated usage for one MCP server (built-in `openidea` or external). */
+export type McpServerUsage_Deserialize = {
+	name: string,
+	serverId?: string | null,
+	scope?: McpScope | null,
+	builtin: boolean,
+	enabledInSession: boolean,
+	state: AssetUsageState,
+	calls: number,
+	failures: number,
+	totalMs: number,
+	avgMs: number,
+	permissionWaitMs: number,
+	outputBytes: number,
+	toolCount: number,
+	estSchemaTokens: number,
+	plugin?: AgentPluginRef | null,
+	confidence: AttributionConfidence,
+	tools: ToolUsageRow_Deserialize[],
+};
+
+/**  Aggregated usage for one MCP server (built-in `openidea` or external). */
+export type McpServerUsage_Serialize = {
+	name: string,
+	serverId?: string | null,
+	scope?: McpScope | null,
+	builtin: boolean,
+	enabledInSession: boolean,
+	state: AssetUsageState,
+	calls: number,
+	failures: number,
+	totalMs: number,
+	avgMs: number,
+	permissionWaitMs: number,
+	outputBytes: number,
+	toolCount: number,
+	estSchemaTokens: number,
+	plugin?: AgentPluginRef | null,
+	confidence: AttributionConfidence,
+	tools: ToolUsageRow_Serialize[],
+};
+
 /**  One configured Model Context Protocol (MCP) server. */
 export type McpServer_Deserialize = {
 	id: string,
@@ -14597,6 +14753,56 @@ export type MemoryCategory =
 "app" | "languageServer" | 
 /**  Debug adapters, Run processes, terminal shells and other children. */
 "process";
+
+/**
+ *  Aggregated usage for one memory / instruction / rule file, explicitly separating
+ *  `Observed` file reads/writes from `LoadedOnly` startup instructions.
+ */
+export type MemoryUsageRow = MemoryUsageRow_Serialize | MemoryUsageRow_Deserialize;
+
+/**
+ *  Aggregated usage for one memory / instruction / rule file, explicitly separating
+ *  `Observed` file reads/writes from `LoadedOnly` startup instructions.
+ */
+export type MemoryUsageRow_Deserialize = {
+	id: string,
+	title: string,
+	kind: AgentMemoryKind,
+	source: AgentMemorySource,
+	path: IpcPath,
+	state: AssetUsageState,
+	ops: AgentMemoryOp[],
+	readCount: number,
+	writeCount: number,
+	approxTokens: number,
+	lineCount: number,
+	byteLen: number,
+	plugin?: AgentPluginRef | null,
+	confidence: AttributionConfidence,
+	turnsUsed: number[],
+};
+
+/**
+ *  Aggregated usage for one memory / instruction / rule file, explicitly separating
+ *  `Observed` file reads/writes from `LoadedOnly` startup instructions.
+ */
+export type MemoryUsageRow_Serialize = {
+	id: string,
+	title: string,
+	kind: AgentMemoryKind,
+	source: AgentMemorySource,
+	path: IpcPath,
+	state: AssetUsageState,
+	ops: AgentMemoryOp[],
+	readCount: number,
+	writeCount: number,
+	approxTokens: number,
+	lineCount: number,
+	byteLen: number,
+	plugin?: AgentPluginRef | null,
+	confidence: AttributionConfidence,
+	turnsUsed: number[],
+};
 
 /**  Localised labels and keymap accelerators, pushed by the frontend. */
 export type MenuConfig = {
@@ -15122,6 +15328,11 @@ export type NotificationSettings = {
 
 export type NotifyLevel = "info" | "warning" | "error";
 
+/**  Filter selecting which slice of a task session to inspect. */
+export type ObservabilityScope = { kind: "session" } | { kind: "turn"; 
+/**  1-based turn index. */
+turn: number } | { kind: "subagent"; id: string };
+
 /**  Why a dependency occurrence is not part of the resolved graph. */
 export type Omission = 
 /**  Another occurrence of the same version is nearer the root. */
@@ -15147,6 +15358,24 @@ export type OpenProject = {
 	current: boolean,
 	/**  Where the project lives when the window is connected to a remote host (`root` is then a path there). */
 	remote: RemoteTarget | null,
+};
+
+export type OtelExportResult = OtelExportResult_Serialize | OtelExportResult_Deserialize;
+
+export type OtelExportResult_Deserialize = {
+	json: string,
+	spanCount: number,
+	pushedToOtlp: boolean,
+	otlpStatus?: number | null,
+	otlpError?: string | null,
+};
+
+export type OtelExportResult_Serialize = {
+	json: string,
+	spanCount: number,
+	pushedToOtlp: boolean,
+	otlpStatus?: number | null,
+	otlpError?: string | null,
 };
 
 export type OutgoingCommits = {
@@ -15976,6 +16205,24 @@ export type PluginUpdate = {
 	id: string,
 	name: string,
 	version: string,
+};
+
+/**  Unified plugin rollup spanning Agent Plugin Bundles, IDE WASM Plugins, and IDE Core MCP. */
+export type PluginUsageRow = {
+	id: string,
+	name: string,
+	ecosystem: AgentPluginEcosystem,
+	enabled: boolean,
+	state: AssetUsageState,
+	mcpCalls: number,
+	skillUses: number,
+	memoryOps: number,
+	failures: number,
+	totalMs: number,
+	attachedMcpServers: number,
+	attachedSkills: number,
+	attachedMemories: number,
+	confidence: AttributionConfidence,
 };
 
 /**  An active stripe badge of a plugin view in the requesting window (API 1.21). */
@@ -18172,6 +18419,92 @@ export type SessionInfo = {
 	parent: DebugSessionId | null,
 };
 
+/**  Top-level KPI counters for the selected scope. */
+export type SessionObservabilityKpis = SessionObservabilityKpis_Serialize | SessionObservabilityKpis_Deserialize;
+
+/**  Top-level KPI counters for the selected scope. */
+export type SessionObservabilityKpis_Deserialize = {
+	durationMs: number,
+	modelMs: number,
+	toolMs: number,
+	permissionWaitMs: number,
+	totalCalls: number,
+	mcpCalls: number,
+	builtinCalls: number,
+	skillUses: number,
+	memoryReads: number,
+	memoryWrites: number,
+	failures: number,
+	attachedAssets: number,
+	usedAssets: number,
+	unusedMcpSchemaTokens: number,
+	contextUsedTokens?: number | null,
+	contextMaxTokens?: number | null,
+	cost?: AgentCost | null,
+};
+
+/**  Top-level KPI counters for the selected scope. */
+export type SessionObservabilityKpis_Serialize = {
+	durationMs: number,
+	modelMs: number,
+	toolMs: number,
+	permissionWaitMs: number,
+	totalCalls: number,
+	mcpCalls: number,
+	builtinCalls: number,
+	skillUses: number,
+	memoryReads: number,
+	memoryWrites: number,
+	failures: number,
+	attachedAssets: number,
+	usedAssets: number,
+	unusedMcpSchemaTokens: number,
+	contextUsedTokens?: number | null,
+	contextMaxTokens?: number | null,
+	cost?: AgentCost | null,
+};
+
+/**  Full Level 1 observability report for one task session (or scoped turn/subagent). */
+export type SessionObservabilityReport = SessionObservabilityReport_Serialize | SessionObservabilityReport_Deserialize;
+
+/**  Full Level 1 observability report for one task session (or scoped turn/subagent). */
+export type SessionObservabilityReport_Deserialize = {
+	taskId: string,
+	taskTitle: string,
+	provider: string,
+	model?: string | null,
+	scope: ObservabilityScope,
+	kpis: SessionObservabilityKpis_Deserialize,
+	turns: TurnUsageSummary_Deserialize[],
+	subagents: SubagentUsageSummary[],
+	mcpServers: McpServerUsage_Deserialize[],
+	builtinTools: ToolUsageRow_Deserialize[],
+	skills: SkillUsageRow_Deserialize[],
+	memories: MemoryUsageRow_Deserialize[],
+	plugins: PluginUsageRow[],
+	waterfall: TraceSpan_Deserialize[],
+	serverVerifiedIdeMcpCalls: number,
+};
+
+/**  Full Level 1 observability report for one task session (or scoped turn/subagent). */
+export type SessionObservabilityReport_Serialize = {
+	taskId: string,
+	taskTitle: string,
+	provider: string,
+	model?: string | null,
+	scope: ObservabilityScope,
+	kpis: SessionObservabilityKpis_Serialize,
+	turns: TurnUsageSummary_Serialize[],
+	subagents: SubagentUsageSummary[],
+	mcpServers: McpServerUsage_Serialize[],
+	builtinTools: ToolUsageRow_Serialize[],
+	skills: SkillUsageRow_Serialize[],
+	memories: MemoryUsageRow_Serialize[],
+	plugins: PluginUsageRow[],
+	waterfall: TraceSpan_Serialize[],
+	serverVerifiedIdeMcpCalls: number,
+};
+
 /**  Active schedule attached to a specific [`crate::AgentTask`] session. */
 export type SessionSchedule = SessionSchedule_Serialize | SessionSchedule_Deserialize;
 
@@ -18569,6 +18902,42 @@ export type SkillScanWarning = {
 };
 
 export type SkillScanWarningKind = "hiddenUnicode" | "outOfRootSymlink" | "executableScript" | "allowedToolsShell";
+
+/**  How a skill invocation was detected. */
+export type SkillTriggerKind = "skillTool" | "slashCommand" | "skillFileRead";
+
+/**  Aggregated usage for one skill in the session. */
+export type SkillUsageRow = SkillUsageRow_Serialize | SkillUsageRow_Deserialize;
+
+/**  Aggregated usage for one skill in the session. */
+export type SkillUsageRow_Deserialize = {
+	name: string,
+	source: AgentSkillSource,
+	mode: AgentSkillMode,
+	path?: IpcPath | null,
+	state: AssetUsageState,
+	invocations: number,
+	triggers: SkillTriggerKind[],
+	turnsUsed: number[],
+	plugin?: AgentPluginRef | null,
+	confidence: AttributionConfidence,
+	estTokens: number,
+};
+
+/**  Aggregated usage for one skill in the session. */
+export type SkillUsageRow_Serialize = {
+	name: string,
+	source: AgentSkillSource,
+	mode: AgentSkillMode,
+	path?: IpcPath | null,
+	state: AssetUsageState,
+	invocations: number,
+	triggers: SkillTriggerKind[],
+	turnsUsed: number[],
+	plugin?: AgentPluginRef | null,
+	confidence: AttributionConfidence,
+	estTokens: number,
+};
 
 export type SkipReason = 
 /**  A configuration with this name already exists. */
@@ -19115,6 +19484,17 @@ export type StubLink = {
 	extent: Range,
 	/**  The counterpart's identifier in `PythonStubLinks::counterpart`. */
 	target: Range,
+};
+
+/**  Subagent summary in the scope selector. */
+export type SubagentUsageSummary = {
+	id: string,
+	title: string,
+	status: AgentSubagentStatus,
+	toolCalls: number,
+	failures: number,
+	durationMs: number,
+	turnIndex: number,
 };
 
 export type SubmoduleRollbackSource = "head" | "index";
@@ -20051,6 +20431,36 @@ export type ToolDownloadSettings = {
 	vueLanguageServerVersion?: string,
 };
 
+export type ToolHotspot = ToolHotspot_Serialize | ToolHotspot_Deserialize;
+
+export type ToolHotspot_Deserialize = {
+	key: string,
+	displayName: string,
+	category: AgentToolCategory,
+	server?: string | null,
+	calls: number,
+	failures: number,
+	failRate: number | null,
+	avgMs: number,
+	p95Ms: number,
+	avgWaitMs: number,
+	plugin?: AgentPluginRef | null,
+};
+
+export type ToolHotspot_Serialize = {
+	key: string,
+	displayName: string,
+	category: AgentToolCategory,
+	server?: string | null,
+	calls: number,
+	failures: number,
+	failRate: number | null,
+	avgMs: number,
+	p95Ms: number,
+	avgWaitMs: number,
+	plugin?: AgentPluginRef | null,
+};
+
 /**  UI-facing state of one tool. */
 export type ToolInfo = {
 	/**  Server / adapter name from `languages/*.toml`. */
@@ -20120,6 +20530,51 @@ export type ToolUpdate = {
 	latest: string,
 };
 
+/**  Aggregated statistics for a single tool (MCP or built-in). */
+export type ToolUsageRow = ToolUsageRow_Serialize | ToolUsageRow_Deserialize;
+
+/**  Aggregated statistics for a single tool (MCP or built-in). */
+export type ToolUsageRow_Deserialize = {
+	name: string,
+	displayName: string,
+	category: AgentToolCategory,
+	server?: string | null,
+	state: AssetUsageState,
+	calls: number,
+	failures: number,
+	totalMs: number,
+	avgMs: number,
+	p95Ms: number,
+	permissionWaitMs: number,
+	outputBytes: number,
+	plugin?: AgentPluginRef | null,
+	confidence: AttributionConfidence,
+	firstEntryIndex?: number | null,
+	turnsUsed: number[],
+	lastError?: string | null,
+};
+
+/**  Aggregated statistics for a single tool (MCP or built-in). */
+export type ToolUsageRow_Serialize = {
+	name: string,
+	displayName: string,
+	category: AgentToolCategory,
+	server?: string | null,
+	state: AssetUsageState,
+	calls: number,
+	failures: number,
+	totalMs: number,
+	avgMs: number,
+	p95Ms: number,
+	permissionWaitMs: number,
+	outputBytes: number,
+	plugin?: AgentPluginRef | null,
+	confidence: AttributionConfidence,
+	firstEntryIndex?: number | null,
+	turnsUsed: number[],
+	lastError?: string | null,
+};
+
 /**
  *  Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
  *  detected from the toolchain installation when it has them, else from `PATH`.
@@ -20179,6 +20634,48 @@ export type TraceRecordView = {
 	value: JvmValue,
 };
 
+/**  One bar in the Turn Trace Waterfall. */
+export type TraceSpan = TraceSpan_Serialize | TraceSpan_Deserialize;
+
+/**  Span kind in the chronological Turn Trace Waterfall. */
+export type TraceSpanKind = "model" | "tool" | "mcp" | "skill" | "memory" | "subagent";
+
+/**  One bar in the Turn Trace Waterfall. */
+export type TraceSpan_Deserialize = {
+	id: string,
+	label: string,
+	kind: TraceSpanKind,
+	turnIndex: number,
+	offsetMs: number,
+	durationMs: number,
+	waitMs: number,
+	status: AgentToolStatus,
+	entryIndex?: number | null,
+	subagentId?: string | null,
+	depth: number,
+	error?: string | null,
+	mcpServer?: string | null,
+	pluginName?: string | null,
+};
+
+/**  One bar in the Turn Trace Waterfall. */
+export type TraceSpan_Serialize = {
+	id: string,
+	label: string,
+	kind: TraceSpanKind,
+	turnIndex: number,
+	offsetMs: number,
+	durationMs: number,
+	waitMs: number,
+	status: AgentToolStatus,
+	entryIndex?: number | null,
+	subagentId?: string | null,
+	depth: number,
+	error?: string | null,
+	mcpServer?: string | null,
+	pluginName?: string | null,
+};
+
 export type TraceUnavailable = 
 /**  Not a java-debug session, or no JDT LS bundle behind it. */
 { kind: "noBackend" } | { kind: "notSuspended" } | { kind: "notAtChainStart"; detail: string } | 
@@ -20218,6 +20715,51 @@ export type TrustStatus = {
 
 /**  tsserver's log verbosity, as vtsls' `typescript.tsserver.log` spells it. */
 export type TsServerLog = "off" | "terse" | "normal" | "requestTime" | "verbose";
+
+/**  Per-turn rollup shown in the scope selector and turn summaries. */
+export type TurnUsageSummary = TurnUsageSummary_Serialize | TurnUsageSummary_Deserialize;
+
+/**  Per-turn rollup shown in the scope selector and turn summaries. */
+export type TurnUsageSummary_Deserialize = {
+	turnIndex: number,
+	promptPreview: string,
+	startedMs?: number | null,
+	endedMs?: number | null,
+	durationMs: number,
+	modelMs: number,
+	toolMs: number,
+	permissionWaitMs: number,
+	tokens?: AgentTokens | null,
+	toolCalls: number,
+	mcpCalls: number,
+	skillUses: number,
+	memoryOps: number,
+	failures: number,
+	subagentCount: number,
+	addedLines: number,
+	removedLines: number,
+};
+
+/**  Per-turn rollup shown in the scope selector and turn summaries. */
+export type TurnUsageSummary_Serialize = {
+	turnIndex: number,
+	promptPreview: string,
+	startedMs?: number | null,
+	endedMs?: number | null,
+	durationMs: number,
+	modelMs: number,
+	toolMs: number,
+	permissionWaitMs: number,
+	tokens?: AgentTokens | null,
+	toolCalls: number,
+	mcpCalls: number,
+	skillUses: number,
+	memoryOps: number,
+	failures: number,
+	subagentCount: number,
+	addedLines: number,
+	removedLines: number,
+};
 
 /**  What sets a `Class` symbol apart for its icon; the kind stays `Class`, so nothing that treats classes alike changes. */
 export type TypeFlavor = "object" | "annotation" | "abstract";
@@ -20861,12 +21403,88 @@ export type WorkspaceMember_Serialize = {
 	name: string | null,
 };
 
+export type WorkspaceObservabilityFilter = WorkspaceObservabilityFilter_Serialize | WorkspaceObservabilityFilter_Deserialize;
+
+export type WorkspaceObservabilityFilter_Deserialize = {
+	range: WorkspaceTimeRange,
+	kind: WorkspaceTaskKindFilter,
+	deadWeightMinSessions?: number | null,
+};
+
+export type WorkspaceObservabilityFilter_Serialize = {
+	range: WorkspaceTimeRange,
+	kind: WorkspaceTaskKindFilter,
+	deadWeightMinSessions?: number | null,
+};
+
+export type WorkspaceObservabilityReport = WorkspaceObservabilityReport_Serialize | WorkspaceObservabilityReport_Deserialize;
+
+export type WorkspaceObservabilityReport_Deserialize = {
+	range: WorkspaceTimeRange,
+	kind: WorkspaceTaskKindFilter,
+	totalTasks: number,
+	interactiveTasks: number,
+	swarmTasks: number,
+	automationTasks: number,
+	totalTurns: number,
+	totalCalls: number,
+	ideMcpCalls: number,
+	extMcpCalls: number,
+	builtinCalls: number,
+	totalFailures: number,
+	errorRate: number | null,
+	reclaimableSchemaTokens: number,
+	deadWeight: DeadWeightAsset_Deserialize[],
+	hotspots: ToolHotspot_Deserialize[],
+	plugins: WorkspacePluginImpact[],
+	otlpConfigured: boolean,
+	otlpAutoExport: boolean,
+};
+
+export type WorkspaceObservabilityReport_Serialize = {
+	range: WorkspaceTimeRange,
+	kind: WorkspaceTaskKindFilter,
+	totalTasks: number,
+	interactiveTasks: number,
+	swarmTasks: number,
+	automationTasks: number,
+	totalTurns: number,
+	totalCalls: number,
+	ideMcpCalls: number,
+	extMcpCalls: number,
+	builtinCalls: number,
+	totalFailures: number,
+	errorRate: number | null,
+	reclaimableSchemaTokens: number,
+	deadWeight: DeadWeightAsset_Serialize[],
+	hotspots: ToolHotspot_Serialize[],
+	plugins: WorkspacePluginImpact[],
+	otlpConfigured: boolean,
+	otlpAutoExport: boolean,
+};
+
+export type WorkspacePluginImpact = {
+	id: string,
+	name: string,
+	ecosystem: AgentPluginEcosystem,
+	tasksUsed: number,
+	totalTasks: number,
+	totalCalls: number,
+	errors: number,
+	avgLatencyMs: number,
+	activitySharePct: number | null,
+};
+
 export type WorkspaceSymbol = {
 	name: string,
 	kind: SymbolKind,
 	container: string | null,
 	location: Location,
 };
+
+export type WorkspaceTaskKindFilter = "all" | "interactive" | "swarm" | "automation";
+
+export type WorkspaceTimeRange = "days7" | "days30" | "all";
 
 export type Workspace_Deserialize = {
 	version: number,
