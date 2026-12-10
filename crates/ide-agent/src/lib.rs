@@ -8075,7 +8075,7 @@ impl Task {
         self.emit_attention_if_input_pending(epoch);
         let mut reply = rx.recv().ok().flatten();
         if questions.is_some() {
-            reply = elicitation::answer_questions(&form, reply.as_deref());
+            reply = elicitation::answer_questions(&form, params, reply.as_deref());
         }
         let (response, chosen) = elicitation::answer(&form, reply.as_deref());
         if self.shared.shut_down_since(epoch) {
