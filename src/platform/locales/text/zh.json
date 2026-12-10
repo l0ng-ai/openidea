@@ -13423,5 +13423,6 @@
   "Script finished: {ran} statement on {databases} databases.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
   "Script finished: {ran} statements on {databases} databases.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
   "{failedQueries} statement failed.": "{failedQueries} 条语句失败。",
-  "{failedQueries} statements failed.": "{failedQueries} 条语句失败。"
+  "{failedQueries} statements failed.": "{failedQueries} 条语句失败。",
+  "Project changed": "项目已切换"
 }
