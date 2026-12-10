@@ -3084,7 +3084,7 @@ impl views::Host for StoreData {
         if self.in_mcp_call && self.invocation.client.is_none() {
             return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
         }
-        if let Err(msg) = validate_single_line(&tab_id, "tab id", 64, false) {
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
             return Ok(Err(wit::Error::Invalid(msg)));
         }
         if let Err(msg) = validate_web_tab_key(&key) {
@@ -3105,7 +3105,7 @@ impl views::Host for StoreData {
         if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
-        if let Err(msg) = validate_single_line(&tab_id, "tab id", 64, false) {
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
             return Ok(Err(wit::Error::Invalid(msg)));
         }
         if let Err(msg) = validate_web_tab_key(&key) {
@@ -3125,7 +3125,7 @@ impl views::Host for StoreData {
         if self.in_mcp_call && self.invocation.client.is_none() {
             return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
         }
-        if let Err(msg) = validate_single_line(&tab_id, "tab id", 64, false) {
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
             return Ok(Err(wit::Error::Invalid(msg)));
         }
         if let Err(msg) = validate_web_tab_key(&key) {

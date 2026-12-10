@@ -3762,6 +3762,25 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&closed.data).unwrap(),
             serde_json::json!({ "key": "ch:C123" })
         );
+
+        // Validation guards on tab_id, key, title, and patch fields.
+        let bad_id = crate::WebTab {
+            tab_id: "x".repeat(65),
+            key: "ch:1".into(),
+            title: "#a".into(),
+            icon: None,
+            params: None,
+            badge: None,
+            badge_tooltip: None,
+            focus: true,
+            placement: crate::TabPlacement::Active,
+        };
+        assert!(crate::validate_web_tab(&bad_id).unwrap_err().contains("1–64"));
+        assert!(crate::validate_web_tab_key("bad\nkey").is_err());
+        assert!(
+            crate::validate_web_tab_patch(&crate::WebTabPatch { title: Some("  ".into()), ..Default::default() })
+                .is_err()
+        );
     }
 
     #[test]
