@@ -7,7 +7,7 @@ import type { AgentConfigOption } from "@/bindings";
 import { useFormFactor } from "@/platform/formFactor";
 import { providerIcon } from "./model";
 import { useTx } from "@/platform/i18n";
-import { Button, Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
+import { Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
 import {
@@ -248,7 +248,6 @@ interface ModelRefresh {
   error: string | null;
   onOpen?: () => void;
   onRefresh: () => void;
-  onCompareModels?: () => void;
 }
 
 interface ConfigPickerProps {
@@ -825,21 +824,6 @@ function ModelPicker({
               <p className={styles.catalogNote} role="status">
                 {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
               </p>
-            )}
-            {modelRefresh?.onCompareModels && (
-              <div className={styles.settingsRow}>
-                <Button
-                  variant="ghost"
-                  size="small"
-                  icon="scale"
-                  onClick={() => {
-                    setOpen(null);
-                    modelRefresh.onCompareModels?.();
-                  }}
-                >
-                  Compare Models…
-                </Button>
-              </div>
             )}
             {modelRefresh && <ModelRefreshFooter key={modelRefresh.retryAtMs} {...modelRefresh} />}
           </>

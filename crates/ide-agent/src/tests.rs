@@ -8861,7 +8861,7 @@ async fn create_batch_isolates_worktrees_copies_worktreeinclude_and_triggers_aut
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn create_batch_rejects_local_for_multiple_attempts_and_survives_deleting_first_attempt() {
+async fn create_batch_runs_local_attempts_in_the_checkout_and_survives_deleting_first_attempt() {
     let repo = Checkout::new(Eol::Lf);
     repo.write("app.ts", "export const v = 1;\n");
     repo.commit("init");
@@ -8869,7 +8869,8 @@ async fn create_batch_rejects_local_for_multiple_attempts_and_survives_deleting_
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(&repo.dir, agent.clone());
 
-    let err = mgr
+    // Local attempts share the checkout.
+    let local = mgr
         .create_batch(NewAgentBatch {
             prompt: text("compare in local"),
             isolation: Isolation::Local,
@@ -8877,23 +8878,22 @@ async fn create_batch_rejects_local_for_multiple_attempts_and_survives_deleting_
                 NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
                 NewAgentBatchTarget { provider: "codex".into(), ..Default::default() },
             ],
-            ..Default::default()
-        })
-        .await
-        .expect_err("multiple attempts must reject Local isolation");
-    assert!(err.to_string().contains("worktree isolation"), "unexpected error: {err}");
-    // A Judge only ever runs in a worktree of its own, so one attempt with a Judge needs one too.
-    let err = mgr
-        .create_batch(NewAgentBatch {
-            prompt: text("judge in local"),
-            isolation: Isolation::Local,
-            targets: vec![NewAgentBatchTarget { provider: "claude".into(), ..Default::default() }],
             judge: Some(NewAgentBatchTarget { provider: "codex".into(), ..Default::default() }),
+            idle: true,
             ..Default::default()
         })
         .await
-        .expect_err("a judge must reject Local isolation");
-    assert!(err.to_string().contains("worktree isolation"), "unexpected error: {err}");
+        .expect("multiple attempts run in the local checkout");
+    assert!(local.failures.is_empty(), "{:?}", local.failures);
+    assert_eq!(local.tasks.len(), 2);
+    for task in &local.tasks {
+        assert_eq!(task.isolation, Isolation::Local);
+        assert_eq!(dunce::canonicalize(&task.cwd.0).unwrap(), dunce::canonicalize(&repo.dir).unwrap());
+        assert!(task.branch.is_none());
+    }
+    for task in &local.tasks {
+        mgr.delete(&task.id, false, false).await.unwrap();
+    }
 
     // Start 2 attempts where attempt 0 blocks on permission ("decide") and attempt 1 finishes ("again").
     // Deleting attempt 0 must still trigger the configured Judge on the surviving attempt!

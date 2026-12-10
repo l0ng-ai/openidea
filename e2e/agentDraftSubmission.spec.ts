@@ -204,13 +204,14 @@ test("remote new tasks hide Swarm and submit ordinary prompts even with a saved 
 }) => {
   await prepare(page, true, false);
   const toggle = page.getByRole("button", { name: "Swarm", exact: true });
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    (await import(storePath)).updateDraft({ swarm: true });
+  });
   await expect(toggle).toBeVisible();
   await page.evaluate(async () => {
     const remotePath = "/src/platform/remote.ts";
-    const storePath = "/src/features/agents/store.ts";
     const { enableRemote } = await import(remotePath);
-    const { updateDraft } = await import(storePath);
-    updateDraft({ swarm: true });
     enableRemote({
       target: { kind: "ssh", config: "devbox" },
       root: "/dev/acme-api",

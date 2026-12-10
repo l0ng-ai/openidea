@@ -605,7 +605,7 @@ export function SessionComposer({
   const configChange = useRef<{ loadingModel: boolean } | null>(null);
   const [configuring, setConfiguring] = useState<typeof configChange.current>(null);
   const addContextRef = useRef<HTMLButtonElement>(null);
-  const addAnchor: PickerAnchor = { button: addContextRef, placement: "top-start" };
+  const addAnchor: PickerAnchor = { button: addContextRef, placement: "bottom-start" };
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryRequest, setMemoryRequest] = useState<{ count: number; anchor: PickerAnchor } | null>(null);
@@ -984,7 +984,7 @@ export function SessionComposer({
             <ComposerContextMeter
               task={task}
               onOpenMemory={
-                task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "top-end" })
+                task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "bottom-end" })
               }
             />
             {showSubmitButton && (

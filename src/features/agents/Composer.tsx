@@ -2090,7 +2090,6 @@ export function Composer(props: ComposerProps) {
           <Menu
             open={addOpen}
             anchor={addAnchor}
-            placement="top-start"
             onClose={() => setAddOpen(false)}
             aria-label="Add Context"
             items={[
@@ -2185,7 +2184,6 @@ function StashPopup({
     <Popup
       open={open}
       anchor={anchor}
-      placement="top-start"
       onClose={onClose}
       aria-label={tx("Stashed Prompts")}
       className={styles.stashPopup}
