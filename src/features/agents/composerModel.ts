@@ -14,7 +14,7 @@ import type {
   AgentUsage,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
-import { imagesInPromptOrder } from "./composerImages";
+import { imagePlaceholders, imagesInPromptOrder } from "./composerImages";
 
 export interface FileRef {
   /** Absolute path (in the task's directory). */
@@ -627,6 +627,29 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),
   };
+}
+
+export function queuedPromptText(prompt: AgentPrompt, roots: ReferenceRoots): string {
+  const text = imagePlaceholders(prompt.text, prompt.images)
+    .reverse()
+    .reduce((preview, { from, to }) => preview.slice(0, from) + preview.slice(to), prompt.text);
+  if (!prompt.files.length) return text.trim();
+
+  const references = new Set<string>();
+  for (const file of prompt.files) {
+    references.add(file.replaceAll("\\", "/").replace(/\/$/, ""));
+    const reference = referenceOf(roots, file);
+    if (reference) references.add(reference.rel);
+  }
+  return messageTokens(text)
+    .filter(({ kind, value }) => {
+      if (kind !== "file") return true;
+      const path = parseMention(value)?.rel.replaceAll("\\", "/").replace(/\/$/, "");
+      return path === undefined || !references.has(path);
+    })
+    .map(({ value }) => value)
+    .join("")
+    .trim();
 }
 
 /**

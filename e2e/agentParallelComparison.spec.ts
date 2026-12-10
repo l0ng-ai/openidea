@@ -395,10 +395,8 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("textbox", { name: "Message" }).click();
     await page.keyboard.type(batchTitle);
 
-    const compareBtn = page.getByRole("button", { name: "Compare Models" });
-    await expect(compareBtn).toBeVisible();
-
-    await compareBtn.click();
+    await page.getByRole("button", { name: "Add Context" }).click();
+    await page.getByRole("menuitem", { name: "Compare Models…" }).click();
     const dialog = page.getByRole("dialog", { name: "Compare Models" });
     await expect(dialog).toBeVisible();
 

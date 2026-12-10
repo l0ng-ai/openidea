@@ -100,6 +100,8 @@ export const commands = {
 	 *  and serialised.
 	 */
 	agentEntries: (task: string, subagent: string | null) => typedError<AgentEntry[], IdeError>(__TAURI_INVOKE("agent_entries", { task, subagent })),
+	/**  Sends recent conversation text ahead of a losslessly compressed snapshot over a phone link. */
+	agentEntriesMobile: (task: string, subagent: string | null, recent: boolean) => typedError<MobileConversation, IdeError>(__TAURI_INVOKE("agent_entries_mobile", { task, subagent, recent })),
 	/**  Sessions of the project on this machine that no task holds yet, newest first. */
 	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -325,6 +327,11 @@ export const commands = {
 	 *  host sees them all as one `window`); returns every task.
 	 */
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
+	/**
+	 *  [`agent_subscribe`] for a phone link: `[tasks, commands, indices]` as gzip-compressed JSON, each
+	 *  distinct slash command sent once and `indices[i]` naming task `i`'s.
+	 */
+	agentSubscribeMobile: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<string, IdeError>(__TAURI_INVOKE("agent_subscribe_mobile", { onEvent, subscriber })),
 	/**  Swaps accepted changes in the local checkout from `from_task` to `to_task`. */
 	agentSwapAcceptedChanges: (fromTask: string, toTask: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_swap_accepted_changes", { fromTask, toTask, paths })),
 	/**  Whether the project can start a Swarm. */
@@ -14641,6 +14648,13 @@ export type MethodStat = {
 	/**  Calls that were not recursive (`pstats`' primitive calls). */
 	primitiveCalls: number | null,
 };
+
+export type MobileChatMessage = {
+	user: boolean,
+	text: string,
+};
+
+export type MobileConversation = { kind: "recent"; data: MobileChatMessage[] } | { kind: "gzip"; data: string };
 
 export type MobileDevice = {
 	id: string,

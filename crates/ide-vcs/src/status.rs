@@ -170,6 +170,12 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 /// A watcher batch touches a few files, and the full status walks the whole tree; git's own
 /// pathspec filtering keeps that batch proportional to what changed. An empty list is the
 /// full status, so a caller that lost the paths still gets a correct answer.
+///
+/// Answered in process like the full read: starting `git` for a handful of paths costs more
+/// than the status itself (a process is ~180 ms on Windows, where the walk of one path is
+/// under 20 ms). Restricted Mode keeps asking git, which neither runs the repository's
+/// clean/process filters nor rewrites its index; gitoxide answers when the in-process read
+/// cannot, as for the full read.
 pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStatus>> {
     r.check_valid()?;
     // Pathspecs always take `/`, and a path that *is* the repository root names everything: both
@@ -180,10 +186,17 @@ pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStat
         return status(r);
     }
     let ignored = r.ignored.read().unwrap_or_else(|p| p.into_inner()).clone();
-    // `git status` with the pathspec, for the same reason the full read falls back to it: gitoxide's
-    // in-process pathspec matched nothing for a plain relative path here, and a silent empty
-    // answer is worse than the ~40 ms a `git` process costs on Windows.
-    let (map, conflicts) = cli_status_paths(r, &ignored, &patterns)?;
+    let (map, conflicts) = if !crate::execution_allowed() || r.cli_status.load(std::sync::atomic::Ordering::Acquire) {
+        cli_status_paths(r, &ignored, &patterns)?
+    } else {
+        gix_entries(r, &ignored, &patterns).or_else(|e| {
+            if r.is_stale() {
+                return Err(e);
+            }
+            tracing::debug!("scoped status via gitoxide failed, asking git: {}", e.message);
+            cli_status_paths(r, &ignored, &patterns)
+        })?
+    };
     Ok(drop_line_ending_only(r, collect(r, &ignored, map, conflicts)))
 }
 
@@ -298,6 +311,11 @@ fn on_network(r: &Repo) -> bool {
 }
 
 fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
+    gix_entries(r, ignored, &[])
+}
+
+/// Index↔working tree and tree↔index changes, limited to `patterns` (all paths when empty).
+fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResult<Entries> {
     let mut repo = r.gix()?;
     if on_network(r) {
         use gix::config::tree::{Core, Key};
@@ -326,7 +344,12 @@ fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
         .index_worktree_rewrites(None)
         .index_worktree_submodules(gix::status::Submodule::AsConfigured { check_dirty: true })
         .tree_index_track_renames(staged_renames());
-    let mut iter = platform.into_iter(Vec::<gix::bstr::BString>::new()).map_err(gx)?;
+    // Literal pathspecs, as the Git command line runs these with `--literal-pathspecs`: a `*`
+    // or `[` in a file name names that file, not a pattern. A path naming a folder still
+    // covers what is below it (gitoxide matches the prefix at a `/`).
+    let pathspec: Vec<gix::bstr::BString> =
+        patterns.iter().map(|pattern| format!(":(literal){pattern}").into()).collect();
+    let mut iter = platform.into_iter(pathspec).map_err(gx)?;
     for item in iter.by_ref() {
         let item = item.map_err(gx)?;
         match item {
