@@ -9295,10 +9295,14 @@ export type DiffEntryRequest = {
 	rev: string,
 };
 
-/**  The two files of a command-line diff (`openidea diff a.txt b.txt`), both sides editable. */
+/**
+ *  The files of a command-line diff (`openidea diff a.txt b.txt [base.txt]`), both sides editable;
+ *  with `base`, left and right are compared against it in three panes.
+ */
 export type DiffFilesLaunch = {
 	left: IpcPath,
 	right: IpcPath,
+	base?: IpcPath | null,
 };
 
 /**  The diff a diff window shows (IDEA's "Show Diff in New Window"), from the UI's `DiffData`. */

@@ -6535,5 +6535,6 @@
   "Script finished: {ran} statements on {databases} databases.": "Script finished: {ran} statements on {databases} databases.",
   "{failedQueries} statement failed.": "{failedQueries} statement failed.",
   "{failedQueries} statements failed.": "{failedQueries} statements failed.",
-  "Project changed": "Project changed"
+  "Project changed": "Project changed",
+  "Select two or three files to compare": "Select two or three files to compare"
 }
