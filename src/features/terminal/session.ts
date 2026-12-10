@@ -279,6 +279,18 @@ interface SortedDecorations {
   _flushCleanupDeleted?(): void;
 }
 
+/**
+ * What disposing a session does to its PTY: `true` ends it, `false` leaves it running (a remote
+ * daemon's, reattached later), `"release"` hands it to the project's other windows when the
+ * project stays open in one (a desktop and a paired phone), else ends it.
+ */
+export type Dispose = boolean | "release";
+
+function endPty(id: number, how: Dispose) {
+  if (how === "release") void commands.termRelease(id);
+  else if (how) void commands.termKill(id);
+}
+
 export class TerminalSession {
   readonly key: string;
   readonly host: HTMLDivElement;
@@ -307,7 +319,8 @@ export class TerminalSession {
   /** Bounds retries when the pane has no box yet, or xterm cannot measure a cell. */
   private fitAttempts = 0;
   private disposed = false;
-  private killOnDispose = true;
+  /** What disposing does to the PTY: end it, leave it running, or release it ([`Dispose`]). */
+  private onDispose: Dispose = true;
   private disposables: IDisposable[] = [];
   private resizeObserver: ResizeObserver | null = null;
   private readonly fitter = fitScheduler(() => this.doFit());
@@ -921,7 +934,7 @@ export class TerminalSession {
         const attachRows = this.opened ? rows : 0;
         const attached = await call(commands.termAttach(attachId, attachCols, attachRows, channel));
         if (this.disposed || generation !== this.generation) {
-          if (this.disposed && this.killOnDispose && !this.opts.command?.onExit) void commands.termKill(attachId);
+          if (this.disposed && !this.opts.command?.onExit) endPty(attachId, this.onDispose);
           return;
         }
         this.ptyId = attached.session.id;
@@ -971,7 +984,8 @@ export class TerminalSession {
             ),
           );
       if (this.disposed || generation !== this.generation) {
-        if (!this.disposed || this.killOnDispose) void commands.termKill(info.id);
+        if (!this.disposed) void commands.termKill(info.id);
+        else endPty(info.id, this.onDispose);
         return;
       }
       this.ptyId = info.id;
@@ -1246,10 +1260,10 @@ export class TerminalSession {
     return () => this.searchListeners.delete(listener);
   }
 
-  dispose(kill = true) {
+  dispose(kill: Dispose = true) {
     if (this.disposed) return;
     this.disposed = true;
-    this.killOnDispose = kill;
+    this.onDispose = kill;
     if (kill && (this.snapshot.status === "running" || this.snapshot.status === "starting"))
       this.opts.command?.onExit?.(null, true);
     this.fitter.cancel();
@@ -1261,7 +1275,7 @@ export class TerminalSession {
     this.host.removeEventListener("mousedown", this.onMiddleClick);
     this.host.removeEventListener("wheel", this.onWheelZoom, { capture: true });
     // A session with an owner (`onExit`) is ended by that owner.
-    if (kill && this.ptyId !== null && !this.opts.command?.onExit) void commands.termKill(this.ptyId);
+    if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill);
     this.ptyId = null;
     this.disposables.forEach((d) => d.dispose());
     this.term.dispose();

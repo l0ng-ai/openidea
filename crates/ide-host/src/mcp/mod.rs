@@ -206,7 +206,7 @@ impl ToolRegistry for Registry {
         let open: Vec<_> = {
             let projects = self.0.projects.read();
             let windows = projects.iter().filter(|(w, p)| !p.light && !BackgroundProjects::is_key(w));
-            windows.map(|(_, p)| p.clone()).collect()
+            crate::unique(windows.map(|(_, p)| p.clone()))
         };
         // Attached projects are listed too, so a `projectPath` inside one names it.
         let attached: Vec<_> = open.iter().flat_map(|p| tool::attached_projects(&p.root)).collect();

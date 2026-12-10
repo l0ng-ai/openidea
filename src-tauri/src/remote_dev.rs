@@ -80,11 +80,14 @@ pub struct Connection {
     /// The version the server reports; another version than this app's lacks newer commands.
     pub server_version: String,
     pub commands: Vec<String>,
-    /// Streaming arguments by connection-wide id: the frontend channel and the id
-    /// it expects (each webview numbers its own, and a settings window shares this
-    /// connection with its parent).
+    /// Streaming arguments by connection-wide id: where their values go (each webview numbers
+    /// its own channels, a settings window shares this connection with its parent, and paired
+    /// phones' windows use it too).
     channels: Channels,
     next_channel: std::sync::atomic::AtomicU64,
+    /// Paired phones' windows on this project (`mobile.rs`). The server knows them by these
+    /// labels, as views of the same project, and its events for them go to the phone.
+    pub(crate) phones: Mutex<Vec<String>>,
     /// Keeps the SSH connection alive; `None` for WSL and dev containers.
     session: Option<Arc<ide_ssh::Session>>,
     /// How to reach a dev container's ports; `None` for SSH and WSL.
@@ -120,7 +123,9 @@ impl Forward {
     }
 }
 
-type Channels = Arc<Mutex<HashMap<u64, (Channel<ChannelFrame>, u64)>>>;
+/// Where the values of one streaming argument go.
+pub(crate) type ChannelTarget = Arc<dyn Fn(Value) + Send + Sync>;
+type Channels = Arc<Mutex<HashMap<u64, ChannelTarget>>>;
 
 #[derive(Default)]
 pub struct Connections {
@@ -176,6 +181,77 @@ impl Connection {
     /// The target of this project's decisions on this machine, as JSON.
     fn target_key(&self) -> String {
         serde_json::to_string(&self.target).unwrap_or_default()
+    }
+
+    /// A connection-wide id for a streaming argument whose values go to `target`.
+    pub(crate) fn open_channel(&self, target: ChannelTarget) -> u64 {
+        let id = self.next_channel.fetch_add(1, Ordering::Relaxed);
+        self.channels.lock().insert(id, target);
+        id
+    }
+
+    /// Runs `cmd` on the server in `window`, one of the project's windows there.
+    pub(crate) async fn invoke(&self, window: &str, cmd: String, args: Value) -> IdeResult<Value> {
+        let call = Invoke { window: window.to_owned(), cmd, args };
+        invoke_reply(&self.peer, call, std::time::Duration::from_secs(30))
+            .await
+            .map_err(|e| lost_connection_error(older_server_error(e, &self.server_version, &self.host), self))
+    }
+}
+
+/// An edit made in `source` (the desktop's window of `c` or one of its phones' windows) goes to
+/// the project's other windows as a patch: the server does not echo it back.
+pub(crate) fn mirror_edit(app: &AppHandle, c: &Connection, desktop: &str, source: &str, edit: MirroredEdit) {
+    let MirroredEdit { doc, base_version, version, changes } = edit;
+    let windows = if ide_pair::scope_of(source).is_some() {
+        let mut windows = crate::events::document_edit_peers(app, desktop);
+        windows.push(desktop.to_owned());
+        windows
+    } else {
+        crate::events::document_edit_peers(app, source)
+    };
+    let phones: Vec<String> = c.phones.lock().iter().filter(|p| *p != source).cloned().collect();
+    if !phones.is_empty() {
+        let mobile = app.state::<AppState>().mobile.clone();
+        let event = ide_core::IdeEvent::DocPatched {
+            doc,
+            base_version,
+            version,
+            changes: changes.clone(),
+            workspace_edit: false,
+        };
+        for phone in phones {
+            if let Some(sink) = mobile.sink(&phone) {
+                sink.emit(event.clone());
+            }
+        }
+    }
+    if !windows.is_empty() {
+        crate::events::emit_document_edit(app, windows, doc, base_version, version, changes);
+    }
+}
+
+/// A `doc_edit` that succeeded, as [`mirror_edit`] sends it on.
+pub(crate) struct MirroredEdit {
+    pub doc: ide_core::DocId,
+    pub base_version: u32,
+    pub version: u32,
+    pub changes: Vec<ide_core::TextChange>,
+}
+
+impl MirroredEdit {
+    /// The edit `doc_edit` with `args` made, which the server answered with `result`.
+    pub(crate) fn of(args: &Value, result: &Value) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct DocumentEdit {
+            doc: ide_core::DocId,
+            base_version: u32,
+            changes: ide_core::ChangeSet,
+        }
+        let edit: DocumentEdit = serde_json::from_value(args.clone()).ok()?;
+        let version = result.as_u64().and_then(|v| u32::try_from(v).ok())?;
+        Some(Self { doc: edit.doc, base_version: edit.base_version, version, changes: edit.changes.changes })
     }
 }
 
@@ -382,6 +458,37 @@ struct ClientHandler {
 }
 
 impl ClientHandler {
+    /// The server's windows are this window, and the phones' windows on its project, which it
+    /// knows by their own labels.
+    fn deliver(&self, m: EventMessage) {
+        let phones = self
+            .connection
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|c| c.phones.lock().clone())
+            .unwrap_or_default();
+        let mobile = || self.app.state::<AppState>().mobile.clone();
+        match m.window.as_deref() {
+            Some(window) if ide_pair::scope_of(window).is_some() => {
+                if phones.iter().any(|p| p == window)
+                    && let Some(sink) = mobile().sink(window)
+                {
+                    sink.emit(m.event);
+                }
+            }
+            None if !phones.is_empty() => {
+                let mobile = mobile();
+                for phone in &phones {
+                    if let Some(sink) = mobile.sink(phone) {
+                        sink.emit(m.event.clone());
+                    }
+                }
+                TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event);
+            }
+            _ => TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event),
+        }
+    }
+
     /// Whether this machine trusts the connection's project. Until it does, the server may not
     /// reach this machine's plugin keychain, OAuth listeners or plugin UI.
     fn trusted(&self) -> bool {
@@ -402,9 +509,7 @@ impl Handler for ClientHandler {
             "event" => match serde_json::from_value::<EventMessage>(params) {
                 Ok(m) => {
                     if ide_host::rpc::client_accepts(&m.event, self.trusted()) {
-                        // The server's windows are this window.
-                        let _ = m.window;
-                        TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event);
+                        self.deliver(m);
                     }
                 }
                 Err(e) => tracing::warn!("remote event: {e}"),
@@ -422,8 +527,8 @@ impl Handler for ClientHandler {
             "channel" => match serde_json::from_value::<ChannelMessage>(params) {
                 Ok(m) => {
                     let channel = self.channels.lock().get(&m.id).cloned();
-                    if let Some((c, id)) = channel {
-                        let _ = c.send(ChannelFrame { id, data: m.data.to_string() });
+                    if let Some(target) = channel {
+                        target(m.data);
                     }
                 }
                 Err(e) => tracing::warn!("remote channel: {e}"),
@@ -865,6 +970,7 @@ pub async fn remote_connect(
         commands: commands.clone(),
         channels,
         next_channel: std::sync::atomic::AtomicU64::new(1),
+        phones: Mutex::default(),
         session,
         forwards: Mutex::new(Vec::new()),
         web_forwards: Mutex::new(Vec::new()),
@@ -892,6 +998,9 @@ pub async fn remote_connect(
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn(async move {
         peer.closed().await;
+        if let Some(connection) = weak.upgrade() {
+            crate::mobile::remote_closed(&app, &connection);
+        }
         let current = app.state::<AppState>().remote_dev.get(&auth_window);
         if current.is_none() {
             auth_plugins.forget_remote_loopbacks(&auth_window);
@@ -1478,8 +1587,10 @@ pub async fn remote_invoke(
     if let Value::Object(map) = &mut args {
         for (name, v) in map {
             if let Some(id) = v.get("$channel").and_then(Value::as_u64) {
-                let own = c.next_channel.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                c.channels.lock().insert(own, (on_channel.clone(), id));
+                let channel = on_channel.clone();
+                let own = c.open_channel(Arc::new(move |data: Value| {
+                    let _ = channel.send(ChannelFrame { id, data: data.to_string() });
+                }));
                 if (batch_execution && name == "onProgress")
                     || (cmd == "vcs_watch_commit_messages" && name == "onMessages")
                     || cmd.starts_with("docker_")
@@ -1491,23 +1602,7 @@ pub async fn remote_invoke(
             }
         }
     }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct DocumentEdit {
-        doc: ide_core::DocId,
-        base_version: u32,
-        changes: ide_core::ChangeSet,
-    }
-    let mirrored = if cmd == "doc_edit" {
-        let peers = crate::events::document_edit_peers(window.app_handle(), window.label());
-        if peers.is_empty() {
-            None
-        } else {
-            serde_json::from_value::<DocumentEdit>(args.clone()).ok().map(|edit| (peers, edit))
-        }
-    } else {
-        None
-    };
+    let mirrored = (cmd == "doc_edit").then(|| args.clone());
     let web_url = cmd == "web_url";
     let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
     let reply = invoke_reply(&c.peer, call, std::time::Duration::from_secs(30)).await;
@@ -1530,17 +1625,8 @@ pub async fn remote_invoke(
     if web_url && let Some(url) = result.as_str() {
         result = Value::String(forward_web_url(&c, url).await?);
     }
-    if let (Some((peers, edit)), Some(version)) =
-        (mirrored, result.as_u64().and_then(|version| u32::try_from(version).ok()))
-    {
-        crate::events::emit_document_edit(
-            window.app_handle(),
-            peers,
-            edit.doc,
-            edit.base_version,
-            version,
-            edit.changes.changes,
-        );
+    if let Some(edit) = mirrored.and_then(|args| MirroredEdit::of(&args, &result)) {
+        mirror_edit(window.app_handle(), &c, &label, window.label(), edit);
     }
     Ok(result.to_string())
 }
@@ -1796,6 +1882,7 @@ mod tests {
             commands: Vec::new(),
             channels: Arc::default(),
             next_channel: std::sync::atomic::AtomicU64::new(1),
+            phones: Mutex::default(),
             session: None,
             exec: None,
             _attached: None,

@@ -3,24 +3,30 @@
 //! A connected phone is a remote development client of this desktop's backend: its
 //! windows (`mobile-<device>-…`) open projects on the shared [`ide_host::Host`], their
 //! events go back over the phone's connection, and it can name no other window
-//! (`rpc::serve_scoped`). Agent tasks, database connections and repositories are the
-//! desktop's own, so the phone sees what the desktop has. When the phone disconnects its
-//! projects close.
+//! (`rpc::serve_scoped`). A folder the desktop has open is the same project on the phone
+//! (`ide_host::ProjectViews`): its documents, agents and terminals are the desktop's own.
+//!
+//! A remote project the desktop is connected to opens on the phone through that connection:
+//! the phone's commands go to the same `openidea-server`, in a window of the phone's own label
+//! there, and the server's events for it come back to the phone. When the phone disconnects
+//! it leaves its projects.
 //!
 //! The listener starts when the user pairs a phone, and at start-up once one is paired.
 
+use crate::remote_dev::{Connection, MirroredEdit};
 use crate::state::AppState;
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
 use ide_host::catalogue::TrustClass;
-use ide_host::rpc::{self, Dispatcher};
+use ide_host::rpc::{self, BoxFuture, Call, Dispatcher};
 use ide_jsonrpc::Peer;
 use ide_language::LanguageInfo;
 use ide_pair::{DeviceStore, Listener, Session, SessionHandler, scope_for, scope_of};
 use parking_lot::Mutex;
 use serde::Serialize;
+use serde_json::Value;
 use specta::Type;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -39,6 +45,14 @@ pub struct Mobile {
     /// The connection of each connected device, by scope.
     peers: Mutex<HashMap<String, Arc<OnceLock<Peer>>>>,
     listener: tokio::sync::OnceCell<Listener>,
+    /// Phone windows on a remote project, by label, and the desktop connection they go through.
+    remote: Mutex<HashMap<String, Remote>>,
+}
+
+/// A phone window's remote project: the desktop window connected to it, and that connection.
+struct Remote {
+    desktop: String,
+    connection: Arc<Connection>,
 }
 
 impl Mobile {
@@ -48,6 +62,7 @@ impl Mobile {
             devices_file: config_dir.join("mobile-devices.json"),
             peers: Mutex::default(),
             listener: tokio::sync::OnceCell::new(),
+            remote: Mutex::default(),
         }
     }
 
@@ -131,6 +146,9 @@ async fn serve(app: AppHandle, session: Session) {
             }
         });
     }
+    let routing = app.clone();
+    let routed: Arc<HashSet<&'static str>> = Arc::new(crate::commands::routed().into_iter().collect());
+    dispatcher.intercept(Arc::new(move |call, cmd| route(&routing, &routed, call, cmd)));
     tracing::info!(device = %session.device.name, "phone connected");
     rpc::serve_scoped(state.host.clone(), dispatcher, peer.clone(), session.recv, session.send, Some(scope.clone()))
         .await;
@@ -141,9 +159,136 @@ async fn serve(app: AppHandle, session: Session) {
             peers.remove(&scope);
         }
     }
+    let remote: Vec<String> = state.mobile.remote.lock().keys().filter(|w| w.starts_with(&scope)).cloned().collect();
+    for window in remote {
+        leave_remote(&state, &window);
+    }
     for window in state.host.windows() {
         if window.starts_with(&scope) {
             state.host.close_project_detached(&window);
+        }
+    }
+}
+
+/// Answers a phone window's call on its remote project, through the desktop's connection: the
+/// opening and closing of a project, and every command the server serves while one is open.
+/// The rest run here.
+fn route(
+    app: &AppHandle,
+    routed: &HashSet<&'static str>,
+    call: &Call,
+    cmd: &str,
+) -> Option<BoxFuture<IdeResult<Value>>> {
+    let state = app.state::<AppState>();
+    let window = call.window.clone();
+    if cmd == "open_project" {
+        let location = call.arg::<String>("path").ok()?;
+        let Some((target, root)) = crate::remote_dev::parse_remote_location(&location) else {
+            leave_remote(&state, &window);
+            return None;
+        };
+        let app = app.clone();
+        return Some(Box::pin(async move { open_remote(&app, &window, &target, &root).await }));
+    }
+    let (desktop, connection) = {
+        let remote = state.mobile.remote.lock();
+        let r = remote.get(&window)?;
+        (r.desktop.clone(), r.connection.clone())
+    };
+    if cmd == "close_project" {
+        leave_remote(&state, &window);
+        return Some(Box::pin(async { Ok(Value::Null) }));
+    }
+    if !routed.contains(cmd) {
+        return None;
+    }
+    let mut args = call.args.clone();
+    if let Value::Object(map) = &mut args {
+        for (name, value) in map.iter_mut() {
+            if value.get("$channel").is_some() {
+                let emit = match call.channel::<Value>(name) {
+                    Ok(emit) => emit,
+                    Err(e) => return Some(Box::pin(async move { Err(e) })),
+                };
+                let id = connection.open_channel(Arc::new(move |data| emit(data)));
+                *value = serde_json::json!({ "$channel": id });
+            }
+        }
+    }
+    let (app, cmd) = (app.clone(), cmd.to_owned());
+    Some(Box::pin(async move {
+        let edit = (cmd == "doc_edit").then(|| args.clone());
+        let result = connection.invoke(&window, cmd, args).await?;
+        if let Some(edit) = edit.and_then(|args| MirroredEdit::of(&args, &result)) {
+            crate::remote_dev::mirror_edit(&app, &connection, &desktop, &window, edit);
+        }
+        Ok(result)
+    }))
+}
+
+/// Opens remote project `root` of `target` in phone window `window`: the project the desktop
+/// window connected to it has open, joined on the server as another of its windows.
+async fn open_remote(
+    app: &AppHandle,
+    window: &str,
+    target: &crate::remote_dev::RemoteTarget,
+    root: &str,
+) -> IdeResult<Value> {
+    let state = app.state::<AppState>();
+    let connected = state.remote_dev.window_of(target, root).and_then(|w| Some((state.remote_dev.get(&w)?, w)));
+    let Some((connection, desktop)) = connected else {
+        return Err(IdeError::unavailable(format!(
+            "Open {} on {} first: the phone reaches remote projects through it.",
+            crate::remote_dev::remote_location(target, root),
+            desktop_name()
+        )));
+    };
+    leave_remote(&state, window);
+    state.host.close_project_detached(window);
+    let path = Value::String(connection.root.clone());
+    let info = connection.invoke(window, "open_project".into(), serde_json::json!({ "path": path })).await?;
+    {
+        let mut phones = connection.phones.lock();
+        if !phones.iter().any(|p| p == window) {
+            phones.push(window.to_owned());
+        }
+    }
+    state.mobile.remote.lock().insert(window.to_owned(), Remote { desktop, connection });
+    tracing::info!(window, root, "phone opened a remote project through the desktop");
+    Ok(info)
+}
+
+/// Phone window `window` leaves its remote project, if it has one.
+fn leave_remote(state: &AppState, window: &str) {
+    let Some(Remote { connection, .. }) = state.mobile.remote.lock().remove(window) else { return };
+    connection.phones.lock().retain(|p| p != window);
+    let window = window.to_owned();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = connection.invoke(&window, "close_project".into(), Value::Null).await {
+            tracing::debug!("{window}: leaving the remote project: {}", e.message);
+        }
+    });
+}
+
+/// The desktop's connection to a remote project ended: the phones' windows on it lose it too.
+pub fn remote_closed(app: &AppHandle, connection: &Arc<Connection>) {
+    let phones = std::mem::take(&mut *connection.phones.lock());
+    if phones.is_empty() {
+        return;
+    }
+    let mobile = app.state::<AppState>().mobile.clone();
+    let mut remote = mobile.remote.lock();
+    for phone in phones {
+        if remote.get(&phone).is_some_and(|r| Arc::ptr_eq(&r.connection, connection)) {
+            remote.remove(&phone);
+            if let Some(sink) = mobile.sink(&phone) {
+                sink.emit(IdeEvent::RemoteConnectionLost {
+                    host: connection.host.clone(),
+                    taken_over: false,
+                    oom_message: None,
+                    oom_config_path: None,
+                });
+            }
         }
     }
 }

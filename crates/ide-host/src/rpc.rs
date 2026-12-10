@@ -210,13 +210,16 @@ fn peer_channel_sink(peer: Arc<dyn PeerHandle>) -> ChannelSink {
     })
 }
 
-type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type HandlerFn = Arc<dyn Fn(Call) -> BoxFuture<IdeResult<Value>> + Send + Sync>;
+/// Answers a call itself instead of its command ([`Dispatcher::intercept`]), or returns `None`.
+pub type Interceptor = Arc<dyn Fn(&Call, &str) -> Option<BoxFuture<IdeResult<Value>>> + Send + Sync>;
 
 /// Commands the server answers, by name, each with the trust class it declares.
 #[derive(Default, Clone)]
 pub struct Dispatcher {
     handlers: HashMap<&'static str, (TrustClass, HandlerFn)>,
+    interceptor: Option<Interceptor>,
 }
 
 impl Dispatcher {
@@ -273,6 +276,14 @@ impl Dispatcher {
     {
         let handler = Self::wrap_handler(f);
         self.handlers.insert(name, (trust, handler));
+        self
+    }
+
+    /// Lets `interceptor` answer calls before their commands do: a client's window whose project
+    /// is elsewhere (a phone's window on a remote project the desktop is connected to) forwards
+    /// them there, and the place that runs them decides on trust.
+    pub fn intercept(&mut self, interceptor: Interceptor) -> &mut Self {
+        self.interceptor = Some(interceptor);
         self
     }
 
@@ -437,6 +448,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::LspMessageRequest { .. }
         | IdeEvent::LspMessageRequestDone { .. }
         | IdeEvent::LspShowDocument { .. }
+        | IdeEvent::TerminalOpened { .. }
         | IdeEvent::TerminalExited { .. }
         | IdeEvent::RunExited { .. }
         | IdeEvent::Debug { .. }
@@ -512,10 +524,6 @@ impl Handler for ServerHandler {
                         format!("window {} belongs to another client", call.window),
                     )));
                 }
-                let Some((trust, handler)) = self.dispatcher.handlers.get(call.cmd.as_str()).cloned() else {
-                    return Err((codes::METHOD_NOT_FOUND, format!("command {} is not available remotely", call.cmd)));
-                };
-                self.host.authorize(&call.window, trust).map_err(error_reply)?;
                 let c = Call {
                     host: self.host.clone(),
                     window: call.window,
@@ -523,6 +531,13 @@ impl Handler for ServerHandler {
                     channel_sink: peer_channel_sink(self.peer.clone()),
                 };
                 // Requests run on blocking-capable threads: wait for the command here.
+                if let Some(answer) = self.dispatcher.interceptor.as_ref().and_then(|i| i(&c, &call.cmd)) {
+                    return self.host.runtime.block_on(answer).map_err(error_reply);
+                }
+                let Some((trust, handler)) = self.dispatcher.handlers.get(call.cmd.as_str()).cloned() else {
+                    return Err((codes::METHOD_NOT_FOUND, format!("command {} is not available remotely", call.cmd)));
+                };
+                self.host.authorize(&c.window, trust).map_err(error_reply)?;
                 self.host.runtime.block_on(handler(c)).map_err(error_reply)
             }
             _ => Err((codes::METHOD_NOT_FOUND, format!("unknown method {method}"))),

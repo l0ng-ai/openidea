@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { call, commands, type ProjectInfo, type RecentProject } from "@/platform/ipc";
 import { tx, useTx } from "@/platform/i18n";
+import { parseRemoteLocation } from "@/platform/remote";
 import { Button, Icon, Input, T } from "@/ui";
 import { Spinner } from "@/ui/Spinner";
 import { phoneConnect, phoneForget, phonePair, phoneStatus, routeToDesktop, type PhoneSession } from "./route";
@@ -261,7 +262,8 @@ function ProjectsScreen({
               disabled={p.missing || opening !== null}
               onClick={() => open(p.path)}
             >
-              <Icon name="folder" size={20} />
+              {/* A remote project opens through the desktop's connection to its host. */}
+              <Icon name={parseRemoteLocation(p.path) ? "remote" : "folder"} size={20} />
               <span className={styles.projectText}>
                 <span className={styles.projectName}>{p.name}</span>
                 <span className={styles.projectPath}>{p.path}</span>

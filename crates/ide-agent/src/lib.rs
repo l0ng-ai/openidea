@@ -1342,6 +1342,11 @@ impl AgentManager {
         self.shared.sinks.write().remove(subscriber);
     }
 
+    /// Who [`Self::subscribe_as`] subscribed.
+    pub fn subscribers(&self) -> Vec<String> {
+        self.shared.sinks.read().keys().cloned().collect()
+    }
+
     pub fn has_live_work(&self) -> bool {
         self.tasks.read().values().any(|task| {
             let state = task.state.lock();
