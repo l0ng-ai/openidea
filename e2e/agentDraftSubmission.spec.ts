@@ -113,8 +113,15 @@ for (const home of [false, true]) {
             (await import(storePath)).openHome();
           });
         }
-        const expected = edited ? "next unsent prompt" : failure ? "submitted prompt" : "";
-        if (expected) await expect(box).toHaveText(expected);
+        // A failed session send puts the prompt back above anything typed meanwhile.
+        const expected = edited
+          ? !home && failure
+            ? "submitted prompt\nnext unsent prompt"
+            : "next unsent prompt"
+          : failure
+            ? "submitted prompt"
+            : "";
+        if (expected) await expect(box.locator(".cm-line")).toHaveText(expected.split("\n"));
         else await expect(box.locator(".cm-placeholder")).toBeVisible();
         await expect
           .poll(() =>
