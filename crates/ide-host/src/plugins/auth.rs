@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+// Intentionally self-contained English HTML served directly to the user's browser on callback
+// (matching crates/ide-db/src/snowflake/browser.rs); never rendered inside the workbench.
 const DONE_HTML: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>OpenIDEA</title>\
 <style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:grid;place-items:center;\
 min-height:100vh;margin:0;background:#f7f8fa;color:#1e1f22}@media(prefers-color-scheme:dark){\
@@ -75,9 +77,7 @@ impl Service for Loopbacks {
         {
             return Err(HostError::Invalid("loopback path must be a URL path without query or fragment".into()));
         }
-        if port != 0 && port < 1024 {
-            return Err(HostError::Invalid("loopback port must be 0 or 1024..=65535".into()));
-        }
+        ide_plugin::validate_loopback_port(port).map_err(HostError::Invalid)?;
         let mut entries = self.entries.lock();
         if entries.keys().filter(|(p, _)| p == plugin).count() >= 2 {
             return Err(HostError::Invalid("at most two open loopbacks per plugin".into()));
@@ -238,13 +238,23 @@ mod tests {
         assert!(matches!(service.begin_on("a", "main", "oauth/callback", 80), Err(HostError::Invalid(_))));
         assert!(matches!(service.begin_on("a", "main", "oauth/callback", 1023), Err(HostError::Invalid(_))));
 
-        // Find a free unprivileged port via an ephemeral bind, release it, then bind explicitly.
-        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
-
-        let (id, uri) = service.begin_on("a", "main", "oauth/callback", port).unwrap();
+        // Retry across a few ephemeral candidates to avoid TOCTOU flakiness if another process grabs the port.
+        let mut bound = None;
+        for _ in 0..8 {
+            let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = probe.local_addr().unwrap().port();
+            drop(probe);
+            if let Ok((id, uri)) = service.begin_on("a", "main", "oauth/callback", port) {
+                bound = Some((id, uri, port));
+                break;
+            }
+        }
+        let (id, uri, port) = bound.expect("bound a free unprivileged loopback port");
         assert_eq!(uri, format!("http://localhost:{port}/oauth/callback"));
+
+        // A second bind on the same occupied fixed port fails instead of silently switching ports.
+        assert!(service.begin_on("b", "main", "oauth/callback", port).is_err());
+
         let worker = std::thread::spawn(move || {
             let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
             stream.write_all(b"GET /oauth/callback?code=pkce123&state=s1 HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();

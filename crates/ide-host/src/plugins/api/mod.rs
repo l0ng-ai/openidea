@@ -3753,12 +3753,15 @@ impl HostApi for PluginApi {
         self.begin_loopback_port(client, path, 0)
     }
     fn begin_loopback_port(&self, client: &str, path: &str, port: u16) -> Result<(u64, String), HostError> {
-        let closed = self.shared.closed_clients.lock();
-        let blocked = self.shared.prompts_blocked.lock();
-        if closed.contains(client) || blocked.contains(self.id()) {
-            return Err(HostError::Cancelled);
+        {
+            let closed = self.shared.closed_clients.lock();
+            let blocked = self.shared.prompts_blocked.lock();
+            if closed.contains(client) || blocked.contains(self.id()) {
+                return Err(HostError::Cancelled);
+            }
         }
-        self.shared.loopbacks.read().begin_on(self.id(), client, path, port)
+        let service = self.shared.loopbacks.read().clone();
+        service.begin_on(self.id(), client, path, port)
     }
     fn wait_loopback(
         &self,

@@ -566,8 +566,16 @@ impl super::auth::Service for ClientLoopbacks {
         path: &str,
         port: u16,
     ) -> Result<(u64, String), ide_plugin::HostError> {
-        serde_json::from_value(self.request(plugin, AuthOperation::Begin { path: path.into(), port }, None)?)
-            .map_err(|e| ide_plugin::HostError::Failed(e.to_string()))
+        let (id, uri): (u64, String) =
+            serde_json::from_value(self.request(plugin, AuthOperation::Begin { path: path.into(), port }, None)?)
+                .map_err(|e| ide_plugin::HostError::Failed(e.to_string()))?;
+        if port != 0 && !uri.contains(&format!(":{port}/")) {
+            self.close(plugin, id);
+            return Err(ide_plugin::HostError::Failed(format!(
+                "desktop OpenIDEA does not support fixed OAuth loopback port {port}; update desktop OpenIDEA"
+            )));
+        }
+        Ok((id, uri))
     }
     fn wait(
         &self,
