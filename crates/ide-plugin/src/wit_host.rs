@@ -2767,6 +2767,121 @@ pub fn normalize_view_badge(badge: Option<&str>) -> Result<Option<String>, Strin
     Ok(Some(text.to_owned()))
 }
 
+const MAX_WEB_TAB_KEY: usize = 128;
+const MAX_WEB_TAB_TITLE: usize = 256;
+const MAX_WEB_TAB_ICON: usize = 128;
+const MAX_WEB_TAB_TOOLTIP: usize = 128;
+const MAX_WEB_TAB_PARAMS: usize = 256 << 10;
+
+/// Validates a plugin web tab key (API 1.23): 1–128 bytes with no control characters.
+pub fn validate_web_tab_key(key: &str) -> Result<(), String> {
+    if key.trim().is_empty() || key.len() > MAX_WEB_TAB_KEY || key.chars().any(char::is_control) {
+        return Err(format!("web tab key is 1–{MAX_WEB_TAB_KEY} bytes without control characters"));
+    }
+    Ok(())
+}
+
+fn validate_single_line(value: &str, name: &str, max: usize, allow_empty: bool) -> Result<(), String> {
+    if value.len() > max || value.chars().any(char::is_control) {
+        return Err(format!("web tab {name} is up to {max} bytes without control characters"));
+    }
+    if !allow_empty && value.trim().is_empty() {
+        return Err(format!("web tab {name} must not be empty"));
+    }
+    Ok(())
+}
+
+/// Validates a `views.open-web-tab` payload (API 1.23).
+pub fn validate_web_tab(tab: &crate::WebTab) -> Result<(), String> {
+    if tab.tab_id.trim().is_empty() || tab.tab_id.len() > 64 || tab.tab_id.chars().any(char::is_control) {
+        return Err("web tab id is 1–64 bytes without control characters".into());
+    }
+    validate_web_tab_key(&tab.key)?;
+    validate_single_line(&tab.title, "title", MAX_WEB_TAB_TITLE, false)?;
+    if let Some(icon) = &tab.icon {
+        validate_single_line(icon, "icon", MAX_WEB_TAB_ICON, false)?;
+    }
+    if let Some(params) = &tab.params
+        && params.len() > MAX_WEB_TAB_PARAMS
+    {
+        return Err(format!("web tab params are limited to {MAX_WEB_TAB_PARAMS} bytes"));
+    }
+    if let Some(tooltip) = &tab.badge_tooltip {
+        validate_single_line(tooltip, "badge-tooltip", MAX_WEB_TAB_TOOLTIP, false)?;
+    }
+    Ok(())
+}
+
+/// Validates a `views.update-web-tab` patch (API 1.23).
+pub fn validate_web_tab_patch(patch: &crate::WebTabPatch) -> Result<(), String> {
+    if let Some(title) = &patch.title {
+        validate_single_line(title, "title", MAX_WEB_TAB_TITLE, false)?;
+    }
+    if let Some(icon) = &patch.icon {
+        validate_single_line(icon, "icon", MAX_WEB_TAB_ICON, true)?;
+    }
+    if let Some(params) = &patch.params
+        && params.len() > MAX_WEB_TAB_PARAMS
+    {
+        return Err(format!("web tab params are limited to {MAX_WEB_TAB_PARAMS} bytes"));
+    }
+    if let Some(tooltip) = &patch.badge_tooltip {
+        validate_single_line(tooltip, "badge-tooltip", MAX_WEB_TAB_TOOLTIP, true)?;
+    }
+    Ok(())
+}
+
+impl From<views::TabBadge> for crate::TabBadge {
+    fn from(badge: views::TabBadge) -> Self {
+        match badge {
+            views::TabBadge::None => Self::None,
+            views::TabBadge::Neutral => Self::Neutral,
+            views::TabBadge::Accent => Self::Accent,
+            views::TabBadge::Warning => Self::Warning,
+            views::TabBadge::Danger => Self::Danger,
+            views::TabBadge::Success => Self::Success,
+        }
+    }
+}
+
+impl From<views::TabPlacement> for crate::TabPlacement {
+    fn from(placement: views::TabPlacement) -> Self {
+        match placement {
+            views::TabPlacement::Active => Self::Active,
+            views::TabPlacement::SplitRight => Self::SplitRight,
+            views::TabPlacement::SplitBottom => Self::SplitBottom,
+        }
+    }
+}
+
+impl From<views::WebTab> for crate::WebTab {
+    fn from(tab: views::WebTab) -> Self {
+        Self {
+            tab_id: tab.tab_id,
+            key: tab.key,
+            title: tab.title,
+            icon: tab.icon,
+            params: tab.params,
+            badge: tab.badge.map(Into::into),
+            badge_tooltip: tab.badge_tooltip,
+            focus: tab.focus,
+            placement: tab.placement.into(),
+        }
+    }
+}
+
+impl From<views::WebTabPatch> for crate::WebTabPatch {
+    fn from(patch: views::WebTabPatch) -> Self {
+        Self {
+            title: patch.title,
+            icon: patch.icon,
+            params: patch.params,
+            badge: patch.badge.map(Into::into),
+            badge_tooltip: patch.badge_tooltip,
+        }
+    }
+}
+
 impl views::Host for StoreData {
     fn open_terminal_session(&mut self, key: String, title: String, cmd: process::Command) -> Fallible<String> {
         self.open_keyed_terminal(key, title, cmd, None)
@@ -2945,6 +3060,79 @@ impl views::Host for StoreData {
         };
         let client = self.invocation.client.clone();
         Ok(self.host.open_location(client.as_deref(), &real, line, column).map_err(to_wit))
+    }
+
+    fn open_web_tab(&mut self, tab: views::WebTab) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.open-web-tab", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let tab: crate::WebTab = tab.into();
+        if let Err(msg) = validate_web_tab(&tab) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let client = self.invocation.client.as_deref().unwrap();
+        Ok(self.host.open_web_tab(client, tab).map_err(to_wit))
+    }
+
+    fn update_web_tab(&mut self, tab_id: String, key: String, patch: views::WebTabPatch) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.update-web-tab", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Err(msg) = validate_web_tab_key(&key) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let patch: crate::WebTabPatch = patch.into();
+        if let Err(msg) = validate_web_tab_patch(&patch) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let client = self.invocation.client.clone();
+        Ok(self.host.update_web_tab(client.as_deref(), &tab_id, &key, patch).map_err(to_wit))
+    }
+
+    fn close_web_tab(&mut self, tab_id: String, key: String) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.close-web-tab", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Err(msg) = validate_web_tab_key(&key) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let client = self.invocation.client.as_deref().unwrap();
+        Ok(self.host.close_web_tab(client, &tab_id, &key).map_err(to_wit))
+    }
+
+    fn post_tab_message(&mut self, tab_id: String, key: String, message: String) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.post-tab-message", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if message.len() > MAX_VIEW_MESSAGE {
+            return Ok(Err(wit::Error::Invalid(format!("messages are limited to {MAX_VIEW_MESSAGE} bytes"))));
+        }
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Err(msg) = validate_web_tab_key(&key) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let client = self.invocation.client.clone();
+        Ok(self.host.post_tab_message(client.as_deref(), &tab_id, &key, message).map_err(to_wit))
     }
 }
 

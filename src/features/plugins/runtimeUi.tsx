@@ -78,6 +78,16 @@ import { setPluginOutput } from "./views/outputStore";
 import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
 import type { PluginLogEditorData } from "./views/logTab";
 import {
+  PLUGIN_WEB_TAB_EDITOR_KIND,
+  clearPendingWebTabMessages,
+  clearWebTabs,
+  deliverWebTabMessage,
+  patchWebTab,
+  upsertWebTab,
+  webTabInputData,
+  webTabInputKey,
+} from "./views/webTab";
+import {
   bumpView,
   clearPendingViewMessages,
   clearViewBadges,
@@ -979,6 +989,29 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         } satisfies PluginLogEditorData,
       });
       return true;
+    case "openWebTab": {
+      upsertWebTab(e.pluginId, e.tab);
+      const edge =
+        e.tab.placement === "splitRight" ? "right" : e.tab.placement === "splitBottom" ? "bottom" : undefined;
+      void maybeEditorService()?.openInput(
+        {
+          kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+          key: webTabInputKey(e.pluginId, e.tab.tabId, e.tab.key),
+          data: webTabInputData(e.pluginId, e.tab),
+        },
+        { focus: e.tab.focus, edge },
+      );
+      return true;
+    }
+    case "updateWebTab":
+      patchWebTab(e.pluginId, e.tabId, e.key, e.patch);
+      return true;
+    case "closeWebTab":
+      void maybeEditorService()?.closeInput?.(webTabInputKey(e.pluginId, e.tabId, e.key));
+      return true;
+    case "webTabMessage":
+      deliverWebTabMessage(e.pluginId, e.tabId, e.key, e.message);
+      return true;
     case "openLocation":
       void maybeEditorService()?.openFile(e.path, { selection: { line: e.line, col: e.column }, focus: true });
       return true;
@@ -1064,6 +1097,8 @@ function refreshOnProjectChange(): () => void {
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
     clearPendingViewMessages();
+    clearWebTabs();
+    clearPendingWebTabMessages();
     refreshEventKinds();
     refreshStatusItems();
     refreshViewBadges();

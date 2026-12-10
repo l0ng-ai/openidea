@@ -147,6 +147,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                                                                                              | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                          | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                              | no            |
+| `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                          | to open them  |
 | `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                                                                                                    | no            |
 | `cloneSources`      | `id`, `label`, `icon?` (icon name or package SVG), `web` — an entry of the Clone Repository dialog whose page posts the chosen URL (API 1.21; _Clone sources_)                                                                                                                                                                                                                             | no            |
 | `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                                                                                                   | no            |
@@ -442,6 +443,18 @@ matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
   trigger Maven reimport, run/debug goals, or save Maven goal configurations through the
   IDE's Maven runner, and plugins can subscribe to `"build-synced"` (`EventKind::BuildSynced`)
   to refresh after sync.
+- **Keyed web editor tabs (`[[contributes.webTabs]]`).** A plugin can declare
+  reusable package web pages under `[[contributes.webTabs]]` (`id`, `title`,
+  optional `icon`/`iconDark`, `web`, optional `frames`, `keepAlive`, `restorable`)
+  and open any number of keyed editor tabs via `host::open_web_tab(&WebTab)`
+  (`views.open-web-tab`) with focus control, split placement (`active`,
+  `split-right`, `split-bottom`), optional JSON `params`, and trailing status
+  dots (`TabBadge`). `host::update_web_tab` updates live tabs (including from
+  background timers/WebSockets), `host::close_web_tab` closes a tab by key, and
+  `host::post_tab_message` routes messages to one specific tab instance. Inside
+  the tab page (`?openidea=web-tab`), `openidea.tab` exposes `get()`,
+  `onChange(fn)`, and `close()`, while `ViewEvent::{tab_message, tab_visibility,
+  tab_closed}` deliver per-tab events back to `Views::handle`. See _Web tabs_.
 
 ### API 1.22
 
@@ -3106,6 +3119,37 @@ stray click.
 
 For something that stays open beside the editor without taking the keyboard,
 use an [overlay](#overlays) or a tool window.
+
+#### Web tabs
+
+With API 1.23 (`engines.openidea = "^1.23"`), `[[contributes.webTabs]]` declares
+a reusable package web page that plugin code opens as keyed editor tabs in the
+center editor area (matching the Agents sidebar-plus-tabs workflow):
+
+```toml
+[[contributes.webTabs]]
+id = "conversation"
+title = "Conversation"
+icon = "icons/chat.svg"
+iconDark = "icons/chat_dark.svg"
+web = "web/chat.html"
+keepAlive = true     # default true: preserve DOM/scroll when hidden behind other tabs
+restorable = true    # default true: restore open tabs across IDE restarts
+```
+
+Open, update, message, and close keyed tabs with `host::open_web_tab`,
+`host::update_web_tab`, `host::post_tab_message`, and `host::close_web_tab`:
+reopening the same `(tab_id, key)` focuses the existing tab instead of opening
+a duplicate. `TabPlacement` supports `Active`, `SplitRight`, and `SplitBottom`;
+`focus = false` previews a tab while keeping keyboard focus in the sidebar; and
+`TabBadge` renders a trailing status dot (`Neutral`, `Accent`, `Warning`,
+`Danger`, `Success`, or `None`) in the tab strip. Inside the tab page
+(`?openidea=web-tab`), `openidea.tab` provides `get()` (`{ tabId, key, title,
+params, visible }`), `onChange(fn)`, and `close()`, and `openidea.postMessage`
+/ `onMessage` route strictly to that tab's `key` (arriving as
+`ViewEvent::tab_message` rather than broadcast `ViewEvent::Message`, alongside
+`ViewEvent::tab_visibility` and `ViewEvent::tab_closed`). Built-in icon names
+that are not recognized by the IDE fall back to the default `plugin` icon.
 
 #### Custom run configuration forms
 

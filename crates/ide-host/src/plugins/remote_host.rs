@@ -168,6 +168,10 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::OpenTerminal { .. }
             | PluginEvent::OpenLocation { .. }
             | PluginEvent::OpenLogTab { .. }
+            | PluginEvent::OpenWebTab { .. }
+            | PluginEvent::UpdateWebTab { .. }
+            | PluginEvent::CloseWebTab { .. }
+            | PluginEvent::WebTabMessage { .. }
             | PluginEvent::CopyToClipboard { .. }
             | PluginEvent::OpenUrl { .. }
             | PluginEvent::PromptRequested { .. }
