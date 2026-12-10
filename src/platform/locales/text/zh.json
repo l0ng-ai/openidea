@@ -1054,6 +1054,7 @@
   "Could not open comparison": "无法打开比较",
   "Editor Panels": "编辑器面板",
   "Overlays": "浮层",
+  "Progress Bars": "进度条",
   "Dialogs": "对话框",
   "Run Configuration Types": "运行配置类型",
   "this data source does not list databases": "此数据源不支持列出数据库",

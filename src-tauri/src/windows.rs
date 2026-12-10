@@ -556,6 +556,14 @@ impl WindowsState {
         self.pending(label).is_some_and(|l| l.project.is_some() || l.remote.is_some())
     }
 
+    pub(crate) fn has_trusted_project_launch(&self, label: &str, trusted: impl FnOnce(&Path) -> bool) -> bool {
+        if auxiliary(label).is_some() {
+            return false;
+        }
+        let project = self.launches.lock().get(label).and_then(|launch| launch.project.clone());
+        project.is_some_and(|path| trusted(path.as_ref()))
+    }
+
     pub fn take_launch(&self, label: &str) -> Option<Launch> {
         let mut launches = self.launches.lock();
         // Lightweight windows need their launch again when their webview reloads.
@@ -4034,6 +4042,33 @@ mod tests {
             st.complete_launch("main");
             assert_eq!(pending_holds(st.pending("main").as_ref()), Holds::Nothing);
         }
+    }
+
+    #[test]
+    fn startup_skin_requires_an_unconsumed_trusted_local_project() {
+        let st = WindowsState::default();
+        assert!(!st.has_trusted_project_launch("main", |_| unreachable!()));
+        st.set_launch("main", path_launch_of(None, vec![p("/loose/a.txt")]));
+        assert!(!st.has_trusted_project_launch("main", |_| unreachable!()));
+        st.set_launch(
+            "main",
+            Launch {
+                remote: Some(RemoteLaunch {
+                    target: RemoteTarget::Wsl { distro: "Ubuntu".into() },
+                    path: "/project".into(),
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(!st.has_trusted_project_launch("main", |_| unreachable!()));
+        let local = path_launch_of(Some(p("/project")), vec![]);
+        st.set_launch("project-1", local.clone());
+        st.set_launch("settings-project-1", local.clone());
+        assert!(!st.has_trusted_project_launch("settings-project-1", |_| unreachable!()));
+        assert!(!st.has_trusted_project_launch("project-1", |_| false));
+        assert!(st.has_trusted_project_launch("project-1", |path| path == Path::new("/project")));
+        assert_eq!(st.take_launch("project-1"), Some(local));
+        assert!(!st.has_trusted_project_launch("project-1", |_| unreachable!()));
     }
 
     #[test]

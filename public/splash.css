@@ -52,6 +52,19 @@ body,
   width: 73.2px;
   height: 18.15px;
 }
+.splash-progress {
+  display: grid;
+  place-items: center;
+}
+.splash-progress > * {
+  grid-area: 1 / 1;
+}
+.splash-progress-skin {
+  display: flex;
+}
+.splash-progress[data-skin-ready] > .splash-bar {
+  visibility: hidden;
+}
 .splash-bar {
   width: var(--splash-bar-width, 120px);
   height: var(--splash-bar-height, 2px);
@@ -74,7 +87,7 @@ body,
 :root[data-window="settings"] .splash:not(.boot-error) {
   animation-delay: 400ms;
 }
-:root[data-window="settings"] .splash:not(.boot-error) > :not(.splash-bar) {
+:root[data-window="settings"] .splash:not(.boot-error) > :not(.splash-progress) {
   display: none;
 }
 @keyframes splash-in {

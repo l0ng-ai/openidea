@@ -122,7 +122,7 @@ function deferred() {
 beforeEach(() => {
   vi.mocked(ask).mockReset().mockResolvedValue({ button: "attach", checked: false });
   vi.mocked(confirm).mockReset().mockResolvedValue(true);
-  vi.mocked(confirmProjectTrust).mockReset().mockResolvedValue();
+  vi.mocked(confirmProjectTrust).mockReset().mockResolvedValue("trusted");
   projectTrustStatus.mockReset().mockResolvedValue(ok({ trusted: true }));
   workspaceAttach.mockReset();
   workspaceUpdate.mockReset();

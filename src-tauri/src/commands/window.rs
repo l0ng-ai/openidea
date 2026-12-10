@@ -281,6 +281,19 @@ pub fn window_set_titlebar_height(window: WebviewWindow, height: f64) -> IdeResu
     Ok(())
 }
 
+/// Whether this window is starting with an already trusted local project.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn window_has_trusted_project_launch(
+    window: WebviewWindow,
+    windows: State<'_, WindowsState>,
+    state: State<'_, AppState>,
+) -> IdeResult<bool> {
+    Ok(windows
+        .has_trusted_project_launch(window.label(), |path| state.host.trust.window_trusted(path).unwrap_or(false)))
+}
+
 /// What this window was opened for (taken once).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -1180,6 +1193,7 @@ ide_command::desktop_domain!(
     window_cycle,
     window_end_prompt,
     window_flash_taskbar,
+    window_has_trusted_project_launch,
     window_is_fullscreen,
     window_new,
     window_open_clone,

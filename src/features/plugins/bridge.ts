@@ -18,6 +18,7 @@ import { useProject } from "@/platform/project";
 import { pluginsBackend } from "./backend";
 import { trackIconTheme } from "./iconThemes";
 import { defineBuiltinUiPoints } from "./points";
+import { pluginStartup, schedulePluginRefresh } from "./pluginStartup";
 import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtimeUi";
 import {
   compareVersions,
@@ -100,7 +101,7 @@ export function expireInstalledUpdates(): () => void {
 export function handlePluginEvent(e: PluginEvent) {
   switch (e.type) {
     case "commandsChanged":
-      scheduleRefresh();
+      schedulePluginRefresh();
       break;
     case "endpointsChanged":
       if (e.root === useProject.getState().project?.root) endpointsChanged();
@@ -148,17 +149,6 @@ export function handlePluginEvent(e: PluginEvent) {
   }
 }
 
-let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-
-function scheduleRefresh() {
-  if (refreshTimer) return;
-  refreshTimer = setTimeout(() => {
-    refreshTimer = null;
-    void refreshPlugins();
-    refreshEventKinds();
-  }, 30);
-}
-
 /**
  * Fires `on-language:<id>` and `on-file:<project-relative path>` for files
  * opened in the editor; the backend activates the plugins waiting for them.
@@ -191,9 +181,8 @@ export function trackActivationEvents(): () => void {
 
 export function startPluginBridge(): () => void {
   const disposers = [
-    defineBuiltinUiPoints(),
-    pluginsBackend().onEvent(handlePluginEvent),
-    syncProjection(),
+    defineBuiltinUiPoints({ progressBar: false }),
+    pluginStartup().extend(syncProjection, handlePluginEvent, refreshEventKinds),
     trackPluginTheme(),
     followThemeSetting(),
     trackIconTheme(),
@@ -203,9 +192,5 @@ export function startPluginBridge(): () => void {
     expireInstalledUpdates(),
     syncPluginsAcrossWindows(),
   ];
-  return () => {
-    if (refreshTimer) clearTimeout(refreshTimer);
-    refreshTimer = null;
-    disposers.reverse().forEach((d) => d());
-  };
+  return () => disposers.reverse().forEach((d) => d());
 }

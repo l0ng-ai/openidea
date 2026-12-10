@@ -214,6 +214,8 @@ export interface PluginsBackend {
   pickFolder(): Promise<string | null>;
   /** Subscribes to backend plugin events (this window only). */
   onEvent(handler: (e: PluginEvent) => void): () => void;
+  /** Native subscription acknowledgement, needed before a frame asks its actor for a reply. */
+  eventsReady?(): Promise<boolean>;
 }
 
 /** A file type choice of the save / open dialogs. */
@@ -456,25 +458,32 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   onEvent: (handler) => {
     tauriListeners.add(handler);
-    ensureSubscribed();
+    void ensureSubscribed();
     return () => void tauriListeners.delete(handler);
   },
+  eventsReady: ensureSubscribed,
 };
 
 const tauriListeners = new Set<(e: PluginEvent) => void>();
-let subscribed = false;
+let subscription: Promise<boolean> | undefined;
 
 /** One channel per window; the backend addresses notifications and consent requests to the invoking window. */
-function ensureSubscribed() {
-  if (subscribed) return;
-  subscribed = true;
+function ensureSubscribed(): Promise<boolean> {
+  if (subscription) return subscription;
   const channel = new Channel<PluginEvent>();
   channel.onmessage = (e) => tauriListeners.forEach((l) => l(e));
-  commands
-    .pluginSubscribe(channel)
-    // Anything that changed before the channel existed is picked up by a refresh.
-    .then(() => tauriListeners.forEach((l) => l({ type: "commandsChanged" })))
-    .catch(() => (subscribed = false));
+  subscription = commands.pluginSubscribe(channel).then(
+    () => {
+      // Pick up anything that changed before the channel existed.
+      tauriListeners.forEach((l) => l({ type: "commandsChanged" }));
+      return true;
+    },
+    () => {
+      subscription = undefined;
+      return false;
+    },
+  );
+  return subscription;
 }
 
 // ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@ interface ProjectState {
   settings: Settings | null;
   opening: boolean;
   openingPath: string | null;
+  openingRestricted: boolean;
   /** LightEdit: this window edits loose files without a project (`project` stays null). */
   lightEdit: boolean;
 }
@@ -20,6 +21,7 @@ export const useProject = create<ProjectState>(() => ({
   settings: null,
   opening: false,
   openingPath: null,
+  openingRestricted: false,
   lightEdit: false,
 }));
 
@@ -60,8 +62,8 @@ export function startupLaunchHandled(): Promise<void> {
 }
 
 export async function openProject(path: string): Promise<ProjectInfo> {
-  await confirmProjectTrust(path, "local");
-  useProject.setState({ opening: true, openingPath: path });
+  const trust = await confirmProjectTrust(path, "local");
+  useProject.setState({ opening: true, openingPath: path, openingRestricted: trust === "restricted" });
   try {
     const project = await call(commands.openProject(path));
     useProject.setState({ project, settings: project.settings, lightEdit: false });
@@ -75,7 +77,7 @@ export async function openProject(path: string): Promise<ProjectInfo> {
     }
     throw error;
   } finally {
-    useProject.setState({ opening: false, openingPath: null });
+    useProject.setState({ opening: false, openingPath: null, openingRestricted: false });
   }
 }
 

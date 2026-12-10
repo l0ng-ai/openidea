@@ -1,0 +1,44 @@
+.slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+  pointer-events: none;
+}
+
+.slot[data-surface="status-bar"] > * {
+  flex: 1;
+  min-width: 0;
+}
+
+.skin {
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.skin[data-surface="status-bar"] {
+  max-height: var(--status-widget-height);
+}
+
+.skin[data-ready="false"] {
+  position: absolute;
+  opacity: 0;
+}
+
+/* An externally managed fallback doesn't give the hidden frame any height. */
+.slot:empty {
+  display: none;
+}
+
+.frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}

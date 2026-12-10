@@ -1,8 +1,9 @@
-import type { ComponentType } from "react";
+import { createElement, type ComponentType } from "react";
 import { activateSettingsPages as agentsPages } from "./features/agents/settingsPages";
 import { installLocaleSync } from "./features/app/locale";
 import { activateSettingsPages as databasePages } from "./features/database/settingsPages";
 import { activateSettingsPages as githubPages } from "./features/github/settingsPages";
+import { SettingsLoadingProgress } from "./features/plugins/earlyProgressSkin";
 import { activateSettingsPages as pluginsPages } from "./features/plugins/settingsPages";
 import { activate as projectTrust } from "./features/project-trust";
 import { activateSettingsWindow } from "./features/settings/settingsWindow";
@@ -48,5 +49,5 @@ export function bootSettingsWindow(parent: string): ComponentType {
     // Test Connection may ask for an SSH key's passphrase here.
     ["askpass", activateAskpassPrompts],
   ]);
-  return SettingsWindow;
+  return () => createElement(SettingsWindow, { LoadingProgress: SettingsLoadingProgress });
 }

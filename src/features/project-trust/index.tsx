@@ -15,7 +15,7 @@ const usePrompt = create<{
   scope: ProjectTrustScope;
   requireTrust: boolean;
   folder: boolean;
-  finish: ((open: boolean) => void) | null;
+  finish: ((result: boolean | "restricted") => void) | null;
 }>(() => ({
   path: null,
   scope: "current",
@@ -252,12 +252,16 @@ async function decide(trusted: boolean) {
     const project = await commands.projectCurrent();
     if (project) useProject.setState({ project, settings: project.settings });
   }
-  pending.finish?.(true);
+  pending.finish?.(trusted ? true : "restricted");
 }
 
-function promptForTrust(status: TrustStatus, scope: ProjectTrustScope, requireTrust = false): Promise<boolean> {
+function promptForTrust(
+  status: TrustStatus,
+  scope: ProjectTrustScope,
+  requireTrust = false,
+): Promise<boolean | "restricted"> {
   usePrompt.getState().finish?.(false);
-  const answer = new Promise<boolean>((resolve) =>
+  const answer = new Promise<boolean | "restricted">((resolve) =>
     usePrompt.setState({
       path: status.root,
       scope,
@@ -301,10 +305,12 @@ export function activate(): () => void {
       if (scope === "current" && isRemoteRoot(path)) {
         // The server's answer covers what runs there; commands run here need this machine's own.
         const desktop = await call(commands.remoteTrustStatus());
-        if (status.decided && desktop.decided && status.trusted === desktop.trusted) return true;
+        if (status.decided && desktop.decided && status.trusted === desktop.trusted) {
+          return status.trusted ? true : "restricted";
+        }
         return promptForTrust(status, scope);
       }
-      if (status.decided) return true;
+      if (status.decided) return status.trusted ? true : "restricted";
       return promptForTrust(status, scope);
     }),
     registerOverlay({ id: "project.trustDialog", component: TrustDialog }),

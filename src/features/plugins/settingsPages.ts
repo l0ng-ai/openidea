@@ -3,20 +3,21 @@
  * page, projects plugin commands/keymaps/settings/themes, and follows plugin
  * updates without pulling in CodeMirror editor extensions.
  */
+import type { PluginEvent } from "@/bindings";
 import { useFormFactor } from "@/platform/formFactor";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { languageListChanged } from "@/platform/languageList";
 import { lazyComponent, lazyWhen } from "@/ui";
 import { registerOverlay, registerSettingsPage } from "@/workbench/contributions";
-import { pluginsBackend } from "./backend";
 import { ConsentDialogHost, provideConsentDialog } from "./consent";
 import { defineCoreUiPoints, pluginActionId } from "./corePoints";
+import { pluginStartup } from "./pluginStartup";
 import { trackIconTheme } from "./iconThemes";
 import { useIntellijThemesDialog } from "./intellijThemesDialogStore";
 import { defineUiPoint } from "./projection";
 import { refreshRunTargets, startRunTargets } from "./runTargets";
 import { projectSettings, type SettingsDecl } from "./settings";
-import { refreshPlugins, setActivePluginTheme, SETTINGS_PAGE_ID } from "./store";
+import { SETTINGS_PAGE_ID } from "./store";
 import { syncPluginProjection, trackPluginTheme } from "./themeRuntime";
 
 export function registerPluginsPage(): () => void {
@@ -83,35 +84,9 @@ function defineSettingsUiPoints(): () => void {
   return () => disposers.reverse().forEach((d) => d());
 }
 
-function followSettingsPluginChanges(): () => void {
-  let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  const off = pluginsBackend().onEvent((e) => {
-    switch (e.type) {
-      case "runTargetsChanged":
-        void refreshRunTargets(false).catch(() => {});
-        break;
-      case "commandsChanged":
-        if (!refreshTimer) {
-          refreshTimer = setTimeout(() => {
-            refreshTimer = null;
-            void refreshPlugins();
-          }, 30);
-        }
-        break;
-      case "themeChanged":
-        setActivePluginTheme(e.theme);
-        break;
-      case "languagesChanged":
-        languageListChanged();
-        break;
-      default:
-        break;
-    }
-  });
-  return () => {
-    if (refreshTimer) clearTimeout(refreshTimer);
-    off();
-  };
+function onSettingsPluginEvent(e: PluginEvent): void {
+  if (e.type === "runTargetsChanged") void refreshRunTargets(false).catch(() => {});
+  else if (e.type === "languagesChanged") languageListChanged();
 }
 
 export function activateSettingsPages(): () => void {
@@ -121,12 +96,10 @@ export function activateSettingsPages(): () => void {
     registerOverlay({ id: "plugins.intellijThemes", component: IntellijThemesDialogHost }),
     provideConsentDialog(),
     defineSettingsUiPoints(),
-    followSettingsPluginChanges(),
+    pluginStartup().extend(syncPluginProjection, onSettingsPluginEvent),
     startRunTargets(false),
-    syncPluginProjection(),
     trackPluginTheme(),
     trackIconTheme(),
   ];
-  void refreshPlugins();
   return () => disposers.reverse().forEach((d) => d());
 }

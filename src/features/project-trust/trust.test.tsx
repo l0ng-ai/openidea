@@ -244,7 +244,9 @@ it.each(["Trust Project", "Preview in Restricted Mode"])(
     const opening = confirmProjectTrust("/local", "local");
     await screen.findByRole("dialog");
     fireEvent.click(screen.getByRole("button", { name: button }));
-    await act(async () => opening);
+    await act(async () => {
+      expect(await opening).toBe(button === "Trust Project" ? "trusted" : "restricted");
+    });
     expect(invokeLocal).toHaveBeenCalledWith("project_trust_status", { path: "/local" });
     expect(invokeLocal).toHaveBeenCalledWith("project_trust_set", {
       path: "/local",

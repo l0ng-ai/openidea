@@ -41,7 +41,11 @@ function activePluginEditor(): PluginEditor | null {
 }
 
 /** Registers the client side of every first-party UI point. */
-export function defineBuiltinUiPoints(): () => void {
-  const disposers = [providePluginEditorContext(activePluginEditor), defineCoreUiPoints(), defineViewUiPoints()];
+export function defineBuiltinUiPoints({ progressBar = true } = {}): () => void {
+  const disposers = [
+    providePluginEditorContext(activePluginEditor),
+    defineCoreUiPoints(),
+    defineViewUiPoints({ progressBar }),
+  ];
   return () => disposers.reverse().forEach((d) => d());
 }

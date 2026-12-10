@@ -36,7 +36,7 @@ import { useApplyTheme } from "./theme";
 import { ToolWindowLayout } from "./toolwindows/ToolWindows";
 import { Welcome } from "./Welcome";
 import { WindowResizeHandles } from "./WindowResizeHandles";
-import { useContributions, useStandaloneEditor } from "./contributions";
+import { ProgressSlot, progressFraction, useContributions, useStandaloneEditor } from "./contributions";
 import styles from "./Workbench.module.css";
 
 /** View › Appearance switches (`appearance.showMainToolbar`, `appearance.showStatusBar`), shown by default. */
@@ -75,12 +75,17 @@ function ProjectOpening({ path }: { path: string }) {
   const t = useT();
   const tx = useTx();
   const remoteProgress = useRemoteProgress((s) => (s.location === path ? s.progress : null));
+  const restricted = useProject((s) => s.openingRestricted);
   const label = t("app.project.opening", { name: openingDisplayName(path) });
   const displayPath = openingDisplayPath(path);
-  const stageText = remoteProgress
-    ? tx(remoteStageLabel(remoteProgress.stage)) +
-      (remoteProgress.fraction == null ? "" : ` ${Math.round(remoteProgress.fraction * 100)}%`)
-    : null;
+  const stage = remoteProgress ? tx(remoteStageLabel(remoteProgress.stage)) : null;
+  const fraction = progressFraction(remoteProgress?.fraction);
+  const stageText = stage && (fraction === null ? stage : `${stage} ${Math.round(fraction * 100)}%`);
+  const bar = remoteProgress ? (
+    <ProgressBar value={fraction} className={styles.openingRemoteProgress} aria-label={stageText ?? label} />
+  ) : (
+    <ProgressBar className={styles.openingProgress} aria-label={label} />
+  );
   const onCancel = () => {
     const closeTab = !useProject.getState().project && useWindowGroup.getState().tabs.length > 1;
     cancelRemoteConnect();
@@ -97,14 +102,15 @@ function ProjectOpening({ path }: { path: string }) {
           <img className={styles.openingLogo} src={logo} alt="" draggable={false} />
           <span>OpenIDEA</span>
         </div>
-        {remoteProgress ? (
-          <ProgressBar
-            value={remoteProgress.fraction}
-            className={styles.openingRemoteProgress}
-            aria-label={stageText ?? label}
-          />
+        {restricted ? (
+          bar
         ) : (
-          <ProgressBar className={styles.openingProgress} aria-label={label} />
+          <ProgressSlot
+            surface="project-opening"
+            snapshot={{ title: label, message: stage, fraction, done: false }}
+            ariaLabel={stageText ?? label}
+            fallback={bar}
+          />
         )}
         <div className={styles.openingTitle}>{label}</div>
         {stageText && <div className={styles.openingStage}>{stageText}</div>}
@@ -166,7 +172,7 @@ export function Workbench() {
           <Welcome />
         )}
       </div>
-      {openingPath && <ProjectOpening path={openingPath} />}
+      {openingPath && <ProjectOpening key={openingPath} path={openingPath} />}
       <OverlayHost />
       <WindowResizeHandles />
     </div>
