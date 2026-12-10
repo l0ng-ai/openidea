@@ -23,3 +23,16 @@ fallback = true
 command = "markdown-oxide"
 root-markers = [".obsidian", ".moxide.toml"]
 install-hint = "brew install markdown-oxide (or: cargo install --locked --git https://github.com/Feel-ix-343/markdown-oxide.git markdown-oxide, https://github.com/Feel-ix-343/markdown-oxide)"
+
+# English grammar and spelling checking next to the PKM server; the markdown
+# features it does not provide (references, definitions, symbols) stay marksman's.
+[[language-servers]]
+name = "harper-ls"
+command = "harper-ls"
+args = ["--stdio"]
+features = ["code-action", "diagnostics"]
+install-hint = "cargo install harper-ls --locked (or: brew install harper, https://github.com/Automattic/harper)"
+
+# The server asks for its configuration with `workspace/configuration` and refuses to
+# lint until the answer carries a "harper-ls" key; an empty object means its defaults.
+[language-servers.initialization-options.harper-ls]
