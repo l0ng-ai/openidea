@@ -3,7 +3,7 @@
  * clone URL works too) or a WebDAV collection — and what syncs. Sync Now runs
  * `file.syncSettings` in the project window.
  */
-import { useState } from "react";
+import { useId, useState } from "react";
 import clsx from "clsx";
 import { executeAction, useActions } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
@@ -50,6 +50,7 @@ function SyncNowRow() {
 /** The password field and Test Connection; the password is saved to the credential store on Apply. */
 function PasswordRow() {
   const tx = useTx();
+  const id = useId();
   const [password, setPassword] = useSetting<string>("settingsSync.webdavPassword");
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<{ ok: boolean; message?: string } | null>(null);
@@ -87,6 +88,7 @@ function PasswordRow() {
   return (
     <Row
       label="Password"
+      htmlFor={id}
       hint={
         <>
           {tx("Kept in the system credential store, never in the settings file.")}
@@ -100,11 +102,11 @@ function PasswordRow() {
     >
       <span className={styles.passwordRow}>
         <Input
+          id={id}
           type="password"
-          className={styles.passwordInput}
+          className={formStyles.text}
           value={password ?? ""}
           autoComplete="off"
-          aria-label={tx("Password")}
           onChange={(e) => setPassword(e.target.value)}
         />
         <Button disabled={busy || pending || !url || !isTauri()} onClick={() => void test()}>
