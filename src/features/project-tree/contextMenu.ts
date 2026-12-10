@@ -18,7 +18,7 @@ import {
   type MenuGroupContext,
 } from "@/workbench/contributions";
 import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
-import { directoryRole, markDirectoryMenu } from "./markDirectory";
+import { directoryRole, markDirectoryMenu, markFileMenu } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
 import type { ProjectNode } from "./model";
 import { packageKindAt } from "./packages";
@@ -495,6 +495,8 @@ export function contextMenuItems(
     nodes.every((n) => n.dir && !n.root && !n.placeholder && !n.group && (single || !isModuleNode(n)))
   )
     push(markDirectoryMenu(nodes.map((n) => n.path)));
+  else if (!hasVirtualFolder && nodes.every((n) => !n.dir && !n.root && !n.placeholder && !n.group))
+    push(markFileMenu(nodes.map((n) => n.path)));
   if (inProject && canAddAsLibrary(nodes))
     push({
       id: "addAsLibrary",

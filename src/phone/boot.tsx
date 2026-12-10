@@ -1,9 +1,11 @@
 /** The phone app: pairing and the project list first, then the workbench of the chosen project. */
-import ReactDOM from "react-dom/client";
-import { listen } from "@tauri-apps/api/event";
-import { useProject } from "@/platform/project";
-import { hideSplash } from "@/platform/splash";
-import type { ProjectInfo } from "@/platform/ipc";
+import { useEffect, useRef, useState, type ComponentType } from "react";
+import { mountWindowRoot, useWindowWarmup } from "../windowBoot";
+import { registerAction } from "@/platform/actions";
+import { closeProject, confirmLeaveProject, useProject } from "@/platform/project";
+import { onIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { maybeEditorService } from "@/workbench/contributions";
+import { forgetPhoneProject } from "./project";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
 import { installAndroidSystemBars } from "./systemBars";
@@ -15,17 +17,51 @@ export function bootPhone(): void {
   // File choosers browse the desktop's files, where every command runs.
   setCommandsRunElsewhere(true);
   if (import.meta.env.DEV) void import("./devEval").then((m) => m.installPhoneEval());
-  const container = document.getElementById("root") as HTMLElement;
-  const gate = ReactDOM.createRoot(container);
+  mountWindowRoot(PhoneApp);
+}
+
+function PhoneApp() {
+  const [Workbench, setWorkbench] = useState<ComponentType | null>(null);
+  const [picking, setPicking] = useState(true);
+  const startup = useRef<Promise<ComponentType> | null>(null);
+  useWindowWarmup(Workbench !== null);
+
+  useEffect(() => {
+    return registerAction({
+      id: "phone.projectsAndConnections",
+      title: "Projects and Connections…",
+      category: "File",
+      icon: "remote",
+      run: async () => {
+        if (!(await confirmLeaveProject(false))) return;
+        try {
+          await closeProject();
+        } catch (error) {
+          maybeEditorService()?.cancelClose?.();
+          throw error;
+        }
+        forgetPhoneProject();
+        setPicking(true);
+      },
+    });
+  }, []);
+
+  useEffect(() => {
+    if (picking) return;
+    return onIdeEvent("remoteConnectionLost", () => location.reload());
+  }, [picking]);
+
   const opened = async (project: ProjectInfo) => {
-    gate.unmount();
     useProject.setState({ project, settings: project.settings, lightEdit: false });
-    const { bootWorkbenchWindow } = await import("../workbenchBoot");
-    await bootWorkbenchWindow();
-    // A dropped link closes this phone's windows on the desktop: start over, which connects
-    // again and goes back into the project (or says the computer can't be reached).
-    void listen("phone://disconnected", () => location.reload());
+    startup.current ??= import("../workbenchBoot").then((m) => m.initializeWorkbenchWindow());
+    const view = await startup.current;
+    setWorkbench(() => view);
+    setPicking(false);
   };
-  gate.render(<PhoneGate onOpened={(p) => void opened(p)} />);
-  hideSplash();
+  return (
+    <>
+      <PhoneGate visible={picking} onPicking={() => setPicking(true)} onOpened={opened} />
+      {!picking && Workbench && <Workbench />}
+    </>
+  );
 }

@@ -627,6 +627,9 @@ impl SymTable {
 pub(crate) struct IndexData {
     pub files: Vec<Option<FileEntry>>,
     by_path: HashMap<PathBuf, u32>,
+    /// Exact UTF-8 basename → live file slots, kept in sync by `insert`/`remove`/`load_bulk`
+    /// so basename queries (`SKILL.md`, `files_named`, `files_with_names`) run in O(matches).
+    by_name: HashMap<Box<str>, Vec<u32>>,
     /// Every folder holding an indexed file at any depth, keyed by its `rel` with a
     /// trailing `/`: its absolute path, the number of files below it, and its row in
     /// [`HotDirs`].
@@ -656,6 +659,29 @@ impl IndexData {
         self.by_path.get(path).copied()
     }
 
+    pub(crate) fn slots_named(&self, name: &str) -> &[u32] {
+        self.by_name.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    fn add_name(&mut self, name: &str, slot: u32) {
+        if let Some(slots) = self.by_name.get_mut(name) {
+            slots.push(slot);
+        } else {
+            self.by_name.insert(name.into(), vec![slot]);
+        }
+    }
+
+    fn remove_name(&mut self, name: &str, slot: u32) {
+        if let Some(slots) = self.by_name.get_mut(name) {
+            if let Some(pos) = slots.iter().position(|&s| s == slot) {
+                slots.swap_remove(pos);
+            }
+            if slots.is_empty() {
+                self.by_name.remove(name);
+            }
+        }
+    }
+
     /// Reserves the flat tables for a bulk warm-start hydration.
     pub(crate) fn reserve(&mut self, files: usize, symbols: usize, dirs: usize) {
         self.files.reserve(files);
@@ -681,6 +707,7 @@ impl IndexData {
     ) {
         self.files = Vec::with_capacity(entries.len());
         self.by_path = HashMap::with_capacity(entries.len());
+        self.by_name = HashMap::new();
         self.hot = HotFiles::default();
         self.dirs_hot = HotDirs::default();
         self.syms = SymTable::default();
@@ -711,6 +738,7 @@ impl IndexData {
                 },
             );
             self.by_path.insert(entry.path.clone(), slot as u32);
+            self.add_name(entry.name(), slot as u32);
             self.files.push(Some(entry));
         }
         self.file_count = self.files.len() as u32;
@@ -836,8 +864,13 @@ impl IndexData {
             };
             entry.sym_start = sym_start;
             entry.sym_len = sym_len;
+            let old_name: Option<Box<str>> = (old.name() != entry.name()).then(|| old.name().into());
             self.symbol_count = self.symbol_count - old_len + sym_len;
             self.hot.update(slot, &entry, sym_mask);
+            if let Some(prev) = old_name {
+                self.remove_name(&prev, slot);
+                self.add_name(entry.name(), slot);
+            }
             self.files[slot as usize] = Some(entry);
             self.compact_if_needed();
             return;
@@ -871,6 +904,7 @@ impl IndexData {
                 ignored: entry.ignored,
             },
         );
+        self.add_name(entry.name(), slot);
         self.files[slot as usize] = Some(entry);
         if let Some(e) = &self.files[slot as usize] {
             for (rel, abs) in ancestors(e) {
@@ -891,6 +925,7 @@ impl IndexData {
     pub(crate) fn remove(&mut self, path: &Path) -> Option<FileEntry> {
         let slot = self.by_path.remove(path)?;
         let old = self.files[slot as usize].take()?;
+        self.remove_name(old.name(), slot);
         self.free.push(slot);
         self.hot.remove(slot);
         self.syms.free(old.sym_start, old.sym_len);
@@ -949,6 +984,7 @@ impl IndexData {
         self.syms.shrink();
         self.free.shrink_to_fit();
         self.by_path.shrink_to_fit();
+        self.by_name.shrink_to_fit();
         self.dirs.shrink_to_fit();
     }
 
@@ -1050,6 +1086,19 @@ mod tests {
         }
         assert_eq!(d.dirs.len(), d.dirs_hot.rows.len());
         assert_eq!(d.symbol_count, d.files.iter().flatten().map(|e| e.sym_len).sum::<u32>());
+        let mut expected_by_name: HashMap<&str, Vec<u32>> = HashMap::new();
+        for (slot, e) in d.files.iter().enumerate() {
+            if let Some(e) = e {
+                expected_by_name.entry(e.name()).or_default().push(slot as u32);
+            }
+        }
+        assert_eq!(d.by_name.len(), expected_by_name.len(), "by_name keys match live files");
+        for (name, mut want) in expected_by_name {
+            let mut got = d.slots_named(name).to_vec();
+            want.sort();
+            got.sort();
+            assert_eq!(got, want, "by_name slots for {name}");
+        }
     }
 
     #[test]
@@ -1066,7 +1115,27 @@ mod tests {
         assert_eq!(bulk.hot.text(), incremental.hot.text());
         assert_eq!(bulk.files.len(), incremental.files.len());
         assert_eq!(bulk.slot(Path::new("/r/a/b.rs")), incremental.slot(Path::new("/r/a/b.rs")));
+        assert_eq!(bulk.slots_named("b.rs"), incremental.slots_named("b.rs"));
         assert_eq!(bulk.dirs["a/"].1, 1);
+    }
+
+    #[test]
+    fn slots_named_finds_duplicates_and_clears_removed_entries() {
+        let mut d = IndexData::default();
+        insert(&mut d, "pkg-a/SKILL.md", 0);
+        insert(&mut d, "pkg-b/SKILL.md", 0);
+        insert(&mut d, "pkg-a/README.md", 0);
+        assert_eq!(d.slots_named("SKILL.md").len(), 2);
+        assert_eq!(d.slots_named("README.md").len(), 1);
+        assert!(d.slots_named("missing.md").is_empty());
+
+        d.remove(Path::new("/r/pkg-a/SKILL.md"));
+        assert_eq!(d.slots_named("SKILL.md").len(), 1);
+        assert_consistent(&d);
+
+        d.remove(Path::new("/r/pkg-b/SKILL.md"));
+        assert!(d.slots_named("SKILL.md").is_empty());
+        assert_consistent(&d);
     }
 
     #[test]

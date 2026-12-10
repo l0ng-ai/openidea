@@ -6,6 +6,7 @@
 pub mod agent_secrets;
 pub mod automations;
 pub mod catalogue;
+pub mod clients;
 pub(crate) mod clone;
 #[cfg(unix)]
 pub mod daemon;
@@ -22,6 +23,8 @@ pub mod mcp;
 pub mod menu;
 pub mod notebook;
 pub mod ops;
+#[cfg(unix)]
+pub mod phones;
 mod phpstan;
 pub mod plugins;
 mod project;
@@ -39,10 +42,12 @@ mod swiftlint;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
+mod views;
 pub mod web_server;
 mod xcode_env;
 
 pub use project::{Project, history_retention};
+pub use views::ProjectViews;
 
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId, SharedSink};
 use ide_language::{LanguageRegistry, Syntax};
@@ -168,9 +173,13 @@ pub struct Host {
     /// Values of agents' and MCP servers' environment variables and headers (see `agent_secrets.rs`).
     pub agent_secrets: Arc<agent_secrets::AgentSecrets>,
     pub(crate) sink_for: SinkFactory,
+    /// A window's own sink, without the diagnostics recording [`Self::sink_for`] adds: a project
+    /// records once for all its windows ([`ProjectViews`]).
+    window_sink_for: Arc<dyn Fn(&str) -> SharedSink + Send + Sync>,
     owner: fn(&str) -> &str,
     pub runtime: tokio::runtime::Handle,
-    /// One project per window, keyed by window label.
+    /// The project of each window, keyed by window label. Windows that opened the same folder
+    /// share one project ([`Project::views`]).
     projects: RwLock<HashMap<String, Arc<Project>>>,
     pub(crate) external_logs: RwLock<HashMap<String, Vec<Arc<ide_vcs::Repo>>>>,
     pub(crate) requests: Arc<requests::Requests>,
@@ -199,6 +208,17 @@ struct ShutdownWork {
     terminals: Option<ide_terminal::DetachedTerminals>,
     processes: Option<ide_run::DetachedProcessKills>,
     retired: Option<Arc<Project>>,
+}
+
+/// `projects` without the repeats of a project shown in several windows.
+pub(crate) fn unique(projects: impl Iterator<Item = Arc<Project>>) -> Vec<Arc<Project>> {
+    let mut out: Vec<Arc<Project>> = Vec::new();
+    for project in projects {
+        if !out.iter().any(|p| Arc::ptr_eq(p, &project)) {
+            out.push(project);
+        }
+    }
+    out
 }
 
 fn roots_overlap(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -280,7 +300,11 @@ impl Host {
         } = config;
         // Every sink the host hands out records diagnostics into the shared store first.
         let diagnostics: Arc<diagnostics_store::DiagnosticsStore> = Arc::default();
-        let sink_for: SinkFactory = diagnostics_store::recording_sink_factory(diagnostics.clone(), sink_for);
+        let window_sink_for: Arc<dyn Fn(&str) -> SharedSink + Send + Sync> = Arc::from(sink_for);
+        let sink_for: SinkFactory = diagnostics_store::recording_sink_factory(diagnostics.clone(), {
+            let window_sink_for = window_sink_for.clone();
+            Box::new(move |window| window_sink_for(window))
+        });
         let global_settings = SettingsStore::load(&config_dir, None);
         let ssh = Arc::new(ide_ssh::SshManager::new(data_dir.join("ssh-passwords.json")));
         let migration = ssh.clone();
@@ -346,6 +370,7 @@ impl Host {
             local_data_dir,
             home_dir: dirs::home_dir(),
             sink_for,
+            window_sink_for,
             owner,
             runtime,
             projects: RwLock::default(),
@@ -399,9 +424,9 @@ impl Host {
         self.plugin_host.read().upgrade()
     }
 
-    /// Every open project (all windows).
+    /// Every open project (all windows), once each.
     pub fn projects(&self) -> Vec<Arc<Project>> {
-        self.projects.read().values().cloned().collect()
+        unique(self.projects.read().values().cloned())
     }
 
     /// The project of `window` (or of the window owning it).
@@ -435,6 +460,15 @@ impl Host {
     /// The window that owns what `window` starts.
     pub fn owner_window<'a>(&self, window: &'a str) -> &'a str {
         (self.owner)(window)
+    }
+
+    /// What `window`'s terminals are filed under: its project, which its other windows list
+    /// too, or the window itself without one.
+    pub fn terminal_key(&self, window: &str) -> String {
+        match self.project(window) {
+            Ok(p) => p.views.key().to_owned(),
+            Err(_) => self.owner_window(window).to_owned(),
+        }
     }
 
     /// Event sink for things `window` starts (debug sessions, runs, terminals): its
@@ -500,6 +534,10 @@ impl Host {
         // After the cancels: a capture or open still running then discards what it registers.
         ops::heap::close_window_snapshots(self, window);
         let project = project?;
+        if project.views.detach(window) {
+            self.leave_project(window, &project);
+            return None;
+        }
         project.closed.cancel();
         if let Some(plugins) = self.plugin_host() {
             if self.windows_for_root(&project.root).is_empty() {
@@ -553,7 +591,8 @@ impl Host {
         // Detach runs and terminals synchronously so a new project opened in the same window
         // never collides with them, then terminate them and shut down agents on the background thread.
         let processes = self.processes.detach_project_kills(&project.root);
-        let terminals = self.terminals.detach_key(self.owner_window(window));
+        let mut terminals = self.terminals.detach_key(project.views.key());
+        terminals.extend(self.terminals.detach_key(self.owner_window(window)));
         let root = (!project.light).then(|| project.root.clone());
         let shutdown_agents = if !project.light
             && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
@@ -578,6 +617,32 @@ impl Host {
             retired: Some(project),
         });
         Some(DetachedClose { root, handle })
+    }
+
+    /// `window` stops showing `project`, which stays open in its other windows: what the window
+    /// watched stops reaching it, what it started keeps running.
+    fn leave_project(&self, window: &str, project: &Project) {
+        if let Some(plugins) = self.plugin_host() {
+            plugins.forget_client(window);
+        }
+        if let Some(plugins) = plugins::editor_plugin_host() {
+            plugins.invalidate_client_navigation(&project.root, Some(window), None);
+            plugins.set_active_file(window, None, None);
+        }
+        self.terminals.drop_viewer(window);
+        // What the window started for itself (a plugin's PTYs) ends with its view.
+        let own = self.terminals.detach_key(window);
+        if !own.is_empty() {
+            std::thread::spawn(move || own.terminate());
+        }
+        // Its agent views (`ops::agent::subscriber_key`).
+        for subscriber in project.agents.subscribers() {
+            if subscriber == window || subscriber.strip_prefix(window).is_some_and(|rest| rest.starts_with('/')) {
+                self.automations.unsubscribe_window_extras(&subscriber);
+                project.agents.unsubscribe(&subscriber);
+            }
+        }
+        tracing::info!(window, root = %project.root.display(), "window left a project open elsewhere");
     }
 
     /// Project/window destruction must finish owned kernel and agent cleanup, not enqueue
@@ -752,22 +817,28 @@ impl Host {
         }
     }
 
-    /// Cleans up per-connection client state when a remote window disconnects from a
-    /// persistent daemon, leaving the project, index, language servers, terminals,
-    /// runs and agent sessions running.
-    pub fn client_disconnected(&self) {
-        let windows: Vec<String> = self.projects.read().keys().cloned().collect();
+    /// Clients of a persistent server left: `gone` names their windows, `connected` the windows
+    /// of clients still connected, and `last` says no client is left. Their windows stay open
+    /// for them to come back to; what they were shown is dropped, and a project no connected
+    /// client shows releases its clean documents (unsaved edits stay).
+    pub fn clients_left(&self, gone: &dyn Fn(&str) -> bool, connected: &dyn Fn(&str) -> bool, last: bool) {
+        let windows: Vec<String> = self.projects.read().keys().filter(|w| gone(w)).cloned().collect();
         for window in &windows {
             self.mcp_reports.forget_window(window);
             self.mcp_requests.forget_window(window);
             for request in self.project_requests.write().remove(self.owner_window(window)).unwrap_or_default() {
                 self.cancel_request(request);
             }
+            self.terminals.drop_viewer(window);
         }
-        self.terminals.detach_output();
-        self.processes.detach_output();
+        if last {
+            self.terminals.detach_output();
+            self.processes.detach_output();
+        }
         for project in self.projects() {
-            project.documents.release_client_refs();
+            if !project.views.windows().iter().any(|w| connected(w)) {
+                project.documents.release_client_refs();
+            }
         }
     }
 
@@ -780,7 +851,7 @@ impl Host {
         self.environment.shutdown();
         self.terminals.kill_all();
         self.java_build.servers.shutdown();
-        let projects: Vec<_> = self.projects.write().drain().map(|(_, p)| p).collect();
+        let projects = unique(self.projects.write().drain().map(|(_, p)| p));
         for project in &projects {
             project.closed.cancel();
             project.files_events_active.store(false, std::sync::atomic::Ordering::Release);

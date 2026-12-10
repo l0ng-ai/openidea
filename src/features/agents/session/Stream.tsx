@@ -309,6 +309,13 @@ interface StreamProps {
 
 /** Entries rendered at a time when a conversation opens at its end. */
 const ENTRY_BATCH = 40;
+/**
+ * Ceiling on background history preloading while following the end. Larger multi-thousand-entry
+ * conversations stop once this tail budget is mounted (provided the viewport is already filled)
+ * and load earlier batches on demand when scrolling up, jumping via the turn rail, or searching.
+ */
+const BACKGROUND_LOAD_MAX_ENTRIES = 600;
+const BACKGROUND_LOAD_MAX_ROWS = 240;
 /** How long a conversation stays behind other tabs before it drops the entries painted above its tail. */
 const HIDDEN_TRIM_MS = 30_000;
 
@@ -406,10 +413,20 @@ export function Stream({
   // WebKit can clamp the offset and restore the content height before delivering a scroll event.
   const followRequest = useRef<"open" | "send" | null>(entries === null && position.current.stick ? "open" : null);
   const latest = useRef({ entries, start, visible, finding });
+  const paintedRowCount = useRef(0);
   useLayoutEffect(() => {
     latest.current = { entries, start, visible, finding };
     if (finding || !visible) followRequest.current = null;
   });
+  const canAutoLoadMore = useCallback(() => {
+    const el = ref.current;
+    const { entries: list, start: currentStart } = latest.current;
+    if (!list || currentStart <= 0) return false;
+    if (el && el.clientHeight > 0 && el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) return true;
+    return (
+      list.length - currentStart < BACKGROUND_LOAD_MAX_ENTRIES && paintedRowCount.current < BACKGROUND_LOAD_MAX_ROWS
+    );
+  }, []);
   const dragging = useRef(false);
   /** True only when the pointer went down on the scroll container itself (e.g. its scrollbar), not message text. */
   const scrollbarDragging = useRef(false);
@@ -487,7 +504,9 @@ export function Stream({
       scrollbarDragging.current = false;
       if (
         ref.current &&
-        (position.current.stick || ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)
+        ((position.current.stick && canAutoLoadMore()) ||
+          ref.current.scrollHeight <= ref.current.clientHeight ||
+          ref.current.scrollTop < 120)
       )
         loadWhenStill();
     };
@@ -505,19 +524,19 @@ export function Stream({
         loadTimer.current = null;
       }
     };
-  }, [loadWhenStill]);
+  }, [canAutoLoadMore, loadWhenStill]);
   useEffect(() => {
-    // Following the end, paint the rest in the background. A user who scrolled away
-    // gets them only after stopping near the top (`loadWhenStill`), or when folded rows
-    // do not yet fill the viewport, so the scrollbar is not resized mid-drag. A hidden
-    // tab paints nothing more.
+    // Following the end, paint earlier batches in the background up to the tail budget (or
+    // until folded rows fill the viewport). A user who scrolled away gets earlier entries only
+    // after stopping near the top (`loadWhenStill`), or when folded rows do not yet fill the
+    // viewport, so the scrollbar is not resized mid-drag. A hidden tab paints nothing more.
     if (!visible || start <= 0 || dragging.current) return;
     if (position.current.stick) {
-      loadEarlier();
+      if (canAutoLoadMore()) loadEarlier();
     } else if (ref.current && (ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)) {
       loadWhenStill();
     }
-  }, [loadEarlier, loadWhenStill, start, visible]);
+  }, [canAutoLoadMore, loadEarlier, loadWhenStill, start, visible]);
   useEffect(() => {
     // A conversation read to its end gives back the history painted above its recent entries
     // once it stays behind other tabs: a few kept-alive tabs would otherwise hold every turn
@@ -668,6 +687,7 @@ export function Stream({
     const el = ref.current;
     if (!el || entries === null || !visible) return;
     const truncated = entries.length < previousLength.current;
+    const appended = entries.length - previousLength.current;
     // A message the user just sent: back to the end, where it shows, wherever they had scrolled.
     const sent =
       (pending && pending !== previousPending.current) ||
@@ -687,6 +707,9 @@ export function Stream({
         setAway(false);
       }
       return;
+    }
+    if (appended > 0 && !position.current.stick && latest.current.start > 0) {
+      setShown((n) => (Number.isFinite(n) ? n + appended : n));
     }
     if ((truncated || entries.length === 0) && el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
       scrollingUp.current = false;
@@ -952,6 +975,7 @@ export function Stream({
     return conversationRows(entries, start, toolCalls === "grouped");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
   }, [entries, revision, start, toolCalls]);
+  paintedRowCount.current = rows.length;
   const authorHeaders = useMemo(() => {
     const headers = new Set<number>();
     const byAgent = (row: ConversationRow) =>
@@ -1028,21 +1052,27 @@ export function Stream({
     [rowTask, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
   );
   const providers = useAgents((s) => s.providers);
+  // Build markers from all entries so the turn rail still represents the whole conversation
+  // when background preloading stops before entry 0.
   const userTurns = useMemo<TurnMarker[]>(() => {
+    if (!entries) return [];
     const list: TurnMarker[] = [];
-    for (const row of rows) {
-      if (row.kind === "entry" && row.entry.type === "user" && !row.entry.steered) {
-        const clean = row.entry.text.trim().replace(/\s+/g, " ");
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      if (entry.type === "user" && !entry.steered) {
+        const clean = entry.text.trim().replace(/\s+/g, " ");
         list.push({
-          rowIndex: row.index,
+          rowIndex: i,
           turnNumber: list.length + 1,
           preview: clean.length > 80 ? `${clean.slice(0, 79)}…` : clean,
         });
       }
     }
     return list;
-  }, [rows]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
+  }, [entries, revision]);
   const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
+  const pendingTurnJump = useRef<number | null>(null);
   const effectiveActiveTurn =
     activeTurnRow !== null && userTurns.some((t) => t.rowIndex === activeTurnRow)
       ? activeTurnRow
@@ -1056,8 +1086,10 @@ export function Stream({
         return;
       }
       const threshold = el.scrollTop + 64;
-      let current = userTurns[0]!.rowIndex;
-      for (const node of el.querySelectorAll<HTMLElement>(":scope > [data-turn-row]")) {
+      const nodes = el.querySelectorAll<HTMLElement>(":scope > [data-turn-row]");
+      const firstPainted = nodes[0] ? Number(nodes[0].getAttribute("data-turn-row")) : NaN;
+      let current = Number.isFinite(firstPainted) ? firstPainted : userTurns[0]!.rowIndex;
+      for (const node of nodes) {
         const top = node.offsetParent === el ? node.offsetTop : node.offsetTop - el.offsetTop;
         if (top <= threshold) {
           const idx = Number(node.getAttribute("data-turn-row"));
@@ -1075,7 +1107,19 @@ export function Stream({
       const el = ref.current;
       if (!el) return;
       const node = el.querySelector<HTMLElement>(`:scope > [data-turn-row="${rowIndex}"]`);
-      if (!node) return;
+      if (!node) {
+        const total = latest.current.entries?.length ?? 0;
+        if (rowIndex < 0 || rowIndex >= total) return;
+        markUserScroll();
+        scrollingUp.current = false;
+        pendingTurnJump.current = rowIndex;
+        position.current = { top: el.scrollTop, stick: false };
+        positions.set(key, position.current);
+        shownRow.current = null;
+        setShown((n) => Math.max(n, total - rowIndex + ENTRY_BATCH));
+        return;
+      }
+      pendingTurnJump.current = null;
       markUserScroll();
       scrollingUp.current = false;
       const top = node.offsetParent === el ? node.offsetTop : node.offsetTop - el.offsetTop;
@@ -1089,6 +1133,13 @@ export function Stream({
     },
     [key, markUserScroll, positions, updateJumpVisibility],
   );
+  useLayoutEffect(() => {
+    const target = pendingTurnJump.current;
+    if (target === null) return;
+    if (ref.current?.querySelector(`:scope > [data-turn-row="${target}"]`)) {
+      jumpToTurn(target);
+    }
+  }, [jumpToTurn, start]);
   // Switching tabs changes visibility without changing the conversation rows.
   const renderedRows = useMemo(
     () =>
@@ -1239,7 +1290,8 @@ export function Stream({
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
               if (!position.current.stick && el.scrollTop < 120 && !dragging.current) loadWhenStill();
-              else if (position.current.stick && !wasStick && start > 0 && !dragging.current) loadWhenStill();
+              else if (position.current.stick && !wasStick && start > 0 && !dragging.current && canAutoLoadMore())
+                loadWhenStill();
               if (!position.current.stick && shownRow.current === null) takeShownRow();
             }}
             // Copy, plus Quote for a selection: replies to it in the composer.

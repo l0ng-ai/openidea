@@ -15,8 +15,9 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+pub use iroh::EndpointAddr;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr, SecretKey};
+use iroh::{Endpoint, SecretKey};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -203,6 +204,21 @@ pub async fn bind_desktop(key_file: &Path) -> Result<Endpoint, PairError> {
         tracing::warn!("could not remember mobile pairing ports: {e}");
     }
     Ok(endpoint)
+}
+
+/// Like [`bind_desktop`], on the loopback interface only and without relays or address lookup:
+/// for a server under test on one machine.
+pub async fn bind_desktop_loopback(key_file: &Path) -> Result<Endpoint, PairError> {
+    let key = load_or_create_key(key_file)?;
+    Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(key)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .alpns(vec![ALPN.to_vec()])
+        .bind_addr("127.0.0.1:0")
+        .map_err(|e| PairError::Connect(e.to_string()))?
+        .bind()
+        .await
+        .map_err(|e| PairError::Connect(e.to_string()))
 }
 
 /// An endpoint on the loopback interface without relays or address lookup; `accept` makes it
@@ -404,6 +420,20 @@ impl Listener {
                 (d, connected)
             })
             .collect()
+    }
+
+    /// Accepts device `device` from now on without a pairing code: a phone paired with a desktop
+    /// that lets it connect here directly.
+    pub fn allow(&self, device: Device) -> std::io::Result<()> {
+        self.shared.store.add(device)?;
+        (self.shared.on_change)();
+        Ok(())
+    }
+
+    /// This endpoint's address for a phone to save: its relay once online, and direct addresses.
+    pub async fn addr(&self) -> EndpointAddr {
+        let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
+        self.endpoint.addr()
     }
 
     /// Forgets a device and drops its connection.

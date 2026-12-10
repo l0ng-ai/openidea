@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus } from "@/bindings";
-import { mergeStatus, pairsRenames } from "../store";
+import { commands } from "@/platform/ipc";
+import { mergeRepoStatus, mergeStatus, pairsRenames, scheduleRepoRefresh, useVcs } from "../store";
 
 const file = (
   path: string,
@@ -94,5 +95,75 @@ describe("pairsRenames", () => {
     const base = [staged("/r/b.txt", "renamed", "a.txt"), file("/r/c.txt")];
     expect(pairsRenames(base, ["/r/c.txt"], [file("/r/c.txt")])).toBe(false);
     expect(pairsRenames([staged("/r/new.txt", "added")], ["/r/new.txt"], [staged("/r/new.txt", "added")])).toBe(false);
+  });
+});
+
+describe("mergeRepoStatus", () => {
+  it("replaces only rows owned by the changed repository and preserves sibling and nested repos", () => {
+    const roots = ["/ws/parent", "/ws/parent/nested", "/ws/other"];
+    const base = [
+      file("/ws/parent/a.ts", "a.ts"),
+      file("/ws/parent/nested/n.ts", "n.ts"),
+      file("/ws/other/o.ts", "o.ts"),
+    ];
+    const merged = mergeRepoStatus(base, roots, ["/ws/parent"], [file("/ws/parent/b.ts", "b.ts", "added")]);
+    expect(merged.map((f) => f.path)).toEqual(["/ws/parent/b.ts", "/ws/parent/nested/n.ts", "/ws/other/o.ts"]);
+  });
+});
+
+describe("scheduleRepoRefresh", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("uses vcsStatusPaths for a single-repo vcsChanged event in a multi-repo workspace", async () => {
+    vi.useFakeTimers();
+    const roots = ["/ws/repo-a", "/ws/repo-b"];
+    const statusPathsSpy = vi
+      .spyOn(commands, "vcsStatusPaths")
+      .mockResolvedValue({ status: "ok", data: [file("/ws/repo-a/updated.ts", "updated.ts", "added")] });
+    const fullStatusSpy = vi.spyOn(commands, "vcsStatus").mockResolvedValue({ status: "ok", data: [] });
+    vi.spyOn(commands, "vcsRoots").mockResolvedValue({
+      status: "ok",
+      data: roots.map((r) => ({
+        root: r,
+        kind: "git" as const,
+        head: "main",
+        headCommit: "abc",
+        operation: null,
+        hasRemotes: false,
+        unavailable: false,
+        shallow: false,
+        interactiveRebase: false,
+        lfs: false,
+        uninitializedSubmodules: [],
+        resolvedConflicts: [],
+        branchRoot: r,
+      })),
+    });
+    vi.spyOn(commands, "vcsBranchInfo").mockResolvedValue({
+      status: "ok",
+      data: { head: "main", headCommit: "abc", upstream: null, ahead: 0, behind: 0, operation: null },
+    });
+
+    useVcs.setState({
+      available: true,
+      statusLoaded: true,
+      roots,
+      repo: "/ws/repo-a",
+      unavailableRoots: [],
+      status: [file("/ws/repo-a/old.ts", "old.ts"), file("/ws/repo-b/keep.ts", "keep.ts")],
+      byPath: new Map(),
+      branchesLoaded: false,
+      stashesLoaded: false,
+    });
+
+    scheduleRepoRefresh("/ws/repo-a", 10);
+    await vi.advanceTimersByTimeAsync(20);
+
+    expect(statusPathsSpy).toHaveBeenCalledWith(["/ws/repo-a"]);
+    expect(fullStatusSpy).not.toHaveBeenCalled();
+    expect(useVcs.getState().status.map((f) => f.path)).toEqual(["/ws/repo-b/keep.ts", "/ws/repo-a/updated.ts"]);
   });
 });

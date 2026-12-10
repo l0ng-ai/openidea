@@ -36,6 +36,7 @@ pub fn agent_subscribe(
     let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
         let _ = on_event.send(e);
     });
+    let subscriber = subscriber_key(host, window, &subscriber);
     let scope = crate::automations::AutomationTaskScope::for_window(host, window);
     let mut by_id: std::collections::HashMap<String, AgentTask> = std::collections::HashMap::new();
     match host.project(window) {
@@ -67,9 +68,17 @@ pub fn agent_subscribe(
     Ok(list)
 }
 
+/// What `subscriber` of `window` is subscribed as: the windows of a shared project, a phone's
+/// among them, may each name themselves `main`.
+fn subscriber_key(host: &Host, window: &str, subscriber: &str) -> String {
+    let owner = host.owner_window(window);
+    if subscriber == owner { subscriber.to_owned() } else { format!("{owner}/{subscriber}") }
+}
+
 /// Stops the events of a window that closed.
 #[command(trust = always)]
 pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeResult<()> {
+    let subscriber = subscriber_key(host, window, &subscriber);
     host.automations.unsubscribe_window_extras(&subscriber);
     if let Ok(proj) = host.project(window) {
         proj.agents.unsubscribe(&subscriber);
@@ -242,7 +251,7 @@ fn spawn_login_pty(
     let exit_channel = on_event.clone();
     host.terminals.spawn_program(
         options,
-        format!("agent-login:{window}"),
+        (format!("agent-login:{window}"), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |data| {
             let _ = on_event.send(AgentLoginEvent::Output { data });
