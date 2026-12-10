@@ -1,4 +1,6 @@
 {
+  "Cannot find this position in the current file": "在当前文件中找不到此位置",
+  "The file could not be opened for navigation": "无法打开该文件进行导航",
   "This view is read-only": "此视图为只读",
   "Mark File as": "将文件标记为",
   "Inherit ports and run options from target": "从运行目标继承端口和运行选项",
