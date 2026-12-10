@@ -13604,5 +13604,6 @@
   "Inspect turn trace and tool attribution": "检查本轮链路追踪与工具归因",
   "Inspect MCP, tool, skill, memory, and plugin usage for this session": "查看本会话的 MCP、工具、技能、记忆和插件使用情况",
   "Observability": "可观测性",
-  "Observability…": "可观测性…"
+  "Observability…": "可观测性…",
+  "Session Usage": "会话用量"
 }

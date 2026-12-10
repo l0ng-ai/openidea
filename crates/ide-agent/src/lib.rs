@@ -4109,7 +4109,10 @@ impl AgentManager {
     }
 
     /// Records a server-verified built-in `ide-mcp` tool invocation onto task `task_id`.
+    /// Uses debounced persistence and caps retained records per task so high-volume MCP sessions
+    /// never block tool return paths or grow task files unboundedly.
     pub fn record_ide_mcp_invocation(&self, task_id: &str, mut record: McpInvocationRecord) -> bool {
+        const MAX_IDE_MCP_INVOCATIONS: usize = 1000;
         let Some(task) = self.tasks.read().get(task_id).cloned() else {
             return false;
         };
@@ -4127,15 +4130,36 @@ impl AgentManager {
                 record.turn_index = turns;
             }
             s.ide_mcp_invocations.push(record);
+            if s.ide_mcp_invocations.len() > MAX_IDE_MCP_INVOCATIONS {
+                let drop_count = s.ide_mcp_invocations.len() - MAX_IDE_MCP_INVOCATIONS;
+                s.ide_mcp_invocations.drain(..drop_count);
+            }
+            s.task.updated_ms = now_ms();
         }
-        task.persist();
+        task.persist_soon_for_epoch(self.shared.shutdown_epoch());
         true
+    }
+
+    /// Lightweight `(task_id, updated_ms)` headers for every task in this project, used by
+    /// workspace observability to skip cloning full histories for cached tasks.
+    pub fn task_observability_headers(&self) -> Vec<(String, f64)> {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        tasks.into_iter().map(|t| (t.id.clone(), t.state.lock().task.updated_ms)).collect()
     }
 
     /// Builds a complete observability snapshot of task `id` (loading lazy history if needed).
     pub fn task_observability_snapshot(&self, id: &str) -> IdeResult<TaskObservabilitySnapshot> {
         let task = self.task(id)?;
         Ok(snapshot_of_task(&task))
+    }
+
+    /// Builds observability snapshots only for the requested `ids` (skipping missing tasks).
+    pub fn task_observability_snapshots_for(&self, ids: &[String]) -> Vec<TaskObservabilitySnapshot> {
+        let tasks: Vec<Arc<Task>> = {
+            let map = self.tasks.read();
+            ids.iter().filter_map(|id| map.get(id).cloned()).collect()
+        };
+        tasks.into_iter().map(|t| snapshot_of_task(&t)).collect()
     }
 
     /// Builds observability snapshots for every task in this project (for workspace analytics).

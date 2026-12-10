@@ -1092,10 +1092,14 @@ impl AutomationService {
                 return;
             }
         }
-        if self.headless_agents.lock().values().any(|mgr| mgr.record_ide_mcp_invocation(task_id, record.clone())) {
-            return;
+        let headless: Vec<Arc<ide_agent::AgentManager>> = self.headless_agents.lock().values().cloned().collect();
+        for mgr in headless {
+            if mgr.record_ide_mcp_invocation(task_id, record.clone()) {
+                return;
+            }
         }
-        if let Some(mgr) = self.chat_agents.lock().as_ref() {
+        let chat = self.chat_agents.lock().clone();
+        if let Some(mgr) = chat {
             let _ = mgr.record_ide_mcp_invocation(task_id, record);
         }
     }

@@ -275,7 +275,7 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
     const backend: ObservabilityBackend = {
       sessionReport: vi.fn().mockResolvedValue(report),
       workspaceReport: vi.fn(),
-      exportOtel: vi.fn().mockResolvedValue({ json: "{}", spanCount: 5, pushedToOtlp: false }),
+      exportOtel: vi.fn().mockResolvedValue({ json: "{}", spanCount: 5, truncated: false, pushedToOtlp: false }),
     };
 
     render(<SessionUsageInspector task={sampleTask} entries={sampleEntries} entriesRevision={1} backend={backend} />);
@@ -356,7 +356,7 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
     const backend: ObservabilityBackend = {
       sessionReport: vi.fn(),
       workspaceReport: vi.fn().mockResolvedValue(wsReport),
-      exportOtel: vi.fn().mockResolvedValue({ json: "{}", spanCount: 12, pushedToOtlp: false }),
+      exportOtel: vi.fn().mockResolvedValue({ json: "{}", spanCount: 12, truncated: false, pushedToOtlp: false }),
     };
 
     render(<WorkspaceObservabilityEditor backend={backend} />);

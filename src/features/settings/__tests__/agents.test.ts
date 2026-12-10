@@ -168,4 +168,20 @@ describe("swarm settings", () => {
       memberEfforts: { codex: "high" },
     });
   });
+
+  it("strips secret-bearing header names from observability.otlpHeaders", () => {
+    const { observability } = validateSettings({
+      agents: {
+        observability: {
+          otlpEndpoint: "http://127.0.0.1:4318/v1/traces",
+          otlpHeaders: {
+            Authorization: "Bearer secret",
+            "X-API-Key": "k",
+            "X-Tenant": "acme",
+          },
+        },
+      },
+    }).agents;
+    expect(observability.otlpHeaders).toEqual({ "X-Tenant": "acme" });
+  });
 });

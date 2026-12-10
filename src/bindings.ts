@@ -179,8 +179,9 @@ export const commands = {
 	 */
 	agentMemorySetAuto: (scope: McpScope, provider: string, mode: AutoMemoryMode) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_auto", { scope, provider, mode })),
 	/**
-	 *  Exports OpenTelemetry GenAI (`gen_ai.*`) OTLP/JSON traces for one task (or all workspace tasks),
-	 *  optionally pushing the payload to the configured `agents.observability.otlpEndpoint`.
+	 *  Exports OpenTelemetry GenAI (`gen_ai.*`) OTLP/JSON traces for one task (or recent workspace tasks,
+	 *  capped at [`ide_agent::MAX_OTEL_EXPORT_BYTES`]), optionally pushing the payload to the configured
+	 *  `agents.observability.otlpEndpoint`.
 	 */
 	agentObservabilityExportOtel: (task: string | null, pushOtlp: boolean) => typedError<OtelExportResult_Serialize, IdeError>(__TAURI_INVOKE("agent_observability_export_otel", { task, pushOtlp })),
 	/**  Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`. */
@@ -376,6 +377,8 @@ export const commands = {
 	/**
 	 *  Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
 	 *  Reliability & Latency Hotspots, and Unified Plugin Impact).
+	 *  Reuses cached per-task records from `<store_dir>/observability-index.jsonl` when `updated_ms`
+	 *  matches, snapshotting and recomputing only stale or newly modified tasks.
 	 */
 	agentWorkspaceObservability: (filter: WorkspaceObservabilityFilter_Deserialize) => typedError<WorkspaceObservabilityReport_Serialize, IdeError>(__TAURI_INVOKE("agent_workspace_observability", { filter })),
 	/**  Locate Duplicates over the files of `scope`. */
@@ -4534,17 +4537,46 @@ export type AgentModelPricing = {
  *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
  *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
  */
-export type AgentObservabilitySettings = {
+export type AgentObservabilitySettings = AgentObservabilitySettings_Serialize | AgentObservabilitySettings_Deserialize;
+
+/**
+ *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
+ *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
+ */
+export type AgentObservabilitySettings_Deserialize = {
 	/**  Persist compact local per-task summaries for cross-task workspace analytics. */
 	enabled?: boolean,
 	/**  Minimum attached sessions with 0 invocations before an asset appears in the Dead-Weight Report. */
 	deadWeightMinSessions?: number,
 	/**  Opt-in OTLP/HTTP JSON traces endpoint (e.g. `http://127.0.0.1:4318/v1/traces`); empty = local only. */
 	otlpEndpoint?: string,
-	/**  Optional non-secret HTTP headers sent with OTLP trace export requests. */
+	/**
+	 *  Optional non-secret HTTP headers sent with OTLP trace export requests. Secret-bearing header
+	 *  names (`Authorization`, `Cookie`, `*token*`, `*secret*`, `*api-key*`, etc.) are rejected.
+	 */
 	otlpHeaders?: { [key in string]: string },
 	/**  Automatically push finished task turns to `otlp_endpoint` when configured. */
 	otlpAutoExport?: boolean,
+};
+
+/**
+ *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
+ *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
+ */
+export type AgentObservabilitySettings_Serialize = {
+	/**  Persist compact local per-task summaries for cross-task workspace analytics. */
+	enabled: boolean,
+	/**  Minimum attached sessions with 0 invocations before an asset appears in the Dead-Weight Report. */
+	deadWeightMinSessions: number,
+	/**  Opt-in OTLP/HTTP JSON traces endpoint (e.g. `http://127.0.0.1:4318/v1/traces`); empty = local only. */
+	otlpEndpoint: string,
+	/**
+	 *  Optional non-secret HTTP headers sent with OTLP trace export requests. Secret-bearing header
+	 *  names (`Authorization`, `Cookie`, `*token*`, `*secret*`, `*api-key*`, etc.) are rejected.
+	 */
+	otlpHeaders: { [key in string]: string },
+	/**  Automatically push finished task turns to `otlp_endpoint` when configured. */
+	otlpAutoExport: boolean,
 };
 
 export type AgentPermissionOption = {
@@ -5258,7 +5290,7 @@ export type AgentSettings_Deserialize = {
 	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm?: AgentSwarmSettings_Deserialize,
 	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
-	observability?: AgentObservabilitySettings,
+	observability?: AgentObservabilitySettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -5355,7 +5387,7 @@ export type AgentSettings_Serialize = {
 	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm: AgentSwarmSettings_Serialize,
 	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
-	observability: AgentObservabilitySettings,
+	observability: AgentObservabilitySettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -15365,6 +15397,7 @@ export type OtelExportResult = OtelExportResult_Serialize | OtelExportResult_Des
 export type OtelExportResult_Deserialize = {
 	json: string,
 	spanCount: number,
+	truncated?: boolean,
 	pushedToOtlp: boolean,
 	otlpStatus?: number | null,
 	otlpError?: string | null,
@@ -15373,6 +15406,7 @@ export type OtelExportResult_Deserialize = {
 export type OtelExportResult_Serialize = {
 	json: string,
 	spanCount: number,
+	truncated: boolean,
 	pushedToOtlp: boolean,
 	otlpStatus?: number | null,
 	otlpError?: string | null,
@@ -20655,6 +20689,8 @@ export type TraceSpan_Deserialize = {
 	depth: number,
 	error?: string | null,
 	mcpServer?: string | null,
+	/**  Canonical tool identifier for OpenTelemetry `gen_ai.tool.name` (e.g. `check_files`, `Read`, `verify`). */
+	toolName?: string | null,
 	pluginName?: string | null,
 };
 
@@ -20673,6 +20709,8 @@ export type TraceSpan_Serialize = {
 	depth: number,
 	error?: string | null,
 	mcpServer?: string | null,
+	/**  Canonical tool identifier for OpenTelemetry `gen_ai.tool.name` (e.g. `check_files`, `Read`, `verify`). */
+	toolName?: string | null,
 	pluginName?: string | null,
 };
 

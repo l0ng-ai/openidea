@@ -422,12 +422,29 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
   };
 }
 
+function isSensitiveOtlpHeader(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return (
+    lower === "authorization" ||
+    lower === "proxy-authorization" ||
+    lower === "cookie" ||
+    lower === "set-cookie" ||
+    lower.includes("token") ||
+    lower.includes("secret") ||
+    lower.includes("password") ||
+    lower.includes("api-key") ||
+    lower.includes("apikey") ||
+    lower.includes("credential")
+  );
+}
+
 function agentObservabilitySettings(v: unknown): Required<Required<AgentSettings>["observability"]> {
   const a = obj(v);
   const d = DEFAULT_SETTINGS.agents.observability;
   const otlpHeaders: Record<string, string> = {};
   for (const [k, raw] of Object.entries(obj(a.otlpHeaders))) {
-    if (k.trim() && typeof raw === "string") otlpHeaders[k.trim()] = raw;
+    const trimmed = k.trim();
+    if (trimmed && typeof raw === "string" && !isSensitiveOtlpHeader(trimmed)) otlpHeaders[trimmed] = raw;
   }
   return {
     enabled: bool(a.enabled, d.enabled ?? true),
