@@ -252,13 +252,16 @@ pub enum EventKind {
     ProjectTreeExpanded,
     /// A Maven or Gradle build sync finished (API 1.23): JSON `{tool, ok}` (`Event::Other`).
     BuildSynced,
+    /// A Java debug session redefined classes through HotSwap (API 1.23):
+    /// JSON `{session, config, classes, error}` (`Event::Other`).
+    JavaClassesRedefined,
     Scheduled,
     /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
     Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -282,6 +285,7 @@ impl EventKind {
         Self::WatchedFilesChanged,
         Self::ProjectTreeExpanded,
         Self::BuildSynced,
+        Self::JavaClassesRedefined,
         Self::Scheduled,
         Self::Timer,
     ];
@@ -311,6 +315,7 @@ impl EventKind {
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::BuildSynced => "build-synced",
+            Self::JavaClassesRedefined => "java-classes-redefined",
             Self::Scheduled => "scheduled",
             Self::Timer => "timer",
         }
@@ -385,6 +390,20 @@ pub struct FilesChanged {
     pub created: Vec<String>,
     pub modified: Vec<String>,
     pub removed: Vec<String>,
+}
+
+/// One Java debug session's HotSwap reload (API 1.23): which session (its debug session id and
+/// run configuration, as the Debug tool window shows them), the fully qualified names of the
+/// classes it redefined, and the failure message when the reload failed (or the "JVM contains
+/// obsolete methods" note). A plugin's agent refreshes its framework registrations in that JVM
+/// without redefining the classes again, which would drop their breakpoints.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct JavaClassesRedefined {
+    pub session: String,
+    pub config: Option<String>,
+    pub classes: Vec<String>,
+    pub error: Option<String>,
 }
 
 /// The focused editor's input mode and optional visual sub-mode.
@@ -513,6 +532,8 @@ pub enum WorkbenchEvent {
         tool: String,
         ok: bool,
     },
+    /// A Java debug session redefined classes through HotSwap (API 1.23).
+    JavaClassesRedefined(JavaClassesRedefined),
     Scheduled,
     /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
     Timer(String),
@@ -544,6 +565,7 @@ impl WorkbenchEvent {
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
             Self::BuildSynced { .. } => EventKind::BuildSynced,
+            Self::JavaClassesRedefined(_) => EventKind::JavaClassesRedefined,
             Self::Scheduled => EventKind::Scheduled,
             Self::Timer(_) => EventKind::Timer,
         }

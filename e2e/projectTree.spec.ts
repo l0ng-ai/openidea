@@ -338,3 +338,27 @@ test("Copy aligns the file fields and keeps the open-in-editor option in the foo
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("tab", { name: "release-notes.md" })).toBeVisible();
 });
+
+test("tinted rows don't widen the tree past its vertical scrollbar", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1100, height: 360 });
+  await page.evaluate(async () => {
+    const fsModule = "/src/features/project-tree/fs.ts";
+    const storeModule = "/src/features/project-tree/store.ts";
+    const { projectFs } = await import(/* @vite-ignore */ fsModule);
+    const { useProjectTree, loadDir } = await import(/* @vite-ignore */ storeModule);
+    const root = useProjectTree.getState().root;
+    for (let i = 0; i < 30; i++) await projectFs(root).createFile(`${root}/many/f${i}.txt`);
+    await loadDir(root, true);
+    await loadDir(root + "/many", true);
+  });
+  const tree = page.getByRole("tree", { name: "Project" });
+  await expect(tree).toHaveAttribute("data-scrollbar-shown", "");
+  const overflow = await tree.evaluate((el) => {
+    const tinted = [...el.querySelectorAll("[data-row]")].filter(
+      (row) => getComputedStyle(row, "::before").content !== "none",
+    );
+    return { tinted: tinted.length, overflow: el.scrollWidth - el.clientWidth };
+  });
+  expect(overflow.tinted).toBeGreaterThan(0);
+  expect(overflow.overflow).toBeLessThanOrEqual(0);
+});

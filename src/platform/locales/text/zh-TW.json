@@ -7380,7 +7380,7 @@
   "Published ports": "釋出的埠",
   "Run as the image's user, not the project folder's owner (Linux)": "以映像的使用者執行，而不是專案資料夾的所有者（Linux）",
   "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python, Node.js and PHP configurations can be debugged there; coverage and profiling stay on this machine.": "Docker 連線來自「服務」工具視窗。每次執行都會使用一個新容器，執行結束後刪除。Python、Node.js 和 PHP 組態可以在容器中偵錯；覆蓋率和效能分析仍在本機進行。",
-  "Only Python, Node.js and PHP can be debugged in containers": "容器中只能偵錯 Python、Node.js 和 PHP",
+  "Only Python, Node.js, Go and PHP can be debugged in containers": "容器中只能偵錯 Python、Node.js、Go 和 PHP",
   "Service name, e.g. ORCLPDB1": "服務名，例如 ORCLPDB1",
   "Current schema:": "目前模式：",
   "HR (ALTER SESSION SET CURRENT_SCHEMA)": "HR（ALTER SESSION SET CURRENT_SCHEMA）",

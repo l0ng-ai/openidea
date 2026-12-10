@@ -873,6 +873,7 @@ pub fn document_symbols(conv: &Conv, path: &Path, r: lsp::DocumentSymbolResponse
                         visibility: None,
                         implements: None,
                         self_type: None,
+                        flavor: None,
                     }
                 })
                 .collect();
@@ -894,6 +895,7 @@ fn document_symbol(conv: &Conv, path: &Path, s: lsp::DocumentSymbol) -> OutlineI
         visibility: None,
         implements: None,
         self_type: None,
+        flavor: None,
     }
 }
 

@@ -445,6 +445,9 @@ pub enum EventKind {
     ProjectTreeExpanded,
     /// A Maven or Gradle build sync finished (`Event::Other` `"build-synced"`, JSON `{tool, ok}`; API 1.23).
     BuildSynced,
+    /// A Java debug session redefined classes through HotSwap (`Event::Other`
+    /// `"java-classes-redefined"`, JSON `{session, config, classes, error}`; API 1.23).
+    JavaClassesRedefined,
 }
 
 impl EventKind {
@@ -474,6 +477,7 @@ impl EventKind {
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::BuildSynced => "build-synced",
+            Self::JavaClassesRedefined => "java-classes-redefined",
             Self::Scheduled => "scheduled",
         }
     }

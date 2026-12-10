@@ -209,7 +209,7 @@ async fn ssh_disconnect_keeps_terminals_runs_index_and_dirty_docs_until_shutdown
     let subdir = dunce::canonicalize(subdir).unwrap();
     std::fs::write(project.join("app.py"), "def greet():\n    return 42\n").unwrap();
     let server_home = tmp.path().join("s");
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&server_home, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
     let ssh = ssh_server(&home, &server_home, &project).await;
 
     // --- Session 1: open project, start a TUI terminal (`watch date`) and a compose-like run ---
@@ -406,7 +406,7 @@ async fn agent_roundtrip(stop_during_turn: bool) {
     let project = home.join("agent-demo");
     std::fs::create_dir_all(&project).unwrap();
     let server_home = tmp.path().join("s");
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&server_home, &home, "~/agent-demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
     let agents_dir = server_home.join("config/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
 
@@ -551,7 +551,7 @@ async fn an_idle_open_project_expires_but_an_attached_view_does_not() {
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("hello.py"), "def kept_during_index():\n    pass\n").unwrap();
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let (peer, _) = attach_client(&home, &base, "~/demo", 1);
     initialize(&peer).await;
     invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
@@ -578,7 +578,7 @@ async fn unsaved_edits_of_a_dropped_connection_keep_an_idle_daemon() {
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("app.py"), "print(1)\n").unwrap();
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let (peer, _) = attach_client(&home, &base, "~/demo", 1);
     initialize(&peer).await;
     invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
@@ -622,7 +622,7 @@ async fn saved_idle_policy(never: bool) {
     let base = tmp.path().join("s");
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let mut daemon = tokio::process::Command::new(SERVER)
         .arg("--daemon")
         .arg(&guard.0)
@@ -698,7 +698,7 @@ async fn a_takeover_notifies_the_first_window_and_keeps_its_terminal() {
     let base = tmp.path().join("s");
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
-    let _guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let (first, original) = attach_client(&home, &base, "~/demo", 1);
     initialize(&first).await;
     invoke(&first, "open_project", json!({ "path": project })).await.unwrap();
@@ -732,7 +732,9 @@ async fn upgraded_build_refuses_live_work_and_then_replaces_idle_backend() {
     let base = tmp.path().join("s");
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
+    // An earlier version's daemon for the project, at its per-project socket.
     let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let _new = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let mut previous_build = tokio::process::Command::new(SERVER)
         .arg("--daemon")
         .arg(&guard.0)
@@ -808,7 +810,7 @@ async fn replace_stops_another_builds_busy_backend() {
     let base = tmp.path().join("s");
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let mut previous_build = tokio::process::Command::new(SERVER)
         .arg("--daemon")
         .arg(&guard.0)
@@ -882,7 +884,7 @@ async fn compose_service_survives_disconnect_and_is_removed_on_stop() {
     }
 
     let _compose = ComposeCleanup(&docker, &project, &name);
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let compose_ids = |all| {
         let mut cmd = tokio::process::Command::new(&docker);
         cmd.current_dir(&project).args(["compose", "-p", &name, "ps", "-q"]);
@@ -990,7 +992,7 @@ done
     )
     .unwrap();
 
-    let _guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
 
     // 1. Connect first client, open project, and start a long-running agent task.
     let (first, _) = attach_client(&home, &base, "~/demo", 1);
@@ -1091,4 +1093,176 @@ done
     let entries = invoke(&third, "agent_entries", json!({ "task": task_id, "subagent": null })).await.unwrap();
     assert!(entries.as_array().unwrap().iter().any(|e| e["type"] == "agent" && e["text"] == "remote resumed"));
     shutdown(&third).await;
+}
+
+async fn initialize_as(peer: &Peer, client: &str) -> ServerInfo {
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION, "client": client }), None),
+    )
+    .await
+    .expect("initialize timed out")
+    .unwrap()
+}
+
+async fn invoke_in(peer: &Peer, window: &str, cmd: &str, args: Value) -> Result<Value, ide_core::IdeError> {
+    let call = Invoke { window: window.into(), cmd: cmd.into(), args };
+    tokio::time::timeout(Duration::from_secs(15), peer.request::<_, Value>("invoke", call, None))
+        .await
+        .unwrap_or_else(|_| panic!("timed out calling {cmd}"))
+        .map_err(rpc::error_from_reply)
+}
+
+fn events_for(client: &Client, window: &str, kind: &str) -> usize {
+    client
+        .events
+        .lock()
+        .iter()
+        .filter(|m| m.window.as_deref() == Some(window))
+        .filter(|m| serde_json::to_value(&m.event).unwrap()["type"] == kind)
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_projects_of_a_host_and_their_windows_share_one_daemon() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp_path = tmp.path().canonicalize().unwrap();
+    let home = tmp_path.join("h");
+    let base = tmp_path.join("s");
+    let (a, b) = (home.join("a"), home.join("b"));
+    for dir in [&a, &b] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("app.py"), "print(1)\n").unwrap();
+    }
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
+    // Two windows of one desktop on two projects, and a window of another desktop on the first.
+    let (one, _) = attach_client(&home, &base, "~/a", 10_800);
+    initialize_as(&one, "laptop.main").await;
+    let (two, _) = attach_client(&home, &base, "~/b", 10_800);
+    initialize_as(&two, "laptop.project-1").await;
+    let (other, seen) = attach_client(&home, &base, "~/a", 10_800);
+    initialize_as(&other, "studio.main").await;
+    assert!(guard.0.exists());
+    assert!(!ide_host::daemon::paths_for(&base, &home, "~/a").unwrap().socket.exists(), "a daemon per project");
+
+    invoke(&one, "open_project", json!({ "path": a })).await.unwrap();
+    invoke(&two, "open_project", json!({ "path": b })).await.unwrap();
+    invoke(&other, "open_project", json!({ "path": a })).await.unwrap();
+    let root = |peer| async move { invoke(peer, "project_current", json!({})).await.unwrap()["root"].clone() };
+    assert_eq!(root(&one).await, json!(a));
+    assert_eq!(root(&two).await, json!(b));
+    assert_eq!(root(&other).await, json!(a));
+
+    // The other desktop's window on the first project sees this one's unsaved edit, under its own name.
+    let doc = invoke(&one, "doc_open", json!({ "path": a.join("app.py") })).await.unwrap();
+    invoke(&other, "doc_open", json!({ "path": a.join("app.py") })).await.unwrap();
+    invoke(
+        &one,
+        "doc_edit",
+        json!({
+            "doc": doc["id"],
+            "baseVersion": doc["version"],
+            "changes": { "changes": [{ "from": 0, "to": 0, "insert": "# shared\n" }] }
+        }),
+    )
+    .await
+    .unwrap();
+    until("the edit reached the other desktop", || events_for(&seen, "main", "docPatched") > 0).await;
+    let reopened = invoke(&other, "doc_open", json!({ "path": a.join("app.py") })).await.unwrap();
+    assert!(reopened["text"].as_str().unwrap().starts_with("# shared\n"));
+
+    // A reconnect of a window replaces its own connection only.
+    let (again, _) = attach_client(&home, &base, "~/a", 10_800);
+    initialize_as(&again, "laptop.main").await;
+    tokio::time::timeout(Duration::from_secs(5), one.closed()).await.expect("the replaced connection stayed open");
+    assert!(!two.is_closed() && !other.is_closed());
+    assert_eq!(root(&again).await, json!(a));
+
+    // Stopping the backend from a window stops its project, not the others or the daemon.
+    invoke(&again, "project_trust_set", json!({ "path": a, "trusted": true, "folder": false })).await.unwrap();
+    let term = looping_terminal(&again, &a).await;
+    again.request::<_, ()>("shutdown", Value::Null, None).await.unwrap();
+    until("the stopped project's terminal ended", || !pid_alive(term["pid"].as_u64().unwrap() as u32)).await;
+    assert!(root(&other).await.is_null(), "the other window kept the stopped project");
+    assert_eq!(root(&two).await, json!(b));
+    assert!(guard.0.exists());
+
+    // The last window stopping its project stops the daemon.
+    for peer in [&again, &other] {
+        peer.kill();
+        peer.exited().await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    shutdown(&two).await;
+    until("the daemon removed its socket", || !guard.0.exists()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_the_desktop_lets_in_connects_to_the_host_directly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp_path = tmp.path().canonicalize().unwrap();
+    let home = tmp_path.join("h");
+    let base = tmp_path.join("s");
+    let project = home.join("demo");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("app.py"), "print(1)\n").unwrap();
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
+    let client = Arc::new(Client::default());
+    let args = vec!["--attach".to_owned(), "~/demo".to_owned()];
+    let mut env = server_env(&home, &base, 1).to_vec();
+    env.push(("OPENIDEA_PAIR_LOOPBACK".into(), "1".into()));
+    let desktop = Peer::spawn(SERVER, &args, &home, &env, client, Box::new(|line| eprintln!("{line}"))).unwrap();
+    initialize_as(&desktop, "laptop.main").await;
+    invoke(&desktop, "open_project", json!({ "path": project })).await.unwrap();
+
+    let endpoint = ide_pair::bind_local(false).await;
+    let device = endpoint.id().to_string();
+    let scope = ide_pair::scope_for(&device);
+    let allowed = invoke(&desktop, "phone_allow", json!({ "device": device, "name": "Pixel" })).await.unwrap();
+    let addr: ide_pair::EndpointAddr = serde_json::from_value(allowed["addr"].clone()).unwrap();
+
+    // The desktop goes away; the phone still reaches the host, which stays up for it.
+    desktop.kill();
+    desktop.exited().await;
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    assert!(guard.0.exists(), "the daemon left with a paired phone");
+
+    let (_link, welcome, send, recv) = ide_pair::connect(&endpoint, addr, "Pixel", None).await.unwrap();
+    assert_eq!(welcome.desktop, allowed["name"]);
+    let phone_client = Arc::new(Client::default());
+    let phone = Peer::connect(recv, send, phone_client.clone());
+    initialize(&phone).await;
+    let window = format!("{scope}main");
+    let recent = invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap();
+    assert_eq!(recent[0]["path"], json!(project));
+    let opened = invoke_in(&phone, &window, "open_project", json!({ "path": project })).await.unwrap();
+    assert_eq!(opened["root"], json!(project));
+    assert!(invoke_in(&phone, "main", "project_current", json!({})).await.is_err(), "named another client's window");
+    let denied = invoke_in(&phone, &window, "phone_allow", json!({ "device": "x", "name": "y" })).await;
+    assert!(denied.is_err());
+
+    // The desktop comes back to the same project: the phone's window sees its edit.
+    let (back, _) = attach_client(&home, &base, "~/demo", 1);
+    initialize_as(&back, "laptop.main").await;
+    let doc = invoke(&back, "doc_open", json!({ "path": project.join("app.py") })).await.unwrap();
+    invoke_in(&phone, &window, "doc_open", json!({ "path": project.join("app.py") })).await.unwrap();
+    invoke(
+        &back,
+        "doc_edit",
+        json!({
+            "doc": doc["id"],
+            "baseVersion": doc["version"],
+            "changes": { "changes": [{ "from": 0, "to": 0, "insert": "# from the desktop\n" }] }
+        }),
+    )
+    .await
+    .unwrap();
+    until("the edit reached the phone", || events_for(&phone_client, &window, "docPatched") > 0).await;
+
+    // The desktop takes the phone's access back: its connection ends.
+    assert_eq!(invoke(&back, "phone_revoke", json!({ "device": device })).await.unwrap(), json!(true));
+    tokio::time::timeout(Duration::from_secs(5), phone.closed()).await.expect("a revoked phone stayed connected");
+    back.kill();
+    back.exited().await;
+    endpoint.close().await;
 }

@@ -70,6 +70,7 @@ import {
   importExternalSession,
   moveTasksToGroup,
   moveTasksToStatusGroup,
+  openComparison,
   openHome,
   pinTasks,
   refreshExternalSessions,
@@ -78,8 +79,9 @@ import {
   showImportSessions,
   useAgents,
 } from "./store";
+import { attemptDisplayLabel, comparisonBatchIdFromKey, comparisonRowKey, summarizeBatchCounts } from "./compareModel";
 import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
-import { setFocusedTaskList } from "./taskListFocus";
+import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
 import { matchTask } from "./taskSearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
@@ -124,12 +126,15 @@ export function AgentsHeaderActions() {
   );
 }
 
+type ListedTask = AgentTask & TaskListState;
+
 type Node =
-  | { kind: "pinned"; tasks: AgentTask[] }
-  | { kind: "custom"; group: OrganizeGroup; tasks: AgentTask[] }
+  | { kind: "pinned"; tasks: ListedTask[] }
+  | { kind: "custom"; group: OrganizeGroup; tasks: ListedTask[] }
   | { kind: "group"; group: TaskGroup }
-  | { kind: "project"; root: string; tasks: AgentTask[] }
-  | { kind: "task"; task: AgentTask & TaskListState };
+  | { kind: "project"; root: string; tasks: ListedTask[] }
+  | { kind: "comparison"; key: string; batchId: string; title: string; members: ListedTask[] }
+  | { kind: "task"; task: ListedTask; inComparison?: boolean };
 
 function nodeKey(n: Node): string {
   switch (n.kind) {
@@ -141,9 +146,48 @@ function nodeKey(n: Node): string {
       return statusSection(n.group.status);
     case "project":
       return projectSection(n.root);
+    case "comparison":
+      return n.key;
     case "task":
       return n.task.id;
   }
+}
+
+function sectionChildren(sectionKey: string, list: readonly ListedTask[]): Node[] {
+  const byBatch = new Map<string, ListedTask[]>();
+  for (const t of list) {
+    if (t.batch?.id) {
+      const bucket = byBatch.get(t.batch.id) ?? [];
+      bucket.push(t);
+      byBatch.set(t.batch.id, bucket);
+    }
+  }
+  const emittedBatches = new Set<string>();
+  const out: Node[] = [];
+  for (const t of list) {
+    const batchId = t.batch?.id;
+    const members = batchId ? byBatch.get(batchId) : undefined;
+    if (batchId && members && members.length >= 2) {
+      if (emittedBatches.has(batchId)) continue;
+      emittedBatches.add(batchId);
+      const sorted = [...members].sort((a, b) => {
+        const ra = a.batch?.role === "judge" ? Number.MAX_SAFE_INTEGER : (a.batch?.index ?? 0);
+        const rb = b.batch?.role === "judge" ? Number.MAX_SAFE_INTEGER : (b.batch?.index ?? 0);
+        return ra - rb;
+      });
+      const attemptFirst = sorted.find((m) => m.batch?.role !== "judge") ?? sorted[0]!;
+      out.push({
+        kind: "comparison",
+        key: comparisonRowKey(sectionKey, batchId),
+        batchId,
+        title: taskDisplayTitle(attemptFirst),
+        members: sorted,
+      });
+    } else {
+      out.push({ kind: "task", task: t });
+    }
+  }
+  return out;
 }
 
 /** Where a task shows: the pinned section first, else its group, else its status group (or its project's). */
@@ -366,13 +410,17 @@ function AgentsDesktopView() {
       })(),
     ];
   }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, rootOf, workspaceProjects, swarmMembers]);
-  const expanded = useMemo(
-    () =>
-      new Set(
-        [...roots.map(nodeKey), ...swarmMembers.byCoordinator.keys()].filter((k) => matches || !collapsed.has(k)),
-      ),
-    [roots, collapsed, matches, swarmMembers],
-  );
+  const expanded = useMemo(() => {
+    const keys = roots.flatMap((r) => {
+      const rk = nodeKey(r);
+      const children =
+        r.kind === "task" || r.kind === "comparison"
+          ? []
+          : sectionChildren(rk, r.kind === "group" ? r.group.tasks : r.tasks);
+      return [rk, ...children.filter((c) => c.kind === "comparison").map(nodeKey)];
+    });
+    return new Set([...keys, ...swarmMembers.byCoordinator.keys()].filter((k) => matches || !collapsed.has(k)));
+  }, [roots, collapsed, matches, swarmMembers]);
   const searchingRef = useRef(false);
   useEffect(() => {
     searchingRef.current = matches !== null;
@@ -572,7 +620,15 @@ function AgentsDesktopView() {
     draggedIdsRef.current =
       current.size > 1 && current.has(task)
         ? roots
-            .flatMap((n) => (n.kind === "group" ? n.group.tasks : n.kind === "task" ? [n.task] : n.tasks))
+            .flatMap((n) =>
+              n.kind === "group"
+                ? n.group.tasks
+                : n.kind === "task"
+                  ? [n.task]
+                  : n.kind === "comparison"
+                    ? n.members
+                    : n.tasks,
+            )
             .map((t) => t.id)
             .filter((id, i, all) => current.has(id) && all.indexOf(id) === i)
         : [task];
@@ -606,13 +662,20 @@ function AgentsDesktopView() {
   // The tasks under `task` in its section, for Archive All Below.
   const tasksBelow = (task: string): AgentTask[] => {
     for (const root of roots) {
-      const members = root.kind === "group" ? root.group.tasks : root.kind === "task" ? [] : root.tasks;
+      const members =
+        root.kind === "group"
+          ? root.group.tasks
+          : root.kind === "task"
+            ? []
+            : root.kind === "comparison"
+              ? root.members
+              : root.tasks;
       const at = members.findIndex((t) => t.id === task);
       if (at >= 0) return members.slice(at + 1);
     }
     return [];
   };
-  const rowButton = (label: string, icon: "archive" | "agent-resume" | "external-link", run: () => void) => (
+  const rowButton = (label: string, icon: "archive" | "agent-resume" | "external-link" | "scale", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -668,6 +731,10 @@ function AgentsDesktopView() {
         if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
         const key = (e.target as Element).closest<HTMLElement>("[data-tree-key]")?.dataset.treeKey;
         if (key && tasks.has(key)) previewTask(key);
+        else if (key) {
+          const cmpBatch = comparisonBatchIdFromKey(key);
+          if (cmpBatch) openComparison(cmpBatch, { focus: false });
+        }
       }}
       onFocus={() => setFocusedTaskList(() => [...selectedRef.current])}
       onBlur={(e) => {
@@ -709,21 +776,31 @@ function AgentsDesktopView() {
         getKey={nodeKey}
         getLabel={(n) =>
           n.kind === "task"
-            ? taskDisplayTitle(n.task)
-            : n.kind === "pinned"
-              ? "Pinned"
-              : n.kind === "custom"
-                ? n.group.name
-                : n.kind === "project"
-                  ? basename(n.root)
-                  : n.group.label
+            ? n.inComparison
+              ? n.task.batch?.role === "judge"
+                ? n.task.batch.label
+                  ? `${tx("Judge")} · ${n.task.batch.label}`
+                  : tx("Judge")
+                : attemptDisplayLabel(n.task)
+              : taskDisplayTitle(n.task)
+            : n.kind === "comparison"
+              ? n.title
+              : n.kind === "pinned"
+                ? "Pinned"
+                : n.kind === "custom"
+                  ? n.group.name
+                  : n.kind === "project"
+                    ? basename(n.root)
+                    : n.group.label
         }
         getChildren={(n) =>
           n.kind === "task"
             ? matches
               ? undefined
               : swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node)
-            : (n.kind === "group" ? n.group.tasks : n.tasks).map((task) => ({ kind: "task", task }) as Node)
+            : n.kind === "comparison"
+              ? n.members.map((task) => ({ kind: "task", task, inComparison: true }) as Node)
+              : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
         }
         isExpandable={(n) => n.kind !== "task" || (!matches && swarmMembers.byCoordinator.has(n.task.id))}
         expanded={expanded}
@@ -738,6 +815,8 @@ function AgentsDesktopView() {
         selected={selected}
         onSelectionChange={(sel, lead, reason) => {
           setSelected(sel);
+          selectedRef.current = sel;
+          notifyTaskListSelectionChanged();
           // Mouse clicks open on release (`onClick`) so starting a drag never opens the task.
           if (
             reason !== "contextMenu" &&
@@ -749,7 +828,10 @@ function AgentsDesktopView() {
           )
             previewTask(lead.task.id);
         }}
-        onActivate={(n) => n.kind === "task" && showTask(n.task.id)}
+        onActivate={(n) => {
+          if (n.kind === "task") showTask(n.task.id);
+          else if (n.kind === "comparison") openComparison(n.batchId);
+        }}
         onContextMenu={(n, sel, e) => {
           if (!n) return;
           if (n.kind === "custom") {
@@ -758,6 +840,10 @@ function AgentsDesktopView() {
           }
           if (n.kind === "group" && n.group.status === "automated") {
             showContextMenu(e, automationsGroupMenu());
+            return;
+          }
+          if (n.kind === "comparison") {
+            showContextMenu(e, taskMenu(n.members));
             return;
           }
           if (n.kind !== "task") return;
@@ -793,6 +879,31 @@ function AgentsDesktopView() {
                   }
                 />
               );
+            case "comparison": {
+              const attemptsOnly = n.members.filter((m) => m.batch?.role !== "judge");
+              const judgeMember = n.members.find((m) => m.batch?.role === "judge") ?? null;
+              const summary = summarizeBatchCounts(attemptsOnly, judgeMember);
+              const detailText =
+                summary.needsInput > 0
+                  ? tx`${summary.needsInput} needs input`
+                  : summary.working > 0
+                    ? tx`${summary.working} running`
+                    : summary.judgeBusy
+                      ? tx("Judging attempts…")
+                      : tx("Review ready");
+              return (
+                <span className={styles.row} title={`${n.title} · ${detailText}`}>
+                  <Icon name="scale" size={15} label={tx("Model Comparison")} />
+                  <span className={styles.title}>{n.title}</span>
+                  <span className={styles.detail}>{detailText}</span>
+                  <span className={styles.rowTail}>
+                    <span className={styles.rowActions}>
+                      {rowButton("Open Model Comparison", "external-link", () => openComparison(n.batchId))}
+                    </span>
+                  </span>
+                </span>
+              );
+            }
             case "task": {
               const interrupted = isInterrupted(n.task);
               const { swarmStatus } = n.task;
@@ -805,9 +916,15 @@ function AgentsDesktopView() {
               const inAutomatedGroup = sectionOfTask(n.task, organize) === statusSection("automated");
               const seat = n.task.swarm;
               const coordinator = seat?.member === "coordinator";
-              const displayTitle =
-                seat && seat.member !== "coordinator" && !matches ? seat.member : taskDisplayTitle(n.task);
-
+              const displayTitle = n.inComparison
+                ? n.task.batch?.role === "judge"
+                  ? n.task.batch.label
+                    ? `${tx("Judge")} · ${n.task.batch.label}`
+                    : tx("Judge")
+                  : attemptDisplayLabel(n.task)
+                : seat && seat.member !== "coordinator" && !matches
+                  ? seat.member
+                  : taskDisplayTitle(n.task);
               const tooltipParts: string[] = [];
               if (interrupted) {
                 tooltipParts.push(
@@ -871,11 +988,17 @@ function AgentsDesktopView() {
                       {basename(n.task.projectRoot ?? project.root)}
                     </span>
                   )}
+                  {!n.inComparison && n.task.batch?.label && (
+                    <span className={styles.detail}>{n.task.batch.label}</span>
+                  )}
                   {n.task.isolation === "worktree" && (
                     <span className={styles.detail}>{branchLabel(n.task.branch)}</span>
                   )}
                   <span className={styles.rowTail}>
                     <span className={styles.rowActions}>
+                      {!n.inComparison &&
+                        n.task.batch &&
+                        rowButton("Open Model Comparison", "scale", () => openComparison(n.task.batch!.id))}
                       {(interrupted || isWaitingForNetwork(n.task)) &&
                         rowButton(
                           "Resume",

@@ -8,6 +8,7 @@ import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
   onBuildSynced,
+  onJavaClassesRedefined,
   onProjectViewExpanded,
   projectViewExpanded,
   providePluginTestParser,
@@ -1082,6 +1083,9 @@ export function startRuntimeUi(): () => void {
     onProjectViewExpanded(postProjectTreeExpanded),
     onBuildSynced((tool, ok) => {
       if (wanted.has("build-synced")) post({ kind: "buildSynced", value: { tool, ok } });
+    }),
+    onJavaClassesRedefined((value) => {
+      if (wanted.has("java-classes-redefined")) post({ kind: "javaClassesRedefined", value });
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

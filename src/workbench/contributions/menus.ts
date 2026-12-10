@@ -380,6 +380,28 @@ export function onBuildSynced(listener: (tool: BuildTool, ok: boolean) => void):
   return () => buildSyncedListeners.delete(listener);
 }
 
+/** One Java debug session's HotSwap reload: what it redefined, and how it went. */
+export interface JavaClassesRedefinedEvent {
+  /** The debug session's id. */
+  session: string;
+  /** Its run configuration's id; null for a session started without one (an attach). */
+  config: string | null;
+  classes: string[];
+  error: string | null;
+}
+
+const javaClassesRedefinedListeners = new Set<(event: JavaClassesRedefinedEvent) => void>();
+
+/** Called by the debugger after a session's HotSwap reload (the plugin runtime posts `java-classes-redefined`). */
+export function notifyJavaClassesRedefined(event: JavaClassesRedefinedEvent): void {
+  for (const listener of javaClassesRedefinedListeners) listener(event);
+}
+
+export function onJavaClassesRedefined(listener: (event: JavaClassesRedefinedEvent) => void): () => void {
+  javaClassesRedefinedListeners.add(listener);
+  return () => javaClassesRedefinedListeners.delete(listener);
+}
+
 // Commit / Local Changes selection while that tool window has focus. Provided by
 // features/vcs so Deployment (and similar) shortcuts see multi-file picks there.
 let changesSelection: (() => string[]) | undefined;

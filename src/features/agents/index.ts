@@ -35,6 +35,7 @@ import { loadHomeDir } from "./home";
 import {
   AUTOMATIONS_KIND,
   CHANGES_KIND,
+  COMPARE_KIND,
   HOME_KIND,
   MCP_PAGE,
   REGISTRY_PAGE,
@@ -45,6 +46,7 @@ import {
   TOOL_WINDOW,
   isInterrupted,
 } from "./model";
+import { collectBatchTasks } from "./compareModel";
 import {
   openAutomationDialog,
   openAutomations,
@@ -79,7 +81,7 @@ import {
 } from "./store";
 import { useSwarms } from "./swarm";
 import { TaskStatusMark } from "./TaskStatusMark";
-import { commitSessionTitle, taskActions, useAgentsHeaderMenu } from "./taskActions";
+import { commitSessionTitle, taskActions, trackComparisonAvailability, useAgentsHeaderMenu } from "./taskActions";
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
@@ -123,6 +125,7 @@ export function activate(): () => void {
     }),
     activateSettingsPages(),
     trackEditorCopies(),
+    trackComparisonAvailability(),
     registerActions(copyAgentReferenceActions),
     registerCopyAgentReference(),
     registerAgentContextSource({
@@ -252,6 +255,36 @@ export function activate(): () => void {
         const { swarmId } = input.data as { swarmId: string };
         return open || !useAgents.getState().loaded || useSwarms.getState().swarms.has(swarmId);
       },
+    }),
+    registerEditorKind({
+      kind: COMPARE_KIND,
+      component: lazyComponent(() => import("./ParallelComparisonEditor").then((m) => m.ParallelComparisonEditor)),
+      title: (input) => {
+        const data = input.data as { batchId: string; title?: string };
+        const { title } = collectBatchTasks(useAgents.getState().tasks.values(), data.batchId, true);
+        const resolved = title || data.title;
+        return resolved ? tx("Compare: {task}").replace("{task}", resolved) : tx("Model Comparison");
+      },
+      icon: () => "scale",
+      restorable: true,
+      canNavigate: (input, open) => {
+        if (open) return true;
+        const batchId = (input.data as { batchId?: string } | undefined)?.batchId;
+        if (!batchId) return false;
+        const s = useAgents.getState();
+        if (!s.loaded) return true;
+        const { attempts, judge } = collectBatchTasks(s.tasks.values(), batchId);
+        return attempts.length > 0 || judge !== null;
+      },
+      onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
+      onClose: (input) => {
+        const batchId = (input.data as { batchId?: string } | undefined)?.batchId;
+        if (!batchId) return;
+        const { attempts, judge } = collectBatchTasks(useAgents.getState().tasks.values(), batchId, true);
+        for (const t of attempts) releaseClosedTaskCache(t.id);
+        if (judge) releaseClosedTaskCache(judge.id);
+      },
+      keepAlive: true,
     }),
     registerEditorKind({
       kind: CHANGES_KIND,
