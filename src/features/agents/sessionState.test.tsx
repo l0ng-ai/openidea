@@ -3403,24 +3403,24 @@ describe("import sessions dialog", () => {
     ).toBe("Login fix\n/work/app");
   });
 
-  it("tells when only the 50 most recent are shown", async () => {
+  it("lists every session and filters all of them, not only the 50 newest", async () => {
     const many = (n: number) =>
       Array.from({ length: n }, (_, i) => ({
         provider: "claude",
         sessionId: `s${i}`,
-        title: `Session ${i}`,
+        title: i === 115 ? "Storage team work summary" : `Routine sync ${i}`,
         cwd: null,
         updatedMs: 0,
       }));
-    // The backend lists every session; the dialog shows the 50 newest matches.
-    backend.external = many(51);
+    backend.external = many(120);
     open();
-    await waitFor(() => expect(screen.getByText("Only the 50 most recent sessions are shown.")).toBeInTheDocument());
-    act(() => hideImportSessions());
-    backend.external = many(50);
-    act(() => showImportSessions());
-    await listed("Session 0");
-    expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();
+    await listed("Routine sync 0");
+    expect(screen.queryByText(/most recent sessions are shown/)).toBeNull();
+    // Select All covers every session, not a first page of them.
+    fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+    expect(screen.getByRole("button", { name: /^Import/ })).toHaveTextContent("120");
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "Storage team" } });
+    expect(await screen.findByRole("option", { name: /Storage team work summary/ })).toBeInTheDocument();
   });
 
   it("never shows rows from before the scan", async () => {

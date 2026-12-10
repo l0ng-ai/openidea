@@ -141,7 +141,11 @@ describe("swarm settings", () => {
     const { swarm } = validateSettings({
       agents: {
         swarm: {
-          machines: { local: { parallel: 99 }, b1: { parallel: 2, excludedAgents: ["gemini", 3] } },
+          machines: {
+            local: { parallel: 99 },
+            legacy: { enabled: true, parallel: 3 },
+            b1: { parallel: 2, excludedAgents: ["gemini", 3], remoteRepoPath: " /srv/repos/app " },
+          },
           memberModels: { codex: " gpt-5 ", claude: "" },
         },
       },
@@ -149,7 +153,8 @@ describe("swarm settings", () => {
     expect(swarm).toEqual({
       machines: {
         local: { enabled: true, parallel: 32 },
-        b1: { enabled: false, parallel: 2, excludedAgents: ["gemini"] },
+        legacy: { enabled: true, parallel: 3 },
+        b1: { enabled: false, parallel: 2, excludedAgents: ["gemini"], remoteRepoPath: "/srv/repos/app" },
       },
       memberModels: { codex: "gpt-5" },
     });

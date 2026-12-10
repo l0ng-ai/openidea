@@ -50,10 +50,15 @@ function HistoryLimitRow() {
   );
 }
 
-type VcsChoice = "git" | "none";
+type VcsChoice = "git" | "subversion" | "none";
 const VCS_OPTIONS: SelectOption<VcsChoice>[] = [
   { value: "git", label: "Git" },
   { value: "none", label: "<none>" },
+];
+/** A folder that is both a Git repository and a Subversion working copy is one or the other. */
+const GIT_OR_SVN_OPTIONS: SelectOption<VcsChoice>[] = [
+  { value: "git", label: "Git" },
+  { value: "subversion", label: "Subversion" },
 ];
 
 /** A mapping's directory as stored: relative to the project root (`.` for the root), absolute outside it. */
@@ -71,6 +76,8 @@ function mappingPath(root: string, key: string): string {
 /**
  * IDEA's Directory Mappings: the detected repositories plus those added by hand. Choosing
  * `<none>` leaves a repository out of the Git and Commit tool windows; its files stay in the project.
+ * A folder that also holds a Subversion working copy (`.git` and `.svn`) offers Subversion
+ * instead: leaving its Git repository out hands the folder to Subversion.
  */
 function MappingsTable() {
   const project = useProject((s) => s.project);
@@ -78,6 +85,8 @@ function MappingsTable() {
   const [{ excluded, added }, setMappings] = useSetting<VcsSettingsValid["mappings"]>("vcs.mappings", "project");
   const [detected, setDetected] = useState<string[] | null>(null);
   const [registered, setRegistered] = useState<{ root: string; kind: VcsKind }[]>([]);
+  // Git roots that are Subversion working copies too, by mapping key.
+  const [svnFolders, setSvnFolders] = useState<ReadonlySet<string>>(() => new Set());
   const [selection, setSelection] = useState<{ keys: ReadonlySet<string>; anchor: string | null }>(() => ({
     keys: new Set(),
     anchor: null,
@@ -120,10 +129,33 @@ function MappingsTable() {
         path: mappingPath(root, key),
         detected: detectedKeys.has(key),
         knownRoot: detectedKeys.has(key) || registeredKeys.has(key),
-        unregistered: excluded.includes(key),
+        // Left out of Git for the Subversion working copy in the same folder: still mapped.
+        unregistered: excluded.includes(key) && !svnFolders.has(key),
         kind: kinds.get(key) ?? ("git" as VcsKind),
+        both: svnFolders.has(key),
       }));
-  }, [root, detected, registered, added, excluded, project?.isGit]);
+  }, [root, detected, registered, added, excluded, project?.isGit, svnFolders]);
+
+  // Every folder Git maps or could map, whichever system has it now.
+  const gitKeys = root
+    ? [...new Set([...(detected ?? []).map((path) => mappingKey(root, path)), ...added, ...excluded])].sort().join("\n")
+    : "";
+  useEffect(() => {
+    if (!root || !gitKeys) return;
+    let live = true;
+    const keys = gitKeys.split("\n");
+    void Promise.all(
+      keys.map((key) =>
+        call(commands.fsEntryKind(`${mappingPath(root, key)}/.svn`)).then(
+          (kind) => kind === "dir",
+          () => false,
+        ),
+      ),
+    ).then((svn) => live && setSvnFolders(new Set(keys.filter((_, i) => svn[i]))));
+    return () => {
+      live = false;
+    };
+  }, [root, gitKeys]);
 
   const activeRows = rows.filter((row) => !row.unregistered);
   const unregisteredRows = rows.filter((row) => row.unregistered);
@@ -133,12 +165,13 @@ function MappingsTable() {
   const canAdd = !selectedUnregistered.length || selectedUnregistered.length === selected.length;
   // A working copy of another system is found by its own scan, not by these mappings: removing
   // its row would change nothing.
-  const canRemove = selected.length > 0 && !selectedUnregistered.length && selected.every((row) => row.kind === "git");
+  const canRemove =
+    selected.length > 0 && !selectedUnregistered.length && selected.every((row) => row.kind === "git" && !row.both);
 
   const setVcs = (key: string, vcs: VcsChoice) =>
     setMappings({
       added,
-      excluded: vcs === "none" ? [...new Set([...excluded, key])] : excluded.filter((k) => k !== key),
+      excluded: vcs === "git" ? excluded.filter((k) => k !== key) : [...new Set([...excluded, key])],
     });
 
   const register = (mappings: readonly { key: string; detected: boolean }[]) => {
@@ -249,7 +282,16 @@ function MappingsTable() {
           </span>
         </td>
         <td>
-          {row.kind === "subversion" ? (
+          {row.both ? (
+            <Select
+              value={excluded.includes(row.key) ? "subversion" : "git"}
+              options={GIT_OR_SVN_OPTIONS}
+              variant="ghost"
+              className={styles.mappingSelect}
+              aria-label={tx`VCS of ${name}`}
+              onChange={(v) => setVcs(row.key, v)}
+            />
+          ) : row.kind === "subversion" ? (
             <span className={styles.mappingDirectory}>
               <Icon name="subversion" size={16} className={styles.mappingIcon} />
               <T>Subversion</T>

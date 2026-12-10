@@ -53,7 +53,7 @@ import {
   showUnstashAsDialog,
   showUnstashDialog,
 } from "./changeOps";
-import { setAmend, showsIgnoredFiles, toggleIgnoredFiles, useCommit } from "./commitStore";
+import { setAmend, showsIgnoredFiles, showsUnversionedSeparately, toggleIgnoredFiles, useCommit } from "./commitStore";
 import { reformatActiveCommitMessage } from "./commitMessageReformat";
 import { commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
@@ -66,7 +66,7 @@ import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
 import { closeOpenDiffDialog } from "./diffDialog";
 import {
-  changeNodeDiff,
+  taggedDiff,
   changeNodeDiffData,
   openDiff,
   openVcsDiff,
@@ -206,7 +206,7 @@ export function currentChangeTree(): ChangeNode[] {
     commit.groupByStaging || staging,
     undefined,
     commit.groupByRepo,
-    commit.showUnversionedSeparately,
+    showsUnversionedSeparately(commit, staging),
     [],
     currentChangeModules(),
     commit.groupByModule,
@@ -232,7 +232,7 @@ function targetsDiffData(tree: readonly ChangeNode[], targets: readonly (ChangeN
   const [first] = targets;
   if (targets.length > 1)
     return withChain(
-      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : changeNodeDiff(t))),
+      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : taggedDiff(tree, t))),
       0,
     );
   return typeof first === "string" ? groupDiffData(tree, first) : changeNodeDiffData(tree, first!);
@@ -960,7 +960,7 @@ export function registerVcsActions(): () => void {
         if (targets.length > 1 && targets.every((t) => typeof t !== "string")) {
           await openVcsDiff({
             ...withChain(
-              targets.map((t) => changeNodeDiff(t)),
+              targets.map((t) => taggedDiff(tree, t)),
               0,
             ),
             line,

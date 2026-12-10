@@ -205,6 +205,7 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("invalid", "Bad character", ["General", "Errors and Warnings"], "invalid"),
   syn("todo", "TODO defaults", ["General", "Code"], "todo"),
   { id: "inlineValue", name: "Inline debugger values", path: ["Debugger"], fg: "--syn-inline-value" },
+  { id: "executionPoint", name: "Execution point", path: ["Debugger"], bg: "--bg-debug-line" },
   { id: "breakpointLine", name: "Breakpoint line", path: ["Debugger"], bg: "--bg-breakpoint-line" },
 
   // Console / terminal: IDEA's Console Colors (background + 16 ANSI). `--ansi-*` is mirrored
@@ -503,6 +504,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
   {
     ...syn("javascript.globalFunction", "Identifiers › Global function", [JS], "global-function", {
       inherit: "function",
+    }),
+    language: JS,
+  },
+  // WebStorm's Exported variable: a module variable that is imported or exported.
+  {
+    ...syn("javascript.exportedVariable", "Identifiers › Exported variable", [JS], "javascript-exported-variable", {
+      inherit: "identifier",
     }),
     language: JS,
   },

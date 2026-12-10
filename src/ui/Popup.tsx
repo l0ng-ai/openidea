@@ -34,6 +34,7 @@ import { lockDragCursor } from "./dragCursor";
 import { FOCUSABLE, onWindowDeactivate, openLayer, trapTab } from "./popupState";
 import { tx } from "@/platform/i18n";
 import styles from "./Popup.module.css";
+import { PopupDocument } from "./popupDocument";
 
 /** Layer ids of the popups a component is rendered inside: a dialog opened there leaves them open. */
 export const PopupAncestry = createContext<readonly RefObject<number | null>[]>([]);
@@ -182,6 +183,8 @@ function PopupInner({
   onResized,
   ...aria
 }: PopupProps) {
+  const document = useContext(PopupDocument) ?? globalThis.document;
+  const window = document.defaultView!;
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const moved = position !== null;
   const centered = anchor === "center" && !moved;
@@ -285,7 +288,9 @@ function PopupInner({
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onPointer, true);
-    const stopDeactivate = closeOnDeactivate ? onWindowDeactivate(() => onCloseRef.current("outside")) : undefined;
+    const stopDeactivate = closeOnDeactivate
+      ? onWindowDeactivate(() => onCloseRef.current("outside"), window)
+      : undefined;
     return () => {
       stopDeactivate?.();
       document.removeEventListener("keydown", onKey);
@@ -318,7 +323,7 @@ function PopupInner({
     if (!autoFocus) return;
     const target = el.querySelector<HTMLElement>("[data-autofocus]") ?? el.querySelector<HTMLElement>(FOCUSABLE) ?? el;
     (touch && target.matches(TEXT_FIELD) ? el : target).focus({ preventScroll: true });
-  }, [autoFocus]);
+  }, [autoFocus, document]);
 
   const drag = (e: ReactPointerEvent<HTMLDivElement>) => {
     const el = elRef.current;

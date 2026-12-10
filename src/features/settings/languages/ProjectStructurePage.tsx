@@ -29,7 +29,7 @@ import {
   type SelectOption,
   T,
 } from "@/ui";
-import { SettingsFormContext } from "@/workbench/contributions";
+import { SettingsFormContext, useSettingsForm } from "@/workbench/contributions";
 import { call, commands, isTauri, nextRequestId, type FileEntry, type Sdk } from "@/platform/ipc";
 import { mergeLibraryGroups } from "@/platform/libraries";
 import type { BuildModel, LibraryGroup, WebArtifact } from "@/bindings";
@@ -327,9 +327,21 @@ function ExcludeFiles() {
 // ---------------------------------------------------------------------------
 // 1. Project Section
 
+/** The project's name (File › Rename Project…), renamed when the dialog applies; empty restores the folder name. */
+function useProjectName() {
+  const name = useProject((s) => s.project?.name ?? "");
+  return useSettingsForm().useExternal<string>("projectName", name, async (value) => {
+    const info = await call(commands.projectRename(value));
+    useProject.setState((s) => ({ project: s.project && info, settings: info.settings }));
+    void commands.menuRefresh();
+    return info.name;
+  });
+}
+
 function ProjectSection() {
   const root = useProject((s) => s.project?.root ?? null);
-  const name = useProject((s) => s.project?.name ?? "");
+  const projectName = useProjectName();
+  const nameId = useId();
   const [jdk, setJdk] = useProjectSetting<string>("languages.java.jdk");
   const [languageLevel, setLanguageLevel] = useProjectSetting<string>("languages.java.languageLevel");
   const [compilerOutput, setCompilerOutput] = useProjectSetting<string>("projectStructure.compilerOutput");
@@ -343,8 +355,21 @@ function ProjectSection() {
   return (
     <FormGroup className={styles.projectSettings}>
       <Section title="Project" stackFields>
-        <Row label="Project name" hint={root ?? "No project is currently open."}>
-          <span className={styles.path}>{name || "Default Project"}</span>
+        <Row label="Project name" htmlFor={nameId} hint={root ?? "No project is currently open."}>
+          {root && isTauri() ? (
+            <span className={styles.alignedField}>
+              <Input
+                id={nameId}
+                className={styles.pathInput}
+                value={projectName.value}
+                placeholder={root.slice(root.replace(/[\\/]+$/, "").search(/[^\\/]*$/))}
+                disabled={projectName.saving}
+                onChange={(e) => projectName.set(e.target.value)}
+              />
+            </span>
+          ) : (
+            <span className={styles.path}>{projectName.value || "Default Project"}</span>
+          )}
         </Row>
         <Row
           label="SDK"
@@ -2379,6 +2404,7 @@ function ProjectStructureDialogInner() {
     projectStructureSection: section,
     projectStructureQuery: query,
     staged,
+    stagedExternal,
     base,
     globalBase,
     saving,
@@ -2388,7 +2414,10 @@ function ProjectStructureDialogInner() {
   const pageId = "projectStructure";
   const ctx = useMemo(() => ({ pageId, scope, searchQuery: query }) as const, [scope, query]);
   const form = useSettingsFormFor(pageId, scope);
-  const pending = useMemo(() => pendingChanges({ base, globalBase, staged }).length > 0, [base, globalBase, staged]);
+  const pending = useMemo(
+    () => pendingChanges({ base, globalBase, staged }).length > 0 || Object.keys(stagedExternal).length > 0,
+    [base, globalBase, staged, stagedExternal],
+  );
 
   const activeGroup = NAV_GROUPS.find((g) => g.items.some((i) => i.id === section)) ?? NAV_GROUPS[0]!;
   const activeItem = activeGroup.items.find((i) => i.id === section) ?? activeGroup.items[0]!;

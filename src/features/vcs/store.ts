@@ -321,7 +321,34 @@ export function schedulePathsRefresh(paths: readonly string[], delay = 250) {
   timer = setTimeout(() => void runScheduled(), delay);
 }
 
+let frozen = 0;
+let heldWhileFrozen = false;
+
+/**
+ * Holds the background (watcher-driven) status refreshes while an update shelves the local
+ * changes and brings them back, so the Changes view keeps listing them instead of emptying for
+ * a moment; one refresh follows. IDEA freezes its change list the same way during Git operations.
+ */
+export function freezeLocalChanges(): () => void {
+  frozen++;
+  let thawed = false;
+  return () => {
+    if (thawed) return;
+    thawed = true;
+    frozen--;
+    if (frozen === 0 && heldWhileFrozen) {
+      heldWhileFrozen = false;
+      scheduleRefresh(0);
+    }
+  };
+}
+
 async function runScheduled(): Promise<void> {
+  if (frozen > 0) {
+    heldWhileFrozen = true;
+    pendingPaths.clear();
+    return;
+  }
   const full = pendingFull;
   pendingFull = false;
   if (full || pendingPaths.size === 0) return refreshStatus(pendingRefs);
