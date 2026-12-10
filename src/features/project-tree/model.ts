@@ -195,7 +195,7 @@ export function buildModel(
   listings: Listings,
   opts: TreeOptions,
   placeholder?: Placeholder | null,
-  excludeRootNames?: ReadonlySet<string>,
+  listsRootName?: (name: string) => boolean,
 ): TreeModel {
   const children = new Map<string, ProjectNode[]>();
   const byKey = new Map<string, ProjectNode>();
@@ -261,10 +261,7 @@ export function buildModel(
   const fill = (node: ProjectNode) => {
     const listing = listings.get(node.path);
     if (!listing) return;
-    const entries =
-      excludeRootNames && node === rootNode
-        ? listing.filter((e) => !excludeRootNames.has(e.name.toLowerCase()))
-        : listing;
+    const entries = listsRootName && node === rootNode ? listing.filter((e) => listsRootName(e.name)) : listing;
     const creating = placeholder?.parent === node.path ? placeholder : null;
     const files = entries === listing && !creating ? fileChildren(listing, opts) : undefined;
     if (files) {
@@ -350,6 +347,8 @@ export interface ExtraRoot {
   children?: readonly ExtraRoot[];
   /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin`, `obj`). */
   excludeNames?: readonly string[];
+  /** When set, the only direct child names this folder lists (case-insensitive): a .NET project's items. */
+  includeNames?: readonly string[];
   detail?: string;
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies): a childless group node. */
@@ -359,6 +358,16 @@ export interface ExtraRoot {
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
+}
+
+/** Whether a folder entry lists its direct child `name`: not excluded, and included when it names what it includes. */
+export function entryListsName(
+  entry: { excludeNames?: readonly string[]; includeNames?: readonly string[] },
+  name: string,
+): boolean {
+  const lower = name.toLowerCase();
+  if (entry.excludeNames?.some((n) => n.toLowerCase() === lower)) return false;
+  return !entry.includeNames || entry.includeNames.some((n) => n.toLowerCase() === lower);
 }
 
 /** Key prefix of group nodes that show no folder ("External Libraries", an SDK). */
@@ -525,10 +534,9 @@ export function withExtraRoots(
       const rekey = (k: string) => (ns === null ? k : libKey(ns, k));
       if (out.byKey.has(rekey(path))) return null;
       if (ns === null && model.roots.some((r) => !r.group && isSameOrInside(path, r.path))) return null;
-      const excludeRootNames = extra.excludeNames?.length
-        ? new Set(extra.excludeNames.map((n) => n.toLowerCase()))
-        : undefined;
-      const sub = buildModel({ path, name: extra.label }, listings, opts, ro ? null : placeholder, excludeRootNames);
+      const listsRootName =
+        extra.excludeNames?.length || extra.includeNames ? (name: string) => entryListsName(extra, name) : undefined;
+      const sub = buildModel({ path, name: extra.label }, listings, opts, ro ? null : placeholder, listsRootName);
       const subRoot = sub.roots[0]!;
       const rootNode: ProjectNode = {
         ...subRoot,

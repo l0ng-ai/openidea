@@ -326,6 +326,28 @@ describe("the .NET solution tree", () => {
     expect(alone.children).toBeUndefined();
   });
 
+  it("lists only a project's items, its linked files after Dependencies, as Rider does", async () => {
+    indexed(["/repo/App.csproj"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [
+        {
+          ...project("/repo/App.csproj", "App"),
+          itemNames: ["Program.cs", "Options"],
+          linkedItems: [{ path: "/shared/stylecop.json", link: "stylecop.json" }],
+        },
+      ],
+      solutions: [],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App.csproj"));
+    const alone = useProjectViewRoots.getState().roots.get("dotnetProject:/repo/App.csproj")!;
+    expect(alone.includeNames).toEqual(["Program.cs", "Options"]);
+    expect(alone.excludeNames).toEqual(["bin", "obj"]);
+    expect(alone.children?.map((c) => [c.label, c.path, c.file])).toEqual([
+      ["stylecop.json", "/shared/stylecop.json", true],
+    ]);
+  });
+
   it("leaves solutions and projects in subfolders to their folders", async () => {
     indexed(["/repo/App.sln", "/repo/services/Billing/Billing.sln", "/repo/tools/Gen/Gen.csproj"]);
     vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({

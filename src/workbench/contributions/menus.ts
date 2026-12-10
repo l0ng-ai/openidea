@@ -24,6 +24,8 @@ export interface ProjectViewRootEntry {
   children?: readonly ProjectViewRootEntry[];
   /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin` and `obj`). */
   excludeNames?: readonly string[];
+  /** When set, the only direct child names this folder lists (case-insensitive): a .NET project's items. */
+  includeNames?: readonly string[];
   /** Grey text after the label ("library root"). */
   detail?: string;
   /** Untranslated text after `detail` (the parent folder of a same-named library root). */

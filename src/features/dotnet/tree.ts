@@ -15,6 +15,7 @@ import type { DotnetProject, DotnetSolution, DotnetWorkspace } from "@/platform/
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { basename, dirname, useProject } from "@/platform/project";
+import { fileIconName } from "@/ui/icons";
 import {
   registerProjectViewRoot,
   type ProjectViewRootContribution,
@@ -235,10 +236,16 @@ export function treeRoots(
   const model: DotnetWorkspace = loading ? { projects: [], solutions: [...discovered] } : scanned;
   const projectName = (path: string) => model.projects.find((p) => p.path === path)?.name ?? solutionName(path);
   const projectEntry = (path: string): ProjectViewRootEntry => {
-    const children = dependencies(
-      model.projects.find((p) => p.path === path),
-      projectName,
-    );
+    const project = model.projects.find((p) => p.path === path);
+    // As in Rider: the files MSBuild includes, not the project file or `.idea`; files linked from
+    // outside the folder (a shared stylecop.json) after Dependencies.
+    const linked = (project?.linkedItems ?? []).map(({ path: file, link }) => ({
+      label: link.slice(link.lastIndexOf("/") + 1),
+      icon: fileIconName(basename(file), file),
+      path: file,
+      file: true,
+    }));
+    const children = [...dependencies(project, projectName), ...linked];
     return {
       id: projectId(path),
       label: projectName(path),
@@ -246,6 +253,7 @@ export function treeRoots(
       path: dirname(path),
       menuPath: path,
       excludeNames: PROJECT_EXCLUDED_DIRS,
+      ...(project?.itemNames && { includeNames: project.itemNames }),
       ...(children.length && { children }),
     };
   };

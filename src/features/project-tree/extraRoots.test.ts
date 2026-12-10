@@ -706,6 +706,39 @@ describe("solution project folders with Dependencies, bin/obj exclusion, and Sel
     });
   });
 
+  it("lists only the names a project includes, and reveals the rest in the project folder", async () => {
+    unregister();
+    const fs = new MemoryFs(
+      {
+        "/p/App.csproj": "<Project />",
+        "/p/Program.cs": "class P {}",
+        "/p/.idea/workspace.xml": "<project />",
+      },
+      "/p",
+    );
+    setProjectFsForTests(fs, "/p");
+    initProjectTree("/p", "proj");
+    unregister = registerProjectViewRoot({
+      id: "dotnetProject:/p/App.csproj",
+      label: "App",
+      icon: "project-dotnet",
+      path: "/p",
+      menuPath: "/p/App.csproj",
+      beforeProject: true,
+      excludeNames: ["bin", "obj"],
+      includeNames: ["program.CS"],
+    });
+    expect(revealPath("/p/Program.cs")).toBe(true);
+    await vi.waitFor(() => {
+      const key = currentModel().keyOfPath.get("/p/Program.cs");
+      expect(key && isLibKey(key)).toBe(true);
+    });
+    const listed = [...currentModel().byKey.values()].filter((n) => isLibKey(n.key) && !n.root).map((n) => n.label);
+    expect(listed).toEqual(["Program.cs"]);
+    expect(revealPath("/p/App.csproj")).toBe(true);
+    await vi.waitFor(() => expect(currentModel().keyOfPath.get("/p/App.csproj")).toBe("/p/App.csproj"));
+  });
+
   it("reveals files inside a standalone project sitting at the repository root", async () => {
     unregister();
     const fs = new MemoryFs({ "/p/App.csproj": "<Project />", "/p/Program.cs": "class P {}" }, "/p");

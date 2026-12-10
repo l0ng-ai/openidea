@@ -17,6 +17,10 @@ export interface DotnetProject {
   frameworkReferences?: string[];
   /** Paths of the `Analyzer` items (SDK analyzers; package analyzers appear once restored). */
   analyzers?: string[];
+  /** Names in the project folder that hold its file items: item files, and folders with items inside. */
+  itemNames?: string[];
+  /** File items from outside the project folder, under the name a solution shows them by (`Link`). */
+  linkedItems?: Array<{ path: string; link: string }>;
   packages: Array<{ id: string; version: string }>;
   test: boolean;
   runner: DotnetRunner;
@@ -258,6 +262,42 @@ export async function runnerMode(dir: string): Promise<DotnetRunner> {
   return "vstest";
 }
 
+/** The item types a solution shows as a project's files, as Rider and Visual Studio do. */
+const FILE_ITEMS = [
+  "Compile",
+  "Content",
+  "None",
+  "EmbeddedResource",
+  "AdditionalFiles",
+  "Page",
+  "Resource",
+  "ApplicationDefinition",
+  "Folder",
+];
+
+/** A project's file items: the names in its folder that hold them, and the ones linked from elsewhere. */
+export function projectItems(
+  project: string,
+  items: Record<string, Array<Record<string, string>>>,
+): Required<Pick<DotnetProject, "itemNames" | "linkedItems">> {
+  const folder = dirname(project);
+  const names = new Map<string, string>();
+  const linked = new Map<string, { path: string; link: string }>();
+  for (const type of FILE_ITEMS)
+    for (const item of items[type] ?? []) {
+      if (!item.Identity || item.Visible?.toLowerCase() === "false") continue;
+      const path = dotnetAbsolutePath(folder, item.Identity).replace(/\/+$/, "");
+      const link = item.Link?.replace(/\\/g, "/");
+      if (link || !path.startsWith(`${folder}/`)) {
+        linked.set(path, { path, link: link || path.slice(path.lastIndexOf("/") + 1) });
+        continue;
+      }
+      const name = path.slice(folder.length + 1).split("/")[0]!;
+      if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+    }
+  return { itemNames: [...names.values()], linkedItems: [...linked.values()] };
+}
+
 export async function evaluateProject(
   path: string,
   configuration = "Debug",
@@ -273,7 +313,7 @@ export async function evaluateProject(
         `-p:Configuration=${configuration}`,
         ...(framework ? [`-p:TargetFramework=${framework}`] : []),
         "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile,OutputType",
-        "-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer",
+        `-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer,${FILE_ITEMS.join(",")}`,
       ],
       dirname(path),
       signal,
@@ -312,6 +352,7 @@ export async function evaluateProject(
     references: (data.Items?.ProjectReference ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)),
     frameworkReferences: (data.Items?.FrameworkReference ?? []).map((x) => String(x.Identity)),
     analyzers: [...new Set((data.Items?.Analyzer ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)))],
+    ...projectItems(path, data.Items ?? {}),
     packages,
     test:
       p.IsTestProject === "true" ||

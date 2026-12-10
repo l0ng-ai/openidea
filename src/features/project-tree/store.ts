@@ -55,6 +55,7 @@ import {
   withExtraRoots,
   withReadOnlyFolders,
   dropListings,
+  entryListsName,
   isDirEntry,
   mergeListing,
   nodeKeyFor,
@@ -333,10 +334,14 @@ export function modeAvailable(s: Pick<ProjectTreeState, "dotnet" | "unity" | "un
 const withAllFiles = <T extends ProjectViewRootEntry>(entry: T): T => {
   const all: T = { ...entry, ...(entry.children && { children: entry.children.map(withAllFiles) }) };
   delete all.excludeNames;
+  delete all.includeNames;
   return all;
 };
 
-/** The roots the Solution pane lists: the solutions and standalone projects, `bin` and `obj` too with Show All Files. */
+/**
+ * The roots the Solution pane lists: the solutions and standalone projects. Show All Files adds what
+ * their projects leave out: `bin`, `obj` and the files that are no project item.
+ */
 const solutionRoots = (contributed: readonly ProjectViewRootContribution[], showAll = get().options.showAllFiles) => {
   const roots = contributed.filter((r) => r.scope === "solution");
   return showAll ? roots.map(withAllFiles) : roots;
@@ -1497,13 +1502,13 @@ type RevealTarget =
   | { path: string; root: string; beforeProject?: boolean }
   | { path: string; root: string | null; rootKey: string; expandKeys: readonly string[]; leaf: boolean };
 
-function excludedInFolder(path: string, folder: { path?: string; excludeNames?: readonly string[] }): boolean {
-  if (!folder.excludeNames?.length || !folder.path || path === folder.path) return false;
-  const first = path
-    .slice(folder.path.length + 1)
-    .split("/")[0]
-    ?.toLowerCase();
-  return !!first && folder.excludeNames.some((n) => n.toLowerCase() === first);
+function excludedInFolder(
+  path: string,
+  folder: { path?: string; excludeNames?: readonly string[]; includeNames?: readonly string[] },
+): boolean {
+  if ((!folder.excludeNames?.length && !folder.includeNames) || !folder.path || path === folder.path) return false;
+  const first = path.slice(folder.path.length + 1).split("/")[0];
+  return !!first && !entryListsName(folder, first);
 }
 
 const DOTNET_PROJECT_EXT = /\.(?:cs|fs|vb)proj$/i;
