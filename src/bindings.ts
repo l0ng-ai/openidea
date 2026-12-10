@@ -788,9 +788,9 @@ export const commands = {
 	docCopyAs: (doc: DocId, path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("doc_copy_as", { doc, path })),
 	/**
 	 *  Applies a CodeMirror change set; returns the new version. Rejects with
-	 *  `outOfSync` when `base_version` is stale; the UI then calls `doc_snapshot`.
-	 *  The project's other windows get the edit as a patch: the backend does not echo an edit to the
-	 *  window that made it.
+	 *  `outOfSync` when `base_version` is stale; the UI then calls `doc_snapshot`. The project's
+	 *  other windows get the edit as a patch: the backend does not echo an edit to the window that
+	 *  made it.
 	 */
 	docEdit: (doc: DocId, baseVersion: number, changes: ChangeSet) => typedError<number, IdeError>(__TAURI_INVOKE("doc_edit", { doc, baseVersion, changes })),
 	/**
@@ -2835,7 +2835,8 @@ export const commands = {
 	termList: () => __TAURI_INVOKE<TerminalSessionInfo[]>("term_list"),
 	/**
 	 *  This window stops showing terminal `id` because it leaves the project: the terminal ends
-	 *  unless the project stays open in another window, which can still show it.
+	 *  unless the project stays open in another window, which can still show it. The window may
+	 *  already show another project (or none) when it says so.
 	 */
 	termRelease: (id: TerminalId) => typedError<null, IdeError>(__TAURI_INVOKE("term_release", { id })),
 	termResize: (id: TerminalId, cols: number, rows: number) => typedError<null, IdeError>(__TAURI_INVOKE("term_resize", { id, cols, rows })),
