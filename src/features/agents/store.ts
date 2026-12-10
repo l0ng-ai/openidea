@@ -1166,7 +1166,7 @@ export async function acceptChanges(task: string, relPaths: string[] | null): Pr
   }
 }
 
-/** Reverts files previously accepted from `task` back to its base commit, preserving manual user edits. */
+/** Puts back the files that accepting `task` replaced, leaving later edits by the user alone. */
 export async function unacceptChanges(task: string): Promise<AgentAcceptOutcome> {
   try {
     return await call(commands.agentUnacceptChanges(task));
@@ -1573,9 +1573,7 @@ function buildTargetRequest(
   ) {
     return null;
   }
-  const model = options.find((o) => o.category === "model")?.current;
-  const defaults = providerDefaults(providerId);
-  const config = sessionChoices(options, defaults.service_tier ?? (model ? undefined : undefined));
+  const config = sessionChoices(options, providerDefaults(providerId).service_tier);
   return {
     provider: providerId,
     config,

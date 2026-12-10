@@ -348,6 +348,11 @@
   border-bottom: none;
 }
 
+.tableHeader.noTokens,
+.scoreRow.noTokens {
+  grid-template-columns: minmax(140px, 2fr) minmax(68px, 96px) minmax(84px, 128px) 24px;
+}
+
 .scoreRow {
   width: 100%;
   display: grid;

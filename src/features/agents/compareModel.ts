@@ -79,6 +79,15 @@ export function summarizeBatchCounts(attempts: readonly AgentTask[], judge: Agen
 }
 
 /** Concise label for an attempt within a comparison (falls back to provider + model). */
+/** Key of a comparison row in the Agents list: unique per section, ending in its batch id. */
+export const comparisonRowKey = (sectionKey: string, batchId: string) => `cmp:${sectionKey}\0${batchId}`;
+
+export function comparisonBatchIdFromKey(key: string): string | null {
+  if (!key.startsWith("cmp:")) return null;
+  const sep = key.indexOf("\0");
+  return sep >= 0 && sep + 1 < key.length ? key.slice(sep + 1) : null;
+}
+
 export function attemptDisplayLabel(task: AgentTask, fallbackIndex?: number): string {
   const fromBatch = task.batch?.label?.trim();
   if (fromBatch) return fromBatch;

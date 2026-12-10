@@ -2264,7 +2264,7 @@ impl AgentManager {
                 "at most {MAX_BATCH_TARGETS} parallel attempts can be started at once"
             )));
         }
-        if req.targets.len() > 1 && req.isolation != Isolation::Worktree {
+        if (req.targets.len() > 1 || req.judge.is_some()) && req.isolation != Isolation::Worktree {
             return Err(IdeError::invalid("comparing multiple models requires worktree isolation in a Git repository"));
         }
         let mut prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
@@ -4681,14 +4681,20 @@ impl AgentManager {
     /// pre-configured judge), spawning a dedicated read-only Judge task in `batch_id`.
     pub async fn judge_batch(&self, batch_id: &str, target: Option<NewAgentBatchTarget>) -> IdeResult<AgentTask> {
         let fallback_target = {
-            let tasks = self.tasks.read();
+            let _guard = self.shared.judge_claim_lock.lock();
+            let members: Vec<Arc<Task>> = self
+                .tasks
+                .read()
+                .values()
+                .filter(|t| t.state.lock().task.batch.as_deref().is_some_and(|b| b.id == batch_id))
+                .cloned()
+                .collect();
             let mut found = None;
-            for t in tasks.values() {
-                let mut s = t.state.lock();
-                if s.task.batch.as_deref().is_some_and(|b| b.id == batch_id)
-                    && let Some(p) = s.pending_judge.take()
-                {
-                    found = Some(p);
+            for t in members {
+                let taken = t.state.lock().pending_judge.take();
+                if taken.is_some() {
+                    t.persist();
+                    found = found.or(taken);
                 }
             }
             found
@@ -9244,10 +9250,13 @@ async fn start_judge_task(
     let judge_label = judge_disambig.into_iter().next().map(|(l, _)| l).unwrap_or_else(|| spec.name.clone());
 
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let (judge_isolation, judge_cwd, judge_branch, judge_base, judge_base_commit) = if let Some(base_sha) =
-        first_task.base_commit.clone()
-        && git_enabled(shared)
-    {
+    // The Judge only reads: it gets its own worktree at the shared base and never the checkout.
+    let Some(base_sha) =
+        first_task.base_commit.clone().filter(|_| first_task.isolation == Isolation::Worktree && git_enabled(shared))
+    else {
+        return Err(IdeError::invalid("a judge needs the attempts to run in worktrees of a Git repository"));
+    };
+    let (judge_cwd, judge_branch, judge_base, judge_base_commit) = {
         let base_label = first_task.base.clone().unwrap_or_else(|| base_sha.clone());
         let dir = shared.paths.worktrees_dir.clone();
         let r = root.clone();
@@ -9267,9 +9276,7 @@ async fn start_judge_task(
             )
         })
         .await?;
-        (Isolation::Worktree, created.cwd, Some(created.branch), Some(created.base), Some(created.base_commit))
-    } else {
-        (Isolation::Local, root.clone(), None, None, None)
+        (created.cwd, Some(created.branch), Some(created.base), Some(created.base_commit))
     };
 
     let mut mcp_overrides = target.mcp_overrides;
@@ -9284,7 +9291,7 @@ async fn start_judge_task(
         provider: spec.id.clone(),
         model: model_of(&config),
         status: AgentStatus::Starting,
-        isolation: judge_isolation,
+        isolation: Isolation::Worktree,
         cwd: IpcPath(judge_cwd),
         branch: judge_branch,
         base: judge_base,

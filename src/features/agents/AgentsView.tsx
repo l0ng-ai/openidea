@@ -79,7 +79,7 @@ import {
   showImportSessions,
   useAgents,
 } from "./store";
-import { attemptDisplayLabel, summarizeBatchCounts } from "./compareModel";
+import { attemptDisplayLabel, comparisonBatchIdFromKey, comparisonRowKey, summarizeBatchCounts } from "./compareModel";
 import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
 import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
 import { matchTask } from "./taskSearch";
@@ -171,14 +171,14 @@ function sectionChildren(sectionKey: string, list: readonly ListedTask[]): Node[
       if (emittedBatches.has(batchId)) continue;
       emittedBatches.add(batchId);
       const sorted = [...members].sort((a, b) => {
-        const ra = a.batch?.role === "judge" ? -1 : (a.batch?.index ?? 0);
-        const rb = b.batch?.role === "judge" ? -1 : (b.batch?.index ?? 0);
+        const ra = a.batch?.role === "judge" ? Number.MAX_SAFE_INTEGER : (a.batch?.index ?? 0);
+        const rb = b.batch?.role === "judge" ? Number.MAX_SAFE_INTEGER : (b.batch?.index ?? 0);
         return ra - rb;
       });
       const attemptFirst = sorted.find((m) => m.batch?.role !== "judge") ?? sorted[0]!;
       out.push({
         kind: "comparison",
-        key: `cmp:${sectionKey}\0${batchId}`,
+        key: comparisonRowKey(sectionKey, batchId),
         batchId,
         title: taskDisplayTitle(attemptFirst),
         members: sorted,
@@ -188,12 +188,6 @@ function sectionChildren(sectionKey: string, list: readonly ListedTask[]): Node[
     }
   }
   return out;
-}
-
-function comparisonBatchIdFromKey(key: string): string | null {
-  if (!key.startsWith("cmp:")) return null;
-  const sep = key.indexOf("\0");
-  return sep >= 0 ? key.slice(sep + 1) : null;
 }
 
 /** Where a task shows: the pinned section first, else its group, else its status group (or its project's). */
@@ -784,7 +778,9 @@ function AgentsDesktopView() {
           n.kind === "task"
             ? n.inComparison
               ? n.task.batch?.role === "judge"
-                ? n.task.batch.label || tx("Judge")
+                ? n.task.batch.label
+                  ? `${tx("Judge")} · ${n.task.batch.label}`
+                  : tx("Judge")
                 : attemptDisplayLabel(n.task)
               : taskDisplayTitle(n.task)
             : n.kind === "comparison"
@@ -922,7 +918,9 @@ function AgentsDesktopView() {
               const coordinator = seat?.member === "coordinator";
               const displayTitle = n.inComparison
                 ? n.task.batch?.role === "judge"
-                  ? n.task.batch.label || tx("Judge")
+                  ? n.task.batch.label
+                    ? `${tx("Judge")} · ${n.task.batch.label}`
+                    : tx("Judge")
                   : attemptDisplayLabel(n.task)
                 : seat && seat.member !== "coordinator" && !matches
                   ? seat.member

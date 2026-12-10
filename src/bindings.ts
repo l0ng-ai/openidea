@@ -345,8 +345,8 @@ export const commands = {
 	/**  Stops every member's turn; nobody is woken until the swarm is resumed. */
 	agentSwarmStop: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_stop", { swarm })),
 	/**
-	 *  Undo Accept: reverts files copied into the local checkout by `agent_accept_changes` back to
-	 *  the task's base revision, leaving untouched any file edited by the user afterwards.
+	 *  Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
+	 *  leaving untouched any file edited by the user afterwards.
 	 */
 	agentUnacceptChanges: (task: string) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_unaccept_changes", { task })),
 	agentUnarchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unarchive", { task })),

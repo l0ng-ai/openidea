@@ -989,8 +989,8 @@ pub async fn agent_accept_changes(
     host.project(window)?.agents.accept_changes(&task, paths).await
 }
 
-/// Undo Accept: reverts files copied into the local checkout by `agent_accept_changes` back to
-/// the task's base revision, leaving untouched any file edited by the user afterwards.
+/// Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
+/// leaving untouched any file edited by the user afterwards.
 #[command(trust = trusted)]
 pub async fn agent_unaccept_changes(host: &Host, window: &str, task: String) -> IdeResult<AgentAcceptOutcome> {
     host.require_trust(window)?;

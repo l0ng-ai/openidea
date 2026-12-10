@@ -223,11 +223,16 @@ const fallbackDraft: Draft = {
 };
 
 /**
- * The saved New Task settings. A worktree is used only when the user picked it: drafts
- * saved before that choice was recorded carried the old default (`worktree`) instead.
+ * The saved New Task settings. A worktree is used only when the user picked it or models are
+ * being compared: drafts saved before that choice was recorded carried the old default
+ * (`worktree`) instead.
  */
 export function savedDraft(saved: Partial<Draft>): Draft {
   const { worktreePath: _ignored, ...rest } = saved;
   const draft = { ...fallbackDraft, ...rest, worktreePath: null, swarm: false };
+  // Comparing models always runs in worktrees unless the user picked otherwise while comparing.
+  if ((draft.compareTargets?.length ?? 0) >= 2 && !draft.compareIsolationChosen) {
+    return { ...draft, isolation: "worktree" };
+  }
   return draft.isolationChosen ? draft : { ...draft, isolation: "local" };
 }

@@ -452,105 +452,95 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           ]}
           toolbar={
             <>
-              {compareActive ? (
-                <span ref={compareAnchorRef} className={styles.compareAnchor}>
-                  <button
-                    type="button"
-                    className={styles.compareChip}
-                    aria-haspopup="dialog"
-                    aria-expanded={compareOpen}
-                    onClick={() => setCompareOpen((v) => !v)}
-                    title={tx("Configure model comparison")}
-                  >
-                    <Icon name="scale" size={13} />
-                    <span>
-                      {draft.compareJudge
-                        ? tx`${compareTargets.length} models · Judge`
-                        : tx`${compareTargets.length} models`}
-                    </span>
-                  </button>
-                  <IconButton size="small" icon="close" title="Exit model comparison" onClick={clearCompareTargets} />
-                </span>
-              ) : (
-                <>
-                  <ComposerConfigPickers
-                    agentName={provider?.name ?? tx("Agent")}
-                    agentPicker={(phone) => (
-                      <>
-                        {!remote && !phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
-                        <span
-                          className={styles.agentPicker}
-                          {...tooltipAttrs(
-                            swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle,
-                            undefined,
-                            true,
-                          )}
-                        >
-                          <Select
-                            variant="ghost"
-                            aria-label={swarmOn ? tx("Coordinator") : "Agent"}
-                            value={provider?.id ?? null}
-                            options={providerOptions}
-                            renderValue={(o) =>
-                              phone ? (
-                                (o?.label ?? agentTitle)
-                              ) : o?.icon ? (
-                                <Icon name={o.icon} size={14} />
-                              ) : (
-                                <T>Agent</T>
-                              )
-                            }
-                            onChange={(id) =>
-                              id === ADD_AGENT
-                                ? void executeAction("agents.addAgent")
-                                : updateDraft({ provider: id, config: {} })
-                            }
-                          />
-                        </span>
-                      </>
-                    )}
-                    extraControls={(phone) => (
-                      <>
-                        <HermesProfilePicker
-                          phone={phone}
-                          provider={provider?.id}
-                          onChange={(id) => updateDraft({ provider: id, config: {} })}
-                        />
-                        {!remote && phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
-                      </>
-                    )}
-                    config={config}
-                    provider={provider?.id}
-                    onChange={setDraftOption}
-                    modelRefresh={
-                      provider?.installed
-                        ? {
-                            draft: true,
-                            refreshing: requestingModels || (catalog?.refreshing ?? false),
-                            loadingSettings:
-                              unknownModelSettings && (requestingModels || (catalog?.refreshing ?? false)),
-                            retryAtMs:
-                              currentModelRequest || (!unknownModelSettings && !catalog?.error)
-                                ? (catalog?.retryAtMs ?? null)
-                                : null,
-                            error: !requestingModels && currentModelRequest ? (catalog?.error ?? null) : null,
-                            onRefresh: () => void executeAction("agents.refreshModels", null),
-                            onCompareModels: openCompare,
+              {!compareActive && (
+                <ComposerConfigPickers
+                  agentName={provider?.name ?? tx("Agent")}
+                  agentPicker={(phone) => (
+                    <>
+                      {!remote && !phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
+                      <span
+                        className={styles.agentPicker}
+                        {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
+                      >
+                        <Select
+                          variant="ghost"
+                          aria-label={swarmOn ? tx("Coordinator") : "Agent"}
+                          value={provider?.id ?? null}
+                          options={providerOptions}
+                          renderValue={(o) =>
+                            phone ? (o?.label ?? agentTitle) : o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>
                           }
-                        : undefined
-                    }
-                  />
-                  <span ref={compareAnchorRef} className={styles.compareAnchor}>
-                    <IconButton
-                      size="small"
-                      icon="scale"
-                      title="Compare Models"
-                      pressed={compareOpen}
-                      onClick={() => (compareOpen ? setCompareOpen(false) : openCompare())}
-                    />
-                  </span>
-                </>
+                          onChange={(id) =>
+                            id === ADD_AGENT
+                              ? void executeAction("agents.addAgent")
+                              : updateDraft({ provider: id, config: {} })
+                          }
+                        />
+                      </span>
+                    </>
+                  )}
+                  extraControls={(phone) => (
+                    <>
+                      <HermesProfilePicker
+                        phone={phone}
+                        provider={provider?.id}
+                        onChange={(id) => updateDraft({ provider: id, config: {} })}
+                      />
+                      {!remote && phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
+                    </>
+                  )}
+                  config={config}
+                  provider={provider?.id}
+                  onChange={setDraftOption}
+                  modelRefresh={
+                    provider?.installed
+                      ? {
+                          draft: true,
+                          refreshing: requestingModels || (catalog?.refreshing ?? false),
+                          loadingSettings: unknownModelSettings && (requestingModels || (catalog?.refreshing ?? false)),
+                          retryAtMs:
+                            currentModelRequest || (!unknownModelSettings && !catalog?.error)
+                              ? (catalog?.retryAtMs ?? null)
+                              : null,
+                          error: !requestingModels && currentModelRequest ? (catalog?.error ?? null) : null,
+                          onRefresh: () => void executeAction("agents.refreshModels", null),
+                          onCompareModels: openCompare,
+                        }
+                      : undefined
+                  }
+                />
               )}
+              {/* One anchor element in both modes, so the open popup stays put when the mode changes. */}
+              <span ref={compareAnchorRef} className={styles.compareAnchor}>
+                {compareActive ? (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.compareChip}
+                      aria-haspopup="dialog"
+                      aria-expanded={compareOpen}
+                      onClick={() => setCompareOpen((v) => !v)}
+                      title={tx("Configure model comparison")}
+                    >
+                      <Icon name="scale" size={13} />
+                      <span>
+                        {draft.compareJudge
+                          ? tx`${compareTargets.length} models · Judge`
+                          : tx`${compareTargets.length} models`}
+                      </span>
+                    </button>
+                    <IconButton size="small" icon="close" title="Exit model comparison" onClick={clearCompareTargets} />
+                  </>
+                ) : (
+                  <IconButton
+                    size="small"
+                    icon="scale"
+                    title="Compare Models"
+                    pressed={compareOpen}
+                    onClick={() => (compareOpen ? setCompareOpen(false) : openCompare())}
+                  />
+                )}
+              </span>
               <CompareModelsPopup
                 open={compareOpen}
                 anchor={compareAnchorRef}

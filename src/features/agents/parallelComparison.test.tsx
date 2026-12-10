@@ -10,7 +10,14 @@ import type {
 } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { confirm, confirmChecked } from "@/workbench/messages";
-import { collectBatchTasks, formatDurationShort, formatTokensShort, parseJudgeScorecard } from "./compareModel";
+import {
+  collectBatchTasks,
+  comparisonBatchIdFromKey,
+  comparisonRowKey,
+  formatDurationShort,
+  formatTokensShort,
+  parseJudgeScorecard,
+} from "./compareModel";
 import { HomeEditor } from "./HomeEditor";
 import { ParallelComparisonEditor } from "./ParallelComparisonEditor";
 import { AgentsView } from "./AgentsView";
@@ -168,6 +175,15 @@ function makeBatchTask(
     ...overrides,
   };
 }
+
+describe("comparison row keys", () => {
+  it("give back the batch id whatever the section key holds", () => {
+    expect(comparisonBatchIdFromKey(comparisonRowKey("g:ready", "b1"))).toBe("b1");
+    expect(comparisonBatchIdFromKey(comparisonRowKey("custom:a:b", "b2"))).toBe("b2");
+    expect(comparisonBatchIdFromKey("task-id")).toBeNull();
+    expect(comparisonBatchIdFromKey("cmp:g:ready")).toBeNull();
+  });
+});
 
 describe("parallel model comparison", () => {
   beforeEach(() => {

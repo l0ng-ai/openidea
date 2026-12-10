@@ -200,6 +200,7 @@ function AttemptTile({
                 size="small"
                 className={styles.tileActionBtn}
                 disabled={busy}
+                title="Undo Accept"
                 onClick={() => onUnaccept(task)}
               >
                 Undo
@@ -391,17 +392,20 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
         isSwap && acceptedTask
           ? await swapAcceptedChanges(acceptedTask.id, target.id, null)
           : await acceptChanges(target.id, null);
+      const undo = [{ label: tx("Undo Accept"), run: () => void handleUnaccept(target) }];
       if (outcome.skipped.length > 0) {
         const skippedNames = outcome.skipped.map((s) => s.path).join(", ");
         notifications().notify({
           level: "warning",
           title: tx("Changes accepted, some files kept"),
           body: tx`You changed them yourself, accept them by hand: ${skippedNames}.`,
+          actions: undo,
         });
       } else {
         notifications().notify({
           level: "info",
           title: tx("Changes accepted"),
+          actions: undo,
         });
       }
     } catch (e) {
@@ -546,6 +550,8 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   const rootPath = attempts[0]?.projectRoot ?? project?.root ?? "";
   const maxDurationMs = Math.max(1, ...attempts.map((a) => taskActiveDurationMs(entriesMap.get(a.id))));
   const maxTokens = Math.max(1, ...attempts.map((a) => tokenTotalOf(a)));
+  // Agents that report no usage leave nothing to compare: the column goes.
+  const showTokens = attempts.some((a) => tokenTotalOf(a) > 0);
   const judgeTokens = tokenTotalOf(judge);
 
   const providerOptions: SelectOption[] = installedProviders.map((p) => ({
@@ -891,7 +897,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
                 </div>
 
                 <div className={styles.tableCard}>
-                  <div className={styles.tableHeader}>
+                  <div className={clsx(styles.tableHeader, !showTokens && styles.noTokens)}>
                     <span>
                       <T>Attempt</T>
                     </span>
@@ -901,9 +907,11 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
                     <span>
                       <T>Time</T>
                     </span>
-                    <span>
-                      <T>Tokens</T>
-                    </span>
+                    {showTokens && (
+                      <span>
+                        <T>Tokens</T>
+                      </span>
+                    )}
                     <span />
                   </div>
                   {attempts.map((a, idx) => {
@@ -920,7 +928,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
                       <div key={a.id} className={styles.scoreRowGroup}>
                         <button
                           type="button"
-                          className={styles.scoreRow}
+                          className={clsx(styles.scoreRow, !showTokens && styles.noTokens)}
                           aria-expanded={isExpanded}
                           onClick={() => setExpandedAttempt(isExpanded ? null : num)}
                         >
@@ -954,15 +962,17 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
                               />
                             </span>
                           </span>
-                          <span className={styles.metricBarCell}>
-                            <span>{formatTokensShort(tok)}</span>
-                            <span className={styles.metricTrack}>
-                              <span
-                                className={styles.metricFill}
-                                style={{ width: `${Math.min(100, Math.round((tok / maxTokens) * 100))}%` }}
-                              />
+                          {showTokens && (
+                            <span className={styles.metricBarCell}>
+                              <span>{formatTokensShort(tok)}</span>
+                              <span className={styles.metricTrack}>
+                                <span
+                                  className={styles.metricFill}
+                                  style={{ width: `${Math.min(100, Math.round((tok / maxTokens) * 100))}%` }}
+                                />
+                              </span>
                             </span>
-                          </span>
+                          )}
                           <span className={styles.tileIndex}>{`#${num}`}</span>
                         </button>
                         {isExpanded && verdict && (

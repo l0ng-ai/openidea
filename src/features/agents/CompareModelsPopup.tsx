@@ -241,7 +241,13 @@ export function CompareModelsPopup({
             items={providerTabs}
           />
         )}
-        <SearchField value={query} onChange={setQuery} placeholder="Filter models" aria-label="Filter models" />
+        <SearchField
+          data-autofocus
+          value={query}
+          onChange={setQuery}
+          placeholder="Filter models"
+          aria-label="Filter models"
+        />
         <p className={styles.hint}>
           <T>Select two or more models to run one prompt in parallel.</T>
         </p>

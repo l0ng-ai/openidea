@@ -40,6 +40,7 @@ import { confirmDeleteTasks } from "./deleteTasksDialog";
 import { focusedTaskListSelection, onTaskListSelectionChange } from "./taskListFocus";
 import { clearContext, setContext } from "@/platform/context";
 import { maybeEditorService } from "@/workbench/contributions";
+import { comparisonBatchIdFromKey } from "./compareModel";
 import {
   defaultAutomationsBackend,
   openAutomationDialog,
@@ -578,11 +579,9 @@ export function activeComparisonBatchId(): string | null {
   if (listKeys.length > 0) {
     const batchIds = new Set<string>();
     for (const key of listKeys) {
-      if (key.startsWith("cmp:")) {
-        const secondColon = key.indexOf(":", 4);
-        if (secondColon >= 0 && secondColon + 1 < key.length) {
-          batchIds.add(key.slice(secondColon + 1));
-        }
+      const rowBatch = comparisonBatchIdFromKey(key);
+      if (rowBatch) {
+        batchIds.add(rowBatch);
       } else {
         const bid = tasks.get(key)?.batch?.id;
         if (bid) batchIds.add(bid);

@@ -8882,6 +8882,18 @@ async fn create_batch_rejects_local_for_multiple_attempts_and_survives_deleting_
         .await
         .expect_err("multiple attempts must reject Local isolation");
     assert!(err.to_string().contains("worktree isolation"), "unexpected error: {err}");
+    // A Judge only ever runs in a worktree of its own, so one attempt with a Judge needs one too.
+    let err = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("judge in local"),
+            isolation: Isolation::Local,
+            targets: vec![NewAgentBatchTarget { provider: "claude".into(), ..Default::default() }],
+            judge: Some(NewAgentBatchTarget { provider: "codex".into(), ..Default::default() }),
+            ..Default::default()
+        })
+        .await
+        .expect_err("a judge must reject Local isolation");
+    assert!(err.to_string().contains("worktree isolation"), "unexpected error: {err}");
 
     // Start 2 attempts where attempt 0 blocks on permission ("decide") and attempt 1 finishes ("again").
     // Deleting attempt 0 must still trigger the configured Judge on the surviving attempt!
