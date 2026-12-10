@@ -57,10 +57,34 @@ pub(crate) const SERVER_DIR: &str = ".openidea/server";
 /// File name of the server binary on every host.
 pub(crate) const SERVER_BIN: &str = "openidea-server";
 
-/// Canonical window key sent to the per-project `openidea-server` daemon, so
-/// reopening the project in another desktop window (`main` vs `project-1`)
-/// rebinds to the same open project and live terminal sessions on the server.
-const SERVER_WINDOW: &str = "main";
+/// The window name a desktop window's connection uses on the server, under its client name
+/// (see [`desktop_id`]).
+pub(crate) const SERVER_WINDOW: &str = "main";
+
+/// This desktop among the clients of a host's `openidea-server`: each window names itself
+/// `<desktop id>.<window>` there, so a window's reconnect replaces its own connection only.
+fn desktop_id(state: &AppState) -> String {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let file = state.host.config_dir.join("remote-client-id");
+        if let Ok(id) = std::fs::read_to_string(&file)
+            && !id.trim().is_empty()
+        {
+            return id.trim().to_owned();
+        }
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        );
+        let id = format!("{:016x}", hasher.finish());
+        if let Err(e) = std::fs::write(&file, &id) {
+            tracing::warn!("cannot save {}: {e}", file.display());
+        }
+        id
+    })
+    .clone()
+}
 
 /// Printed before a probe's answer: shell start-up files and `wsl.exe` may print first.
 pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
@@ -919,8 +943,13 @@ pub async fn remote_connect(
         },
         t => IdeError::unavailable(format!("{}: {t}", e.message)),
     };
+    let client = format!("{}.{label}", desktop_id(&state));
     let info: ServerInfo = peer
-        .request("initialize", serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION }), None)
+        .request(
+            "initialize",
+            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": client }),
+            None,
+        )
         .await
         .map_err(|e| with_output(ide_host::rpc::error_from_reply(e)))?;
     if info.protocol != ide_host::rpc::PROTOCOL_VERSION {
@@ -988,6 +1017,7 @@ pub async fn remote_connect(
         return Err(IdeError::cancelled());
     }
     let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
+    crate::mobile::remote_connected(window.app_handle(), &connection);
     state.host.close_project(&label);
     state.host.mcp_reports.set_remote(&label, std::path::PathBuf::from(&connection.root));
     crate::window_groups::notify_changed(window.app_handle());
@@ -1527,8 +1557,9 @@ pub fn remote_disconnect(window: Window, state: State<'_, AppState>) {
     crate::window_groups::notify_changed(window.app_handle());
 }
 
-/// Stops the persistent `openidea-server` daemon for this window's remote project,
-/// terminating its terminals, runs, language servers and agent sessions, then disconnects.
+/// Stops this window's remote project on its `openidea-server`, terminating its terminals, runs,
+/// language servers and agent sessions, then disconnects. The server exits when it has nothing
+/// else to serve: no other window's project, and no paired phone it lets in.
 ///
 /// Returns once the daemon accepts the request: from then on it refuses every command and
 /// finishes stopping its processes on its own, which can take longer than the window should wait.

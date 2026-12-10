@@ -76,10 +76,12 @@
 .page > .error {
   padding: var(--space-4);
 }
-.list {
+.scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+.list {
   margin: 0;
   padding: var(--space-2) 0;
   list-style: none;
@@ -132,6 +134,46 @@
   white-space: nowrap;
   color: var(--fg-muted);
   font-size: var(--fs-small);
+}
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.sectionTitle {
+  margin: 0;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.hostRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 44px;
+}
+.hostName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hostState {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.hosts {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.hosts > button {
+  width: 100%;
 }
 /* Scanning: the camera runs behind the webview, so everything but the viewfinder, its hint
    and Cancel goes transparent. */

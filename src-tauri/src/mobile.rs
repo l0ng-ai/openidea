@@ -11,6 +11,11 @@
 //! there, and the server's events for it come back to the phone. When the phone disconnects
 //! it leaves its projects.
 //!
+//! A phone may also reach a remote host without this desktop: from the phone, the desktop lets
+//! it in on a host it is connected to (`mobile_host_allow`, the server's `phone_allow`), and the
+//! phone saves the host's address. Unpairing the phone takes that back on every such host, at the
+//! next connection to the ones not connected then.
+//!
 //! The listener starts when the user pairs a phone, and at start-up once one is paired.
 
 use crate::remote_dev::{Connection, MirroredEdit};
@@ -36,12 +41,19 @@ use tauri::{AppHandle, Manager, State};
 const TICKET_TTL: Duration = Duration::from_secs(300);
 /// The desktop's recent projects, which the phone lists as its own.
 const PROJECTS_COMMAND: &str = "recent_projects";
+/// A phone asks to reach a remote host directly (`location`: one of its remote projects).
+const HOST_ALLOW_COMMAND: &str = "mobile_host_allow";
 /// Commands after which a phone's project is recorded in the recent projects.
 const RECORDED_COMMANDS: [&str; 1] = ["open_project"];
 
 pub struct Mobile {
     key_file: PathBuf,
     devices_file: PathBuf,
+    /// The hosts each phone may reach directly, and the access still to take back ([`HostGrants`]).
+    hosts_file: PathBuf,
+    hosts_lock: Mutex<()>,
+    /// The connected devices by scope: their id and name.
+    devices: Mutex<HashMap<String, (String, String)>>,
     /// The connection of each connected device, by scope.
     peers: Mutex<HashMap<String, Arc<OnceLock<Peer>>>>,
     listener: tokio::sync::OnceCell<Listener>,
@@ -60,6 +72,9 @@ impl Mobile {
         Self {
             key_file: data_dir.join("mobile").join("endpoint.key"),
             devices_file: config_dir.join("mobile-devices.json"),
+            hosts_file: config_dir.join("mobile-hosts.json"),
+            hosts_lock: Mutex::default(),
+            devices: Mutex::default(),
             peers: Mutex::default(),
             listener: tokio::sync::OnceCell::new(),
             remote: Mutex::default(),
@@ -120,7 +135,13 @@ async fn serve(app: AppHandle, session: Session) {
     let scope = scope_for(&session.device.id);
     let peer = Arc::new(OnceLock::new());
     state.mobile.peers.lock().insert(scope.clone(), peer.clone());
+    state.mobile.devices.lock().insert(scope.clone(), (session.device.id.clone(), session.device.name.clone()));
     let mut dispatcher = Dispatcher::standard();
+    let allowing = app.clone();
+    dispatcher.add(HOST_ALLOW_COMMAND, TrustClass::Always, move |c| {
+        let app = allowing.clone();
+        async move { allow_on_host(&app, &c.window, &c.arg::<String>("location")?).await }
+    });
     dispatcher.add("languages", TrustClass::Always, |c| async move {
         Ok(c.host.languages.all().iter().map(LanguageInfo::from).collect::<Vec<_>>())
     });
@@ -157,6 +178,7 @@ async fn serve(app: AppHandle, session: Session) {
         let mut peers = state.mobile.peers.lock();
         if peers.get(&scope).is_some_and(|p| Arc::ptr_eq(p, &peer)) {
             peers.remove(&scope);
+            state.mobile.devices.lock().remove(&scope);
         }
     }
     let remote: Vec<String> = state.mobile.remote.lock().keys().filter(|w| w.starts_with(&scope)).cloned().collect();
@@ -293,6 +315,138 @@ pub fn remote_closed(app: &AppHandle, connection: &Arc<Connection>) {
     }
 }
 
+/// A remote host a phone may reach directly, as the phone saves it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AllowedHost {
+    /// The host's name in the phone's remote project locations (`ssh://<name>/…`).
+    name: String,
+    /// The server's `iroh::EndpointAddr`.
+    addr: Value,
+}
+
+/// The hosts each phone may reach directly, by the host's location (`ssh://name/`), and the
+/// devices to take back on hosts that weren't connected when their phone was unpaired.
+#[derive(Default, Serialize, serde::Deserialize)]
+struct HostGrants {
+    #[serde(default)]
+    granted: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    revoke: HashMap<String, Vec<String>>,
+}
+
+impl Mobile {
+    fn update_grants<T>(&self, change: impl FnOnce(&mut HostGrants) -> T) -> T {
+        let _one = self.hosts_lock.lock();
+        let mut grants: HostGrants =
+            std::fs::read(&self.hosts_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let result = change(&mut grants);
+        match serde_json::to_vec_pretty(&grants) {
+            Ok(bytes) => {
+                if let Err(e) = std::fs::write(&self.hosts_file, bytes) {
+                    tracing::warn!("cannot save {}: {e}", self.hosts_file.display());
+                }
+            }
+            Err(e) => tracing::warn!("cannot save the hosts phones reach: {e}"),
+        }
+        result
+    }
+}
+
+fn host_key(target: &crate::remote_dev::RemoteTarget) -> String {
+    crate::remote_dev::remote_location(target, "")
+}
+
+/// Lets the phone of `window` reach the host of remote project `location` directly, through this
+/// desktop's connection to it.
+async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResult<AllowedHost> {
+    let state = app.state::<AppState>();
+    let (target, _) = crate::remote_dev::parse_remote_location(location)
+        .ok_or_else(|| IdeError::invalid(format!("{location} is not a remote project")))?;
+    // WSL and dev containers run on this computer: without it there is nothing to reach.
+    let crate::remote_dev::RemoteTarget::Ssh { config } = &target else {
+        return Err(IdeError::invalid("only an SSH host can be reached without the computer"));
+    };
+    let device = scope_of(window).and_then(|scope| state.mobile.devices.lock().get(scope).cloned());
+    let Some((id, name)) = device else { return Err(IdeError::unavailable("this phone is not connected")) };
+    let Some(connection) = state.remote_dev.all().into_iter().map(|(_, c)| c).find(|c| c.target == target) else {
+        return Err(IdeError::unavailable(format!(
+            "Connect to {} on {} first: the phone gets the host's address through it.",
+            crate::remote_dev::remote_location(&target, ""),
+            desktop_name()
+        )));
+    };
+    let reply = connection
+        .invoke(
+            crate::remote_dev::SERVER_WINDOW,
+            "phone_allow".into(),
+            serde_json::json!({ "device": id, "name": name }),
+        )
+        .await?;
+    let key = host_key(&target);
+    state.mobile.update_grants(|grants| {
+        let hosts = grants.granted.entry(id.clone()).or_default();
+        if !hosts.contains(&key) {
+            hosts.push(key.clone());
+        }
+        if let Some(pending) = grants.revoke.get_mut(&key) {
+            pending.retain(|d| d != &id);
+        }
+    });
+    tracing::info!(device = %name, host = %connection.host, "a phone may reach the host directly");
+    Ok(AllowedHost { name: config.clone(), addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
+}
+
+/// Takes back device `id`'s access to the hosts it may reach directly: now on the connected ones,
+/// at their next connection on the others.
+fn revoke_on_hosts(app: &AppHandle, id: &str) {
+    let state = app.state::<AppState>();
+    let hosts = state.mobile.update_grants(|grants| {
+        let hosts = grants.granted.remove(id).unwrap_or_default();
+        for key in &hosts {
+            let pending = grants.revoke.entry(key.clone()).or_default();
+            if !pending.iter().any(|d| d == id) {
+                pending.push(id.to_owned());
+            }
+        }
+        hosts
+    });
+    for (_, connection) in state.remote_dev.all() {
+        if hosts.contains(&host_key(&connection.target)) {
+            remote_connected(app, &connection);
+        }
+    }
+}
+
+/// A connection to a remote host is up: takes back the access of phones unpaired since.
+pub fn remote_connected(app: &AppHandle, connection: &Arc<Connection>) {
+    let state = app.state::<AppState>();
+    let key = host_key(&connection.target);
+    let pending = state.mobile.update_grants(|grants| grants.revoke.get(&key).cloned().unwrap_or_default());
+    if pending.is_empty() {
+        return;
+    }
+    let (app, connection) = (app.clone(), connection.clone());
+    tauri::async_runtime::spawn(async move {
+        for id in pending {
+            let args = serde_json::json!({ "device": id });
+            match connection.invoke(crate::remote_dev::SERVER_WINDOW, "phone_revoke".into(), args).await {
+                Ok(_) => app.state::<AppState>().mobile.update_grants(|grants| {
+                    if let Some(left) = grants.revoke.get_mut(&key) {
+                        left.retain(|d| d != &id);
+                        if left.is_empty() {
+                            grants.revoke.remove(&key);
+                        }
+                    }
+                }),
+                Err(e) => {
+                    tracing::warn!(host = %connection.host, "cannot take back an unpaired phone's access: {}", e.message)
+                }
+            }
+        }
+    });
+}
+
 /// A pairing code to show as a QR code.
 #[derive(Clone, Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -368,6 +522,7 @@ pub async fn mobile_device_remove(app: AppHandle, state: State<'_, AppState>, id
     if removed && state.mobile.listener.get().is_none() {
         app.state::<AppState>().sink.emit(IdeEvent::MobileDevicesChanged);
     }
+    revoke_on_hosts(&app, &id);
     Ok(())
 }
 

@@ -6,6 +6,7 @@
 pub mod agent_secrets;
 pub mod automations;
 pub mod catalogue;
+pub mod clients;
 pub(crate) mod clone;
 #[cfg(unix)]
 pub mod daemon;
@@ -22,6 +23,8 @@ pub mod mcp;
 pub mod menu;
 pub mod notebook;
 pub mod ops;
+#[cfg(unix)]
+pub mod phones;
 mod phpstan;
 pub mod plugins;
 mod project;
@@ -814,22 +817,28 @@ impl Host {
         }
     }
 
-    /// Cleans up per-connection client state when a remote window disconnects from a
-    /// persistent daemon, leaving the project, index, language servers, terminals,
-    /// runs and agent sessions running.
-    pub fn client_disconnected(&self) {
-        let windows: Vec<String> = self.projects.read().keys().cloned().collect();
+    /// Clients of a persistent server left: `gone` names their windows, `connected` the windows
+    /// of clients still connected, and `last` says no client is left. Their windows stay open
+    /// for them to come back to; what they were shown is dropped, and a project no connected
+    /// client shows releases its clean documents (unsaved edits stay).
+    pub fn clients_left(&self, gone: &dyn Fn(&str) -> bool, connected: &dyn Fn(&str) -> bool, last: bool) {
+        let windows: Vec<String> = self.projects.read().keys().filter(|w| gone(w)).cloned().collect();
         for window in &windows {
             self.mcp_reports.forget_window(window);
             self.mcp_requests.forget_window(window);
             for request in self.project_requests.write().remove(self.owner_window(window)).unwrap_or_default() {
                 self.cancel_request(request);
             }
+            self.terminals.drop_viewer(window);
         }
-        self.terminals.detach_output();
-        self.processes.detach_output();
+        if last {
+            self.terminals.detach_output();
+            self.processes.detach_output();
+        }
         for project in self.projects() {
-            project.documents.release_client_refs();
+            if !project.views.windows().iter().any(|w| connected(w)) {
+                project.documents.release_client_refs();
+            }
         }
     }
 
