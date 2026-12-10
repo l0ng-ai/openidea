@@ -1333,7 +1333,7 @@ const EXT_ICONS = table({
   "file-windows": "bat cmd exe",
   "file-sql": "sql ddl dml psql pgsql mysql",
   "file-graphql": "graphql graphqls gql",
-  "file-proto": "proto",
+  "file-proto": "proto txtpb textproto pbtxt textpb",
   "file-image": "png jpg jpeg gif svg webp ico icns bmp tif tiff avif",
   "file-archive": "zip tar gz tgz bz2 xz zst 7z rar jar war whl egg",
   "file-config": "ini cfg conf cnf inf reg url desktop service socket timer config xcconfig",
