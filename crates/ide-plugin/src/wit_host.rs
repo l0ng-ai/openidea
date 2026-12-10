@@ -3886,6 +3886,21 @@ impl bindings::openidea::plugin::auth::Host for StoreData {
             Err(e) => Ok(Err(to_wit(e))),
         }
     }
+    fn begin_loopback_port(&mut self, path: String, port: u16) -> Fallible<Resource<LoopbackRes>> {
+        if let Err(e) = self.host.require_api("auth.begin-loopback-port", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if port != 0 && port < 1024 {
+            return Ok(Err(wit::Error::Invalid("loopback port must be 0 or 1024..=65535".into())));
+        }
+        match self.host.begin_loopback_port(self.invocation.client.as_deref().expect("checked"), &path, port) {
+            Ok((id, uri)) => self.push(LoopbackRes { id, uri, host: self.host.clone() }).map(Ok),
+            Err(e) => Ok(Err(to_wit(e))),
+        }
+    }
 }
 impl bindings::openidea::plugin::auth::HostLoopback for StoreData {
     fn redirect_uri(&mut self, this: Resource<LoopbackRes>) -> wasmtime::Result<String> {
@@ -3896,8 +3911,10 @@ impl bindings::openidea::plugin::auth::HostLoopback for StoreData {
             return Ok(Err(e));
         }
         let id = self.table.get(&this)?.id;
+        let client = self.invocation.client.as_deref().expect("checked");
         let started = Instant::now();
-        let result = self.host.wait_loopback(id, Duration::from_millis(u64::from(timeout_ms)), &self.cancel.token());
+        let result =
+            self.host.wait_loopback(client, id, Duration::from_millis(u64::from(timeout_ms)), &self.cancel.token());
         let waited = started.elapsed();
         self.deadline += waited;
         self.call_started += waited;

@@ -59,9 +59,18 @@ pub struct AuthRequest {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum AuthOperation {
-    Begin { path: String },
-    Wait { id: u64, timeout_ms: u32 },
-    Close { id: u64 },
+    Begin {
+        path: String,
+        #[serde(default)]
+        port: u16,
+    },
+    Wait {
+        id: u64,
+        timeout_ms: u32,
+    },
+    Close {
+        id: u64,
+    },
     Clear,
 }
 
@@ -550,8 +559,14 @@ impl ClientLoopbacks {
     }
 }
 impl super::auth::Service for ClientLoopbacks {
-    fn begin(&self, plugin: &str, _window: &str, path: &str) -> Result<(u64, String), ide_plugin::HostError> {
-        serde_json::from_value(self.request(plugin, AuthOperation::Begin { path: path.into() }, None)?)
+    fn begin_on(
+        &self,
+        plugin: &str,
+        _window: &str,
+        path: &str,
+        port: u16,
+    ) -> Result<(u64, String), ide_plugin::HostError> {
+        serde_json::from_value(self.request(plugin, AuthOperation::Begin { path: path.into(), port }, None)?)
             .map_err(|e| ide_plugin::HostError::Failed(e.to_string()))
     }
     fn wait(
@@ -604,11 +619,11 @@ impl PluginHost {
         let owner = format!("remote:{window}:{}", request.plugin);
         let service = self.shared.loopbacks.read().clone();
         let result = match request.operation {
-            AuthOperation::Begin { path } => {
+            AuthOperation::Begin { path, port } => {
                 if self.shared.client_closed(window) {
                     return Err(ide_plugin::HostError::Cancelled);
                 }
-                serde_json::to_value(service.begin(&owner, window, &path)?)
+                serde_json::to_value(service.begin_on(&owner, window, &path, port)?)
             }
             AuthOperation::Wait { id, timeout_ms } => serde_json::to_value(service.wait(
                 &owner,
