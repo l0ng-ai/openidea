@@ -195,6 +195,31 @@ describe("comparison row keys", () => {
   });
 });
 
+describe("collectBatchTasks title fallback", () => {
+  it("falls back to the judge title when attempts have blank or whitespace-only titles", () => {
+    const batchId = "b-fallback";
+    const a1 = makeBatchTask("a1", batchId, 0, 2, "Claude", { title: "" });
+    const a2 = makeBatchTask("a2", batchId, 1, 2, "Codex", { title: "   " });
+    const judge: AgentTask = {
+      ...makeBatchTask("j1", batchId, 0, 2, "Claude", { title: "Judge: Add profile display name validation" }),
+      batch: { id: batchId, role: "judge", index: 0, count: 2, label: "Claude" },
+    };
+    expect(collectBatchTasks([a1, a2, judge], batchId).title).toBe("Add profile display name validation");
+    expect(collectBatchTasks([a1, a2], batchId).title).toBe("");
+  });
+
+  it("prefers the first non-blank attempt title in index order over the judge title", () => {
+    const batchId = "b-named";
+    const a2 = makeBatchTask("a2", batchId, 1, 2, "Codex", { title: "Second attempt" });
+    const a1 = makeBatchTask("a1", batchId, 0, 2, "Claude", { title: "First attempt" });
+    const judge: AgentTask = {
+      ...makeBatchTask("j1", batchId, 0, 2, "Claude", { title: "Judge: Judge title" }),
+      batch: { id: batchId, role: "judge", index: 0, count: 2, label: "Claude" },
+    };
+    expect(collectBatchTasks([a2, judge, a1], batchId).title).toBe("First attempt");
+  });
+});
+
 describe("parallel model comparison", () => {
   beforeEach(() => {
     disconnect();

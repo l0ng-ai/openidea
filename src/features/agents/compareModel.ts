@@ -57,9 +57,7 @@ export function collectBatchTasks(
   }
   attempts.sort((a, b) => (a.batch?.index ?? 0) - (b.batch?.index ?? 0));
   const title =
-    attempts.find((a) => a.title.trim())?.title ??
-    attempts[0]?.title ??
-    (judge ? judge.title.replace(/^Judge:\s*/, "") : "");
+    attempts.find((a) => a.title.trim())?.title || (judge ? judge.title.replace(/^Judge:\s*/, "") : "") || "";
   return { attempts, judge, title };
 }
 
