@@ -10,7 +10,14 @@ pub struct ProjectViews {
     /// Identifies this project incarnation where a window label would not (terminals): a window
     /// that leaves the project may open another one under the same label.
     key: String,
-    windows: RwLock<Vec<(String, SharedSink)>>,
+    windows: RwLock<Windows>,
+}
+
+#[derive(Default)]
+struct Windows {
+    list: Vec<(String, SharedSink)>,
+    /// The last window left: the project is closing and takes no new one.
+    closed: bool,
 }
 
 impl ProjectViews {
@@ -18,39 +25,45 @@ impl ProjectViews {
     pub fn new(window: &str, sink: SharedSink) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let key = format!("{window}#{}", NEXT.fetch_add(1, Ordering::Relaxed));
-        Self { key, windows: RwLock::new(vec![(window.to_owned(), sink)]) }
+        Self { key, windows: RwLock::new(Windows { list: vec![(window.to_owned(), sink)], closed: false }) }
     }
 
     pub fn key(&self) -> &str {
         &self.key
     }
 
-    /// Adds `window` (again: its sink is replaced).
-    pub fn attach(&self, window: &str, sink: SharedSink) {
+    /// Adds `window` (again: its sink is replaced); `false` when the project's last window
+    /// already left, so it is closing.
+    pub fn attach(&self, window: &str, sink: SharedSink) -> bool {
         let mut windows = self.windows.write();
-        windows.retain(|(w, _)| w != window);
-        windows.push((window.to_owned(), sink));
+        if windows.closed {
+            return false;
+        }
+        windows.list.retain(|(w, _)| w != window);
+        windows.list.push((window.to_owned(), sink));
+        true
     }
 
     /// Removes `window`; whether other windows still show the project.
     pub fn detach(&self, window: &str) -> bool {
         let mut windows = self.windows.write();
-        windows.retain(|(w, _)| w != window);
-        !windows.is_empty()
+        windows.list.retain(|(w, _)| w != window);
+        windows.closed = windows.list.is_empty();
+        !windows.closed
     }
 
     pub fn windows(&self) -> Vec<String> {
-        self.windows.read().iter().map(|(w, _)| w.clone()).collect()
+        self.windows.read().list.iter().map(|(w, _)| w.clone()).collect()
     }
 
     pub fn contains(&self, window: &str) -> bool {
-        self.windows.read().iter().any(|(w, _)| w == window)
+        self.windows.read().list.iter().any(|(w, _)| w == window)
     }
 
     /// Sends `event` to every window but `window`: what that window did itself and already shows.
     pub fn emit_except(&self, window: &str, event: IdeEvent) {
         let sinks: Vec<SharedSink> =
-            self.windows.read().iter().filter(|(w, _)| w != window).map(|(_, s)| s.clone()).collect();
+            self.windows.read().list.iter().filter(|(w, _)| w != window).map(|(_, s)| s.clone()).collect();
         emit_all(&sinks, event);
     }
 }
@@ -66,7 +79,7 @@ fn emit_all(sinks: &[SharedSink], event: IdeEvent) {
 
 impl EventSink for ProjectViews {
     fn emit(&self, event: IdeEvent) {
-        let sinks: Vec<SharedSink> = self.windows.read().iter().map(|(_, s)| s.clone()).collect();
+        let sinks: Vec<SharedSink> = self.windows.read().list.iter().map(|(_, s)| s.clone()).collect();
         emit_all(&sinks, event);
     }
 }
@@ -96,7 +109,7 @@ mod tests {
         let (desktop, desktop_seen) = recorder();
         let (phone, phone_seen) = recorder();
         let views = ProjectViews::new("main", desktop);
-        views.attach("mobile-a-main", phone);
+        assert!(views.attach("mobile-a-main", phone));
         views.emit(event("/a"));
         views.emit_except("main", event("/b"));
         assert_eq!(*desktop_seen.lock().unwrap(), ["/a"]);
@@ -105,6 +118,8 @@ mod tests {
         assert!(!views.detach("mobile-a-main"));
         views.emit(event("/c"));
         assert_eq!(phone_seen.lock().unwrap().len(), 2);
+        let (late, _) = recorder();
+        assert!(!views.attach("main", late), "a project whose last window left takes no new one");
     }
 
     #[test]

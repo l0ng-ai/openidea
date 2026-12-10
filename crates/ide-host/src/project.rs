@@ -235,9 +235,14 @@ impl Host {
         // One open of a folder at a time, whichever windows ask: the second joins the first.
         let opening_root = (!background).then(|| self.opening(&format!("root:{}", root.display())));
         let _opening_root = opening_root.as_ref().map(|lock| lock.lock());
-        if !background && let Some(shared) = self.open_elsewhere(&root) {
-            self.close_project_detached(window);
-            shared.views.attach(window, (self.window_sink_for)(window));
+        // A project whose last window is leaving meanwhile takes no new one: this opens anew.
+        if !background
+            && let Some(shared) = self.open_elsewhere(&root)
+            && {
+                self.close_project_detached(window);
+                shared.views.attach(window, (self.window_sink_for)(window))
+            }
+        {
             self.insert_project(window, shared.clone());
             for (key, text, dirty) in &carried {
                 let _ = shared.documents.restore_untitled_buffer(key, text, *dirty);

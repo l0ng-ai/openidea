@@ -72,10 +72,10 @@ pub async fn doc_copy_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -
 }
 
 /// Applies a CodeMirror change set; returns the new version. Rejects with
-/// `outOfSync` when `base_version` is stale; the UI then calls `doc_snapshot`.
+/// `outOfSync` when `base_version` is stale; the UI then calls `doc_snapshot`. The project's
+/// other windows get the edit as a patch: the backend does not echo an edit to the window that
+/// made it.
 #[command(trust = always, desktop_body = async)]
-/// The project's other windows get the edit as a patch: the backend does not echo an edit to the
-/// window that made it.
 pub async fn doc_edit(host: &Host, window: &str, doc: DocId, base_version: u32, changes: ChangeSet) -> IdeResult<u32> {
     let project = host.project(window)?;
     let views = project.views.clone();

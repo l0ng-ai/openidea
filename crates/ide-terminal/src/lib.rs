@@ -575,6 +575,11 @@ impl TerminalManager {
         }
         Ok(busy_sessions(std::slice::from_ref(&session))[0])
     }
+    /// What terminal `id` is filed under ([`Self::list_key`]).
+    pub fn key_of(&self, id: TerminalId) -> Option<String> {
+        self.sessions.lock().get(&id).map(|s| s.key.clone())
+    }
+
     /// Whether a terminal session is still registered.
     pub fn contains(&self, id: TerminalId) -> bool {
         self.sessions.lock().contains_key(&id)

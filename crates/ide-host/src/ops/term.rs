@@ -198,11 +198,14 @@ pub fn term_kill(host: &Host, id: TerminalId) -> IdeResult<()> {
 }
 
 /// This window stops showing terminal `id` because it leaves the project: the terminal ends
-/// unless the project stays open in another window, which can still show it.
+/// unless the project stays open in another window, which can still show it. The window may
+/// already show another project (or none) when it says so.
 #[command(trust = always)]
 pub fn term_release(host: &Host, window: &str, id: TerminalId) -> IdeResult<()> {
     let owner = host.owner_window(window);
-    let shared = host.project(window).is_ok_and(|p| p.views.windows().iter().any(|w| w != owner));
+    let shared = host.terminals.key_of(id).is_some_and(|key| {
+        host.projects().iter().any(|p| p.views.key() == key && p.views.windows().iter().any(|w| w != owner))
+    });
     if shared {
         host.terminals.drop_viewer_of(id, owner);
         Ok(())

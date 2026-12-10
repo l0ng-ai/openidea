@@ -162,9 +162,10 @@ fn terminals_belong_to_the_project_and_close_with_its_last_window() {
             desktop_output.lock().contains("shared-42") && phone_output.lock().contains("shared-42")
         });
 
-        // The desktop leaving the project releases the terminal; the phone still shows it.
-        ops::term::term_release(&host, DESKTOP, info.id).unwrap();
+        // The desktop leaving the project releases the terminal once it has left (its UI hears of
+        // the switch after the backend made it); the phone still shows it.
         host.close_project(DESKTOP);
+        ops::term::term_release(&host, DESKTOP, info.id).unwrap();
         assert!(host.terminals.contains(info.id), "the phone still shows the project");
         assert!(!ops::term::term_list(&host, PHONE).await.is_empty());
         // Released by its last window, it ends.
