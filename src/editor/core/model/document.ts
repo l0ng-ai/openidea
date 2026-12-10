@@ -952,6 +952,11 @@ export class DocumentManager {
     return this.byPath.get(path);
   }
 
+  /** The indentation picker's choice: every open file takes it until it closes. */
+  setIndent(indent: { tabSize: number; insertSpaces: boolean }) {
+    for (const model of this.byPath.values()) model.setIndent(indent);
+  }
+
   private modelsOf(doc: DocId): DocModel[] {
     const models = this.byDoc.get(doc);
     return models ? [...models] : [];

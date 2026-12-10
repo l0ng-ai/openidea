@@ -317,6 +317,19 @@ describe("DocumentManager + slots", () => {
     expect(useDocMeta.getState()["/p/A.java"]?.indent).toEqual({ tabSize: 1, insertSpaces: false });
   });
 
+  it("applies an indent chosen in the status bar to every open file (#9394)", async () => {
+    const { manager } = setup({ "/p/1.ts": "let a = 1;\nlet b = 2;\n", "/p/2.ts": "let c = 3;\nlet d = 4;\n" });
+    const one = await manager.acquire("/p/1.ts");
+    const two = await manager.acquire("/p/2.ts");
+    expect(one.effectiveIndent()).toEqual({ tabSize: 2, insertSpaces: true });
+    expect(two.effectiveIndent()).toEqual({ tabSize: 2, insertSpaces: true });
+    manager.setIndent({ tabSize: 4, insertSpaces: true });
+    expect(one.effectiveIndent()).toEqual({ tabSize: 4, insertSpaces: true });
+    expect(two.effectiveIndent()).toEqual({ tabSize: 4, insertSpaces: true });
+    expect(useDocMeta.getState()["/p/1.ts"]?.indent).toEqual({ tabSize: 4, insertSpaces: true });
+    expect(useDocMeta.getState()["/p/2.ts"]?.indent).toEqual({ tabSize: 4, insertSpaces: true });
+  });
+
   it("converts indents to tabs with the Code Style tab size, not the detected indent (#5702)", async () => {
     const settings = { editor: { codeStyle: { languages: {}, detectIndents: true, editorconfig: false } } };
     const { manager } = setup({ "/p/A.java": "class A {\n  void f() {\n    g();\n  }\n}\n" }, settings);
