@@ -1622,6 +1622,60 @@ fn a_launch_keeps_the_jar_of_another_version_than_the_workspace_project() {
 }
 
 #[test]
+fn a_launch_keeps_the_installed_artifact_when_the_linked_pom_adds_a_dependency() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    assert_eq!(run_app(&f.launch(false).class_paths), "workspace");
+
+    let helper = f.root.join(".repo/t/helper/1");
+    f.write(".repo/t/helper/1/helper-1.pom", &standalone_pom("helper", "1", &[]));
+    f.write(
+        ".helper/Helper.java",
+        "package helpers; public class Helper { public static String name() { return \"helper dependency\"; } }",
+    );
+    let (home, _) = tools().unwrap();
+    let classes = f.root.join(".helper/classes");
+    fs::create_dir_all(&classes).unwrap();
+    assert!(
+        std::process::Command::new(home.join("bin/javac"))
+            .arg("-d")
+            .arg(&classes)
+            .arg(f.root.join(".helper/Helper.java"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        std::process::Command::new(home.join("bin/jar"))
+            .arg("cf")
+            .arg(helper.join("helper-1.jar"))
+            .arg("-C")
+            .arg(classes)
+            .arg(".")
+            .status()
+            .unwrap()
+            .success()
+    );
+    f.write("core/pom.xml", &standalone_pom("core", "1.0-SNAPSHOT", &["helper:1"]));
+    f.write(
+        "core/src/main/java/c/C.java",
+        "package c; public class C { public static String name() { return helpers.Helper.name(); } }",
+    );
+
+    let recorded = f.java_build(&[]).recorded_launch(&f.root.join("app"), false).unwrap();
+    let built = f.launch(false);
+    assert!(built.failure.is_none(), "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "jar", "{:?}", built.class_paths);
+    assert!(recorded.iter().any(|path| is_installed_core(path)));
+    assert!(
+        built.messages.iter().any(|m| m.text.contains("workspace POM differs from the installed POM")),
+        "{:?}",
+        built.messages
+    );
+}
+
+#[test]
 fn a_launch_builds_a_workspace_project_of_another_reactor() {
     // `core` is a module of the `libs` aggregator; `app` stands alone beside it.
     let libs = "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>libs</artifactId>\
@@ -1663,6 +1717,7 @@ fn concurrent_launches_of_mutually_dependent_reactors_do_not_deadlock() {
     let core = standalone_pom("core", "1.0-SNAPSHOT", &["app:1"]);
     let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
     let Some(f) = workspace(&projects, &[standalone_pom("app", "1", &[]), core], &SOURCES) else { return };
+    f.write(".repo/t/app/1/app-1.pom", &projects[1].1);
     let fixture = Arc::new(f);
     let preparing = Arc::new((Mutex::new(0), Condvar::new()));
     let (send, receive) = mpsc::channel();

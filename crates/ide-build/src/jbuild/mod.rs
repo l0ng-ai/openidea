@@ -1005,7 +1005,13 @@ impl JavaBuild<'_> {
             && let Ok((original, resolved)) = serde_json::from_slice::<(Vec<PathBuf>, Vec<PathBuf>)>(&bytes)
             && original == paths
         {
-            return Some(resolved);
+            let linked = self.workspace_artifacts(top, &[(project, test)]);
+            if original.iter().filter(|jar| !resolved.contains(jar)).all(|jar| {
+                linked.iter().any(|(candidate, project)| candidate == jar && self.installed_pom_matches(jar, project))
+            }) && resolved.iter().filter(|path| !original.contains(path)).all(|path| path.is_dir())
+            {
+                return Some(resolved);
+            }
         }
         Some(paths)
     }
@@ -1113,7 +1119,8 @@ impl JavaBuild<'_> {
                 Err(reason) => return Ok(Built::Unsupported(reason)),
             };
             let mut upstream: HashMap<PathBuf, (PathBuf, PathBuf)> = HashMap::new();
-            for (jar, module, key) in wanted {
+            for (jar, project) in wanted {
+                let module = subdir(self.root, &project.dir);
                 let Some(other) = self.reactor_of(&module) else { continue };
                 let name = module.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 let info =
@@ -1121,6 +1128,15 @@ impl JavaBuild<'_> {
                 if building.contains(&other.key()) {
                     // Its build is waiting for this one: the projects depend on each other's jars.
                     messages.push(info(format!("{name} runs from its installed jar: its build depends on this one")));
+                    continue;
+                }
+                let pom_mismatch = || {
+                    info(format!(
+                        "{name} runs from its installed jar: its workspace POM differs from the installed POM or cannot be compared"
+                    ))
+                };
+                if !self.installed_pom_matches(&jar, project) {
+                    messages.push(pom_mismatch());
                     continue;
                 }
                 // Build Project builds every reactor anyway: a rebuild cleans each one once.
@@ -1138,10 +1154,15 @@ impl JavaBuild<'_> {
                         continue;
                     }
                 };
+                if !self.installed_pom_matches(&jar, project) {
+                    messages.push(pom_mismatch());
+                    continue;
+                }
                 messages.extend(outputs.messages);
                 written_classes.extend(outputs.written_classes);
                 upstream_failure = joined_failure(upstream_failure, outputs.failure);
                 // The project's main classes, where the extension redirects them (`model::output_root`).
+                let key = format!("{}:{}", project.group_id, project.artifact_id);
                 let output = model::output_root(self.cache, &other.key()).join(key.replace(':', ".")).join("classes");
                 let state = state_path_of(&model::reactor_dir(self.cache, &other.key()), &key, false, "compile");
                 upstream.insert(jar, (output, state));
@@ -1233,11 +1254,14 @@ impl JavaBuild<'_> {
     }
 
     /// The linked Maven projects of other reactors that `projects` use as installed jars (the
-    /// local repository's `<group>/<artifact>/<version>/<artifact>-<version>.jar`), with their
-    /// folders and keys. A jar of another version stays: the workspace project isn't that artifact.
+    /// local repository's `<group>/<artifact>/<version>/<artifact>-<version>.jar`).
     /// Only linked Maven projects replace jars (for Maven and Gradle builds alike); a jar a linked
     /// Gradle project publishes stays.
-    fn workspace_artifacts(&self, top: Reactor, projects: &[(&ProjectModel, bool)]) -> Vec<(PathBuf, PathBuf, String)> {
+    fn workspace_artifacts(
+        &self,
+        top: Reactor,
+        projects: &[(&ProjectModel, bool)],
+    ) -> Vec<(PathBuf, &maven::MavenProject)> {
         let Some(m) = &self.model.maven else { return Vec::new() };
         let own = top.key();
         // The linked projects of other reactors by the file name their jar has.
@@ -1247,7 +1271,7 @@ impl JavaBuild<'_> {
                 by_jar.entry(format!("{}-{}.jar", p.artifact_id, p.version)).or_default().push(p);
             }
         }
-        let mut out: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+        let mut out: Vec<(PathBuf, &maven::MavenProject)> = Vec::new();
         for (project, test) in projects {
             let set = project.set(*test);
             for entry in set.classpath.iter().chain(&set.runtime_classpath) {
@@ -1268,11 +1292,18 @@ impl JavaBuild<'_> {
                     })
                 });
                 if let Some(p) = found {
-                    out.push((entry.clone(), subdir(self.root, &p.dir), format!("{}:{}", p.group_id, p.artifact_id)));
+                    out.push((entry.clone(), *p));
                 }
             }
         }
         out
+    }
+
+    /// Maven mediated the consumer's classpath using the installed descriptor. Substituting
+    /// workspace classes is unsafe when the workspace descriptor can declare a different graph.
+    fn installed_pom_matches(&self, jar: &Path, project: &maven::MavenProject) -> bool {
+        std::fs::read(subdir(self.root, &project.pom))
+            .is_ok_and(|linked| std::fs::read(jar.with_extension("pom")).is_ok_and(|installed| linked == installed))
     }
 
     /// The reactor's model, from the record when it is current, else from a prepare run.
