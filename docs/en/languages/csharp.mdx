@@ -166,7 +166,7 @@ Each run writes its results to its own temporary directory, so older reports in 
 
 ## Profiling
 
-**Profile** on a .NET Project configuration builds the project and runs its output assembly under [dotnet-trace](https://github.com/dotnet/diagnostics) (MIT), installed as a .NET tool when you accept the notification. The CPU samples open in the [Profiler](/en/guide/profiler) tool window when the program exits or you stop it. Run targets (SSH, containers) and `dotnet test` configurations are not profiled.
+**Profile** on a .NET Project configuration runs the configuration's before launch tasks (a new configuration has **Build .NET project**, so the project is built first unless you removed it), then runs its output assembly under [dotnet-trace](https://github.com/dotnet/diagnostics) (MIT), installed as a .NET tool when you accept the notification. The CPU samples open in the [Profiler](/en/guide/profiler) tool window when the program exits or you stop it. Run targets (SSH, containers) and `dotnet test` configurations are not profiled.
 
 ## Debugging
 

@@ -120,11 +120,11 @@ fn source_location(entry: &Value) -> Option<(PathBuf, u32)> {
     })
 }
 
-/// Adds a V8 CPU profile (`node --cpu-prof`), weighted by sampled time in milliseconds.
 /// A speedscope file from `dotnet-trace`: one evented profile per thread, each stack starting
 /// with `Process… / (Non-Activities) / Threads / Thread (id)` and ending in `CPU_TIME` while the
 /// thread ran managed code. Only those intervals count: a blocked or sleeping thread's time
-/// (`UNMANAGED_CODE_TIME`) is not CPU time. Weights are milliseconds.
+/// (`UNMANAGED_CODE_TIME`) is not CPU time. A stack without a `Thread (…)` frame is skipped.
+/// Weights are milliseconds.
 pub(crate) fn add_speedscope(b: &mut TreeBuilder, json: &str) -> Result<(), String> {
     #[derive(serde::Deserialize)]
     struct File {
@@ -160,12 +160,11 @@ pub(crate) fn add_speedscope(b: &mut TreeBuilder, json: &str) -> Result<(), Stri
             if let Some(at) = last
                 && e.at > at
                 && stack.last().is_some_and(|&f| name(f) == "CPU_TIME")
+                && let Some(thread) = stack.iter().position(|&f| name(f).starts_with("Thread ("))
+                && let frames = &stack[thread + 1..stack.len() - 1]
+                && !frames.is_empty()
             {
-                let start = stack.iter().position(|&f| name(f).starts_with("Thread (")).map_or(0, |i| i + 1);
-                let frames = &stack[start..stack.len() - 1];
-                if !frames.is_empty() {
-                    b.add_stack(frames.iter().map(|&f| FrameKey::named(name(f))), e.at - at);
-                }
+                b.add_stack(frames.iter().map(|&f| FrameKey::named(name(f))), e.at - at);
             }
             last = Some(e.at);
             match e.kind.as_str() {
@@ -179,6 +178,7 @@ pub(crate) fn add_speedscope(b: &mut TreeBuilder, json: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// Adds a V8 CPU profile (`node --cpu-prof`), weighted by sampled time in milliseconds.
 pub(crate) fn add_cpuprofile(b: &mut TreeBuilder, json: &str) -> Result<(), String> {
     let v: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let nodes = v.get("nodes").and_then(Value::as_array).ok_or("no nodes")?;

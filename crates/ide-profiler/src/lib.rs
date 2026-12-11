@@ -521,6 +521,10 @@ mod tests {
                 ]},
                 // A stopped trace can close what it never opened.
                 {"type": "evented", "events": [ev("C", 3, 0.0), ev("C", 2, 1.0)]},
+                // No `Thread (…)` frame: not a thread's stack, so nothing to attribute.
+                {"type": "evented", "events": [
+                    ev("O", 0, 0.0), ev("O", 3, 0.0), ev("O", 5, 0.0), ev("C", 5, 3.0), ev("C", 3, 3.0), ev("C", 0, 3.0),
+                ]},
             ],
         });
         std::fs::write(&file, json.to_string()).unwrap();

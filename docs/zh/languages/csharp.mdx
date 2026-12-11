@@ -145,7 +145,7 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 
 ## 性能分析
 
-对 .NET Project 配置使用 **Profile** 时，会先构建项目，再在 [dotnet-trace](https://github.com/dotnet/diagnostics)（MIT）下运行其输出程序集；dotnet-trace 作为 .NET 工具，在你确认通知后安装。程序退出或被停止时，CPU 采样结果在[性能分析器](/zh/guide/profiler)工具窗口中打开。不支持运行目标（SSH、容器）和 `dotnet test` 配置。
+对 .NET Project 配置使用 **Profile** 时，会先执行配置的启动前任务（新建的配置带有**构建 .NET 项目**，因此除非你删掉了它，项目会先被构建），再在 [dotnet-trace](https://github.com/dotnet/diagnostics)（MIT）下运行其输出程序集；dotnet-trace 作为 .NET 工具，在你确认通知后安装。程序退出或被停止时，CPU 采样结果在[性能分析器](/zh/guide/profiler)工具窗口中打开。不支持运行目标（SSH、容器）和 `dotnet test` 配置。
 
 ## 调试
 
