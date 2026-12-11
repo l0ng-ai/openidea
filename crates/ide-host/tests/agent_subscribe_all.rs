@@ -42,6 +42,7 @@ async fn idle_task(host: &Arc<Host>, window: &str, title: &str) -> ide_agent::Ag
             mcp_overrides: Default::default(),
             skill_overrides: Default::default(),
             memory_overrides: None,
+            swarm: false,
             idle: true,
             ephemeral: false,
         },
