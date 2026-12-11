@@ -1664,6 +1664,78 @@ fn a_launch_keeps_a_classifier_jar_of_a_linked_project() {
     assert_eq!(run_app(&built.class_paths), "jar");
 }
 
+/// A processor generating `a.Gen` whose `TEXT` is `text`.
+fn generating_processor(text: &str) -> String {
+    format!(
+        "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"*\")\npublic class P extends AbstractProcessor {{\n  private boolean done;\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    if (done) return false;\n    done = true;\n    try (Writer w = processingEnv.getFiler().createSourceFile(\"a.Gen\").openWriter()) {{\n      w.write(\"package a;\\npublic class Gen {{ public static final String TEXT = \\\"{text}\\\"; }}\\n\");\n    }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    return false;\n  }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_launch_builds_a_linked_processor_first_and_recompiles_its_users_when_it_changes() {
+    let app = standalone_pom("app", "1", &[]).replace(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>\
+         <annotationProcessorPaths><path><groupId>t</groupId><artifactId>proc</artifactId><version>1</version>\
+         </path></annotationProcessorPaths></configuration></plugin></plugins></build></project>",
+    );
+    // As processor projects do: their own service file names a class javac hasn't compiled yet.
+    let proc = standalone_pom("proc", "1", &[])
+        .replace("</properties>", "<maven.compiler.proc>none</maven.compiler.proc></properties>");
+    let projects = [("proc", proc), ("app", app)];
+    let processor = generating_processor("first");
+    let files = [
+        ("proc/src/main/java/proc/P.java", processor.as_str()),
+        ("proc/src/main/resources/META-INF/services/javax.annotation.processing.Processor", "proc.P\n"),
+        (
+            "app/src/main/java/a/A.java",
+            "package a;\npublic class A { public static void main(String[] args) { System.out.println(Gen.TEXT); } }\n",
+        ),
+    ];
+    // Never installed: only the workspace has the processor.
+    let Some(f) = workspace(&projects, &[], &files) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "first");
+
+    // The processor changes: the project using it compiles again, with the new processor.
+    f.write("proc/src/main/java/proc/P.java", &generating_processor("second"));
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "second");
+}
+
+#[test]
+fn a_launch_keeps_the_installed_tests_jar_when_the_ide_does_not_build_the_tests() {
+    // `core` generates test sources with a goal the IDE leaves to Maven: its main classes come
+    // from the workspace, its tests jar stays installed.
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let linked_core = core.replace(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-resources-plugin</artifactId><executions><execution>\
+         <id>test-sources</id><phase>generate-test-sources</phase><goals><goal>copy-resources</goal></goals>\
+         <configuration><outputDirectory>${project.build.directory}/generated-test-sources/copied</outputDirectory>\
+         <resources><resource><directory>src/test/templates</directory></resource></resources></configuration>\
+         </execution></executions></plugin></plugins></build></project>",
+    );
+    let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
+        "<version>1.0-SNAPSHOT</version></dependency>",
+        "<version>1.0-SNAPSHOT</version></dependency><dependency><groupId>t</groupId><artifactId>core</artifactId>\
+         <version>1.0-SNAPSHOT</version><classifier>tests</classifier></dependency>",
+    );
+    let projects = [("core", linked_core), ("app", app)];
+    let mut files = SOURCES.to_vec();
+    files.push(("core/src/test/java/c/T.java", "package c;\npublic class T {}\n"));
+    let Some(f) = workspace(&projects, &[core], &files) else { return };
+    let installed = f.root.join(".repo/t/core/1.0-SNAPSHOT");
+    fs::copy(installed.join("core-1.0-SNAPSHOT.jar"), installed.join("core-1.0-SNAPSHOT-tests.jar")).unwrap();
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(built.class_paths.iter().any(|p| p.ends_with("core-1.0-SNAPSHOT-tests.jar")), "{:?}", built.class_paths);
+    assert!(built.class_paths.contains(&model::output_root(&f.cache, "core").join("t.core/classes")));
+    assert!(!built.class_paths.contains(&model::output_root(&f.cache, "core").join("t.core/test-classes")));
+}
+
 #[test]
 fn a_launch_keeps_the_jar_of_another_version_than_the_workspace_project() {
     let projects =
