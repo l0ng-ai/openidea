@@ -42,8 +42,13 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
     else root.style.setProperty(name, `${size + delta}px`);
   }
   if (a.useCustomFont) {
-    root.style.setProperty("--font-ui", `${uiFontFamily(a.uiFontFamily, a.uiFontFallback)}, var(--font-icons)`);
-  } else root.style.removeProperty("--font-ui");
+    const family = `${uiFontFamily(a.uiFontFamily, a.uiFontFallback)}, var(--font-icons)`;
+    root.style.setProperty("--font-ui", family);
+    root.style.setProperty("--font-message-dialog", family);
+  } else {
+    root.style.removeProperty("--font-ui");
+    root.style.removeProperty("--font-message-dialog");
+  }
 
   flag(root, "compact", a.compactMode);
   setCompactMode(a.compactMode);

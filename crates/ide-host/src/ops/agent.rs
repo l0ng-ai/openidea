@@ -1023,6 +1023,15 @@ pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> I
     }
 }
 
+/// Renames every attempt and judge in comparison batch `batch_id`. A blank title restores the
+/// batch's original automatic title.
+#[command(trust = trusted)]
+pub async fn agent_rename_batch(host: &Host, window: &str, batch_id: String, title: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.rename_batch(&batch_id, &title)).await
+}
+
 /// `delete_session`: also move the agent CLI's own record of the session to the trash.
 #[command(trust = trusted)]
 pub async fn agent_delete(
@@ -3307,6 +3316,7 @@ ide_command::domain!(
     agent_registry_list,
     agent_registry_remove,
     agent_rename,
+    agent_rename_batch,
     agent_respond,
     agent_resume_all_interrupted,
     agent_resume_task,

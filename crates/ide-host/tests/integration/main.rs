@@ -61,6 +61,7 @@ mod plugin_syntax_decorations;
 mod plugin_timers;
 mod plugin_view_badge;
 mod plugin_watch_paths;
+mod plugin_web_tabs;
 mod plugin_workbench;
 mod pom_encoding;
 mod properties;

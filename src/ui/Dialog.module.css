@@ -240,7 +240,7 @@
   outline-offset: 1px;
 }
 
-/* Messages alert (IDEA AlertDialog): 32px icon, bold title, text; draggable anywhere but controls. */
+/* Messages alert (IDEA AlertDialog): icon, bold title, text; draggable anywhere but controls. */
 .message {
   flex: 1;
   min-height: 0;
@@ -302,6 +302,64 @@
 }
 .messageFooter {
   padding: 16px 24px 20px;
+}
+.alert {
+  border: 0;
+  border-radius: var(--radius-popup);
+  background: var(--bg-message-dialog, var(--bg-dialog, var(--bg-elev)));
+  color: var(--fg);
+  font-family: var(--font-message-dialog, var(--ui-platform-fonts, var(--ui-system-fonts)));
+  font-size: var(--fs-small);
+  box-shadow:
+    inset 0 0 0 1px var(--border-popup),
+    var(--shadow-dialog);
+}
+.alert .message {
+  gap: var(--space-3);
+  padding: 20px 17px 0 20px;
+}
+.alert .messageText {
+  padding-top: 0;
+}
+.alert .messageTitle {
+  color: inherit;
+  font-size: var(--fs-ui);
+  font-weight: 700;
+  line-height: calc(1em + 5px);
+}
+.alert .messageBody {
+  color: inherit;
+  line-height: calc(1em + 5px);
+}
+/* Match the visible button bounds, excluding Swing's 3px control insets. */
+.alert .messageFooter {
+  padding: 22px 20px 20px;
+}
+.alert .messageFooter button {
+  height: calc(var(--fs-small) + 12px);
+  font-size: inherit;
+}
+.alert .messageFooter [data-dialog-default]:not(:disabled):not(:hover) {
+  background: var(--bg-message-dialog-primary, var(--bg-button-primary));
+}
+.alert .messageFooter [data-dialog-default]:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--bg-dialog, var(--bg-elev));
+}
+.alert .buttons {
+  gap: 18px;
+}
+/* AlertDialog.RootLayout: a 22px close button inset by 2px, with no title bar. */
+.messageClose {
+  position: absolute;
+  top: var(--space-0-5);
+  right: var(--space-0-5);
+  width: 22px;
+  height: 22px;
+  cursor: default;
+}
+.messageClose:not(:disabled):hover,
+.messageClose:not(:disabled):active {
+  background: transparent;
 }
 
 @keyframes rise {
