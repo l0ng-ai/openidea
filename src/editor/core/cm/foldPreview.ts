@@ -8,6 +8,16 @@ import styles from "./FoldPreview.module.css";
 
 const MAX_LINES = 80;
 
+/**
+ * Line numbers are shown when the gutter renders at least one visible number. With numbers off the
+ * gutter stays mounted for breakpoint markers (#8982), so the gutter's presence alone says nothing.
+ */
+export function lineNumbersShown(view: EditorView): boolean {
+  return [...view.dom.querySelectorAll<HTMLElement>(".cm-lineNumbers .cm-gutterElement")].some(
+    (e) => e.style.visibility !== "hidden" && /\d/.test(e.textContent ?? ""),
+  );
+}
+
 function previewContent(view: EditorView, from: number, to: number) {
   const { state } = view;
   const { doc } = state;
@@ -15,7 +25,7 @@ function previewContent(view: EditorView, from: number, to: number) {
   const end = doc.lineAt(to).number;
   const start = Math.min(from === header.to ? header.number + 1 : header.number, end);
   const last = Math.min(end, start + MAX_LINES - 1);
-  const numbers = view.dom.querySelector(".cm-lineNumbers")?.getClientRects().length;
+  const numbers = lineNumbersShown(view);
   const dom = document.createElement("div");
   dom.className = styles.preview!;
   if (numbers) dom.classList.add(styles.numbered!);

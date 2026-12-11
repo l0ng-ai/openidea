@@ -442,6 +442,7 @@ http_history_get                             trusted            project_host bin
 http_requests                                trusted            desktop      bindings sync
 http_variable_definitions                    trusted            project_host bindings async
 index_file_extensions                        always             project_host bindings sync
+index_set_paused                             always             project_host bindings sync
 index_status                                 always             project_host bindings sync
 inspect_code                                 trusted            project_host bindings async
 ios_booted_simulators                        trusted            desktop      bindings async
@@ -524,6 +525,7 @@ lsp_resolve_command                          trusted            project_host bin
 lsp_resolve_completion                       trusted            project_host bindings async
 lsp_restart                                  trusted            project_host bindings async
 lsp_restart_named                            trusted            desktop      bindings async
+lsp_restore_revision                         trusted            project_host bindings sync
 lsp_semantic_tokens                          trusted            project_host bindings async
 lsp_servers                                  always             project_host bindings sync
 lsp_signature_help                           trusted            project_host bindings async
@@ -819,6 +821,7 @@ sdk_project_libraries                        trusted            project_host bin
 sdk_python_create_venv                       outside_restricted project_host bindings async
 sdk_python_effective                         trusted            project_host bindings async
 sdk_python_hatch_envs                        outside_restricted project_host bindings async
+sdk_python_install_requirements              outside_restricted project_host bindings async
 sdk_python_interpreter                       outside_restricted project_host bindings async
 sdk_python_package_index                     outside_restricted project_host bindings async
 sdk_python_packages                          outside_restricted project_host bindings async

@@ -88,6 +88,8 @@ export interface AppearanceExtras {
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
   fullPathInTitle: boolean;
+  /** Project tabs of a window group take the width of their names instead of sharing the row. */
+  projectTabsFitNames: boolean;
   projectColorsInToolbar: boolean;
   projectColorStrength: number;
   dndWithAltOnly: boolean;
@@ -191,6 +193,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   smallTreeIndents: false,
   smoothScrolling: true,
   fullPathInTitle: false,
+  projectTabsFitNames: false,
   projectColorsInToolbar: true,
   projectColorStrength: 22,
   dndWithAltOnly: false,
@@ -283,6 +286,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     smallTreeIndents: b("smallTreeIndents"),
     smoothScrolling: b("smoothScrolling"),
     fullPathInTitle: b("fullPathInTitle"),
+    projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
     projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),

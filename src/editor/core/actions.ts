@@ -734,7 +734,7 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
     } else {
       try {
         const targets = await lspRequest(() =>
-          commands.lspGoto(meta.doc, { line: position.number - 1, col: offset - position.from }, "definition"),
+          commands.lspGoto(meta.doc, { line: position.number - 1, col: offset - position.from }, "definition", true),
         );
         if (targets.length === 1) {
           const target = targets[0]!;

@@ -7856,6 +7856,287 @@ done
     mgr.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn copilot_transient_errors_and_failed_acp_fallback_do_not_pin_acp_mode() {
+    #[derive(Clone, Copy)]
+    enum Mode {
+        TransientNet,
+        ProtocolAndAcpFail,
+        Healthy,
+    }
+
+    struct DynamicServer {
+        mode: Arc<Mutex<Mode>>,
+        driver: provider::Driver,
+    }
+
+    impl ide_jsonrpc::Handler for DynamicServer {
+        fn on_notification(&self, _: &str, _: Value) {}
+
+        fn on_request(&self, method: &str, _: Value) -> Result<Value, (i64, String)> {
+            let mode = *self.mode.lock();
+            match (self.driver, mode, method) {
+                (provider::Driver::Copilot, Mode::TransientNet, "initialize") => {
+                    Err((ide_jsonrpc::codes::INTERNAL_ERROR, "network error: ETIMEDOUT".into()))
+                }
+                (provider::Driver::Copilot, Mode::ProtocolAndAcpFail, "initialize") => {
+                    Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, "connect unsupported".into()))
+                }
+                (provider::Driver::Acp, Mode::ProtocolAndAcpFail, "initialize") => {
+                    Err((ide_jsonrpc::codes::INTERNAL_ERROR, "network error: ETIMEDOUT".into()))
+                }
+                (provider::Driver::Copilot, Mode::Healthy, "initialize") => Ok(json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true },
+                    "agentInfo": { "name": "copilot", "version": "2.0.0" },
+                })),
+                _ => Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unexpected {method}"))),
+            }
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mode = Arc::new(Mutex::new(Mode::TransientNet));
+    let seen_drivers = Arc::new(Mutex::new(Vec::<provider::Driver>::new()));
+    let servers = Arc::new(Mutex::new(Vec::<Peer>::new()));
+    let connector: Connector = {
+        let mode = mode.clone();
+        let seen_drivers = seen_drivers.clone();
+        let servers = servers.clone();
+        Arc::new(move |spec, _cwd, client, _stderr| {
+            seen_drivers.lock().push(spec.driver);
+            let (a, b) = duplex(1 << 20);
+            let (ar, aw) = tokio::io::split(a);
+            let (br, bw) = tokio::io::split(b);
+            let server = Peer::connect_framed(
+                br,
+                bw,
+                Arc::new(DynamicServer { mode: mode.clone(), driver: spec.driver }),
+                Framing::Lines,
+            );
+            servers.lock().push(server);
+            Ok(Peer::connect_framed(ar, aw, client, Framing::Lines))
+        })
+    };
+    let mgr = AgentManager::with_connector(
+        AgentPaths {
+            project_root: tmp.path().to_path_buf(),
+            store_dir: tmp.path().join("store"),
+            worktrees_dir: tmp.path().join("worktrees"),
+            models_file: tmp.path().join("models.json"),
+            cli_dir: tmp.path().join("agent-cli"),
+            custom_agents_dir: None,
+            home_dir: None,
+            env_secrets: None,
+            catalogs: Arc::default(),
+        },
+        tokio::runtime::Handle::current(),
+        connector,
+    );
+
+    // 1. Transient network error on headless probe does not fall back to `--acp` or pin ACP mode.
+    let p1 = mgr.probe("copilot", true).await.unwrap();
+    assert!(p1.error.is_some(), "{p1:?}");
+    assert_eq!(*seen_drivers.lock(), vec![provider::Driver::Copilot]);
+
+    // 2. Protocol error tries `--acp`, but when `--acp` also fails, ACP fallback is NOT pinned.
+    seen_drivers.lock().clear();
+    *mode.lock() = Mode::ProtocolAndAcpFail;
+    let p2 = mgr.probe("copilot", true).await.unwrap();
+    assert!(p2.error.is_some(), "{p2:?}");
+    assert_eq!(*seen_drivers.lock(), vec![provider::Driver::Copilot, provider::Driver::Acp]);
+
+    // 3. Once the outage clears, the next probe still uses native Copilot headless first.
+    seen_drivers.lock().clear();
+    *mode.lock() = Mode::Healthy;
+    let p3 = mgr.probe("copilot", true).await.unwrap();
+    assert!(p3.error.is_none(), "{p3:?}");
+    assert_eq!(p3.protocol, "native");
+    assert_eq!(*seen_drivers.lock(), vec![provider::Driver::Copilot]);
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn copilot_cold_start_resume_uses_persisted_models_json_when_models_list_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agents_dir = tmp.path().join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    let flag_file = tmp.path().join("fail_models_list");
+    let resumed_file = tmp.path().join("resumed_session");
+    let fake_copilot = tmp.path().join("copilot");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+FAIL_FLAG = {flag_file:?}
+RESUMED_FILE = {resumed_file:?}
+
+def send(obj):
+    data = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {{len(data)}}\r\n\r\n".encode("ascii") + data)
+    sys.stdout.buffer.flush()
+
+while True:
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            sys.exit(0)
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1].strip())
+    if length is None:
+        continue
+    body = sys.stdin.buffer.read(length)
+    if len(body) < length:
+        sys.exit(0)
+    msg = json.loads(body.decode("utf-8"))
+    if "id" not in msg:
+        continue
+    req_id = msg["id"]
+    method = msg.get("method", "")
+    if method == "connect":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"version": "1.0.124"}}}})
+    elif method == "models.listTokenPriceUnits":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"units": {{}}}}}})
+    elif method == "models.list":
+        if os.path.exists(FAIL_FLAG):
+            send({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32603, "message": "network error: ETIMEDOUT"}}}})
+        else:
+            send({{
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {{
+                    "models": [{{
+                        "id": "gpt-5.6-sol",
+                        "name": "GPT-5.6 Sol",
+                        "isDefault": True,
+                        "supportedReasoningEfforts": ["medium", "high"],
+                        "defaultReasoningEffort": "medium",
+                    }}]
+                }},
+            }})
+    elif method == "user.settings.get":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"settings": {{}}}}}})
+    elif method == "commands.list":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"commands": []}}}})
+    elif method == "skills.discover":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"skills": []}}}})
+    elif method == "session.resume":
+        with open(RESUMED_FILE, "w") as f:
+            f.write(msg.get("params", {{}}).get("sessionId", ""))
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"sessionId": "saved-cop-1"}}}})
+    elif method == "session.model.getCurrent":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"modelId": "gpt-5.6-sol", "reasoningEffort": "high"}}}})
+    elif method == "session.getMessages":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"events": []}}}})
+    elif method == "session.usage.getMetrics":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
+    elif method == "session.send":
+        sid = msg.get("params", {{}}).get("sessionId", "saved-cop-1")
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"messageId": "m1"}}}})
+        send({{
+            "jsonrpc": "2.0",
+            "method": "session.event",
+            "params": {{
+                "sessionId": sid,
+                "event": {{"id": "e1", "type": "assistant.message", "data": {{"content": "resumed ok"}}}},
+            }},
+        }})
+        send({{
+            "jsonrpc": "2.0",
+            "method": "session.event",
+            "params": {{
+                "sessionId": sid,
+                "event": {{"id": "e2", "type": "session.idle", "data": {{"aborted": False, "mode": "interactive"}}}},
+            }},
+        }})
+    else:
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
+"#
+    );
+    std::fs::write(&fake_copilot, script).unwrap();
+    std::fs::set_permissions(&fake_copilot, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        agents_dir.join("copilot.toml"),
+        format!(
+            "name = \"GitHub Copilot\"\ndriver = \"copilot\"\ncommand = {:?}\nargs = [\"--headless\", \"--no-auto-update\", \"--stdio\"]\n",
+            fake_copilot.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    plant_copilot_session(tmp.path(), "saved-cop-1");
+
+    struct ShutdownOnDrop<'a>(&'a AgentManager);
+    impl Drop for ShutdownOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.shutdown();
+        }
+    }
+
+    let make_paths = || AgentPaths {
+        project_root: tmp.path().to_path_buf(),
+        store_dir: tmp.path().join("store"),
+        worktrees_dir: tmp.path().join("worktrees"),
+        models_file: tmp.path().join("models.json"),
+        cli_dir: tmp.path().join("agent-cli"),
+        custom_agents_dir: Some(agents_dir.clone()),
+        home_dir: Some(tmp.path().to_path_buf()),
+        env_secrets: None,
+        catalogs: Arc::default(),
+    };
+
+    // 1. Initial discovery populates and persists `models.json`.
+    let mgr1 = AgentManager::new(make_paths(), tokio::runtime::Handle::current());
+    let _g1 = ShutdownOnDrop(&mgr1);
+    mgr1.commands("copilot", None).await.unwrap();
+    let resolved = mgr1
+        .shared
+        .spec("copilot")
+        .unwrap()
+        .resolve_for_launch_with_copilot_env(tmp.path(), provider::prefer_stored_copilot_auth())
+        .unwrap()
+        .prepare_node(tmp.path())
+        .unwrap();
+    let cache_key = native::copilot::catalog_cache_key(&resolved);
+    assert!(
+        mgr1.shared.paths.catalogs.copilot_catalogs().has_entry(&cache_key),
+        "discover_once should populate the Copilot catalog cache"
+    );
+    drop(_g1);
+
+    // 2. Simulate an app restart during a network outage: fresh `AgentCatalogs` (empty in-memory
+    //    cache) and `models.list` fails, so resume must cold-start from persisted `models.json`.
+    std::fs::write(&flag_file, "1").unwrap();
+
+    let mgr2 = AgentManager::new(make_paths(), tokio::runtime::Handle::current());
+    let _g2 = ShutdownOnDrop(&mgr2);
+    assert!(!mgr2.shared.paths.catalogs.copilot_catalogs().has_entry(&cache_key));
+    let imported = mgr2.import_session("copilot", "saved-cop-1").unwrap();
+    // Sending a prompt triggers `open_session` -> `session/load`, exercising cold-start seeding
+    // from persisted `models.json` while `models.list` fails with ETIMEDOUT.
+    mgr2.prompt(&imported.id, text("continue"), true).await.unwrap();
+    wait_for(&mgr2, &imported.id, AgentStatus::Ready).await;
+    assert_eq!(std::fs::read_to_string(&resumed_file).unwrap(), "saved-cop-1");
+    assert!(
+        mgr2.shared.paths.catalogs.copilot_catalogs().has_entry(&cache_key),
+        "cold-start resume should seed the Copilot catalog cache from persisted models.json"
+    );
+    let task = mgr2.task(&imported.id).unwrap();
+    let state = task.state.lock();
+    assert_eq!(
+        state.task.config.iter().find(|o| o.id == "model").and_then(|o| o.current.as_deref()),
+        Some("gpt-5.6-sol")
+    );
+    assert_eq!(state.task.error, None);
+    drop(state);
+}
+
 #[test]
 fn session_params_name_the_servers_off() {
     let mcp = McpForSession { servers: vec![json!({ "name": "docs" })], off: vec!["github".into()] };
@@ -9405,7 +9686,7 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
 /// Other machines for swarm tests: one, `b1` ("Build 01"), whose agents are `agent`.
 struct FakeMachines {
     agent: Arc<FakeAgent>,
-    settings: ide_core::settings::AgentSwarmSettings,
+    settings: Mutex<ide_core::settings::AgentSwarmSettings>,
     checkouts: Mutex<Vec<(String, String)>>,
     /// The next checkout fails, as on a machine that can't be reached.
     fail_checkout: AtomicBool,
@@ -9414,6 +9695,8 @@ struct FakeMachines {
     /// Per pull: whether a turn had been cancelled by then.
     pulled_after_cancel: Mutex<Vec<bool>>,
     launches: Mutex<Vec<(String, String)>>,
+    /// How long checking for a program takes, as over SSH.
+    probe_ms: AtomicU64,
 }
 
 impl crate::machines::Machines for FakeMachines {
@@ -9421,10 +9704,14 @@ impl crate::machines::Machines for FakeMachines {
         vec![crate::machines::Machine { id: "b1".into(), label: "Build 01".into() }]
     }
     fn settings(&self) -> ide_core::settings::AgentSwarmSettings {
-        self.settings.clone()
+        self.settings.lock().clone()
     }
     fn has_program<'a>(&'a self, _: &'a str, program: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<bool>> {
-        Box::pin(async move { Ok(program == "gemini") })
+        let delay = Duration::from_millis(self.probe_ms.load(Ordering::Acquire));
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Ok(program == "gemini")
+        })
     }
     fn scratch_dir<'a>(&'a self, machine: &'a str, task: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<String>> {
         Box::pin(async move { Ok(format!("/srv/{machine}/scratch/{task}")) })
@@ -9504,13 +9791,14 @@ fn swarm_with_machine(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>) {
     }
     let machines = Arc::new(FakeMachines {
         agent: agent.clone(),
-        settings,
+        settings: Mutex::new(settings),
         checkouts: Mutex::default(),
         fail_checkout: AtomicBool::new(true),
         pushes: Mutex::default(),
         pulls: Mutex::default(),
         pulled_after_cancel: Mutex::default(),
         launches: Mutex::default(),
+        probe_ms: AtomicU64::new(0),
     });
     mgr.set_machines(machines.clone());
     (mgr, machines)
@@ -9747,6 +10035,86 @@ async fn moving_a_working_member_ends_its_turn_before_its_commits_come_here() {
     assert_eq!(silent(&mgr), 1, "{posts:?}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_a_swarm_does_not_report_the_turns_it_stopped_as_silent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, _machines) = swarm_with_machine(root);
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let add = json!({ "action": "add", "members": [{ "name": "api", "brief": "wait" }] });
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let api = mgr.swarm(&swarm).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &api, AgentStatus::Running).await;
+
+    mgr.swarm_stop(&swarm).unwrap();
+    wait_for(&mgr, &api, AgentStatus::Ready).await;
+    // A few scheduler passes after the stopped turn ended.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let posts = mgr.swarm(&swarm).unwrap().posts;
+    assert!(!posts.iter().any(|p| p.text.contains("[silent]")), "{posts:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_member_that_can_no_longer_start_leaves_the_roster_and_its_boss_is_told() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, machines) = swarm_with_machine(root);
+    machines.fail_checkout.store(false, Ordering::Release);
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    // Build 01 has one place: `api` takes it and `docs` waits for it.
+    let add = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "wait", "agent": "gemini", "machine": "build-01" },
+        { "name": "docs", "brief": "again", "agent": "gemini", "machine": "build-01" }
+    ]});
+    let reply = mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    assert!(reply.contains("docs (waiting for a free place)"), "{reply}");
+    let api = mgr.swarm(&swarm).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &api, AgentStatus::Running).await;
+
+    // The user turns Build 01 off for swarms: `docs` can no longer start there.
+    machines.settings.lock().machines.get_mut("b1").unwrap().enabled = false;
+    let told = tokio::time::timeout(Duration::from_secs(10), async {
+        while !mgr
+            .swarm(&swarm)
+            .unwrap()
+            .posts
+            .iter()
+            .any(|p| p.text.starts_with("@coordinator [error] docs could not start"))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // `api` works until stopped: stop it before asserting, so a failure doesn't hang the test.
+    mgr.swarm_stop(&swarm).unwrap();
+    wait_for(&mgr, &api, AgentStatus::Ready).await;
+    let board = mgr.swarm(&swarm).unwrap();
+    assert!(told.is_ok(), "the coordinator hears that docs can't start: {:?}", board.posts);
+    assert!(board.swarm.members.iter().all(|m| m.name != "docs"), "{:?}", board.swarm.members);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
     let tmp = tempfile::tempdir().unwrap();
@@ -9782,4 +10150,105 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
     assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "importing loads the session");
     assert!(mgr.listed_sessions().await.iter().all(|s| s.session_id != "p1"), "an imported session is not listed");
     assert!(mgr.import_session("gemini", "p3").is_err());
+}
+
+/// A swarm in a fresh Git repository, with Build 01 reachable; its coordinator has finished its
+/// first turn.
+async fn swarm_in_repo(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>, AgentTask, String) {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, machines) = swarm_with_machine(root);
+    machines.fail_checkout.store(false, Ordering::Release);
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    (mgr, machines, coordinator, swarm)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_cannot_move_keeps_working() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mgr, machines, coordinator, swarm) = swarm_in_repo(tmp.path()).await;
+    // A reader in the coordinator's folder has no branch of its own to take to Build 01.
+    let add = json!({ "action": "add", "members": [
+        { "name": "reader", "brief": "wait", "agent": "gemini", "workspace": "shared", "machine": "this-computer" }
+    ]});
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let reader = mgr.swarm(&swarm).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &reader, AgentStatus::Running).await;
+
+    let moved = mgr.swarm_move_member(&swarm, "reader", Some("build-01")).await;
+    let status = mgr.task_snapshot(&reader).unwrap().status;
+    // `reader` works until stopped: stop it before asserting, so a failure doesn't hang the test.
+    mgr.swarm_stop(&swarm).unwrap();
+    wait_for(&mgr, &reader, AgentStatus::Ready).await;
+    assert!(moved.is_err(), "{moved:?}");
+    assert_eq!(status, AgentStatus::Running, "the failed move left its turn alone: {moved:?}");
+    assert!(machines.checkouts.lock().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_adds_of_one_name_at_once_start_one_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mgr, machines, coordinator, swarm) = swarm_in_repo(tmp.path()).await;
+    // Checking Build 01 for the agent takes a while, as over SSH: both adds are checked first.
+    machines.probe_ms.store(300, Ordering::Release);
+    let add = || {
+        let (mgr, coordinator) = (mgr.clone(), coordinator.id.clone());
+        let args = json!({ "action": "add", "members": [{ "name": "api", "brief": "again" }] });
+        tokio::spawn(async move { mgr.swarm_tool(&coordinator, "swarm", args).await })
+    };
+    let (a, b) = tokio::join!(add(), add());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let roster = mgr.swarm(&swarm).unwrap().swarm.members;
+    let apis: Vec<_> = roster.iter().filter(|m| m.name == "api").collect();
+    assert_eq!(apis.len(), 1, "{roster:?}");
+    assert!(apis[0].task.is_some(), "{roster:?}");
+    assert!(a.is_ok() != b.is_ok(), "one add starts it, the other is told: {a:?} {b:?}");
+    let refused = a.err().or(b.err()).unwrap();
+    assert!(refused.message.contains("already has a member named api"), "{refused:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_working_members_task_takes_it_off_the_swarm() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mgr, _machines, coordinator, swarm) = swarm_in_repo(tmp.path()).await;
+    let add = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "wait" },
+        { "name": "web", "brief": "again", "agent": "gemini", "machine": "build-01" }
+    ]});
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let members = mgr.swarm(&swarm).unwrap().swarm.members;
+    let (api, web) = (members[1].task.clone().unwrap(), members[2].task.clone().unwrap());
+    wait_for(&mgr, &api, AgentStatus::Running).await;
+    wait_for(&mgr, &web, AgentStatus::Ready).await;
+    // `web` ended without posting: the coordinator hears about it and answers.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+
+    mgr.delete(&api, true, false).await.unwrap();
+    let roster = mgr.swarm(&swarm).unwrap().swarm.members;
+    assert!(roster.iter().any(|m| m.name == "api" && m.removed), "{roster:?}");
+    // With everyone idle, a post nobody is asked to act on still reaches the coordinator.
+    mgr.swarm_tool(&web, "post_message", json!({ "text": "a note nobody is asked to act on" })).await.unwrap();
+    let idle_wake = |mgr: &AgentManager| {
+        mgr.entries(&coordinator.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::User { text, .. } if text.contains("Every member has stopped")))
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !idle_wake(&mgr) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the coordinator is woken once everyone is idle");
 }
