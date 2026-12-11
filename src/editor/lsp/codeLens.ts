@@ -232,10 +232,20 @@ export function placeholderLenses(state: EditorState): CodeLens[] {
 
 const placeholderSyntax = (state: EditorState) => PLACEHOLDER_SYNTAX[state.facet(language)?.name ?? ""];
 
-/** Whether this editor's usages lenses are counted, so their rows are worth holding. */
+/**
+ * Whether this editor's usages lenses are counted, so their rows are worth holding: a language
+ * server is configured for its language. A row held where no count can come would only be taken
+ * away again when the count fails, moving the code up instead.
+ */
 function placeholdersWanted(state: EditorState): boolean {
   const doc = state.facet(lspDoc);
-  return !!doc && usagesEnabled() && !isLibrarySource(doc) && !usagesBackoff.active(doc.doc);
+  return (
+    !!doc &&
+    !!languageInfo(doc.language)?.languageServers?.length &&
+    usagesEnabled() &&
+    !isLibrarySource(doc) &&
+    !usagesBackoff.active(doc.doc)
+  );
 }
 
 const setLenses = StateEffect.define<CodeLens[]>();
@@ -516,7 +526,7 @@ class UsagesLensPlugin {
         if (l.kind === "usages" && !l.placeholder) shown.set(view.state.doc.lineAt(l.pos).number - 1, l);
       }
       const allowNoUsages = editorPrefs().inlay.codeVisionNoUsages;
-      const holdRows = usages && !!placeholderSyntax(view.state);
+      const holdRows = usages && !!placeholderSyntax(view.state) && placeholdersWanted(view.state);
       const lenses: CodeLens[] = [];
       // WebStorm's Code Vision on a Vue single-file component: its usages from other files, on request.
       if (usagesWanted && doc.language === "vue" && !doc.virtual) {

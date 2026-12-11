@@ -857,6 +857,11 @@ describe("rows held for Java usages", () => {
     "}", // 8
   ].join("\n");
   const javaCtx = { doc: 9, path: "/p/A.java", language: "java", uiMode: "Java", readOnly: false };
+  const javaInfo = (languageServers: string[]) =>
+    ({ id: "java", name: "Java", extensions: ["java"], filenames: [], languageServers, uiMode: "Java" }) as never;
+  beforeEach(async () => {
+    await loadLanguageInfos({ languages: async () => [javaInfo(["java-analyzer"])] } as never);
+  });
   const javaEditor = (docCtx: EditorDocContext = javaCtx) => {
     const view = new EditorView({
       state: EditorState.create({
@@ -926,6 +931,15 @@ describe("rows held for Java usages", () => {
     expect(view.state.facet(codeLenses)).toEqual([]);
     view.dispatch({ changes: { from: view.state.doc.line(5).to, insert: " int y;" } });
     expect(view.state.facet(codeLenses)).toEqual([]);
+  });
+
+  it("holds nothing for a language with no language server, where no count can come", async () => {
+    _resetLanguages();
+    await loadLanguageInfos({ languages: async () => [javaInfo([])] } as never);
+    const view = javaEditor();
+    expect(lines(view, true)).toEqual([]);
+    await settle();
+    expect(lines(view, true)).toEqual([]);
   });
 
   it("holds nothing where no count runs: Code Vision usages off, or a library source", () => {

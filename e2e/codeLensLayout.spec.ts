@@ -95,6 +95,10 @@ test("opening a Java class holds its Code Vision rows: the code stays put when t
     const servicesPath = "/src/workbench/contributions.ts";
     const { docBackend } = await import(/* @vite-ignore */ backendPath);
     const { editorService } = await import(/* @vite-ignore */ servicesPath);
+    // The browser workbench has no Java server; the app holds rows only where one is configured.
+    const languagesPath = "/src/editor/core/cm/languages.ts";
+    const { languageInfo } = await import(/* @vite-ignore */ languagesPath);
+    languageInfo("java").languageServers = ["java-analyzer"];
     const path = "/dev/acme-api/InvoiceService.java";
     docBackend().files.set(path, source);
     await editorService().openFile(path);
