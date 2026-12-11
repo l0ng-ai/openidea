@@ -253,6 +253,25 @@ function applyLsp(view: EditorView, completion: Completion, from: number, to: nu
   applyLspCompletion(view, completion, from, to, replaceMode ? "replace" : "insert");
 }
 
+/** A Java method reference takes a name even when JDT supplies a call snippet. */
+function javaReferenceName(
+  item: CompletionItem,
+  language: string | undefined,
+  doc: Text,
+  from: number,
+): string | undefined {
+  if (language !== "java" || item.kind !== "method") return;
+  let line = doc.lineAt(from);
+  let before = line.text.slice(0, from - line.from);
+  while (!before.trim() && line.number > 1) {
+    line = doc.line(line.number - 1);
+    before = line.text;
+  }
+  if (!before.trimEnd().endsWith("::")) return;
+  const text = item.isSnippet ? lspSnippetToPlainWithCaret(item.insertText).text : item.insertText;
+  return /^([$_\p{ID_Start}][$_\p{ID_Continue}]*)(?:\([^]*\))?$/u.exec(text)?.[1];
+}
+
 function completionInsertText(
   item: CompletionItem,
   language: string | undefined,
@@ -350,10 +369,11 @@ export function applyLspCompletion(
     return;
   }
 
-  const insertText = completionInsertText(item, req.languageId, state.doc, start, end);
+  const reference = javaReferenceName(item, req.languageId, state.doc, start);
+  const insertText = reference ?? completionInsertText(item, req.languageId, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
-  if (item.isSnippet) {
+  if (item.isSnippet && reference === undefined) {
     if (extra.length) {
       const tr = state.update({ changes: extra, userEvent: "input.complete" });
       view.dispatch(tr);
@@ -376,9 +396,10 @@ export function applyLspCompletion(
       bareCall = head - 1;
     }
   } else {
-    const parens = editorPrefs().completion.insertParentheses
-      ? callParens(item, state.doc.lineAt(start), start, end)
-      : null;
+    const parens =
+      reference === undefined && editorPrefs().completion.insertParentheses
+        ? callParens(item, state.doc.lineAt(start), start, end)
+        : null;
     insertedParens = parens;
     const changes = state.changes([...extra, { from: start, to: end, insert: insertText + (parens ? "()" : "") }]);
     const caret = changes.mapPos(end, 1) - (parens === "inside" ? 1 : 0);
@@ -394,13 +415,14 @@ export function applyLspCompletion(
   if (item === completion.lsp && !item.additionalEdits.length && item.data != null)
     void applyLateEdits(view, completion, start);
   // Parameter info for a call left open, plain (`()` added here) or a server snippet (`fly(${1})`).
-  const callSnippet = item.isSnippet && CALLABLE.has(item.kind ?? "") && /\(\$\{?\d/.test(item.insertText);
+  const callSnippet =
+    reference === undefined && item.isSnippet && CALLABLE.has(item.kind ?? "") && /\(\$\{?\d/.test(item.insertText);
   // Unless the item's command asks for it itself (other commands, like jdtls's
   // `java.completion.onDidSelect`, are bookkeeping).
   const hintsCommand = item.command?.command === "editor.action.triggerParameterHints";
   if ((insertedParens === "inside" || callSnippet) && !hintsCommand) setTimeout(() => triggerSignatureHelp(view), 0);
   else if (bareCall !== null) void parameterInfoOrLeave(view, bareCall);
-  runCommand(view, item);
+  if (reference === undefined || !hintsCommand) runCommand(view, item);
 }
 
 /**
@@ -452,6 +474,8 @@ function applyAtCarets(
   // Parentheses depend on what follows each site: `a.cr|` gets them, `b.cr|()` does not.
   const textAt = (site: { from: number; to: number }): { text: string; caret: number } => {
     const { languageId, path } = completion.req;
+    const reference = javaReferenceName(item, languageId, state.doc, site.from);
+    if (reference !== undefined) return { text: reference, caret: reference.length };
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
     if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses

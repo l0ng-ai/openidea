@@ -657,6 +657,40 @@ describe("applying completions", () => {
     }
   });
 
+  it.each([
+    { source: "Demo::getOr|", insertText: "getOrderNo", isSnippet: false, expected: "Demo::getOrderNo" },
+    { source: "Demo::getOr|", insertText: "getOrderNo(${1:index})", isSnippet: true, expected: "Demo::getOrderNo" },
+    { source: "Demo::getOr|", insertText: "getOrderNo$0", isSnippet: true, expected: "Demo::getOrderNo" },
+    { source: "demo.getOr|", insertText: "getOrderNo", isSnippet: false, expected: "demo.getOrderNo()" },
+  ])("accepts $insertText at $source in Java", async ({ source, insertText, isSnippet, expected }) => {
+    const { view } = setup(source);
+    setInvokeRoute((cmd) =>
+      Promise.resolve(
+        cmd === "lsp_completion"
+          ? {
+              isIncomplete: false,
+              items: [item({ label: "getOrderNo", kind: "method", insertText, isSnippet })],
+            }
+          : null,
+      ),
+    );
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7512, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(acceptCompletion(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(expected);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("lists same-name Java imports from different packages", async () => {
     const { view } = setup("@RequestBod|");
     const packages = ["org.springframework.web.bind.annotation", "io.swagger.v3.oas.annotations.parameters"];
