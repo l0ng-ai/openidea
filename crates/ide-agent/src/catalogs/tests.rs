@@ -362,6 +362,178 @@ async fn a_rejected_model_switch_closes_the_session_discovery_already_opened() {
 }
 
 #[tokio::test]
+async fn a_model_probe_restores_the_reserved_session_before_closing_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {}, "resume": {} } },
+    }));
+    let manager = make_manager(tmp.path(), Arc::default(), &harness);
+    let mut updates = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, false, Some("b")).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/new");
+    request.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/set_config_option");
+    assert_eq!(request.params["value"], "b");
+    request.reply.send(Ok(response(&["b", "a"], &["high"]))).unwrap();
+    let restore = tokio::select! {
+        request = harness.next() => request,
+        _ = completed(&mut updates) => panic!("discovery closed without restoring the original model"),
+    };
+    assert_eq!(restore.method, "session/set_config_option");
+    assert_eq!(restore.params, json!({ "sessionId": "discovery-only", "configId": "model", "value": "a" }));
+    assert!(harness.closes.lock().is_empty());
+    restore.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
+    let fresh = completed(&mut updates).await;
+    assert_eq!(efforts(&fresh, "b"), ["high"]);
+    assert_eq!(harness.closes.lock()[0]["params"]["sessionId"], "discovery-only");
+}
+
+#[tokio::test]
+async fn a_catalog_refresh_does_not_adopt_the_probed_model_as_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {}, "resume": {} } },
+    }));
+    let catalogs = Arc::new(AgentCatalogs::default());
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut updates = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/new");
+    request.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
+    completed(&mut updates).await;
+    stopped(&harness).await;
+
+    assert!(manager.refresh_models(PROVIDER, false, Some("b")).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/resume");
+    request.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/set_config_option");
+    assert_eq!(request.params["value"], "b");
+    request.reply.send(Ok(response(&["b", "a"], &["high"]))).unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/set_config_option");
+    assert_eq!(request.params["value"], "a");
+    request.reply.send(Err("could not restore the model".into())).unwrap();
+    completed(&mut updates).await;
+    stopped(&harness).await;
+
+    manager.shutdown();
+    let catalogs = Arc::new(AgentCatalogs::default());
+    advance(&catalogs, 31);
+    let manager = make_manager(tmp.path(), catalogs.clone(), &harness);
+    let cwd = dunce::canonicalize(tmp.path()).unwrap();
+    let spec = manager.shared.paths.provider_specs().into_iter().find(|spec| spec.id == PROVIDER).unwrap();
+    let fingerprint = AgentCatalogs::launch_fingerprint(&spec, &cwd);
+    assert!(AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
+    assert!(catalogs.claim_session(&manager.shared, &spec, &cwd, &fingerprint).is_none());
+    let mut updates = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, true, None).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/resume");
+    // A resume-capable agent reports the model persisted on the reused session.
+    request.reply.send(Ok(response(&["b", "a"], &["high"]))).unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/set_config_option");
+    assert_eq!(request.params["value"], "a");
+    request.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
+    let fresh = completed(&mut updates).await;
+    let model = fresh.config.iter().find(|o| o.id == "model").unwrap();
+    assert_eq!(model.current.as_deref(), Some("a"));
+    assert_eq!(model.default_value.as_deref(), Some("a"));
+    assert_eq!(efforts(&fresh, "a"), ["low"]);
+    assert_eq!(efforts(&fresh, "b"), ["high"]);
+    assert!(catalogs.claim_session(&manager.shared, &spec, &cwd, &fingerprint).is_some());
+}
+
+#[tokio::test]
+async fn an_aged_catalog_reuses_its_discovery_session_for_refresh_and_one_new_task() {
+    use crate::{AgentPrompt, AgentStatus, NewAgentTask};
+
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {}, "resume": {} } },
+    }));
+    let catalogs = Arc::new(AgentCatalogs::default());
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut updates = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/new");
+    request.reply.send(Ok(response(&["a"], &["low"]))).unwrap();
+    completed(&mut updates).await;
+    stopped(&harness).await;
+    manager.shutdown();
+
+    let catalogs = Arc::new(AgentCatalogs::default());
+    advance(&catalogs, 24 * 60 * 60);
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut updates = events(&manager);
+    assert!(!manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+    assert!(manager.refresh_models(PROVIDER, true, None).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/resume");
+    assert_eq!(request.params["sessionId"], "discovery-only");
+    let mut resumed = response(&["a"], &["high"]);
+    resumed.as_object_mut().unwrap().remove("sessionId");
+    request.reply.send(Ok(resumed.clone())).unwrap();
+    completed(&mut updates).await;
+    stopped(&harness).await;
+
+    assert!(AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
+    manager.shared.listed_sessions.lock().push(crate::ExternalSession {
+        provider: PROVIDER.into(),
+        session_id: "discovery-only".into(),
+        title: "Stale listing".into(),
+        cwd: Some(tmp.path().to_string_lossy().into_owned()),
+        updated_ms: 0.0,
+        in_use: false,
+        forkable: false,
+    });
+    let import = manager.import_session(PROVIDER, "discovery-only");
+    assert!(import.unwrap_err().message.contains("unknown"));
+
+    let task_request = || NewAgentTask {
+        prompt: AgentPrompt { text: "Test".into(), ..Default::default() },
+        provider: PROVIDER.into(),
+        ..Default::default()
+    };
+    let first = manager.create(task_request()).await.unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/resume");
+    assert_eq!(request.params["sessionId"], "discovery-only");
+    request.reply.send(Ok(resumed)).unwrap();
+    let prompt = harness.next().await;
+    assert_eq!(prompt.method, "session/prompt");
+    assert_eq!(prompt.params["sessionId"], "discovery-only");
+    prompt.reply.send(Ok(json!({ "stopReason": "end_turn" }))).unwrap();
+    wait_for_chat(&manager, &first.id, AgentStatus::Ready).await;
+
+    assert!(!AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
+    let second = manager.create(task_request()).await.unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/new");
+    let mut fresh = response(&["a"], &["high"]);
+    fresh["sessionId"] = json!("second-task");
+    request.reply.send(Ok(fresh)).unwrap();
+    let prompt = harness.next().await;
+    assert_eq!(prompt.method, "session/prompt");
+    assert_eq!(prompt.params["sessionId"], "second-task");
+    prompt.reply.send(Ok(json!({ "stopReason": "end_turn" }))).unwrap();
+    wait_for_chat(&manager, &second.id, AgentStatus::Ready).await;
+    manager.shutdown();
+}
+
+#[tokio::test]
 async fn a_session_adds_the_efforts_of_a_model_discovery_did_not_read() {
     let tmp = tempfile::tempdir().unwrap();
     configure(tmp.path(), "one");
@@ -855,17 +1027,16 @@ async fn concurrent_windows_commands_and_manual_requests_share_one_flight_and_co
     let newer = completed(&mut first_events).await;
     assert_eq!(model_values(&newer), ["two"]);
     assert_eq!(completed(&mut second_events).await, newer);
-    advance(&catalogs, 15 * 60 - 1);
+    advance(&catalogs, 24 * 60 * 60);
     assert!(!second.refresh_models(PROVIDER, false, None).unwrap().refreshing);
-    advance(&catalogs, 1);
-    assert!(second.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+    assert!(second.refresh_models(PROVIDER, true, None).unwrap().refreshing);
     harness.next().await.reply.send(Ok(response(&["three"], &["low"]))).unwrap();
     completed(&mut first_events).await;
     assert_eq!(harness.launches.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
-async fn failure_keeps_successful_choices_and_throttles_manual_and_auto_retries() {
+async fn failure_keeps_successful_acp_choices_and_throttles_manual_retries() {
     let tmp = tempfile::tempdir().unwrap();
     configure(tmp.path(), "one");
     let catalogs = Arc::new(AgentCatalogs::default());
@@ -877,7 +1048,7 @@ async fn failure_keeps_successful_choices_and_throttles_manual_and_auto_retries(
     let success = completed(&mut events).await;
     let disk = std::fs::read(tmp.path().join("models.json")).unwrap();
     advance(&catalogs, 15 * 60);
-    manager.refresh_models(PROVIDER, false, None).unwrap();
+    manager.refresh_models(PROVIDER, true, None).unwrap();
     harness.next().await.reply.send(Err("Authentication expired".into())).unwrap();
     let failed = completed(&mut events).await;
     assert_eq!(failed.config, success.config);
@@ -890,7 +1061,8 @@ async fn failure_keeps_successful_choices_and_throttles_manual_and_auto_retries(
     advance(&catalogs, 29);
     assert!(!manager.refresh_models(PROVIDER, true, None).unwrap().refreshing);
     advance(&catalogs, 1);
-    assert!(manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+    assert!(!manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+    assert!(manager.refresh_models(PROVIDER, true, None).unwrap().refreshing);
     harness.next().await.reply.send(Ok(response(&["recovered"], &["high"]))).unwrap();
     let recovered = completed(&mut events).await;
     assert_eq!(model_values(&recovered), ["recovered"]);
