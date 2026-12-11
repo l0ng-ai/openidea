@@ -11297,6 +11297,7 @@
   "Closing labels": "结束标签",
   "JavaScript and TypeScript types": "JavaScript 和 TypeScript 类型",
   "Roll Back to Here": "回滚到这里",
+  "File rollback is unavailable because this checkpoint expired.": "此检查点已过期，无法回滚文件。",
   "Couldn't roll back": "无法回滚",
   "This message and the ones after it are removed, and the files the agent changed since go back to how they were before it was sent. The message returns to the composer.": "这条消息及之后的消息会被移除，Agent 在此之后改动的文件会恢复到这条消息发送前的状态。消息会放回输入框。",
   "Changes: {task}": "改动：{task}",
