@@ -43,7 +43,7 @@ fn program() -> &'static Path {
             let built = Command::new("dotnet").args(["build", "-nologo", "-v", "q"]).current_dir(dir.path()).output();
             let built = built.expect("dotnet");
             assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stdout));
-            let dll = dir.path().join("bin/Debug/net10.0/Shop.dll");
+            let dll = dir.path().join("bin/Debug/net8.0/Shop.dll");
             (dir, dll)
         })
         .1
@@ -63,10 +63,10 @@ fn start(seconds: u32) -> Child {
 fn finds_the_dotnet_program_and_not_other_processes() {
     let Some((counters, _)) = tools() else { return };
     let mut app = start(30);
-    assert_eq!(find_process(&counters, app.id()).unwrap(), app.id());
+    assert_eq!(find_process(&counters, app.id(), &CancellationToken::new()).unwrap(), app.id());
     app.kill().unwrap();
     app.wait().unwrap();
-    let err = find_process(&counters, app.id()).unwrap_err();
+    let err = find_process(&counters, app.id(), &CancellationToken::new()).unwrap_err();
     assert_eq!(err.message, "The process has exited.");
 
     // Not a .NET process.
@@ -75,7 +75,7 @@ fn finds_the_dotnet_program_and_not_other_processes() {
     } else {
         Command::new("sleep").arg("30").spawn().unwrap()
     };
-    let err = find_process(&counters, native.id()).unwrap_err();
+    let err = find_process(&counters, native.id(), &CancellationToken::new()).unwrap_err();
     assert_eq!(
         (err.kind, err.message.as_str()),
         (ErrorKind::InvalidInput, "No .NET process with diagnostics enabled runs in this session.")

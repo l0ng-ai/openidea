@@ -65,18 +65,19 @@ pub struct GcHeapType {
 /// .NET processes of the SDK that run next to a `dotnet run` program; never the one to watch.
 const SDK_PROCESSES: &[&str] = &["MSBuild", "VBCSCompiler", "dotnet-trace", "dotnet-counters", "dotnet-gcdump"];
 
-/// The program of a run: of the .NET processes in `tree` (the run's process first, then its
-/// descendants, parents before children), the last that is not one of the SDK's own. Under
-/// `dotnet run` or `dotnet-trace` that is the child, not the SDK or the tracer.
+fn is_sdk_process(name: &str) -> bool {
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    SDK_PROCESSES.iter().any(|s| name.eq_ignore_ascii_case(s))
+}
+
+/// The program of a run. `tree` is the run's process, then its descendants, parents before
+/// children. The first .NET process below the run's own that is not one of the SDK's is the
+/// program: under `dotnet run` or `dotnet-trace` the child, not the SDK or the tracer. Only that
+/// one is watched, also when the run starts more .NET processes. With none, the run's own
+/// process when it is a .NET program itself.
 pub fn pick_process(tree: &[u32], dotnet: &[(u32, String)]) -> Option<u32> {
-    tree.iter()
-        .rev()
-        .find(|pid| {
-            dotnet.iter().any(|(p, name)| {
-                p == *pid && !SDK_PROCESSES.iter().any(|s| name.trim_end_matches(".exe").eq_ignore_ascii_case(s))
-            })
-        })
-        .copied()
+    let program = |pid: &&u32| dotnet.iter().any(|(p, name)| p == *pid && !is_sdk_process(name));
+    tree.iter().skip(1).find(program).or_else(|| tree.first().filter(program)).copied()
 }
 
 /// `dotnet-counters ps`: `pid  name  path` per line.
@@ -103,18 +104,73 @@ pub fn dotnet_processes(tool: &Path) -> IdeResult<Vec<(u32, String)>> {
     Ok(parse_ps(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// The .NET program among `root` and its descendants, listed by `tool ps`.
-pub fn find_process(tool: &Path, root: u32) -> IdeResult<u32> {
-    if !ide_core::process::process_alive(root) {
-        return Err(exited());
+/// How long `find_process` waits for `dotnet run` to start the program.
+const PROGRAM_START: Duration = Duration::from_secs(15);
+
+/// Whether `pick` may be the SDK of a `dotnet run` that has not started the program yet: the
+/// run's own `dotnet` host, with other processes (the build) below it.
+fn may_be_building(pick: u32, tree: &[u32], dotnet: &[(u32, String)]) -> bool {
+    tree.first() == Some(&pick)
+        && tree.len() > 1
+        && dotnet.iter().any(|(p, name)| *p == pick && name.strip_suffix(".exe").unwrap_or(name) == "dotnet")
+}
+
+/// The .NET program among `root` and its descendants, listed by `tool ps`. While `dotnet run`
+/// still builds, it waits up to [`PROGRAM_START`] for the program before it settles for the host.
+pub fn find_process(tool: &Path, root: u32, cancel: &CancellationToken) -> IdeResult<u32> {
+    let started = std::time::Instant::now();
+    loop {
+        if !ide_core::process::process_alive(root) {
+            return Err(exited());
+        }
+        let tree: Vec<u32> = std::iter::once(root).chain(ide_core::process::descendants(root)).collect();
+        let dotnet = dotnet_processes(tool)?;
+        let pick = pick_process(&tree, &dotnet)
+            .ok_or_else(|| IdeError::invalid("No .NET process with diagnostics enabled runs in this session."))?;
+        if !may_be_building(pick, &tree, &dotnet) || started.elapsed() > PROGRAM_START {
+            return Ok(pick);
+        }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
-    let tree: Vec<u32> = std::iter::once(root).chain(ide_core::process::descendants(root)).collect();
-    pick_process(&tree, &dotnet_processes(tool)?)
-        .ok_or_else(|| IdeError::invalid("No .NET process with diagnostics enabled runs in this session."))
 }
 
 fn exited() -> IdeError {
     IdeError::invalid("The process has exited.")
+}
+
+/// Bytes kept of an unfinished event or of the header before `[`; an event is a few hundred.
+const MAX_PENDING: usize = 64 * 1024;
+
+/// `counters.json` and how far it was read.
+pub struct CounterFile {
+    path: PathBuf,
+    read: u64,
+    reader: CounterReader,
+}
+
+impl CounterFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, read: 0, reader: CounterReader::default() }
+    }
+
+    /// Feeds what the file grew by; whether a shown counter changed. A file shorter than what
+    /// was read is a new one: it is read again from its start.
+    pub fn pump(&mut self, values: &mut DotnetCounters) -> bool {
+        let Ok(mut file) = std::fs::File::open(&self.path) else { return false };
+        if file.metadata().is_ok_and(|m| m.len() < self.read) {
+            self.read = 0;
+            self.reader = CounterReader::default();
+        }
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(self.read)).is_err() || file.read_to_end(&mut bytes).is_err() {
+            return false;
+        }
+        self.read += bytes.len() as u64;
+        self.reader.feed(&bytes, values)
+    }
 }
 
 /// Reads `dotnet-counters collect --format json` as it grows. The tool appends events in
@@ -138,7 +194,12 @@ impl CounterReader {
         self.buf.extend_from_slice(bytes);
         let mut at = 0;
         if !self.started {
-            let Some(open) = self.buf.iter().position(|&b| b == b'[') else { return false };
+            let Some(open) = self.buf.iter().position(|&b| b == b'[') else {
+                // Not the tool's header: keep only its end, where `[` may still come.
+                let excess = self.buf.len().saturating_sub(MAX_PENDING);
+                self.buf.drain(..excess);
+                return false;
+            };
             at = open + 1;
             self.started = true;
         }
@@ -169,6 +230,10 @@ impl CounterReader {
             }
         }
         self.buf.drain(..at);
+        if self.buf.len() > MAX_PENDING {
+            // No event is this long: drop it rather than wait for its end.
+            self.buf.clear();
+        }
         changed
     }
 }
@@ -227,16 +292,10 @@ pub fn monitor(
     let log = dir.join("dotnet-counters.log");
     let mut child = spawn(counters, &counters_args(pid, &out), dir, &log)?;
     let mut values = DotnetCounters { pid, ..Default::default() };
-    let mut reader = CounterReader::default();
-    let mut read = 0u64;
+    let mut file = CounterFile::new(out);
     let mut pump = |values: &mut DotnetCounters| {
-        let Ok(mut file) = std::fs::File::open(&out) else { return };
-        let mut bytes = Vec::new();
-        if file.seek(SeekFrom::Start(read)).is_ok() && file.read_to_end(&mut bytes).is_ok() {
-            read += bytes.len() as u64;
-            if reader.feed(&bytes, values) {
-                emit(values);
-            }
+        if file.pump(values) {
+            emit(values);
         }
     };
     loop {
@@ -269,7 +328,7 @@ pub fn gcdump(gcdump: &Path, pid: u32, dir: &Path, cancel: &CancellationToken) -
         return Err(tool_failed("dotnet-gcdump report", &report_file));
     }
     let text = std::fs::read_to_string(&report_file).map_err(|e| IdeError::internal(e.to_string()))?;
-    let mut heap = parse_report(&text);
+    let mut heap = parse_report(&text)?;
     heap.pid = pid;
     heap.file = file.into();
     Ok(heap)
@@ -277,8 +336,13 @@ pub fn gcdump(gcdump: &Path, pid: u32, dir: &Path, cancel: &CancellationToken) -
 
 /// `dotnet-gcdump report`'s heap statistics, largest estimated total first. Its size classes
 /// ("System.String (Bytes > 10K)") stay rows of their own: their objects' size differs.
-pub fn parse_report(text: &str) -> GcHeap {
-    let number = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().ok();
+pub fn parse_report(text: &str) -> IdeResult<GcHeap> {
+    // Plain integers grouped with commas: `spawn` runs the tool in the invariant culture
+    // (`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT`), so no other separator appears.
+    let number = |s: &str| {
+        let digits = s.replace(',', "");
+        digits.parse::<u64>().map_err(|_| IdeError::internal(format!("Unexpected number in the heap report: {s}")))
+    };
     let mut heap = GcHeap { pid: 0, file: PathBuf::new().into(), bytes: 0, objects: 0, types: Vec::new() };
     for line in text.lines() {
         let line = line.trim();
@@ -287,13 +351,15 @@ pub fn parse_report(text: &str) -> GcHeap {
         if !first.starts_with(|c: char| c.is_ascii_digit()) {
             continue;
         }
-        let Some(n) = number(first) else { continue };
+        let n = number(first)?;
         match rest.trim_start() {
             "GC Heap bytes" => heap.bytes = n,
             "GC Heap objects" => heap.objects = n,
+            "Total references" => {}
             rest => {
                 let mut it = rest.splitn(2, char::is_whitespace);
-                let (Some(count), Some(ty)) = (it.next().and_then(number), it.next()) else { continue };
+                let (Some(count), Some(ty)) = (it.next(), it.next()) else { continue };
+                let count = number(count)?;
                 let ty = ty.trim();
                 let (name, module) = match ty.rsplit_once("  [") {
                     Some((name, module)) => (name.trim(), module.trim_end_matches(']')),
@@ -305,7 +371,7 @@ pub fn parse_report(text: &str) -> GcHeap {
         }
     }
     heap.types.sort_by_key(|r| std::cmp::Reverse(r.total));
-    heap
+    Ok(heap)
 }
 
 /// `tool args` in `dir`, both output streams into `log`. Invariant culture: the report's
@@ -364,6 +430,36 @@ mod tests {
         assert_eq!(pick_process(&[30], &windows), None);
     }
 
+    #[test]
+    fn picks_the_first_program_child_of_the_run() {
+        let dotnet = parse_ps(
+            "  10  dotnet  /dotnet\n  12  Shop  /app/Shop\n  13  Worker  /app/Worker\n  14  Child  /app/Child\n",
+        );
+        // Two .NET children of the run: the first one, not whichever `descendants` lists last.
+        assert_eq!(pick_process(&[10, 12, 13], &dotnet), Some(12));
+        // A .NET program the program started (14 under 12) is not the program.
+        assert_eq!(pick_process(&[10, 12, 14], &dotnet), Some(12));
+    }
+
+    #[test]
+    fn waits_for_the_program_only_under_a_building_dotnet_host() {
+        let dotnet = parse_ps("  10  dotnet  /dotnet\n  11  MSBuild  /sdk/MSBuild\n  20  Shop  /app/Shop\n");
+        // `dotnet run` still building: only the host and an MSBuild node.
+        assert!(may_be_building(10, &[10, 11], &dotnet));
+        // The program runs: no reason to wait.
+        assert!(!may_be_building(20, &[10, 20], &dotnet));
+        // An apphost started directly, with no children.
+        assert!(!may_be_building(20, &[20], &dotnet));
+        // An apphost with a native child (a shell) is not the SDK.
+        assert!(!may_be_building(20, &[20, 21], &dotnet));
+    }
+
+    #[test]
+    fn only_one_exe_suffix_marks_an_sdk_process() {
+        let dotnet = parse_ps("  39  dotnet  /dotnet\n  40  MSBuild.exe.exe  C:\\app\\MSBuild.exe.exe\n");
+        assert_eq!(pick_process(&[39, 40], &dotnet), Some(40));
+    }
+
     fn event(name: &str, value: f64) -> String {
         format!(
             r#"{{ "timestamp": "2026-12-11T10:52:54+09:00",  "provider": "System.Runtime",  "name": "{name}",  "tags": "",  "counterType": "Metric",  "value": {value} }},"#
@@ -401,6 +497,38 @@ mod tests {
     }
 
     #[test]
+    fn a_preamble_without_events_does_not_grow_the_buffer() {
+        let mut reader = CounterReader::default();
+        let mut values = DotnetCounters::default();
+        for _ in 0..100 {
+            assert!(!reader.feed(&[b'x'; 1024], &mut values));
+        }
+        assert!(reader.buf.len() <= MAX_PENDING, "{}", reader.buf.len());
+        let head = r#"{ "TargetProcess": "dotnet", "Events": ["#;
+        assert!(reader.feed(format!("{head}{}", event("CPU Usage (%)", 3.0)).as_bytes(), &mut values));
+        assert_eq!(values.cpu, Some(3.0));
+    }
+
+    #[test]
+    fn a_counters_file_that_shrinks_is_read_again_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("counters.json");
+        let head = r#"{ "TargetProcess": "dotnet", "Events": ["#;
+        let mut file = CounterFile::new(path.clone());
+        let mut values = DotnetCounters::default();
+        assert!(!file.pump(&mut values), "no file yet");
+        let long =
+            format!("{head}{}{}", event("CPU Usage (%)", 1.0), event("Allocation Rate (B / 1 sec)", 1.0).repeat(20));
+        std::fs::write(&path, &long).unwrap();
+        assert!(file.pump(&mut values));
+        assert_eq!(values.cpu, Some(1.0));
+        // Replaced by a shorter file: its events still arrive.
+        std::fs::write(&path, format!("{head}{}", event("CPU Usage (%)", 2.0))).unwrap();
+        assert!(file.pump(&mut values));
+        assert_eq!(values.cpu, Some(2.0));
+    }
+
+    #[test]
     fn counters_args_name_the_process_and_output() {
         let out = Path::new(r"C:\Users\Dev\AppData\Local\openidea\profiles\3\counters.json");
         let args = counters_args(42, out);
@@ -423,7 +551,7 @@ mod tests {
           \x20         1,000        40  System.String  [System.Private.CoreLib.dll]\n\
           \x20            32   100,000  Shop.Order  [Shop.dll]\n\
           \x20            24         1  [static vars]\n";
-        let heap = parse_report(report);
+        let heap = parse_report(report).unwrap();
         assert_eq!((heap.bytes, heap.objects), (247_411, 3_086));
         let rows: Vec<(&str, u64, u64, u64)> =
             heap.types.iter().map(|t| (t.name.as_str(), t.count, t.size, t.total)).collect();
@@ -441,7 +569,11 @@ mod tests {
         let order = heap.types.iter().find(|t| t.name == "Shop.Order").unwrap();
         assert_eq!(order.module, "Shop.dll");
         assert_eq!(heap.types.iter().find(|t| t.name == "[static vars]").unwrap().module, "");
-        assert!(parse_report("").types.is_empty());
+        assert!(parse_report("").unwrap().types.is_empty());
+        // A number that is not a plain grouped integer fails instead of reading as another one.
+        for bad in ["   1.234         5  Shop.Order  [Shop.dll]\n", "   1,234       5.0  Shop.Order  [Shop.dll]\n"] {
+            assert!(parse_report(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
