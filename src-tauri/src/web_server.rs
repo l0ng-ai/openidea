@@ -47,6 +47,18 @@ impl DesktopWebServer {
         self.start_at(settings, base, &web_server::default_web_dir()).await
     }
 
+    /// [`Self::start`] with the identifier-scoped config and data directories the desktop
+    /// app uses, so the embedded server never falls back to a shared OS-level profile.
+    pub async fn start_with_dirs(
+        &self,
+        settings: &WebServerSettings,
+        base: &Path,
+        config_dir: &Path,
+        data_dir: &Path,
+    ) -> IdeResult<WebServerStatus> {
+        self.start_at_with_dirs(settings, base, config_dir, data_dir, &web_server::default_web_dir()).await
+    }
+
     /// [`Self::start`] with an explicit web assets directory.
     pub async fn start_at(
         &self,
@@ -54,14 +66,29 @@ impl DesktopWebServer {
         base: &Path,
         web_dir: &Path,
     ) -> IdeResult<WebServerStatus> {
+        self.start_at_with_dirs(settings, base, &base.join("config"), &base.join("data"), web_dir).await
+    }
+
+    /// [`Self::start_at`] with explicit config/data directories.
+    async fn start_at_with_dirs(
+        &self,
+        settings: &WebServerSettings,
+        base: &Path,
+        config_dir: &Path,
+        data_dir: &Path,
+        web_dir: &Path,
+    ) -> IdeResult<WebServerStatus> {
         if self.is_running() || self.starting.swap(true, Ordering::SeqCst) {
             return Ok(self.status());
         }
-        let result = self.launch(settings, base, web_dir).await;
-        self.starting.store(false, Ordering::SeqCst);
+        let result = self.launch(settings, base, config_dir, data_dir, web_dir).await;
+        // A pending stop is applied before `starting` clears, so a Stop waiting on
+        // that flag cannot return while the shutdown it requested is still running.
         if self.apply_pending_stop().await {
+            self.starting.store(false, Ordering::SeqCst);
             return Ok(self.status());
         }
+        self.starting.store(false, Ordering::SeqCst);
         result
     }
 
@@ -81,7 +108,14 @@ impl DesktopWebServer {
     }
 
     /// The launch itself; the caller clears `starting` on every exit path.
-    async fn launch(&self, settings: &WebServerSettings, base: &Path, web_dir: &Path) -> IdeResult<WebServerStatus> {
+    async fn launch(
+        &self,
+        settings: &WebServerSettings,
+        base: &Path,
+        config_dir: &Path,
+        data_dir: &Path,
+        web_dir: &Path,
+    ) -> IdeResult<WebServerStatus> {
         #[cfg(test)]
         if TEST_SLOW_START.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -95,7 +129,9 @@ impl DesktopWebServer {
             return Err(IdeError::invalid(message));
         }
         let config = Self::config(settings, web_dir.to_owned());
-        match web_server::start(config, base.to_owned()).await {
+        match web_server::start(config, base.to_owned(), Some(config_dir.to_owned()), Some(data_dir.to_owned()))
+            .await
+        {
             Ok(server) => {
                 *self.error.lock() = None;
                 tracing::info!("embedded web server listening on http://{}", server.addr);
@@ -122,6 +158,14 @@ impl DesktopWebServer {
             // Start finished (or is about to apply the stop itself): the flag must not leak
             // into a future start. A timed-out wait leaves it for `start_at` to apply.
             if !self.starting.load(Ordering::SeqCst) {
+                self.stop_requested.store(false, Ordering::SeqCst);
+            } else {
+                // `start_at` is still applying the pending stop: wait again (bounded) so
+                // this Stop returns only once the shutdown has completed.
+                let apply_deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while self.starting.load(Ordering::SeqCst) && std::time::Instant::now() < apply_deadline {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
                 self.stop_requested.store(false, Ordering::SeqCst);
             }
         } else {
@@ -192,9 +236,16 @@ impl DesktopWebServer {
 }
 
 /// The host a browser should open: unspecified interfaces (`0.0.0.0`) are reached via
-/// `localhost`, like `web_server::run` displays them.
+/// `localhost`, like `web_server::run` displays them; IPv6 literals need brackets
+/// to form a valid URL authority.
 fn display_host(ip: std::net::IpAddr) -> String {
-    if ip.is_unspecified() { "localhost".into() } else { ip.to_string() }
+    if ip.is_unspecified() {
+        "localhost".into()
+    } else if ip.is_ipv6() {
+        format!("[{ip}]")
+    } else {
+        ip.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -249,6 +300,7 @@ mod tests {
     fn display_host_maps_unspecified_to_localhost() {
         assert_eq!(display_host(IpAddr::from([0, 0, 0, 0])), "localhost");
         assert_eq!(display_host(IpAddr::from([127, 0, 0, 1])), "127.0.0.1");
+        assert_eq!(display_host(IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1])), "[::1]");
     }
 
     #[tokio::test]
@@ -328,7 +380,7 @@ mod tests {
         assert!(config.auth_token.is_some());
         assert_ne!(config.auth_token.as_deref(), Some(""));
 
-        let server = web_server::start(config, base).await.unwrap();
+        let server = web_server::start(config, base, None, None).await.unwrap();
 
         let http = |req: String| {
             let addr = server.addr;
