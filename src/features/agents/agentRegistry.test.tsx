@@ -1381,21 +1381,32 @@ describe("Built-in executable overrides", () => {
 
   it("offers the installs found and names the one auto-detection uses", async () => {
     const commands = new FakeCommands();
-    commands.list = [{ ...claudeProvider("claude"), env: { CLAUDE_CONFIG_DIR: "/home/me/.claude-4" } }];
+    commands.list = [
+      {
+        ...claudeProvider("claude"),
+        canSignIn: true,
+        env: { CLAUDE_CONFIG_DIR: "/home/me/.claude-4" },
+      },
+    ];
     commands.executables = vi.fn(async () => ({
       installs: [
         { path: "/home/me/.local/bin/claude", version: "2.1.3", managed: false, auto: true },
         { path: "/opt/homebrew/bin/claude", version: "1.0.9", managed: false, auto: false },
       ],
-      loginCommand: "CLAUDE_CONFIG_DIR=/home/me/.claude-4 '/home/me/.local/bin/claude'",
+      loginProgram: "/home/me/.local/bin/claude",
     }));
     const panel = within(await openCommands(commands));
     expect(
       await panel.findByText("Empty: uses /home/me/.local/bin/claude (2.1.3). Applies to new sessions."),
     ).toBeInTheDocument();
-    expect(panel.getByText("CLAUDE_CONFIG_DIR=/home/me/.claude-4 '/home/me/.local/bin/claude'").tagName).toBe("CODE");
+    const hint = panel.getByText(/Sign-in executable: \/home\/me\/\.local\/bin\/claude/);
+    expect(hint).toHaveTextContent("Sign in here to use the configured environment.");
+    expect(hint).not.toHaveTextContent("/home/me/.claude-4");
+    expect(panel.queryByRole("button", { name: "Copy command" })).not.toBeInTheDocument();
     fireEvent.keyDown(field(), { key: "ArrowDown" });
-    const list = within(await screen.findByRole("listbox", { name: "Executable" }));
+    const popup = await screen.findByRole("listbox", { name: "Executable" });
+    expect(field()).toHaveAttribute("aria-controls", popup.id);
+    const list = within(popup);
     expect(list.getByRole("option", { name: /Auto-detect \(claude\)/ })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(list.getByRole("option", { name: /\/opt\/homebrew\/bin\/claude/ }));
     expect(field()).toHaveValue("/opt/homebrew/bin/claude");

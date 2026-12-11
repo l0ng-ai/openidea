@@ -890,9 +890,8 @@ pub struct AgentProvider {
 pub struct AgentExecutables {
     /// The managed install first, then the ones on `PATH` in `PATH` order.
     pub installs: Vec<AgentExecutable>,
-    /// The sign-in command with the executable and environment the agent launches with;
-    /// `None` when its login hint already runs that.
-    pub login_command: Option<String>,
+    /// The executable used for sign-in. Environment values stay with the backend launch.
+    pub login_program: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

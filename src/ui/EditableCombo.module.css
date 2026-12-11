@@ -15,13 +15,13 @@
   bottom: 0;
   display: flex;
   align-items: center;
-  padding: 0 6px;
+  padding: 0 var(--space-1-5);
   color: var(--fg-muted);
 }
 .arrow:disabled {
   opacity: 0.5;
 }
 .popup {
-  padding: 6px 0;
+  padding: var(--space-1-5) 0;
   overflow: hidden;
 }

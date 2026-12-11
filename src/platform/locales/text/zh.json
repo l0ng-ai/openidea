@@ -4975,6 +4975,8 @@
   "Run the script directly": "直接运行脚本",
   "Interpreter options": "解释器选项",
   "Run an executable with arguments": "使用实参运行可执行文件",
+  "Sign-in executable: {loginProgram}": "登录程序：{loginProgram}",
+  "Sign in here to use the configured environment.": "请在此登录以使用已配置的环境变量。",
   "Executable": "可执行文件",
   "Path or command on PATH": "路径或 PATH 中的命令",
   "Program arguments": "程序实参",

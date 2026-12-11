@@ -2569,6 +2569,8 @@
   "Install Go: https://go.dev/dl/": "Install Go: https://go.dev/dl/",
   "Running go mod init": "Running go mod init",
   "A Cabal package from cabal init.": "A Cabal package from cabal init.",
+  "Sign-in executable: {loginProgram}": "Sign-in executable: {loginProgram}",
+  "Sign in here to use the configured environment.": "Sign in here to use the configured environment.",
   "Executable": "Executable",
   "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.": "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.",
   "PID": "PID",

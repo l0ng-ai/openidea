@@ -184,7 +184,7 @@ pub fn agent_set_command(host: &Host, window: &str, id: String, command: Option<
 }
 
 /// The installs agent `id`'s Executable setting can choose, with their versions, and the
-/// terminal sign-in command for the one it launches. Probes each install's `--version`.
+/// executable used for sign-in. Probes each install's `--version`.
 #[command(trust = trusted)]
 pub async fn agent_executables(host: &Host, window: &str, id: String) -> IdeResult<ide_agent::AgentExecutables> {
     host.require_trust(window)?;

@@ -18,7 +18,7 @@ pub struct AgentSecrets {
     lock: Mutex<()>,
     /// Values read before, by key: every agent listing reads each agent's environment, and a
     /// credential-store read can take tens of milliseconds. Writes go through this instance.
-    values: Mutex<HashMap<String, Option<String>>>,
+    values: Mutex<HashMap<String, String>>,
 }
 
 /// Where [`AgentSecrets::set`] kept a value.
@@ -44,10 +44,13 @@ impl AgentSecrets {
         // Held while reading, so a write cannot land between the read and the cache update.
         let mut values = self.values.lock();
         if let Some(value) = values.get(key) {
-            return value.clone();
+            return Some(value.clone());
         }
         let value = self.store.get(key).or_else(|| self.read_local().remove(key));
-        values.insert(key.to_owned(), value.clone());
+        // A temporarily unavailable credential store can look like a missing value.
+        if let Some(value) = &value {
+            values.insert(key.to_owned(), value.clone());
+        }
         value
     }
 

@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { Icon } from "./icons";
 import { Input } from "./Input";
@@ -40,6 +40,7 @@ export function EditableCombo({
   const [draft, setDraft] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement>(null);
+  const listId = useId();
   const pasted = useRef(false);
   const commit = (text: string | null) => {
     setDraft(null);
@@ -74,6 +75,7 @@ export function EditableCombo({
         placeholder={placeholder}
         role="combobox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
         aria-autocomplete="none"
         aria-label={aria["aria-label"]}
         onChange={(e) => {
@@ -111,6 +113,7 @@ export function EditableCombo({
         className={styles.popup}
       >
         <SelectListbox
+          id={listId}
           value={value}
           options={options}
           aria-label={aria["aria-label"]}

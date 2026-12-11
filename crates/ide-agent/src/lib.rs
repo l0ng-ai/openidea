@@ -1558,7 +1558,7 @@ impl AgentManager {
     }
 
     /// The installs agent `id`'s Executable setting can choose (each with its `--version`,
-    /// so this spawns them) and the terminal sign-in command for the one it launches.
+    /// so this spawns them) and the executable used for sign-in.
     pub fn executables(&self, id: &str) -> IdeResult<AgentExecutables> {
         let spec = self
             .shared

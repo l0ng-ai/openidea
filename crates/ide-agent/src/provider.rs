@@ -303,16 +303,18 @@ impl ProviderSpec {
     }
 
     /// The installs Executable offers (`managed`: the copy OpenIDEA installed, whether or not
-    /// it is in use) and the terminal sign-in command for the install the agent launches.
+    /// it is in use) and the executable used for sign-in.
     pub(crate) fn executables(
         &self,
         managed: Option<PathBuf>,
         cwd: &Path,
         terminal_auth_args: Option<&[String]>,
     ) -> AgentExecutables {
-        let login_command = self.terminal_login_command(cwd, terminal_auth_args);
+        let login_program = self
+            .resolve_login(cwd, terminal_auth_args, true)
+            .map(|launch| launch.program.to_string_lossy().into_owned());
         let Some(builtin) = builtin_spec(self.base_id()) else {
-            return AgentExecutables { installs: vec![], login_command };
+            return AgentExecutables { installs: vec![], login_program };
         };
         // What an empty setting launches: the built-in command, through the managed install when there is one.
         let mut auto = self.clone();
@@ -344,22 +346,7 @@ impl ProviderSpec {
                 managed,
             })
             .collect();
-        AgentExecutables { installs, login_command }
-    }
-
-    /// The login hint's command with the program the agent launches and its environment, for
-    /// a terminal that has neither; `None` when the hint's own command already runs that.
-    fn terminal_login_command(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> Option<String> {
-        let launch = self.resolve_login(cwd, terminal_auth_args, true)?;
-        let bare = builtin_spec(self.base_id())
-            .and_then(|b| ide_core::process::find_executable(&b.command, &ide_core::tool_path::search_path()));
-        let same = bare.is_some_and(|b| {
-            dunce::canonicalize(&b).ok().zip(dunce::canonicalize(&launch.program).ok()).is_some_and(|(a, b)| a == b)
-        });
-        if same && launch.env.is_empty() {
-            return None;
-        }
-        Some(render_env_command(&launch, cfg!(windows)))
+        AgentExecutables { installs, login_program }
     }
 }
 
@@ -653,23 +640,6 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
         " in a terminal and sign in." => format!("Run `{command}` in a terminal and sign in."),
         _ => spec.login_hint.clone(),
     }
-}
-
-/// `launch` as one line for a shell: POSIX `NAME=value program args`, or PowerShell
-/// `$env:NAME='value'; & 'program' args`.
-fn render_env_command(launch: &LoginLaunch, windows: bool) -> String {
-    let command = render_shell_command(&launch.program, launch.args.iter().map(String::as_str), windows);
-    let mut line = String::new();
-    for (name, value) in &launch.env {
-        if windows {
-            line.push_str(&format!("$env:{name}='{}'; ", value.replace('\'', "''")));
-        } else if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_=./:@".contains(c)) {
-            line.push_str(&format!("{name}={value} "));
-        } else {
-            line.push_str(&format!("{name}='{}' ", value.replace('\'', "'\\''")));
-        }
-    }
-    line + &command
 }
 
 /// The directories a bare agent command is looked up in: the agent's own `PATH` (from its
@@ -1559,7 +1529,7 @@ mod tests {
     }
 
     #[test]
-    fn login_commands_quote_shell_metacharacters_and_keep_arguments() {
+    fn login_programs_quote_shell_metacharacters_and_keep_arguments() {
         let cursor = builtin_spec("cursor").unwrap();
         assert_eq!(
             render_login_hint(&cursor, Path::new("/agent's tools/$cli"), None, false),
@@ -1597,7 +1567,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_login_commands_quote_the_binary_and_each_argument() {
+    fn terminal_login_programs_quote_the_binary_and_each_argument() {
         for (windows, expected) in [
             (false, "'/agent'\\''s tools/$cli' auth login --account 'user name' 'a'\\''b' '$token' ''"),
             (true, "& '/agent''s tools/$cli' auth login --account 'user name' 'a''b' '$token' ''"),
@@ -2229,30 +2199,10 @@ github.com
                 (new_s.as_str(), Some("2.0.0"), false, false),
             ]
         );
-        let login = found.login_command.unwrap();
-        assert!(login.contains("CLAUDE_CONFIG_DIR='/home/me/.claude 4' "), "{login}");
-        assert!(login.ends_with(&format!("'{managed_s}'")), "{login}");
-    }
-
-    #[test]
-    fn terminal_commands_carry_the_environment_for_either_shell() {
-        let launch = LoginLaunch {
-            program: PathBuf::from("/opt/my tools/codex"),
-            args: vec!["login".into()],
-            env: BTreeMap::from([
-                ("CODEX_HOME".into(), "/home/me/.codex-work".into()),
-                ("NOTE".into(), "it's".into()),
-                ("GH_TOKEN".into(), String::new()),
-            ]),
-        };
-        assert_eq!(
-            render_env_command(&launch, false),
-            "CODEX_HOME=/home/me/.codex-work GH_TOKEN='' NOTE='it'\\''s' '/opt/my tools/codex' login"
-        );
-        assert_eq!(
-            render_env_command(&launch, true),
-            "$env:CODEX_HOME='/home/me/.codex-work'; $env:GH_TOKEN=''; $env:NOTE='it''s'; & '/opt/my tools/codex' login"
-        );
+        assert_eq!(found.login_program.as_deref(), Some(managed_s.as_str()));
+        let serialized = serde_json::to_string(&found).unwrap();
+        assert!(!serialized.contains("CLAUDE_CONFIG_DIR"));
+        assert!(!serialized.contains("/home/me/.claude 4"));
     }
 
     fn write_agent(dir: &Path, id: &str, text: &str) {

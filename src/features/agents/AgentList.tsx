@@ -1058,26 +1058,22 @@ function providerStatus(agent: AgentProvider): string {
   return agent.installed ? tx("Found on PATH") : tx("Not found on PATH");
 }
 
-/**
- * The installs agent's Executable can choose and its terminal sign-in command, probed again
- * (each install's `--version`) when its launch changes.
- */
+/** Reload the executable choices when the provider settings refresh. */
 function useExecutables(backend: CommandsBackend, agent: AgentProvider): AgentExecutables | null {
-  const [found, setFound] = useState<AgentExecutables | null>(null);
-  const load = backend.executables;
-  const launch = JSON.stringify([agent.program, agent.env]);
+  const [found, setFound] = useState<{ agent: AgentProvider; executables: AgentExecutables } | null>(null);
+  const load = agent.commandEditable || (agent.id !== "copilot" && agent.canSignIn) ? backend.executables : undefined;
   useEffect(() => {
     if (!load) return;
     let live = true;
     load(agent.id).then(
-      (next) => live && setFound(next),
+      (next) => live && setFound({ agent, executables: next }),
       () => {},
     );
     return () => {
       live = false;
     };
-  }, [load, agent.id, launch]);
-  return found;
+  }, [load, agent]);
+  return found?.agent === agent ? found.executables : null;
 }
 
 function executableDetail(install: AgentExecutable): string | undefined {
@@ -1234,8 +1230,12 @@ function ProviderSettings({
       verbatimDetail: true,
     })),
   ];
-  const loginCommand = executables?.loginCommand ?? undefined;
-  const commandSpan = agent.loginHint ? (loginCommand ?? /`([^`]+)`/.exec(agent.loginHint)?.[1] ?? null) : null;
+  const loginProgram = executables?.loginProgram;
+  const signInWithEnvironment = canSignInInIde && Object.keys(agent.env).length > 0;
+  const commandSpan =
+    !loginProgram && !signInWithEnvironment && agent.loginHint
+      ? (/`([^`]+)`/.exec(agent.loginHint)?.[1] ?? null)
+      : null;
   const defaultAccountLabel =
     activeCopilotStatus?.authenticated && activeCopilotStatus.login
       ? activeCopilotStatus.authType === "gh-cli"
@@ -1384,9 +1384,12 @@ function ProviderSettings({
                   <T>Sign In…</T>
                 </Button>
               )}
-              {agent.loginHint && (
+              {(agent.loginHint || loginProgram || signInWithEnvironment) && (
                 <p className={styles.signInHint}>
-                  <LoginHint text={agent.loginHint} command={loginCommand} />
+                  {loginProgram && tx`Sign-in executable: ${loginProgram}`}
+                  {loginProgram && signInWithEnvironment && " "}
+                  {signInWithEnvironment && <T>Sign in here to use the configured environment.</T>}
+                  {!loginProgram && !signInWithEnvironment && agent.loginHint && <LoginHint text={agent.loginHint} />}
                   {commandSpan && (
                     <IconButton
                       size="small"
@@ -1590,28 +1593,19 @@ const formatEnv = (env: Record<string, string>) =>
     .map(([k, v]) => `${k}=${v}`)
     .join("; ");
 
-/**
- * Login hints are plain text with optional backtick-delimited command spans; `command`
- * replaces the first span (the agent's own executable and environment).
- */
-function LoginHint({ text, command }: { text: string; command?: string }) {
+/** Login hints are plain text with optional backtick-delimited command spans. */
+function LoginHint({ text }: { text: string }) {
   const translate = useTxTemplate();
-  const translated = translate(text);
-  // One span, so a long command wraps within the sentence rather than onto its own row.
-  return (
-    <span>
-      {(command ? translated.replace(/`[^`]+`/, () => `\`${command}\``) : translated)
-        .split(/(`[^`]+`)/g)
-        .map((part, i) =>
-          i % 2 === 1 ? (
-            // oxlint-disable-next-line react/no-array-index-key -- code tokens can repeat; position is the identity
-            <code key={i}>{part.slice(1, -1)}</code>
-          ) : (
-            part
-          ),
-        )}
-    </span>
-  );
+  return translate(text)
+    .split(/(`[^`]+`)/g)
+    .map((part, i) =>
+      i % 2 === 1 ? (
+        // oxlint-disable-next-line react/no-array-index-key -- code tokens can repeat; position is the identity
+        <code key={i}>{part.slice(1, -1)}</code>
+      ) : (
+        part
+      ),
+    );
 }
 
 function ExternalLink({ url, label }: { url: string; label: string }) {
