@@ -9,7 +9,7 @@ import { createElement } from "react";
 import styles from "./format.module.css";
 import { indentUnit } from "@codemirror/language";
 import { isolateHistory } from "@codemirror/commands";
-import type { EditorState, Text, TransactionSpec } from "@codemirror/state";
+import { Facet, type EditorState, type Text, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { ExternalFormatter } from "@/bindings";
 import { call, commands, IpcError } from "@/platform/ipc";
@@ -48,6 +48,12 @@ export interface FormatResult {
 }
 
 const NOTHING: FormatResult = { applied: false, changes: 0, lines: 0 };
+
+/**
+ * The file an editable view without a document of its own shows (a merge result): Reformat
+ * Code formats the view's text as that file's, with its language, settings and formatter.
+ */
+export const formatAsFile = Facet.define<string, string | null>({ combine: (paths) => paths[0] ?? null });
 
 /** Lines of the new document touched by `changes` (given against `doc`), as IDEA counts "Formatted N lines". */
 export function formattedLines(doc: Text, changes: readonly { from: number; to: number; insert: string }[]): number {
@@ -166,7 +172,8 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   const guard = formatGuardOptions(settings);
   const view = "context" in target ? null : target;
   const doc = "context" in target ? target.context() : docOf(target);
-  const path = doc?.path;
+  const snapshot = view && !doc && !view.state.readOnly && !opts.safeFix ? view.state.facet(formatAsFile) : null;
+  const path = doc?.path ?? snapshot;
   if (!opts.safeFix && path && formatExcluded(path, project?.root ?? null, guard.doNotFormat)) {
     if (view && opts.explicit)
       showHint(view, "Formatting is turned off for this file (Code Style › Formatter › Do not format)");
@@ -183,9 +190,9 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
     const changes = contributedFormatChanges(stateBeforeSync, own, opts, guard);
     return applyFormatChanges(target, stateBeforeSync.doc, changes, opts);
   }
-  if (!doc || doc.readOnly) return NOTHING;
+  if (snapshot === null && (!doc || doc.readOnly)) return NOTHING;
   // The server formats the backend's copy: let pending keystrokes reach it first.
-  if (view) await whenSynced(view);
+  if (view && doc) await whenSynced(view);
   const state = view?.state ?? stateBeforeSync;
   const targets = targetRanges(state, opts);
   if (!targets.length) return NOTHING;
@@ -197,14 +204,17 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
       targets.map((target) => {
         const range = target && { start: offsetToPos(state.doc, target.from), end: offsetToPos(state.doc, target.to) };
         return lspRequest(() =>
-          opts.safeFix
-            ? commands.ruffFix(doc.doc)
-            : commands.lspFormat(doc.doc, range, { ...options, onSave: opts.onSave, tool: opts.tool }),
+          !doc
+            ? // The whole text, as the file it will be: only the edits in the selection are kept.
+              commands.lspFormatText(snapshot!, state.doc.toString(), { ...options, tool: opts.tool })
+            : opts.safeFix
+              ? commands.ruffFix(doc.doc)
+              : commands.lspFormat(doc.doc, range, { ...options, onSave: opts.onSave, tool: opts.tool }),
         );
       }),
     );
     for (const [i, target] of targets.entries())
-      formatted.push(...within(textEditsToChanges(state.doc, editsPerTarget[i]!), opts.ranges ? target : null));
+      formatted.push(...within(textEditsToChanges(state.doc, editsPerTarget[i]!), opts.ranges || !doc ? target : null));
   } catch (e) {
     const formatter =
       e instanceof IpcError && e.data?.type === "tool"
@@ -240,7 +250,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
             e.kind === "timedOut"
               ? tx(formatter.timedOut)
               : createElement("span", { className: styles.diagnostics }, e.message),
-          key: `${tool}-format-error:${doc.path}`,
+          key: `${tool}-format-error:${path}`,
           sticky: false,
         });
       }

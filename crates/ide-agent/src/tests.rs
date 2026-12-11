@@ -87,6 +87,8 @@ struct FakeAgent {
     aside: Arc<Mutex<Vec<(String, Value)>>>,
     /// How far a test let a scenario that waits for it go on.
     go: AtomicU32,
+    /// Answers `session/list` with these (and advertises it) when not empty.
+    listed: Vec<Value>,
 }
 
 impl FakeAgent {
@@ -335,10 +337,16 @@ impl Handler for FakeAgent {
                     return Ok(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
                         "_meta": {"steering": {"supported": true}}}));
                 }
-                Ok(
-                    json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load, "mcpCapabilities": { "http": self.mcp_http },
-                    "sessionCapabilities": {"fork": {}}, "_meta": {"openidea": {"rollback": true, "steer": true, "backgroundTasks": true}}}}),
-                )
+                let mut reply = json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load, "mcpCapabilities": { "http": self.mcp_http },
+                    "sessionCapabilities": {"fork": {}}, "_meta": {"openidea": {"rollback": true, "steer": true, "backgroundTasks": true}}}});
+                if !self.listed.is_empty() {
+                    reply["agentCapabilities"]["sessionCapabilities"]["list"] = json!({});
+                }
+                Ok(reply)
+            }
+            "session/list" if !self.listed.is_empty() => {
+                self.calls.lock().push(format!("session/list {}", params["cwd"].as_str().unwrap_or_default()));
+                Ok(json!({ "sessions": self.listed }))
             }
             "session/new" => {
                 if self.hold_session_new.load(Ordering::Acquire) {
@@ -8766,6 +8774,372 @@ async fn provider_handoff_waits_for_the_turn_and_seeds_only_the_new_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn create_batch_isolates_worktrees_copies_worktreeinclude_and_triggers_auto_judge() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write(".gitignore", ".env\n");
+    repo.write(".worktreeinclude", ".env\n");
+    repo.write("app.ts", "export const v = 1;\n");
+    repo.commit("init");
+    repo.write(".env", "API_SECRET=from-main-checkout\n");
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let created = mgr
+        .create_batch(NewAgentBatch {
+            project_root: None,
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            base: None,
+            targets: vec![
+                NewAgentBatchTarget {
+                    provider: "claude".into(),
+                    config: vec![AgentConfigChoice { id: "model".into(), value: "claude-opus-4-6".into() }],
+                    ..Default::default()
+                },
+                NewAgentBatchTarget {
+                    provider: "claude".into(),
+                    config: vec![AgentConfigChoice { id: "model".into(), value: "claude-opus-4-6".into() }],
+                    ..Default::default()
+                },
+                NewAgentBatchTarget { provider: "codex".into(), config: Vec::new(), ..Default::default() },
+            ],
+            judge: Some(NewAgentBatchTarget { provider: "claude".into(), config: Vec::new(), ..Default::default() }),
+            idle: false,
+        })
+        .await
+        .unwrap();
+
+    assert!(created.failures.is_empty());
+    assert_eq!(created.tasks.len(), 3);
+    let branches: BTreeSet<_> = created.tasks.iter().map(|t| t.branch.clone().unwrap()).collect();
+    assert_eq!(branches.len(), 3, "each parallel attempt receives a distinct worktree branch: {branches:?}");
+    let cwds: BTreeSet<_> = created.tasks.iter().map(|t| t.cwd.0.clone()).collect();
+    assert_eq!(cwds.len(), 3, "each parallel attempt receives its own worktree directory");
+
+    for (idx, t) in created.tasks.iter().enumerate() {
+        let batch = t.batch.as_deref().expect("batch metadata");
+        assert_eq!(batch.id, created.batch_id);
+        assert_eq!(batch.role, AgentBatchRole::Attempt);
+        assert_eq!(batch.index, idx as u32);
+        assert_eq!(batch.count, 3);
+        assert_eq!(
+            std::fs::read_to_string(t.cwd.0.join(".env")).unwrap(),
+            "API_SECRET=from-main-checkout\n",
+            ".worktreeinclude copies gitignored .env into each attempt worktree"
+        );
+    }
+    assert!(created.tasks[0].batch.as_deref().unwrap().label.as_deref().unwrap().ends_with("#1"));
+    assert!(created.tasks[1].batch.as_deref().unwrap().label.as_deref().unwrap().ends_with("#2"));
+
+    for t in &created.tasks {
+        wait_for(&mgr, &t.id, AgentStatus::Ready).await;
+    }
+
+    // Once all attempts settle to Ready, the pre-configured Judge task spawns automatically
+    // in its own isolated worktree, disables built-in MCP, and automatically rejects write/exec permissions.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let judge_id =
+        loop {
+            if let Some(j) = mgr.subscribe_as("test", Arc::new(|_| {})).into_iter().find(|t| {
+                t.batch.as_deref().is_some_and(|b| b.id == created.batch_id && b.role == AgentBatchRole::Judge)
+            }) {
+                break j.id;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "timed out waiting for auto-judge task");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+    wait_for(&mgr, &judge_id, AgentStatus::Ready).await;
+    let judge_task = mgr.task_snapshot(&judge_id).unwrap();
+    assert_eq!(judge_task.title, "Judge: again");
+    assert_eq!(judge_task.isolation, Isolation::Worktree);
+    assert_ne!(judge_task.cwd.0, dunce::canonicalize(&repo.dir).unwrap());
+    assert_eq!(judge_task.mcp_overrides.get(mcp::BUILTIN_MCP_NAME), Some(&false));
+    let judge_entries = mgr.entries(&judge_id, None).unwrap();
+    assert!(
+        judge_entries
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Permission { chosen: Some(c), .. } if c.contains("Denied"))),
+        "judge automatically denies permission requests: {judge_entries:?}"
+    );
+    assert!(
+        judge_entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "chose no")),
+        "agent received rejection for permission request: {judge_entries:?}"
+    );
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_batch_runs_local_attempts_in_the_checkout_and_survives_deleting_first_attempt() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("app.ts", "export const v = 1;\n");
+    repo.commit("init");
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+
+    // Local attempts share the checkout.
+    let local = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("compare in local"),
+            isolation: Isolation::Local,
+            targets: vec![
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "codex".into(), ..Default::default() },
+            ],
+            judge: Some(NewAgentBatchTarget { provider: "codex".into(), ..Default::default() }),
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .expect("multiple attempts run in the local checkout");
+    assert!(local.failures.is_empty(), "{:?}", local.failures);
+    assert_eq!(local.tasks.len(), 2);
+    for task in &local.tasks {
+        assert_eq!(task.isolation, Isolation::Local);
+        assert_eq!(dunce::canonicalize(&task.cwd.0).unwrap(), dunce::canonicalize(&repo.dir).unwrap());
+        assert!(task.branch.is_none());
+    }
+    for task in &local.tasks {
+        mgr.delete(&task.id, false, false).await.unwrap();
+    }
+
+    // Start 2 attempts where attempt 0 blocks on permission ("decide") and attempt 1 finishes ("again").
+    // Deleting attempt 0 must still trigger the configured Judge on the surviving attempt!
+    let created = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("decide"),
+            isolation: Isolation::Worktree,
+            targets: vec![
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "codex".into(), ..Default::default() },
+            ],
+            judge: Some(NewAgentBatchTarget { provider: "claude".into(), ..Default::default() }),
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (first, second) = (&created.tasks[0], &created.tasks[1]);
+    mgr.prompt(&second.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &second.id, AgentStatus::Ready).await;
+
+    // Delete the first attempt before it ever runs; the Judge must spawn now that all surviving attempts are Ready.
+    mgr.delete(&first.id, true, false).await.unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let judge_id =
+        loop {
+            if let Some(j) = mgr.subscribe_as("test", Arc::new(|_| {})).into_iter().find(|t| {
+                t.batch.as_deref().is_some_and(|b| b.id == created.batch_id && b.role == AgentBatchRole::Judge)
+            }) {
+                break j.id;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for auto-judge after deleting first attempt"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+    wait_for(&mgr, &judge_id, AgentStatus::Ready).await;
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unaccept_skips_unwritten_files_and_restores_exact_crlf_bytes() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("crlf.txt", "line1\nline2\n");
+    repo.write("already.txt", "base\n");
+    repo.commit("init");
+
+    // Local checkout holds CRLF bytes for `crlf.txt` (matching base via crlf_to_lf)
+    // and ALREADY holds `"same-as-attempt\n"` in `already.txt`!
+    std::fs::write(repo.dir.join("crlf.txt"), b"line1\r\nline2\r\n").unwrap();
+    std::fs::write(repo.dir.join("already.txt"), b"same-as-attempt\n").unwrap();
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let created = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("Test CRLF and unwritten files"),
+            isolation: Isolation::Worktree,
+            targets: vec![
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "codex".into(), ..Default::default() },
+            ],
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let attempt = &created.tasks[0];
+
+    std::fs::write(attempt.cwd.0.join("crlf.txt"), b"line1\nupdated\n").unwrap();
+    std::fs::write(attempt.cwd.0.join("already.txt"), b"same-as-attempt\n").unwrap();
+
+    let accepted = mgr.accept_changes(&attempt.id, None).await.unwrap();
+    assert!(accepted.skipped.is_empty());
+    assert_eq!(std::fs::read(repo.dir.join("crlf.txt")).unwrap(), b"line1\nupdated\n");
+    assert_eq!(std::fs::read(repo.dir.join("already.txt")).unwrap(), b"same-as-attempt\n");
+
+    let undone = mgr.unaccept_changes(&attempt.id).await.unwrap();
+    assert!(undone.skipped.is_empty());
+    // `crlf.txt` comes back with its exact pre-accept CRLF bytes, not LF from base!
+    assert_eq!(std::fs::read(repo.dir.join("crlf.txt")).unwrap(), b"line1\r\nline2\r\n");
+    // `already.txt` was never written by Accept, so unaccept leaves it untouched instead of resetting to `"base\n"`!
+    assert_eq!(std::fs::read(repo.dir.join("already.txt")).unwrap(), b"same-as-attempt\n");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn swap_and_unaccept_changes_switch_cleanly_between_worktree_attempts_and_preserve_user_edits() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("shared.txt", "base\n");
+    repo.write("remove_me.txt", "keep-at-base\n");
+    repo.commit("init");
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let created = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("Fix shared file"),
+            isolation: Isolation::Worktree,
+            targets: vec![
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "codex".into(), ..Default::default() },
+            ],
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (a, b) = (&created.tasks[0], &created.tasks[1]);
+
+    // Attempt A modifies shared.txt, adds sub/only_a.txt, and deletes remove_me.txt.
+    std::fs::write(a.cwd.0.join("shared.txt"), "from A\n").unwrap();
+    std::fs::create_dir_all(a.cwd.0.join("sub")).unwrap();
+    std::fs::write(a.cwd.0.join("sub/only_a.txt"), "added by A\n").unwrap();
+    std::fs::remove_file(a.cwd.0.join("remove_me.txt")).unwrap();
+
+    // Attempt B modifies shared.txt differently and adds only_b.txt.
+    std::fs::write(b.cwd.0.join("shared.txt"), "from B\n").unwrap();
+    std::fs::write(b.cwd.0.join("only_b.txt"), "added by B\n").unwrap();
+
+    let out_a = mgr.accept_changes(&a.id, None).await.unwrap();
+    assert!(out_a.skipped.is_empty());
+    assert!(mgr.task_snapshot(&a.id).unwrap().applied);
+    assert_eq!(std::fs::read_to_string(repo.dir.join("shared.txt")).unwrap(), "from A\n");
+    assert_eq!(std::fs::read_to_string(repo.dir.join("sub/only_a.txt")).unwrap(), "added by A\n");
+    assert!(!repo.dir.join("remove_me.txt").exists());
+
+    // Swapping from A to B restores remove_me.txt, deletes sub/only_a.txt (+ empty sub/), and applies B.
+    let swapped = mgr.swap_accepted_changes(&a.id, &b.id, None).await.unwrap();
+    assert!(swapped.skipped.is_empty());
+    assert!(!mgr.task_snapshot(&a.id).unwrap().applied);
+    assert!(mgr.task_snapshot(&b.id).unwrap().applied);
+    assert_eq!(std::fs::read_to_string(repo.dir.join("shared.txt")).unwrap(), "from B\n");
+    assert_eq!(std::fs::read_to_string(repo.dir.join("only_b.txt")).unwrap(), "added by B\n");
+    assert_eq!(std::fs::read_to_string(repo.dir.join("remove_me.txt")).unwrap(), "keep-at-base\n");
+    assert!(!repo.dir.join("sub").exists());
+
+    // Survives restart: applied ledger persists in TaskFile.
+    mgr.shutdown();
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    assert!(mgr.task_snapshot(&b.id).unwrap().applied);
+
+    // User edits shared.txt manually after accepting B; unaccept preserves shared.txt and removes only_b.txt.
+    std::fs::write(repo.dir.join("shared.txt"), "from B + user tweak\n").unwrap();
+    let undone = mgr.unaccept_changes(&b.id).await.unwrap();
+    assert_eq!(undone.accepted, vec!["only_b.txt".to_owned()]);
+    assert_eq!(undone.skipped.len(), 1);
+    assert_eq!(undone.skipped[0].path, "shared.txt");
+    assert!(!mgr.task_snapshot(&b.id).unwrap().applied);
+    assert!(!repo.dir.join("only_b.txt").exists());
+    assert_eq!(std::fs::read_to_string(repo.dir.join("shared.txt")).unwrap(), "from B + user tweak\n");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_batch_updates_attempts_and_judge_persists_and_restores_automatic_title() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("app.ts", "export const v = 1;\n");
+    repo.commit("init");
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let created = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("Original comparison prompt"),
+            isolation: Isolation::Local,
+            targets: vec![
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "codex".into(), ..Default::default() },
+            ],
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (a, b) = (&created.tasks[0], &created.tasks[1]);
+
+    // Unknown batch id returns NotFound.
+    let err = mgr.rename_batch("missing-batch", "Renamed").unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::NotFound);
+
+    // Spawn a judge before renaming so we verify both attempts and existing judges update together.
+    let judge = mgr
+        .judge_batch(&created.batch_id, Some(NewAgentBatchTarget { provider: "claude".into(), ..Default::default() }))
+        .await
+        .unwrap();
+    wait_for(&mgr, &judge.id, AgentStatus::Ready).await;
+    assert_eq!(mgr.task_snapshot(&judge.id).unwrap().title, "Judge: Original comparison prompt");
+
+    // Rename trims whitespace and updates every attempt and judge.
+    mgr.rename_batch(&created.batch_id, "  Rate limiter comparison  ").unwrap();
+    assert_eq!(mgr.task_snapshot(&a.id).unwrap().title, "Rate limiter comparison");
+    assert_eq!(mgr.task_snapshot(&b.id).unwrap().title, "Rate limiter comparison");
+    assert_eq!(mgr.task_snapshot(&judge.id).unwrap().title, "Judge: Rate limiter comparison");
+
+    // A second rename preserves the original auto_title so clearing still restores the first title.
+    mgr.rename_batch(&created.batch_id, "Observability plan").unwrap();
+    assert_eq!(mgr.task_snapshot(&a.id).unwrap().title, "Observability plan");
+    assert_eq!(mgr.task_snapshot(&b.id).unwrap().title, "Observability plan");
+    assert_eq!(mgr.task_snapshot(&judge.id).unwrap().title, "Judge: Observability plan");
+
+    // Provider session_info_update must not overwrite the renamed batch title.
+    mgr.task(&a.id)
+        .unwrap()
+        .on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Provider noise"}));
+    assert_eq!(mgr.task_snapshot(&a.id).unwrap().title, "Observability plan");
+
+    // Survives restart and applies to a new judge run afterwards.
+    mgr.shutdown();
+    let restored = manager(&repo.dir, agent.clone());
+    assert_eq!(restored.task_snapshot(&a.id).unwrap().title, "Observability plan");
+    assert_eq!(restored.task_snapshot(&b.id).unwrap().title, "Observability plan");
+    assert_eq!(restored.task_snapshot(&judge.id).unwrap().title, "Judge: Observability plan");
+
+    let judge2 = restored
+        .judge_batch(&created.batch_id, Some(NewAgentBatchTarget { provider: "codex".into(), ..Default::default() }))
+        .await
+        .unwrap();
+    wait_for(&restored, &judge2.id, AgentStatus::Ready).await;
+    assert_eq!(restored.task_snapshot(&judge2.id).unwrap().title, "Judge: Observability plan");
+
+    // Clearing the custom name restores the original automatic title across attempts and judges
+    // without allowing provider updates to drift individual attempts apart.
+    restored.rename_batch(&created.batch_id, "   ").unwrap();
+    assert_eq!(restored.task_snapshot(&a.id).unwrap().title, "Original comparison prompt");
+    assert_eq!(restored.task_snapshot(&b.id).unwrap().title, "Original comparison prompt");
+    assert_eq!(restored.task_snapshot(&judge.id).unwrap().title, "Judge: Original comparison prompt");
+    assert_eq!(restored.task_snapshot(&judge2.id).unwrap().title, "Judge: Original comparison prompt");
+
+    restored
+        .task(&a.id)
+        .unwrap()
+        .on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Drift title"}));
+    assert_eq!(restored.task_snapshot(&a.id).unwrap().title, "Original comparison prompt");
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sending_a_handoff_first_preserves_the_recipient_of_the_earlier_queued_message() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
@@ -9371,4 +9745,41 @@ async fn moving_a_working_member_ends_its_turn_before_its_commits_come_here() {
     let posts = mgr.swarm(&swarm).unwrap().posts;
     assert!(posts.iter().any(|p| p.text.starts_with("@api You now run on this computer")));
     assert_eq!(silent(&mgr), 1, "{posts:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_string_lossy().into_owned();
+    let agent = Arc::new(FakeAgent {
+        listed: vec![
+            json!({"sessionId": "p1", "cwd": root, "title": "Fix the lexer", "updatedAt": "2026-12-09T09:41:58.977Z"}),
+            json!({"sessionId": "p2", "cwd": tmp.path().join("sub").to_string_lossy()}),
+            json!({"sessionId": "p3", "cwd": "/elsewhere"}),
+        ],
+        ..Default::default()
+    });
+    let missing = tmp.path().join("missing-gemini");
+    provider::set_builtin_command(&tmp.path().join("agents"), None, "gemini", Some(&missing.to_string_lossy()))
+        .unwrap();
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.providers();
+    // Not installed: the agent is asked once this project has probed it.
+    assert!(mgr.listed_sessions().await.iter().all(|s| s.provider != "gemini"));
+    mgr.probe("gemini", false).await.unwrap();
+    let listed: Vec<_> = mgr.listed_sessions().await.into_iter().filter(|s| s.provider == "gemini").collect();
+    let shown: Vec<_> = listed.iter().map(|s| (s.session_id.as_str(), s.title.as_str(), s.forkable)).collect();
+    assert_eq!(shown, [("p1", "Fix the lexer", false), ("p2", "p2", false)]);
+    assert_eq!(listed[0].updated_ms, 1_796_809_318_977.0);
+    assert!(agent.calls.lock().contains(&format!("session/list {root}")));
+
+    let task = mgr.import_session("gemini", "p1").unwrap();
+    assert_eq!(task.title, "Fix the lexer");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !agent.calls.lock().iter().any(|c| c == "session/load") && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "importing loads the session");
+    assert!(mgr.listed_sessions().await.iter().all(|s| s.session_id != "p1"), "an imported session is not listed");
+    assert!(mgr.import_session("gemini", "p3").is_err());
 }

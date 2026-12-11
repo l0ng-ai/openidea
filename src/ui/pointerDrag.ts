@@ -126,11 +126,12 @@ const DRAG_THRESHOLD = 4;
  * editable text the pointer passes over even when the press selected nothing
  * (#3334), so every pointer-driven drag, built on `startPointerDrag` or not, uses this.
  */
-export function beginDrag(): () => void {
+export function beginDrag(cursor: "grabbing" | "default" = "grabbing"): () => void {
   window.getSelection()?.removeAllRanges();
   const html = document.documentElement;
   html.classList.add(styles.dragging!);
-  return () => html.classList.remove(styles.dragging!);
+  if (cursor === "default") html.classList.add(styles.defaultCursor!);
+  return () => html.classList.remove(styles.dragging!, styles.defaultCursor!);
 }
 
 /** Settings › Appearance › "Drag-and-drop with Alt pressed only" for tabs and stripe buttons. */

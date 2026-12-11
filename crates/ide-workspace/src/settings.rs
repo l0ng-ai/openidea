@@ -965,6 +965,17 @@ mod tests {
     }
 
     #[test]
+    fn swarm_member_efforts_can_be_saved_and_cleared() {
+        let cfg = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(cfg.path(), None);
+        let key = "agents.swarm.memberEfforts";
+        store.set(SettingsScope::Global, key, json!({"codex": "high"})).unwrap();
+        assert_eq!(store.reload().agents.swarm.member_efforts["codex"], "high");
+        store.set(SettingsScope::Global, key, json!({})).unwrap();
+        assert!(store.reload().agents.swarm.member_efforts.is_empty());
+    }
+
+    #[test]
     fn mcp_registry_url_can_be_saved_and_cleared() {
         let cfg = tempfile::tempdir().unwrap();
         let store = SettingsStore::load(cfg.path(), None);

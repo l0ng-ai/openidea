@@ -197,6 +197,19 @@ describe("multi-root Git log", () => {
     off();
   });
 
+  it("loads a log shown before any repository existed once one appears, and leaves an unseen log alone", async () => {
+    const off = installGitLog();
+    useVcs.setState({ roots: ["/project/front"] });
+    expect(log).not.toHaveBeenCalled();
+    useVcs.setState({ roots: [] });
+    await reloadLog();
+    expect(useGitLog.getState()).toMatchObject({ commits: [], done: true });
+    log.mockResolvedValue({ status: "ok", data: [commit("first")] });
+    useVcs.setState({ roots: ["/project/front"] });
+    await vi.waitFor(() => expect(useGitLog.getState().commits.map((c) => c.id)).toEqual(["first"]));
+    off();
+  });
+
   it("shows a submodule folder's own history, not the folder's history in the enclosing repository", () => {
     useVcs.setState({ roots: ["/r", "/r/libs/core"] });
     openLogTab("history", "/r/libs/core");

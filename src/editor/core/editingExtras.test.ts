@@ -6,6 +6,7 @@ import type { OutlineItem } from "@/platform/ipc";
 import {
   copyReferenceToClipboard,
   declaredName,
+  propertiesKey,
   pythonModulePath,
   qualifiedReference,
   referenceOffset,
@@ -156,6 +157,23 @@ describe("copy reference", () => {
       qualifiedReference({ ...php, text: "<?php\nnamespace App { function helper() {} }", chain: ["helper"] }),
     ).toBe("\\App\\helper");
     expect(qualifiedReference({ ...php, text: "<?php\nclass Plain {}", chain: ["Plain", "run"] })).toBe("\\Plain::run");
+  });
+
+  it("copies a configuration key in YAML and .properties, as IDEA does (#9286)", () => {
+    expect(
+      qualifiedReference({
+        ...base,
+        language: "yaml",
+        path: "/p/application.yml",
+        text: "",
+        chain: ["server", "port"],
+      }),
+    ).toBe("server.port");
+    expect(propertiesKey("task.pool.corePoolSize=8")).toBe("task.pool.corePoolSize");
+    expect(propertiesKey("  server.port : 8001")).toBe("server.port");
+    expect(propertiesKey("spring.application.name demo")).toBe("spring.application.name");
+    expect(propertiesKey("key\\ with\\:colon=1")).toBe("key with:colon");
+    for (const line of ["", "   ", "# server.port=1", "! note"]) expect(propertiesKey(line)).toBeNull();
   });
 
   it("falls back to path:line", () => {

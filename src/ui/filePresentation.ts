@@ -113,6 +113,29 @@ function mount(path: string) {
   };
 }
 
+const JAVA_KINDS: Record<NonNullable<JvmPresentation["kind"]>, IconName> = {
+  class: "class",
+  abstractClass: "class-abstract",
+  interface: "interface",
+  enum: "enum",
+  record: "record",
+  annotation: "annotation",
+  exception: "exception",
+  object: "kotlin-object",
+};
+
+/** Kotlin has no record or exception icon: IDEA draws those declarations as plain classes. */
+const KOTLIN_KINDS: Record<NonNullable<JvmPresentation["kind"]>, IconName> = {
+  class: "kotlin-class",
+  abstractClass: "kotlin-class-abstract",
+  interface: "kotlin-interface",
+  enum: "kotlin-enum",
+  record: "kotlin-class",
+  annotation: "kotlin-annotation",
+  exception: "kotlin-class",
+  object: "kotlin-object",
+};
+
 /** The code element icon of a Java/Kotlin file, or null when it has none (no declaration, not loaded yet). */
 function codeIcon(
   path: string,
@@ -125,16 +148,7 @@ function codeIcon(
   const role = root ? rootFor(roots, relativePath(root, path))?.kind : null;
   if (info.springBoot) return "spring-boot";
   if (/(Tests?|[a-z\d]IT)\.(java|kt)$/.test(name) || role === "test") return "jvm-test";
-  const kind: Record<NonNullable<JvmPresentation["kind"]>, IconName> = {
-    class: "class",
-    abstractClass: "class-abstract",
-    interface: "interface",
-    enum: "enum",
-    record: "record",
-    annotation: "annotation",
-    exception: "exception",
-    object: "kotlin-object",
-  };
+  const kind: Record<NonNullable<JvmPresentation["kind"]>, IconName> = /\.kt$/.test(name) ? KOTLIN_KINDS : JAVA_KINDS;
   return kind[info.kind];
 }
 

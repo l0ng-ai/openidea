@@ -72,6 +72,10 @@ API плагинов пока доступен в предварительной
 ## Сообщество
 
 - [Discord](https://discord.gg/AsZqMgxZm): вопросы, обратная связь и новости о релизах.
+- Группа QQ (номер `959996167`): отсканируйте QR-код, чтобы присоединиться.
+
+  <img src=".github/assets/qq-group-qr.png" alt="QR-код группы OpenIDEA в QQ" width="200">
+
 - Группа WeChat: отсканируйте QR-код, чтобы присоединиться.
 
   <img src=".github/assets/wechat-group-6.png" alt="QR-код группы WeChat" width="200">

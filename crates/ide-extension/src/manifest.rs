@@ -189,6 +189,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "watched-files-changed",
     "project-tree-expanded",
     "build-synced",
+    "java-classes-redefined",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -492,7 +493,8 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if kind == "build-synced") {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))
+            {
                 self.needs_api(&format!("`{event}`"), 23)?;
             }
             if !seen.insert(event) {
@@ -1172,6 +1174,21 @@ mod net_ask_api_tests {
         for engine in ["^1.22", "^1.23"] {
             let manifest = format!(
                 "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:build-synced\"]\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.23" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.23"), "{engine}");
+            }
+        }
+    }
+
+    #[test]
+    fn java_classes_redefined_event_requires_api_1_23() {
+        for engine in ["^1.22", "^1.23"] {
+            let manifest = format!(
+                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:java-classes-redefined\"]\n"
             );
             let parsed = Manifest::parse(&manifest);
             if engine == "^1.23" {

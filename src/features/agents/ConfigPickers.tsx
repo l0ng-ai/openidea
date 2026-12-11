@@ -10,13 +10,10 @@ import { useTx } from "@/platform/i18n";
 import { Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
-import { useAgentSettings } from "@/platform/agentSettings";
 import {
   isContextOption,
   isUncategorizedBooleanOption,
-  limitParts,
   mainOptions,
-  meterTone,
   modelConfigOptions,
   modeIcon,
 } from "./composerModel";
@@ -257,8 +254,6 @@ interface ConfigPickerProps {
   config: readonly AgentConfigOption[];
   /** Chosen values that override `current`, by option id. */
   values?: Record<string, string>;
-  /** Provider id, used to surface its subscription usage limits inside the model popup. */
-  provider?: string;
   onChange: ChangeOption;
   modelRefresh?: ModelRefresh;
 }
@@ -280,11 +275,13 @@ function composerOptions(config: readonly AgentConfigOption[], draft = false) {
 
 /** On phones the composer presents its provider and settings together. */
 export function ComposerConfigPickers({
+  provider,
   agentName,
   agentPicker,
   extraControls,
   ...props
 }: ConfigPickerProps & {
+  provider?: string;
   agentName: string;
   agentPicker: (phone: boolean) => ReactNode;
   extraControls?: (phone: boolean) => ReactNode;
@@ -295,12 +292,13 @@ export function ComposerConfigPickers({
       <>
         {agentPicker(false)}
         {extraControls?.(false)}
-        <ConfigPickers key={props.provider} {...props} />
+        <ConfigPickers key={provider} {...props} />
       </>
     );
   return (
     <PhoneConfigPickers
       {...props}
+      provider={provider}
       agentName={agentName}
       agentPicker={agentPicker(true)}
       extraControls={extraControls?.(true)}
@@ -317,7 +315,7 @@ function PhoneConfigPickers({
   agentName,
   agentPicker,
   extraControls,
-}: ConfigPickerProps & { agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
+}: ConfigPickerProps & { provider?: string; agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
   const tx = useTx();
   const [page, setPage] = useState<"settings" | "access" | null>(null);
   const options = composerOptions(config, modelRefresh?.draft).map((o) => ({
@@ -391,7 +389,6 @@ function PhoneConfigPickers({
                   <ModelPicker
                     model={o}
                     modelValue={o.current}
-                    provider={provider}
                     settings={[]}
                     onChange={onChange}
                     modelRefresh={modelRefresh}
@@ -417,7 +414,7 @@ function PhoneConfigPickers({
   );
 }
 
-export function ConfigPickers({ config, values, provider, onChange, modelRefresh }: ConfigPickerProps) {
+export function ConfigPickers({ config, values, onChange, modelRefresh }: ConfigPickerProps) {
   const tx = useTx();
   const [open, setOpen] = useState(false);
   const [overflow, setOverflow] = useState<OverflowLayout>({ compactDetail: false, collapsedCount: 0 });
@@ -540,7 +537,6 @@ export function ConfigPickers({ config, values, provider, onChange, modelRefresh
               <ModelPicker
                 model={o}
                 modelValue={valueOf(o)}
-                provider={provider}
                 settings={(tuckedEffort ? [tuckedEffort, ...modelConfigs] : modelConfigs)
                   .filter((opt) => opt.values.length > 0)
                   .map((opt) => ({ ...opt, current: valueOf(opt) }))}
@@ -698,14 +694,12 @@ function settingsSummary(options: AgentConfigOption[], tx: ReturnType<typeof use
 function ModelPicker({
   model,
   modelValue,
-  provider,
   settings,
   onChange,
   modelRefresh,
 }: {
   model: AgentConfigOption;
   modelValue: string | null;
-  provider?: string;
   settings: AgentConfigOption[];
   onChange: ChangeOption;
   modelRefresh?: ModelRefresh;
@@ -831,7 +825,6 @@ function ModelPicker({
                 {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
               </p>
             )}
-            {provider && <ModelLimitsFooter provider={provider} />}
             {modelRefresh && <ModelRefreshFooter key={modelRefresh.retryAtMs} {...modelRefresh} />}
           </>
         )}
@@ -901,43 +894,6 @@ function LoadingSettingsChip() {
     <span className={clsx(styles.chip, styles.chipLoading)} title={tx("Loading model settings…")}>
       <Spinner size={12} label={tx("Loading model settings…")} />
     </span>
-  );
-}
-
-function ModelLimitsFooter({ provider }: { provider: string }) {
-  const tx = useTx();
-  const { showUsageLimits } = useAgentSettings();
-  const limits = useAgents((s) => s.limits.get(provider));
-  const [now] = useState(Date.now);
-  if (!showUsageLimits || !limits?.length) return null;
-  const items = limits.map((limit) => ({ window: limit.window, ...limitParts(limit, now) }));
-  return (
-    <div className={styles.modelLimitsFooter} role="group" aria-label={tx("Usage limits")}>
-      {items.map((item) => {
-        const tone = meterTone(item.percent);
-        return (
-          <div key={item.window} className={styles.modelLimitRow} data-tone={tone}>
-            <div className={styles.modelLimitMeta}>
-              <span className={styles.modelLimitName}>{item.name}</span>
-              <span className={styles.modelLimitRight}>
-                {item.resetIn && <span className={styles.modelLimitReset}>{item.resetIn}</span>}
-                <span className={styles.modelLimitPercent}>{item.percent}%</span>
-              </span>
-            </div>
-            <div className={styles.modelLimitTrack} aria-hidden="true">
-              <span
-                className={clsx(
-                  styles.modelLimitFill,
-                  tone === "danger" && styles.modelLimitDanger,
-                  tone === "warning" && styles.modelLimitWarning,
-                )}
-                style={{ width: `${Math.min(100, Math.max(0, item.percent))}%` }}
-              />
-            </div>
-          </div>
-        );
-      })}
-    </div>
   );
 }
 

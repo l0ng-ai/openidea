@@ -1819,7 +1819,7 @@ impl Tools {
                 .iter()
                 .map(|(spec, method, current)| {
                     scope.spawn(move || match self.for_method(*method).latest_version(*method, cancel) {
-                        Ok(Some(latest)) if latest != *current => {
+                        Ok(Some(latest)) if ide_core::updates::is_newer(&latest, current) => {
                             Some(ToolUpdate { name: spec.name.into(), current: current.clone(), latest })
                         }
                         Ok(_) => None,
@@ -1985,7 +1985,7 @@ impl Tools {
 /// A mirror may only deliver bytes that can be checked: when neither the release nor its
 /// checksum file gives a hash, an archive from a mirror is discarded and the official host is
 /// tried, because a third party must not be the only word on what gets installed.
-fn fetch_verified(
+pub fn fetch_verified(
     downloads: &ToolDownloadSettings,
     http: &Http,
     dl: &sources::Download,
