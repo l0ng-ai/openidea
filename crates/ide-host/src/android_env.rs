@@ -57,12 +57,35 @@ fn scripts_name_android_plugin(root: &Path) -> bool {
 
 /// Folders of the Gradle paths a settings script names (`":feature:app"` → `feature/app`).
 fn included_dirs(settings: &str) -> impl Iterator<Item = PathBuf> + '_ {
-    settings.split(['"', '\'']).skip(1).step_by(2).filter_map(|literal| {
+    string_literals(settings).into_iter().filter_map(|literal| {
         let parts: Vec<&str> = literal.strip_prefix(':').unwrap_or(literal).split(':').collect();
         let valid = |p: &&str| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
         (literal.contains(':') && parts.iter().all(valid) && !parts.iter().any(|p| *p == ".." || *p == "."))
             .then(|| parts.iter().collect())
     })
+}
+
+/// The `"…"` / `'…'` literals of a Gradle script, each closed by its own quote; `//` and `/* */`
+/// comments (whose apostrophes open nothing) are skipped.
+fn string_literals(script: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = script;
+    while let Some(i) = rest.find(['"', '\'', '/']) {
+        let tail = &rest[i..];
+        if let Some(comment) = tail.strip_prefix("//") {
+            rest = comment.find('\n').map_or("", |end| &comment[end..]);
+        } else if let Some(comment) = tail.strip_prefix("/*") {
+            rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
+        } else if tail.starts_with('/') {
+            rest = &tail[1..];
+        } else {
+            let quote = &tail[..1];
+            let Some(end) = tail[1..].find(quote) else { break };
+            out.push(&tail[1..1 + end]);
+            rest = &tail[end + 2..];
+        }
+    }
+    out
 }
 
 /// [`ANDROID_PLUGIN_NAMES`] and the accessors (`plugins.mobile.app`) of the project's version
@@ -366,6 +389,12 @@ mod tests {
         std::fs::write(&module, "plugins { alias(libs.plugins.jvm) }").unwrap();
         assert!(!is_android(&root, &cache, &Settings::default()), "a catalog alias of another plugin");
         assert_eq!(included_dirs(r#"include(":a:b", "c", ":../x")"#).collect::<Vec<_>>(), [PathBuf::from("a/b")]);
+        // An apostrophe in a comment opens no literal; each literal closes on its own quote.
+        let commented = "// don't edit\n/* it's */ include(\":feature:app\", ':lib:x')\ninclude \"it's:odd\"";
+        assert_eq!(
+            included_dirs(commented).collect::<Vec<_>>(),
+            [PathBuf::from("feature/app"), PathBuf::from("lib/x")]
+        );
     }
 
     #[test]

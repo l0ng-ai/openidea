@@ -147,18 +147,19 @@ pub fn missing_packages(sdk: &Path, platforms: &[String]) -> Vec<String> {
     out
 }
 
-/// `arg` as one shell word: as is when only safe characters, else in double quotes (with POSIX
-/// shells' `\\ $ ` "` escaped; a Windows path holds none of them).
+/// `arg` as one shell word: as is when only safe characters, else quoted literally for the
+/// shell a terminal runs: PowerShell's single quotes on Windows (`'` doubled, no `$` expansion),
+/// else POSIX double quotes with `\\ $ ` "` escaped.
 fn quote(arg: &str) -> String {
     let safe = |c: char| c.is_ascii_alphanumeric() || "_-./:=+@,%".contains(c);
     if !arg.is_empty() && arg.chars().all(safe) {
         return arg.to_owned();
     }
-    let escaped: String = if cfg!(windows) {
-        arg.to_owned()
-    } else {
-        arg.chars().flat_map(|c| ("\\$`\"".contains(c).then_some('\\')).into_iter().chain([c])).collect()
-    };
+    if cfg!(windows) {
+        return format!("'{}'", arg.replace('\'', "''"));
+    }
+    let escaped: String =
+        arg.chars().flat_map(|c| ("\\$`\"".contains(c).then_some('\\')).into_iter().chain([c])).collect();
     format!("\"{escaped}\"")
 }
 
@@ -168,7 +169,7 @@ pub fn sdkmanager_command(sdk: &Path, packages: &[String]) -> String {
     let program = if bin.is_file() { bin.to_string_lossy().into_owned() } else { "sdkmanager".to_owned() };
     let mut cmd = quote(&program);
     // Windows terminals default to PowerShell, which runs a quoted program only after `&`.
-    if cfg!(windows) && cmd.starts_with('"') {
+    if cfg!(windows) && cmd.starts_with('\'') {
         cmd.insert_str(0, "& ");
     }
     if !bin.is_file() {
@@ -443,27 +444,36 @@ mod tests {
         std::fs::write(sdk.join("platforms/android-36/android.jar"), "").unwrap();
         assert_eq!(missing_packages(&sdk, &platforms), ["platforms;android-35"]);
         let cmd = sdkmanager_command(&sdk, &["platforms;android-35".to_owned()]);
-        assert_eq!(cmd, format!("sdkmanager --sdk_root=\"{}\" \"platforms;android-35\"", sdk.display()));
+        let q = if cfg!(windows) { '\'' } else { '"' };
+        assert_eq!(cmd, format!("sdkmanager --sdk_root={q}{}{q} {q}platforms;android-35{q}", sdk.display()));
         let bin = sdk.join("cmdline-tools/latest/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let name = if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" };
         std::fs::write(bin.join(name), "").unwrap();
         let cmd = sdkmanager_command(&sdk, &["platform-tools".to_owned()]);
         let call = if cfg!(windows) { "& " } else { "" };
-        assert_eq!(cmd, format!("{call}\"{}\" platform-tools", bin.join(name).display()), "PowerShell's call operator");
+        assert_eq!(
+            cmd,
+            format!("{call}{q}{}{q} platform-tools", bin.join(name).display()),
+            "PowerShell's call operator"
+        );
     }
 
     #[test]
     fn install_command_quotes_shell_metacharacters() {
+        let q = if cfg!(windows) { '\'' } else { '"' };
         assert_eq!(quote("platform-tools"), "platform-tools");
-        assert_eq!(quote("/tmp/android-sdk(backup)"), "\"/tmp/android-sdk(backup)\"");
-        assert_eq!(quote("platforms;android-36"), "\"platforms;android-36\"");
-        assert_eq!(quote("a&b|c"), "\"a&b|c\"");
-        if !cfg!(windows) {
+        assert_eq!(quote("/tmp/android-sdk(backup)"), format!("{q}/tmp/android-sdk(backup){q}"));
+        assert_eq!(quote("platforms;android-36"), format!("{q}platforms;android-36{q}"));
+        assert_eq!(quote("a&b|c"), format!("{q}a&b|c{q}"));
+        if cfg!(windows) {
+            // PowerShell expands nothing in single quotes; an apostrophe doubles.
+            assert_eq!(quote(r"C:\dev$dev\it's sdk"), r"'C:\dev$dev\it''s sdk'");
+        } else {
             assert_eq!(quote("/sdk/$HOME`x`\\\""), "\"/sdk/\\$HOME\\`x\\`\\\\\\\"\"");
         }
         let cmd = sdkmanager_command(Path::new("/tmp/android-sdk(backup)"), &["platform-tools".to_owned()]);
-        assert_eq!(cmd, "sdkmanager --sdk_root=\"/tmp/android-sdk(backup)\" platform-tools");
+        assert_eq!(cmd, format!("sdkmanager --sdk_root={q}/tmp/android-sdk(backup){q} platform-tools"));
     }
 
     #[test]
