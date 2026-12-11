@@ -101,6 +101,49 @@ fn handler_files_must_stay_in_the_project() {
 }
 
 #[tokio::test]
+async fn unsaved_buffer_resolves_handler_files_from_the_project_root() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let _ = s.read(&mut buf).await.unwrap();
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("ok.js"), "client.global.set('from', 'root');").unwrap();
+    let text = format!("GET http://{addr}/\n\n> ok.js\n");
+    let input = RunInput { text: &text, index: 0, file: None, root: Some(&root), env: None };
+    let cancel = CancellationToken::new();
+    let (exchange, delta) =
+        tokio::time::timeout(Duration::from_secs(5), ide_http::run(input, &HashMap::new(), &cancel))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(exchange.script.and_then(|s| s.error), None);
+    assert_eq!(delta.set.get("from").map(String::as_str), Some("root"));
+
+    let outside = tmp.path().join("evil.js");
+    std::fs::write(&outside, "client.log('x');").unwrap();
+    let prepare = |handler: &str, root: Option<&std::path::Path>| {
+        let text = format!("GET http://localhost/\n\n> {handler}\n");
+        let input = RunInput { text: &text, index: 0, file: None, root, env: None };
+        ide_http::prepare_run(&input, &HashMap::new()).map(|_| ())
+    };
+    assert!(prepare("../evil.js", Some(&root)).is_err());
+    assert!(prepare(outside.to_str().unwrap(), Some(&root)).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, root.join("link.js")).unwrap();
+        assert!(prepare("link.js", Some(&root)).is_err());
+    }
+    // With neither a file nor a project there is no boundary to check against.
+    assert!(prepare(root.join("ok.js").to_str().unwrap(), None).is_err());
+}
+
+#[tokio::test]
 async fn overlapping_requests_keep_each_others_globals() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
