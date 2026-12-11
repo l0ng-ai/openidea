@@ -5951,6 +5951,10 @@ export type AppearanceSettings_Deserialize = {
 	/**  View › Appearance › Toolbar; hidden leaves IDEA's compact window header. */
 	showMainToolbar?: boolean,
 	showStatusBar?: boolean,
+	/**  The tab bar switching between open project windows; off hides it in every window. */
+	showProjectTabs?: boolean,
+	/**  The project window switcher in the left sidebar; opt-in, so it starts off. */
+	showProjectWindowRail?: boolean,
 	/**
 	 *  View › Appearance › Navigation Bar: the file path breadcrumbs, shown in
 	 *  the status bar by default, above the editor, or not at all.
@@ -6032,6 +6036,10 @@ export type AppearanceSettings_Serialize = {
 	/**  View › Appearance › Toolbar; hidden leaves IDEA's compact window header. */
 	showMainToolbar: boolean,
 	showStatusBar: boolean,
+	/**  The tab bar switching between open project windows; off hides it in every window. */
+	showProjectTabs: boolean,
+	/**  The project window switcher in the left sidebar; opt-in, so it starts off. */
+	showProjectWindowRail: boolean,
 	/**
 	 *  View › Appearance › Navigation Bar: the file path breadcrumbs, shown in
 	 *  the status bar by default, above the editor, or not at all.
