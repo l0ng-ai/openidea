@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 
 /// Wall-clock budget of one handler, tests included.
 const HANDLER_BUDGET: Duration = Duration::from_millis(500);
+/// Heap and stack limits of one handler's runtime.
+const HANDLER_MEMORY: usize = 64 << 20;
+const HANDLER_STACK: usize = 1 << 20;
 
 /// Outcome of one `client.test(name, fn)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -127,6 +130,9 @@ fn eval_handler(
     use rquickjs::{Context, Runtime};
 
     let runtime = Runtime::new().map_err(|e| format!("javascript runtime: {e}"))?;
+    // A handler that allocates without bound fails with an out-of-memory error instead.
+    runtime.set_memory_limit(HANDLER_MEMORY);
+    runtime.set_max_stack_size(HANDLER_STACK);
     // Handlers run on the request's thread: a `while (true) {}` must not hang it.
     let deadline = Instant::now() + HANDLER_BUDGET;
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -405,6 +411,34 @@ mod tests {
                 .unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
         assert_eq!(result.error.as_deref(), Some("handler timed out"));
+    }
+
+    #[test]
+    fn unbounded_allocation_fails_instead_of_growing() {
+        let mut globals = HashMap::new();
+        let response = json_response("{}");
+        let result = run_handlers(
+            &[ResponseHandler::Inline("var a = []; while (true) a.push(new Array(1 << 16).fill(1));".into())],
+            Some(&response),
+            &mut globals,
+            None,
+        )
+        .unwrap();
+        assert!(result.error.is_some());
+    }
+
+    #[test]
+    fn unbounded_recursion_fails() {
+        let mut globals = HashMap::new();
+        let response = json_response("{}");
+        let result = run_handlers(
+            &[ResponseHandler::Inline("function f() { f(); } f();".into())],
+            Some(&response),
+            &mut globals,
+            None,
+        )
+        .unwrap();
+        assert!(result.error.is_some());
     }
 
     #[test]

@@ -13446,5 +13446,6 @@
   "{failedQueries} statement failed.": "{failedQueries} 条语句失败。",
   "{failedQueries} statements failed.": "{failedQueries} 条语句失败。",
   "Project changed": "项目已切换",
-  "Select two or three files to compare": "选择两个或三个要比较的文件"
+  "Select two or three files to compare": "选择两个或三个要比较的文件",
+  "Tests ({passed}/{total})": "测试 ({passed}/{total})"
 }
