@@ -107,6 +107,13 @@ describe("csvFieldRange", () => {
     expect(field(3, 2)).toEqual({ text: "", missing: 2 });
     expect(field(4, 0)).toBeNull();
   });
+  it.each(["\n", "\r\n"])("edits the first field after blank lines with %j line endings", (eol) => {
+    const source = ["id,name", "1,A", "", "", "2,B", ""].join(eol);
+    const range = csvFieldRange(source, ",", 2, 0)!;
+    expect(applyCsvChange(source, { ...range, insert: "20" })).toBe(["id,name", "1,A", "", "", "20,B", ""].join(eol));
+    expect(csvFieldRange(source, ",", 3, 0)).toBeNull();
+  });
+
   it("quotes a value only when it needs to", () => {
     expect(csvField("plain", ",")).toBe("plain");
     expect(csvField("a,b", ",")).toBe('"a,b"');
