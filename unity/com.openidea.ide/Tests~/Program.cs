@@ -21,9 +21,12 @@ static class Program
 
 	static int Main()
 	{
+		// A home without VS Code, so the developer's own extensions never leak into the output.
+		Environment.SetEnvironmentVariable("HOME", Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "openidea-unity-" + Guid.NewGuid().ToString("N"))).FullName);
 		Run(nameof(GeneratesTheFixtureProjects), GeneratesTheFixtureProjects);
 		Run(nameof(UpdatesOnlyTheAffectedProjectWhenAScriptIsAdded), UpdatesOnlyTheAffectedProjectWhenAScriptIsAdded);
 		Run(nameof(ListsUnityAnalyzersAndSourceGenerators), ListsUnityAnalyzersAndSourceGenerators);
+		Run(nameof(ListsTheVsCodeUnityExtensionsAnalyzers), ListsTheVsCodeUnityExtensionsAnalyzers);
 		Run(nameof(LeavesPackageScriptsOutUnlessTheirKindIsTicked), LeavesPackageScriptsOutUnlessTheirKindIsTicked);
 		Run(nameof(RegistersAndRecognizesInstallations), RegistersAndRecognizesInstallations);
 		Run(nameof(BuildsTheApplicationArguments), BuildsTheApplicationArguments);
@@ -60,15 +63,15 @@ static class Program
 		var root = Path.Combine(Path.GetTempPath(), "openidea-unity-" + Guid.NewGuid().ToString("N"), "unity-app");
 		Directory.CreateDirectory(Path.Combine(root, "Assets"));
 		Application.dataPath = Path.Combine(root, "Assets");
-		options = options ?? new ScriptCompilerOptions();
-
 		string Managed(string path) => Path.Combine(root, "UnityStubs", "Managed", path);
+		options = options ?? new ScriptCompilerOptions { RoslynAnalyzerDllPaths = new[] { Managed("Analyzers/Microsoft.Unity.Analyzers.dll") } };
+
 		var engine = new[] { Managed("NetStandard/netstandard.dll"), Managed("UnityEngine/UnityEngine.CoreModule.dll") };
 		Assembly Make(string name, string[] sources, Assembly[] references, string[] compiled) =>
 			new Assembly(name, "Library/ScriptAssemblies/" + name + ".dll", sources, Defines, references, compiled, AssemblyFlags.None, options, "");
 
 		var core = Make("Game.Core", new[] { "Assets/Core/Health.cs" }, new Assembly[0], engine);
-		var game = Make("Assembly-CSharp", new[] { "Assets/Scripts/PlayerController.cs" }, new[] { core }, engine);
+		var game = Make("Assembly-CSharp", new[] { "Assets/Scripts/PlayerController.cs", "Assets/Scripts/Spawner.cs" }, new[] { core }, engine);
 		var editor = Make("Assembly-CSharp-Editor", new[] { "Assets/Editor/PlayerControllerEditor.cs" }, new[] { game, core },
 			engine.Append(Managed("UnityEditor/UnityEditor.CoreModule.dll")).ToArray());
 		CompilationPipeline.Editor = new[] { game, editor, core };
@@ -79,8 +82,12 @@ static class Program
 
 	static IGenerator NewGenerator() => new SdkStyleProjectGeneration();
 
-	/// <summary>The fixture reproduces the Visual Studio Editor package's output; only its version stamp may differ.</summary>
-	static string Comparable(string text) => string.Join("\n", text.Replace("\r\n", "\n").Split('\n')
+	/// <summary>
+	/// The fixture reproduces the Visual Studio Editor package's output with paths relative to the project;
+	/// only its version stamp may differ.
+	/// </summary>
+	static string Comparable(string text, string root = null) => string.Join("\n", text.Replace("\r\n", "\n")
+		.Replace(root == null ? "\0" : root + "/", "").Split('\n')
 		.Where(line => !line.Contains("<UnityProjectGeneratorVersion>") && !line.Contains("<ProjectTypeGuids>")));
 
 	static string FirstDifference(string expected, string actual)
@@ -102,11 +109,35 @@ static class Program
 		foreach (var name in new[] { "unity-app.slnx", "Assembly-CSharp.csproj", "Assembly-CSharp-Editor.csproj", "Game.Core.csproj" })
 		{
 			var expected = Comparable(File.ReadAllText(Path.Combine(Fixture, name)));
-			var actual = Comparable(File.ReadAllText(Path.Combine(root, name)));
+			var actual = Comparable(File.ReadAllText(Path.Combine(root, name)), root);
 			Check(expected == actual, $"{name} differs from the fixture at {FirstDifference(expected, actual)}");
 		}
 		Check(!File.Exists(Path.Combine(root, "unity-app.sln")), "the .sln next to the .slnx was not removed");
 		Check(!Directory.Exists(Path.Combine(root, ".vscode")), "wrote .vscode");
+	}
+
+	static void ListsTheVsCodeUnityExtensionsAnalyzers()
+	{
+		var home = Environment.GetEnvironmentVariable("HOME");
+		var extensions = Path.Combine(home, ".vscode", "extensions");
+		foreach (var version in new[] { "1.0.5", "1.2.1" })
+		{
+			var dir = Directory.CreateDirectory(Path.Combine(extensions, $"visualstudiotoolsforunity.vstuc-{version}", "Analyzers"));
+			File.WriteAllText(Path.Combine(dir.FullName, "Microsoft.Unity.Analyzers.dll"), "");
+		}
+		try
+		{
+			var root = NewProject(new ScriptCompilerOptions());
+			NewGenerator().Sync();
+			var project = File.ReadAllText(Path.Combine(root, "Assembly-CSharp.csproj"));
+			var expected = Path.Combine(extensions, "visualstudiotoolsforunity.vstuc-1.2.1", "Analyzers", "Microsoft.Unity.Analyzers.dll");
+			Check(project.Contains($"<Analyzer Include=\"{expected}\" />"), "the extension's analyzer is not listed:\n" + project);
+			Check(!project.Contains("vstuc-1.0.5"), "listed an older extension version");
+		}
+		finally
+		{
+			Directory.Delete(Path.Combine(home, ".vscode"), true);
+		}
 	}
 
 	static void UpdatesOnlyTheAffectedProjectWhenAScriptIsAdded()

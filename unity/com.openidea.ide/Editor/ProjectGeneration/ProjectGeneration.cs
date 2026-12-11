@@ -625,7 +625,8 @@ namespace OpenIdea.Unity.Editor
 
 		private void SetAnalyzerAndSourceGeneratorProperties(Assembly assembly, ResponseFileData[] responseFileData, ProjectProperties properties)
 		{
-			var analyzers = new List<string>();
+			// Microsoft.Unity.Analyzers from the VS Code Unity extension, as the Visual Studio Editor package lists it.
+			var analyzers = new List<string>(VsCodeUnityAnalyzers());
 			var additionalFilePaths = new List<string>();
 			var rulesetPath = string.Empty;
 			var analyzerConfigPath = string.Empty;
@@ -657,6 +658,23 @@ namespace OpenIdea.Unity.Editor
 			properties.Analyzers = ToNormalizedPaths(analyzers);
 			properties.AnalyzerConfigPath = ToNormalizedPath(analyzerConfigPath);
 			properties.AdditionalFilePaths = ToNormalizedPaths(additionalFilePaths);
+		}
+
+		internal static string[] VsCodeUnityAnalyzers()
+		{
+			var extensions = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".vscode", "extensions");
+			if (!Directory.Exists(extensions))
+				return Array.Empty<string>();
+
+			// The newest installed version; publisher.extension-version folders sort by version within a release line.
+			var extension = Directory
+				.EnumerateDirectories(extensions, "visualstudiotoolsforunity.vstuc-*")
+				.OrderByDescending(n => n, StringComparer.Ordinal)
+				.FirstOrDefault();
+			var analyzers = extension == null ? null : Path.Combine(extension, "Analyzers");
+			return analyzers != null && Directory.Exists(analyzers)
+				? Directory.GetFiles(analyzers, "*Analyzers.dll", SearchOption.AllDirectories)
+				: Array.Empty<string>();
 		}
 
 		private string ToNormalizedPath(string path)

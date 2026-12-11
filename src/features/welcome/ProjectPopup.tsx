@@ -18,7 +18,7 @@ type Entry =
   | { kind: "project"; open: boolean; m: RecentMatch };
 
 const ACTIONS: { id: string; label: string; icon: IconName }[] = [
-  { id: "phone.projectsAndConnections", label: "Projects and Connections…", icon: "remote" },
+  { id: "phone.projectsAndConnections", label: "Switch Project…", icon: "remote" },
   { id: "file.newProject", label: "New Project…", icon: "plus" },
   { id: "file.openProject", label: "Open…", icon: "folder" },
   { id: "vcs.clone", label: "Clone Repository…", icon: "branch" },
