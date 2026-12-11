@@ -2896,7 +2896,12 @@ describe("meters in the task header", () => {
       const row = container.querySelector(`.${styles.conversationRow}`)!;
       expect(row).toHaveAttribute("data-near");
 
-      // An observer appears (and the effect that keeps the rows runs again).
+      // An observer appears, and the effect that keeps the rows runs again. `fitWindowWidth` is
+      // what makes it run again: it is one of that effect's dependencies, and the default is
+      // `false`, so turning it on disposes the effect (its cleanup forgets the fallback's marks)
+      // and starts it over, when it reads `IntersectionObserver` afresh. Should the effect stop
+      // depending on it, the `observers` assertion below fails here: the test does not quietly
+      // lose what it covered.
       vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
       act(() =>
         useProject.setState({
