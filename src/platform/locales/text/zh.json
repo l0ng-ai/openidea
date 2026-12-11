@@ -1,4 +1,7 @@
 {
+  "Pause Indexing": "暂停编制索引",
+  "Resume Indexing": "继续编制索引",
+  "Indexing Paused": "索引已暂停",
   "Cannot find this position in the current file": "在当前文件中找不到此位置",
   "The file could not be opened for navigation": "无法打开该文件进行导航",
   "This view is read-only": "此视图为只读",
@@ -10,6 +13,8 @@
   "Choose Agent for Next Message": "选择接收下一条消息的智能体",
   "Include file in commit": "将文件包含在提交中",
   "Conversation turns": "对话轮次",
+  "{above} more above": "上方还有 {above} 轮",
+  "{below} more below": "下方还有 {below} 轮",
   "Turn {turnNumber}": "第 {turnNumber} 轮",
   "Open at line {hunkLine}": "在第 {hunkLine} 行打开",
   ", {count} included": "，已包含 {count} 个",
