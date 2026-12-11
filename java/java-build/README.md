@@ -31,7 +31,10 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   `-Dopenidea.build.workspace=<file>` (one line per linked project of another reactor:
   `groupId:artifactId:version`, that POM, its classes and test classes folders, tab-separated),
   those projects resolve from that POM and their output folders instead of the local repository,
-  so Maven mediates the classpath as it would in one reactor.
+  so Maven mediates the classpath as it would in one reactor. The last column is empty when the
+  IDE doesn't build the project's tests (their tests jar stays installed). The reader is Maven's
+  `ide` workspace reader (`LinkedWorkspace`), so Maven's own resolution (plugins that resolve
+  dependencies, imported BOMs) sees the linked projects too.
 
 OpenIDEA runs `mvn process-resources resources:testResources` with the extension when the POMs,
 settings or generator inputs change, then compiles the launch's modules with the server.

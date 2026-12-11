@@ -1648,6 +1648,30 @@ fn a_launch_builds_a_chain_of_linked_projects_that_were_never_installed_once_eac
 }
 
 #[test]
+fn a_linked_project_whose_prepare_run_needs_another_linked_project_is_prepared_again() {
+    // Maven itself resolves `core`'s dependencies while preparing it (`dependency:properties`),
+    // so its first prepare run, before `helper` is prepared, fails.
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &["helper:1"]).replace(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version>\
+         <executions><execution><goals><goal>properties</goal></goals></execution></executions></plugin></plugins>\
+         </build></project>",
+    );
+    let projects = [
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+        ("core", core),
+        ("helper", standalone_pom("helper", "1", &[])),
+    ];
+    let files = [
+        ("helper/src/main/java/helpers/Helper.java", HELPER_SRC),
+        ("core/src/main/java/c/C.java", CORE_HELPER_SRC),
+        ("app/src/main/java/a/A.java", APP_SRC),
+    ];
+    let Some(f) = workspace(&projects, &[], &files) else { return };
+    assert_eq!(launch_output(&f), "helper dependency");
+}
+
+#[test]
 fn a_launch_keeps_a_classifier_jar_of_a_linked_project() {
     let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
     let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
@@ -1725,6 +1749,24 @@ fn a_processor_on_the_classpath_recompiles_its_users_when_it_changes() {
     assert_eq!(launch_output(&f), "first");
     f.write("proc/src/main/java/proc/P.java", &generating_processor("\"second\""));
     assert_eq!(launch_output(&f), "second");
+}
+
+#[test]
+fn a_processor_change_leaves_a_project_with_processing_off_alone() {
+    let Some(f) = processor_workspace(true, &generating_processor("\"first\"")) else { return };
+    // `app` keeps the processor path, with processing off.
+    let pom = fs::read_to_string(f.root.join("app/pom.xml")).unwrap();
+    f.write(
+        "app/pom.xml",
+        &pom.replace("</properties>", "<maven.compiler.proc>none</maven.compiler.proc></properties>"),
+    );
+    f.write("app/src/main/java/a/A.java", APP_SRC.replace("c.C.name()", "\"off\"").as_str());
+    assert_eq!(launch_output(&f), "off");
+    f.write("proc/src/main/java/proc/P.java", &generating_processor("\"second\""));
+    f.steps();
+    assert_eq!(launch_output(&f), "off");
+    let steps = f.steps();
+    assert!(!steps.iter().any(|s| s.starts_with("javac app")), "{steps:?}");
 }
 
 #[test]

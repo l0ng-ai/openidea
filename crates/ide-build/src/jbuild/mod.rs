@@ -1105,7 +1105,8 @@ impl JavaBuild<'_> {
                 let mut offered = None;
                 loop {
                     for other in &others {
-                        if skip.contains_key(&other.key()) || nest.building.contains(&other.key()) {
+                        // One that failed is tried again: what it was offered changed.
+                        if nest.building.contains(&other.key()) {
                             continue;
                         }
                         let (workspace, _) = self.linked_workspace(*other, &skip, &nest.models);
@@ -1114,6 +1115,7 @@ impl JavaBuild<'_> {
                         let _guard = lock.lock().unwrap();
                         match self.prepared(*other, &other_dir, BuildKind::Build, cancel, &nested, &workspace)? {
                             Some(prepared) => {
+                                skip.remove(&other.key());
                                 nest.models.insert(other.key(), prepared);
                             }
                             None => {
@@ -1717,16 +1719,16 @@ fn unsupported(projects: &[(&ProjectModel, bool)], ignored_maven_compile_goals: 
 }
 
 /// The compile and resources states of the reactor outputs javac loads annotation processors
-/// from: the processor path, else (unless processing is off) the classpath entries that hold a
-/// processor, or all of them when processors are named.
+/// from, none when processing is off: the processor path, else the classpath entries that hold
+/// a processor, or all of them when processors are named.
 fn processor_states(
     config: &CompilerConfig,
     classpath: &[PathBuf],
     outputs: &HashMap<PathBuf, PathBuf>,
 ) -> Vec<PathBuf> {
     let search: Vec<&PathBuf> = match &config.processor_path {
-        Some(path) if !path.is_empty() => path.iter().collect(),
         _ if config.proc.as_deref() == Some("none") => Vec::new(),
+        Some(path) if !path.is_empty() => path.iter().collect(),
         _ => {
             let named = config.annotation_processors.as_ref().is_some_and(|p| !p.is_empty());
             classpath

@@ -70,9 +70,8 @@ import org.eclipse.aether.resolution.DependencyResult;
  *
  * <p>Next to the model file, {@code poms/<groupId>.<artifactId>.pom} holds each project's
  * dependencies as this session resolved its model (profiles, properties, inheritance applied).
- * With {@code -Dopenidea.build.workspace=<file>} (lines {@code groupId:artifactId:version}, that
- * POM, the classes and the test classes folder, tab-separated), those projects of other reactors
- * resolve from that POM and their output folders, as Maven resolves the projects of one reactor.
+ * {@link LinkedWorkspace} resolves those projects of other reactors from that POM and their
+ * output folders, as Maven resolves the projects of one reactor.
  */
 @Named("openidea-build-model")
 @Singleton
@@ -382,24 +381,6 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
-    /** The linked projects of other reactors: coordinates to their POM, classes and test classes. */
-    private static Map<String, File[]> workspace(MavenSession session) {
-        Map<String, File[]> linked = new HashMap<>();
-        String file = session.getUserProperties().getProperty("openidea.build.workspace");
-        if (file == null) return linked;
-        try {
-            for (String line : Files.readAllLines(new File(file).toPath(), StandardCharsets.UTF_8)) {
-                String[] parts = line.split("\t", -1);
-                if (parts.length == 4)
-                    linked.put(parts[0], new File[] {new File(parts[1]), new File(parts[2]),
-                        parts[3].isEmpty() ? null : new File(parts[3])});
-            }
-        } catch (IOException e) {
-            // Without the file, other reactors' projects resolve from the repositories.
-        }
-        return linked;
-    }
-
     /**
      * A repository session that resolves reactor projects to their output directories, as the
      * IDE compiles against them: before (and without) any packaging, and even before they exist.
@@ -408,7 +389,6 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         final Map<String, MavenProject> byKey = new HashMap<>();
         for (MavenProject p : session.getProjects())
             byKey.put(p.getGroupId() + ":" + p.getArtifactId() + ":" + p.getVersion(), p);
-        final Map<String, File[]> linked = workspace(session);
         final WorkspaceReader fallback = session.getRepositorySession().getWorkspaceReader();
         final WorkspaceRepository repository = new WorkspaceRepository("openidea-reactor");
         WorkspaceReader reader = new WorkspaceReader() {
@@ -417,36 +397,23 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
             }
 
             @Override public File findArtifact(Artifact artifact) {
-                String key = artifact.getGroupId() + ":" + artifact.getArtifactId() + ":" + artifact.getBaseVersion();
-                MavenProject p = byKey.get(key);
-                File[] other = linked.get(key);
+                MavenProject p = byKey.get(LinkedWorkspace.key(artifact));
+                if (p == null) return fallback == null ? null : fallback.findArtifact(artifact);
+                if ("pom".equals(artifact.getExtension())) return p.getFile();
                 boolean tests = "tests".equals(artifact.getClassifier()) || "test-jar".equals(artifact.getProperty("type", ""));
-                // A linked project's other artifacts (a shaded or other classifier jar, a test jar
-                // the IDE doesn't build) are what was installed.
-                if (p == null && other != null && !"pom".equals(artifact.getExtension())
-                    && (!"jar".equals(artifact.getExtension()) || !(artifact.getClassifier().isEmpty() || tests)
-                        || other[tests ? 2 : 1] == null))
-                    other = null;
-                if (p == null && other == null) return fallback == null ? null : fallback.findArtifact(artifact);
-                if ("pom".equals(artifact.getExtension())) return p != null ? p.getFile() : other[0];
-                File dir = p == null ? other[tests ? 2 : 1]
-                    : new File(tests ? p.getBuild().getTestOutputDirectory() : p.getBuild().getOutputDirectory());
+                File dir = new File(tests ? p.getBuild().getTestOutputDirectory() : p.getBuild().getOutputDirectory());
                 dir.mkdirs();
                 return dir;
             }
 
             @Override public List<String> findVersions(Artifact artifact) {
-                String key = artifact.getGroupId() + ":" + artifact.getArtifactId() + ":" + artifact.getBaseVersion();
-                MavenProject p = byKey.get(key);
+                MavenProject p = byKey.get(LinkedWorkspace.key(artifact));
                 if (p != null) return java.util.Collections.singletonList(p.getVersion());
-                if (linked.containsKey(key)) return java.util.Collections.singletonList(artifact.getBaseVersion());
                 return fallback == null ? java.util.Collections.<String>emptyList() : fallback.findVersions(artifact);
             }
         };
         DefaultRepositorySystemSession copy = new DefaultRepositorySystemSession(session.getRepositorySession());
         copy.setWorkspaceReader(reader);
-        // Maven's own resolution may have cached the installed descriptors of the linked projects.
-        if (!linked.isEmpty()) copy.setCache(new org.eclipse.aether.DefaultRepositoryCache());
         return copy;
     }
 
