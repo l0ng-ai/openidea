@@ -649,6 +649,25 @@ describe("single-file producers (scratches)", () => {
       cfg({ id: "cargo:run:tool:tool", kind: "cargo", command: "cargo", args: ["run", "-p", "tool", "--bin", "tool"] }),
     ];
     expect(with_(pkg, "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool:tool");
+    // Program arguments after `--` don't select the binary.
+    const passing = [
+      cfg({
+        id: "cargo:run:other",
+        kind: "cargo",
+        command: "cargo",
+        args: ["run", "--bin", "other", "--", "--bin", "tool"],
+      }),
+    ];
+    expect(with_(passing, "src/bin/tool/main.rs")).toBeNull();
+    expect(mains(passing, "src/bin/tool/main.rs")).toEqual([]);
+    // A package without that binary doesn't take an outer package's binary of the same name.
+    const outer = [
+      cfg({ id: "cargo:run:tool", kind: "cargo", command: "cargo", args: ["run", "-p", "app", "--bin", "tool"] }),
+      cfg({ id: "cargo:test:lib", kind: "cargo", command: "cargo", args: ["test", "-p", "lib"], module: "crates/lib" }),
+    ];
+    expect(with_(outer, "crates/lib/src/bin/tool/main.rs")).toBeNull();
+    expect(mains(outer, "crates/lib/src/bin/tool/main.rs")).toEqual([]);
+    expect(with_(outer, "crates/lib/examples/x/main.rs")!.config!.args).toEqual(["run", "-p", "lib", "--example", "x"]);
     expect(at("examples/demo/main.rs")!.config).toMatchObject({ args: ["run", "--example", "demo"], name: "Run demo" });
     // Its test icon runs `cargo test` unnarrowed: a `[[test]]` may name the directory form otherwise.
     expect(at("tests/it/main.rs", "#[test]\nfn works() {}\n")!.config!.args).toEqual(["test"]);

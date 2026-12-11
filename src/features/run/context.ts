@@ -422,10 +422,15 @@ export function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig 
     );
     const dir = cargoDirTarget(relPath, cargoRoots(configs));
     if (dir?.kind === "bin") {
-      // Only the binary's own configuration: another one would run a different program.
-      const own = (c: RunConfig) =>
-        c.id === `cargo:run:${dir.name}` ||
-        c.args.some((a, i) => a === `--bin=${dir.name}` || (a === dir.name && c.args[i - 1] === "--bin"));
+      // Only the binary's own configuration in its own package: another one would run a different program.
+      const own = (c: RunConfig) => {
+        const cargoArgs = c.args.includes("--") ? c.args.slice(0, c.args.indexOf("--")) : c.args;
+        return (
+          cargoDirTarget(relPath, [configScope(c)])?.name === dir.name &&
+          (c.id === `cargo:run:${dir.name}` ||
+            cargoArgs.some((a, i) => a === `--bin=${dir.name}` || (a === dir.name && cargoArgs[i - 1] === "--bin")))
+        );
+      };
       return runs.find(own) ?? null;
     }
     const byBin = bin ? runs.find((c) => c.id === `cargo:run:${bin}` || c.args.includes(bin)) : undefined;
