@@ -7020,6 +7020,8 @@ async fn covered_candidates_do_not_count_toward_the_open_limit() {
 async fn candidates_skip_the_directories_the_server_covers() {
     for (commands, reported) in [
         (json!(["openidea.workspace.coveredFiles", "openidea.workspace.coveredRoots"]), json!(["src"])),
+        // Java's own URI form, as java-usages sends it: `file:/p/src`.
+        (json!(["openidea.workspace.coveredFiles", "openidea.workspace.coveredRoots"]), json!(["java"])),
         (json!(["openidea.workspace.coveredFiles", "openidea.workspace.coveredRoots"]), json!(null)),
         (json!(["openidea.workspace.coveredFiles"]), json!(["src"])),
     ] {
@@ -7028,7 +7030,11 @@ async fn candidates_skip_the_directories_the_server_covers() {
         let h = harness(&[("mock", caps)]);
         let s = h.launcher.state("mock");
         let src = h.root.join("src");
-        let roots = reported.as_array().map(|r| r.iter().map(|_| json!(uri_of(&src))).collect::<Vec<_>>());
+        let uri = |style: &Value| match style.as_str() {
+            Some("java") => format!("file:{}", uri_of(&src).strip_prefix("file://").unwrap()),
+            _ => uri_of(&src),
+        };
+        let roots = reported.as_array().map(|r| r.iter().map(|style| json!(uri(style))).collect::<Vec<_>>());
         let responder = open_files_only(vec![]);
         *s.responder.lock() = Some(Arc::new(move |s, method, params| {
             if method == "workspace/executeCommand" {
