@@ -237,6 +237,12 @@ export function PhoneGate({
               <T>Pair with Another Computer</T>
             </Button>
           )}
+          {/* A computer that is gone for good can only be unpaired from here. */}
+          {!screen.host && (
+            <Button variant="ghost" onClick={() => forget(screen.desktop)}>
+              <T>Unpair</T>
+            </Button>
+          )}
         </div>
       )}
       {screen.kind === "projects" && (
