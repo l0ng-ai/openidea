@@ -1693,6 +1693,30 @@ fn a_launch_keeps_the_jar_of_a_linked_project_that_skips_its_main_compile() {
 }
 
 #[test]
+fn a_prepare_run_that_needs_a_linked_jar_as_an_archive_falls_back_to_the_installed_jar() {
+    // `app` unpacks `core`'s jar while preparing: `core`'s classes folder is no archive.
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version>\
+         <executions><execution><phase>generate-sources</phase><goals><goal>unpack</goal></goals><configuration>\
+         <artifactItems><artifactItem><groupId>t</groupId><artifactId>core</artifactId><version>1.0-SNAPSHOT</version>\
+         </artifactItem></artifactItems><outputDirectory>${project.build.directory}/unpacked</outputDirectory>\
+         </configuration></execution></executions></plugin></plugins></build></project>",
+    );
+    let projects = [("core", core.clone()), ("app", app)];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
+    assert_eq!(run_app(&built.class_paths), "jar");
+    // `app` doesn't use `core`'s outputs, so `core` is offered `app` once; after that, `app`'s
+    // fallback model is reused, not prepared twice on every launch.
+    f.launch(false);
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+}
+
+#[test]
 fn a_launch_keeps_a_classifier_jar_of_a_linked_project() {
     let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
     let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(

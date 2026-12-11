@@ -1411,6 +1411,8 @@ impl JavaBuild<'_> {
     ) -> IdeResult<Option<ReactorModel>> {
         let out = model::output_root(self.cache, &top.key());
         let model_file = dir.join("model.json");
+        // The Maven run without the linked projects, when it has some.
+        let mut without_linked = None;
         let (step, fingerprint) = match top {
             Reactor::Maven(top) => {
                 let m = self.model.maven.as_ref().expect("a Maven reactor");
@@ -1431,6 +1433,7 @@ impl JavaBuild<'_> {
                         std::fs::create_dir_all(dir)?;
                         std::fs::write(&file, text)?;
                     }
+                    without_linked = Some(model::maven_step(self.root, top, self.jar, &out, Some(&model_file), &args));
                     args.push(format!("-Dopenidea.build.workspace={}", file.display()));
                     linked_inputs.push(file);
                     linked_inputs.extend(workspace.iter().map(|l| l.pom.clone()));
@@ -1468,7 +1471,20 @@ impl JavaBuild<'_> {
         });
         let _ = std::fs::remove_file(&model_file);
         let plan = BuildPlan { system: top.system(), title: String::new(), steps: vec![step] };
-        let result = crate::compile::run(self.root, &plan, cancel, on_event)?;
+        let mut result = crate::compile::run(self.root, &plan, cancel, on_event)?;
+        // A goal that needs a linked project's jar as an archive (`dependency:unpack`) rejects
+        // its classes folder: prepared again without the linked projects, they stay installed.
+        if !result.success
+            && let Some(step) = without_linked
+        {
+            let text = format!(
+                "{} is prepared again with the linked projects' installed jars: the run with their outputs failed\n",
+                top.name()
+            );
+            on_event(BuildEvent::Output { text, stderr: false });
+            let plan = BuildPlan { system: top.system(), title: String::new(), steps: vec![step] };
+            result = crate::compile::run(self.root, &plan, cancel, on_event)?;
+        }
         if !result.success {
             return Ok(None);
         }
