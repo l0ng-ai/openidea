@@ -33,10 +33,10 @@ pub(crate) fn unread() -> BTreeMap<String, Stamp> {
     BTreeMap::from([(UNREAD.to_owned(), None)])
 }
 
-/// The text svn keeps for a symbolic link: `link <target>`.
+/// The content a symbolic link is held as ([`worktree::LINK`]).
 fn link_text(path: &Path) -> Option<Vec<u8>> {
     let target = std::fs::read_link(path).ok()?;
-    Some([b"link ", target.as_os_str().as_encoded_bytes()].concat())
+    Some([worktree::LINK, target.as_os_str().as_encoded_bytes()].concat())
 }
 
 /// What is at `path` as svn keeps it: a link is its [`link_text`], never what it points to.
@@ -68,42 +68,28 @@ fn stamp(path: &Path) -> Stamp {
 /// Writes the links among `planned` as links, and takes away one standing where a file goes, so
 /// nothing is written through a link. What is left to write stays in `planned`.
 #[cfg(unix)]
-fn put_links(wc: &dyn Backend, planned: &mut Vec<PutBack>) -> IdeResult<()> {
+fn put_links(planned: &mut Vec<PutBack>) -> IdeResult<()> {
+    use std::os::unix::ffi::OsStrExt;
     let mut rest = Vec::with_capacity(planned.len());
     for file in planned.drain(..) {
-        let linked = file.path.is_symlink();
-        let target = file.content.as_deref().and_then(|content| content.strip_prefix(b"link "));
-        // A file that is gone can only be told to have been a link by what is to be written.
-        let target = match target.filter(|t| !t.contains(&b'\n')) {
-            Some(target) if linked => Some(target),
-            Some(target) if !is_there(&file.path) => {
-                let mode = wc.file_mode_at(&file.path, Some("BASE")).ok().flatten();
-                (!matches!(mode.as_deref(), Some("100644" | "100755"))).then_some(target)
+        let Some(target) = file.content.as_deref().and_then(|content| content.strip_prefix(worktree::LINK)) else {
+            if file.path.is_symlink() && file.content.is_some() {
+                std::fs::remove_file(&file.path)?;
             }
-            _ => None,
+            rest.push(file);
+            continue;
         };
-        match target {
-            Some(target) => {
-                use std::os::unix::ffi::OsStrExt;
-                let target = Path::new(std::ffi::OsStr::from_bytes(target));
-                if std::fs::read_link(&file.path).is_ok_and(|now| now == target) {
-                    continue;
-                }
-                if linked {
-                    std::fs::remove_file(&file.path)?;
-                }
-                if let Some(parent) = file.path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::os::unix::fs::symlink(target, &file.path)?;
-            }
-            None => {
-                if linked && file.content.is_some() {
-                    std::fs::remove_file(&file.path)?;
-                }
-                rest.push(file);
-            }
+        let target = Path::new(std::ffi::OsStr::from_bytes(target));
+        if std::fs::read_link(&file.path).is_ok_and(|now| now == target) {
+            continue;
         }
+        if is_there(&file.path) {
+            std::fs::remove_file(&file.path)?;
+        }
+        if let Some(parent) = file.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::os::unix::fs::symlink(target, &file.path)?;
     }
     *planned = rest;
     Ok(())
@@ -111,7 +97,7 @@ fn put_links(wc: &dyn Backend, planned: &mut Vec<PutBack>) -> IdeResult<()> {
 
 /// svn checks a link out as a plain file here: it is written like one.
 #[cfg(not(unix))]
-fn put_links(_wc: &dyn Backend, _planned: &mut Vec<PutBack>) -> IdeResult<()> {
+fn put_links(_planned: &mut Vec<PutBack>) -> IdeResult<()> {
     Ok(())
 }
 
@@ -223,9 +209,19 @@ pub(crate) fn task_start(wc: &dyn Backend) -> IdeResult<BTreeMap<String, Stamp>>
     Ok(before)
 }
 
-/// The bytes of `path` as committed; `None` when it isn't (new, or unversioned).
+/// The content of `path` as committed; `None` when it isn't (new, or unversioned).
 fn base_bytes(wc: &dyn Backend, path: &Path) -> IdeResult<Option<Vec<u8>>> {
-    wc.file_bytes_at(path, Some("BASE"))
+    let bytes = wc.file_bytes_at(path, Some("BASE"))?;
+    // Where svn makes links, one is checked out as a link: mark it as one. Elsewhere it is a
+    // plain file holding the same text.
+    if cfg!(unix)
+        && let Some(text) = &bytes
+        && text.starts_with(&worktree::LINK[1..])
+        && wc.file_mode_at(path, Some("BASE"))?.as_deref() == Some("120000")
+    {
+        return Ok(Some([&worktree::LINK[..1], text].concat()));
+    }
+    Ok(bytes)
 }
 
 /// What `status` lists, by file.
@@ -579,7 +575,7 @@ pub(crate) fn put_back(
         .collect();
     // A folder that is there now is not written over.
     planned.retain(|f| !is_folder(&f.path));
-    put_links(wc, &mut planned)?;
+    put_links(&mut planned)?;
     let removed: Vec<PathBuf> = planned.iter().filter(|f| f.content.is_none()).map(|f| f.path.clone()).collect();
     let restamped = worktree::put_back(planned, before, saved)?;
     if !deleted.is_empty() {

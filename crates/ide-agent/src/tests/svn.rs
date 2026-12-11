@@ -703,3 +703,34 @@ async fn a_fork_that_cannot_copy_its_baseline_does_not_roll_back_to_a_later_base
     assert_eq!(std::fs::read_to_string(wc.join("lib/y.txt")).unwrap(), "fork\n");
     mgr.shutdown();
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_reads_like_a_link_is_still_a_file() {
+    use std::os::unix::fs::symlink;
+    if !have_svn() {
+        return;
+    }
+    // The user's file holds what svn writes for a link; the agent puts a link there.
+    let note = |wc: &Path| std::fs::write(wc.join("note"), "link a.txt").unwrap();
+    for target in ["a.txt", "lib/y.txt"] {
+        for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+            let case = format!("to {target}, {view:?}");
+            let tmp = tempfile::tempdir().unwrap();
+            let base = dunce::canonicalize(tmp.path()).unwrap();
+            let (mgr, id, wc) = after_a_turn_with(&base, note, |wc| {
+                std::fs::remove_file(wc.join("note")).unwrap();
+                symlink(target, wc.join("note")).unwrap();
+            })
+            .await;
+            let listed = rows(mgr.changes(&id).await.unwrap());
+            assert!(listed.iter().any(|row| row.0 == "note"), "{case}: {listed:?}");
+            mgr.rollback_changes(&id, None, view).await.unwrap();
+            assert!(wc.join("note").symlink_metadata().unwrap().is_file(), "{case}");
+            assert_eq!(std::fs::read_to_string(wc.join("note")).unwrap(), "link a.txt", "{case}");
+            assert_eq!(std::fs::read_to_string(wc.join("a.txt")).unwrap(), "base\nuser\n", "{case}");
+            assert_eq!(std::fs::read_to_string(wc.join("lib/y.txt")).unwrap(), "y\n", "{case}");
+            mgr.shutdown();
+        }
+    }
+}

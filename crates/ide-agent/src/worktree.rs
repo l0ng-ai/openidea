@@ -1815,8 +1815,18 @@ pub(crate) fn saved_at_turn_start(rel: &str, start: &TurnStart, dir: &Path) -> I
     }
 }
 
+/// How a symbolic link of a Subversion working copy is held as content: svn writes it as
+/// `link <target>`, which a file can hold too, so the leading NUL says it is a link.
+pub(crate) const LINK: &[u8] = b"\0link ";
+
+/// `content` as it is shown and counted: a [`LINK`] without its mark.
+pub(crate) fn shown(content: &[u8]) -> &[u8] {
+    if content.starts_with(LINK) { &content[1..] } else { content }
+}
+
 /// Added and removed lines from `old` to `new`; none for binary content.
 pub(crate) fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
+    let (old, new) = (old.map(shown), new.map(shown));
     if [old, new].iter().flatten().any(|b| b.contains(&0)) {
         return (0, 0);
     }
@@ -1897,6 +1907,7 @@ pub(crate) fn turn_text(cwd: &Path, path: &Path, start: &TurnStart, dir: &Path) 
 
 /// An older version of the file at `path` as text, in the encoding the file has now.
 pub(crate) fn decode(path: &Path, bytes: &[u8]) -> String {
+    let bytes = shown(bytes);
     let encoding = match ide_vfs::load_text(path) {
         Ok(loaded) => encoding_rs::Encoding::for_label(loaded.encoding.as_bytes()).unwrap_or(encoding_rs::UTF_8),
         Err(_) => ide_vfs::detect_encoding(bytes, None),
