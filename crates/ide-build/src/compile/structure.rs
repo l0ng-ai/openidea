@@ -1054,6 +1054,7 @@ fn build_structure_set(
             libraries,
             upstream_states,
             processor_path: Vec::new(),
+            processor_states: Vec::new(),
             java_home: ctx.jdk.home.clone(),
             jvm_args: Vec::new(),
             encoding: Some("UTF-8"),

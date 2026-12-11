@@ -1622,6 +1622,49 @@ fn a_launch_builds_a_linked_project_that_was_never_installed() {
 }
 
 #[test]
+fn a_launch_builds_a_chain_of_linked_projects_that_were_never_installed_once_each() {
+    // Linked in the order that prepares `core` before the `helper` it uses.
+    let projects = [
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+        ("core", standalone_pom("core", "1.0-SNAPSHOT", &["helper:1"])),
+        ("helper", standalone_pom("helper", "1", &[])),
+    ];
+    let files = [
+        ("helper/src/main/java/helpers/Helper.java", HELPER_SRC),
+        ("core/src/main/java/c/C.java", CORE_HELPER_SRC),
+        ("app/src/main/java/a/A.java", APP_SRC),
+    ];
+    let Some(f) = workspace(&projects, &[], &files) else { return };
+    f.steps();
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "helper dependency", "{:?}", built.class_paths);
+    let steps = f.steps();
+    assert_eq!(steps.iter().filter(|s| s.starts_with("javac helper")).count(), 1, "{steps:?}");
+
+    // Building `core` alone prepares `app` again, which keeps the classpath it last built with.
+    f.build(Target::Module(&f.root.join("core")));
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+}
+
+#[test]
+fn a_launch_keeps_a_classifier_jar_of_a_linked_project() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
+        "<version>1.0-SNAPSHOT</version></dependency>",
+        "<version>1.0-SNAPSHOT</version><classifier>extra</classifier></dependency>",
+    );
+    let projects = [("core", core.clone()), ("app", app)];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let installed = f.root.join(".repo/t/core/1.0-SNAPSHOT");
+    fs::copy(installed.join("core-1.0-SNAPSHOT.jar"), installed.join("core-1.0-SNAPSHOT-extra.jar")).unwrap();
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(built.class_paths.iter().any(|p| p.ends_with("core-1.0-SNAPSHOT-extra.jar")), "{:?}", built.class_paths);
+    assert_eq!(run_app(&built.class_paths), "jar");
+}
+
+#[test]
 fn a_launch_keeps_the_jar_of_another_version_than_the_workspace_project() {
     let projects =
         [("core", standalone_pom("core", "2.0-SNAPSHOT", &[])), ("app", standalone_pom("app", "1", &["core:1.0"]))];
@@ -1660,6 +1703,8 @@ fn install_helper(f: &Fixture) {
     assert!(jar.unwrap().success());
 }
 
+const HELPER_SRC: &str =
+    "package helpers; public class Helper { public static String name() { return \"helper dependency\"; } }";
 const CORE_HELPER_SRC: &str =
     "package c; public class C { public static String name() { return helpers.Helper.name(); } }";
 
@@ -1738,6 +1783,9 @@ fn a_launch_says_why_a_workspace_project_depending_on_it_keeps_its_jar() {
         "{:?}",
         built.messages
     );
+    // The launch's output says it too.
+    let output = build_output_tail(&f.events.lock().unwrap());
+    assert!(output.contains("app runs from its installed jar: its build depends on this one"), "{output}");
     assert_eq!(run_app(&built.class_paths), "workspace");
 }
 

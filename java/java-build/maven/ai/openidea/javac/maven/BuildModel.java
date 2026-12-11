@@ -389,9 +389,10 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         if (file == null) return linked;
         try {
             for (String line : Files.readAllLines(new File(file).toPath(), StandardCharsets.UTF_8)) {
-                String[] parts = line.split("\t");
+                String[] parts = line.split("\t", -1);
                 if (parts.length == 4)
-                    linked.put(parts[0], new File[] {new File(parts[1]), new File(parts[2]), new File(parts[3])});
+                    linked.put(parts[0], new File[] {new File(parts[1]), new File(parts[2]),
+                        parts[3].isEmpty() ? null : new File(parts[3])});
             }
         } catch (IOException e) {
             // Without the file, other reactors' projects resolve from the repositories.
@@ -419,9 +420,15 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
                 String key = artifact.getGroupId() + ":" + artifact.getArtifactId() + ":" + artifact.getBaseVersion();
                 MavenProject p = byKey.get(key);
                 File[] other = linked.get(key);
+                boolean tests = "tests".equals(artifact.getClassifier()) || "test-jar".equals(artifact.getProperty("type", ""));
+                // A linked project's other artifacts (a shaded or other classifier jar, a test jar
+                // the IDE doesn't build) are what was installed.
+                if (p == null && other != null && !"pom".equals(artifact.getExtension())
+                    && (!"jar".equals(artifact.getExtension()) || !(artifact.getClassifier().isEmpty() || tests)
+                        || other[tests ? 2 : 1] == null))
+                    other = null;
                 if (p == null && other == null) return fallback == null ? null : fallback.findArtifact(artifact);
                 if ("pom".equals(artifact.getExtension())) return p != null ? p.getFile() : other[0];
-                boolean tests = "tests".equals(artifact.getClassifier()) || "test-jar".equals(artifact.getProperty("type", ""));
                 File dir = p == null ? other[tests ? 2 : 1]
                     : new File(tests ? p.getBuild().getTestOutputDirectory() : p.getBuild().getOutputDirectory());
                 dir.mkdirs();
