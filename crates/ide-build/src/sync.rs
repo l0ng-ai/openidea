@@ -84,6 +84,9 @@ struct GradleCache {
     /// The source sets report the `Test` tasks running them; older caches are stale.
     #[serde(default)]
     test_tasks: bool,
+    /// The projects report their Android model (an ordinary project has none); older caches are stale.
+    #[serde(default)]
+    android: bool,
 }
 
 /// What the sbt report plugin printed for the last sync of one build.
@@ -375,8 +378,10 @@ pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel
     }
     // A successful sync from before projects were cached has not seen computed includes,
     // nor, before resources were read, which launches need Gradle to process them, nor, before
-    // test tasks were read, which task runs the tests of a test suite.
-    let outdated = cache.error.is_none() && (cache.projects.is_empty() || !cache.resources || !cache.test_tasks);
+    // test tasks were read, which task runs the tests of a test suite, nor, before the Android
+    // model was read, the Android modules and their build variants.
+    let outdated =
+        cache.error.is_none() && (cache.projects.is_empty() || !cache.resources || !cache.test_tasks || !cache.android);
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
     model.stale = outdated || cache.hash != hash_gradle_files(&gradle::build_files(root, model));
@@ -629,6 +634,7 @@ pub fn sync_gradle_model(
         projects,
         resources: true,
         test_tasks: true,
+        android: true,
     };
     write_cache(&cache_dir, GRADLE_CACHE, &cache)
 }
@@ -1079,6 +1085,7 @@ mod tests {
                 .collect(),
             resources: true,
             test_tasks: true,
+            android: true,
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut model);
@@ -1089,6 +1096,10 @@ mod tests {
         let mut m = gradle::load(&root).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut m);
         assert!(m.stale, "synced before resource processing was read");
+        write_cache(&cache_dir, GRADLE_CACHE, &GradleCache { android: false, ..cache.clone() }).unwrap();
+        let mut m = gradle::load(&root).unwrap();
+        apply_gradle_cache(&root, &cache_dir, &mut m);
+        assert!(m.stale, "synced before the Android model was read");
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
 
         let stale_after = |script: &str| {
@@ -1125,6 +1136,7 @@ mod tests {
             }],
             resources: true,
             test_tasks: true,
+            android: true,
             ..Default::default()
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();

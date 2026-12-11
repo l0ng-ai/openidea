@@ -5771,6 +5771,8 @@ export type AndroidSdkStatus = {
 	path: string | null,
 	/**  `setting`, `localProperties`, `environment` or `default`. */
 	source: string | null,
+	/**  The variable of an `environment` source: `ANDROID_HOME` or `ANDROID_SDK_ROOT`. */
+	variable: string | null,
 	/**  `sdkmanager` packages the SDK lacks for the synced modules (`platform-tools`, `platforms;android-36`). */
 	missing: string[],
 	/**  The command installing `missing`. */

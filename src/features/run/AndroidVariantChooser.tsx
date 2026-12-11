@@ -22,12 +22,21 @@ export function toggleAndroidVariants(): void {
   useAndroidVariantMenu.setState((s) => ({ open: any && !s.open }));
 }
 
-/** Uses `variant` for the module at Gradle path `module`, or for every module having it when `module` is null. */
-export async function selectAndroidVariant(module: string | null, variant: string): Promise<void> {
+let saving: Promise<unknown> = Promise.resolve();
+
+/**
+ * Uses `variant` for the module at Gradle path `module`, or for every module having it when `module` is null.
+ * Choices save one after another, each from the map the one before saved, so none drops another.
+ */
+export function selectAndroidVariant(module: string | null, variant: string): Promise<void> {
   useAndroidVariantMenu.setState({ open: false });
-  const modules = useAndroidModules.getState().modules.filter((m) => module === null || m.path === module);
-  const current = useProject.getState().settings?.languages?.android?.buildVariants ?? {};
-  await saveBuildVariants(chooseVariant(current, modules, variant));
+  const save = saving.then(() => {
+    const modules = useAndroidModules.getState().modules.filter((m) => module === null || m.path === module);
+    const current = useProject.getState().settings?.languages?.android?.buildVariants ?? {};
+    return saveBuildVariants(chooseVariant(current, modules, variant));
+  });
+  saving = save.catch(() => undefined);
+  return save;
 }
 
 /** Variant names of `modules` in first-seen order. */

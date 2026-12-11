@@ -262,6 +262,16 @@ pub fn remove_all(root: &Path) {
     SETTLED.notify_all();
 }
 
+/// The Android SDK the `.envrc` of the project holding `dir` sets, with the variable naming it.
+pub fn direnv_android_sdk(dir: &Path) -> Option<(&'static str, OsString)> {
+    let entries = entries();
+    let direnv = &find(&entries, dir)?.direnv;
+    ANDROID_VARS.into_iter().find_map(|var| {
+        let value = direnv.iter().find(|(k, _)| k == var)?.1.clone()?;
+        Some((var, value)).filter(|(_, v)| !v.is_empty())
+    })
+}
+
 /// The innermost root holding `dir`.
 fn find<'a>(entries: &'a [Entry], dir: &Path) -> Option<&'a Entry> {
     entries.iter().filter(|e| dir.starts_with(&e.root)).max_by_key(|e| e.root.components().count())

@@ -238,16 +238,13 @@ impl ReportedAndroid {
             .iter()
             .find_map(|f| flavor(f.as_str())?.application_id.clone())
             .or_else(|| self.application_id.clone())
-            .or_else(|| self.namespace.clone())?;
+            .or_else(|| self.namespace.clone())
+            // AGP before 7 falls back to the main manifest's `package`.
+            .or_else(|| self.main_manifest_package())?;
         let mut id = base;
         let suffixes = std::iter::once(self.application_id_suffix.as_deref())
-            .chain(
-                variant
-                    .flavors
-                    .iter()
-                    .rev()
-                    .map(|f| flavor(f.as_str()).and_then(|f| f.application_id_suffix.as_deref())),
-            )
+            // In dimension order, as AGP's `computeApplicationIdSuffix` concatenates them.
+            .chain(variant.flavors.iter().map(|f| flavor(f.as_str()).and_then(|f| f.application_id_suffix.as_deref())))
             .chain(std::iter::once(
                 self.build_types
                     .iter()
@@ -263,10 +260,25 @@ impl ReportedAndroid {
         Some(id)
     }
 
-    /// The launcher activity of `variant`'s manifests, the highest-priority one first.
-    /// Relative names resolve against the namespace, else the manifests' `package` (AGP before 7),
-    /// else the variant's `applicationId`.
-    pub fn launcher_activity(&self, variant: &AndroidVariant) -> Option<String> {
+    fn main_manifest_package(&self) -> Option<String> {
+        let main = self.source_sets.iter().find(|s| s.name == "main")?;
+        manifest_package(&crate::xml::read_text(Path::new(main.manifest.as_deref()?))?)
+    }
+
+    /// The launcher activity of `variant`: from its merged manifest once a build wrote one (it
+    /// holds the dependencies' activities and resolved `manifestPlaceholders`), else from its
+    /// source sets' manifests, the highest-priority one first. Relative names resolve against
+    /// the namespace, else the manifests' `package` (AGP before 7), else the variant's
+    /// `applicationId`. A name still holding a `${placeholder}` is unknown until a build.
+    pub fn launcher_activity(&self, variant: &AndroidVariant, build_dir: Option<&Path>) -> Option<String> {
+        if let Some(merged) = build_dir.and_then(|b| merged_manifest(b, &variant.name)) {
+            return launcher_in_manifest(&merged).filter(|n| !n.contains("${")).map(|name| {
+                match (name.strip_prefix('.'), manifest_package(&merged)) {
+                    (Some(rest), Some(package)) => format!("{package}.{rest}"),
+                    _ => name,
+                }
+            });
+        }
         let names = Self::set_names(variant, "");
         let manifests: Vec<String> = self
             .sets(&names)
@@ -274,7 +286,7 @@ impl ReportedAndroid {
             .rev()
             .filter_map(|s| crate::xml::read_text(Path::new(s.manifest.as_deref()?)))
             .collect();
-        let name = manifests.iter().find_map(|m| launcher_in_manifest(m))?;
+        let name = manifests.iter().find_map(|m| launcher_in_manifest(m)).filter(|n| !n.contains("${"))?;
         let package = self
             .namespace
             .clone()
@@ -401,6 +413,18 @@ fn launches(body: &str) -> bool {
     })
 }
 
+/// The manifest AGP merged for `variant` into `build_dir`: AGP 8's location, then AGP 7's and 4's.
+fn merged_manifest(build_dir: &Path, variant: &str) -> Option<String> {
+    let merged = build_dir.join("intermediates/merged_manifest").join(variant);
+    [
+        merged.join(format!("process{}MainManifest", cap(variant))).join("AndroidManifest.xml"),
+        merged.join("AndroidManifest.xml"),
+        build_dir.join("intermediates/merged_manifests").join(variant).join("AndroidManifest.xml"),
+    ]
+    .iter()
+    .find_map(|path| crate::xml::read_text(path))
+}
+
 /// The `package` attribute of a manifest's `<manifest>` element.
 fn manifest_package(text: &str) -> Option<String> {
     let text = strip_comments(text);
@@ -469,7 +493,7 @@ pub fn modules(reported: &[ReportedProject], chosen: &BTreeMap<String, String>) 
                     .map(|v| task(format!("connected{}AndroidTest", cap(&v.name)))),
                 launcher_activity: v
                     .filter(|_| matches!(a.kind.as_str(), "application" | "dynamic-feature"))
-                    .and_then(|v| a.launcher_activity(v)),
+                    .and_then(|v| a.launcher_activity(v, p.build_dir.as_deref().map(Path::new))),
                 variants,
             })
         })
@@ -626,6 +650,44 @@ mod tests {
     }
 
     #[test]
+    fn application_id_suffixes_follow_dimension_order() {
+        // AGP 8.13 installs api24DemoDebug as `com.example.app.api24.demo.debug`.
+        let a = ReportedAndroid {
+            kind: "application".into(),
+            application_id: Some("com.example.app".into()),
+            build_types: vec![bt("debug", Some(".debug"))],
+            flavor_dimensions: vec!["api".into(), "mode".into()],
+            product_flavors: vec![
+                Flavor { application_id_suffix: Some(".api24".into()), ..flavor("api24", "api") },
+                Flavor { application_id_suffix: Some(".demo".into()), ..flavor("demo", "mode") },
+            ],
+            ..ReportedAndroid::default()
+        };
+        let v = a.select(None).unwrap();
+        assert_eq!(v.name, "api24DemoDebug");
+        assert_eq!(a.application_id(&v).as_deref(), Some("com.example.app.api24.demo.debug"));
+    }
+
+    #[test]
+    fn application_id_without_id_or_namespace_uses_the_manifest_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("AndroidManifest.xml");
+        std::fs::write(&manifest, r#"<manifest package="org.legacy.app"><application/></manifest>"#).unwrap();
+        let main = AndroidSourceSet {
+            name: "main".into(),
+            manifest: Some(manifest.to_string_lossy().into_owned()),
+            ..AndroidSourceSet::default()
+        };
+        let a = ReportedAndroid { application_id: None, namespace: None, source_sets: vec![main], ..app() };
+        assert_eq!(
+            a.application_id(&a.select(Some("freeDebug")).unwrap()).as_deref(),
+            Some("org.legacy.app.free.debug")
+        );
+        let none = ReportedAndroid { application_id: None, namespace: None, ..app() };
+        assert_eq!(none.application_id(&none.select(None).unwrap()), None, "no manifest file");
+    }
+
+    #[test]
     fn roots_mark_the_selected_variant_and_hide_the_others() {
         let a = app();
         let roots = a.roots(&a.select(Some("freeDebug")).unwrap(), Some(Path::new("/p/app/build")));
@@ -731,10 +793,44 @@ mod tests {
             ..ReportedAndroid::default()
         };
         let debug = a.select(None).unwrap();
-        assert_eq!(a.launcher_activity(&debug).as_deref(), Some("org.old.app.Home"));
+        assert_eq!(a.launcher_activity(&debug, None).as_deref(), Some("org.old.app.Home"));
         std::fs::write(main.join("AndroidManifest.xml"), manifest.replace(r#" package="org.old.app""#, "")).unwrap();
         let with_id = ReportedAndroid { application_id: Some("org.id".into()), ..a };
-        assert_eq!(with_id.launcher_activity(&debug).as_deref(), Some("org.id.Home"), "the applicationId last");
+        assert_eq!(with_id.launcher_activity(&debug, None).as_deref(), Some("org.id.Home"), "the applicationId last");
+    }
+
+    #[test]
+    fn launcher_activity_prefers_the_merged_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("src/main");
+        std::fs::create_dir_all(&main).unwrap();
+        let launcher = |name: &str| {
+            format!(
+                r#"<activity android:name="{name}"><intent-filter><action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>"#
+            )
+        };
+        let source = format!(r#"<manifest><application>{}</application></manifest>"#, launcher("${launcherName}"));
+        std::fs::write(main.join("AndroidManifest.xml"), source).unwrap();
+        let a = ReportedAndroid {
+            kind: "application".into(),
+            namespace: Some("com.example".into()),
+            build_types: vec![bt("debug", None)],
+            source_sets: vec![set(&dir.path().to_string_lossy(), "main")],
+            ..ReportedAndroid::default()
+        };
+        let debug = a.select(None).unwrap();
+        let build = dir.path().join("build");
+        assert_eq!(a.launcher_activity(&debug, Some(&build)), None, "an unresolved placeholder before a build");
+        // As AGP 8.13 writes it: placeholders resolved, names absolute, a library's launcher merged in.
+        let merged = build.join("intermediates/merged_manifest/debug/processDebugMainManifest");
+        std::fs::create_dir_all(&merged).unwrap();
+        let text = format!(
+            r#"<manifest package="com.example.debug"><application>{}</application></manifest>"#,
+            launcher("com.example.lib.Splash")
+        );
+        std::fs::write(merged.join("AndroidManifest.xml"), text).unwrap();
+        assert_eq!(a.launcher_activity(&debug, Some(&build)).as_deref(), Some("com.example.lib.Splash"));
     }
 
     #[test]

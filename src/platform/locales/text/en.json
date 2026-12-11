@@ -6398,5 +6398,6 @@
   "Move Splitter to Far Left": "Move Splitter to Far Left",
   "Move Splitter to Far Right": "Move Splitter to Far Right",
   "Move Splitter to Top": "Move Splitter to Top",
-  "Move Splitter to Bottom": "Move Splitter to Bottom"
+  "Move Splitter to Bottom": "Move Splitter to Bottom",
+  "Couldn’t look up the Android SDK.": "Couldn’t look up the Android SDK."
 }

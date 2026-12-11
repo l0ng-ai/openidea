@@ -65,8 +65,8 @@ pub enum SdkSource {
     Setting,
     /// `sdk.dir` of the project's `local.properties`, which Gradle reads too.
     LocalProperties,
-    /// `ANDROID_HOME` / `ANDROID_SDK_ROOT`.
-    Environment,
+    /// This environment variable: `ANDROID_HOME` or `ANDROID_SDK_ROOT`.
+    Environment(&'static str),
     /// The folder Android Studio installs to.
     Default,
 }
@@ -88,11 +88,11 @@ pub fn resolve_sdk(
         return Some((project.join(dir), SdkSource::LocalProperties));
     }
     let from_env = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
-        .iter()
-        .filter_map(|k| env(k).filter(|v| !v.is_empty()).map(PathBuf::from))
-        .find(|p| p.is_dir());
-    if let Some(dir) = from_env {
-        return Some((dir, SdkSource::Environment));
+        .into_iter()
+        .filter_map(|k| env(k).filter(|v| !v.is_empty()).map(|v| (PathBuf::from(v), k)))
+        .find(|(p, _)| p.is_dir());
+    if let Some((dir, var)) = from_env {
+        return Some((dir, SdkSource::Environment(var)));
     }
     default_sdk_dirs(&env).into_iter().find(|p| p.is_dir()).map(|p| (p, SdkSource::Default))
 }
@@ -147,11 +147,25 @@ pub fn missing_packages(sdk: &Path, platforms: &[String]) -> Vec<String> {
     out
 }
 
+/// `arg` as one shell word: as is when only safe characters, else in double quotes (with POSIX
+/// shells' `\\ $ ` "` escaped; a Windows path holds none of them).
+fn quote(arg: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "_-./:=+@,%".contains(c);
+    if !arg.is_empty() && arg.chars().all(safe) {
+        return arg.to_owned();
+    }
+    let escaped: String = if cfg!(windows) {
+        arg.to_owned()
+    } else {
+        arg.chars().flat_map(|c| ("\\$`\"".contains(c).then_some('\\')).into_iter().chain([c])).collect()
+    };
+    format!("\"{escaped}\"")
+}
+
 /// The command that installs `packages` into `sdk`: the SDK's own `sdkmanager` when it has one.
 pub fn sdkmanager_command(sdk: &Path, packages: &[String]) -> String {
     let bin = sdk.join("cmdline-tools/latest/bin").join(if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" });
     let program = if bin.is_file() { bin.to_string_lossy().into_owned() } else { "sdkmanager".to_owned() };
-    let quote = |s: &str| if s.contains([' ', ';']) { format!("\"{s}\"") } else { s.to_owned() };
     let mut cmd = quote(&program);
     if !bin.is_file() {
         cmd.push_str(&format!(" --sdk_root={}", quote(&sdk.to_string_lossy())));
@@ -385,7 +399,13 @@ mod tests {
             _ => None,
         };
         // No setting, no local.properties: the environment.
-        assert_eq!(resolve_sdk("", &project, env), Some((env_sdk.clone(), SdkSource::Environment)));
+        assert_eq!(resolve_sdk("", &project, env), Some((env_sdk.clone(), SdkSource::Environment("ANDROID_HOME"))));
+        let root_only = |k: &str| if k == "ANDROID_SDK_ROOT" { Some(env_sdk.clone().into_os_string()) } else { None };
+        assert_eq!(
+            resolve_sdk("", &project, root_only),
+            Some((env_sdk.clone(), SdkSource::Environment("ANDROID_SDK_ROOT"))),
+            "named after the variable that set it"
+        );
         // A missing environment folder falls through to the default install.
         let stale = |k: &str| if k == "ANDROID_HOME" { Some("/nonexistent/sdk".into()) } else { env(k) };
         if !cfg!(windows) {
@@ -426,6 +446,19 @@ mod tests {
         std::fs::write(bin.join(name), "").unwrap();
         let cmd = sdkmanager_command(&sdk, &["platform-tools".to_owned()]);
         assert_eq!(cmd, format!("\"{}\" platform-tools", bin.join(name).display()));
+    }
+
+    #[test]
+    fn install_command_quotes_shell_metacharacters() {
+        assert_eq!(quote("platform-tools"), "platform-tools");
+        assert_eq!(quote("/tmp/android-sdk(backup)"), "\"/tmp/android-sdk(backup)\"");
+        assert_eq!(quote("platforms;android-36"), "\"platforms;android-36\"");
+        assert_eq!(quote("a&b|c"), "\"a&b|c\"");
+        if !cfg!(windows) {
+            assert_eq!(quote("/sdk/$HOME`x`\\\""), "\"/sdk/\\$HOME\\`x\\`\\\\\\\"\"");
+        }
+        let cmd = sdkmanager_command(Path::new("/tmp/android-sdk(backup)"), &["platform-tools".to_owned()]);
+        assert_eq!(cmd, "sdkmanager --sdk_root=\"/tmp/android-sdk(backup)\" platform-tools");
     }
 
     #[test]

@@ -93,6 +93,20 @@ describe("Build Variant chooser", () => {
     expect(useAndroidVariantMenu.getState().open).toBe(false);
   });
 
+  it("keeps both choices when the second is made before the first is saved", async () => {
+    useAndroidModules.setState({ modules: [app, core] });
+    const first = selectAndroidVariant(":app", "paidRelease");
+    const second = selectAndroidVariant(":core", "debug");
+    await Promise.all([first, second]);
+    expect(vi.mocked(commands.settingsSet).mock.calls.at(-1)?.[2]).toBe(
+      JSON.stringify({ ":core": "debug", ":app": "paidRelease" }),
+    );
+    expect(useProject.getState().settings?.languages?.android?.buildVariants).toEqual({
+      ":core": "debug",
+      ":app": "paidRelease",
+    });
+  });
+
   it("never opens the menu in a project without build variants", () => {
     toggleAndroidVariants();
     expect(useAndroidVariantMenu.getState().open).toBe(false);

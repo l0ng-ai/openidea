@@ -478,6 +478,18 @@ pub fn parse_reported_projects(output: &str) -> Vec<ReportedProject> {
     output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(MODEL_LINE)?).ok()).collect()
 }
 
+/// Records `dir` as `kind` of the project at `owner`: the first role wins, except that any
+/// role wins over [`ReportedRoot::Hidden`] (one module's other variant may be another's selected root).
+fn claim(out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>, dir: PathBuf, kind: ReportedRoot, owner: &str) {
+    match out.iter_mut().find(|(d, _, _)| *d == dir) {
+        None => out.push((dir, kind, PathBuf::from(owner))),
+        Some(entry) if entry.1 == ReportedRoot::Hidden && kind != ReportedRoot::Hidden => {
+            *entry = (dir, kind, PathBuf::from(owner));
+        }
+        Some(_) => {}
+    }
+}
+
 /// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
 /// Android modules contribute the folders of the variant `variants` maps their Gradle path to.
 pub fn reported_source_roots(
@@ -490,9 +502,7 @@ pub fn reported_source_roots(
             && let Some(variant) = a.select(variants.get(&p.path).map(String::as_str))
         {
             for (dir, kind) in a.roots(&variant, p.build_dir.as_deref().map(Path::new)) {
-                if !out.iter().any(|(d, _, _)| *d == dir) {
-                    out.push((dir, kind, PathBuf::from(&p.dir)));
-                }
+                claim(&mut out, dir, kind, &p.dir);
             }
         }
         for set in &p.source_sets {
@@ -504,9 +514,7 @@ pub fn reported_source_roots(
             for (dir, kind) in set.src.iter().map(|d| (d, src)).chain(set.res.iter().map(|d| (d, res))) {
                 let dir = PathBuf::from(dir);
                 // A folder shared by `main` and another set is `main`'s, as in IDEA.
-                if !out.iter().any(|(d, _, _)| *d == dir) {
-                    out.push((dir, kind, PathBuf::from(&p.dir)));
-                }
+                claim(&mut out, dir, kind, &p.dir);
             }
         }
         // IDEA excludes the build folder of every module.
@@ -1718,6 +1726,27 @@ dependencies {
     }
 
     use super::*;
+
+    #[test]
+    fn a_selected_root_beats_another_modules_hidden_claim_in_either_order() {
+        let shared = PathBuf::from("/p/shared/src");
+        let a = (shared.clone(), ReportedRoot::Hidden, "/p/a");
+        let b = (shared.clone(), ReportedRoot::Source, "/p/b");
+        let c = (shared.clone(), ReportedRoot::Test, "/p/c");
+        for order in [[&a, &b, &c], [&b, &a, &c], [&c, &a, &b]] {
+            let mut out = Vec::new();
+            for (dir, kind, owner) in order {
+                claim(&mut out, dir.clone(), *kind, owner);
+            }
+            assert_eq!(out.len(), 1);
+            let expected = if order[0].1 == ReportedRoot::Test { ReportedRoot::Test } else { ReportedRoot::Source };
+            assert_eq!(out[0].1, expected, "the first active role wins, Hidden never does: {order:?}");
+        }
+        let mut hidden_only = Vec::new();
+        claim(&mut hidden_only, shared.clone(), ReportedRoot::Hidden, "/p/a");
+        claim(&mut hidden_only, shared, ReportedRoot::Hidden, "/p/b");
+        assert_eq!(hidden_only.len(), 1);
+    }
 
     #[test]
     fn isolated_projects_are_read_from_the_build_and_the_user_home() {

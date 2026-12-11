@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
 import type { AndroidSdkStatus, ProjectInfo } from "@/platform/ipc";
@@ -44,6 +44,7 @@ describe("Android settings page", () => {
     renderPage({
       path: "/opt/android-sdk",
       source: "localProperties",
+      variable: null,
       missing: ["platform-tools", "platforms;android-36"],
       installCommand: 'sdkmanager --sdk_root=/opt/android-sdk platform-tools "platforms;android-36"',
     });
@@ -58,11 +59,37 @@ describe("Android settings page", () => {
   });
 
   it("says so when no SDK is found", async () => {
-    renderPage({ path: null, source: null, missing: [], installCommand: null });
+    renderPage({ path: null, source: null, variable: null, missing: [], installCommand: null });
     expect(await screen.findByRole("alert")).toHaveTextContent("No Android SDK was found.");
     expect(screen.getByRole("textbox", { name: "Android SDK location" })).toHaveAttribute(
       "placeholder",
       "Detected automatically",
     );
+  });
+
+  it("names the environment variable the SDK came from", async () => {
+    renderPage({
+      path: "/opt/android-sdk",
+      source: "environment",
+      variable: "ANDROID_SDK_ROOT",
+      missing: [],
+      installCommand: null,
+    });
+    expect(await screen.findByText("ANDROID_SDK_ROOT")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("tells a failed lookup from a missing SDK, and retries it", async () => {
+    const lookup = vi.mocked((await import("@/platform/ipc")).commands.androidSdkStatus);
+    lookup.mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "unavailable", message: "x", data: null },
+    } as never);
+    renderPage({ path: null, source: null, variable: null, missing: [], installCommand: null });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t look up the Android SDK.");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("No Android SDK was found.");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("No Android SDK was found."));
+    expect(screen.queryByText("Couldn’t look up the Android SDK.")).toBeNull();
   });
 });

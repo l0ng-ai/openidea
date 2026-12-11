@@ -606,9 +606,14 @@ pub fn set_settings(
         {
             affected.extend(host.projects().into_iter().filter(|p| p.member_excludes.read().contains_key(&own.root)));
         }
+        // A global value reaches every project, and no project's settings_set answer reports it.
+        let notify = roots_changed && !project_scope;
         host.runtime.spawn_blocking(move || {
             for project in affected {
                 project.refresh_index_scope();
+                if notify {
+                    project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+                }
             }
         });
     }

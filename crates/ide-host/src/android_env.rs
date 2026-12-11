@@ -15,17 +15,32 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Whether `root` is an Android project: the SDK setting, a `local.properties` (Android Studio
-/// writes one into every project), an Android module in the last Gradle sync, or a root build
-/// script naming an Android plugin. The scripts count before any sync: AGP needs the SDK to
-/// configure the build at all.
+/// writes one into every project), an Android module in the last Gradle sync, or a root or
+/// module build script naming an Android plugin. The scripts count before any sync: AGP needs
+/// the SDK to configure the build at all.
 fn is_android(root: &Path, cache: &Path, settings: &Settings) -> bool {
     !settings.languages.android.sdk.trim().is_empty()
         || std::fs::read_to_string(root.join("local.properties")).is_ok_and(|t| ide_android::sdk_dir(&t).is_some())
         || !ide_build::android_modules(root, cache, settings).is_empty()
-        || ide_build::gradle::BUILD_FILES
-            .iter()
-            .chain(ide_build::gradle::SETTINGS_FILES)
-            .any(|name| std::fs::read_to_string(root.join(name)).is_ok_and(|text| names_android_plugin(&text)))
+        || scripts_name_android_plugin(root)
+}
+
+/// The root's build and settings scripts, then those of its direct subfolders (`app/build.gradle.kts`).
+fn scripts_name_android_plugin(root: &Path) -> bool {
+    let names_plugin = |dir: &Path, names: &[&str]| {
+        names.iter().any(|name| std::fs::read_to_string(dir.join(name)).is_ok_and(|text| names_android_plugin(&text)))
+    };
+    let at_root = [ide_build::gradle::BUILD_FILES, ide_build::gradle::SETTINGS_FILES].concat();
+    if names_plugin(root, &at_root) {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else { return false };
+    entries.flatten().any(|e| {
+        let name = e.file_name();
+        let skip =
+            name.to_string_lossy().starts_with('.') || ["build", "node_modules"].contains(&&*name.to_string_lossy());
+        !skip && e.file_type().is_ok_and(|t| t.is_dir()) && names_plugin(&e.path(), ide_build::gradle::BUILD_FILES)
+    })
 }
 
 /// An Android Gradle plugin id, the plugin's artifact, or a version catalog alias of the plugin.
@@ -75,6 +90,18 @@ fn sdk_for(trusted: bool, root: &Path, cache: &Path, settings: &Settings) -> Opt
         return None;
     }
     ide_android::resolve_sdk(&settings.languages.android.sdk, root, |k| ide_core::process::host_var_os(k))
+}
+
+/// The SDK the project's children actually get: as [`sdk_for`], except that the `.envrc`'s
+/// `ANDROID_HOME` / `ANDROID_SDK_ROOT` wins over everything but the setting, as in
+/// [`ide_core::project_env`].
+fn effective_sdk(resolved: Option<(PathBuf, SdkSource)>, root: &Path) -> Option<(PathBuf, SdkSource)> {
+    if resolved.as_ref().is_some_and(|(_, s)| *s == SdkSource::Setting) {
+        return resolved;
+    }
+    ide_core::project_env::direnv_android_sdk(root)
+        .map(|(var, dir)| (PathBuf::from(dir), SdkSource::Environment(var)))
+        .or(resolved)
 }
 
 /// Applies the project's Android SDK to its environment, or clears it; returns whether it changed.
@@ -136,6 +163,8 @@ pub struct AndroidSdkStatus {
     pub path: Option<String>,
     /// `setting`, `localProperties`, `environment` or `default`.
     pub source: Option<String>,
+    /// The variable of an `environment` source: `ANDROID_HOME` or `ANDROID_SDK_ROOT`.
+    pub variable: Option<String>,
     /// `sdkmanager` packages the SDK lacks for the synced modules (`platform-tools`, `platforms;android-36`).
     pub missing: Vec<String>,
     /// The command installing `missing`.
@@ -147,8 +176,14 @@ pub fn status(project: &Project) -> AndroidSdkStatus {
     let settings = project.settings.effective();
     let resolved =
         ide_android::resolve_sdk(&settings.languages.android.sdk, &project.root, |k| ide_core::process::host_var_os(k));
-    let Some((sdk, source)) = resolved else {
-        return AndroidSdkStatus { path: None, source: None, missing: Vec::new(), install_command: None };
+    let Some((sdk, source)) = effective_sdk(resolved, &project.root) else {
+        return AndroidSdkStatus {
+            path: None,
+            source: None,
+            variable: None,
+            missing: Vec::new(),
+            install_command: None,
+        };
     };
     let platforms: Vec<String> = ide_build::android_modules(&project.root, &project.build_cache_dir(), &settings)
         .iter()
@@ -157,15 +192,16 @@ pub fn status(project: &Project) -> AndroidSdkStatus {
         .collect();
     let missing = ide_android::missing_packages(&sdk, &platforms);
     let install_command = (!missing.is_empty()).then(|| ide_android::sdkmanager_command(&sdk, &missing));
-    let source = match source {
-        SdkSource::Setting => "setting",
-        SdkSource::LocalProperties => "localProperties",
-        SdkSource::Environment => "environment",
-        SdkSource::Default => "default",
+    let (source, variable) = match source {
+        SdkSource::Setting => ("setting", None),
+        SdkSource::LocalProperties => ("localProperties", None),
+        SdkSource::Environment(var) => ("environment", Some(var.to_owned())),
+        SdkSource::Default => ("default", None),
     };
     AndroidSdkStatus {
         path: Some(sdk.to_string_lossy().into_owned()),
         source: Some(source.to_owned()),
+        variable,
         missing,
         install_command,
     }
@@ -206,7 +242,8 @@ pub async fn after_gradle_sync(project: &Project) {
         // `missing_packages` drops repeats.
         let platforms: Vec<String> =
             modules.iter().filter_map(|m| m.compile_sdk.as_deref()).map(ide_build::android::platform_dir).collect();
-        let sdk = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings).map(|(dir, _)| dir);
+        let resolved = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings);
+        let sdk = resolved.is_some().then(|| effective_sdk(resolved, &project.root)).flatten().map(|(dir, _)| dir);
         problem(sdk.as_deref(), &platforms)
     };
     let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -242,6 +279,36 @@ mod tests {
         let chosen = dir.path().join("chosen-sdk");
         settings.languages.android.sdk = chosen.to_string_lossy().into_owned();
         assert_eq!(sdk_for(true, &root, &cache, &settings), Some((chosen, SdkSource::Setting)));
+    }
+
+    #[test]
+    fn a_module_build_script_makes_an_android_project_before_any_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, cache) = (dir.path().join("p"), dir.path().join("cache"));
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        assert!(!is_android(&root, &cache, &Settings::default()));
+        std::fs::write(root.join("app/build.gradle.kts"), r#"plugins { id("com.android.application") }"#).unwrap();
+        assert!(is_android(&root, &cache, &Settings::default()));
+        std::fs::create_dir_all(root.join("build/x")).unwrap();
+        std::fs::remove_file(root.join("app/build.gradle.kts")).unwrap();
+        std::fs::write(root.join("build/build.gradle.kts"), r#"plugins { id("com.android.application") }"#).unwrap();
+        assert!(!is_android(&root, &cache, &Settings::default()), "build output is not a module");
+    }
+
+    #[test]
+    fn the_envrc_sdk_wins_over_everything_but_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("envrc-project");
+        let (props, envrc) = (dir.path().join("props-sdk"), dir.path().join("envrc-sdk"));
+        let from_props = Some((props.clone(), SdkSource::LocalProperties));
+        assert_eq!(effective_sdk(from_props.clone(), &root), from_props, "no .envrc");
+        ide_core::project_env::set(&root, vec![("ANDROID_SDK_ROOT".into(), Some(envrc.clone().into_os_string()))]);
+        assert_eq!(effective_sdk(from_props, &root), Some((envrc.clone(), SdkSource::Environment("ANDROID_SDK_ROOT"))));
+        assert_eq!(effective_sdk(None, &root), Some((envrc, SdkSource::Environment("ANDROID_SDK_ROOT"))));
+        let chosen = Some((props, SdkSource::Setting));
+        assert_eq!(effective_sdk(chosen.clone(), &root), chosen, "an explicit setting wins");
+        ide_core::project_env::remove_all(&root);
     }
 
     #[test]
