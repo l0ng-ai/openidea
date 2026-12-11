@@ -9,6 +9,7 @@ use ide_core::{IdeError, IdeEvent, IdeResult, RunId, SharedSink};
 use parking_lot::Mutex;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -238,13 +239,19 @@ fn quote(s: &str) -> String {
 }
 
 pub(crate) fn invocation(config: &RunConfig, cwd: &Path) -> Invocation {
+    invocation_in(config, cwd, None)
+}
+
+/// `search` is the PATH the child will actually have. Program resolution must use it:
+/// activation can put a different interpreter's folders first (see [`crate::python_path::activate_conda`]).
+pub(crate) fn invocation_in(config: &RunConfig, cwd: &Path, search: Option<&OsString>) -> Invocation {
     let windows = cfg!(windows);
     let command = config.command.trim();
     let looks_like_shell = command.contains(char::is_whitespace) || command.contains(SHELL_CHARS);
     if config.args.is_empty() && looks_like_shell && !cwd.join(command).is_file() {
         return shell_invocation(command, windows, std::env::var("COMSPEC").ok());
     }
-    let program = resolve_program(command, cwd, config, windows);
+    let program = resolve_program_in(command, cwd, config, windows, search);
     if config.extras.display.is_some() {
         tracing::debug!(command = %command, args = ?config.args, "the console shows a shorter command line");
     }
@@ -376,13 +383,24 @@ fn shell_invocation(command: &str, windows: bool, comspec: Option<String>) -> In
 /// against the run directory; a bare name through the configuration's search path
 /// (on Windows, first the run directory, also with `PATHEXT`: `kotlinc` → `kotlinc.bat`), so launchers installed
 /// outside the app's own `PATH` (`mvn` in a version manager's shims) still start.
+#[cfg(test)]
 fn resolve_program(command: &str, cwd: &Path, config: &RunConfig, windows: bool) -> PathBuf {
+    resolve_program_in(command, cwd, config, windows, None)
+}
+
+fn resolve_program_in(
+    command: &str,
+    cwd: &Path,
+    config: &RunConfig,
+    windows: bool,
+    search: Option<&OsString>,
+) -> PathBuf {
     let path = Path::new(command);
     if path.is_relative() && path.components().count() > 1 {
         return cwd.join(path);
     }
     if path.components().count() == 1 && path.is_relative() {
-        let search = crate::wrap::search_path_in(config, cwd);
+        let search = search.cloned().unwrap_or_else(|| crate::wrap::search_path_in(config, cwd));
         let pathext = std::env::var("PATHEXT").ok();
         if windows {
             // As cmd.exe does: the run directory first, a name with an extension as is,
@@ -485,10 +503,6 @@ impl ProcessManager {
             return Err(IdeError::not_found(format!("working directory does not exist: {}", cwd.display())));
         }
         crate::detect::cmake::prepare(config, &cwd)?;
-        let mut inv = invocation(config, &cwd);
-        if (options.plugin_authorized || approved.is_some()) && inv.shell {
-            return Err(IdeError::invalid("plugin run configurations must launch an executable directly"));
-        }
         let extras = &config.extras;
         if extras.emulate_terminal && extras.stdin_file.is_some() {
             return Err(IdeError::invalid("input cannot be redirected from a file when emulating a terminal"));
@@ -507,6 +521,16 @@ impl ProcessManager {
         if let Some(dir) = options.ruby_reporter.as_deref().filter(|_| crate::ruby_reporter::applies(config)) {
             crate::ruby_preload::add(&mut env.vars, dir, crate::ruby_reporter::FEATURE, !env.clear);
             env.vars.insert("OPENIDEA_TEST_REPORT".into(), "1".into());
+        }
+        // Resolve a bare interpreter against the activated conda env's PATH, not the one the
+        // IDE inherited: otherwise a run keeps pointing at base Python while env vars say
+        // the sub-env is active (#9669).
+        let conda_path = (crate::is_python_kind(&config.kind) && options.conda_prefix.is_some())
+            .then(|| launch_path(&env))
+            .flatten();
+        let mut inv = invocation_in(config, &cwd, conda_path.as_ref());
+        if (options.plugin_authorized || approved.is_some()) && inv.shell {
+            return Err(IdeError::invalid("plugin run configurations must launch an executable directly"));
         }
         let on_output: OutputFn = Arc::from(on_output);
         let on_output = match extras.output_file.as_deref() {
@@ -1177,6 +1201,14 @@ fn run_followup(
 pub(crate) fn configure_environment(command: &mut Command, root: &Path, config: &RunConfig) -> IdeResult<()> {
     apply_env(command, &launch_env(root, config)?);
     Ok(())
+}
+
+/// The PATH the launch actually gives its child, with conda activation applied.
+fn launch_path(env: &LaunchEnv) -> Option<OsString> {
+    env.vars
+        .iter()
+        .find(|(k, _)| if cfg!(windows) { k.eq_ignore_ascii_case("PATH") } else { k.as_str() == "PATH" })
+        .map(|(_, v)| OsString::from(v))
 }
 
 fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
