@@ -10,6 +10,7 @@ import {
   acquirePopup,
   selectableText,
   showContextMenu,
+  useSelectionBoundary,
   type MenuItem,
   type TreeHandle,
 } from "@/ui";
@@ -573,6 +574,8 @@ function ValueDialog({
   onClose: () => void;
 }) {
   const [value, setValue] = useState(node.value);
+  const valueRef = useRef<HTMLPreElement>(null);
+  useSelectionBoundary(valueRef);
   const editor = useProject((s) => s.settings?.editor);
   const { family, size } = resolveMonoFont(undefined, editor);
   useEffect(() => {
@@ -604,6 +607,7 @@ function ValueDialog({
       className={styles.valuePopup}
     >
       <pre
+        ref={valueRef}
         className={clsx(styles.valuePopupValue, selectableText)}
         role="region"
         aria-label={tx("Value")}

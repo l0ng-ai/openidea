@@ -109,22 +109,35 @@ for (const repetitions of [2_000, 38_000]) {
       range.setEnd(text!, length);
       const last = range.getBoundingClientRect();
       const viewport = el.getBoundingClientRect();
-      const selection = document.getSelection()!;
-      selection.selectAllChildren(el);
-      const copied = selection.toString();
-      selection.removeAllRanges();
       return {
         reachesEnd: last.width > 0 && last.left >= viewport.left && last.right <= viewport.right,
         horizontal: el.scrollLeft,
         vertical: el.scrollHeight - el.clientHeight,
-        copyMatches: copied === el.textContent,
-        copiedLength: copied.length,
       };
     });
     expect(end.horizontal).toBeGreaterThan(0);
     expect(end.vertical).toBe(0);
     expect(end.reachesEnd).toBe(true);
-    expect(end.copyMatches, `selected ${end.copiedLength} of ${text.length} characters`).toBe(true);
+    const copied = await value.evaluate(async (el) => {
+      const actions = "/src/platform/actions.ts";
+      const { executeAction } = await import(/* @vite-ignore */ actions);
+      const selection = document.getSelection()!;
+      let contents = "";
+      const capture = (event: ClipboardEvent) => {
+        event.preventDefault();
+        contents = selection.toString();
+      };
+      document.addEventListener("copy", capture, { once: true });
+      try {
+        await executeAction("edit.selectAll");
+        await executeAction("edit.copy");
+        return { matches: contents === el.textContent, length: contents.length };
+      } finally {
+        document.removeEventListener("copy", capture);
+        selection.removeAllRanges();
+      }
+    });
+    expect(copied.matches, `copied ${copied.length} of ${text.length} characters`).toBe(true);
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   });
