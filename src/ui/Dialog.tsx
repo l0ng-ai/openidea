@@ -185,6 +185,8 @@ export interface DialogProps {
   blockWorkbenchShortcuts?: boolean;
   /** Present compact phone controls in a content-sized bottom sheet. */
   phoneBottomSheet?: boolean;
+  /** Opt into the compact single-action message layout. */
+  variant?: "message";
   title?: ReactNode;
   children: ReactNode;
   /** Footer buttons; ordered per platform (see `orderDialogButtons`). */
@@ -267,12 +269,12 @@ const MESSAGE_GLYPH: Record<MessageIconKind, ReactNode> = {
   error: <path d="M12 12l8 8M20 12l-8 8" fill="none" strokeWidth="2.6" strokeLinecap="round" />,
 };
 
-function MessageIcon({ kind }: { kind: MessageIconKind }) {
+function MessageIcon({ kind, size = 32 }: { kind: MessageIconKind; size?: number }) {
   return (
     <svg
       className={clsx(styles.messageIcon, styles[kind])}
-      width={32}
-      height={32}
+      width={size}
+      height={size}
       viewBox="0 0 32 32"
       aria-hidden="true"
     >
@@ -306,13 +308,14 @@ function DialogInner({
   onClose,
   blockWorkbenchShortcuts = false,
   phoneBottomSheet = false,
+  variant,
   title,
   children,
   buttons: givenButtons,
   footerStart,
   onHelp,
   footer,
-  width = 480,
+  width,
   resizable,
   minWidth,
   minHeight,
@@ -332,6 +335,7 @@ function DialogInner({
 }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   const platform = useDialogPlatform(platformOverride);
+  const message = variant === "message" && !!icon && icon !== "app";
   const overlayTitleBar = usePlatform((s) => s.overlayTitleBar);
   const given = useGivenTx();
   if (typeof title === "string") title = given(title);
@@ -343,6 +347,21 @@ function DialogInner({
   // so it can still be closed with the mouse.
   const buttons =
     platform === "mac" && !popup && !icon && !givenButtons?.length && !footer ? MAC_CLOSE_BUTTONS : givenButtons;
+  const [messageWidth, setMessageWidth] = useState(370);
+  useLayoutEffect(() => {
+    if (!message || width != null || !ref.current) return;
+    const el = ref.current;
+    const actions = [...el.querySelectorAll<HTMLElement>("[data-dialog-footer] button")];
+    // Swing's button bounds include 3px on either side of the visible control.
+    const buttonsWidth =
+      actions.reduce((sum, button) => sum + button.getBoundingClientRect().width + 6, 0) +
+      Math.max(0, actions.length - 1) * 12;
+    const length = el.querySelector(`.${styles.messageBody}`)?.textContent?.length ?? 0;
+    setMessageWidth(
+      buttonsWidth <= 278 && length <= 130 ? 370 : buttonsWidth <= 348 ? 440 : Math.min(buttonsWidth, 450) + 77,
+    );
+  }, [message, width, children, title, buttons]);
+  const initialWidth = width ?? (message ? messageWidth : 480);
   const onCloseRef = useRef(onClose);
   const sheetNavRef = useRef(sheetNav);
   const buttonsRef = useRef(buttons);
@@ -548,7 +567,7 @@ function DialogInner({
       const releaseCursor = lockDragCursor(cursor);
       const start = { x: e.clientX, y: e.clientY };
       const rect = el.getBoundingClientRect();
-      const minW = minWidth ?? (typeof width === "number" ? width : 320);
+      const minW = minWidth ?? (typeof initialWidth === "number" ? initialWidth : 320);
       const chrome = el.querySelector<HTMLElement>("[data-dialog-titlebar]")?.offsetHeight ?? 0;
       const minH = minHeight ?? chrome + 120;
       const minTop = Math.max(
@@ -572,7 +591,7 @@ function DialogInner({
           w = Math.min(Math.max(rect.width + dxSign * (ev.clientX - start.x), minW), maxW);
           nextX = origin.x + (dxSign * (w - rect.width)) / 2;
         } else {
-          w = size?.w ?? (rect.width > 0 ? Math.max(rect.width, minW) : typeof width === "number" ? width : minW);
+          w = size?.w ?? (rect.width > 0 ? Math.max(rect.width, minW) : minW);
           nextX = origin.x;
         }
         let h: number;
@@ -651,13 +670,18 @@ function DialogInner({
         data-alert={icon ? "" : undefined}
         data-inactive={active ? undefined : ""}
         data-resized={size ? "" : undefined}
-        className={clsx(styles.dialog, sheet ? styles.sheet : popup ? styles.popup : styles.window, className)}
+        className={clsx(
+          styles.dialog,
+          sheet ? styles.sheet : popup ? styles.popup : styles.window,
+          message && styles.alert,
+          className,
+        )}
         onPointerDown={sheet ? undefined : drag}
         style={
           sheet
             ? undefined
             : {
-                width: size ? size.w : width,
+                width: size ? size.w : initialWidth,
                 height: size?.h,
                 maxHeight: !size && maxHeight ? `min(${maxHeight}px, 100%)` : undefined,
                 translate: offset.x || offset.y ? `${offset.x}px ${offset.y}px` : undefined,
@@ -689,7 +713,7 @@ function DialogInner({
             {icon === "app" ? (
               <img className={styles.messageAppIcon} src={logo} alt="" draggable={false} />
             ) : (
-              <MessageIcon kind={icon} />
+              <MessageIcon kind={icon} size={message ? 28 : 32} />
             )}
             <div className={styles.messageText}>
               {title != null && <div className={clsx(styles.messageTitle, selectableText)}>{title}</div>}
@@ -726,6 +750,9 @@ function DialogInner({
                   : !!buttons?.length && <DialogButtons buttons={buttons} onCancel={onClose} platform={platform} />}
               </div>
             )}
+        {message && platform === "other" && (
+          <IconButton icon="message-close" title={tx("Close")} className={styles.messageClose} onClick={onClose} />
+        )}
         {canResize && (
           <>
             {resizeHandles.map((h) => (

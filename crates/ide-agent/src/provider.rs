@@ -639,7 +639,7 @@ fn registry_uses_separate_binary(id: &str) -> bool {
     id == "antigravity-acp"
 }
 
-fn uses_package_runner(command: &str) -> bool {
+pub(crate) fn uses_package_runner(command: &str) -> bool {
     matches!(command, "npx" | "bunx" | "uvx")
 }
 
@@ -647,8 +647,19 @@ fn allows_additional_args(builtin: &ProviderSpec, driver: Driver) -> bool {
     builtin.driver == Driver::Acp && driver == Driver::Acp && !uses_package_runner(&builtin.command)
 }
 
-/// Public launch metadata, keeping the built-in defaults separate from agent-file overrides.
+/// [`describe_with_login`] without a project or terminal sign-in arguments.
+#[cfg(test)]
 pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
+    describe_with_login(spec, Path::new("."), None)
+}
+
+/// Public launch metadata, keeping the built-in defaults separate from agent-file overrides;
+/// whether it can sign in is resolved for `cwd` and the terminal sign-in arguments.
+pub(crate) fn describe_with_login(
+    spec: &ProviderSpec,
+    cwd: &Path,
+    terminal_auth_args: Option<&[String]>,
+) -> AgentProvider {
     let builtin = builtin_spec(&spec.id);
     let reason = if matches!(spec.source, AgentSource::Registry { .. }) {
         Some(AgentCommandReadOnlyReason::Registry)
@@ -681,7 +692,7 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
         command_read_only_reason: reason,
         installed: installed_with_env(spec.executable(), &spec.env),
         cli_install_command: None,
-        can_sign_in: spec.can_sign_in(Path::new("."), None),
+        can_sign_in: spec.can_sign_in(cwd, terminal_auth_args),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
         base: spec.base.clone(),
         can_duplicate: builtin.is_some(),
@@ -2228,6 +2239,24 @@ github.com
         assert_eq!(launch.program, bin);
         assert!(launch.args.is_empty());
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn describe_with_login_uses_terminal_auth_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("mine");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut input = custom_input("mine");
+        input.command = bin.to_string_lossy().into_owned();
+        input.args = Vec::new();
+        save_custom(dir.path(), None, &input).unwrap();
+        let spec = spec_of(dir.path(), "mine").unwrap();
+        assert!(!describe(&spec).can_sign_in);
+        assert!(describe_with_login(&spec, dir.path(), Some(&["login".to_owned()])).can_sign_in);
     }
 
     #[test]

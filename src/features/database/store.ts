@@ -1988,6 +1988,21 @@ export async function runSql(id: string, texts: string[], schema?: string, path?
 }
 
 /**
+ * Runs `texts` on target `id` and counts them: how many statements ran and how
+ * many failed. Like `runSql`, every statement and its outcome reaches the Output console.
+ */
+export async function runStatements(id: string, texts: string[]): Promise<{ ran: number; failed: number }> {
+  const statements = texts.map((t) => {
+    const text = t.trim().replace(/;$/, "");
+    return { from: 0, to: text.length, text };
+  });
+  const outcomes = await run(id, statements, nextRequestId());
+  const failed = outcomes.filter((o) => o.error).length;
+  // Count what actually ran: a truncated outcome list must not overstate `ran`.
+  return { ran: outcomes.length - failed, failed };
+}
+
+/**
  * Creates a database on data source `id` with `sql` after disconnecting `template`, then refreshes
  * the data source, reloading what the tree had shown of `template` too.
  */

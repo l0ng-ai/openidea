@@ -151,6 +151,26 @@ describe("automatic Settings Sync", () => {
     expect(settingsSyncNow).toHaveBeenCalledTimes(1);
   });
 
+  it("gates a WebDAV auto sync on the server URL, not the git repository", async () => {
+    useProject.setState({
+      settings: {
+        settingsSync: { backend: "webdav", repository: "git@example.test:me/s.git", webdavUrl: "  ", auto: true },
+      } as never,
+    });
+    dispose = installAutoSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settingsSyncNow).not.toHaveBeenCalled();
+
+    useProject.setState({
+      settings: {
+        settingsSync: { backend: "webdav", webdavUrl: "https://dav.example.test/dav/openidea", auto: true },
+      } as never,
+    });
+    listeners.get("settingsChanged")!();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(settingsSyncNow).toHaveBeenCalledTimes(1);
+  });
+
   it("syncs again after a sync that was running when the settings changed", async () => {
     let finish = () => {};
     settingsSyncNow.mockImplementationOnce(

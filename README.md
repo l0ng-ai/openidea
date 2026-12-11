@@ -81,6 +81,10 @@ The plugin API is still a preview.
 ## Community
 
 - [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
+- QQ group (ID `959996167`) — scan to join:
+
+  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ group QR code" width="200">
+
 - WeChat group — scan to join:
 
   <img src=".github/assets/wechat-group-6.png" alt="WeChat group QR code" width="200">

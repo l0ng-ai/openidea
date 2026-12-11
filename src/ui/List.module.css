@@ -51,6 +51,10 @@
   color: var(--fg-strong);
   white-space: nowrap;
 }
+/* File Colors, as in the Project view; hover and selection replace the tint. */
+.tinted {
+  background: color-mix(in srgb, var(--row-tint) var(--file-tint-strength, 14%), transparent);
+}
 .row:hover {
   background: var(--bg-tree-hover, color-mix(in srgb, var(--fg-strong) 4%, transparent));
 }

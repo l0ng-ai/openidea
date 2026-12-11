@@ -321,6 +321,135 @@ impl ViewEvent {
     pub fn closed(&self) -> bool {
         matches!(self, Self::Other { kind, .. } if kind == "closed")
     }
+
+    /// A message posted from a specific plugin web tab instance (API 1.23).
+    pub fn tab_message(&self) -> Option<TabMessage> {
+        let Self::Other { kind, data } = self else { return None };
+        if kind != "tab-message" {
+            return None;
+        }
+        serde_json::from_str(data).ok()
+    }
+
+    /// Visibility change for a plugin web tab instance (API 1.23).
+    pub fn tab_visibility(&self) -> Option<TabVisibility> {
+        let Self::Other { kind, data } = self else { return None };
+        if kind != "tab-visibility" {
+            return None;
+        }
+        serde_json::from_str(data).ok()
+    }
+
+    /// Key of a plugin web tab that was closed (API 1.23).
+    pub fn tab_closed(&self) -> Option<String> {
+        let Self::Other { kind, data } = self else { return None };
+        if kind != "tab-closed" {
+            return None;
+        }
+        #[derive(serde::Deserialize)]
+        struct ClosedPayload {
+            key: String,
+        }
+        serde_json::from_str::<ClosedPayload>(data).ok().map(|p| p.key)
+    }
+
+    /// Builds a `tab-message` event for tests.
+    pub fn from_tab_message(key: impl Into<String>, text: impl Into<String>) -> Self {
+        Self::Other {
+            kind: "tab-message".into(),
+            data: serde_json::json!({ "key": key.into(), "text": text.into() }).to_string(),
+        }
+    }
+
+    /// Builds a `tab-visibility` event for tests.
+    pub fn from_tab_visibility(key: impl Into<String>, visible: bool) -> Self {
+        Self::Other {
+            kind: "tab-visibility".into(),
+            data: serde_json::json!({ "key": key.into(), "visible": visible }).to_string(),
+        }
+    }
+
+    /// Builds a `tab-closed` event for tests.
+    pub fn from_tab_closed(key: impl Into<String>) -> Self {
+        Self::Other { kind: "tab-closed".into(), data: serde_json::json!({ "key": key.into() }).to_string() }
+    }
+}
+
+/// Trailing status dot tone shown on a plugin web tab (API 1.23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabBadge {
+    None,
+    Neutral,
+    Accent,
+    Warning,
+    Danger,
+    Success,
+}
+
+/// Where to place a newly opened plugin web tab (API 1.23).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabPlacement {
+    #[default]
+    Active,
+    SplitRight,
+    SplitBottom,
+}
+
+/// Specification for opening or focusing a plugin web tab (`host::open_web_tab`, API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebTab {
+    pub tab_id: String,
+    pub key: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub params: Option<String>,
+    pub badge: Option<TabBadge>,
+    pub badge_tooltip: Option<String>,
+    pub focus: bool,
+    pub placement: TabPlacement,
+}
+
+impl WebTab {
+    /// Creates a focused web tab opened in the active editor group.
+    pub fn new(tab_id: impl Into<String>, key: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            tab_id: tab_id.into(),
+            key: key.into(),
+            title: title.into(),
+            icon: None,
+            params: None,
+            badge: None,
+            badge_tooltip: None,
+            focus: true,
+            placement: TabPlacement::Active,
+        }
+    }
+}
+
+/// Partial update applied to an already-open plugin web tab (`host::update_web_tab`, API 1.23).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebTabPatch {
+    pub title: Option<String>,
+    pub icon: Option<String>,
+    pub params: Option<String>,
+    pub badge: Option<TabBadge>,
+    pub badge_tooltip: Option<String>,
+}
+
+/// A message sent by a specific web tab instance (`ViewEvent::tab_message`, API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct TabMessage {
+    pub key: String,
+    pub text: String,
+}
+
+/// Visibility change of a web tab instance (`ViewEvent::tab_visibility`, API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct TabVisibility {
+    pub key: String,
+    pub visible: bool,
 }
 
 /// The value of `"key":` in the host's flat JSON, up to the next `,` or `}`.
