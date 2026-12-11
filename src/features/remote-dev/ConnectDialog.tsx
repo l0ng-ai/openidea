@@ -359,9 +359,9 @@ export function ConnectDialog({
         ) : iroh ? (
           <>
             <label className={styles.label}>{tx("Paired P2P host:")}</label>
-            <div className={styles.row}>
+            <div className={styles.hostRow}>
               <Select
-                className={styles.grow}
+                className={styles.flexGrow}
                 value={irohHost || null}
                 options={irohOptions}
                 placeholder={tx("No paired P2P hosts")}
@@ -371,16 +371,14 @@ export function ConnectDialog({
                 }}
                 aria-label={tx("Paired P2P host")}
               />
-              <div className={styles.inlineActions}>
-                <Button onClick={() => setPairingOpen((v) => !v)} disabled={busy || pairingBusy}>
-                  {tx("Pair Host…")}
+              <Button onClick={() => setPairingOpen((v) => !v)} disabled={busy || pairingBusy}>
+                {tx("Pair Host…")}
+              </Button>
+              {irohHost && (
+                <Button onClick={() => void forgetHost()} disabled={busy || pairingBusy}>
+                  {tx("Forget")}
                 </Button>
-                {irohHost && (
-                  <Button onClick={() => void forgetHost()} disabled={busy || pairingBusy}>
-                    {tx("Forget")}
-                  </Button>
-                )}
-              </div>
+              )}
             </div>
             {(pairingOpen || irohHosts.length === 0) && (
               <div className={styles.pairBox}>
@@ -389,7 +387,7 @@ export function ConnectDialog({
                 </p>
                 <div className={styles.pairRow}>
                   <Input
-                    className={styles.grow}
+                    className={styles.flexGrow}
                     value={pairTicket}
                     spellCheck={false}
                     placeholder="openidea-pair:…"
