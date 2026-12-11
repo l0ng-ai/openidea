@@ -63,6 +63,19 @@ describe("JVM frame candidates", () => {
       ]);
       // Not under its package directory: the declared package decides.
       expect(await nameCandidates(jvmFrameTarget("com.acme.moved.Config", "Config.kt", 9))).toEqual([moved]);
+      // Under its package directory in one source set, outside it in another: both, path first.
+      const paidFlat = "/p/app/src/paid/kotlin/Config.kt";
+      files[paidFlat] = "package com.acme.flavor\nobject Config";
+      delete files[paid];
+      try {
+        expect(await nameCandidates(jvmFrameTarget("com.acme.flavor.Config", "Config.kt", 9))).toEqual([
+          free,
+          paidFlat,
+        ]);
+      } finally {
+        delete files[paidFlat];
+        files[paid] = files[free];
+      }
       // A framework class the project does not have.
       expect(await nameCandidates(jvmFrameTarget("android.app.Activity", "Activity.java", 1))).toEqual([]);
     } finally {

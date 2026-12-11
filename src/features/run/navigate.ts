@@ -55,7 +55,8 @@ async function indexedNamedPaths(name: string, module?: string | null): Promise<
 
 /**
  * The project files a bare-name target can be, best first: those under the printed path (a JVM
- * frame's package directory), else those declaring the frame's package, else every same-named file.
+ * frame's package directory), then the others declaring the frame's package; without a class, the
+ * files under the printed path, else every same-named file.
  */
 export async function nameCandidates(target: FileTarget, module?: string | null): Promise<string[]> {
   const name = target.path.split("/").pop() ?? target.path;
@@ -63,14 +64,15 @@ export async function nameCandidates(target: FileTarget, module?: string | null)
     const hits = await indexedNamedPaths(name, module);
     const tail = target.path.replace(/^\.?\//, "");
     const exact = hits.filter((path) => path === tail || path.endsWith(`/${tail}`));
-    if (exact.length) return exact;
-    // A stack frame names its class: a same-named file of another package is not it.
+    // A stack frame names its class: a same-named file of another package is not it, but one of
+    // the same package outside its package directory (another source set) still is.
     if (target.className) {
       const pkg = packageOf(target.className);
-      const declaring = await Promise.all(hits.map((path) => declaresPackage(path, pkg)));
-      return hits.filter((_, i) => declaring[i]);
+      const rest = hits.filter((path) => !exact.includes(path));
+      const declaring = await Promise.all(rest.map((path) => declaresPackage(path, pkg)));
+      return [...exact, ...rest.filter((_, i) => declaring[i])];
     }
-    return hits;
+    return exact.length ? exact : hits;
   } catch {
     return [];
   }
