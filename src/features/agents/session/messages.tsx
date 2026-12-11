@@ -47,7 +47,7 @@ import {
 } from "../store";
 import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
-import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
+import { PlanEntry, SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
 
 const NO_IMAGES: AgentImage[] = [];
 
@@ -188,26 +188,7 @@ function EntryView({
     case "tool":
       return <ToolEntry task={task} entry={entry} />;
     case "plan":
-      return (
-        <div className={styles.plan}>
-          <div className={styles.planTitle}>
-            <T>Plan</T>
-          </div>
-          {entry.items.map((item, i) => (
-            <div
-              // oxlint-disable-next-line react/no-array-index-key -- plan items can repeat; position is the identity
-              key={i}
-              className={clsx(styles.planItem, item.status === "completed" && styles.planDone)}
-            >
-              <Icon
-                name={item.status === "completed" ? "check" : item.status === "in_progress" ? "run" : "minus"}
-                size={12}
-              />
-              {item.content}
-            </div>
-          ))}
-        </div>
-      );
+      return <PlanEntry items={entry.items} />;
     case "subagent":
       return (
         <SubagentCard
