@@ -1087,7 +1087,22 @@ impl JavaBuild<'_> {
                 let built =
                     self.build_in(Target::Launch { module: &module, test: false }, kind, cancel, &nested, building);
                 building.pop();
-                let Built::Done(outputs) = built? else { continue };
+                let outputs = match built? {
+                    Built::Done(outputs) => outputs,
+                    Built::Unsupported(reason) => {
+                        messages.push(BuildMessage {
+                            severity: Severity::Info,
+                            text: format!(
+                                "{} runs from its installed jar: the IDE doesn't build it ({reason})",
+                                module.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                            ),
+                            path: None,
+                            range: None,
+                            code: None,
+                        });
+                        continue;
+                    }
+                };
                 messages.extend(outputs.messages);
                 written_classes.extend(outputs.written_classes);
                 upstream_failure = upstream_failure.or(outputs.failure);
@@ -1107,11 +1122,10 @@ impl JavaBuild<'_> {
                     }
                 }
             }
+            // Selected again so the projects and the launch classpath see the rewritten entries.
             let projects = match select(target, &reactor_model) {
                 Ok((projects, launch)) => {
-                    if !launch.is_empty() {
-                        class_path = launch;
-                    }
+                    class_path = launch;
                     projects
                 }
                 Err(reason) => return Ok(Built::Unsupported(reason)),
@@ -1132,6 +1146,7 @@ impl JavaBuild<'_> {
             }
             if let Some(mut failure) = self.resources(top, &dir, &projects, cancel, &nested)? {
                 failure.class_paths = class_path;
+                failure.failure = joined_failure(upstream_failure, failure.failure);
                 return Ok(Built::Done(failure));
             }
             let outputs: HashMap<PathBuf, PathBuf> = reactor_model
@@ -1143,6 +1158,8 @@ impl JavaBuild<'_> {
                 .chain(upstream.into_values())
                 .collect();
             let total = projects.len();
+            // This reactor's own errors: those of the builds above are in `upstream_failure`.
+            let own_messages = messages.len();
             for (i, (project, tests)) in projects.iter().enumerate() {
                 on_event(BuildEvent::Progress {
                     message: format!("Compiling {}", project.artifact_id),
@@ -1150,7 +1167,7 @@ impl JavaBuild<'_> {
                 });
                 let set = SetBuild { top, dir: &dir, project, test: *tests, outputs: &outputs, force: &force };
                 if self.compile_set(&set, cancel, on_event, &mut messages, &mut written_classes)? {
-                    let errors: Vec<String> = messages
+                    let errors: Vec<String> = messages[own_messages..]
                         .iter()
                         .filter(|m| m.severity == Severity::Error)
                         .take(5)
@@ -1159,7 +1176,7 @@ impl JavaBuild<'_> {
                     let failure = format!("Build failed:\n{}", errors.join("\n"));
                     return Ok(Built::Done(LaunchOutputs {
                         class_paths: class_path,
-                        failure: Some(failure),
+                        failure: joined_failure(upstream_failure, Some(failure)),
                         messages,
                         written_classes,
                     }));
@@ -1172,6 +1189,8 @@ impl JavaBuild<'_> {
     /// The linked Maven projects of other reactors that `projects` use as installed jars (the
     /// local repository's `<group>/<artifact>/<version>/<artifact>-<version>.jar`), with their
     /// folders and keys. A jar of another version stays: the workspace project isn't that artifact.
+    /// Only linked Maven projects replace jars (for Maven and Gradle builds alike); a jar a linked
+    /// Gradle project publishes stays.
     fn workspace_artifacts(&self, top: Reactor, projects: &[(&ProjectModel, bool)]) -> Vec<(PathBuf, PathBuf, String)> {
         let Some(m) = &self.model.maven else { return Vec::new() };
         let own = top.key();
@@ -1453,6 +1472,14 @@ impl JavaBuild<'_> {
                 None => "No JDK is installed to compile the module".to_owned(),
             })
         })
+    }
+}
+
+/// The failures of the builds a launch needed first and of its own, both reported.
+fn joined_failure(upstream: Option<String>, own: Option<String>) -> Option<String> {
+    match (upstream, own) {
+        (Some(upstream), Some(own)) => Some(format!("{upstream}\n{own}")),
+        (upstream, own) => upstream.or(own),
     }
 }
 

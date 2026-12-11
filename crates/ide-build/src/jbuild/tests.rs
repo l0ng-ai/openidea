@@ -1511,7 +1511,10 @@ fn workspace(projects: &[(&str, String)], installed: &[String], files: &[(&str, 
             .env("JAVA_HOME", &home)
             .status()
             .unwrap();
-        assert!(status.success());
+        if !status.success() {
+            eprintln!("skipped: mvn install failed (offline?)");
+            return None;
+        }
     }
     for (dir, pom) in projects {
         write(&root, &format!("{dir}/pom.xml"), pom);
@@ -1547,9 +1550,10 @@ const APP_SRC: &str =
     "package a;\npublic class A { public static void main(String[] args) { System.out.println(c.C.name()); } }\n";
 const SOURCES: [(&str, &str); 2] = [("core/src/main/java/c/C.java", CORE_SRC), ("app/src/main/java/a/A.java", APP_SRC)];
 
-/// Runs `a.A` on `classpath` and returns what it printed.
+/// Runs `a.A` on `classpath` with the JDK the fixture's Maven runs on, and returns what it printed.
 fn run_app(classpath: &[PathBuf]) -> String {
-    let java = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap()).join("bin/java");
+    let (home, _) = tools().expect("the fixture needs JAVA_HOME and mvn");
+    let java = home.join("bin/java");
     let out = std::process::Command::new(java)
         .arg("-cp")
         .arg(std::env::join_paths(classpath).unwrap())
@@ -1588,6 +1592,13 @@ fn a_launch_runs_linked_workspace_projects_instead_of_their_installed_snapshots(
     f.write("core/src/main/java/c/C.java", "package c;\npublic class C { public static void name() {} }\n");
     let failed = f.launch(false);
     assert!(failed.failure.as_deref().is_some_and(|e| e.contains("'void' type not allowed")), "{failed:?}");
+    // A failure in the linked project and one in the project using it are both reported.
+    f.write(
+        "core/src/main/java/c/C.java",
+        "package c;\npublic class C { public static void name() { int x = \"s\"; } }\n",
+    );
+    let failure = f.launch(false).failure.unwrap_or_default();
+    assert!(failure.contains("C.java") && failure.contains("A.java"), "{failure}");
 }
 
 #[test]
