@@ -4,6 +4,7 @@
  * Global only; the server reads them from the global settings.toml on startup.
  */
 import { useEffect, useId, useState } from "react";
+import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri, onIdeEvent, type WebServerStatus } from "@/platform/ipc";
 import { Button, Input, T } from "@/ui";
@@ -56,22 +57,30 @@ function ServerControl() {
       setPending(false);
       reload();
     };
-    const op = running ? commands.webServerStop() : commands.webServerStart();
-    void call(op).then(done, (e) => {
-      setError(e instanceof Error ? e.message : String(e));
-      setPending(false);
-      reload();
-    });
+    const op = running
+      ? executeAction("webServer.stop").then((ran) => {
+          if (!ran) throw new Error("Stop Web Server is unavailable");
+        })
+      : executeAction("webServer.start").then((ran) => {
+          if (!ran) throw new Error("Start Web Server is unavailable");
+        });
+    void op
+      .then(done)
+      .catch((e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+        setPending(false);
+        reload();
+      });
   };
   return (
     <>
       <Row label="Status">
         <span className={status.error ? styles.error : styles.status}>
-          {running
-            ? status.error
-              ? tx`Failed to start: ${status.error}`
-              : tx`Running on ${status.url ?? ""}`
-            : tx("Stopped")}
+          {status.error
+            ? tx`Failed to start: ${status.error}`
+            : running
+              ? tx`Running on ${status.url ?? ""}`
+              : tx("Stopped")}
         </span>
       </Row>
       <Row label="">
@@ -131,7 +140,7 @@ function PasswordRow() {
       <button
         type="button"
         onClick={() => setVisible((v) => !v)}
-        aria-label={visible ? "Hide password" : "Show password"}
+        aria-label={visible ? tx("Hide password") : tx("Show password")}
       >
         {visible ? tx("Hide") : tx("Show")}
       </button>
@@ -247,7 +256,7 @@ export const WEB_SERVER_PAGE: PageSpec = {
           kind: "text",
           key: "webServer.token",
           label: "Access token",
-          hint: "Optional fixed token that also authenticates (?token= links and the Bearer header). Empty means the sign-in form is the only way in.",
+          hint: "Optional fixed token that also authenticates (?token= links and the Bearer header). With an empty token, the standalone server generates a per-run random token and prints its ?token= URL at startup.",
         },
       ],
     },

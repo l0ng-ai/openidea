@@ -1,4 +1,5 @@
 import type { Action } from "@/platform/actions";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { useSettingsPages } from "@/workbench/contributions";
@@ -65,6 +66,26 @@ export function settingsActions(open: (page?: string, newProjects?: boolean) => 
       icon: "sun",
       keywords: ["theme", "accent", "font size"],
       run: () => open("appearance"),
+    },
+    // The embedded web server's Start/Stop: the buttons in Settings › Tools › Web Server
+    // call these, so the operations are bindable and findable in Find Action like any other.
+    {
+      id: "webServer.start",
+      title: "Start Web Server",
+      category: "Tools",
+      keywords: ["web ide", "server", "share"],
+      run: () => {
+        if (isTauri()) void call(commands.webServerStart()).catch(() => undefined);
+      },
+    },
+    {
+      id: "webServer.stop",
+      title: "Stop Web Server",
+      category: "Tools",
+      keywords: ["web ide", "server", "share"],
+      run: () => {
+        if (isTauri()) void call(commands.webServerStop()).catch(() => undefined);
+      },
     },
   ];
 }
