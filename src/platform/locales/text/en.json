@@ -6572,6 +6572,5 @@
   "Tests ({passed}/{total})": "Tests ({passed}/{total})",
   "Passed": "Passed",
   "Enable agents": "Enable agents",
-  "Off, the IDE runs no coding agent: agent tasks, automations and the IDE MCP server stop, and agent actions, menus and tool windows are hidden. Applies to all projects.": "Off, the IDE runs no coding agent: agent tasks, automations and the IDE MCP server stop, and agent actions, menus and tool windows are hidden. Applies to all projects.",
-  "Not running: agents are turned off in Agents › General": "Not running: agents are turned off in Agents › General"
+  "Off, the IDE runs no coding agent: running turns are cancelled, scheduled automations pause, and agent actions, menus and tool windows are hidden. Applies to all projects.": "Off, the IDE runs no coding agent: running turns are cancelled, scheduled automations pause, and agent actions, menus and tool windows are hidden. Applies to all projects."
 }

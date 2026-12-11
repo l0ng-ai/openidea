@@ -3869,3 +3869,205 @@ async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_t
 
     host.automations.stop();
 }
+
+/// Settings › Agents › General › Enable agents, the way `settings_set` applies it.
+fn set_agents_enabled(host: &Arc<Host>, on: bool) {
+    host.global_settings.set(SettingsScope::Global, "agents.enabled", serde_json::json!(on)).unwrap();
+    ide_host::ops::project::apply_setting(host, "main", "agents.enabled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_agents_off_cancels_a_headless_automation_turn_and_refuses_new_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, root) = setup_host_and_repo(tmp.path());
+
+    let auto = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Waits for approval".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "ask-permission".into(), ..Default::default() },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    agent_automation_run_now(&host, "main", auto.id.clone()).await.unwrap();
+    let waiting = |host: &Arc<Host>| {
+        host.automations
+            .runs(Some(&root), Some(&auto.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput))
+    };
+    wait_until("run waits for approval", || {
+        host.automations
+            .runs(Some(&root), Some(&auto.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| r.status == AutomationRunStatus::NeedsInput)
+    })
+    .await;
+
+    // The window closes mid-run: its agents are kept headless, outside `host.projects()`.
+    host.close_project("main");
+    assert!(host.projects().is_empty());
+    assert!(waiting(&host));
+
+    set_agents_enabled(&host, false);
+    wait_until("headless turn cancelled", || !waiting(&host)).await;
+    let refused = host.automations.clone().run_now(&host, &auto.id).await.unwrap_err();
+    assert!(refused.to_string().contains(ide_agent::AGENTS_DISABLED), "{refused}");
+    assert_eq!(host.automations.runs(Some(&root), Some(&auto.id), None, None).runs.len(), 1);
+
+    // Back on, nothing replays: the cancelled run is not started again.
+    set_agents_enabled(&host, true);
+    host.automations.clone().tick_once(&host).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let runs = host.automations.runs(Some(&root), Some(&auto.id), None, None).runs;
+    assert_eq!(runs.len(), 1);
+    assert!(!waiting(&host));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn schedules_pause_while_agents_are_off_and_resume_without_replaying() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, root) = setup_host_and_repo(tmp.path());
+
+    // 2026-11-30T08:00:00Z
+    let t0: u64 = 1_796_016_000_000;
+    host.automations.set_clock_override_ms(t0);
+    let hourly = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Hourly".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
+            clear_override: false,
+            // Would catch up on missed hours if they were held rather than skipped.
+            misfire_policy: Some(AutomationMisfirePolicy::RunOnce),
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let completed_runs = |host: &Arc<Host>| {
+        host.automations
+            .runs(Some(&root), Some(&hourly.id), None, None)
+            .runs
+            .iter()
+            .filter(|r| r.status == AutomationRunStatus::Completed)
+            .count()
+    };
+
+    // A conversation for the session schedules.
+    let first = agent_automation_run_now(&host, "main", hourly.id.clone()).await.unwrap();
+    let task_id = first.task_id.clone().unwrap();
+    wait_until("first run completed", || completed_runs(&host) == 1).await;
+    let user_turns = |host: &Arc<Host>| {
+        host.project("main")
+            .unwrap()
+            .agents
+            .entries(&task_id, None)
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, ide_agent::AgentEntry::User { .. }))
+            .count()
+    };
+    assert_eq!(user_turns(&host), 1);
+    let send_later = agent_session_schedule_create(
+        &host,
+        "main",
+        CreateSessionScheduleInput {
+            task_id: task_id.clone(),
+            prompt: AgentPrompt { text: "deferred follow-up".into(), ..Default::default() },
+            kind: SessionScheduleKind::SendLater { run_at_ms: (t0 + 60_000) as f64 },
+        },
+    )
+    .await
+    .unwrap();
+    let loop_sched = agent_session_schedule_create(
+        &host,
+        "main",
+        CreateSessionScheduleInput {
+            task_id: task_id.clone(),
+            prompt: AgentPrompt { text: "loop check".into(), ..Default::default() },
+            kind: SessionScheduleKind::Loop { interval_secs: 120 },
+        },
+    )
+    .await
+    .unwrap();
+
+    // Off for three hours: every due occurrence passes without running.
+    set_agents_enabled(&host, false);
+    let off_until = t0 + 3 * 3_600_000 + 30_000;
+    host.automations.set_clock_override_ms(off_until);
+    host.automations.clone().tick_once(&host).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(completed_runs(&host), 1);
+    assert_eq!(host.automations.runs(Some(&root), Some(&hourly.id), None, None).runs.len(), 1);
+    assert_eq!(user_turns(&host), 1);
+    let snap = agent_automation_snapshot(&host, "main", false).await.unwrap();
+    let paused = snap.session_schedules.iter().find(|s| s.id == send_later.id).expect("Send Later is kept");
+    assert!(paused.paused, "a Send Later message due while agents were off waits for the user");
+    assert!(paused.paused_reason.is_some());
+    let looped = snap.session_schedules.iter().find(|s| s.id == loop_sched.id).unwrap();
+    assert!(!looped.paused);
+    assert!(looped.next_run_ms > off_until as f64, "the loop's missed turns are skipped");
+    let auto = host.automations.list(Some(&root)).into_iter().find(|a| a.id == hourly.id).unwrap();
+    assert!(auto.enabled);
+    assert!(auto.next_run_ms.is_some_and(|next| next > off_until as f64), "the missed hours are skipped");
+
+    // Back on: nothing catches up at once...
+    set_agents_enabled(&host, true);
+    host.automations.clone().tick_once(&host).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(host.automations.runs(Some(&root), Some(&hourly.id), None, None).runs.len(), 1);
+    assert_eq!(user_turns(&host), 1);
+
+    // ...and the schedules run again at their next time.
+    host.automations.set_clock_override_ms(t0 + 4 * 3_600_000 + 30_000);
+    host.automations.clone().tick_once(&host).await;
+    wait_until("the hourly automation runs again", || completed_runs(&host) == 2).await;
+    wait_until("the loop sends its next turn", || user_turns(&host) == 2).await;
+    let snap = agent_automation_snapshot(&host, "main", false).await.unwrap();
+    assert!(snap.session_schedules.iter().find(|s| s.id == send_later.id).unwrap().paused);
+}

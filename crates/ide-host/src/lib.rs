@@ -138,6 +138,9 @@ pub struct Host {
     pub languages: Arc<LanguageRegistry>,
     syntax: Arc<OnceLock<Arc<Syntax>>>,
     pub global_settings: SettingsStore,
+    /// Settings › Agents › General › Enable agents, as every agent manager of this host reads it,
+    /// headless ones included (their projects' settings are no longer reloaded).
+    pub(crate) agents_on: Arc<std::sync::atomic::AtomicBool>,
     pub dependency_versions: Arc<ide_workspace::dependencies::VersionCache>,
     pub pypi_names: Arc<ide_workspace::dependencies::pypi::NameCache>,
     pub terminals: TerminalManager,
@@ -348,6 +351,7 @@ impl Host {
             docker_tunnels: Default::default(),
             environment: environment::Environment::new(project_environment, local_data_dir.clone()),
             web: ide_web::WebServer::new(),
+            agents_on: Arc::new(std::sync::atomic::AtomicBool::new(global_settings.effective().agents.enabled)),
             global_settings,
             dependency_versions: Arc::new(ide_workspace::dependencies::VersionCache::new(
                 data_dir.join("cache/dependency-versions"),

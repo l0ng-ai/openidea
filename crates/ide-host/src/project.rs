@@ -1332,8 +1332,8 @@ impl Host {
             }));
         }
         {
-            let settings = settings.clone();
-            agents.set_agents_enabled_hook(Arc::new(move || settings.read_effective(|s| s.agents.enabled)));
+            let on = self.agents_on.clone();
+            agents.set_agents_enabled_hook(Arc::new(move || on.load(Ordering::Acquire)));
         }
         if let Some(git_on) = force_git_enabled {
             agents.set_git_enabled_hook(Arc::new(move || git_on));

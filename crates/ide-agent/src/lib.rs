@@ -3442,11 +3442,17 @@ impl AgentManager {
         text
     }
 
-    /// Stops every running turn, as Stop does in each task (Settings › Agents › Enable agents off).
+    /// Settings › Agents › Enable agents off: cancels every running turn as Stop does, and ends
+    /// the agent process of a turn that is still connecting. Queued messages stay queued.
     pub fn cancel_all(&self) {
         let tasks: Vec<_> = self.tasks.read().values().cloned().collect();
         for task in tasks {
-            task.cancel_explicit();
+            if task.state.lock().busy {
+                task.cancel_explicit();
+            }
+            if let Some(peer) = task.connecting_peer.lock().take() {
+                peer.kill();
+            }
         }
     }
 
@@ -7270,6 +7276,13 @@ impl Task {
             live.peer.kill();
             return Err("The agent manager shut down.".into());
         }
+        // Turned off while the agent started.
+        if !agents_enabled(&self.shared) {
+            drop(slot);
+            *self.connecting_peer.lock() = None;
+            live.peer.kill();
+            return Err(AGENTS_DISABLED.into());
+        }
         *slot = Some(live.clone());
         drop(slot);
         *self.connecting_peer.lock() = None;
@@ -9746,7 +9759,8 @@ fn git_enabled(shared: &Shared) -> bool {
     shared.git_enabled.read().as_ref().is_none_or(|hook| hook())
 }
 
-const AGENTS_DISABLED: &str = "Agents are turned off (Settings › Agents › General)";
+/// Why agent work is refused while Settings › Agents › General › Enable agents is off.
+pub const AGENTS_DISABLED: &str = "Agents are turned off (Settings › Agents › General)";
 
 fn agents_enabled(shared: &Shared) -> bool {
     shared.agents_enabled.read().as_ref().is_none_or(|hook| hook())

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { getAction } from "@/platform/actions";
+import type { Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useContributions, useSettingsPages } from "@/workbench/contributions";
 import { activate } from "./index";
@@ -13,8 +14,10 @@ afterEach(() => {
   useProject.setState({ settings: null, project: null });
 });
 
-const setEnabled = (enabled: boolean) =>
-  useProject.setState({ settings: { agents: { enabled } } as never, project: null });
+const setEnabled = (enabled: boolean) => {
+  const settings: Settings = { agents: { enabled } };
+  useProject.setState({ settings, project: null });
+};
 
 describe("Settings › Agents › General › Enable agents", () => {
   it("off, leaves out every agent action and tool window but keeps the Agents settings pages", () => {
@@ -35,7 +38,8 @@ describe("Settings › Agents › General › Enable agents", () => {
   });
 
   it("is on when the setting is missing (settings written before it existed)", () => {
-    useProject.setState({ settings: { agents: {} } as never, project: null });
+    const settings: Settings = { agents: {} };
+    useProject.setState({ settings, project: null });
     dispose = activate();
     expect(getAction("agents.newTask")).toBeDefined();
   });

@@ -125,14 +125,8 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
     if key == "mcpServer" || key.starts_with("mcpServer.") {
         host.mcp.apply(host);
     }
-    // Enable agents: off, running turns stop and the IDE MCP server with them; the scheduler waits.
     if key == "agents" || key == "agents.enabled" {
-        host.mcp.apply(host);
-        if !host.global_settings.read_effective(|s| s.agents.enabled) {
-            for project in host.projects() {
-                project.agents.cancel_all();
-            }
-        }
+        host.automations.apply_agents_enabled(host);
     }
     if key == "agents"
         || key == "agents.enabled"

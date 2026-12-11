@@ -93,7 +93,7 @@ import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
-import { agentsEnabled, whileAgentsEnabled } from "@/platform/agentsEnabled";
+import { whileAgents } from "@/platform/agentsEnabled";
 
 export { activateSettingsPages } from "./settingsPages";
 
@@ -130,29 +130,8 @@ export function activate(): () => void {
   // Messages expand `~/` paths with it: known before the first conversation renders.
   void loadHomeDir();
   // The Agents settings pages stay while agents are off: Enable agents is on the first of them.
-  const disposers = [activateSettingsPages(), whileAgentsEnabled(activateAgents), whileAgentsDisabled(closeAgentTabs)];
+  const disposers = [activateSettingsPages(), whileAgents(true, activateAgents), whileAgents(false, closeAgentTabs)];
   return () => disposers.reverse().forEach((d) => d());
-}
-
-function whileAgentsDisabled(register: () => () => void): () => void {
-  let dispose: (() => void) | null = null;
-  const sync = () => {
-    const off = !agentsEnabled();
-    if (off && !dispose) dispose = register();
-    else if (!off && dispose) {
-      dispose();
-      dispose = null;
-    }
-  };
-  sync();
-  const stop = useProject.subscribe((s, prev) => {
-    if (s.settings !== prev.settings) sync();
-  });
-  return () => {
-    stop();
-    dispose?.();
-    dispose = null;
-  };
 }
 
 function activateAgents(): () => void {
