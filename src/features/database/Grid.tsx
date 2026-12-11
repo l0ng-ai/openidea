@@ -660,8 +660,14 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    const rows = parseDelimited(text, "\t");
-    const { top, left } = norm(sel);
+    let rows = parseDelimited(text, "\t");
+    const { top, left, right: selectionRight } = norm(sel);
+    // Without tab-separated columns, a multi-column selection can also take a CSV rectangle.
+    if (left < selectionRight && text.includes(",") && rows.every((row) => row.length === 1)) {
+      const csv = parseDelimited(text, ",");
+      const width = csv[0]?.length ?? 0;
+      if (width > 1 && width <= selectionRight - left + 1 && csv.every((row) => row.length === width)) rows = csv;
+    }
     let bottom = top;
     let right = left;
     rows.forEach((cells, dr) =>
