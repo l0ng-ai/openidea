@@ -435,7 +435,7 @@ impl AgentCatalogs {
             .is_some_and(|model| catalog.lists(model) && !catalog.thought_levels.contains_key(model));
         AgentModelCatalog {
             provider: provider.to_owned(),
-            config: shared.config_for_new_task(catalog.config),
+            config: shared.config_for_new_task(catalog.config, provider),
             thought_levels: shared.thought_levels_for_new_task(catalog.thought_levels, provider),
             refreshing: entry.flight.is_some(),
             refreshed_at_ms: catalog.refreshed_at_ms,
@@ -899,7 +899,7 @@ impl crate::AgentManager {
         match discover(&self.shared, spec, model, None, None).await {
             Ok(found) => Ok(AgentModelCatalog {
                 provider: "copilot".into(),
-                config: self.shared.config_for_new_task(found.config),
+                config: self.shared.config_for_new_task(found.config, "copilot"),
                 thought_levels: self.shared.thought_levels_for_new_task(found.levels, "copilot"),
                 refreshing: false,
                 refreshed_at_ms: Some(self.shared.paths.catalogs.epoch_ms()),

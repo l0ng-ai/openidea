@@ -766,7 +766,8 @@ export function bypassDefaults(config: readonly AgentConfigOption[]): Record<str
   const permissions = config.find((o) => o.category === "permissions");
   const allowAll = permissions?.values.find((v) => /^(on|true)$/i.test(v.value));
   if (permissions && allowAll) out[permissions.id] = allowAll.value;
-  const approval = config.find((o) => o.category === "approval");
+  // Newly supported client-side approvals require a task-level choice.
+  const approval = config.find((o) => o.category === "approval" && o.id !== "openidea.approval");
   if (approval?.values.some((v) => v.value === "bypass")) out[approval.id] = "bypass";
   return out;
 }

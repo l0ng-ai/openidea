@@ -102,6 +102,7 @@ const EXCLUDED_AUTOMATION_OPTION_IDS = new Set([
   "approval",
   "approval_policy",
   "openidea.cursor.approval",
+  "openidea.approval",
 ]);
 
 function isExcludedAutomationOption(opt: Pick<AgentConfigOption, "id" | "category">): boolean {

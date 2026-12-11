@@ -484,6 +484,14 @@ describe("agent composer", () => {
     });
   });
 
+  it("does not apply the global bypass default to task-only client approvals", () => {
+    const clientApproval = {
+      ...option("openidea.approval", ["ask", "bypass"], "ask"),
+      category: "approval",
+    };
+    expect(approvalDefaults([clientApproval], "bypass")).toEqual({});
+  });
+
   it("picks the main settings and cycles the mode", () => {
     const config = [option("fast", ["on"], null), option("mode", ["ask", "code"], "code"), option("model", ["m"], "m")];
     expect(mainOptions(config).map((o) => o.id)).toEqual(["model", "mode", "fast"]);
