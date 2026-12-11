@@ -11,6 +11,8 @@ import { tx } from "@/platform/i18n";
 
 /** A connection to the desktop, or to a host directly (`PhoneSession` of `mobile/src/lib.rs`). */
 export interface PhoneSession {
+  /** The desktop's (or host's) endpoint id. */
+  id: string;
   desktop: string;
   /** Connected to a host directly, not to the desktop. */
   host: boolean;
@@ -19,8 +21,15 @@ export interface PhoneSession {
   home: string;
 }
 
+/** A desktop this phone is paired with. */
+export interface PairedDesktop {
+  id: string;
+  name: string;
+}
+
 export interface PhoneStatus {
-  desktop: string | null;
+  /** The paired desktops, the one used last first. */
+  desktops: PairedDesktop[];
   /** The hosts this phone reaches directly, by name. */
   hosts: string[];
   connected: boolean;
@@ -96,8 +105,8 @@ export interface PhoneLink {
 export const phoneLink = () => invokeRuntime<PhoneLink | null>("phone_link");
 export const phoneStatus = () => invokeRuntime<PhoneStatus>("phone_status");
 export const phonePair = (code: string) => invokeRuntime<PhoneSession>("phone_pair", { code });
-export const phoneConnect = () => invokeRuntime<PhoneSession>("phone_connect");
-export const phoneForget = () => invokeRuntime<null>("phone_forget");
+export const phoneConnect = (desktop: string) => invokeRuntime<PhoneSession>("phone_connect", { desktop });
+export const phoneForget = (desktop: string) => invokeRuntime<null>("phone_forget", { desktop });
 export const phoneHostConnect = (name: string) => invokeRuntime<PhoneSession>("phone_host_connect", { name });
 export const phoneHostForget = (name: string) => invokeRuntime<null>("phone_host_forget", { name });
 
