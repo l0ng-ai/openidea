@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { addContributedSnippets, SettingsPageFocusContext, type SettingsPageFocus } from "@/workbench/contributions";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { LiveTemplatesPage, groupTemplates } from "../settings/LiveTemplatesPage";
 import { PostfixPage } from "../settings/PostfixPage";
 import { FileTemplatesPage } from "../settings/FileTemplatesPage";
@@ -30,17 +31,32 @@ describe("settings pages", () => {
     expect(groups.map(([g]) => g)).toEqual(["Java"]);
   });
 
+  it("opens a live template for editing with the keyboard", async () => {
+    const user = userEvent.setup();
+    render(<LiveTemplatesPage />);
+    const java = screen.getByRole("group", { name: "Java" });
+    const toggle = within(java).getByRole("button", { name: "Collapse Java" });
+    toggle.focus();
+    await user.tab();
+    expect(within(java).getByRole("checkbox", { name: "Enable psvm" })).toHaveFocus();
+    await user.tab();
+    const template = within(java).getByRole("button", { name: /psvm/ });
+    expect(template).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(template).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("Abbreviation")).toHaveValue("psvm");
+  });
+
   it("folds and expands a language group", () => {
     render(<LiveTemplatesPage />);
     const java = screen.getByRole("group", { name: "Java" });
-    const toggle = within(java).getByRole("button");
+    const toggle = within(java).getByRole("button", { name: "Collapse Java" });
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     // IDEA-style hierarchy: the group node shows a chevron + folder; template rows carry no icon.
     expect(toggle.querySelector('[class*="groupChevron"]')).toBeInTheDocument();
     expect(toggle.querySelector('[class*="groupIcon"]')).toBeInTheDocument();
-    const psvm = within(java).getByText("psvm").closest('[role="option"]')!;
-    // Only the checkbox renders an svg; no decorative icon precedes the abbreviation.
-    expect(psvm.querySelectorAll("svg")).toHaveLength(1);
+    const psvm = within(java).getByRole("button", { name: /psvm/ });
+    expect(psvm.querySelectorAll("svg")).toHaveLength(0);
     expect(within(java).getByText("psvm")).toBeInTheDocument();
 
     fireEvent.click(toggle);
@@ -51,7 +67,7 @@ describe("settings pages", () => {
     // stray click cannot change fold state that only surfaces after the filter is cleared.
     fireEvent.change(screen.getByLabelText("Filter templates"), { target: { value: "psvm" } });
     const filteredJava = screen.getByRole("group", { name: "Java" });
-    const filteredToggle = within(filteredJava).getByRole("button");
+    const filteredToggle = within(filteredJava).getByRole("button", { name: "Collapse Java" });
     expect(within(filteredJava).getByText("psvm")).toBeInTheDocument();
     expect(filteredToggle).toBeDisabled();
     fireEvent.click(filteredToggle);
@@ -74,7 +90,7 @@ describe("settings pages", () => {
     const view = render(page(null));
     try {
       const group = screen.getByRole("group", { name: "Folded group" });
-      fireEvent.click(within(group).getByRole("button"));
+      fireEvent.click(within(group).getByRole("button", { name: /^Collapse / }));
       expect(within(group).queryByText("folded")).toBeNull();
 
       view.rerender(page("user.folded"));
@@ -82,10 +98,26 @@ describe("settings pages", () => {
         expect(consume).toHaveBeenCalledOnce();
         expect(within(screen.getByRole("group", { name: "Folded group" })).getByText("folded")).toBeInTheDocument();
       });
-      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("folded");
+      expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("folded");
     } finally {
       view.unmount();
       removeTemplate("user.folded");
+    }
+  });
+
+  it("reveals a template moved into a folded group", () => {
+    const id = "user.moved";
+    saveTemplate({ id, group: "User", abbrev: "move-template", description: "", body: "$END$", contexts: ["any"] });
+    const view = render(<LiveTemplatesPage />);
+    try {
+      const java = screen.getByRole("group", { name: "Java" });
+      fireEvent.click(within(java).getByRole("button", { name: "Collapse Java" }));
+      fireEvent.click(screen.getByText("move-template"));
+      fireEvent.change(screen.getByLabelText("Group"), { target: { value: "Java" } });
+      expect(within(java).getByText("move-template")).toBeVisible();
+    } finally {
+      view.unmount();
+      removeTemplate(id);
     }
   });
 
@@ -130,7 +162,7 @@ describe("settings pages", () => {
       copyId = copy.id;
       expect(copy).toEqual({ ...source, id: copy.id, abbrev: "ABBREVIATION" });
       expect(useLiveTemplates.getState().custom.templates[copy.id]).toEqual(copy);
-      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("ABBREVIATION");
+      expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("ABBREVIATION");
       expect(screen.getByLabelText("Abbreviation")).toHaveValue("ABBREVIATION");
       expect(screen.getByLabelText("Description")).toHaveValue(source.description);
       expect(screen.getByLabelText("Description")).toBeEnabled();
@@ -161,23 +193,23 @@ describe("settings pages", () => {
     try {
       fireEvent.click(screen.getByText("foldme"));
       const group = screen.getByRole("group", { name: "Fold group" });
-      fireEvent.click(within(group).getByRole("button"));
-      expect(within(group).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(within(group).getByRole("button", { name: /^Collapse / }));
+      expect(within(group).getByRole("button", { name: /^Expand / })).toHaveAttribute("aria-expanded", "false");
 
       // Duplicate into a folded group: it unfolds and the copy is rendered/selected.
       fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
       let unfolded = screen.getByRole("group", { name: "Fold group" });
-      expect(within(unfolded).getByRole("button")).toHaveAttribute("aria-expanded", "true");
-      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("ABBREVIATION");
+      expect(within(unfolded).getByRole("button", { name: /^Collapse / })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("ABBREVIATION");
 
       // Fold again, then add: the new row is likewise revealed in the same group.
       unfolded = screen.getByRole("group", { name: "Fold group" });
-      fireEvent.click(within(unfolded).getByRole("button"));
-      expect(within(unfolded).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(within(unfolded).getByRole("button", { name: /^Collapse / }));
+      expect(within(unfolded).getByRole("button", { name: /^Expand / })).toHaveAttribute("aria-expanded", "false");
       fireEvent.click(screen.getByRole("button", { name: "Add Template" }));
       unfolded = screen.getByRole("group", { name: "Fold group" });
-      expect(within(unfolded).getByRole("button")).toHaveAttribute("aria-expanded", "true");
-      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("abbr");
+      expect(within(unfolded).getByRole("button", { name: /^Collapse / })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("abbr");
 
       created.push(
         ...useLiveTemplates
@@ -210,7 +242,7 @@ describe("settings pages", () => {
       view.rerender(page("user.saved"));
       await waitFor(() => expect(consume).toHaveBeenCalledOnce());
       expect(screen.getByLabelText("Filter templates")).toHaveValue("");
-      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("abbr");
+      expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("abbr");
       expect(screen.getByLabelText("Template text")).toHaveValue("go($$x);");
     } finally {
       view.unmount();
@@ -222,7 +254,7 @@ describe("settings pages", () => {
     const consume = vi.fn();
     const view = render(<FocusedPage focus="user.missing" consume={consume} />);
     await waitFor(() => expect(consume).toHaveBeenCalledOnce());
-    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    expect(screen.queryByRole("button", { pressed: true })).toBeNull();
     expect(screen.getByText("Select a template to edit it")).toBeInTheDocument();
     view.unmount();
   });
@@ -408,13 +440,13 @@ it("shows plugin snippets as read-only live templates and duplicates them as edi
     });
     expect(copy).not.toHaveProperty("pluginOrigin");
     expect(useLiveTemplates.getState().custom.templates[copy.id]).toEqual(copy);
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("ABBREVIATION");
+    expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("ABBREVIATION");
     expect(screen.getByLabelText("Description")).toBeEnabled();
     expect(screen.getByRole("button", { name: "Remove Template" })).toBeEnabled();
 
     act(() => off());
     expect(screen.queryByText("selectrows")).toBeNull();
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("ABBREVIATION");
+    expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("ABBREVIATION");
     expect(screen.getByLabelText("Template text")).toHaveValue("SELECT $P1$$END$");
   } finally {
     act(() => off());

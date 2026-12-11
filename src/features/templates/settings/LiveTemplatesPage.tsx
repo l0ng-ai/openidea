@@ -84,10 +84,12 @@ export function LiveTemplatesPage() {
     return () => cancelAnimationFrame(frame);
   }, [focus, consume, templates]);
   const listRef = useRef<HTMLDivElement>(null);
-  const shownId = selected?.id;
+  const shownId =
+    selected && groups.some(([group, list]) => isExpanded(group) && list.includes(selected)) ? selected.id : undefined;
+  const shownGroup = shownId ? selected?.group : undefined;
   useEffect(() => {
-    if (shownId) listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
-  }, [shownId]);
+    if (shownId) listRef.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [shownGroup, shownId]);
 
   const add = () => {
     const t: LiveTemplate = {
@@ -163,14 +165,14 @@ export function LiveTemplatesPage() {
                 aria-label="Filter templates"
               />
             </div>
-            <div ref={listRef} className={styles.items} role="listbox" aria-label={tx("Live templates")}>
+            <div ref={listRef} className={styles.items} role="group" aria-label={tx("Live templates")}>
               {groups.map(([group, list]) => {
                 const expanded = isExpanded(group);
                 return (
                   <div key={group} role="group" aria-label={group}>
                     <button
                       type="button"
-                      className={clsx(styles.groupHeader, styles.groupToggle)}
+                      className={styles.groupHeader}
                       aria-expanded={expanded}
                       aria-label={expanded ? tx`Collapse ${group}` : tx`Expand ${group}`}
                       disabled={isFiltering}
@@ -189,30 +191,37 @@ export function LiveTemplatesPage() {
                       list.map((t) => (
                         <div
                           key={t.id}
-                          role="option"
-                          aria-selected={t.id === selectedId}
                           className={clsx(
                             styles.item,
                             t.id === selectedId && styles.itemSelected,
                             t.enabled === false && styles.disabledItem,
                           )}
-                          onClick={() => setSelectedId(t.id)}
                         >
                           <Checkbox
                             disabled={!!t.pluginOrigin}
                             checked={t.enabled !== false}
-                            onChange={(v) => saveTemplate({ ...t, enabled: v })}
+                            onChange={(v) => {
+                              saveTemplate({ ...t, enabled: v });
+                              setSelectedId(t.id);
+                            }}
                             aria-label={tx`Enable ${t.abbrev}`}
                           />
-                          <span
-                            className={clsx(styles.itemLabel, isModifiedBuiltin(t.id) && styles.modified)}
-                            title={t.abbrev}
+                          <button
+                            type="button"
+                            className={styles.templateButton}
+                            aria-pressed={t.id === selectedId}
+                            onClick={() => setSelectedId(t.id)}
                           >
-                            {t.abbrev}
-                          </span>
-                          <span className={styles.itemDetail} title={t.description}>
-                            {t.description}
-                          </span>
+                            <span
+                              className={clsx(styles.itemLabel, isModifiedBuiltin(t.id) && styles.modified)}
+                              title={t.abbrev}
+                            >
+                              {t.abbrev}
+                            </span>
+                            <span className={styles.itemDetail} title={t.description}>
+                              {t.description}
+                            </span>
+                          </button>
                         </div>
                       ))}
                   </div>
@@ -226,7 +235,7 @@ export function LiveTemplatesPage() {
           <div className={clsx(styles.editor, styles.liveEditor)}>
             {selected ? (
               <fieldset disabled={!!selected.pluginOrigin} className={styles.readonly}>
-                <TemplateEditor key={selected.id} template={selected} />
+                <TemplateEditor key={selected.id} template={selected} onGroupChange={unfold} />
               </fieldset>
             ) : (
               <div className={styles.empty}>
@@ -240,7 +249,13 @@ export function LiveTemplatesPage() {
   );
 }
 
-function TemplateEditor({ template: t }: { template: LiveTemplate }) {
+function TemplateEditor({
+  template: t,
+  onGroupChange,
+}: {
+  template: LiveTemplate;
+  onGroupChange: (group: string) => void;
+}) {
   const bodyId = useId();
   const update = (patch: Partial<LiveTemplate>) => saveTemplate({ ...t, ...patch });
   const names = bodyVariables(t.body);
@@ -280,7 +295,11 @@ function TemplateEditor({ template: t }: { template: LiveTemplate }) {
         <Input
           className={styles.grow}
           value={t.group}
-          onChange={(e) => update({ group: e.target.value || "User" })}
+          onChange={(e) => {
+            const group = e.target.value || "User";
+            onGroupChange(group);
+            update({ group });
+          }}
           aria-label="Group"
         />
       </div>

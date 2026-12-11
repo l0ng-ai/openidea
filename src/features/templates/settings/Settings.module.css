@@ -93,7 +93,7 @@
   align-items: center;
   gap: var(--space-1-5);
   height: var(--h-row);
-  padding: 0 8px 0 30px;
+  padding: 0 8px 0 18px;
   cursor: default;
   white-space: nowrap;
   overflow: hidden;
@@ -380,8 +380,29 @@
 .liveList .groupHeader {
   font-size: var(--fs-ui);
 }
+.liveList .item {
+  padding-inline-start: 30px;
+}
+.templateButton {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1-5);
+  align-self: stretch;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.templateButton:focus-visible {
+  outline-offset: -2px;
+}
 .liveList .itemLabel {
-  flex: 0 0 72px;
+  flex: 0 1 72px;
+  max-width: 45%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
