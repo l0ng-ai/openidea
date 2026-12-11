@@ -290,7 +290,7 @@ export function activate(): () => void {
       id: "database.console",
       order: 57,
       extensions: lazyEditorExtension(
-        (ctx) => ctx.language === SQL_LANGUAGE && !ctx.virtual && !ctx.readOnly,
+        (ctx) => ctx.language === SQL_LANGUAGE && !ctx.virtual,
         () => import("./console").then((m) => m.consoleExtension),
       ),
     }),
