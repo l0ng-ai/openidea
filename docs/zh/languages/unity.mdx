@@ -126,5 +126,6 @@ C# 脚本中的断点与其他调试会话一样工作。停止会话只会断�
 - OpenIDEA 不会生成 Unity 的 C# 项目文件，需要由 Unity 在选中 Visual Studio Code 时生成（见[上文](#生成-c-项目文件)）。
 - 测试覆盖的是用测试项目复现的 Visual Studio Editor 包生成的项目；生成的 `.csproj` 里以 `<Analyzer>` 列出的 Unity 专用分析器和源生成器，以及 Rider Editor 包生成的文件，不在覆盖范围内。
 - 调试器只能附加到正在运行的 Unity 编辑器（见上文），不支持附加到播放器构建。
-- 没有 Unity 专用的检查、运行配置，也不支持 ShaderLab。
+- 没有 Unity 专用的检查和运行配置。
+- ShaderLab（`.shader`）和 HLSL（`.hlsl`、`.cginc`、`.compute`）文件只提供语法高亮、注释和缩进；没有接入语言服务器，因此没有补全、跳转和错误检查。
 - 从 Unity 打开文件只支持本地项目，不支持 WSL 中的项目。
