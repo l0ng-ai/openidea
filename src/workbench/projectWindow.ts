@@ -97,9 +97,14 @@ export async function openRemoteProject(
 ): Promise<boolean> {
   if ((await call(commands.windowOpenRemote(target, path, false, false))).kind === "focused") return true;
   const { session } = useRemote.getState();
+  const connected = () => {
+    const current = useRemote.getState();
+    return current.session === session && !current.lost && !current.reconnecting && !current.takenOver;
+  };
   const folder = path.trim();
   const allowAttach =
     !!session &&
+    connected() &&
     target.kind !== "devContainer" &&
     folder.startsWith("/") &&
     sameTarget(session.target, target) &&
@@ -107,12 +112,12 @@ export async function openRemoteProject(
   const mode = override ?? (await chooseProjectWindow(path.replace(/\/+$/, "").split("/").pop() || path, allowAttach));
   if (!mode) return false;
   if (mode === "attach") {
-    if (!allowAttach || useRemote.getState().session !== session) return false;
+    if (!allowAttach || !connected()) return false;
     await confirmProjectTrust(folder, "current", true);
-    if (useRemote.getState().session !== session) return false;
+    if (!connected()) return false;
     await call(commands.workspaceAttach(folder));
     const project = await commands.projectCurrent();
-    if (project && useRemote.getState().session === session) {
+    if (project && connected()) {
       useProject.setState({ project, settings: project.settings });
       await executeAction("project.reveal", folder);
     }

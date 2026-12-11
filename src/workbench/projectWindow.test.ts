@@ -38,7 +38,7 @@ vi.mock("@/platform/ipc", () => ({
 }));
 beforeEach(() => {
   vi.clearAllMocks();
-  useRemote.setState({ session: null });
+  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
   windowOpenRemote.mockReset().mockResolvedValue({ kind: "current" });
   useProject.setState({
     project: { root: "/a", name: "A", settings: {}, trusted: true, isGit: false },
@@ -126,6 +126,34 @@ describe("attaching a remote project", () => {
     expect(await openRemoteProject(remoteSession.target, "/b")).toBe(false);
     expect(workspaceAttach).not.toHaveBeenCalled();
   });
+
+  it("omits Attach when the retained session is disconnected", async () => {
+    useRemote.setState({ session: remoteSession, lost: remoteSession.host });
+    vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
+    expect(await openRemoteProject(remoteSession.target, "/b")).toBe(false);
+    expect(vi.mocked(ask).mock.calls[0]![0].buttons.map((b) => b.id)).toEqual(["cancel", "tab", "new", "same"]);
+  });
+
+  it.each(["project", "trust"] as const)(
+    "does not attach after losing the connection in the %s prompt",
+    async (prompt) => {
+      useRemote.setState({ session: remoteSession });
+      vi.mocked(ask).mockImplementationOnce(async () => {
+        if (prompt === "project") useRemote.setState({ lost: remoteSession.host });
+        return { button: "attach", checked: false };
+      });
+      vi.mocked(confirmProjectTrust).mockImplementationOnce(async () => {
+        if (prompt === "trust") useRemote.setState({ lost: remoteSession.host });
+      });
+      try {
+        expect(await openRemoteProject(remoteSession.target, "/b")).toBe(false);
+        if (prompt === "project") expect(confirmProjectTrust).not.toHaveBeenCalled();
+        expect(workspaceAttach).not.toHaveBeenCalled();
+      } finally {
+        vi.mocked(confirmProjectTrust).mockReset();
+      }
+    },
+  );
 });
 
 it("treats a stored attach policy as ask", () => {
