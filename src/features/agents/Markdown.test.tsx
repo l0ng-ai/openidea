@@ -606,6 +606,140 @@ describe("symbol links", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("narrows symbol links to the session worktree folder instead of listing sibling worktrees", async () => {
+    const worktreeSymbols: SymbolMatch[] = [
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/.dogfood-worktree/src-tauri/src/remote_dev.rs",
+        relPath: ".dogfood-worktree/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 1242, col: 0 }, end: { line: 1242, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+        relPath: "openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 1242, col: 0 }, end: { line: 1242, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/openidea/src-tauri/src/remote_dev.rs",
+        relPath: "openidea/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 973, col: 0 }, end: { line: 973, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    const askedWithin: string[] = [];
+    useProject.setState({ project: { root: "/all" } as never });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      askedWithin.push(within);
+      return worktreeSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+    const { container } = render(
+      <Markdown
+        text={"Run `sync_plugin_packages` on a separate stream."}
+        cwd="/all/openidea-iroh-p2p"
+        projectRoot="/all"
+        isolation="local"
+      />,
+    );
+    await waitFor(() =>
+      expect(code(container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    expect(askedWithin).toEqual(["/all/openidea-iroh-p2p"]);
+    fireEvent.click(code(container, "sync_plugin_packages"));
+    expect(chooseDeclaration).not.toHaveBeenCalled();
+    expect(openFile).toHaveBeenCalledWith("/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs", {
+      focus: true,
+      selection: { line: 1242, col: 0 },
+    });
+  });
+
+  it("remaps worktree tasks inside projectRoot and in multi-project workspaces to task.cwd", async () => {
+    const memberSymbols: SymbolMatch[] = [
+      {
+        name: "sync_member_state",
+        kind: "function",
+        container: null,
+        path: "/ws/api/src/remote_dev.rs",
+        relPath: "api/src/remote_dev.rs",
+        range: { start: { line: 41, col: 0 }, end: { line: 41, col: 17 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "sync_member_state",
+        kind: "function",
+        container: null,
+        path: "/ws/web/src/remote_dev.rs",
+        relPath: "web/src/remote_dev.rs",
+        range: { start: { line: 10, col: 0 }, end: { line: 10, col: 17 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    const askedWithin: string[] = [];
+    useProject.setState({
+      project: { root: "/ws", workspace: { projects: ["/ws/api", "/ws/web"] } } as never,
+    });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      askedWithin.push(within);
+      return memberSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+
+    const first = render(
+      <Markdown
+        text={"Call `sync_member_state`."}
+        cwd="/ws/api/.worktrees/fix"
+        projectRoot="/ws/api"
+        isolation="worktree"
+      />,
+    );
+    await waitFor(() =>
+      expect(code(first.container, "sync_member_state").dataset.path).toBe("/ws/api/.worktrees/fix/src/remote_dev.rs"),
+    );
+
+    const second = render(
+      <Markdown
+        text={"Call `sync_member_state`."}
+        cwd="/ws/api.worktrees/fix"
+        projectRoot="/ws/api"
+        isolation="worktree"
+      />,
+    );
+    await waitFor(() =>
+      expect(code(second.container, "sync_member_state").dataset.path).toBe("/ws/api.worktrees/fix/src/remote_dev.rs"),
+    );
+    expect(askedWithin).toEqual(["/ws/api"]);
+  });
 });
 
 describe("inline semantic entities", () => {

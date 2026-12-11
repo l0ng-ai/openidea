@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { SymbolKind, SymbolMatch } from "@/platform/ipc";
 import { symbolRef } from "./conversation";
-import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
+import { inTaskFolder, lookupSymbols, symbolLookupPlan, symbolTargets } from "./symbolLinks";
 
 const symbol = (
   name: string,
@@ -60,6 +60,101 @@ describe("symbolTargets", () => {
     const [view] = views;
     expect(inTaskFolder(view!, "/repo", "/repo/web").path).toBe("/repo/web/view.ts");
     expect(inTaskFolder(view!, "/repo", "/worktrees/fix").path).toBe("/worktrees/fix/web/view.ts");
+    expect(inTaskFolder(view!, "/repo", "/repo/.worktrees/fix", "worktree").path).toBe(
+      "/repo/.worktrees/fix/web/view.ts",
+    );
+  });
+
+  it("remaps multi-project workspace member paths relative to sourceRoot rather than relPath", () => {
+    const memberSymbol: SymbolMatch = {
+      ...symbol("sync_plugin_packages", "/ws/api/src/remote_dev.rs", "function"),
+      relPath: "api/src/remote_dev.rs",
+    };
+    const remapped = inTaskFolder(memberSymbol, "/ws/api", "/ws/api.worktrees/fix", "worktree");
+    expect(remapped.path).toBe("/ws/api.worktrees/fix/src/remote_dev.rs");
+    expect(remapped.relPath).toBe("src/remote_dev.rs");
+  });
+
+  it("matches absolute Windows paths and ./-prefixed mentioned paths", () => {
+    const winSymbols: SymbolMatch[] = [
+      { ...symbol("FooView", "C:/repo/web/view.ts"), relPath: "web/view.ts" },
+      { ...symbol("FooView", "C:/repo/app/view.ts"), relPath: "app/view.ts" },
+    ];
+    const ref = symbolRef("FooView")!;
+    expect(symbolTargets(ref, winSymbols, ["c:/repo/app/view.ts"], "C:/repo/web").map((s) => s.path)).toEqual([
+      "C:/repo/app/view.ts",
+    ]);
+    expect(symbolTargets(ref, views, ["/./app/view.ts"], "/repo/web").map((s) => s.path)).toEqual([
+      "/repo/app/view.ts",
+    ]);
+    expect(inTaskFolder(winSymbols[0]!, "C:\\repo", "C:\\worktrees\\fix", "worktree").path).toBe(
+      "C:/worktrees/fix/web/view.ts",
+    );
+  });
+});
+
+describe("symbolLookupPlan", () => {
+  it("queries cwd directly for a local session in one worktree under a parent folder", () => {
+    expect(
+      symbolLookupPlan({
+        cwd: "/all/openidea-iroh-p2p",
+        taskProjectRoot: "/all",
+        isolation: "local",
+        windowRoot: "/all",
+      }),
+    ).toEqual({ within: "/all/openidea-iroh-p2p", sourceRoot: "/all" });
+  });
+
+  it("queries taskProjectRoot for worktree tasks outside or inside the project root", () => {
+    expect(
+      symbolLookupPlan({
+        cwd: "/repo.worktrees/fix",
+        taskProjectRoot: "/repo",
+        isolation: "worktree",
+        windowRoot: "/repo",
+      }),
+    ).toEqual({ within: "/repo", sourceRoot: "/repo" });
+    expect(
+      symbolLookupPlan({
+        cwd: "/repo/.worktrees/fix",
+        taskProjectRoot: "/repo",
+        isolation: "worktree",
+        windowRoot: "/repo",
+      }),
+    ).toEqual({ within: "/repo", sourceRoot: "/repo" });
+  });
+
+  it("scopes multi-project workspace sessions to the matching member project", () => {
+    const workspaceProjects = ["/external/api", "/external/web"];
+    expect(
+      symbolLookupPlan({
+        cwd: "/external/api",
+        taskProjectRoot: "/ws",
+        isolation: "local",
+        windowRoot: "/ws",
+        workspaceProjects,
+      }),
+    ).toEqual({ within: "/external/api", sourceRoot: "/external/api" });
+    expect(
+      symbolLookupPlan({
+        cwd: "/external/api.worktrees/fix",
+        taskProjectRoot: "/external/api",
+        isolation: "worktree",
+        windowRoot: "/ws",
+        workspaceProjects,
+      }),
+    ).toEqual({ within: "/external/api", sourceRoot: "/external/api" });
+  });
+
+  it("falls back to sourceRoot for external worktrees without explicit isolation and empty cwd", () => {
+    expect(symbolLookupPlan({ cwd: "/worktrees/fix", windowRoot: "/repo" })).toEqual({
+      within: "/repo",
+      sourceRoot: "/repo",
+    });
+    expect(symbolLookupPlan({ cwd: "", windowRoot: "/repo" })).toEqual({
+      within: "/repo",
+      sourceRoot: "/repo",
+    });
   });
 });
 

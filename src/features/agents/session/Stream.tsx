@@ -1356,7 +1356,7 @@ export function Stream({
                     {user ? (
                       <div className={styles.user}>{text}</div>
                     ) : (
-                      <AgentReply text={text} cwd={task.cwd} actions={false} />
+                      <AgentReply text={text} cwd={task.cwd} task={rowTask} actions={false} />
                     )}
                   </div>
                 ))

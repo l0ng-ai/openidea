@@ -87,7 +87,14 @@ export function ThoughtEntry({
         }
       >
         <div className={styles.thoughtBody}>
-          <Markdown text={shown} streaming={working} cwd={task.cwd} onDiagramDrawn={onDiagramDrawn} />
+          <Markdown
+            text={shown}
+            streaming={working}
+            cwd={task.cwd}
+            projectRoot={task.projectRoot}
+            isolation={task.isolation}
+            onDiagramDrawn={onDiagramDrawn}
+          />
         </div>
       </Fold>
     </div>

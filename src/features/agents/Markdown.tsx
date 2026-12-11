@@ -7,6 +7,7 @@
  * the drawn diagram hides the code block, and `onDiagramDrawn` lets the conversation
  * follow the end when a diagram draws after the last streamed chunk.
  */
+import type { AgentTask } from "@/bindings";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
@@ -44,7 +45,7 @@ import {
   type PullRequestAssetState,
   type RemoteItemMeta,
 } from "./sessionAssetsModel";
-import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
+import { inTaskFolder, lookupSymbols, symbolLookupPlan, symbolTargets } from "./symbolLinks";
 import { originRemoteUrl } from "./originRemote";
 import styles from "./Session.module.css";
 
@@ -368,11 +369,25 @@ function isCommitSha(text: string): boolean {
 }
 
 /** Links `spans` of the reply in `root` to their definitions: one index lookup for all their names. */
-async function linkSymbols(root: HTMLElement, spans: HTMLElement[], cwd: string) {
-  const projectRoot = useProject.getState().project?.root ?? cwd;
+async function linkSymbols(
+  root: HTMLElement,
+  spans: HTMLElement[],
+  cwd: string,
+  taskProjectRoot?: string | null,
+  isolation?: AgentTask["isolation"],
+) {
+  const project = useProject.getState().project;
+  const { within, sourceRoot } = symbolLookupPlan({
+    cwd,
+    taskProjectRoot,
+    isolation,
+    windowRoot: project?.root,
+    workspaceProjects: project?.workspace?.projects,
+  });
+  if (!within) return;
   const refs = spans.map((code) => symbolRefs.get(code)!);
   const answers = lookupSymbols(
-    projectRoot,
+    within,
     refs.map((ref) => ref.name),
   );
   const mentioned = mentionedPaths(root);
@@ -380,7 +395,7 @@ async function linkSymbols(root: HTMLElement, spans: HTMLElement[], cwd: string)
     spans.map(async (code, at) => {
       if (await fileChecks.get(code)) return;
       const ref = refs[at]!;
-      const found = (await answers.get(ref.name)!).map((symbol) => inTaskFolder(symbol, projectRoot, cwd));
+      const found = (await answers.get(ref.name)!).map((symbol) => inTaskFolder(symbol, sourceRoot, cwd, isolation));
       const targets = symbolTargets(ref, found, mentioned, cwd);
       if (!code.isConnected || !targets.length) return;
       if (targets.length > 1) {
@@ -590,6 +605,8 @@ export function Markdown({
   text,
   streaming = false,
   cwd,
+  projectRoot,
+  isolation,
   onDiagramDrawn,
   boardPost,
 }: {
@@ -597,6 +614,10 @@ export function Markdown({
   streaming?: boolean;
   boardPost?: { seq: number; onJump: (seq: number) => void };
   cwd: string;
+  /** Owning project root recorded on the task (`task.projectRoot`), if any. */
+  projectRoot?: string | null;
+  /** Task isolation mode (`task.isolation`), so worktrees inside `projectRoot` remap to `cwd`. */
+  isolation?: AgentTask["isolation"];
   /** A diagram drew after the message rendered: the conversation may follow the end. */
   onDiagramDrawn?: () => void;
 }) {
@@ -606,7 +627,7 @@ export function Markdown({
   /** The blocks on screen, so a streamed chunk repaints only the blocks it changed. */
   const painted = useRef<PaintedBlock[]>([]);
   const boardSeq = boardPost?.seq ?? 0;
-  const paintedScope = useRef(`${cwd}\0${home ?? ""}\0${boardSeq}`);
+  const paintedScope = useRef(`${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`);
   /** The last drawing of each mermaid block, stood in while a changed one renders. */
   const diagrams = useRef<Node[]>([]);
   // Diagrams are drawn in the active theme's colours: a theme change redraws them.
@@ -617,7 +638,7 @@ export function Markdown({
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const scope = `${cwd}\0${home ?? ""}\0${boardSeq}`;
+    const scope = `${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`;
     if (paintedScope.current !== scope) {
       clearBlocks(painted.current, 0);
       paintedScope.current = scope;
@@ -627,7 +648,7 @@ export function Markdown({
       painted.current.map((b) => b.source),
     );
     paintBlocks(root, painted.current, sources, cwd, home, images.current, boardSeq);
-  }, [text, cwd, home, boardSeq]);
+  }, [text, cwd, home, boardSeq, projectRoot, isolation]);
   useLayoutEffect(() => {
     const blocks = painted.current;
     return () => clearBlocks(blocks, 0);
@@ -661,7 +682,7 @@ export function Markdown({
     let unobserve: (() => void) | null = null;
     const lookUp = (spans: HTMLElement[]) => {
       spans.forEach((span) => looked.current.add(span));
-      if (spans.length) void linkSymbols(root, spans, cwd);
+      if (spans.length) void linkSymbols(root, spans, cwd, projectRoot, isolation);
     };
     const timer = setTimeout(() => {
       const spans = [...root.querySelectorAll<HTMLElement>("code")].filter(
@@ -683,7 +704,7 @@ export function Markdown({
       clearTimeout(timer);
       unobserve?.();
     };
-  }, [text, cwd]);
+  }, [text, cwd, projectRoot, isolation]);
   // Mermaid diagrams: before paint, so cached ones don't flash their source. Only a
   // draw that lands after the render needs the follow — cached ones are in place by
   // the time the conversation's own render pass scrolls.
