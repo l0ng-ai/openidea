@@ -1078,7 +1078,12 @@ impl JavaBuild<'_> {
             let mut upstream: HashMap<PathBuf, (PathBuf, PathBuf)> = HashMap::new();
             for (jar, module, key) in wanted {
                 let Some(other) = self.reactor_of(&module) else { continue };
+                let name = module.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let info =
+                    |text: String| BuildMessage { severity: Severity::Info, text, path: None, range: None, code: None };
                 if building.contains(&other.key()) {
+                    // Its build is waiting for this one: the projects depend on each other's jars.
+                    messages.push(info(format!("{name} runs from its installed jar: its build depends on this one")));
                     continue;
                 }
                 // Build Project builds every reactor anyway: a rebuild cleans each one once.
@@ -1090,26 +1095,19 @@ impl JavaBuild<'_> {
                 let outputs = match built? {
                     Built::Done(outputs) => outputs,
                     Built::Unsupported(reason) => {
-                        messages.push(BuildMessage {
-                            severity: Severity::Info,
-                            text: format!(
-                                "{} runs from its installed jar: the IDE doesn't build it ({reason})",
-                                module.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-                            ),
-                            path: None,
-                            range: None,
-                            code: None,
-                        });
+                        messages.push(info(format!(
+                            "{name} runs from its installed jar: the IDE doesn't build it ({reason})"
+                        )));
                         continue;
                     }
                 };
                 messages.extend(outputs.messages);
                 written_classes.extend(outputs.written_classes);
-                upstream_failure = upstream_failure.or(outputs.failure);
-                if let Some(output) = outputs.class_paths.into_iter().next() {
-                    let state = state_path_of(&model::reactor_dir(self.cache, &other.key()), &key, false, "compile");
-                    upstream.insert(jar, (output, state));
-                }
+                upstream_failure = joined_failure(upstream_failure, outputs.failure);
+                // The project's main classes, where the extension redirects them (`model::output_root`).
+                let output = model::output_root(self.cache, &other.key()).join(key.replace(':', ".")).join("classes");
+                let state = state_path_of(&model::reactor_dir(self.cache, &other.key()), &key, false, "compile");
+                upstream.insert(jar, (output, state));
             }
             if !upstream.is_empty() {
                 for project in &mut reactor_model.projects {
@@ -1194,6 +1192,13 @@ impl JavaBuild<'_> {
     fn workspace_artifacts(&self, top: Reactor, projects: &[(&ProjectModel, bool)]) -> Vec<(PathBuf, PathBuf, String)> {
         let Some(m) = &self.model.maven else { return Vec::new() };
         let own = top.key();
+        // The linked projects of other reactors by the file name their jar has.
+        let mut by_jar: HashMap<String, Vec<&maven::MavenProject>> = HashMap::new();
+        for p in &m.projects {
+            if p.packaging != "pom" && maven_reactor_dir(m, &p.dir).is_some_and(|other| other.dir != own) {
+                by_jar.entry(format!("{}-{}.jar", p.artifact_id, p.version)).or_default().push(p);
+            }
+        }
         let mut out: Vec<(PathBuf, PathBuf, String)> = Vec::new();
         for (project, test) in projects {
             let set = project.set(*test);
@@ -1201,19 +1206,18 @@ impl JavaBuild<'_> {
                 if out.iter().any(|(jar, ..)| jar == entry) {
                     continue;
                 }
-                let Some(name) = entry.file_name().and_then(|n| n.to_str()) else { continue };
-                let found = m.projects.iter().find(|p| {
-                    p.packaging != "pom"
-                        && name == format!("{}-{}.jar", p.artifact_id, p.version)
-                        && entry.parent().is_some_and(|dir| {
-                            dir.ends_with(
-                                p.group_id
-                                    .split('.')
-                                    .chain([p.artifact_id.as_str(), p.version.as_str()])
-                                    .collect::<PathBuf>(),
-                            )
-                        })
-                        && maven_reactor_dir(m, &p.dir).is_some_and(|other| other.dir != own)
+                let Some(candidates) = entry.file_name().and_then(|n| n.to_str()).and_then(|n| by_jar.get(n)) else {
+                    continue;
+                };
+                let found = candidates.iter().find(|p| {
+                    entry.parent().is_some_and(|dir| {
+                        dir.ends_with(
+                            p.group_id
+                                .split('.')
+                                .chain([p.artifact_id.as_str(), p.version.as_str()])
+                                .collect::<PathBuf>(),
+                        )
+                    })
                 });
                 if let Some(p) = found {
                     out.push((entry.clone(), subdir(self.root, &p.dir), format!("{}:{}", p.group_id, p.artifact_id)));

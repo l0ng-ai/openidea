@@ -1629,3 +1629,20 @@ fn a_launch_builds_a_workspace_project_of_another_reactor() {
     assert!(built.class_paths.contains(&out), "{:?}", built.class_paths);
     assert_eq!(run_app(&built.class_paths), "workspace");
 }
+
+#[test]
+fn a_launch_says_why_a_workspace_project_depending_on_it_keeps_its_jar() {
+    // `core` and `app` each depend on the other's installed jar: `core`'s build would wait for
+    // `app`'s, so `app` keeps its jar inside it, and says so.
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &["app:1"]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let Some(f) = workspace(&projects, &[standalone_pom("app", "1", &[]), core], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(
+        built.messages.iter().any(|m| m.text == "app runs from its installed jar: its build depends on this one"),
+        "{:?}",
+        built.messages
+    );
+    assert_eq!(run_app(&built.class_paths), "workspace");
+}
