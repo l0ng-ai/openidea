@@ -28,7 +28,20 @@ function post(frame: HTMLIFrameElement, op: string, call: number, args?: object)
   );
 }
 
-it("restores the native indicator when readiness is withdrawn or the frame reloads", async () => {
+function loadDocument(frame: HTMLIFrameElement): number {
+  const receive = vi.spyOn(frame.contentWindow!, "postMessage");
+  fireEvent.load(frame);
+  const message = receive.mock.calls.findLast(([message]) => "progressDocument" in message)?.[0];
+  receive.mockRestore();
+  expect(message?.progressDocument).toEqual(expect.any(Number));
+  return message.progressDocument;
+}
+
+function setFrameReady(frame: HTMLIFrameElement, documentVersion: number, ready = true) {
+  act(() => post(frame, "progress.ready", 1, { documentVersion, ready }));
+}
+
+it("restores native progress when readiness is withdrawn or belongs to a prior document", async () => {
   const webPageUrl = vi.fn(async () => "about:blank");
   setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl });
   disposers.push(projectProgressBar("skin.status", decl));
@@ -42,16 +55,19 @@ it("restores the native indicator when readiness is withdrawn or the frame reloa
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
   expect(frame.hasAttribute("inert")).toBe(true);
   const bar = () => screen.getByRole("progressbar", { name: task.title });
-  fireEvent.load(frame);
-  act(() => post(frame, "progress.ready", 1));
+  const first = loadDocument(frame);
+  setFrameReady(frame, first);
   expect(bar().contains(frame)).toBe(true);
-  act(() => post(frame, "progress.ready", 2, { ready: false }));
+  setFrameReady(frame, first, false);
   expect(bar().contains(frame)).toBe(false);
   expect(bar().getAttribute("aria-valuenow")).toBe("42");
-  act(() => post(frame, "progress.ready", 3));
+  setFrameReady(frame, first);
   expect(bar().contains(frame)).toBe(true);
-  fireEvent.load(frame);
+  const second = loadDocument(frame);
+  setFrameReady(frame, first);
   expect(bar().contains(frame)).toBe(false);
+  setFrameReady(frame, second);
+  expect(bar().contains(frame)).toBe(true);
 });
 
 it("does not load a skin in Restricted Mode or behind the project opening page", async () => {
@@ -100,7 +116,7 @@ it("keeps native progress until the frame is ready, then follows the task and pr
     expect(node).not.toBeNull();
     return node!;
   });
-  fireEvent.load(frame);
+  const loaded = loadDocument(frame);
   expect(frame.getAttribute("src")).toContain("openidea=progress");
   expect(bar().contains(frame)).toBe(false);
   const receive = vi.spyOn(frame.contentWindow!, "postMessage");
@@ -116,7 +132,7 @@ it("keeps native progress until the frame is ready, then follows the task and pr
       [],
     ),
   );
-  act(() => post(frame, "progress.ready", 2));
+  setFrameReady(frame, loaded);
   expect(bar().contains(frame)).toBe(true);
 
   act(() => {
@@ -236,8 +252,7 @@ it("waits for the new frame when the status widget moves into and out of overflo
       return frame!;
     });
   const hidden = await waitForFrame();
-  fireEvent.load(hidden);
-  act(() => post(hidden, "progress.ready", 1));
+  setFrameReady(hidden, loadDocument(hidden));
   expect(hidden.parentElement?.dataset.ready).toBe("true");
 
   fireEvent.click(screen.getByRole("button", { name: "Show more" }));
@@ -245,10 +260,10 @@ it("waits for the new frame when the status widget moves into and out of overflo
   const moved = await waitForFrame();
   expect(moved).not.toBe(hidden);
   expect(popup.contains(moved)).toBe(true);
-  fireEvent.load(moved);
+  const loaded = loadDocument(moved);
   expect(moved.parentElement?.dataset.ready).toBe("false");
   expect(popup.querySelector("[role=progressbar]")?.contains(moved)).toBe(false);
-  act(() => post(moved, "progress.ready", 1));
+  setFrameReady(moved, loaded);
   expect(moved.parentElement?.dataset.ready).toBe("true");
 
   fireEvent.click(screen.getByRole("button", { name: "Show more" }));

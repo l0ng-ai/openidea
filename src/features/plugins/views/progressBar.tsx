@@ -41,9 +41,8 @@ function ProgressFrame({
   const latest = useRef(snapshot);
   const schedule = useRef<(() => void) | undefined>(undefined);
   const onLoad = useRef<(() => void) | undefined>(undefined);
-  const [loaded, setLoaded] = useState(false);
-  const [requested, setRequested] = useState(false);
-  const ready = loaded && requested;
+  const documentVersion = useRef(0);
+  const [ready, setReady] = useState(false);
   const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const postTheme = useCallback(() => {
     const t = frameTheme();
@@ -63,9 +62,7 @@ function ProgressFrame({
     const get = () => (source ? source.get() : latest.current);
     let previous: ProgressSnapshot | null | undefined;
     let tick: number | undefined;
-    let loaded = false;
     let live = true;
-    let documentVersion = 0;
     const queueProgress = () => {
       if (tick !== undefined) return;
       tick = requestAnimationFrame(() => {
@@ -83,7 +80,7 @@ function ProgressFrame({
       pluginId,
       view,
       (text) => {
-        if (loaded) post({ text });
+        if (documentVersion.current > 0) post({ text });
         else {
           if (pending.length >= 16) pending.shift();
           pending.push(text);
@@ -92,17 +89,14 @@ function ProgressFrame({
       { frame: true },
     );
     onLoad.current = () => {
-      // The same iframe can navigate without changing its WindowProxy.
-      if (loaded) {
-        documentVersion++;
-        setRequested(false);
-        previous = undefined;
-      }
-      loaded = true;
+      // The WindowProxy survives navigation. Ask the loaded document for its own readiness.
+      documentVersion.current++;
+      setReady(false);
+      previous = undefined;
+      post({ progressDocument: documentVersion.current });
       postTheme();
       for (const text of pending.splice(0)) post({ text });
       queueProgress();
-      setLoaded(true);
     };
     const onMessage = (event: MessageEvent) => {
       if (!node.contentWindow || event.source !== node.contentWindow) return;
@@ -110,7 +104,7 @@ function ProgressFrame({
         tag?: unknown;
         call?: unknown;
         op?: unknown;
-        args?: { ready?: unknown };
+        args?: { ready?: unknown; documentVersion?: unknown };
         text?: unknown;
       } | null;
       if (m?.tag !== FRAME_TAG) return;
@@ -119,7 +113,8 @@ function ProgressFrame({
           previous = get();
           post({ reply: m.call, value: previous });
         } else if (m.op === "progress.ready") {
-          setRequested(m.args?.ready !== false);
+          if (!documentVersion.current || m.args?.documentVersion !== documentVersion.current) return;
+          setReady(m.args.ready !== false);
           post({ reply: m.call, value: null });
         } else {
           post({ reply: m.call, error: "Request unavailable in a progress skin" });
@@ -127,10 +122,10 @@ function ProgressFrame({
       } else if (hasCode && typeof m.text === "string") {
         const backend = pluginsBackend();
         const { text } = m;
-        const version = documentVersion;
+        const version = documentVersion.current;
         void (async () => {
           if (backend.eventsReady && !(await backend.eventsReady())) return;
-          if (!live || version !== documentVersion) return;
+          if (!live || version !== documentVersion.current) return;
           await backend.viewEvent(pluginId, view, { kind: "message", text }, null, undefined);
         })().catch(() => {});
       }

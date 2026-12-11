@@ -49,6 +49,8 @@
   let theme = null;
   let applied = [];
   let nextCall = 1;
+  let progressDocument;
+  let progressReady;
 
   const safely = (fn, value) => {
     try {
@@ -80,6 +82,7 @@
       pending.set(id, { resolve, reject });
       window.parent.postMessage({ tag: TAG, call: id, op, args }, "*", transfer || []);
     });
+  const sendProgressReady = () => call("progress.ready", { ready: progressReady, documentVersion: progressDocument });
 
   const bytesOf = async (data) => {
     if (typeof data === "string") return new TextEncoder().encode(data);
@@ -151,6 +154,9 @@
       for (const l of runConfigListeners) safely(l, m.runConfig);
     } else if (webTabFrame && m.webTab && typeof m.webTab === "object") {
       for (const l of tabListeners) safely(l, m.webTab);
+    } else if (progressFrame && typeof m.progressDocument === "number") {
+      progressDocument = m.progressDocument;
+      if (progressReady !== undefined) void sendProgressReady();
     } else if (progressFrame && "progress" in m && typeof m.progress === "object") {
       for (const l of [...progressListeners]) safely(l, m.progress);
     } else if (editorPanel && typeof m.editor === "string") {
@@ -268,7 +274,10 @@
       };
     },
     /** Show the skin after drawing, or pass false to restore the native indicator. */
-    ready: (ready = true) => call("progress.ready", { ready }),
+    ready: (ready = true) => {
+      progressReady = ready !== false;
+      return progressDocument === undefined ? Promise.resolve(null) : sendProgressReady();
+    },
   });
 
   window.openidea = Object.freeze({
