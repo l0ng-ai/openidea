@@ -531,6 +531,24 @@ function pausedIn(session: DebugSessionId | null) {
   return s?.status === "paused" ? rootOf(s) : null;
 }
 
+function valueContents(text: string) {
+  const runLength = 2_048;
+  if (text.length <= runLength) return text;
+  // WebKit can underestimate a long unwrapped run's scrollable width. Inline spans
+  // keep the runs short while preserving the original lines and selectable text.
+  const graphemes = new Intl.Segmenter().segment(text);
+  const runs = [];
+  let start = 0;
+  while (start + runLength < text.length) {
+    const boundary = graphemes.containing(start + runLength)!;
+    const end = boundary.index > start ? boundary.index : boundary.index + boundary.segment.length;
+    runs.push(<span key={start}>{text.slice(start, end)}</span>);
+    start = end;
+  }
+  runs.push(<span key={start}>{text.slice(start)}</span>);
+  return runs;
+}
+
 /**
  * View: the whole value in a popup that a click outside closes. Adapters cut long strings
  * short in variables; the value is evaluated again as for copying (`clipboard`), which
@@ -561,6 +579,7 @@ function ValueDialog({
     };
   }, [node, session]);
   const text = classifyValue(value, node.typeName) === "string" ? stringText(value) : value;
+  const contents = useMemo(() => valueContents(text), [text]);
   return (
     <Dialog
       open
@@ -589,7 +608,7 @@ function ValueDialog({
           tabSize: editor?.tabSize || 4,
         }}
       >
-        {text}
+        {contents}
       </pre>
     </Dialog>
   );

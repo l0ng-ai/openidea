@@ -90,18 +90,41 @@ test("the debugger's full value uses the editor font and fills the resized viewe
   await expect(dialog).toBeHidden();
 });
 
-test("a long debugger value keeps its original lines and scrolls horizontally", async ({ workbench: page }) => {
-  const text = "营业部: Settlement record verified  ".repeat(2_000) + "END";
-  const dialog = await showValue(page, text);
-  const value = dialog.locator("pre");
-  await expect(value).toBeFocused();
-  expect(await value.textContent()).toBe(text);
-  const overflow = await value.evaluate((el) => {
-    el.scrollLeft = el.scrollWidth;
-    return { horizontal: el.scrollLeft, vertical: el.scrollHeight - el.clientHeight };
+for (const repetitions of [2_000, 38_000]) {
+  test(`a long debugger value scrolls to the end with ${repetitions} repetitions`, async ({ workbench: page }) => {
+    const text = "营业部: Settlement record verified  ".repeat(repetitions) + "END";
+    const dialog = await showValue(page, text);
+    const value = dialog.locator("pre");
+    await expect(value).toBeFocused();
+    expect(await value.textContent()).toBe(text);
+    const end = await value.evaluate(async (el) => {
+      await document.fonts.ready;
+      el.scrollLeft = el.scrollWidth;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let text: Node | null = null;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) text = node;
+      const length = (text as Text).length;
+      range.setStart(text!, length - 1);
+      range.setEnd(text!, length);
+      const last = range.getBoundingClientRect();
+      const viewport = el.getBoundingClientRect();
+      const selection = document.getSelection()!;
+      selection.selectAllChildren(el);
+      const copyMatches = selection.toString() === el.textContent;
+      selection.removeAllRanges();
+      return {
+        reachesEnd: last.width > 0 && last.left >= viewport.left && last.right <= viewport.right,
+        horizontal: el.scrollLeft,
+        vertical: el.scrollHeight - el.clientHeight,
+        copyMatches,
+      };
+    });
+    expect(end.horizontal).toBeGreaterThan(0);
+    expect(end.vertical).toBe(0);
+    expect(end.reachesEnd).toBe(true);
+    expect(end.copyMatches).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
   });
-  expect(overflow.horizontal).toBeGreaterThan(0);
-  expect(overflow.vertical).toBe(0);
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
-});
+}
