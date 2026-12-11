@@ -15,7 +15,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
   // Go to Implementation streams (`lspGotoImplementation`); here it answers all at once.
   const lspGotoImplementation: typeof commands.lspGotoImplementation = (_request, doc, pos) =>
-    lspGoto(doc, pos, "implementation");
+    lspGoto(doc, pos, "implementation", true);
   return {
     ...real,
     isTauri: () => true,
@@ -118,7 +118,7 @@ describe("mouse navigation", () => {
         focus: true,
       }),
     );
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "implementation");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "implementation", true);
     expect(view.state.selection.main.head).toBe(9);
     expect(event.defaultPrevented).toBe(true);
   });
@@ -143,7 +143,7 @@ describe("mouse navigation", () => {
     usePlatform.setState({ os });
     click(mods);
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition", true);
   });
 
   it("opens the definition only after a plain middle-button click is released", async () => {
@@ -152,7 +152,7 @@ describe("mouse navigation", () => {
     expect(lspGoto).not.toHaveBeenCalled();
     view.contentDOM.dispatchEvent(new MouseEvent("mouseup", { button: 1, bubbles: true }));
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition", true);
     expect(view.state.selection.main.head).toBe(9);
     expect(event.defaultPrevented).toBe(false);
   });
@@ -328,7 +328,7 @@ describe("mouse navigation", () => {
     useKeymap.setState({ preset: "intellij-windows", overrides: {} });
     click({ ctrlKey: true, altKey: true });
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "implementation");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "implementation", true);
   });
 
   it("does not navigate with Option+Command when the binding is removed", async () => {
@@ -344,7 +344,7 @@ describe("mouse navigation", () => {
     expect(lspGoto).not.toHaveBeenCalled();
     click({ ctrlKey: true, altKey: true });
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "implementation");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "implementation", true);
   });
 
   it("does not run the binding if the click has no document position", async () => {
@@ -385,7 +385,7 @@ describe("force click (macOS trackpad)", () => {
   it("goes to the declaration under the pointer, like ⌘-click", async () => {
     const event = force("webkitmouseforcedown");
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition", true);
     expect(view.state.selection.main.head).toBe(9);
     expect(event.defaultPrevented).toBe(true);
   });

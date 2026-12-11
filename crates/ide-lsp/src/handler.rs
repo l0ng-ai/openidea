@@ -422,6 +422,11 @@ impl ClientHandler {
         else {
             return;
         };
+        // Problems of a Git revision's text the file is swapped to (diff navigation) belong to
+        // no document the user edits: the working copy's come again once it is put back.
+        if mgr.revision_diagnostics(&path, params.version) {
+            return;
+        }
         mgr.forget_document_symbols(Some(&path));
         if self.server.redirect_transient_diagnostics(&path, self.generation, params.version, &mut params.diagnostics) {
             return;

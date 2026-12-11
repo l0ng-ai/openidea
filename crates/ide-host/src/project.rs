@@ -99,6 +99,8 @@ pub struct Project {
     pub db: Arc<ide_db::DbManager>,
     /// HTTP Client responses (IDEA's `.idea/httpRequests`), in the app data dir.
     pub http_history: Arc<ide_http::History>,
+    /// Session variables from `client.global.set` in `.http` response handlers.
+    pub http_globals: Arc<Mutex<std::collections::HashMap<String, String>>>,
     /// Coding agent tasks (Agents tool window).
     pub agents: Arc<ide_agent::AgentManager>,
     /// Native notebooks and owned kernels, scoped to this project incarnation.
@@ -225,6 +227,7 @@ impl Host {
             if status.indexing {
                 current.sink.emit(IdeEvent::IndexState {
                     indexing: true,
+                    scan: status.scan,
                     files: status.files,
                     symbols: status.symbols,
                 });
@@ -251,6 +254,7 @@ impl Host {
             if status.indexing {
                 (self.window_sink_for)(window).emit(IdeEvent::IndexState {
                     indexing: true,
+                    scan: status.scan,
                     files: status.files,
                     symbols: status.symbols,
                 });
@@ -1097,6 +1101,7 @@ impl Host {
             completion_session: Mutex::default(),
             db,
             http_history,
+            http_globals: Arc::default(),
             agents,
             notebooks,
             kotlin_bridge: Some(kotlin_bridge),
@@ -1537,6 +1542,7 @@ impl Host {
             completion_session: Mutex::default(),
             db,
             http_history,
+            http_globals: Arc::default(),
             agents,
             notebooks,
             kotlin_bridge: None,
@@ -3336,6 +3342,10 @@ impl DocumentObserver for LspObserver {
             return;
         }
         match &info.uri {
+            // A revision blob is served by swapping the working document's text
+            // (see `revision_targets`), never opened as a document: its
+            // `git-revision:` URI names no file the server could analyse.
+            Some(uri) if uri.starts_with("git-revision:") => {}
             Some(uri) => self.0.did_open_virtual(info.id, uri, &info.language, info.version, &info.text),
             None => self.0.did_open(info.id, &info.path, &info.language, info.version, &info.text),
         }

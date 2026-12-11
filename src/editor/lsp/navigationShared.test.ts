@@ -314,7 +314,7 @@ describe("shared request keys", () => {
   it("asks a click right after a word's last character from inside the word", async () => {
     editor(java);
     await gotoTargets(view, "definition", java.word + 3);
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: java.word + 2 }, "definition");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: java.word + 2 }, "definition", true);
   });
 
   it("asks positions outside any word directly", async () => {
