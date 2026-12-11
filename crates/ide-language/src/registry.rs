@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 /// Built-in definitions, embedded at compile time. Add new languages here.
 const BUILTIN: &[(&str, &str)] = &[
     ("arduino", include_str!("../../../languages/arduino.toml")),
+    ("arkts", include_str!("../../../languages/arkts.toml")),
     ("asciidoc", include_str!("../../../languages/asciidoc.toml")),
     ("astro", include_str!("../../../languages/astro.toml")),
     ("asm", include_str!("../../../languages/asm.toml")),
@@ -1589,6 +1590,7 @@ mod tests {
             ("lib.rs", "rust"),
             ("index.d.ts", "typescript"),
             ("App.tsx", "typescriptreact"),
+            ("Index.ets", "arkts"),
             ("a.mjs", "javascript"),
             ("Button.jsx", "javascriptreact"),
             ("stub.pyi", "python"),
