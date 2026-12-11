@@ -1,0 +1,70 @@
+//! #9582: Rename/Move in the project tree carries Git's index entries along, as `git mv` does; a
+//! file moved into another repository leaves the first one as after a Delete.
+
+use crate::common;
+
+use ide_host::{Host, Project};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::Duration,
+};
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(root).args(args).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+}
+
+fn init(root: &Path) {
+    std::fs::create_dir_all(root).unwrap();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+}
+
+async fn open(base: &Path, root: &Path, repos: usize) -> (Host, Arc<Project>) {
+    let host = Host::new(common::host_config(base));
+    host.trust.decide(root, true, false).unwrap();
+    let project = host.open_project("main", root).unwrap();
+    for _ in 0..500 {
+        if project.repos().all().len() >= repos {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    (host, project)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renaming_in_the_project_tree_moves_the_index_entry_within_and_across_repositories() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    let nested = root.join("nested");
+    init(&root);
+    init(&nested);
+    std::fs::write(root.join(".gitignore"), "nested/\n").unwrap();
+    std::fs::write(root.join("committed.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "base"]);
+    std::fs::write(nested.join("base.txt"), "base\n").unwrap();
+    git(&nested, &["add", "."]);
+    git(&nested, &["commit", "-qm", "base"]);
+    std::fs::write(root.join("added.txt"), "added\n").unwrap();
+    std::fs::write(root.join("leaving.txt"), "leaving\n").unwrap();
+    git(&root, &["add", "added.txt", "leaving.txt"]);
+    let (host, _project) = open(&base, &root, 2).await;
+
+    let rename = |from: &str, to: &str| {
+        let (from, to): (PathBuf, PathBuf) = (root.join(from), root.join(to));
+        ide_host::ops::fs::fs_rename(&host, "main", from, to)
+    };
+    rename("committed.txt", "renamed.txt").await.unwrap();
+    rename("added.txt", "added2.txt").await.unwrap();
+    rename("leaving.txt", "nested/leaving.txt").await.unwrap();
+    assert_eq!(git(&root, &["status", "--porcelain", "-uall"]), "A  added2.txt\nR  committed.txt -> renamed.txt");
+    assert_eq!(git(&nested, &["status", "--porcelain", "-uall"]), "?? leaving.txt");
+}

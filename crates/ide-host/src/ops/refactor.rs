@@ -19,12 +19,26 @@ fn pairs(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
     moves.iter().map(|m| (m.from.to_path_buf(), m.to.to_path_buf())).collect()
 }
 
-/// Tells the version control backend of each destination about the moves, as `fs_rename` does:
-/// a checkout (Subversion) records them so history follows the files; Git's hook does nothing.
-fn record_moves(project: &crate::Project, moves: &[(PathBuf, PathBuf)]) {
+/// Tells the version control backend of each destination about the moves: a checkout
+/// (Subversion) records them so history follows the files, Git moves their index entries. A Git
+/// repository a file left for another one forgets it as after a Delete (an added file leaves it).
+pub(crate) fn record_moves(project: &crate::Project, moves: &[(PathBuf, PathBuf)]) {
     for (from, to) in moves {
-        if let Err(e) = project.with_backend_of(to, |r| r.file_moved(from, to)) {
-            tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
+        let dest = project.with_backend_of(to, |r| {
+            if let Err(e) = r.file_moved(from, to) {
+                tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
+            }
+            Ok(r.root().to_path_buf())
+        });
+        let left = project.with_backend_of(from, |r| {
+            if r.as_git().is_some() && dest.as_deref().ok() != Some(r.root()) {
+                r.files_deleted(std::slice::from_ref(from))
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = left {
+            tracing::debug!("vcs files_deleted {} after a move: {e}", from.display());
         }
     }
 }

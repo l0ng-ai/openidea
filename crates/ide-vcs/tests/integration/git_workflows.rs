@@ -4073,3 +4073,116 @@ fn deleting_an_added_file_drops_it_from_the_index() {
     // Only the added file that is gone leaves the index; committed files stay deletions.
     assert_eq!(porcelain(&fx), "A  dir/kept.txt\nMD staged.txt\n D tracked.txt");
 }
+
+/// What the project tree does for Rename/Move: the disk first, then `file_moved`.
+fn move_in_ide(fx: &Fixture, from: &str, to: &str) {
+    std::fs::create_dir_all(fx.path(to).parent().unwrap()).unwrap();
+    std::fs::rename(fx.path(from), fx.path(to)).unwrap();
+    Backend::file_moved(&fx.repo(), &fx.path(from), &fx.path(to)).unwrap();
+}
+
+fn status_all(fx: &Fixture) -> String {
+    fx.git(&["status", "--porcelain", "-uall"])
+}
+
+/// #9582: a move in the IDE takes the index entries along, as `git mv` does: an added file stays
+/// added, a committed one shows as renamed, and staged content stays staged.
+#[test]
+fn moving_a_file_in_the_ide_moves_its_index_entry() {
+    let fx = Fixture::new();
+    fx.write(".gitignore", "*.log\n");
+    fx.write(
+        "committed.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "edited.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.commit_all("base");
+    fx.write("added.txt", "added\n");
+    fx.write("intent.txt", "intent\n");
+    fx.write("untracked.txt", "untracked\n");
+    fx.write("ignored.log", "ignored\n");
+    fx.git(&["add", "added.txt"]);
+    fx.git(&["add", "--intent-to-add", "intent.txt"]);
+    fx.write(
+        "edited.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nstaged\n",
+    );
+    fx.git(&["add", "edited.txt"]);
+    fx.write("edited.txt", "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nstaged\nunstaged\n");
+    move_in_ide(&fx, "committed.txt", "dir/committed.txt");
+    move_in_ide(&fx, "edited.txt", "edited2.txt");
+    move_in_ide(&fx, "added.txt", "added2.txt");
+    move_in_ide(&fx, "intent.txt", "intent2.txt");
+    move_in_ide(&fx, "untracked.txt", "untracked2.txt");
+    move_in_ide(&fx, "ignored.log", "ignored2.log");
+    assert_eq!(
+        status_all(&fx),
+        "A  added2.txt\nR  committed.txt -> dir/committed.txt\nRM edited.txt -> edited2.txt\n A intent2.txt\n?? untracked2.txt"
+    );
+    // The staged edit stays staged, the later one unstaged; the intent-to-add stays without content.
+    assert_eq!(
+        fx.git(&["show", ":edited2.txt"]),
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nstaged"
+    );
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only", "--", "intent2.txt"]), "");
+
+    // Moving back (Undo) leaves the index as it was.
+    move_in_ide(&fx, "dir/committed.txt", "committed.txt");
+    move_in_ide(&fx, "added2.txt", "added.txt");
+    assert_eq!(fx.git(&["status", "--porcelain", "--", "committed.txt", "added.txt", "dir"]), "A  added.txt");
+}
+
+#[test]
+fn moving_a_folder_in_the_ide_moves_the_index_entries_below_it() {
+    let fx = Fixture::new();
+    fx.write(
+        "src/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "src2/kept.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nkept\n",
+    );
+    fx.commit_all("base");
+    fx.write("src/new.txt", "new\n");
+    fx.write("src/untracked.txt", "untracked\n");
+    fx.git(&["add", "src/new.txt"]);
+    move_in_ide(&fx, "src", "lib/src");
+    // `src2` shares a prefix with `src` but is another folder.
+    assert_eq!(status_all(&fx), "R  src/a.txt -> lib/src/a.txt\nA  lib/src/new.txt\n?? lib/src/untracked.txt");
+}
+
+/// A case-only rename on a worktree that ignores case: the index takes the new spelling.
+#[test]
+fn a_case_only_rename_in_the_ide_renames_the_index_entry() {
+    let fx = Fixture::new();
+    fx.write(
+        "Name.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.commit_all("base");
+    fx.git(&["config", "core.ignorecase", "true"]);
+    move_in_ide(&fx, "Name.txt", "name.txt");
+    assert_eq!(fx.git(&["ls-files"]), "name.txt");
+}
+
+/// A conflicted file keeps its stages: `git mv` refuses it too.
+#[test]
+fn moving_a_conflicted_file_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("c.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["switch", "-qc", "other"]);
+    fx.write("c.txt", "other\n");
+    fx.commit_all("other");
+    fx.git(&["switch", "-q", "-"]);
+    fx.write("c.txt", "main\n");
+    fx.commit_all("main");
+    let _ = Command::new("git").current_dir(&fx.dir).args(["merge", "-q", "other"]).output().unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "c.txt", "d.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
+}

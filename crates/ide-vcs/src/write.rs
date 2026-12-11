@@ -556,6 +556,51 @@ pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()>
     run_paths(r, &["rm", "--cached", "-q", "--ignore-unmatch"], &added)
 }
 
+/// A file or folder the IDE moved keeps its index entries under the new name, as `git mv` would
+/// have: an added file stays added (also intent-to-add), a committed one shows as renamed, and
+/// staged content stays staged. Paths Git does not track have no entries; conflicted ones are left
+/// as they are, as `git mv` refuses them.
+pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<()> {
+    use gix::index::entry::{Flags, Stage};
+    let from = r.rel_path(from)?;
+    // As given: the index's spelling would be the old name in a case-only rename.
+    let to = r.given_rel_path(to)?;
+    if from.is_empty() || to.is_empty() || from == to {
+        return Ok(());
+    }
+    let repo = r.gix()?;
+    let index = repo.index_or_empty().map_err(gx)?;
+    let mut info = Vec::new();
+    let mut intent = Vec::new();
+    for entry in index.entries() {
+        let path = entry.path(&index);
+        let Some(rest) = path.strip_prefix(from.as_bytes()).filter(|rest| rest.is_empty() || rest.starts_with(b"/"))
+        else {
+            continue;
+        };
+        if entry.stage() != Stage::Unconflicted {
+            return Ok(());
+        }
+        let id = entry.id.to_hex().to_string();
+        let new = [to.as_bytes(), rest].concat();
+        info.extend_from_slice(format!("0 {id}\t").as_bytes());
+        info.extend_from_slice(path);
+        info.push(0);
+        if entry.flags.contains(Flags::INTENT_TO_ADD) {
+            intent.push(String::from_utf8_lossy(&new).into_owned());
+        } else {
+            info.extend_from_slice(format!("{:o} {id}\t", entry.mode.bits()).as_bytes());
+            info.extend_from_slice(&new);
+            info.push(0);
+        }
+    }
+    if info.is_empty() {
+        return Ok(());
+    }
+    run(r.root(), &["update-index", "-z", "--index-info"], Some(&info))?;
+    run_paths(r, &["add", "--intent-to-add", "--force"], &intent)
+}
+
 pub(crate) fn stage_patch(r: &Repo, patch: &str, encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>) -> IdeResult<()> {
     if patch.trim().is_empty() {
         return Ok(());
