@@ -227,10 +227,21 @@ function activeSlot(): EditorSlot | null {
 function withTextView(run: (view: EditorView) => unknown, editable: boolean) {
   return () => {
     const ctx = getContext();
-    if (!ctx.diffEditorFocus && !ctx.embeddedEditorFocus) return withView(run)();
+    if (!ctx.diffEditorFocus && !ctx.embeddedEditorFocus) {
+      if (editable && !ctx.popupOpen && otherTextFieldFocused()) return;
+      return withView(run)();
+    }
     const view = focusedDiffPane(editable);
     if (view) run(view);
   };
+}
+
+/** Another text field has focus (the agent composer, a commit message): an edit there is not the editor's. */
+function otherTextFieldFocused(): boolean {
+  const el = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+  if (!el || !(el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA")) return false;
+  if (focusedCellEditor()) return false;
+  return !activeSlot()?.view?.dom.contains(el);
 }
 
 function withView(run: (view: EditorView, slot: EditorSlot | null) => unknown) {

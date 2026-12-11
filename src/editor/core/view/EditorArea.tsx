@@ -530,6 +530,9 @@ function PaneView({ paneId }: { paneId: string }) {
   };
   const onBlur = (e: FocusEvent) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("editorFocus", false);
+    // CodeMirror reports a blur only for a focus it has registered: focus a menu gives back and
+    // another field takes at once would otherwise leave `editorTextFocus` set.
+    ctrl.publishContext();
   };
 
   const hidden = tabPrefs.placement === "none" || distractionFree;
