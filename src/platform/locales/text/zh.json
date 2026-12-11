@@ -12250,7 +12250,7 @@
   "There are some switched paths in the working copy. Do you want to continue?": "工作副本中有一些已切换的路径。要继续吗？",
   "There are uncommitted local changes in this working copy. Review or roll them back before merging, or continue anyway.": "此工作副本中存在未提交的本地更改。请在合并前检查或回滚这些更改，或直接继续。",
   "There is no online plugin repository": "没有在线插件仓库",
-  "These files are not named pom.xml, so they were not added: {join}{more}": "这些文件不叫 pom.xml，因此未添加：{join}{more}",
+  "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}": "请选择 pom.xml 或 pom-*.xml 文件。以下文件未添加：{join}{more}",
   "These files changed outside Perforce. Open them in the active changelist?": "这些文件在 Perforce 之外发生了更改。是否在活动变更列表中签出它们？",
   "These lines are not committed yet": "这些行尚未提交",
   "These projects open in Restricted Mode, even inside a trusted location.": "这些项目即使位于受信任的位置内，也以受限模式打开。",

@@ -1,4 +1,5 @@
 {
+  "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}": "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}",
   "1 memory read": "1 memory read",
   "1 project": "1 project",
   "API key limit": "API key limit",
