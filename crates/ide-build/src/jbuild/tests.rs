@@ -1672,6 +1672,27 @@ fn a_linked_project_whose_prepare_run_needs_another_linked_project_is_prepared_a
 }
 
 #[test]
+fn a_launch_keeps_the_jar_of_a_linked_project_that_skips_its_main_compile() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let linked = core.replace(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>\
+         <skipMain>true</skipMain></configuration></plugin></plugins></build></project>",
+    );
+    let projects = [("core", linked), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
+    assert_eq!(run_app(&built.class_paths), "jar");
+    assert!(
+        built.messages.iter().any(|m| m.text == "core runs from its installed jar: its main compile is skipped"),
+        "{:?}",
+        built.messages
+    );
+}
+
+#[test]
 fn a_launch_keeps_a_classifier_jar_of_a_linked_project() {
     let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
     let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(

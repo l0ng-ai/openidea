@@ -1376,7 +1376,9 @@ impl JavaBuild<'_> {
                 // Its tests jar stays installed when the IDE builds its main classes only.
                 let skipped = p.test.compiler.as_ref().and_then(|c| c.skip) == Some(true);
                 let test = (reason(true).is_none() && !skipped).then(|| p.test.output.clone());
+                let main_skipped = p.main.compiler.as_ref().and_then(|c| c.skip) == Some(true);
                 let reason = reason(false)
+                    .or_else(|| main_skipped.then(|| "its main compile is skipped".to_owned()))
                     .or_else(|| (!pom.is_file()).then(|| "the IDE could not prepare its build".to_owned()));
                 if let Some(reason) = reason {
                     kept.insert(p.dir.clone(), reason);
