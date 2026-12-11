@@ -2910,34 +2910,53 @@ impl AutomationService {
     /// gets it (a shared one, already known from another window on the same owner root, hears
     /// only the `Subscribed` announcement for this root). Announcements and task snapshots go
     /// through each subscription's own sink, so they cannot fire before it exists. A re-open
-    /// of a known root is announced too, so the view can refresh.
+    /// of a known root is announced too, so the view can refresh. The sinks run after the lock
+    /// is released: a sink that subscribes again (`subscribe_all`) must not deadlock on it.
     pub fn project_opened_for_all(&self, root: &Path, agents: &Arc<AgentManager>) {
         let root_str = canonical(root).to_string_lossy().into_owned();
-        let mut all = self.all_subscriptions.lock();
-        for sub in all.values_mut() {
-            let known = sub.managers.iter().any(|m| Arc::ptr_eq(m, agents));
-            if !known {
-                sub.managers.push(agents.clone());
-                agents.subscribe_as(&sub.sub_key, sub.sink.clone());
+        let mut deliver: Vec<ide_agent::AgentSink> = Vec::new();
+        {
+            let mut all = self.all_subscriptions.lock();
+            for sub in all.values_mut() {
+                let known = sub.managers.iter().any(|m| Arc::ptr_eq(m, agents));
+                if !known {
+                    sub.managers.push(agents.clone());
+                    agents.subscribe_as(&sub.sub_key, sub.sink.clone());
+                }
+                deliver.push(sub.sink.clone());
             }
-            (sub.sink)(ide_agent::AgentEvent::Subscribed { root: root_str.clone() });
+        }
+        for sink in deliver {
+            sink(ide_agent::AgentEvent::Subscribed { root: root_str.clone() });
             for t in agents.list_tasks() {
-                (sub.sink)(ide_agent::AgentEvent::Task { task: Box::new(t) });
+                sink(ide_agent::AgentEvent::Task { task: Box::new(t) });
             }
         }
     }
 
     /// A project closed: every cross-project subscription that knew the manager hears
     /// `Unsubscribed` for the root on its own sink, and the manager leaves the sets that no
-    /// longer reference it (a shared one another root still uses stays).
+    /// longer reference it. A shared owner-root manager (another window's worktree project
+    /// still uses it) stays subscribed, so its live task events keep flowing instead of the
+    /// sink dying with the project that happened to close. Sinks run after the lock is released.
     pub fn project_closed_for_all(&self, root: &Path, agents: &Arc<AgentManager>) {
         let root_str = canonical(root).to_string_lossy().into_owned();
-        let mut all = self.all_subscriptions.lock();
-        for sub in all.values_mut() {
-            if sub.managers.iter().any(|m| Arc::ptr_eq(m, agents)) {
-                (sub.sink)(ide_agent::AgentEvent::Unsubscribed { root: root_str.clone() });
-                sub.managers.retain(|m| !Arc::ptr_eq(m, agents));
+        let shared = self.is_shared_owner_manager(root, agents);
+        let mut deliver: Vec<ide_agent::AgentSink> = Vec::new();
+        {
+            let mut all = self.all_subscriptions.lock();
+            for sub in all.values_mut() {
+                if sub.managers.iter().any(|m| Arc::ptr_eq(m, agents)) {
+                    if shared {
+                        continue;
+                    }
+                    deliver.push(sub.sink.clone());
+                    sub.managers.retain(|m| !Arc::ptr_eq(m, agents));
+                }
             }
+        }
+        for sink in deliver {
+            sink(ide_agent::AgentEvent::Unsubscribed { root: root_str.clone() });
         }
     }
 
