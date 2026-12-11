@@ -1011,19 +1011,52 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
     let gradle_home = crate::apply::setting_path(root, &s.languages.java.gradle.user_home).or_else(gradle_user_home);
     let files: Vec<PathBuf> = JAVA_MANIFESTS.iter().map(|n| root.join(n)).collect();
     let key = format!("{maven_repo:?}\n{gradle_home:?}\n{deps:?}");
-    let wanted = deps.iter().collect::<std::collections::BTreeSet<_>>().len();
-    let mut incomplete = None;
-    // A jar a sync downloads later changes no manifest, so a listing that misses one isn't kept.
-    cached_optional(root, "buildDependencies", key, &files, || {
-        let groups = dependency_libraries(deps, maven_repo.as_deref(), gradle_home.as_deref());
-        if groups.len() == wanted {
-            return Some(groups);
+    let id = (root.to_path_buf(), "buildDependencies");
+    let cached = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .filter(|c| c.key == key)
+        .map(|c| (c.stamp.clone(), c.groups.clone()));
+    if let Some((then, groups)) = cached
+        && then == stamp(&then.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>())
+    {
+        return groups;
+    }
+    // A sync downloads a jar without changing a manifest, so the listing is also stamped with the
+    // version folders of the dependencies it misses: the download adds to them (or creates them).
+    // Stamped before the lookup, so a jar that lands meanwhile shows on the next refresh.
+    let unique: std::collections::BTreeSet<&BuildDependency> = deps.iter().collect();
+    let folders: Vec<(&BuildDependency, Stamp)> = unique
+        .into_iter()
+        .map(|d| (d, stamp(&version_folders(d, maven_repo.as_deref(), gradle_home.as_deref()))))
+        .collect();
+    let mut now = stamp(&files);
+    let groups = dependency_libraries(deps, maven_repo.as_deref(), gradle_home.as_deref());
+    let listed: std::collections::HashSet<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+    for (d, folders) in folders {
+        if !listed.contains(dependency_group_name(d).as_str()) {
+            now.extend(folders);
         }
-        incomplete = Some(groups);
-        None
-    })
-    .or(incomplete)
-    .unwrap_or_default()
+    }
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Cached { key, stamp: now, groups: groups.clone() });
+    groups
+}
+
+/// The folders `d`'s jar is looked up in (see [`maven_jar`], [`gradle_jar`]).
+fn version_folders(d: &BuildDependency, maven_repo: Option<&Path>, gradle_home: Option<&Path>) -> Vec<PathBuf> {
+    if !valid_coordinate(d) {
+        return Vec::new();
+    }
+    let maven = maven_repo.map(|r| r.join(d.group.replace('.', "/")).join(&d.artifact).join(&d.version));
+    let gradle =
+        gradle_home.map(|h| h.join("caches/modules-2/files-2.1").join(&d.group).join(&d.artifact).join(&d.version));
+    maven.into_iter().chain(gradle).collect()
+}
+
+fn dependency_group_name(d: &BuildDependency) -> String {
+    let tool = if d.gradle { "Gradle" } else { "Maven" };
+    format!("{tool}: {}:{}:{}", d.group, d.artifact, d.version)
 }
 
 /// `$GRADLE_USER_HOME`, else `~/.gradle`: what Gradle uses when Settings › Gradle ›
@@ -1047,11 +1080,10 @@ pub(crate) fn dependency_libraries(
             let maven = || maven_repo.and_then(|r| maven_jar(r, d));
             let gradle = || gradle_home.and_then(|h| gradle_jar(h, d));
             let jar = if d.gradle { gradle().or_else(maven) } else { maven().or_else(gradle) }?;
-            let tool = if d.gradle { "Gradle" } else { "Maven" };
             let name = jar.file_name()?.to_string_lossy().into_owned();
             group(
-                format!("{tool}: {}:{}:{}", d.group, d.artifact, d.version),
-                &tool.to_lowercase(),
+                dependency_group_name(d),
+                if d.gradle { "gradle" } else { "maven" },
                 vec![LibraryRoot { name, path: ide_vfs::archive_root(&jar).into() }],
             )
         })
@@ -1929,26 +1961,47 @@ mod go_cache_tests {
         std::fs::write(root.join("build.gradle"), "").unwrap();
         let mut s = Settings::default();
         s.languages.java.gradle.user_home = root.join("gradle").to_string_lossy().into_owned();
-        let jar = |artifact: &str| {
-            let jar =
-                root.join(format!("gradle/caches/modules-2/files-2.1/com.acme/{artifact}/1.0/abc/{artifact}-1.0.jar"));
-            std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
-            std::fs::write(&jar, b"jar").unwrap();
+        s.languages.java.maven.local_repository = root.join("m2").to_string_lossy().into_owned();
+        let write = |path: PathBuf| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+            path
         };
-        let dep = |artifact: &str| BuildDependency {
-            gradle: true,
-            group: "com.acme".into(),
+        let gradle_jar =
+            |artifact: &str, hash: &str| {
+                write(root.join(format!(
+                    "gradle/caches/modules-2/files-2.1/com.acme/{artifact}/1.0/{hash}/{artifact}-1.0.jar"
+                )))
+            };
+        let dep = |gradle: bool, group: &str, artifact: &str| BuildDependency {
+            gradle,
+            group: group.into(),
             artifact: artifact.into(),
             version: "1.0".into(),
         };
-        let deps = [dep("lib"), dep("added")];
-        jar("lib");
+        let deps = [
+            dep(true, "com.acme", "lib"),
+            dep(true, "com.acme", "added"),
+            dep(false, "com.acme", "pomonly"),
+            // Never resolvable: it must not keep the listing from being cached.
+            dep(true, "..", "bad"),
+        ];
+        let lib = gradle_jar("lib", "a1");
+        // Gradle has the pom of `added`, not its jar yet; Maven only the pom of `pomonly`.
+        write(root.join("gradle/caches/modules-2/files-2.1/com.acme/added/1.0/b2/added-1.0.pom"));
+        write(root.join("m2/com/acme/pomonly/1.0/pomonly-1.0.pom"));
         let names = || dependency_groups(root, &s, &deps).into_iter().map(|g| g.name).collect::<Vec<_>>();
         assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
+        // Cached despite the missing jars: a change no stamp covers doesn't show.
+        std::fs::remove_file(&lib).unwrap();
+        assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
+        assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
         // A sync downloads the jar of a dependency just added to a subproject's build script:
-        // no manifest at the root changes.
-        jar("added");
-        assert_eq!(names(), ["Gradle: com.acme:added:1.0", "Gradle: com.acme:lib:1.0"]);
+        // no manifest at the root changes, the dependency's version folder does.
+        gradle_jar("added", "c3");
+        assert_eq!(names(), ["Gradle: com.acme:added:1.0"]);
+        write(root.join("m2/com/acme/pomonly/1.0/pomonly-1.0.jar"));
+        assert_eq!(names(), ["Maven: com.acme:pomonly:1.0", "Gradle: com.acme:added:1.0"]);
     }
 
     #[test]
