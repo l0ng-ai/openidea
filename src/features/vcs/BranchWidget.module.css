@@ -193,12 +193,9 @@
   margin: 0 4px;
   background: var(--border-popup);
 }
-.repoColor {
-  flex: none;
-  width: 10px;
-  height: 10px;
+/* In a 14px row icon's place. */
+.row > .repoColor {
   margin: 0 2px;
-  border-radius: 2px;
 }
 .subChevron {
   flex: none;

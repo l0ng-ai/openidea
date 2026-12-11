@@ -1200,6 +1200,79 @@ pub fn executable_names(name: &str, windows: bool, pathext: Option<&str>) -> Vec
     exts.iter().map(|e| format!("{name}{}", e.to_ascii_lowercase())).collect()
 }
 
+/// What one [`with_lookup_cache`] scope has learned about the file system.
+#[derive(Default)]
+struct Lookups {
+    /// A path's metadata: whether it is a file, and whether it is executable.
+    files: std::collections::HashMap<std::path::PathBuf, (bool, bool)>,
+    search_paths: std::collections::HashMap<Option<std::path::PathBuf>, OsString>,
+}
+
+thread_local! {
+    static LOOKUPS: std::cell::RefCell<Option<Lookups>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with executable lookups on this thread answered once per path: a caller that
+/// resolves the same programs many times over (every agent's launch, sign-in and install
+/// checks) stats each candidate once. Nothing outlives the call, so a tool installed
+/// afterwards is found by the next one.
+pub fn with_lookup_cache<T>(f: impl FnOnce() -> T) -> T {
+    let outer = LOOKUPS.with(|l| {
+        let mut l = l.borrow_mut();
+        let outer = l.is_some();
+        if !outer {
+            *l = Some(Lookups::default());
+        }
+        outer
+    });
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            if !self.0 {
+                LOOKUPS.with(|l| *l.borrow_mut() = None);
+            }
+        }
+    }
+    let _reset = Reset(outer);
+    f()
+}
+
+/// `path`'s (is a file, is executable), from the [`with_lookup_cache`] scope when one is active.
+pub(crate) fn file_kind(path: &std::path::Path) -> (bool, bool) {
+    let read = || match path.metadata() {
+        Ok(m) => {
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o111 != 0
+            };
+            #[cfg(not(unix))]
+            let executable = true;
+            (m.is_file(), m.is_file() && executable)
+        }
+        Err(_) => (false, false),
+    };
+    LOOKUPS.with(|l| match l.borrow_mut().as_mut() {
+        Some(lookups) => *lookups.files.entry(path.to_path_buf()).or_insert_with(read),
+        None => read(),
+    })
+}
+
+/// `compute`d once per `dir` in a [`with_lookup_cache`] scope.
+pub(crate) fn cached_search_path(dir: Option<&std::path::Path>, compute: impl FnOnce() -> OsString) -> OsString {
+    let key = dir.map(std::path::Path::to_path_buf);
+    if let Some(hit) = LOOKUPS.with(|l| l.borrow().as_ref().and_then(|l| l.search_paths.get(&key).cloned())) {
+        return hit;
+    }
+    let value = compute();
+    LOOKUPS.with(|l| {
+        if let Some(l) = l.borrow_mut().as_mut() {
+            l.search_paths.insert(key, value.clone());
+        }
+    });
+    value
+}
+
 /// First `search` directory holding `name` (see [`executable_names`]).
 pub fn find_executable_in(
     name: &str,
@@ -1210,7 +1283,7 @@ pub fn find_executable_in(
     let names = executable_names(name, windows, pathext);
     std::env::split_paths(search)
         .filter(|d| !d.as_os_str().is_empty())
-        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| p.is_file()))
+        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| file_kind(p).0))
 }
 
 /// Whether `program` is a script to start as `/bin/sh <program>`: on Unix, a `#!` script
@@ -1329,6 +1402,23 @@ fn append_path_entries(path: &OsStr, extra: &OsStr) -> OsString {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lookup_scope_answers_each_path_once_and_forgets_it_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let search = dir.path().as_os_str().to_owned();
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, "").unwrap();
+        super::with_lookup_cache(|| {
+            assert_eq!(super::find_executable_in("tool", &search, false, None), Some(tool.clone()));
+            std::fs::remove_file(&tool).unwrap();
+            // Nested scopes share the outer one.
+            super::with_lookup_cache(|| {
+                assert_eq!(super::find_executable_in("tool", &search, false, None), Some(tool.clone()));
+            });
+        });
+        assert_eq!(super::find_executable_in("tool", &search, false, None), None);
+    }
+
     use super::*;
 
     #[cfg(unix)]

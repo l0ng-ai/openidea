@@ -1,6 +1,6 @@
 /** "hierarchy" tool window: call hierarchy (⌃⌥H) and type hierarchy (⌃H). */
 import { openCodeLocation } from "@/editor/api";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { useOccurrenceNavigator } from "@/workbench/contributions";
@@ -28,7 +28,7 @@ import {
   hierarchyTitle,
   hierarchyTarget,
   loadChildren,
-  prefetchLevels,
+  prefetchLevel,
   refreshHierarchy,
   noneFoundLabel,
   setDirection,
@@ -142,6 +142,12 @@ function HierarchyToolbar() {
   );
 }
 
+/** The tree mounts only the rows on screen: each loads its level ahead while it is shown. */
+function PrefetchLevel({ node }: { node: HierarchyNode }) {
+  useEffect(() => prefetchLevel(node), [node]);
+  return null;
+}
+
 export function HierarchyView() {
   const { mode, direction, root, children, failed, notes, loading, expanded, generation } = useHierarchy();
   const projectRoot = useProject((s) => s.project?.root ?? "");
@@ -212,7 +218,8 @@ export function HierarchyView() {
         className={styles.row}
         title={`${item.name}\n${relativePath(projectRoot, item.path)}:${item.selectionRange.start.line + 1}`}
       >
-        <SymbolBadge kind={badgeKind(item.kind)} />
+        <PrefetchLevel node={n.node} />
+        <SymbolBadge kind={badgeKind(item.kind, item.path)} />
         <span className={styles.name}>{item.name}</span>
         {calls > 1 && <span className={styles.muted}>{tx`(${calls} calls)`}</span>}
         {n.node.recursion && (
@@ -257,11 +264,7 @@ export function HierarchyView() {
           getChildren={getChildren}
           isExpandable={isExpandable}
           loadChildren={(n) => (n.kind === "item" ? loadChildren(n.node) : undefined)}
-          onExpandedChange={(opened, n, open) => {
-            useHierarchy.setState({ expanded: [...opened] });
-            const shown = open ? children.get(n.id) : undefined;
-            if (shown) prefetchLevels(shown);
-          }}
+          onExpandedChange={(opened) => useHierarchy.setState({ expanded: [...opened] })}
           defaultExpanded={expanded}
           handleRef={tree}
           isOccurrence={() => true}

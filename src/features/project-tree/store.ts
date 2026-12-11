@@ -35,6 +35,8 @@ import {
 import { editorPrefs } from "@/platform/editorSettings";
 import { validateProjectStructure } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
+import { webResourceRoots } from "@/platform/projectFacets";
 import { isConfiguredLibraryDirectory } from "./addLibrary";
 import { ipcPath } from "@/platform/paths";
 import { projectLocation } from "@/platform/remote";
@@ -68,6 +70,7 @@ import {
   type TreeOptions,
 } from "./model";
 import { projectFs } from "./fs";
+import { useFileNesting, withFileNesting, type FileNestingConfig } from "./fileNesting";
 import { ancestorsInTree, projectNativeTree, projectionInput, type DirectoryProjection } from "./projectViewProjection";
 import { PROJECT_TYPES, type ProjectType } from "@/ui/projectType";
 import {
@@ -287,6 +290,9 @@ let memo: {
   mode: ViewMode;
   files: readonly string[] | null;
   extras: ReadonlyMap<string, ProjectViewRootContribution>;
+  facets: unknown;
+  attached: unknown;
+  nesting: FileNestingConfig;
   model: TreeModel;
 } | null = null;
 
@@ -309,6 +315,9 @@ function treeOptions(s: ProjectTreeState): TreeOptions {
 
 function selectNativeModel(s: ProjectTreeState): TreeModel {
   const files = filesOf(s);
+  const facets = useProject.getState().settings?.projectStructure?.facets;
+  const attached = useProjectRoots.getState().attached;
+  const nesting = useFileNesting.getState().config;
   if (
     memo &&
     memo.unity === s.unity &&
@@ -324,13 +333,21 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memo.editing === s.editing &&
     memo.mode === s.mode &&
     memo.files === files &&
+    memo.facets === facets &&
+    memo.attached === attached &&
+    memo.nesting === nesting &&
     memo.extras === useProjectViewRoots.getState().roots
   )
     return memo.model;
   const placeholder: Placeholder | null =
     s.editing?.kind === "new" ? { parent: s.editing.parent, kind: s.editing.nodeKind } : null;
   const extras = useProjectViewRoots.getState().roots;
-  const options = treeOptions(s);
+  let options = treeOptions(s);
+  const webRoots = [
+    ...(s.root && facets ? webResourceRoots(s.root, facets) : []),
+    ...attached.flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
+  ];
+  if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
   const contributed = projectViewRoots(extras);
   const memberRoots = s.members
     ?.map((path) => ({ path, label: s.memberNames[path] ?? nameOf(path), icon: "" }))
@@ -397,6 +414,8 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
         : [],
     );
     model = withReadOnlyFolders(model, libraries);
+    if (nesting.enabled && !isFilteredMode(s.mode) && s.mode !== "scratches" && !isPluginProjectViewPane(s.mode))
+      model = withFileNesting(model, nesting.rules);
   }
   memo = {
     unity: s.unity,
@@ -412,6 +431,9 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     editing: s.editing,
     mode: s.mode,
     files,
+    facets,
+    attached,
+    nesting,
     extras,
     model,
   };
@@ -1725,6 +1747,13 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
       next.add(a);
       changed = true;
     }
+  const nestedKey = model.keyOfPath.get(path);
+  if (nestedKey)
+    for (const a of ancestorsInTree(model)(nestedKey))
+      if (!next.has(a)) {
+        next.add(a);
+        changed = true;
+      }
   if (changed) setExpanded(next);
   const pluginPane = isPluginProjectViewPane(get().mode);
   const request = {

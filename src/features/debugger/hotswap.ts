@@ -10,6 +10,7 @@
 import {
   call,
   commands,
+  IpcError,
   isTauri,
   isCancelled,
   nextRequestId,
@@ -22,11 +23,12 @@ import { executeAction } from "@/platform/actions";
 import { parseJavaArgs, resolveJavaLaunch } from "@/platform/javaLaunch";
 import { basename, useProject } from "@/platform/project";
 import { onEditorEvent } from "@/editor/api";
-import { followLaunchBuild } from "@/features/build/store";
+import { followLaunchBuild } from "@/workbench/contributions";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
   notifications,
+  notifyJavaClassesRedefined,
   onBuildCompleted,
   type BuildCompletedEvent,
 } from "@/workbench/contributions";
@@ -42,6 +44,16 @@ let quietUntil = 0;
 /** The compile request HotSwap is waiting on, so it can be cancelled. */
 let activeBuild: { request: RequestId; cancelled: boolean } | null = null;
 let reloading = false;
+/** Each session's last refused redefine. java-debug drops the classes it could not redefine, so
+ * later reloads find nothing to do while the JVM still runs the old code: they report this
+ * refusal instead of "up to date" until the session reloads classes or ends. */
+const unapplied = new Map<DebugSessionId, string>();
+/** Sessions that left the store so far: ids start over with another backend. */
+let sessionsRemoved = 0;
+useDebug.subscribe((state, previous) => {
+  if (Object.keys(previous.sessions).some((id) => !(id in state.sessions))) sessionsRemoved++;
+  for (const id of unapplied.keys()) if (!isLive(state.sessions[id])) unapplied.delete(id);
+});
 /** A burst of saves (Save All, format-on-save) asks once. */
 const SAVE_PROMPT_DELAY_MS = 400;
 let savePromptTimer: ReturnType<typeof setTimeout> | null = null;
@@ -340,21 +352,42 @@ export async function reloadChangedClasses(
     }
     const changed = new Set<string>();
     const errors: string[] = [];
+    // A refusal that arrives after its session left the store must not pass to a reused id.
+    const removed = sessionsRemoved;
+    const refused = (id: DebugSessionId, message: string) => {
+      if (sessionsRemoved === removed && isLive(useDebug.getState().sessions[id])) unapplied.set(id, message);
+    };
     const obsolete: DebugSessionId[] = [];
+    /** Each session's own outcome, for plugins (`java-classes-redefined`, one per session). */
+    const outcomes: { session: (typeof sessions)[number]; classes: string[]; error: string | null }[] = [];
     for (const s of sessions) {
+      const errorsBefore = errors.length;
+      let classes: string[] = [];
       try {
         // oxlint-disable-next-line no-await-in-loop -- redefines run in session order; errors and obsolete-session results are aggregated in that order for the notification
         const r = await call(
           commands.debugRedefineClasses(s.id, analyzerDirs.get(s.id) ?? null, analyzerFiles.get(s.id) ?? null),
         );
+        classes = r.changedClasses;
         r.changedClasses.forEach((c) => changed.add(c));
         if (r.errorMessage) {
           errors.push(r.errorMessage);
-          if (obsoleteMethods(r.errorMessage)) obsolete.push(s.id);
-        }
+          if (obsoleteMethods(r.errorMessage)) {
+            obsolete.push(s.id);
+            unapplied.delete(s.id);
+          } else refused(s.id, r.errorMessage);
+        } else if (r.changedClasses.length) unapplied.delete(s.id);
+        else if (unapplied.has(s.id)) errors.push(unapplied.get(s.id)!);
       } catch (e) {
-        errors.push(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        errors.push(message);
+        // The adapter's refusal; a timeout or a closed connection leaves the outcome unknown.
+        if (e instanceof IpcError && e.kind === "invalidInput") refused(s.id, message);
+        else unapplied.delete(s.id);
       }
+      const own = errors.slice(errorsBefore);
+      if (classes.length || own.length)
+        outcomes.push({ session: s, classes, error: own.length ? own.join("\n") : null });
     }
     if (buildFailed && changed.size === 0 && errors.length === 0) {
       notifications().notify({
@@ -365,6 +398,14 @@ export async function reloadChangedClasses(
         body: "Compilation failed: fix the errors and reload again.",
       });
       return;
+    }
+    for (const { session, classes, error } of outcomes) {
+      notifyJavaClassesRedefined({
+        session: String(session.id),
+        config: session.runConfig?.id ?? null,
+        classes,
+        error,
+      });
     }
     const affected = obsolete.flatMap((id) => useDebug.getState().sessions[id] ?? []);
     const m = hotSwapMessage(

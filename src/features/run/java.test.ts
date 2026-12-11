@@ -113,6 +113,29 @@ describe("scanJvmTargets (Java)", () => {
     ]);
   });
 
+  it("recognizes test targets named with non-ASCII (Chinese) identifiers", () => {
+    const src = [
+      "package a.b;", // 0
+      "import org.junit.jupiter.api.Test;",
+      "public class GutterTest {", // 2
+      "  @Test public void 蚂蚁拉取订单测试() {}", // 3
+      "  @Test public void test报价() {}", // 4
+      "  @Test public void englishMethodName() {}", // 5
+      "}",
+      "class 出票联盟测试 {", // 7
+      "  @Test public void englishMethodName() {}", // 8
+      "}",
+    ].join("\n");
+    expect(pick(src, "src/test/java/a/b/GutterTest.java")).toEqual([
+      [2, "suite", "a.b.GutterTest", null, false],
+      [3, "test", "a.b.GutterTest", "蚂蚁拉取订单测试", false],
+      [4, "test", "a.b.GutterTest", "test报价", false],
+      [5, "test", "a.b.GutterTest", "englishMethodName", false],
+      [7, "suite", "a.b.出票联盟测试", null, false],
+      [8, "test", "a.b.出票联盟测试", "englishMethodName", false],
+    ]);
+  });
+
   it("treats the public void methods of a TestNG class-level @Test as tests", () => {
     const src = [
       "package a.b;", // 0

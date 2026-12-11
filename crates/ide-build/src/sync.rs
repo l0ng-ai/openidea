@@ -501,16 +501,17 @@ pub fn sync_maven(
     for (n, top) in model.projects.iter().filter(|p| !p.aggregated).enumerate() {
         let effective = cache_dir.join(format!("effective-pom-{n}.xml"));
         let _ = std::fs::remove_file(&effective);
+        let command = options.maven_command.as_deref().unwrap_or(&top.command);
         // `-T1` keeps mvnd serial: its default parallel build interleaves the
         // `dependency:tree` output of concurrent modules, which the sync parses
-        // as one stream. mvn is serial anyway, so this only pins the daemon.
-        let mut args: Vec<String> = vec![
-            "-B".into(),
-            "-fae".into(),
-            "-Dstyle.color=never".into(),
-            "-T1".into(),
-            maven::LOCAL_REPO_TRACKING_ARG.into(),
-        ];
+        // as one stream. Plain mvn is serial already, and its multi-threaded
+        // builder crashes on `-T1` with some plugin sets (NPE in
+        // MultiThreadedBuilder, issue #9099) — so only the daemon gets the flag.
+        let mut args: Vec<String> = vec!["-B".into(), "-fae".into(), "-Dstyle.color=never".into()];
+        if maven::is_mvnd_command(command) {
+            args.push("-T1".into());
+        }
+        args.push(maven::LOCAL_REPO_TRACKING_ARG.into());
         args.extend(sync_maven_options(&options.maven_options));
         if options.offline {
             args.push("-o".into());
@@ -518,7 +519,6 @@ pub fn sync_maven(
         if !options.profiles.is_empty() {
             args.push(format!("-P{}", options.profiles.join(",")));
         }
-        let command = options.maven_command.as_deref().unwrap_or(&top.command);
         args.extend(maven_sync_goals(&effective, options.offline, repo.as_deref(), maven::maven_version(command)));
         progress(SyncProgress { message: format!("Reading {}", top.display_name), fraction: None });
         let out = run(command, &args, &root.join(&top.dir), &options.env, cancel, |line| {
@@ -1399,7 +1399,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("pom.xml"), "<project><groupId>g</groupId><artifactId>a</artifactId></project>")
             .unwrap();
-        let launcher = tmp.path().join("fake-mvnd");
+        let launcher = tmp.path().join("mvnd");
         std::fs::write(&launcher, "#!/bin/sh\nprintf '%s\\n' \"$@\" > mvnd-args\n").unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
         let options =
@@ -1408,6 +1408,28 @@ mod tests {
         let args = std::fs::read_to_string(root.join("mvnd-args")).unwrap();
         // `-T1` pins the daemon serial so the dependency trees stay parseable.
         assert!(args.contains("-T1"), "args: {args}");
+        assert!(args.contains("maven-help-plugin:"), "args: {args}");
+    }
+
+    /// #9099: plain Maven must not receive `-T1` — its multi-threaded builder
+    /// crashes with an NPE on some plugin sets when handed that flag.
+    #[cfg(unix)]
+    #[test]
+    fn maven_sync_leaves_the_thread_flag_out_for_plain_maven() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("pom.xml"), "<project><groupId>g</groupId><artifactId>a</artifactId></project>")
+            .unwrap();
+        let launcher = tmp.path().join("mvn");
+        std::fs::write(&launcher, "#!/bin/sh\nprintf '%s\\n' \"$@\" > mvn-args\n").unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options =
+            SyncOptions { maven_command: Some(launcher.to_string_lossy().into_owned()), ..Default::default() };
+        sync_maven(&root, &tmp.path().join("cache"), &options, &CancellationToken::new(), &|_| {}).unwrap();
+        let args = std::fs::read_to_string(root.join("mvn-args")).unwrap();
+        assert!(!args.contains("-T1"), "args: {args}");
         assert!(args.contains("maven-help-plugin:"), "args: {args}");
     }
 

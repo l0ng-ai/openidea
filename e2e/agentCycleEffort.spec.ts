@@ -310,15 +310,12 @@ for (const delivery of ["queue", "send later", "/loop"] as const) {
       { provider, recipient },
     );
     const chooser = page.getByRole("button", { name: "Choose Agent for Next Message" });
+    await expect(chooser).toHaveText("");
     await chooser.click();
     await page.getByRole("option", { name: recipient.name }).click();
-    await expect(chooser).toHaveText(recipient.name);
-    const aligned = await chooser.evaluate((button) => {
-      const logo = button.querySelector("svg")!.getBoundingClientRect();
-      const label = button.querySelector("span")!.getBoundingClientRect();
-      return logo.right <= label.left && logo.top < label.bottom && label.top < logo.bottom;
-    });
-    expect(aligned).toBe(true);
+    await expect(chooser).toHaveText("");
+    await expect(chooser.locator("svg")).toHaveCount(2);
+    await expect(chooser).toHaveAccessibleDescription(recipient.name);
     await expect(modelButton(page)).toHaveText("Swift");
     await expectEffort(page, "Quick");
     await chooseModel(page, "Atlas");

@@ -111,7 +111,7 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 ### 通用字段
 
-- **运行于**：本地计算机，或在 **设置 › 构建、执行、部署 › 运行目标** 中添加的 SSH 主机。运行目标上可以调试 Python 和 Node.js 配置（用 tsx 运行的 Node.js 暂不支持），Docker 或 Compose 目标中还可以调试 PHP 配置，见 [Python 调试](/zh/languages/python#调试)、[JavaScript 调试](/zh/languages/javascript#调试) 与 [PHP 调试](/zh/languages/php#调试)。参见 [SSH](/zh/guide/remote/ssh)。
+- **运行于**：本地计算机，或在 **设置 › 构建、执行、部署 › 运行目标** 中添加的 SSH 主机。运行目标上可以调试 Python、Node.js 和 Go 配置（用 tsx 运行的 Node.js 暂不支持），Docker 或 Compose 目标中还可以调试 PHP 配置，见 [Python 调试](/zh/languages/python#调试)、[JavaScript 调试](/zh/languages/javascript#调试)、[Go 调试](/zh/languages/go#调试) 与 [PHP 调试](/zh/languages/php#调试)。参见 [SSH](/zh/guide/remote/ssh)。
 - **工作目录**：相对于项目根目录，留空即项目根目录。可以使用路径宏 `$PROJECT_DIR$`、`$ContentRoot$`、`$MODULE_DIR$`、`$MODULE_WORKING_DIR$` 和 `$USER_HOME$`，在配置启动时展开，因此共享的配置在每台机器上都能用。
 - **环境变量**：`VAR=value` 形式，用 `;` 分隔。点旁边的列表按钮打开“环境变量”对话框，可以关闭 **包括系统环境变量**。
 - **调试适配器**：按“调试”时这个配置使用哪个调试器（如 `debugpy`、`js-debug`、`codelldb`、`delve`）。
@@ -153,7 +153,7 @@ Maven 模块在 **自动** 和 **构建（Make）** 时由 jdtls（ECJ）构建�
 
 ### 复合配置
 
-**复合** 配置一次启动多个配置：运行它会启动全部成员，调试它会逐个调试每个成员。在运行微件上点停止会把它们一起停掉。
+**复合** 配置一次启动多个配置：运行它会启动全部成员，调试它会逐个调试每个成员。在运行微件上点停止会把它们一起停掉。它们的 **启动前** 构建依次执行；取消其中一个构建时，还在等待的构建也一并取消，对应的配置不会启动。
 
 ## “运行”工具窗口
 
@@ -172,7 +172,7 @@ Maven 模块在 **自动** 和 **构建（Make）** 时由 jdtls（ECJ）构建�
 “查找操作”里有两个导入操作（对话框里也有入口）：
 
 - **从 .vscode/launch.json 导入运行配置**：导入 Python 和 Node.js 的 launch / attach 配置、Dart 的 launch 配置（Flutter 应用导入为 Flutter 配置）以及 compounds。`${workspaceFolder}`、`${env:NAME}` 这类含义固定的变量会被替换；用到 `${file}`、`${input:…}`、`${command:…}` 的条目会被跳过。
-- **从 JetBrains 导入运行配置（.run、.idea）**：读取 `.run/*.run.xml`、`.idea/runConfigurations/*.xml` 和 `.idea/workspace.xml`。Python、Django、pytest、npm、Jest、Vitest、Node.js、Shell Script、Application、JAR Application、Spring Boot、Go、Flutter 和复合配置会被转换，其他类型跳过。和已有配置（例如自动检测出的 `flutter run`）命令相同的条目会被跳过。
+- **从 JetBrains 导入运行配置（.run、.idea）**：读取 `.run/*.run.xml`、`.idea/runConfigurations/*.xml` 和 `.idea/workspace.xml`，包括项目里向下两层以内的 IDEA 项目（例如一个文件夹下有多个仓库，各自带 `.run`），其中 `$PROJECT_DIR$` 指该项目自己的文件夹。Python、Django、pytest、npm、Jest、Vitest、Node.js、Shell Script、Application、JAR Application、Spring Boot、Go、Flutter 和复合配置会被转换，其他类型跳过。和已有配置（例如自动检测出的 `flutter run`）命令相同的条目会被跳过。
 
 导入完成后会有通知告诉你导入了多少、哪些被跳过以及原因。
 

@@ -8,7 +8,8 @@ import { executeAction, registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { registerKeyClaim } from "@/platform/keymap";
 import { registerEditorContribution } from "@/editor/api";
-import { registerStatusItem, showStatusInfo } from "@/workbench/contributions";
+import { registerOverlay, registerStatusItem, showStatusInfo } from "@/workbench/contributions";
+import { showVimActionList, VimActionListOverlay } from "./ActionList";
 import { vimKeyClaim } from "./conflicts";
 import { loadRcFile } from "./rcFile";
 import { setVimEnabled, syncVimSettingsFromStorage, useVimSettings } from "./settings";
@@ -68,6 +69,7 @@ export function activate(): () => void {
     syncVimSettingsFromStorage(),
     registerKeyClaim(vimKeyClaim(() => useVimSettings.getState())),
     activateSettingsPages(),
+    registerOverlay({ id: "vim.actionList", component: VimActionListOverlay }),
     registerStatusItem({
       id: "vim.mode",
       align: "right",
@@ -93,6 +95,14 @@ export function activate(): () => void {
         keywords: ["vim", "vimrc", "openideavimrc"],
         enabled: ({ ctx, arg }) => ctx.vimMode === true || arg === "settings",
         run: ({ arg }) => reloadRc(arg === "settings"),
+      },
+      {
+        id: "vim.actionList",
+        title: "Vim Action List…",
+        description: "Browse action IDs for :action and .ideavimrc mappings",
+        category: "Tools",
+        keywords: ["vim", "actionlist", "ideavimrc", "action id"],
+        run: ({ arg }) => showVimActionList(typeof arg === "string" ? arg : ""),
       },
       {
         id: "vim.settings",

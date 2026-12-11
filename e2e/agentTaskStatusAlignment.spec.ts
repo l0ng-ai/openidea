@@ -40,13 +40,17 @@ test("task status marks align across timestamps and stay in place on hover", asy
   await expect.poll(centers).toEqual(aligned);
   const row = tree.getByRole("treeitem", { name: /Task last active 9 minutes ago/ });
   await row.hover();
-  await expect(row.getByRole("button", { name: "Pin", exact: true })).toBeVisible();
+  await expect(row.getByText("9m", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button")).toHaveCount(0);
   await expect.poll(centers).toEqual(aligned);
   const paused = tree.getByRole("treeitem", { name: /Task last active 20 minutes ago/ });
   await expect(paused.getByText(/^\d+d$/)).toHaveCount(0);
   await paused.hover();
-  for (const name of ["Resume", "Archive", "Pin"]) {
+  for (const name of ["Resume", "Archive"]) {
     await expect(paused.getByRole("button", { name, exact: true })).toBeVisible();
   }
+  await expect(paused.getByRole("button")).toHaveCount(2);
+  const archive = (await paused.getByRole("button", { name: "Archive", exact: true }).boundingBox())!;
+  expect(archive.x + archive.width).toBeCloseTo(timestamp.x + timestamp.width, 0);
   await expect.poll(centers).toEqual(aligned);
 });

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   ATTRIBUTES,
   CLEAR_COLOR,
@@ -537,6 +537,25 @@ describe("color schemes", () => {
     expect(resolvedAttribute("dark", "keyword", {}, true).foreground).toBe("#597cc2");
     const customs = { "custom-rg": { name: "Mine", parent: "dark" as const, attributes: {} } };
     expect(resolvedAttribute("custom-rg", "keyword", customs, true).foreground).toBe("#cf8e6d");
+  });
+
+  it("matches red-green selectors on one reused document", () => {
+    const create = vi.spyOn(document.implementation, "createHTMLDocument");
+    const fixed = new Map([["--probe", "#000000"]]);
+    try {
+      for (const id of ["dark", "light", "dark"] as const) {
+        expect(schemeTokens(id, undefined, true, fixed).get("--syn-keyword")).toBe(
+          id === "light" ? "#00428c" : "#597cc2",
+        );
+      }
+      expect(create.mock.calls.length).toBeLessThanOrEqual(1);
+      const calls = create.mock.calls.length;
+      expect(schemeTokens("dark", undefined, true, fixed).get("--syn-keyword")).toBe("#597cc2");
+      expect(schemeTokens("light", undefined, true, fixed).get("--syn-keyword")).toBe("#00428c");
+      expect(create).toHaveBeenCalledTimes(calls);
+    } finally {
+      create.mockRestore();
+    }
   });
 
   it("gives an explicit bundled scheme its red-green variant", () => {

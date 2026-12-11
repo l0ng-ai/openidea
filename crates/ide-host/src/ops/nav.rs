@@ -66,6 +66,26 @@ fn reference_roots(project: &Project) -> (PathBuf, Vec<PathBuf>) {
     (project.root.clone(), resources)
 }
 
+/// The folders a web server answers `/` with: the Web facets' content folders, else the one
+/// Eclipse's deployment assembly or a `WEB-INF/web.xml` marks.
+fn web_content_roots(project: &Project) -> Vec<PathBuf> {
+    let configured: Vec<String> = project.settings.read_effective(|s| {
+        s.project_structure
+            .facets
+            .iter()
+            .filter(|f| f.kind == "web")
+            .map(ide_core::settings::FacetConfig::web_dir)
+            .filter(|d| !d.trim().is_empty())
+            .collect()
+    });
+    if configured.is_empty() {
+        return ide_workspace::roots::eclipse::web_root(&project.root)
+            .map(|web| vec![project.root.join(web)])
+            .unwrap_or_default();
+    }
+    configured.iter().map(|d| project.root.join(d)).collect()
+}
+
 #[command(trust = always)]
 pub fn index_status(host: &Host, window: &str) -> IdeResult<IndexStatus> {
     Ok(host.project(window)?.index.status())
@@ -313,24 +333,11 @@ pub async fn nav_inheritance(host: &Host, window: &str) -> IdeResult<Vec<ClassIn
     let project = host.project(window)?;
     let syntax = host.syntax();
     blocking(move || {
-        let python = LanguageId::new("python");
-        let mut cache = CLASS_BASES.lock();
         // Disk-backed classes come from the index: it already parsed every file once for
         // symbols, so no second parse of the project is needed here.
-        let mut out: Vec<ClassInheritance> = project
-            .index
-            .inheritance()
-            .into_iter()
-            // The index holds classes of every language; the graph is Python's.
-            .filter(|c| matches!(c.path.extension().and_then(std::ffi::OsStr::to_str), Some("py" | "pyi")))
-            .map(|c| ClassInheritance {
-                path: IpcPath::from(c.path.clone()),
-                line: c.range.start.line,
-                col: c.range.start.col,
-                name: c.name.clone(),
-                bases: c.bases.clone(),
-            })
-            .collect();
+        let mut out = indexed_classes(&project, |path| {
+            matches!(path.extension().and_then(std::ffi::OsStr::to_str), Some("py" | "pyi"))
+        });
         // Open buffers may be unsaved, so their classes are parsed live (and cached per
         // text/stamp) and replace the index's view of that file. This keeps #3359's
         // "open buffer by its text" behaviour while the disk path is index-backed.
@@ -341,28 +348,87 @@ pub async fn nav_inheritance(host: &Host, window: &str) -> IdeResult<Vec<ClassIn
             .filter(|path| project.documents.text_of(path).is_some())
             .collect();
         for path in open_files {
-            let open = project.documents.text_of(&path);
-            let stamp = match &open {
-                Some(text) => Stamp(text_hash(text)),
-                None => continue,
-            };
-            let text = open.unwrap();
-            let classes = match cache.get(&path) {
-                Some((cached, classes)) if *cached == stamp => classes,
-                _ => &cache.entry(path.clone()).insert_entry((stamp, syntax.class_bases(&python, &text))).into_mut().1,
-            };
-            out.retain(|c| c.path.0 != *path);
-            out.extend(classes.iter().map(|class| ClassInheritance {
-                path: IpcPath::from(path.clone()),
-                line: class.line,
-                col: class.col,
-                name: class.name.clone(),
-                bases: class.bases.clone(),
-            }));
+            if let Some(classes) = live_classes(&project, &syntax, &path) {
+                out.retain(|c| c.path.0 != path);
+                out.extend(classes);
+            }
         }
         Ok(out)
     })
     .await
+}
+
+/// The classes of `paths` only, as [`nav_inheritance`] reports them: an open buffer by its live
+/// text, any other file from the index. Lets a save of open files update their entries in a
+/// cached whole-project graph without fetching the whole project again.
+#[command(trust = always)]
+pub async fn nav_inheritance_of(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<ClassInheritance>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let python: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| matches!(p.extension().and_then(std::ffi::OsStr::to_str), Some("py" | "pyi")))
+            .collect();
+        if python.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut indexed = Vec::new();
+        for path in &python {
+            match live_classes(&project, &syntax, path) {
+                Some(classes) => out.extend(classes),
+                None => indexed.push(path.clone()),
+            }
+        }
+        if !indexed.is_empty() {
+            out.extend(indexed_classes(&project, |path| indexed.iter().any(|p| p == path)));
+        }
+        Ok(out)
+    })
+    .await
+}
+
+/// The index's classes of the files `keep` accepts.
+fn indexed_classes(project: &Project, keep: impl Fn(&Path) -> bool) -> Vec<ClassInheritance> {
+    project
+        .index
+        .inheritance()
+        .into_iter()
+        .filter(|c| keep(&c.path))
+        .map(|c| ClassInheritance {
+            path: IpcPath::from(c.path.clone()),
+            line: c.range.start.line,
+            col: c.range.start.col,
+            name: c.name.clone(),
+            bases: c.bases.clone(),
+        })
+        .collect()
+}
+
+/// The classes of an open Python buffer, parsed from its live text (cached per text); `None` when
+/// no editor holds `path`.
+fn live_classes(project: &Project, syntax: &ide_language::Syntax, path: &Path) -> Option<Vec<ClassInheritance>> {
+    let text = project.documents.text_of(path)?;
+    let python = LanguageId::new("python");
+    let stamp = Stamp(text_hash(&text));
+    let mut cache = CLASS_BASES.lock();
+    let classes = match cache.get(path) {
+        Some((cached, classes)) if *cached == stamp => classes,
+        _ => &cache.entry(path.to_path_buf()).insert_entry((stamp, syntax.class_bases(&python, &text))).into_mut().1,
+    };
+    Some(
+        classes
+            .iter()
+            .map(|class| ClassInheritance {
+                path: IpcPath::from(path.to_path_buf()),
+                line: class.line,
+                col: class.col,
+                name: class.name.clone(),
+                bases: class.bases.clone(),
+            })
+            .collect(),
+    )
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -391,6 +457,16 @@ pub async fn fs_resolve_reference(
 ) -> IdeResult<Option<IpcPath>> {
     let project = host.project(window).ok();
     blocking(move || {
+        // A `/`-rooted path is what the server serves: in a web project that is the web content
+        // folder, before the project root and the resource folders (#8975: a JSP
+        // `<jsp:include page="/jsp/a.jsp"/>` names a file under `WebRoot/`).
+        if value.starts_with('/')
+            && let Some(project) = project.as_deref()
+            && let Some(path) =
+                web_content_roots(project).iter().find_map(|web| file_refs::resolve_served(&value, web, &from))
+        {
+            return Ok(Some(path.into()));
+        }
         let (root, resources) = project.as_deref().map(reference_roots).unzip();
         let resources = resources.unwrap_or_default();
         Ok(file_refs::resolve(&value, &from, root.as_deref(), &resources).map(Into::into))
@@ -671,6 +747,7 @@ ide_command::domain!(
     nav_document_file,
     nav_index_definitions,
     nav_inheritance,
+    nav_inheritance_of,
     nav_pytest_fixture_rename,
     nav_pytest_fixture_target,
     nav_pytest_fixture_usages,

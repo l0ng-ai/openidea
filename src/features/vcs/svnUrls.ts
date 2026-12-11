@@ -1,4 +1,12 @@
-/** Subversion URL helpers shared by the repository browser and Get from VCS. */
+/** Subversion URL, revision, and depth helpers shared by SVN dialogs and views. */
+import type { SelectOption } from "@/ui";
+
+export const SVN_DEPTH_OPTIONS: readonly SelectOption[] = [
+  { value: "infinity", label: "Infinity (full recursion)" },
+  { value: "immediates", label: "Immediates (direct children)" },
+  { value: "files", label: "Files (direct file children)" },
+  { value: "empty", label: "Empty (target only)" },
+];
 
 export function normalizeSvnUrl(url: string): string {
   const trimmed = url.trim();

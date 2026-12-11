@@ -6,6 +6,7 @@ import type { OutlineItem } from "@/platform/ipc";
 import {
   copyReferenceToClipboard,
   declaredName,
+  propertiesKey,
   pythonModulePath,
   qualifiedReference,
   referenceOffset,
@@ -143,6 +144,36 @@ describe("copy reference", () => {
     expect(
       qualifiedReference({ ...base, language: "go", path: "/p/x.go", text: "package server\n", chain: ["Run"] }),
     ).toBe("server.Run");
+  });
+
+  it("qualifies PHP members with the file's namespace, as PhpStorm does (#9072)", () => {
+    const text = "<?php\n\nnamespace App\\Http\\Controllers;\n\nclass Controller {}\n";
+    const php = { ...base, language: "php", path: "/p/app/Http/Controllers/Controller.php", text };
+    expect(qualifiedReference({ ...php, chain: ["Controller", "beforeAction"] })).toBe(
+      "\\App\\Http\\Controllers\\Controller::beforeAction",
+    );
+    expect(qualifiedReference({ ...php, chain: ["Controller"] })).toBe("\\App\\Http\\Controllers\\Controller");
+    expect(
+      qualifiedReference({ ...php, text: "<?php\nnamespace App { function helper() {} }", chain: ["helper"] }),
+    ).toBe("\\App\\helper");
+    expect(qualifiedReference({ ...php, text: "<?php\nclass Plain {}", chain: ["Plain", "run"] })).toBe("\\Plain::run");
+  });
+
+  it("copies a configuration key in YAML and .properties, as IDEA does (#9286)", () => {
+    expect(
+      qualifiedReference({
+        ...base,
+        language: "yaml",
+        path: "/p/application.yml",
+        text: "",
+        chain: ["server", "port"],
+      }),
+    ).toBe("server.port");
+    expect(propertiesKey("task.pool.corePoolSize=8")).toBe("task.pool.corePoolSize");
+    expect(propertiesKey("  server.port : 8001")).toBe("server.port");
+    expect(propertiesKey("spring.application.name demo")).toBe("spring.application.name");
+    expect(propertiesKey("key\\ with\\:colon=1")).toBe("key with:colon");
+    for (const line of ["", "   ", "# server.port=1", "! note"]) expect(propertiesKey(line)).toBeNull();
   });
 
   it("falls back to path:line", () => {

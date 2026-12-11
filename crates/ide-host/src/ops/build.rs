@@ -768,17 +768,18 @@ pub async fn build_sync(
         let scopes = workspace::scopes(&p, &config)?;
         let model = workspace::load_scopes(&p.root, &scopes);
         apply_source_encodings(&p, &model);
-        let updates = workspace::update_files(&p.root, &scopes, &model, tool);
+        let updates = workspace::update_files(&p.root, &scopes, &model, tool, None);
+        let reimports = reimport_files(&p.root, &scopes, &model, tool, build_dir.as_deref(), offline);
         let snapshots = if tool == BuildTool::Maven && !offline {
             cached_maven_sources(&model, scopes, &p.root, build_dir.as_deref())
         } else {
             Vec::new()
         };
-        Ok::<_, IdeError>((model, profiles_changed || offline_changed, updates, snapshots))
+        Ok::<_, IdeError>((model, profiles_changed || offline_changed, updates, reimports, snapshots))
     })
     .await;
     let result = async {
-        let (mut model, reconfigure, updates, snapshots) = result?;
+        let (mut model, reconfigure, updates, reimports, snapshots) = result?;
         if completion_token.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -802,16 +803,18 @@ pub async fn build_sync(
             let (lsp, root) = (project.lsp.clone(), project.root.clone());
             tokio::spawn(async move { lsp.notify_generated_sources(&root).await });
         }
+        // groovy-language-server takes the libraries' classpath from its settings.
+        let reconfigure = reconfigure || project.lsp.servers().iter().any(|s| s.name == "groovy-language-server");
         let lsp = project.lsp.clone();
         let documents = project.documents.clone();
         if snapshots.is_empty() {
             tokio::spawn(async move {
-                update_java_projects(&lsp, &updates, reconfigure, None).await;
+                update_java_projects(&lsp, &updates, &reimports, reconfigure, None).await;
                 refresh_library_archives(&lsp, &documents, &updates, Vec::new()).await;
             });
         } else {
             // JDT LS resolves the binary jars while importing Maven projects.
-            update_java_projects(&lsp, &updates, reconfigure, Some(&completion_token)).await;
+            update_java_projects(&lsp, &updates, &reimports, reconfigure, Some(&completion_token)).await;
             let cancel = completion_token.clone();
             let (updated, refreshed) = blocking_value(move || {
                 let mut refreshed = Vec::new();
@@ -908,9 +911,24 @@ pub async fn sbt_sync(
     model
 }
 
+/// The reloaded build's files for java-analyzer, none when the reload ran offline: java-analyzer
+/// doesn't take the offline setting, and its re-import runs the build tool for what is missing.
+fn reimport_files(
+    root: &Path,
+    scopes: &[workspace::Scope],
+    model: &BuildModel,
+    tool: BuildTool,
+    build_dir: Option<&str>,
+    offline: bool,
+) -> Vec<PathBuf> {
+    if offline { Vec::new() } else { workspace::update_files(root, scopes, model, tool, build_dir) }
+}
+
+/// `reimports` are the build files of the reloaded build alone.
 async fn update_java_projects(
     lsp: &ide_lsp::LspManager,
     updates: &[PathBuf],
+    reimports: &[PathBuf],
     reconfigure: bool,
     wait: Option<&CancellationToken>,
 ) {
@@ -918,6 +936,9 @@ async fn update_java_projects(
         // jdtls takes the profiles and offline mode from its Maven settings.
         lsp.reconfigure().await;
     }
+    // java-analyzer re-imports everything it serves when one of its build files changes, so only
+    // the servers of the reloaded build hear of it.
+    lsp.java_analyzer_reimport(reimports);
     // JDT LS caches its classpath and re-imports on build-file changes. Ask it to
     // re-resolve dependencies even when the build files stayed the same (#436).
     if let Err(e) = lsp.java_update_project_configs(updates, wait).await {
@@ -1092,6 +1113,24 @@ pub(crate) fn analyzed_dependencies(
         }
     }
     Ok(graph)
+}
+
+/// Maven models and resolved local repository paths for `project` at `root`.
+pub(crate) fn maven_models(
+    project: &Project,
+    config: &Path,
+    root: &Path,
+) -> IdeResult<Vec<(PathBuf, ide_build::MavenModel, Option<PathBuf>)>> {
+    let mut out = Vec::new();
+    for scope in workspace::scopes(project, config)?.iter().filter(|s| root == project.root || s.root == root) {
+        let model = load_synced(&scope.root, &scope.cache, &scope.settings);
+        let repo = ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings)
+            .or_else(ide_build::maven::default_local_repo);
+        if let Some(maven) = model.maven {
+            out.push((scope.root.clone(), maven, repo));
+        }
+    }
+    Ok(out)
 }
 
 /// Where the direct dependency `dependency` of the Maven module `pom` is declared.
@@ -1316,6 +1355,7 @@ pub(crate) fn structure_inputs(
             kind: "web".into(),
             module: ".".into(),
             descriptor: format!("{web}/WEB-INF/web.xml"),
+            descriptor_version: String::new(),
             web_root: web,
         });
         if ps.artifacts.is_empty() {
@@ -1473,10 +1513,18 @@ pub async fn build_run(
             });
         }
         let mut launch_caches = Vec::new();
+        let _ = on_event.send(BuildEvent::Progress { message: "Preparing build…".into(), fraction: None });
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
-            let configs = super::run::project_configs(&root, &settings, &config_dir)?;
-            cmake_plan(&root, kind, &configs, &id, &settings)?
+            let configs = super::run::cmake_configs(&root, &settings, &config_dir)?;
+            match cmake_plan(&root, kind, &configs, &id, &settings) {
+                Ok(plan) => plan,
+                Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
+                    let configs = super::run::project_configs(&root, &settings, &config_dir)?;
+                    cmake_plan(&root, kind, &configs, &id, &settings)?
+                }
+                Err(e) => return Err(e),
+            }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {
@@ -1875,6 +1923,24 @@ async fn run_dotnet_plan(
     .await;
     host.end_request(request);
     result
+}
+
+#[cfg(test)]
+mod reimport_tests {
+    use super::*;
+
+    #[test]
+    fn an_offline_reload_leaves_java_analyzer_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        std::fs::write(root.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
+        let scope = workspace::Scope { root: root.clone(), cache: root.join("cache"), settings: Settings::default() };
+        let model = load(&scope.root, &scope.cache, &scope.settings);
+        let scopes = [scope];
+        let files = |offline| reimport_files(&root, &scopes, &model, BuildTool::Maven, None, offline);
+        assert_eq!(files(false), [root.join("pom.xml")]);
+        assert!(files(true).is_empty());
+    }
 }
 
 #[cfg(test)]

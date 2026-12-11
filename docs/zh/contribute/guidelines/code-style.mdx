@@ -13,7 +13,7 @@ description: "Rust 与 TypeScript 的格式化、lint 和死代码检查，以�
 | clippy     | `cargo clippy --workspace --all-targets -- -D warnings` | 警告即错误                                                                      |
 | cargo-deny | `cargo deny check`                                      | `deny.toml`：安全公告、许可证、禁用项、来源                                     |
 
-开发过程中只对改动的 crate 跑 clippy（`cargo clippy -p <crate> --all-targets -- -D warnings`），并且在提交前跑一次就够了。插件 SDK 和官方插件是独立的 workspace，CI 还会针对 `wasm32-wasip2` 检查它们。
+开发过程中只对改动的 crate 跑 clippy（`cargo clippy -p <crate> --all-targets -- -D warnings`），并且在提交前跑一次就够了。插件 SDK 和测试夹具是独立的 workspace，CI 还会针对 `wasm32-wasip2` 检查它们。
 
 约定：
 
@@ -60,12 +60,12 @@ description: "Rust 与 TypeScript 的格式化、lint 和死代码检查，以�
 
 以下文件禁止手改，要重新生成：
 
-| 文件                                               | 命令                                                               |
-| -------------------------------------------------- | ------------------------------------------------------------------ |
-| `src/bindings.ts`                                  | `pnpm gen:bindings`                                                |
-| `src/editor/core/cm/{angular,jsp,astro}/parser.ts` | `pnpm gen:angular-grammar`、`gen:jsp-grammar`、`gen:astro-grammar` |
-| `plugins/themes.md` 中的 token 参考                | `pnpm gen:theme-docs`                                              |
-| `plugins/official/*/dist/plugin.wasm`              | `plugins/build.sh`                                                 |
+| 文件                                                  | 命令                                                               |
+| ----------------------------------------------------- | ------------------------------------------------------------------ |
+| `src/bindings.ts`                                     | `pnpm gen:bindings`                                                |
+| `src/editor/core/cm/{angular,jsp,astro}/parser.ts`    | `pnpm gen:angular-grammar`、`gen:jsp-grammar`、`gen:astro-grammar` |
+| `plugins/themes.md` 中的 token 参考                   | `pnpm gen:theme-docs`                                              |
+| `crates/ide-plugin/tests/fixtures/*/dist/plugin.wasm` | `plugins/build.sh`                                                 |
 
 ## 提交与 PR 标题
 

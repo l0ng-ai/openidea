@@ -624,11 +624,13 @@ impl PluginHost {
             let answer = result.get_or_insert_with(|| IndexedSymbol { range: primary.range, files: vec![] });
             for (path, file) in &graph.files {
                 let mut ranges = std::collections::BTreeSet::new();
+                let mut definitions = std::collections::BTreeSet::new();
                 for candidate in file.edges.definitions.iter().filter(|a| !is_empty(a.range)) {
                     if targets.contains(&Location::file(path.clone(), candidate.range))
                         || (targets.is_empty() && file.scope == source.scope && keys.contains(candidate.key.as_str()))
                     {
                         ranges.insert(candidate.range);
+                        definitions.insert(candidate.range);
                     }
                 }
                 let mut matches = HashMap::new();
@@ -651,6 +653,7 @@ impl PluginHost {
                         version: file.version,
                         hash: file.hash,
                         ranges: ranges.into_iter().collect(),
+                        definitions: definitions.into_iter().collect(),
                     });
                 }
             }
@@ -738,6 +741,9 @@ pub struct IndexedAnchors {
     pub version: Option<u32>,
     pub hash: blake3::Hash,
     pub ranges: Vec<Range>,
+    /// The `ranges` a plugin indexed as definitions: declarations, left out of usages
+    /// searched without `includeDeclaration`.
+    pub definitions: Vec<Range>,
 }
 
 pub(crate) fn snapshot_hash(text: &str) -> blake3::Hash {

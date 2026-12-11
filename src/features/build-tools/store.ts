@@ -28,7 +28,7 @@ import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import { hostOs } from "@/platform/remote";
-import { editorService, notifications } from "@/workbench/contributions";
+import { editorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import {
   gradleRoots,
@@ -96,8 +96,15 @@ export const useBuild = create<BuildState>(() => ({
 useBuild.subscribe((s) => {
   const shared = useBuildModel.getState();
   const gradleOffline = s.settings.gradle.offline;
-  if (shared.root !== s.root || shared.model !== s.model || shared.gradleOffline !== gradleOffline)
-    useBuildModel.setState({ root: s.root, model: s.model, gradleOffline });
+  const { offline: mavenOffline, skipTests: mavenSkipTests } = s.settings.maven;
+  if (
+    shared.root !== s.root ||
+    shared.model !== s.model ||
+    shared.gradleOffline !== gradleOffline ||
+    shared.mavenOffline !== mavenOffline ||
+    shared.mavenSkipTests !== mavenSkipTests
+  )
+    useBuildModel.setState({ root: s.root, model: s.model, gradleOffline, mavenOffline, mavenSkipTests });
 });
 
 // ---------------------------------------------------------------------------
@@ -775,8 +782,9 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
       });
     // A clean reload takes down the previous failure's balloon; the log keeps it.
     else notifications().expire?.(`build-sync-${tool}`);
+    notifyBuildSynced(tool, !error);
   } catch (e) {
-    if (!isCancelled(e))
+    if (!isCancelled(e)) {
       notifications().notify({
         group: "run",
         level: "error",
@@ -784,6 +792,8 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
         ...buildToolRecovery(e instanceof Error ? e.message : String(e)),
         key: `build-sync-${tool}`,
       });
+      notifyBuildSynced(tool, false);
+    }
   } finally {
     if (useBuild.getState().syncing[tool]?.request === request) {
       setSync(undefined);

@@ -217,6 +217,93 @@ describe("cancelling", () => {
     expect(task("indexing")?.cancel).toBeUndefined();
   });
 
+  it("merges backend Indexing task events with indexState into a single Background Tasks row", () => {
+    vi.useFakeTimers();
+    const uninstall = installTaskEvents();
+    try {
+      emitLocalIdeEvent({ type: "indexState", indexing: true, files: 1000, symbols: 5000 });
+      emitLocalIdeEvent({
+        type: "task",
+        id: 77,
+        title: "Indexing",
+        message: "Scanning files…",
+        fraction: null,
+        done: false,
+        cancellable: false,
+      });
+      vi.advanceTimersByTime(600);
+      expect(useTasks.getState().tasks).toHaveLength(1);
+      expect(task("indexing")).toMatchObject({
+        title: "Indexing",
+        message: "Scanning files…",
+        uncancellable: "Code insight needs the index; it can't be stopped",
+      });
+
+      emitLocalIdeEvent({
+        type: "task",
+        id: 77,
+        title: "Indexing",
+        message: "50 / 100 files",
+        fraction: 0.5,
+        done: false,
+        cancellable: false,
+      });
+      emitLocalIdeEvent({ type: "indexState", indexing: true, files: 1050, symbols: 5200 });
+      expect(useTasks.getState().tasks).toHaveLength(1);
+      expect(task("indexing")).toMatchObject({
+        message: "50 / 100 files",
+        fraction: 0.5,
+      });
+
+      emitLocalIdeEvent({
+        type: "task",
+        id: 77,
+        title: "Indexing",
+        message: null,
+        fraction: 1,
+        done: true,
+        cancellable: false,
+      });
+      emitLocalIdeEvent({ type: "indexState", indexing: false, files: 1050, symbols: 5200 });
+      expect(useTasks.getState().indexing).toBeNull();
+      vi.advanceTimersByTime(600);
+      expect(useTasks.getState().tasks).toEqual([]);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it.each([false, true])("removes a cancelled language server Indexing task (concurrent index: %s)", (concurrent) => {
+    vi.useFakeTimers();
+    const uninstall = installTaskEvents();
+    try {
+      if (concurrent) {
+        emitLocalIdeEvent({ type: "indexState", indexing: true, files: 10, symbols: 20 });
+        emitLocalIdeEvent({
+          type: "task",
+          id: 79,
+          title: "Indexing",
+          message: "Scanning files…",
+          fraction: 0.5,
+          done: false,
+          cancellable: false,
+        });
+      }
+      const base = { type: "task" as const, id: 78, title: "Indexing", message: null, fraction: 1 };
+      emitLocalIdeEvent({ ...base, done: false, cancellable: true });
+      vi.advanceTimersByTime(600);
+      cancelTask(78);
+      expect(cancelTaskCommand).toHaveBeenCalledWith(78);
+      emitLocalIdeEvent({ ...base, done: false, cancellable: false });
+      emitLocalIdeEvent({ ...base, done: true, cancellable: false });
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(concurrent ? ["indexing"] : []);
+      if (concurrent)
+        expect(task("indexing")).toMatchObject({ message: "Scanning files…", fraction: 0.5, done: false });
+    } finally {
+      uninstall();
+    }
+  });
+
   it("backend tasks: cancellable ones cancel through cancel_task, the others say they can't", () => {
     vi.useFakeTimers();
     const uninstall = installTaskEvents();
