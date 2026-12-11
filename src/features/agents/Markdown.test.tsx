@@ -740,6 +740,45 @@ describe("symbol links", () => {
     );
     expect(askedWithin).toEqual(["/ws/api"]);
   });
+
+  it("resolves imported local sessions inside excluded .worktrees folders to the worktree copy", async () => {
+    const repoSymbols: SymbolMatch[] = [
+      {
+        name: "imported_symbol_fn",
+        kind: "function",
+        container: null,
+        path: "/repo/src/lib.rs",
+        relPath: "src/lib.rs",
+        range: { start: { line: 8, col: 0 }, end: { line: 8, col: 18 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    const askedWithin: string[] = [];
+    useProject.setState({ project: { root: "/repo" } as never });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      askedWithin.push(within);
+      return repoSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+    const { container } = render(
+      <Markdown
+        text={"Inspect `imported_symbol_fn`."}
+        cwd="/repo/.worktrees/imported-fix"
+        projectRoot="/repo"
+        isolation="local"
+      />,
+    );
+    await waitFor(() =>
+      expect(code(container, "imported_symbol_fn").dataset.path).toBe("/repo/.worktrees/imported-fix/src/lib.rs"),
+    );
+    expect(askedWithin).toEqual(["/repo"]);
+  });
 });
 
 describe("inline semantic entities", () => {

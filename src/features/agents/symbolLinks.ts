@@ -3,6 +3,7 @@
  * in one batch, and each name only once per task folder.
  */
 import { call, commands, type SymbolMatch } from "@/platform/ipc";
+import type { RootFolder } from "@/platform/languageSettings";
 import { ipcPath } from "@/platform/paths";
 import type { SymbolRef } from "./conversation";
 
@@ -10,6 +11,9 @@ import type { SymbolRef } from "./conversation";
 const answers = new Map<string, Map<string, Promise<SymbolMatch[]>>>();
 const NAMES_PER_FOLDER = 2000;
 const MAX_FOLDERS = 16;
+
+/** Conventional folders excluded from indexing for agent worktrees (`AGENT_WORKTREE_DIRS` in `ide-host`). */
+const AGENT_WORKTREE_DIRS = [".worktrees", ".claude/worktrees"] as const;
 
 const isWindowsPath = (path: string) => /^[A-Za-z]:\//.test(path) || path.startsWith("//");
 
@@ -57,12 +61,71 @@ function joinFolder(folder: string, rel: string): string {
 }
 
 function matchesPath(symbolPath: string, mentionedPath: string): boolean {
-  const sym = compareKey(ipcPath(symbolPath));
-  const raw = compareKey(ipcPath(mentionedPath));
-  if (!sym || !raw) return false;
+  const symPath = ipcPath(symbolPath);
+  const rawPath = ipcPath(mentionedPath);
+  if (!symPath || !rawPath) return false;
+  const fold = isWindowsPath(symPath);
+  const sym = fold ? symPath.toLowerCase() : symPath;
+  const raw = fold ? rawPath.replace(/\\/g, "/").toLowerCase() : rawPath;
   if (sym === raw) return true;
   const tail = raw.replace(/^(?:\/|\.\/)+/, "");
   return !!tail && sym.endsWith(`/${tail}`);
+}
+
+function isDetectedWorktree(root: RootFolder): boolean {
+  if (root.kind !== "excluded" || !root.detectedFrom) return false;
+  const from = root.detectedFrom.replace(/\\/g, "/");
+  return from === ".git" || from.endsWith("/.git");
+}
+
+function innermostRoot(roots: readonly RootFolder[], rel: string, foldCase: boolean): RootFolder | null {
+  const target = foldCase ? rel.toLowerCase() : rel;
+  let best: RootFolder | null = null;
+  for (const root of roots) {
+    const raw = root.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!raw) continue;
+    const candidate = foldCase ? raw.toLowerCase() : raw;
+    if ((target === candidate || target.startsWith(`${candidate}/`)) && (!best || raw.length > best.path.length)) {
+      best = { ...root, path: raw };
+    }
+  }
+  return best;
+}
+
+/**
+ * Checks whether `cwd` under `sourceRoot` lies inside an excluded folder or excluded worktree
+ * (`.worktrees/*`, `.claude/worktrees/*`, or a detected/configured excluded root).
+ */
+function excludedTarget(
+  sourceRoot: string,
+  cwd: string,
+  roots: readonly RootFolder[] | null | undefined,
+  rootsBase: string | null | undefined,
+): { excluded: boolean; worktreeRoot: string | null } {
+  const rel = relativeUnder(sourceRoot, cwd);
+  if (rel) {
+    const fold = isWindowsPath(sourceRoot);
+    const relKey = fold ? rel.toLowerCase() : rel;
+    for (const container of AGENT_WORKTREE_DIRS) {
+      if (relKey === container) return { excluded: true, worktreeRoot: null };
+      if (relKey.startsWith(`${container}/`)) {
+        const slug = rel.slice(container.length + 1).split("/")[0];
+        if (slug) return { excluded: true, worktreeRoot: joinFolder(sourceRoot, `${container}/${slug}`) };
+      }
+    }
+  }
+  const base = normalizeFolder(rootsBase ?? "") || sourceRoot;
+  const relFromBase = roots?.length ? relativeUnder(base, cwd) : null;
+  if (relFromBase && roots?.length) {
+    const best = innermostRoot(roots, relFromBase, isWindowsPath(base));
+    if (best?.kind === "excluded") {
+      return {
+        excluded: true,
+        worktreeRoot: isDetectedWorktree(best) ? joinFolder(base, best.path) : null,
+      };
+    }
+  }
+  return { excluded: false, worktreeRoot: null };
 }
 
 export interface SymbolLookupScope {
@@ -76,19 +139,27 @@ export interface SymbolLookupScope {
   windowRoot?: string | null;
   /** Member roots when the open window is a multi-project workspace. */
   workspaceProjects?: readonly string[] | null;
+  /** Effective project roots for `rootsBase`, used to recognize excluded folders and linked worktrees. */
+  roots?: readonly RootFolder[] | null;
+  /** Root folder that `roots` paths are relative to (defaults to `windowRoot` or `sourceRoot`). */
+  rootsBase?: string | null;
 }
 
 export interface SymbolLookupPlan {
   /** Folder passed as `within` to `find_symbols_named` (empty when no folder is known). */
   within: string;
-  /** Indexed root that returned symbols belong to, used to remap into a worktree `cwd`. */
+  /** Indexed root that returned symbols belong to, used to remap into a worktree folder. */
   sourceRoot: string;
+  /** Target worktree root to remap `sourceRoot`-relative symbol paths into, or `null` when no remap applies. */
+  remapTo: string | null;
 }
 
 /**
  * Decides which indexed folder to query and which source root to remap from for an agent session:
  * - Worktree tasks (`isolation === "worktree"`) query their owning `taskProjectRoot` (or window root)
  *   so excluded/external worktrees resolve against their own repo without picking up sibling worktrees.
+ * - Local tasks inside an excluded worktree folder (e.g. imported sessions under `.worktrees/*` or a
+ *   detected linked worktree) query their owning root and remap results into that worktree root.
  * - Local tasks inside an indexed workspace member or subfolder query `cwd` directly so sibling
  *   worktrees under a parent folder are never returned.
  * - Sessions whose `cwd` lies outside the indexed source root query `sourceRoot` and remap into `cwd`.
@@ -106,20 +177,28 @@ export function symbolLookupPlan(scope: SymbolLookupScope): SymbolLookupPlan {
 
   if (!cwd) {
     const sourceRoot = taskRoot || windowRoot;
-    return { within: sourceRoot, sourceRoot };
+    return { within: sourceRoot, sourceRoot, remapTo: null };
   }
   if (scope.isolation === "worktree") {
     const sourceRoot = taskRoot || memberForCwd || windowRoot || cwd;
-    return { within: sourceRoot, sourceRoot };
+    return { within: sourceRoot, sourceRoot, remapTo: sameFolder(sourceRoot, cwd) ? null : cwd };
   }
   if (memberForCwd) {
-    return { within: cwd, sourceRoot: memberForCwd };
+    const excluded = excludedTarget(memberForCwd, cwd, scope.roots, scope.rootsBase ?? memberForCwd);
+    if (excluded.excluded) {
+      return { within: memberForCwd, sourceRoot: memberForCwd, remapTo: excluded.worktreeRoot };
+    }
+    return { within: cwd, sourceRoot: memberForCwd, remapTo: null };
   }
   const sourceRoot = taskRoot || windowRoot || cwd;
   if (sourceRoot && (sameFolder(sourceRoot, cwd) || under(sourceRoot, cwd))) {
-    return { within: cwd, sourceRoot };
+    const excluded = excludedTarget(sourceRoot, cwd, scope.roots, scope.rootsBase ?? windowRoot);
+    if (excluded.excluded) {
+      return { within: sourceRoot, sourceRoot, remapTo: excluded.worktreeRoot };
+    }
+    return { within: cwd, sourceRoot, remapTo: null };
   }
-  return { within: sourceRoot, sourceRoot };
+  return { within: sourceRoot, sourceRoot, remapTo: cwd };
 }
 
 /** The index's symbols named exactly each of `names` inside `within`; one request for the names not asked before. */
@@ -201,7 +280,20 @@ export function inTaskFolder(
   const from = normalizeFolder(sourceRoot);
   const to = normalizeFolder(cwd);
   if (!from || !to || sameFolder(from, to)) return symbol;
+  if (under(to, symbol.path)) return symbol;
   if (isolation !== "worktree" && under(from, to)) return symbol;
   const rel = relativeUnder(from, symbol.path) ?? symbol.relPath.replace(/^\/+/, "");
   return { ...symbol, path: joinFolder(to, rel), relPath: rel };
+}
+
+/**
+ * Maps indexed `symbols` into the task's folder according to `plan`.
+ * When `plan.remapTo` itself contains indexed hits (for example an attached nested worktree),
+ * those direct hits win over remapped hits from `plan.sourceRoot`.
+ */
+export function symbolsForTask(symbols: readonly SymbolMatch[], plan: SymbolLookupPlan): SymbolMatch[] {
+  if (!plan.remapTo) return [...symbols];
+  const direct = symbols.filter((symbol) => under(plan.remapTo!, symbol.path));
+  if (direct.length) return direct;
+  return symbols.map((symbol) => inTaskFolder(symbol, plan.sourceRoot, plan.remapTo!, "worktree"));
 }

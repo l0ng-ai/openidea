@@ -19,8 +19,10 @@ import { executeAction } from "@/platform/actions";
 import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { effectiveRoots } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { basename, useProject } from "@/platform/project";
+import { attachedProjectOf, currentRoots } from "@/platform/projectRoots";
 import { copyText, fileIconName } from "@/ui";
 import { editorService, type DeclarationChoice } from "@/workbench/contributions";
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
@@ -45,7 +47,7 @@ import {
   type PullRequestAssetState,
   type RemoteItemMeta,
 } from "./sessionAssetsModel";
-import { inTaskFolder, lookupSymbols, symbolLookupPlan, symbolTargets } from "./symbolLinks";
+import { lookupSymbols, symbolLookupPlan, symbolsForTask, symbolTargets } from "./symbolLinks";
 import { originRemoteUrl } from "./originRemote";
 import styles from "./Session.module.css";
 
@@ -377,17 +379,20 @@ async function linkSymbols(
   isolation?: AgentTask["isolation"],
 ) {
   const project = useProject.getState().project;
-  const { within, sourceRoot } = symbolLookupPlan({
+  const attached = attachedProjectOf(cwd);
+  const plan = symbolLookupPlan({
     cwd,
     taskProjectRoot,
     isolation,
     windowRoot: project?.root,
     workspaceProjects: project?.workspace?.projects,
+    roots: attached ? effectiveRoots(attached.detected, attached.structure) : currentRoots(),
+    rootsBase: attached ? attached.root : project?.root,
   });
-  if (!within) return;
+  if (!plan.within) return;
   const refs = spans.map((code) => symbolRefs.get(code)!);
   const answers = lookupSymbols(
-    within,
+    plan.within,
     refs.map((ref) => ref.name),
   );
   const mentioned = mentionedPaths(root);
@@ -395,7 +400,7 @@ async function linkSymbols(
     spans.map(async (code, at) => {
       if (await fileChecks.get(code)) return;
       const ref = refs[at]!;
-      const found = (await answers.get(ref.name)!).map((symbol) => inTaskFolder(symbol, sourceRoot, cwd, isolation));
+      const found = symbolsForTask(await answers.get(ref.name)!, plan);
       const targets = symbolTargets(ref, found, mentioned, cwd);
       if (!code.isConnected || !targets.length) return;
       if (targets.length > 1) {
