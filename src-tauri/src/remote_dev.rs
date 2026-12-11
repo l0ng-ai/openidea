@@ -185,26 +185,32 @@ pub(crate) struct ConnectGuard<'a> {
 
 impl Drop for ConnectGuard<'_> {
     fn drop(&mut self) {
-        let settled = {
-            let mut guard = self.connections.in_flight.lock();
-            if let Some(count) = guard.get_mut(&self.window) {
+        // Lock order: `windows` -> `in_flight` -> `deferred_loss` (matches `publish` and `defer_or_notify_loss`).
+        let notify = {
+            let windows = self.connections.windows.lock();
+            let mut in_flight = self.connections.in_flight.lock();
+            let settled = if let Some(count) = in_flight.get_mut(&self.window) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
-                    guard.remove(&self.window);
+                    in_flight.remove(&self.window);
                     true
                 } else {
                     false
                 }
             } else {
                 true
+            };
+            if settled
+                && let Some(deferred) = self.connections.deferred_loss.lock().remove(&self.window)
+                && windows.get(&self.window).is_some_and(|c| Arc::ptr_eq(c, &deferred.connection))
+            {
+                Some(deferred.notify)
+            } else {
+                None
             }
         };
-        if settled && let Some(deferred) = self.connections.deferred_loss.lock().remove(&self.window) {
-            let still_current =
-                self.connections.windows.lock().get(&self.window).is_some_and(|c| Arc::ptr_eq(c, &deferred.connection));
-            if still_current {
-                (deferred.notify)();
-            }
+        if let Some(notify) = notify {
+            notify();
         }
     }
 }
@@ -372,8 +378,12 @@ impl Connections {
         if attempts.get(window).copied() != Some(attempt) {
             return false;
         }
-        self.deferred_loss.lock().remove(window);
-        if let Some(old) = self.windows.lock().insert(window.to_owned(), connection) {
+        let old = {
+            let mut windows = self.windows.lock();
+            self.deferred_loss.lock().remove(window);
+            windows.insert(window.to_owned(), connection)
+        };
+        if let Some(old) = old {
             old.peer.kill();
             old.forwards.lock().clear();
         }
@@ -386,16 +396,23 @@ impl Connections {
         ConnectGuard { connections: self, window: window.to_owned() }
     }
 
-    /// Defers `notify` if a replacement connect is currently in flight for `window`; otherwise
-    /// invokes `notify` immediately.
+    /// Atomically verifies `connection` is still current for `window` under the same `windows`
+    /// lock as `publish` and `ConnectGuard::drop`, deferring `notify` while a replacement connect
+    /// is in flight or invoking it immediately otherwise.
     fn defer_or_notify_loss(&self, window: &str, connection: Arc<Connection>, notify: Box<dyn FnOnce() + Send>) {
-        let in_flight = self.in_flight.lock();
-        if in_flight.get(window).copied().unwrap_or(0) > 0 {
-            self.deferred_loss.lock().insert(window.to_owned(), DeferredLoss { connection, notify });
-            return;
-        }
-        drop(in_flight);
-        notify();
+        let run_now = {
+            let windows = self.windows.lock();
+            if !windows.get(window).is_some_and(|c| Arc::ptr_eq(c, &connection)) {
+                return;
+            }
+            let in_flight = self.in_flight.lock();
+            if in_flight.get(window).copied().unwrap_or(0) > 0 {
+                self.deferred_loss.lock().insert(window.to_owned(), DeferredLoss { connection, notify });
+                return;
+            }
+            notify
+        };
+        run_now();
     }
 
     /// Invalidates an in-flight connect attempt without dropping an already-active connection.
@@ -1139,6 +1156,10 @@ pub async fn remote_connect(
                 let taken_over = taken_over.clone();
                 Box::new(move || {
                     tauri::async_runtime::spawn(async move {
+                        let current = app.state::<AppState>().remote_dev.get(&auth_window);
+                        if !current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
+                            return;
+                        }
                         auth_plugins.forget_remote_loopbacks(&auth_window);
                         if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
                             let taken_over = taken_over.load(Ordering::Acquire);
