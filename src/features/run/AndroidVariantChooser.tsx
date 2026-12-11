@@ -30,7 +30,10 @@ let saving: Promise<unknown> = Promise.resolve();
  */
 export function selectAndroidVariant(module: string | null, variant: string): Promise<void> {
   useAndroidVariantMenu.setState({ open: false });
+  const project = useProject.getState().project;
   const save = saving.then(() => {
+    // A choice belongs to the project it was made in.
+    if (useProject.getState().project !== project) return;
     const modules = useAndroidModules.getState().modules.filter((m) => module === null || m.path === module);
     const current = useProject.getState().settings?.languages?.android?.buildVariants ?? {};
     return saveBuildVariants(chooseVariant(current, modules, variant));

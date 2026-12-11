@@ -427,7 +427,15 @@ pub fn set_settings(
             value = serde_json::json!(ide_build::maven::normalize_linked_poms(&project.root, &poms));
         }
     }
-    let variants_before = current.as_ref().map(|p| p.settings.effective().languages.android.build_variants);
+    // Each project's selected Android build variants before the write: a global value changes only
+    // the projects that don't override it.
+    let variants_before: Vec<(std::path::PathBuf, std::collections::BTreeMap<String, String>)> =
+        if crate::android_env::affects_setting(key, "languages.android.buildVariants") {
+            let projects = if project_scope { current.iter().cloned().collect() } else { host.projects() };
+            projects.iter().map(|p| (p.root.clone(), p.settings.effective().languages.android.build_variants)).collect()
+        } else {
+            Vec::new()
+        };
     let settings = match &current {
         Some(p) if project_scope => p.settings.set(scope, key, value)?,
         Some(p) => {
@@ -511,12 +519,16 @@ pub fn set_settings(
     }
     // A trusted project's Android SDK reaches its children through the project environment; a new
     // build variant changes the source sets kotlin-lsp / jdtls import.
-    let variants_changed =
-        crate::android_env::variants_changed(key, variants_before.as_ref(), &settings.languages.android.build_variants);
-    if crate::android_env::is_sdk_key(key) || variants_changed {
+    if crate::android_env::is_sdk_key(key) || !variants_before.is_empty() {
         for project in affected() {
+            let before = variants_before.iter().find(|(root, _)| *root == project.root).map(|(_, v)| v.clone());
+            let key = key.to_owned();
             host.runtime.spawn(async move {
-                if crate::android_env::apply(&project) || variants_changed {
+                let changed = before.is_some_and(|before| {
+                    let after = project.settings.reload().languages.android.build_variants;
+                    crate::android_env::variants_changed(&key, Some(&before), &after)
+                });
+                if crate::android_env::apply(&project) || changed {
                     crate::android_env::restart_servers(&project).await;
                 }
             });

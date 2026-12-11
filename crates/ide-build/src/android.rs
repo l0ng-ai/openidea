@@ -405,11 +405,19 @@ pub fn launcher_in_manifest(text: &str) -> Option<String> {
     None
 }
 
-/// Whether one `<intent-filter>` of an activity's body has both `MAIN` and `LAUNCHER`.
+/// Whether one `<intent-filter>` of an activity's body has both the `MAIN` action and the
+/// `LAUNCHER` category, by their exact `android:name`.
 fn launches(body: &str) -> bool {
     body.split("<intent-filter").skip(1).any(|filter| {
         let filter = filter.find("</intent-filter>").map_or(filter, |end| &filter[..end]);
-        filter.contains("android.intent.action.MAIN") && filter.contains("android.intent.category.LAUNCHER")
+        let names = |element: &'static str| {
+            filter
+                .split(element)
+                .skip(1)
+                .filter_map(|tag| attribute(&tag[..tag.find('>').unwrap_or(tag.len())], "android:name"))
+        };
+        names("<action").any(|n| n == "android.intent.action.MAIN")
+            && names("<category").any(|n| n == "android.intent.category.LAUNCHER")
     })
 }
 
@@ -847,6 +855,11 @@ mod tests {
             </intent-filter><intent-filter><category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter></activity>"#;
         assert_eq!(launcher_in_manifest(split), None, "MAIN and LAUNCHER in different filters");
+        let similar = r#"<activity android:name=".Extra"><intent-filter><action android:name="android.intent.action.MAIN_EXTRA"/>
+            <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+            <activity android:name=".Main"><intent-filter><action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>"#;
+        assert_eq!(launcher_in_manifest(similar).as_deref(), Some(".Main"), "exact names only");
         let truncated = r#"<activity android:name=".Broken" <activity android:name=".Main"><intent-filter>
             <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter></activity>"#;

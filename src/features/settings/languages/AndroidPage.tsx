@@ -4,7 +4,7 @@
  * `ANDROID_HOME` / `ANDROID_SDK_ROOT` with `platform-tools` on `PATH` (`ide-host` `android_env`).
  */
 import { useEffect, useRef, useState } from "react";
-import { call, commands, type AndroidSdkStatus } from "@/platform/ipc";
+import { call, commands, onIdeEvent, type AndroidSdkStatus } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Button, Spinner, T } from "@/ui";
@@ -45,6 +45,8 @@ export function AndroidPage() {
         if (request === latest.current) setStatus({ root, sdk, attempt, value });
       });
   }, [root, sdk, attempt]);
+  // A Gradle sync may change the compile SDKs the project needs.
+  useEffect(() => onIdeEvent("projectRootsChanged", () => setAttempt((n) => n + 1)), []);
 
   // An answer for another project, an older value or an earlier attempt is not this one's.
   const answer = status?.root === root && status.sdk === sdk && status.attempt === attempt ? status.value : undefined;
@@ -67,12 +69,18 @@ export function AndroidPage() {
           <T>
             No Android SDK was found. Choose its folder, or install it with Android Studio or the Android command-line
             tools.
-          </T>
+          </T>{" "}
+          <Button onClick={() => setAttempt((n) => n + 1)}>
+            <T>Check Again</T>
+          </Button>
         </div>
       ) : null}
       {packages && (
         <div className={styles.error} role="alert">
-          {tx`The Android SDK lacks ${packages}. Install with:`}
+          {tx`The Android SDK lacks ${packages}. Install with:`}{" "}
+          <Button onClick={() => setAttempt((n) => n + 1)}>
+            <T>Check Again</T>
+          </Button>
           <div className={styles.command}>{current?.installCommand}</div>
         </div>
       )}
@@ -82,7 +90,7 @@ export function AndroidPage() {
           label="Android SDK location"
           placeholder={detected ? tildify(detected) : tx("Detected automatically")}
           title="Select Android SDK Folder"
-          hint="Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses sdk.dir in local.properties, then ANDROID_HOME, then the default location. Changing it restarts the Kotlin and Java language servers."
+          hint="Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses, in order: ANDROID_HOME or ANDROID_SDK_ROOT from the project's .envrc (left as the .envrc sets them), sdk.dir in local.properties, ANDROID_HOME or ANDROID_SDK_ROOT, then the default location. Changing it restarts the Kotlin and Java language servers."
         />
         {root && (
           <Row label="SDK in use" hint={current?.source ? sourceLabel(current) : null}>

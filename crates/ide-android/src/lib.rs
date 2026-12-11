@@ -167,6 +167,10 @@ pub fn sdkmanager_command(sdk: &Path, packages: &[String]) -> String {
     let bin = sdk.join("cmdline-tools/latest/bin").join(if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" });
     let program = if bin.is_file() { bin.to_string_lossy().into_owned() } else { "sdkmanager".to_owned() };
     let mut cmd = quote(&program);
+    // Windows terminals default to PowerShell, which runs a quoted program only after `&`.
+    if cfg!(windows) && cmd.starts_with('"') {
+        cmd.insert_str(0, "& ");
+    }
     if !bin.is_file() {
         cmd.push_str(&format!(" --sdk_root={}", quote(&sdk.to_string_lossy())));
     }
@@ -445,7 +449,8 @@ mod tests {
         let name = if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" };
         std::fs::write(bin.join(name), "").unwrap();
         let cmd = sdkmanager_command(&sdk, &["platform-tools".to_owned()]);
-        assert_eq!(cmd, format!("\"{}\" platform-tools", bin.join(name).display()));
+        let call = if cfg!(windows) { "& " } else { "" };
+        assert_eq!(cmd, format!("{call}\"{}\" platform-tools", bin.join(name).display()), "PowerShell's call operator");
     }
 
     #[test]

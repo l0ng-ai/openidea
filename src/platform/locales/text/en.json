@@ -6226,7 +6226,7 @@
   "Cannot select the build variant": "Cannot select the build variant",
   "Android SDK location": "Android SDK location",
   "Select Android SDK Folder": "Select Android SDK Folder",
-  "Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses sdk.dir in local.properties, then ANDROID_HOME, then the default location. Changing it restarts the Kotlin and Java language servers.": "Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses sdk.dir in local.properties, then ANDROID_HOME, then the default location. Changing it restarts the Kotlin and Java language servers.",
+  "Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses, in order: ANDROID_HOME or ANDROID_SDK_ROOT from the project's .envrc (left as the .envrc sets them), sdk.dir in local.properties, ANDROID_HOME or ANDROID_SDK_ROOT, then the default location. Changing it restarts the Kotlin and Java language servers.": "Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses, in order: ANDROID_HOME or ANDROID_SDK_ROOT from the project's .envrc (left as the .envrc sets them), sdk.dir in local.properties, ANDROID_HOME or ANDROID_SDK_ROOT, then the default location. Changing it restarts the Kotlin and Java language servers.",
   "This setting": "This setting",
   "sdk.dir in local.properties": "sdk.dir in local.properties",
   "Default location": "Default location",

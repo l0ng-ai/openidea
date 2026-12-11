@@ -25,22 +25,59 @@ fn is_android(root: &Path, cache: &Path, settings: &Settings) -> bool {
         || scripts_name_android_plugin(root)
 }
 
-/// The root's build and settings scripts, then those of its direct subfolders (`app/build.gradle.kts`).
+/// The root's build and settings scripts, then the build scripts of its direct subfolders
+/// (`app/build.gradle.kts`) and of the modules its settings script includes at any depth
+/// (`include(":feature:app")`). Version catalog aliases of an Android plugin count whatever
+/// their name (`alias(libs.plugins.mobileApp)`).
 fn scripts_name_android_plugin(root: &Path) -> bool {
-    let names_plugin = |dir: &Path, names: &[&str]| {
-        names.iter().any(|name| std::fs::read_to_string(dir.join(name)).is_ok_and(|text| names_android_plugin(&text)))
+    let names = plugin_names(root);
+    let names_plugin = |dir: &Path, files: &[&str]| {
+        files.iter().any(|f| std::fs::read_to_string(dir.join(f)).is_ok_and(|text| names_any(&text, &names)))
     };
-    let at_root = [ide_build::gradle::BUILD_FILES, ide_build::gradle::SETTINGS_FILES].concat();
-    if names_plugin(root, &at_root) {
+    if names_plugin(root, ide_build::gradle::BUILD_FILES) {
         return true;
     }
-    let Ok(entries) = std::fs::read_dir(root) else { return false };
-    entries.flatten().any(|e| {
-        let name = e.file_name();
-        let skip =
-            name.to_string_lossy().starts_with('.') || ["build", "node_modules"].contains(&&*name.to_string_lossy());
-        !skip && e.file_type().is_ok_and(|t| t.is_dir()) && names_plugin(&e.path(), ide_build::gradle::BUILD_FILES)
+    let settings: String = ide_build::gradle::SETTINGS_FILES
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(root.join(f)).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if names_any(&settings, &names) {
+        return true;
+    }
+    let skipped = |name: &str| name.starts_with('.') || ["build", "node_modules"].contains(&name);
+    let children = std::fs::read_dir(root).into_iter().flatten().flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        (!skipped(&name) && e.file_type().is_ok_and(|t| t.is_dir())).then(|| PathBuf::from(name))
+    });
+    let included =
+        included_dirs(&settings).filter(|d| !d.components().any(|c| skipped(&c.as_os_str().to_string_lossy())));
+    children.chain(included).any(|dir| names_plugin(&root.join(dir), ide_build::gradle::BUILD_FILES))
+}
+
+/// Folders of the Gradle paths a settings script names (`":feature:app"` → `feature/app`).
+fn included_dirs(settings: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    settings.split(['"', '\'']).skip(1).step_by(2).filter_map(|literal| {
+        let parts: Vec<&str> = literal.strip_prefix(':').unwrap_or(literal).split(':').collect();
+        let valid = |p: &&str| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        (literal.contains(':') && parts.iter().all(valid) && !parts.iter().any(|p| *p == ".." || *p == "."))
+            .then(|| parts.iter().collect())
     })
+}
+
+/// [`ANDROID_PLUGIN_NAMES`] and the accessors (`plugins.mobile.app`) of the project's version
+/// catalog aliases of an Android plugin.
+fn plugin_names(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = ANDROID_PLUGIN_NAMES.iter().map(|n| (*n).to_owned()).collect();
+    let catalog = std::fs::read_to_string(root.join("gradle/libs.versions.toml")).ok();
+    let plugins = catalog.as_deref().and_then(|t| t.parse::<toml::Table>().ok()).and_then(|mut t| t.remove("plugins"));
+    for (alias, plugin) in plugins.as_ref().and_then(toml::Value::as_table).into_iter().flatten() {
+        let id = plugin.as_str().map(|s| s.split(':').next().unwrap_or(s)).or_else(|| plugin.get("id")?.as_str());
+        if id.is_some_and(|id| ANDROID_PLUGIN_NAMES[..5].contains(&id)) {
+            names.push(format!("plugins.{}", alias.replace(['-', '_'], ".")));
+        }
+    }
+    names
 }
 
 /// An Android Gradle plugin id, the plugin's artifact, or a version catalog alias of the plugin.
@@ -66,9 +103,15 @@ const ANDROID_PLUGIN_NAMES: &[&str] = &[
 /// `id("com.android.application")`, `alias(libs.plugins.android.library)`,
 /// `alias(libs.plugins.androidApplication)`, `com.android.tools.build:gradle`: whole names only,
 /// so `com.android.volley` or `com.android.library.x` do not count.
+#[cfg(test)]
 fn names_android_plugin(script: &str) -> bool {
+    names_any(script, &ANDROID_PLUGIN_NAMES.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>())
+}
+
+/// Whether `script` holds one of `names` as a whole name.
+fn names_any(script: &str, names: &[String]) -> bool {
     let part_of_name = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-');
-    ANDROID_PLUGIN_NAMES.iter().any(|name| {
+    names.iter().any(|name| {
         script.match_indices(name).any(|(i, _)| {
             let before = script[..i].chars().next_back();
             let after = script[i + name.len()..].chars().next();
@@ -243,7 +286,8 @@ pub async fn after_gradle_sync(project: &Project) {
         let platforms: Vec<String> =
             modules.iter().filter_map(|m| m.compile_sdk.as_deref()).map(ide_build::android::platform_dir).collect();
         let resolved = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings);
-        let sdk = resolved.is_some().then(|| effective_sdk(resolved, &project.root)).flatten().map(|(dir, _)| dir);
+        // The `.envrc` may set an SDK the host resolves none for.
+        let sdk = effective_sdk(resolved, &project.root).map(|(dir, _)| dir);
         problem(sdk.as_deref(), &platforms)
     };
     let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -294,6 +338,34 @@ mod tests {
         std::fs::remove_file(root.join("app/build.gradle.kts")).unwrap();
         std::fs::write(root.join("build/build.gradle.kts"), r#"plugins { id("com.android.application") }"#).unwrap();
         assert!(!is_android(&root, &cache, &Settings::default()), "build output is not a module");
+    }
+
+    #[test]
+    fn nested_included_modules_and_catalog_aliases_make_an_android_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, cache) = (dir.path().join("p"), dir.path().join("cache"));
+        std::fs::create_dir_all(root.join("feature/app")).unwrap();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            "rootProject.name = \"p\"\ninclude(\":feature:app\", \":lib\")",
+        )
+        .unwrap();
+        let module = root.join("feature/app/build.gradle.kts");
+        std::fs::write(&module, r#"plugins { id("com.android.application") }"#).unwrap();
+        assert!(is_android(&root, &cache, &Settings::default()), "a module two folders down");
+        // An alias whose name says nothing about Android, resolved through the catalog.
+        std::fs::write(&module, "plugins { alias(libs.plugins.mobile.app) }").unwrap();
+        assert!(!is_android(&root, &cache, &Settings::default()), "no catalog yet");
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[plugins]\nmobile-app = { id = \"com.android.application\", version = \"8.13.2\" }\njvm = \"org.jetbrains.kotlin.jvm:2.3.0\"\n",
+        )
+        .unwrap();
+        assert!(is_android(&root, &cache, &Settings::default()));
+        std::fs::write(&module, "plugins { alias(libs.plugins.jvm) }").unwrap();
+        assert!(!is_android(&root, &cache, &Settings::default()), "a catalog alias of another plugin");
+        assert_eq!(included_dirs(r#"include(":a:b", "c", ":../x")"#).collect::<Vec<_>>(), [PathBuf::from("a/b")]);
     }
 
     #[test]

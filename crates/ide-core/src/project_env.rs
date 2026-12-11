@@ -205,7 +205,9 @@ const ANDROID_VARS: [&str; 2] = ["ANDROID_HOME", "ANDROID_SDK_ROOT"];
 /// (the `.envrc` one, else the IDE's).
 fn add_android_sdk(env: &mut Vec<(OsString, Option<OsString>)>, sdk: &AndroidSdk) {
     let is_path = |k: &OsString| k.to_string_lossy().eq_ignore_ascii_case("PATH");
-    let from_envrc = env.iter().any(|(k, v)| v.is_some() && ANDROID_VARS.iter().any(|a| k == a));
+    // An empty value (`export ANDROID_HOME=`) names no SDK: the detected one applies.
+    let from_envrc =
+        env.iter().any(|(k, v)| v.as_ref().is_some_and(|v| !v.is_empty()) && ANDROID_VARS.iter().any(|a| k == a));
     if from_envrc && !sdk.explicit {
         return;
     }
@@ -345,6 +347,12 @@ mod tests {
         );
         assert!(set_android_sdk(root, None));
         assert_eq!(get("ANDROID_HOME"), Some("/envrc-sdk".into()));
+        // An empty `.envrc` value names no SDK: the detected one still applies.
+        set(root, vec![change("ANDROID_HOME", Some(""))]);
+        assert!(set_android_sdk(root, sdk("/sdk", false)));
+        assert_eq!(get("ANDROID_HOME"), Some("/sdk".into()));
+        assert_eq!(first_path(), Some(Path::new("/sdk").join("platform-tools")));
+        assert!(set_android_sdk(root, None));
         remove(root);
         assert!(for_dir(root).is_empty(), "nothing left: the entry is dropped");
     }

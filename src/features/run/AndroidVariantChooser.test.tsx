@@ -93,6 +93,15 @@ describe("Build Variant chooser", () => {
     expect(useAndroidVariantMenu.getState().open).toBe(false);
   });
 
+  it("drops a queued choice when another project opened before it was saved", async () => {
+    useAndroidModules.setState({ modules: [app, core] });
+    const first = selectAndroidVariant(":app", "paidRelease");
+    const second = selectAndroidVariant(":core", "debug");
+    useProject.setState({ project: { root: "/other" } as ProjectInfo });
+    await Promise.all([first, second]);
+    expect(commands.settingsSet).not.toHaveBeenCalled();
+  });
+
   it("keeps both choices when the second is made before the first is saved", async () => {
     useAndroidModules.setState({ modules: [app, core] });
     const first = selectAndroidVariant(":app", "paidRelease");

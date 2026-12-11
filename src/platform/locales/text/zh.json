@@ -13108,7 +13108,7 @@
   "Cannot select the build variant": "无法选择构建变体",
   "Android SDK location": "Android SDK 位置",
   "Select Android SDK Folder": "选择 Android SDK 文件夹",
-  "Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses sdk.dir in local.properties, then ANDROID_HOME, then the default location. Changing it restarts the Kotlin and Java language servers.": "本项目的 Gradle、kotlin-lsp、运行配置和终端会以 ANDROID_HOME 和 ANDROID_SDK_ROOT 获得它，并把 platform-tools 加入 PATH。留空时依次使用 local.properties 中的 sdk.dir、ANDROID_HOME 和默认位置。修改后会重启 Kotlin 和 Java 语言服务器。",
+  "Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses, in order: ANDROID_HOME or ANDROID_SDK_ROOT from the project's .envrc (left as the .envrc sets them), sdk.dir in local.properties, ANDROID_HOME or ANDROID_SDK_ROOT, then the default location. Changing it restarts the Kotlin and Java language servers.": "本项目的 Gradle、kotlin-lsp、运行配置和终端会以 ANDROID_HOME 和 ANDROID_SDK_ROOT 获得它，并把 platform-tools 加入 PATH。留空时依次使用：项目 .envrc 中的 ANDROID_HOME 或 ANDROID_SDK_ROOT（按 .envrc 的设置原样保留）、local.properties 中的 sdk.dir、ANDROID_HOME 或 ANDROID_SDK_ROOT、默认位置。修改后会重启 Kotlin 和 Java 语言服务器。",
   "This setting": "此设置",
   "sdk.dir in local.properties": "local.properties 中的 sdk.dir",
   "Default location": "默认位置",

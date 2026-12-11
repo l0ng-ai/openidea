@@ -67,6 +67,26 @@ describe("Android settings page", () => {
     );
   });
 
+  it("checks again after the listed packages were installed", async () => {
+    renderPage({
+      path: "/opt/android-sdk",
+      source: "localProperties",
+      variable: null,
+      missing: ["platforms;android-36"],
+      installCommand: 'sdkmanager "platforms;android-36"',
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("The Android SDK lacks platforms;android-36.");
+    status.current = {
+      path: "/opt/android-sdk",
+      source: "localProperties",
+      variable: null,
+      missing: [],
+      installCommand: null,
+    };
+    fireEvent.click(screen.getByRole("button", { name: "Check Again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
   it("names the environment variable the SDK came from", async () => {
     renderPage({
       path: "/opt/android-sdk",
