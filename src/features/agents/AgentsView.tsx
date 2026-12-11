@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import type { AgentTask } from "@/bindings";
+import type { AgentTask, ExternalSession } from "@/bindings";
 import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
 import {
   Badge,
@@ -97,7 +97,7 @@ import {
 } from "./automationsModel";
 import styles from "./Agents.module.css";
 import { basename, useProject } from "@/platform/project";
-import { useTx } from "@/platform/i18n";
+import { formatMessage, tx as globalTx, useTx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 
 /** The window's projects when it holds several (a workspace), else none. */
@@ -253,6 +253,20 @@ function membersByCoordinator(tasks: Iterable<AgentTask>) {
 const sessionTask = (input: EditorInput | null | undefined) =>
   input?.kind === SESSION_KIND ? (input.data as { task?: string } | undefined)?.task : undefined;
 
+/** External sessions render one page at a time in the history popup. */
+const EXTERNAL_PAGE = 50;
+
+/** Tooltip lines for an external session row: title, where it ran, and when. */
+function sessionTooltip(s: ExternalSession, tx: typeof globalTx): string {
+  const lines = [s.title];
+  if (s.cwd) lines.push(s.cwd);
+  const localeTime = (ms: number) => new Date(ms).toLocaleString();
+  if (s.createdMs != null) lines.push(formatMessage(tx("Created: {time}"), { time: localeTime(s.createdMs) }));
+  if (s.updatedMs != null && s.updatedMs > 0)
+    lines.push(formatMessage(tx("Last updated: {time}"), { time: localeTime(s.updatedMs) }));
+  return lines.join("\n");
+}
+
 /** The task of an editor tab drag payload (session tabs only), null for anything else. */
 const sessionPayloadTask = (payload: string): string | null => {
   try {
@@ -323,6 +337,8 @@ function AgentsDesktopView() {
   const inline = docked !== null || homeOpen;
   const historyRef = useRef<HTMLButtonElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // The popup renders the first sessions and grows on demand; `external` may hold hundreds.
+  const [externalShown, setExternalShown] = useState(EXTERNAL_PAGE);
   const external = useAgents((s) => s.external);
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
@@ -1124,10 +1140,10 @@ function AgentsDesktopView() {
                   <div className={styles.empty}>{externalError}</div>
                 ) : (
                   <div className={styles.external}>
-                    {external.slice(0, 50).map((s) => {
+                    {external.slice(0, externalShown).map((s) => {
                       const key = externalKey(s.provider, s.sessionId);
                       return (
-                        <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>
+                        <div key={key} className={styles.row} title={sessionTooltip(s, tx)}>
                           <Icon name={providerIcon(s.provider)} size={16} label={providerName(s.provider)} />
                           <span className={styles.title}>{s.title}</span>
                           {s.inUse && (
@@ -1164,6 +1180,15 @@ function AgentsDesktopView() {
                         </div>
                       );
                     })}
+                    {external.length > externalShown && (
+                      <button
+                        type="button"
+                        className={styles.link}
+                        onClick={() => setExternalShown((shown) => shown + EXTERNAL_PAGE)}
+                      >
+                        <T>Show more</T>
+                      </button>
+                    )}
                   </div>
                 )}
               </>
