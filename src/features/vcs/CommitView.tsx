@@ -838,7 +838,7 @@ function ChangesPanel() {
     >
       <SplitPanel id="commit" defaultSize="62%" minSize="20%">
         <SplitGroup orientation="vertical" className={styles.split} storageKey="openidea.vcs.commitMessageSplit">
-          <SplitPanel id="changes" defaultSize="62%" minSize="20%">
+          <SplitPanel id="changes" defaultSize="62%" minSize="20%" style={FIXED_PANEL}>
             <ChangesTree mode="commit" amended={amended} />
           </SplitPanel>
           <SplitHandle />
@@ -895,7 +895,7 @@ export function LocalChangesView() {
         preview ? `openidea.vcs.localChangesSplit.${anchor === "bottom" ? "horizontal" : "vertical"}` : undefined
       }
     >
-      <SplitPanel id="changes" defaultSize="50%" minSize="20%">
+      <SplitPanel id="changes" defaultSize="50%" minSize="20%" style={FIXED_PANEL}>
         <ChangesTree mode="local" />
       </SplitPanel>
       {preview && (
@@ -915,6 +915,13 @@ export function LocalChangesView() {
     </SplitGroup>
   );
 }
+
+/**
+ * For the split panel around a changes tree: only the tree scrolls. A panel that scrolls itself
+ * gets a scrollbar when WebKit lays its content out a few pixels too tall, which narrows the tree,
+ * which then scrolls sideways, and the two states alternate without end (#7433).
+ */
+export const FIXED_PANEL = { overflow: "hidden" } as const;
 
 /**
  * The change tree with its toolbar. `commit`: the Commit tool window's (inclusion
