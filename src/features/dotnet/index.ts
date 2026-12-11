@@ -331,7 +331,7 @@ export function activate() {
         if (!path || !(isDotnetProjectPath(path) || isDotnetSolutionPath(path))) return [];
         return [
           { kind: "action", action: "dotnet.build", arg: path },
-          // Restore is the project view's shared install item (`run.installDependencies`).
+          // Restore is the shared install item (`run.installDependencies`).
           { kind: "action", action: "dotnet.clean", arg: path },
           ...(isDotnetFormatPath(path)
             ? (["dotnet.format", "dotnet.formatVerify"] as const).map((action): MenuItem => ({

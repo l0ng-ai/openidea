@@ -1708,6 +1708,7 @@ impl LspManager {
             me.reconfigure_soon();
         }
         self.schedule_pull(doc, None, pull::AFTER_EDIT);
+        self.pull_dependents_after_edit(doc);
         self.invalidate_injections(doc);
         self.schedule_injections(doc);
     }

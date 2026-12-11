@@ -155,4 +155,48 @@ describe("Stream TurnRail", () => {
     fireEvent.mouseLeave(ticks[0]!);
     expect(within(nav).queryByText("First question")).not.toBeInTheDocument();
   });
+
+  it("caps background history preloading on huge sessions while keeping all turns reachable from TurnRail", async () => {
+    const hugeEntries: AgentEntry[] = Array.from({ length: 200 }, (_, turn): AgentEntry[] => [
+      userEntry(`Turn ${turn}`),
+      ...Array.from({ length: 4 }, (_, k): AgentEntry => ({
+        type: "tool",
+        id: `huge-${turn}-${k}`,
+        kind: "read",
+        title: `Read src/f${k}.ts`,
+        status: "completed",
+        locations: [],
+        output: null,
+        diffs: [],
+      })),
+      agentEntry(`Answer ${turn}`),
+    ]).flat();
+    const task = makeTask({ id: "huge-cap-test" });
+    render(
+      <Stream
+        task={task}
+        revision={0}
+        entries={hugeEntries}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    // All 200 turns are listed in TurnRail even though background preloading stops before Turn 0.
+    const nav = screen.getByRole("navigation", { name: "Conversation turns" });
+    const ticks = within(nav).getAllByRole("button");
+    expect(ticks).toHaveLength(200);
+    expect(screen.getByText("Answer 199")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByText("Turn 0")).toBeNull();
+
+    // Clicking Turn #1 in TurnRail loads earlier history on demand so Turn 0 mounts and becomes reachable.
+    fireEvent.click(ticks[0]!);
+    expect(await screen.findByText("Turn 0")).toBeInTheDocument();
+  });
 });

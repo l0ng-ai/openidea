@@ -1985,7 +1985,7 @@ impl Tools {
 /// A mirror may only deliver bytes that can be checked: when neither the release nor its
 /// checksum file gives a hash, an archive from a mirror is discarded and the official host is
 /// tried, because a third party must not be the only word on what gets installed.
-fn fetch_verified(
+pub fn fetch_verified(
     downloads: &ToolDownloadSettings,
     http: &Http,
     dl: &sources::Download,

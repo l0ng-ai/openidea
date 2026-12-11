@@ -278,6 +278,7 @@ async fn remote_repo_path_borrows_objects_and_remove_dir_cleans_up_safely() {
                         },
                     )]),
                     member_models: BTreeMap::new(),
+                    member_efforts: BTreeMap::new(),
                 };
                 (vec![cfg.clone()], swarm)
             }),

@@ -91,6 +91,11 @@ fn file_name(program: &str) -> &str {
     program.rsplit(['/', '\\']).next().unwrap_or(program)
 }
 
+pub(crate) fn is_python(program: &str) -> bool {
+    let name = file_name(program);
+    matches!(name, "python" | "python2" | "python2.7") || name.starts_with("python3")
+}
+
 /// `php`, or a versioned CLI such as `php8.3` or `php83`; not `phpunit` or `phpstan`.
 fn is_php(name: &str) -> bool {
     name.strip_prefix("php").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
@@ -103,7 +108,7 @@ fn interpreter<'a>(program: &str, target: &'a RunTarget) -> Option<&'a str> {
     let pick = |configured: &'a str, default: &'a str| {
         Some(if configured.trim().is_empty() { default } else { configured.trim() })
     };
-    if name == "python" || name.starts_with("python3") || name == "python2" {
+    if is_python(name) {
         pick(&target.python, "python3")
     } else if name == "node" {
         pick(&target.node, "node")

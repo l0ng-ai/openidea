@@ -128,7 +128,15 @@ it("leaves reference and implementation counts to Code Vision's Usages and Inher
   });
   ipc.lspCodeLens.mockResolvedValue({
     status: "ok",
-    data: [lens(0, "3 Reference(s)"), lens(1, "1 reference"), lens(2, "12 references"), lens(3, "2 implementations")],
+    data: [
+      lens(0, "3 Reference(s)"),
+      lens(1, "1 reference"),
+      lens(2, "12 references"),
+      lens(3, "2 implementations"),
+      // java-analyzer with a Chinese UI (#9329).
+      lens(0, "1 处引用"),
+      lens(3, "1 个实现"),
+    ],
   });
   const view = new EditorView({
     state: EditorState.create({
@@ -144,7 +152,7 @@ it("leaves reference and implementation counts to Code Vision's Usages and Inher
   // …and the server's own once it is off.
   project.setState({ settings: { editor: { inlay: { codeVision: true, codeVisionInheritors: false } } } as never });
   await vi.advanceTimersByTimeAsync(400);
-  expect(view.state.facet(codeLenses).map((l) => l.title)).toEqual(["2 implementations"]);
+  expect(view.state.facet(codeLenses).map((l) => l.title)).toEqual(["2 implementations", "1 个实现"]);
   project.setState({ settings: null });
 });
 

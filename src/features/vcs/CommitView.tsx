@@ -78,8 +78,10 @@ import { useFilePresentation } from "@/ui/filePresentation";
 import { directoryIconName } from "@/ui/folderPresentation";
 import {
   editorService,
+  gitMenuItems,
   maybeEditorService,
   menuGroupItems,
+  vcsMenuLabel,
   type EditorInput,
   useMenuSlotItems,
 } from "@/workbench/contributions";
@@ -415,6 +417,8 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
           { kind: "action" as const, action: "vcs.createPatch", arg: paths },
         ]
       : []),
+    { kind: "separator" },
+    { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: count === 1 }) },
   ];
 }
 
@@ -466,6 +470,7 @@ export function nodeMenu(
   const patchSelection = staging ? { staging: stagingPatchEntries(nodes) } : paths;
   const canExportPatch = !("staging" in patchSelection) || patchSelection.staging.length > 0;
   const first = nodes.find((n) => n.type === "file");
+  const singleFile = paths.length === 1 && !!first && !first.files[0]?.dir;
   if (nodes[0]?.group === "amend") {
     const file = first ?? changeFileNodes(nodes)[0];
     if (!file) return [];
@@ -673,6 +678,8 @@ export function nodeMenu(
     },
     { kind: "action", action: "vcs.localHistory", arg: first?.path },
     { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
+    { kind: "separator" },
+    { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: singleFile }) },
     ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
   ];
 }
