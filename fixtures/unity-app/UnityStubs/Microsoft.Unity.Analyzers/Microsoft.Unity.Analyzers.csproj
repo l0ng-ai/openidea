@@ -4,6 +4,8 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <EnableDefaultItems>false</EnableDefaultItems>
+    <!-- Its own (empty) assembly stays under the ignored obj/. -->
+    <OutputPath>obj/bin/</OutputPath>
     <Version>1.28.0</Version>
   </PropertyGroup>
   <ItemGroup>
