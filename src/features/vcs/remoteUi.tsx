@@ -715,7 +715,10 @@ function MultiPushDialog({
     tags,
     noVerify: hasHook && !runHooks,
   });
-  const retargetedRepo = (r: RepoPush) => shownRemoteOf(r) !== defaultRemoteOf(r) || targetNameOf(r) !== targetOf(r);
+  const retargetedRepo = (r: RepoPush) =>
+    shownRemoteOf(r) !== defaultRemoteOf(r) ||
+    targetNameOf(r) !== targetOf(r) ||
+    specialTarget(r) !== !!destinationOf(r)?.selection.specialRef;
   // Push… from one repository always pushes it, like the single-repository dialog: an up-to-date
   // branch may still go to another target or carry tags.
   const picked = only === undefined ? (repos ?? []).filter((r) => checked.has(r.root)) : (repos ?? []);
@@ -1241,13 +1244,13 @@ function PushDialog({
   const proposedTarget = reviewed?.target ?? defaultTarget;
   const targetName = targetField(targetOverride, remote, proposedTarget ?? "");
   const target = targetOverride ? editedTarget(targetOverride) : proposedTarget;
-  const retarget = target !== defaultTarget;
   const remoteBranchNames = useMemo(() => remoteTargetNames(branches, remote), [branches, remote]);
   const specialRef = targetOverride
     ? typedSpecialRef(targetOverride)
     : reviewed
       ? !!reviewed.specialRef
       : !!remoteDestination?.selection.specialRef;
+  const retarget = target !== defaultTarget || specialRef !== !!remoteDestination?.selection.specialRef;
   // A typed ref is checked like a branch name; a refspec destination is taken as configured.
   const targetError =
     remote && target !== null && (!specialRef || targetOverride !== null) ? validateBranchName(target, true, []) : null;
