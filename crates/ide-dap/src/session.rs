@@ -78,6 +78,7 @@ pub(crate) struct Session {
     /// A Python Debug Server session whose program's debugpy version is checked on its first stop.
     pub(crate) debugpy_version_unchecked: AtomicBool,
     pub suspended: Suspension,
+    pub java_evaluate_frames: Mutex<crate::java_evaluate::Frames>,
     /// Pids signalled for the current stop: the reported pid and everything it started (an
     /// adapter may report the launcher shell, whose child is the program).
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -346,6 +347,7 @@ impl Session {
             listen_relay: AtomicBool::new(false),
             debugpy_version_unchecked: AtomicBool::new(false),
             suspended: Suspension::default(),
+            java_evaluate_frames: Mutex::default(),
             stop_pids: parking_lot::Mutex::new(Vec::new()),
             #[cfg(windows)]
             stop_tree: Mutex::new(None),
@@ -889,6 +891,7 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
                 return;
             }
             s.suspended.stopped(int("threadId"), all);
+            s.java_evaluate_frames.lock().stopped(int("threadId"));
             let mut reason = str_("reason").unwrap_or_else(|| "pause".into());
             if let Some(quirks) = s.kotlin_lsp_quirks() {
                 quirks.saw_threads(s.suspended.ticket(), int("threadId"));
@@ -910,6 +913,7 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
             }
         }
         "continued" => {
+            s.java_evaluate_frames.lock().stopped(None);
             let all = body.get("allThreadsContinued").and_then(Value::as_bool);
             // DAP: an event without the flag continues its thread alone. The UI keeps treating
             // it as all threads; the suspension, which holds only threads that stopped, need not.

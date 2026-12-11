@@ -121,6 +121,8 @@ async fn windows_stop_releases_the_debuggees_port_before_returning() {
 struct Script {
     /// Send a `runInTerminal` reverse request when `launch` arrives.
     run_in_terminal: Option<Vec<String>>,
+    /// Make Evaluate return array references so Java statement assignment can address them.
+    java_assignment_values: bool,
     /// Send a `startDebugging` reverse request (child session) when a non-child `launch` arrives.
     start_debugging: bool,
     /// The child's `startDebugging` arguments instead of a js-debug style `launch`.
@@ -222,6 +224,7 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             run_in_terminal: None,
+            java_assignment_values: false,
             unbound_breakpoints: false,
             start_debugging: false,
             child_request: None,
@@ -594,6 +597,9 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     ]})
                 ),
             },
+            "evaluate" if script.java_assignment_values && msg["arguments"]["expression"] == "args" => {
+                ok!(msg, json!({"result": "String[2]", "type": "String[]", "variablesReference": 300}))
+            }
             "evaluate" if msg["arguments"]["expression"] == "&msg[0]" => ok!(
                 msg,
                 json!({"result": "0x1000 \"Hello\"", "type": "char *", "variablesReference": 1, "memoryReference": "0x1000"})
@@ -2104,6 +2110,54 @@ async fn memory_view_reads_memory_from_a_reference() {
     let _ = h.manager.read_memory(id, "0x1000".into(), 0, u32::MAX).await;
     let last = h.log.lock().iter().rev().find(|m| m["command"] == "readMemory").cloned().unwrap();
     assert_eq!(last["arguments"]["count"], MAX_READ, "one read never asks for more than a few pages");
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn java_repl_executes_assignment_statements_through_set_variable() {
+    let h = harness(Script { java_assignment_values: true, ..Script::default() });
+    let id = h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    h.manager.stack_trace(id, 1).await.unwrap();
+
+    let array = h.manager.evaluate_in(id, Some(10), r#"args[1] = "sadas";"#.into(), Some("repl".into())).await.unwrap();
+    assert_eq!(array.name, r#"args[1] = "sadas";"#);
+    {
+        let log = h.log.lock();
+        let evaluate =
+            log.iter().find(|m| m["command"] == "evaluate" && m["arguments"]["expression"] == "args").unwrap();
+        assert_eq!(evaluate["arguments"], json!({"expression": "args", "context": "repl", "frameId": 10}));
+        let set = log.iter().find(|m| m["command"] == "setVariable").unwrap();
+        assert_eq!(set["arguments"], json!({"variablesReference": 300, "name": "1", "value": r#""sadas""#}));
+    }
+
+    h.manager
+        .evaluate_in(id, Some(10), "{ x = 4; service.refresh(); x = x + 1; }".into(), Some("repl".into()))
+        .await
+        .unwrap();
+    let sets: Vec<Value> = requests(&h, "setVariable");
+    assert_eq!(sets[1], json!({"variablesReference": 100, "name": "x", "value": "4"}));
+    assert_eq!(sets[2], json!({"variablesReference": 100, "name": "x", "value": "x + 1"}));
+
+    {
+        let log = h.log.lock();
+        let commands: Vec<&str> = log
+            .iter()
+            .filter_map(|m| match m["command"].as_str()? {
+                "setVariable" => m["arguments"]["value"].as_str(),
+                "evaluate" => m["arguments"]["expression"].as_str(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(commands, ["args", r#""sadas""#, "4", "service.refresh()", "x + 1"]);
+    }
+
+    assert!(h.manager.evaluate_in(id, Some(11), "args[1] = x".into(), Some("repl".into())).await.is_err());
+    for (input, context) in [("x = 3; if (true) x = 5;", "repl"), ("x = 3", "watch")] {
+        let _ = h.manager.evaluate_in(id, Some(10), input.into(), Some(context.into())).await;
+        assert_eq!(requests(&h, "evaluate").last().unwrap()["expression"], input);
+    }
+    assert_eq!(requests(&h, "setVariable").len(), 3);
     h.manager.stop(id).await.unwrap();
 }
 
