@@ -417,6 +417,42 @@ fn a_moved_marketplace_is_read_where_it_moved_to() {
     assert!(err.message.contains("moved more than"), "{}", err.message);
 }
 
+#[test]
+fn an_install_of_a_pruned_version_reads_the_index_again() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (old_package, old) = signed_hello(&market, "1.0.0", &key, &f.host);
+    f.host.set_market_url(Some(write_index(&market, &key, vec![old], vec![], false)));
+    f.host.refresh_market().unwrap();
+
+    let (_package, fresh) = signed_hello(&market, "1.1.0", &key, &f.host);
+    write_index(&market, &key, vec![fresh], vec![], false);
+    std::fs::remove_file(&old_package).unwrap();
+
+    let dir = f.host.download_market_plugin("acme.hello").unwrap();
+    assert_eq!(f.host.preview_install(&dir).unwrap().version, "1.1.0");
+    assert_eq!(f.host.market_plugins()[0].entry.version, "1.1.0");
+    assert_eq!(f.host.install_from_dir(&dir, &Consent::all()).unwrap().version, "1.1.0");
+}
+
+#[test]
+fn a_failing_download_without_a_fresh_entry_still_names_its_source() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (package, entry) = signed_hello(&market, "1.0.0", &key, &f.host);
+    f.host.set_market_url(Some(write_index(&market, &key, vec![entry], vec![], false)));
+    f.host.refresh_market().unwrap();
+
+    std::fs::remove_file(&package).unwrap();
+    let err = f.host.download_market_plugin("acme.hello").unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert!(err.message.contains("acme.hello-1.0.0.oiplugin"), "{}", err.message);
+}
+
 /// A loopback HTTP server whose answer to every request `respond` writes; the URL of its index.
 fn serve_with(respond: impl Fn(&mut std::net::TcpStream) + Send + 'static) -> String {
     use std::io::{BufRead, BufReader};

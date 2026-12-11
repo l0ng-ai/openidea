@@ -8,6 +8,7 @@
 
 use super::icons::{MAX_PLUGIN_ICON, sanitize_svg};
 use super::{PackageFile, PluginEvent, PluginHost, PluginSource, PluginStatus, PluginUpdate, install};
+use ide_core::error::ErrorKind;
 use ide_core::{IdeError, IdeResult};
 use ide_extension::package::{self, Index, IndexEntry, PackageSignature, PluginIcon, SIGNATURE_FILE};
 use ide_extension::{Capability, MANIFEST_FILE, Manifest, Package};
@@ -335,8 +336,37 @@ impl PluginHost {
 
     /// Downloads a marketplace plugin, checks it against the index (digest and
     /// signature), and unpacks it for the install page. Returns the folder to
-    /// install from.
+    /// install from. A download that fails because what it names is gone (the
+    /// marketplace has since pruned that version's asset) reads the marketplace
+    /// again and tries once more from the fresh entry.
     pub fn download_market_plugin(&self, id: &str) -> IdeResult<PathBuf> {
+        let kept = self.offered_entry(id);
+        match self.download_from_kept_index(id) {
+            Ok(dir) => Ok(dir),
+            Err(e) if e.kind == ErrorKind::Unavailable => {
+                // The kept index names an asset a newer release may have pruned:
+                // read the marketplace again, and try once more when it now offers
+                // another entry for `id`.
+                if self.refresh_market().is_err()
+                    || self.offered_entry(id).map(|e| (e.version, e.download)) == kept.map(|e| (e.version, e.download))
+                {
+                    return Err(e);
+                }
+                self.download_from_kept_index(id)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The entry for `id` the kept index offers, if any.
+    fn offered_entry(&self, id: &str) -> Option<IndexEntry> {
+        let index = self.market.read().clone()?;
+        index.offered().into_iter().find(|(e, _)| e.id == id).map(|(e, _)| e.clone())
+    }
+
+    /// The download of `id` from the index already kept, checked against it
+    /// (digest and signature), unpacked for the install page.
+    fn download_from_kept_index(&self, id: &str) -> IdeResult<PathBuf> {
         let url = self.market_url().ok_or_else(|| IdeError::unavailable("no plugin marketplace is configured"))?;
         let index = self.market.read().clone().ok_or_else(|| IdeError::unavailable("refresh the marketplace first"))?;
         let (entry, compatible) = index
