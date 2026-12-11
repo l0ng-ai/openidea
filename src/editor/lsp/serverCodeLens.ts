@@ -17,10 +17,23 @@ import { onLspRefresh, onServerSettled, anyServerBusy } from "./availability";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 /**
- * A server's reference count ("3 references", csharp-ls's "3 Reference(s)"): Code Vision's
- * Usages shows the same count above the declaration, under its own setting.
+ * A server's reference count ("3 references", csharp-ls's "3 Reference(s)", java-analyzer's
+ * "3 处引用" in Chinese): Code Vision's Usages shows the same count above the declaration, under
+ * its own setting. The title is all that identifies it: the command may be empty (#9329).
  */
-const REFERENCE_COUNT = /^\s*\d+\s+references?(\(s\))?\s*$/i;
+const REFERENCE_COUNT = /^\s*\d+\s+(references?(\(s\))?|处引用)\s*$/i;
+
+/**
+ * A server's implementation count (java-analyzer's "3 implementation(s)" / "3 个实现"): Code
+ * Vision's Inheritors shows it above the declaration, so it is dropped while that hint is on.
+ */
+const IMPLEMENTATION_COUNT = /^\s*\d+\s+(implementations?(\(s\))?|个实现)\s*$/i;
+
+/** The Code Vision switches that decide which server lenses show. */
+const lensPrefs = (settings?: Parameters<typeof editorPrefs>[0]) => {
+  const inlay = editorPrefs(settings).inlay;
+  return `${inlay.codeVision}:${inlay.codeVision && inlay.codeVisionInheritors}`;
+};
 
 const set = StateEffect.define<CodeLens[]>();
 const field = StateField.define<CodeLens[]>({
@@ -48,16 +61,17 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
           refresh = new CoalescedRefresh((ticket) => void this.run(ticket), 400);
           skipped = false;
           enabled = editorPrefs().inlay.codeVision;
+          prefs = lensPrefs();
           off: () => void;
           constructor() {
             const offs = [
               onNavigationProvidersChanged(() => this.schedule()),
               onLspRefresh("codeLens", () => this.schedule()),
               onServerSettled(() => this.schedule()),
-              // Turning Code Vision off hides these rows too, and turning it back on asks again.
+              // Turning Code Vision off hides these rows too, and turning it back on asks again;
+              // turning Inheritors on or off swaps the server's implementation counts.
               useProject.subscribe((s, prev) => {
-                if (s.settings !== prev.settings && editorPrefs(s.settings).inlay.codeVision !== this.enabled)
-                  this.schedule();
+                if (s.settings !== prev.settings && lensPrefs(s.settings) !== this.prefs) this.schedule();
               }),
             ];
             this.off = () => offs.forEach((f) => f());
@@ -72,6 +86,8 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
           async run(ticket: number) {
             const text = view.state.doc;
             this.enabled = editorPrefs().inlay.codeVision;
+            this.prefs = lensPrefs();
+            const inheritors = this.enabled && editorPrefs().inlay.codeVisionInheritors;
             // Resolving a server's lenses counts references / implementations over the whole project.
             if (!this.enabled || isLibrarySource(ctx)) {
               this.refresh.show(ticket);
@@ -85,19 +101,16 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
               this.skipped = !view.dom.isConnected;
               if (this.skipped) return;
               this.refresh.show(ticket);
-              const fresh = result.flatMap((l) =>
-                l.command && !REFERENCE_COUNT.test(l.command.title)
-                  ? [
-                      {
-                        pos: posToOffset(text, l.range.start),
-                        title: l.command.title,
-                        run: () => {
-                          void call(commands.lspExecuteCommand(ctx.doc, l.command!)).catch(console.warn);
-                        },
-                      },
-                    ]
-                  : [],
-              );
+              const fresh = result.flatMap((l) => {
+                if (!l.command || REFERENCE_COUNT.test(l.command.title)) return [];
+                if (inheritors && IMPLEMENTATION_COUNT.test(l.command.title)) return [];
+                // A command the server could not name ("count only", java-analyzer without a
+                // "show locations" command) shows its text instead of a dead button (#8778).
+                const run = l.command.command
+                  ? () => void call(commands.lspExecuteCommand(ctx.doc, l.command!)).catch(console.warn)
+                  : undefined;
+                return [{ pos: posToOffset(text, l.range.start), title: l.command.title, run }];
+              });
               // A busy server (indexing, loading) can answer with nothing: keep the
               // lenses shown until it settles, instead of blinking the rows away.
               // A partial non-empty answer is applied as-is.

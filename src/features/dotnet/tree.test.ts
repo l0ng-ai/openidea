@@ -3,6 +3,7 @@ import * as platform from "@/platform/dotnet";
 import { setLocale } from "@/platform/i18n";
 import type { FileMatch } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { deferred } from "@/test/deferred";
 import { useProjectViewRoots } from "@/workbench/contributions";
 import { reloadDotnet, resetDotnet, useDotnet } from "./store";
 import { activateTree } from "./tree";
@@ -101,6 +102,23 @@ describe("the .NET solution tree", () => {
     ]);
     // The group node's context menu is its `.sln`'s (#7421).
     expect(solution.menuPath).toBe("/repo/App.sln");
+  });
+
+  it("lists a solution's other MSBuild projects (an .esproj frontend) as folder nodes too (#9255)", async () => {
+    indexed(["/repo/aspnuxt.slnx"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [project("/repo/server/server.csproj", "server")],
+      solutions: [
+        { path: "/repo/aspnuxt.slnx", projects: ["/repo/client/client.esproj", "/repo/server/server.csproj"] },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetSolution:/repo/aspnuxt.slnx"));
+    const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/aspnuxt.slnx")!;
+    expect(solution.children?.map((c) => [c.label, c.path, c.menuPath])).toEqual([
+      ["client", "/repo/client", "/repo/client/client.esproj"],
+      ["server", "/repo/server", "/repo/server/server.csproj"],
+    ]);
   });
 
   it("lists a project's packages, projects, frameworks and analyzers under Dependencies", async () => {
@@ -245,6 +263,42 @@ describe("the .NET solution tree", () => {
     expect(dotnetRoots()).toEqual(["dotnetSolution:/ws/api/Api.sln"]);
   });
 
+  it("scans nested fixtures without showing a discovery row, even on failure", async () => {
+    indexed(["/repo/fixtures/Calc.slnx", "/repo/fixtures/csharp-app/Orders.csproj"]);
+    const scan = deferred<platform.DotnetWorkspace>();
+    vi.spyOn(platform, "dotnetWorkspace").mockReturnValue(scan.promise);
+    dispose = activateTree();
+
+    await vi.waitFor(() => expect(useDotnet.getState().busy).toBe(true));
+    expect(rootIds()).not.toContain("dotnetDiscovery");
+    scan.reject(new Error("fixture scan failed"));
+    await vi.waitFor(() => expect(useDotnet.getState().error).toContain("fixture scan failed"));
+    expect(rootIds()).not.toContain("dotnetDiscovery");
+  });
+
+  it("shows discovery when indexing reveals a workspace member's top-level solution", async () => {
+    useProject.setState({
+      project: { root: "/ws/.state", workspace: { projects: ["/ws/api"] } } as unknown as NonNullable<
+        typeof previousProject
+      >,
+    });
+    indexed(["/ws/api/fixtures/App.csproj"]);
+    indexing(true);
+    const scan = deferred<platform.DotnetWorkspace>();
+    const discover = vi.spyOn(platform, "dotnetWorkspace").mockReturnValue(scan.promise);
+    dispose = activateTree();
+
+    await vi.waitFor(() => expect(useDotnet.getState().busy).toBe(true));
+    expect(rootIds()).not.toContain("dotnetDiscovery");
+    indexed(["/ws/api/fixtures/App.csproj", "/ws/api/Api.sln"]);
+    indexing(false);
+    indexSettled();
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetDiscovery"));
+    expect(discover).toHaveBeenCalledTimes(1);
+    scan.resolve({ projects: [], solutions: [] });
+    await vi.waitFor(() => expect(rootIds()).not.toContain("dotnetDiscovery"));
+  });
+
   it("registers nothing while the workspace model is empty", async () => {
     indexed(["/repo/App.sln"]);
     vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({ projects: [], solutions: [] });
@@ -383,6 +437,21 @@ describe("the .NET solution tree", () => {
     const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
     expect(solution.children?.map((c) => c.label)).toEqual(["App", "Lib"]);
     expect(rootIds().filter((id) => id.startsWith("dotnetSolution:"))).toHaveLength(1);
+  });
+
+  it("ignores index results from a project that has already closed", async () => {
+    const oldIndex = deferred<{ status: "ok"; data: FileMatch[] }>();
+    mocks.findFiles.mockReturnValue(oldIndex.promise);
+    const discover = vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({ projects: [], solutions: [] });
+    dispose = activateTree();
+    await gateChecked();
+
+    indexed([]);
+    useProject.setState({ project: { root: "/other" } as NonNullable<typeof previousProject> });
+    await vi.waitFor(() => expect(mocks.findFiles).toHaveBeenCalledTimes(6));
+    oldIndex.resolve({ status: "ok", data: [match("/repo/App.sln")] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(discover).not.toHaveBeenCalled();
   });
 
   it("clears the roots and gates each project open once", async () => {

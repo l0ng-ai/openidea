@@ -105,7 +105,8 @@ function collectRuns(root: Node): TextRun[] {
     if (tag === "PRE" && el.parentElement?.getAttribute("data-mermaid-state") === "ok") return;
     const isBlock = BLOCK_TAGS.has(tag);
     if (isBlock) flush();
-    for (let child = el.firstChild; child; child = child.nextSibling) walk(child);
+    // Mermaid drawings live in shadow roots (`./diagramHost`); their labels are text too.
+    for (let child = (el.shadowRoot ?? el).firstChild; child; child = child.nextSibling) walk(child);
     if (isBlock) flush();
   };
   walk(root);
@@ -293,8 +294,13 @@ export function previewSelectionOf(root: HTMLElement): { text: string; range: Ra
       const trimmed = range.cloneRange();
       trimmed.setEnd(end, range.endOffset - trailing.length);
       if (trimmed.toString() === text) {
-        sel.removeAllRanges();
-        sel.addRange(trimmed);
+        // Move the selection in place instead of clearing it: this runs on every
+        // `selectionchange`, and a drag across a word boundary briefly ends in a space, so
+        // `removeAllRanges()` kept dropping the drag's anchor and the selection the user had
+        // just made disappeared (#8771).
+        const backward = sel.anchorNode === end && sel.anchorOffset === range.endOffset;
+        if (backward) sel.setBaseAndExtent(end, trimmed.endOffset, trimmed.startContainer, trimmed.startOffset);
+        else sel.setBaseAndExtent(trimmed.startContainer, trimmed.startOffset, end, trimmed.endOffset);
         range = trimmed;
       }
     }

@@ -52,6 +52,14 @@ afterEach(() => {
 
 const childLabels = (key: string) => (currentModel().children.get(key) ?? []).map((n) => n.label);
 
+it("labels a renamed workspace member with its name, the others with their folder", () => {
+  initProjectTree("/workspace", "Workspace", ["/go", "/web"]);
+  const labels = () => currentModel().roots.map((r) => r.label);
+  expect(labels()).toEqual(["go", "web"]);
+  useProjectTree.setState({ memberNames: { "/web": "Storefront" } });
+  expect(labels()).toEqual(["go", "Storefront"]);
+});
+
 it("retains cached types only for members that remain in the same workspace", () => {
   initProjectTree("/workspace", "Workspace", ["/go", "/web"]);
   useProjectTree.setState({

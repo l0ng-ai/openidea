@@ -51,13 +51,14 @@ function saveCommitDialogSize(size: { w: number; h: number }) {
 }
 
 /** Opens the Commit dialog (or focuses the message of the one open). */
-export function showCommitDialog() {
+export function showCommitDialog(preferredList: string | null = null) {
   if (open) {
     useCommit.setState((s) => ({ focusTick: s.focusTick + 1 }));
     return;
   }
-  // The Changelist chooser starts at the active list.
-  useCommit.setState({ tab: "changes", dialogList: activeList(useChangelists.getState().state).id });
+  // The Changelist chooser starts at the list of the files Commit was invoked on (#8540),
+  // or else at the active list.
+  useCommit.setState({ tab: "changes", dialogList: preferredList ?? activeList(useChangelists.getState().state).id });
   open = true;
   openDialog((close) => (
     <CommitDialog
@@ -156,7 +157,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                 className={styles.split}
                 storageKey="openidea.vcs.commitDialogMessageSplit"
               >
-                <SplitPanel id="changes" defaultSize="50%" minSize="25%">
+                <SplitPanel id="changes" defaultSize="50%" minSize="25%" className={styles.changesPanel}>
                   <div className={styles.changes}>
                     <ChangelistChooser />
                     <div className={styles.tree}>

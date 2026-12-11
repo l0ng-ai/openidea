@@ -2,10 +2,19 @@
  * Execution point in the editor: the suspended line (background only, as in
  * IDEA) and inline values of the frame's locals after line ends.
  */
-import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import type { SyntaxNode, Tree } from "@lezer/common";
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  ViewPlugin,
+  WidgetType,
+  gutterLineClass,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
 import { showHint } from "@/editor/lsp/hint";
@@ -197,8 +206,21 @@ function lineDecorations(state: EditorState, exec: Exec | null): DecorationSet {
   return Decoration.set([Decoration.line({ class: `${styles.execLine} cm-openidea-lineBg` }).range(line.from)]);
 }
 
+/** The yellow arrow CLion, RustRover and Rider draw in the gutter at the execution point. */
+class ExecArrow extends GutterMarker {
+  elementClass = styles.execArrow!;
+}
+const EXEC_ARROW = new ExecArrow();
+const ARROW_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp", "rust", "csharp", "fsharp", "vb"]);
+
+function arrowMarkers(state: EditorState, exec: Exec | null): RangeSet<GutterMarker> {
+  if (!exec || exec.line >= state.doc.lines) return RangeSet.empty;
+  return RangeSet.of([EXEC_ARROW.range(state.doc.line(exec.line + 1).from)]);
+}
+
 export function executionPoint(ctx: EditorDocContext): Extension {
   const path = ctx.path;
+  const arrow = ARROW_LANGUAGES.has(ctx.language ?? "");
   const execField = StateField.define<Exec | null>({
     create: () => currentExec(path),
     update(value, tr) {
@@ -211,7 +233,10 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       }
       return value;
     },
-    provide: (f) => EditorView.decorations.compute([f], (state) => lineDecorations(state, state.field(f))),
+    provide: (f) => [
+      EditorView.decorations.compute([f], (state) => lineDecorations(state, state.field(f))),
+      arrow ? gutterLineClass.compute([f], (state) => arrowMarkers(state, state.field(f))) : [],
+    ],
   });
 
   // Keep the execution line alive even if an inline-value renderer fails.

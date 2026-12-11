@@ -73,7 +73,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ env.TAG }}" }
+        with: { ref: "${{ env.TAG }}", persist-credentials: false }
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 11 }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -88,6 +88,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
       - run: pnpm install --frozen-lockfile
+      # tauri-action takes the first tauri.conf.json it finds in the checkout, and mobile/ sorts
+      # before src-tauri/: without this it looks for the mobile app's bundles.
+      - name: Hide the mobile app's config
+        shell: bash
+        run: rm mobile/tauri.conf.json
       # Signing is optional: forks and unconfigured repos produce unsigned builds instead of
       # failing. The secrets go only into the steps that sign (never $GITHUB_ENV), so the other
       # steps and the actions' post steps never see them. Tauri treats a set-but-empty key as a
@@ -101,7 +106,10 @@ jobs:
         run: |
           echo "updater=$([ -n "$UPDATER_KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "apple=$([ -n "$APPLE_ID" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - name: Build (signed)
+      - name: Compile for signing
+        if: steps.signing.outputs.updater == 'true'
+        run: pnpm exec tauri build --no-bundle --target ${{ matrix.target }}
+      - name: Bundle and sign
         if: steps.signing.outputs.updater == 'true'
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
@@ -115,6 +123,7 @@ jobs:
           APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         with:
+          tauriScript: bash .github/scripts/bundle-built-app.sh
           releaseId: ${{ inputs.release_id }}
           tagName: ${{ env.TAG }}
           args: --target ${{ matrix.target }}
@@ -199,7 +208,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ env.TAG }}" }
+        with: { ref: "${{ env.TAG }}", persist-credentials: false }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { targets: "${{ matrix.target }}" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -240,7 +249,7 @@ jobs:
         run: echo "updater=$([ -n "$UPDATER_KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.signing.outputs.updater == 'true'
-        with: { ref: "${{ env.TAG }}" }
+        with: { ref: "${{ env.TAG }}", persist-credentials: false }
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: steps.signing.outputs.updater == 'true'
         with: { version: 11 }

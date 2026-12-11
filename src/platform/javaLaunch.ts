@@ -108,7 +108,8 @@ export function parseJavaArgs(args: readonly string[]): JavaCommandLine {
       vmArgs.push(a, args[++i] ?? "");
       continue;
     }
-    if (a.startsWith("-")) {
+    // `@file`: an argument file the launcher expands among the VM options.
+    if (a.startsWith("-") || a.startsWith("@")) {
       vmArgs.push(a);
       continue;
     }
@@ -118,14 +119,31 @@ export function parseJavaArgs(args: readonly string[]): JavaCommandLine {
 }
 
 /**
+ * The embedded web server loggers (Spring Boot 2 and 3, then 4) whose "Tomcat started on port 8080"
+ * line gives Services the application's port. Kept at INFO, so a logging configuration that quiets
+ * `org.springframework` (RuoYi's `logback.xml` sets it to WARN) doesn't hide the port.
+ */
+export const SERVER_LOG_VM_ARGS: readonly string[] = [
+  "org.springframework.boot.web.embedded",
+  // Spring Boot 4 moved the servers out of `web.embedded` into their own modules.
+  "org.springframework.boot.tomcat.TomcatWebServer",
+  "org.springframework.boot.jetty.JettyWebServer",
+  "org.springframework.boot.reactor.netty.NettyWebServer",
+].map((name) => `-Dlogging.level.${name}=INFO`);
+
+/**
  * VM options a launch adds for the console, as IDEA's Spring Boot configurations do: the
- * console renders ANSI colours, but Spring only detects a terminal, and the process runs on pipes.
- * Kept out when the configuration sets the property itself.
+ * console renders ANSI colours, but Spring only detects a terminal, and the process runs on pipes;
+ * the web server's start-up line is logged. Each is kept out when the configuration's VM options set
+ * that same property themselves.
  */
 export function consoleVmArgs(config: Pick<RunConfig, "kind" | "args">): string[] {
   if (config.kind !== "spring-boot") return [];
-  const own = parseJavaArgs(config.args).vmArgs.some((a) => a.startsWith("-Dspring.output.ansi.enabled="));
-  return own ? [] : ["-Dspring.output.ansi.enabled=always"];
+  const own = parseJavaArgs(config.args).vmArgs;
+  const out: string[] = [];
+  if (!own.some((a) => a.startsWith("-Dspring.output.ansi.enabled="))) out.push("-Dspring.output.ansi.enabled=always");
+  out.push(...SERVER_LOG_VM_ARGS.filter((arg) => !own.some((a) => a.startsWith(arg.slice(0, arg.indexOf("=") + 1)))));
+  return out;
 }
 
 /** The configuration with its placeholders and launcher resolved. */

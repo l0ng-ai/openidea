@@ -93,6 +93,13 @@ pub async fn sdk_dotnet_pin(host: &Host, window: &str, version: String) -> IdeRe
     .await
 }
 
+/// Manage User Secrets: the `secrets.json` of a `UserSecretsId`, created with `{}` when missing.
+#[command(trust = trusted)]
+pub async fn sdk_dotnet_user_secrets(host: &Host, window: &str, id: String) -> IdeResult<ide_core::IpcPath> {
+    host.require_trust(window)?;
+    blocking(move || ide_sdk::dotnet::user_secrets(&id).map(Into::into).map_err(IdeError::invalid)).await
+}
+
 /// The Python interpreters of the recently opened projects, each with its project.
 #[command(trust = outside_restricted)]
 pub async fn sdk_python_project_interpreters(host: &Host, window: &str) -> IdeResult<Vec<ProjectInterpreter>> {
@@ -514,7 +521,12 @@ pub async fn sdk_python_pip(
     on_output: Channel<String>,
 ) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
-    let project_root = host.project(window).ok().map(|p| p.root.clone());
+    let project = host.project(window).ok();
+    let project_root = project.as_ref().map(|p| p.root.clone());
+    let stubs_context = project
+        .filter(|_| !uninstall && !upgrade && !editable && requirement == "django-types")
+        .map(|p| (p.root.clone(), p.settings.effective()));
+    let local_data_dir = host.local_data_dir.clone();
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
         let send = |line: String| {
@@ -522,6 +534,10 @@ pub async fn sdk_python_pip(
         };
         if uninstall {
             ide_sdk::python::uninstall_package(&python, &requirement, &cancel, &send)
+        } else if stubs_context.as_ref().is_some_and(|(root, settings)| {
+            container_python::is_stubs_interpreter(&local_data_dir, root, settings, &python)
+        }) {
+            ide_sdk::python::install_container_django_stubs(&python, &cancel, &send)
         } else {
             ide_sdk::python::install_package(
                 &python,
@@ -539,12 +555,35 @@ pub async fn sdk_python_pip(
     result
 }
 
+/// Installs the lines of a requirements file (options and requirements); output streams through `on_output`.
+#[command(trust = outside_restricted)]
+pub async fn sdk_python_install_requirements(
+    host: &Host,
+    window: &str,
+    python: PathBuf,
+    lines: Vec<String>,
+    request: RequestId,
+    on_output: Channel<String>,
+) -> IdeResult<()> {
+    host.require_trust_if_project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
+        ide_sdk::python::install_requirements(&python, &lines, &cancel, &|line| {
+            let _ = on_output.send(line);
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
 /// are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
 #[command(trust = outside_restricted)]
 pub async fn sdk_jdk_at(path: String) -> IdeResult<Option<Sdk>> {
-    // A macOS bundle too (Add JDK from Disk…).
-    blocking_value(move || ide_sdk::java::jdk_at(std::path::Path::new(&path)).map(|j| ide_sdk::jdk_sdk(&j))).await
+    // A macOS bundle too, or the folder just above the home (Add JDK from Disk…).
+    blocking_value(move || ide_sdk::java::jdk_at_or_inside(std::path::Path::new(&path)).map(|j| ide_sdk::jdk_sdk(&j)))
+        .await
 }
 
 /// `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
@@ -822,6 +861,7 @@ ide_command::domain!(
     sdk_detect,
     sdk_dotnet_pin,
     sdk_dotnet_status,
+    sdk_dotnet_user_secrets,
     sdk_flutter_at,
     sdk_jdk_at,
     sdk_locate_tools,
@@ -837,6 +877,7 @@ ide_command::domain!(
     sdk_python_packages,
     sdk_python_package_index,
     sdk_python_pip,
+    sdk_python_install_requirements,
     sdk_python_project_interpreters,
     sdk_python_sys_path,
     sdk_python_user_path_problems,

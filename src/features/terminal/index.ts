@@ -10,6 +10,7 @@ import { useProject } from "@/platform/project";
 import { isRemoteWindow, parseRemoteLocation, projectLocation } from "@/platform/remote";
 import { useSystemFontStore } from "@/platform/systemFonts";
 import { onWorkflowSettingsChange } from "@/platform/workflowSettings";
+import { useContributedSchemes } from "@/platform/themes";
 import {
   EDITOR_TAB_MIME,
   maybeEditorService,
@@ -39,6 +40,23 @@ import { loadTerminalRuntime, terminalRuntime } from "./loader";
 import { SAMPLE_TUI_END, SAMPLE_TUI_START, sampleTuiFrame } from "./sampleTui";
 import { notifyTerminalVisibility } from "./outputGate";
 import type { SessionOptions } from "./session";
+
+/**
+ * Loads the terminal when project `root` has live PTYs to show: a remote daemon's, or those the
+ * project's other windows opened (a paired phone shares the desktop's project).
+ */
+function loadForLiveTerminals(root: string) {
+  if (!isTauri()) return;
+  const remote = isRemoteWindow();
+  void commands
+    .termList()
+    .then(async (list) => {
+      if (list.some((s) => remote || !s.shown) && useProject.getState().project?.root === root) {
+        await loadTerminalRuntime();
+      }
+    })
+    .catch(() => {});
+}
 
 const WINDOW = "terminal";
 
@@ -445,6 +463,19 @@ export function activate(): () => void {
       terminalRuntime()?.applySettingsToAll();
       terminalRuntime()?.applySettingsToClis();
     }),
+    // A theme plugin's editor scheme leaves or arrives with its plugin, without a settings change.
+    useContributedSchemes.subscribe(() => {
+      terminalRuntime()?.applyThemeToAll();
+      terminalRuntime()?.applyThemeToClis();
+      terminalRuntime()?.applyThemeToEmbedded();
+    }),
+    // Another window of the project (a paired phone) opened a terminal: it shows here too.
+    onIdeEvent("terminalOpened", (e) => {
+      const rt = terminalRuntime();
+      if (rt) rt.adoptTerminal(e.terminal, e.title);
+      // Loading binds the project, which adopts the project's live terminals.
+      else if (useProject.getState().project) void loadTerminalRuntime();
+    }),
     onIdeEvent("terminalExited", (e) => {
       const rt = terminalRuntime();
       (rt?.sessionForTerminalId(e.terminal) ?? rt?.cliSessionForTerminalId(e.terminal))?.exited(e.code);
@@ -457,6 +488,8 @@ export function activate(): () => void {
     })(),
     // Sessions belong to the project. Remember this project's tabs, then open the next one's.
     (() => {
+      const root = useProject.getState().project?.root;
+      if (root && !terminalRuntime()) loadForLiveTerminals(root);
       let prevLocation = projectLocation(useProject.getState().project?.root);
       return useProject.subscribe((s) => {
         const nextLocation = projectLocation(s.project?.root);
@@ -470,16 +503,8 @@ export function activate(): () => void {
           // The editor drops the old project's tabs without `onClose`; their CLIs end with it locally,
           // or detach without killing the remote daemon's PTYs.
           rt.disposeAllClis(!wasRemote);
-        } else if (s.project?.root && isRemoteWindow() && isTauri()) {
-          const root = s.project.root;
-          void commands
-            .termList()
-            .then(async (list) => {
-              if (list.length > 0 && useProject.getState().project?.root === root) {
-                await loadTerminalRuntime();
-              }
-            })
-            .catch(() => {});
+        } else if (s.project?.root) {
+          loadForLiveTerminals(s.project.root);
         }
       });
     })(),

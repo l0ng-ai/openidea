@@ -12,7 +12,7 @@ export const test = base.extend<{ workbench: Page }>({
   },
   workbench: async ({ page }, provide) => {
     const errors: string[] = [];
-    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
     await page.goto("/");
     await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
     await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();
@@ -63,7 +63,14 @@ export async function stubDesktop(page: Page) {
     let nextCallback = 1;
     const ipc: IpcStub = {
       // This window is the only one.
-      handlers: { "plugin:window|get_all_windows": () => [] },
+      handlers: {
+        "plugin:window|get_all_windows": () => [],
+        // The browser workbench opens its sample project as trusted.
+        project_trust_status: ({ path }) => {
+          const trusted = path === "/dev/acme-api";
+          return { root: path, trusted, decided: trusted };
+        },
+      },
       calls: [],
       send(channel, message) {
         const id = (channel as { id: number }).id;

@@ -8,7 +8,7 @@ on:
         description: "Tag to release (e.g. v0.1.0); must already exist"
         required: true
   # nightly.yml: a nightly is a prerelease whose notes start at the previous nightly, without the
-  # official plugins, the CNB mirror or the Homebrew cask.
+  # plugin index, the CNB mirror or the Homebrew cask.
   workflow_call:
     inputs:
       tag: { type: string, required: true }
@@ -38,7 +38,7 @@ jobs:
       release_id: ${{ steps.release.outputs.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ env.TAG }}" }
+        with: { ref: "${{ env.TAG }}", persist-credentials: false }
       - name: Tag matches app version
         run: |
           app="v$(jq -r .version src-tauri/tauri.conf.json)"
@@ -97,60 +97,52 @@ jobs:
       release_id: ${{ needs.create-release.outputs.release_id }}
     secrets: inherit
 
-  # The official plugins, signed, and the marketplace index released apps read
-  # (releases/latest/download/plugins-index.json). They are not in the
-  # installers: users install them from Settings › Plugins. Without the
-  # signing key (secret PLUGIN_SIGNING_KEY: the file `openidea-plugin keygen`
-  # writes) nothing is published and the release goes on. The index also lists
-  # the community plugins of the registry (COMMUNITY_PLUGINS_INDEX; refreshed
-  # between releases by plugins-index.yml), and the release carries the
+  # The marketplace index released apps read
+  # (releases/latest/download/plugins-index.json): the community plugins of the
+  # registry (COMMUNITY_PLUGINS_INDEX; refreshed between releases by
+  # plugins-index.yml), signed under the openidea publisher key, which keeps its
+  # revocations and earlier keys. Without the signing key (secret
+  # PLUGIN_SIGNING_KEY: the file `openidea-plugin keygen` writes) nothing is
+  # published and the release goes on. The release also carries the
   # openidea-plugin tool for Linux x64, which that workflow and the registry's
   # checks run.
   plugins:
     permissions:
       contents: write
     needs: create-release
-    name: Official plugins
+    name: Plugin index
     environment: release
     runs-on: ubuntu-22.04
     env:
-      SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
       NIGHTLY: ${{ inputs.nightly == true }}
     steps:
       - id: key
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY != '' }}
         run: |
           if [ "$NIGHTLY" = true ]; then
-            echo "a nightly does not publish the official plugins"
+            echo "a nightly does not publish the plugin index"
             echo "skip=true" >> "$GITHUB_OUTPUT"
-          elif [ -z "$SIGNING_KEY" ]; then
-            echo "::warning::PLUGIN_SIGNING_KEY is not set: the official plugins are not published"
+          elif [ "$HAS_SIGNING_KEY" != true ]; then
+            echo "::warning::PLUGIN_SIGNING_KEY is not set: the plugin index is not published"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.key.outputs.skip != 'true'
-        with: { ref: "${{ env.TAG }}" }
+        with: { ref: "${{ env.TAG }}", persist-credentials: false }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         if: steps.key.outputs.skip != 'true'
-        with: { targets: wasm32-wasip2 }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.key.outputs.skip != 'true'
         with: { key: release-plugins }
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: steps.key.outputs.skip != 'true'
-        with: { version: 11 }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.key.outputs.skip != 'true'
-        with: { node-version: 22 }
-      # Builds the web pages; fails when a checked-in component isn't built from these sources.
       - name: Build
         if: steps.key.outputs.skip != 'true'
-        run: |
-          plugins/build.sh --check
-          cargo build --release --locked -p ide-host --bin openidea-plugin
-      - name: Pack, index and upload
+        run: cargo build --release --locked -p ide-host --bin openidea-plugin
+      - name: Index and upload
         if: steps.key.outputs.skip != 'true'
         shell: bash
         env:
+          SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -160,22 +152,15 @@ jobs:
           (umask 077 && printf '%s' "$SIGNING_KEY" > "$key")
           trap 'rm -f "$key"' EXIT
           mkdir -p "$out"
-          for dir in plugins/official/*/; do
-            id="$(sed -n 's/^id *= *"\(.*\)".*/\1/p' "$dir/plugin.toml" | head -1)"
-            version="$(sed -n 's/^version *= *"\(.*\)".*/\1/p' "$dir/plugin.toml" | head -1)"
-            "$tool" pack "$dir" --key "$key" --publisher openidea --out "$out/$id-$version.oiplugin"
-          done
           # The published index's revocations, earlier keys and community plugins carry over.
           curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/plugins-index.json" \
             -o "$out/plugins-index.json" || rm -f "$out/plugins-index.json"
-          # Downloads point at this release: older versions kept for older IDEs stay where they were published.
-          "$tool" index "$out" --publisher openidea --name OpenIDEA --key "$key" --out "$out/plugins-index.json" \
-            --download-base "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          # No packages: the openidea publisher's own plugins leave the index, its key stays.
+          "$tool" index "$out" --publisher openidea --name OpenIDEA --key "$key" --out "$out/plugins-index.json"
           "$tool" merge "$out/plugins-index.json" "$COMMUNITY_PLUGINS_INDEX" --keep openidea ||
             echo "::warning::the community plugins were not refreshed"
           gzip -9 -c "$tool" > "$out/openidea-plugin-linux-x86_64.gz"
-          gh release upload "$TAG" "$out"/*.oiplugin "$out/plugins-index.json" \
-            "$out/openidea-plugin-linux-x86_64.gz" --clobber
+          gh release upload "$TAG" "$out/plugins-index.json" "$out/openidea-plugin-linux-x86_64.gz" --clobber
 
   publish:
     permissions:

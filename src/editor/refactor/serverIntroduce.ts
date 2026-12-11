@@ -52,6 +52,25 @@ export function introducesName(id: RefactoringId | null): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Postfix `.var` origin
+
+/**
+ * Editors whose next refactoring is a postfix `.var`: after naming the introduced
+ * variable the caret goes to the statement end, as IDEA does. One-shot, consumed
+ * at the entry of `runRefactoring` and threaded down to the in-place rename.
+ */
+const postfixIntroduce = new WeakSet<EditorView>();
+
+/** Marks the introduce about to start in `view` as a postfix `.var`. */
+export function markPostfixIntroduce(view: EditorView): void {
+  postfixIntroduce.add(view);
+}
+
+export function consumePostfixIntroduce(view: EditorView): boolean {
+  return postfixIntroduce.delete(view);
+}
+
+// ---------------------------------------------------------------------------
 // Expression chooser
 
 /**
@@ -112,7 +131,12 @@ export function occurrenceVariants(actions: readonly CodeAction[]): { one: CodeA
  * applying the single-occurrence one directly when the selected text occurs only once;
  * false when it does not (the caller applies / lists the actions as before).
  */
-export function chooseOccurrences(view: EditorView, actions: readonly CodeAction[], id: RefactoringId): boolean {
+export function chooseOccurrences(
+  view: EditorView,
+  actions: readonly CodeAction[],
+  id: RefactoringId,
+  caretAfterCommit = false,
+): boolean {
   const variants = occurrenceVariants(actions);
   if (!variants) return false;
   const state = view.state;
@@ -121,7 +145,7 @@ export function chooseOccurrences(view: EditorView, actions: readonly CodeAction
   const occurrences = text.trim() ? findTextOccurrences(state.doc.toString(), 0, state.doc.length, text, 200) : [];
   const n = occurrences.length;
   if (n === 1) {
-    void applyIntroduceAction(view, variants.one, id);
+    void applyIntroduceAction(view, variants.one, id, caretAfterCommit);
     return true;
   }
   openPopup({
@@ -133,13 +157,13 @@ export function chooseOccurrences(view: EditorView, actions: readonly CodeAction
         id: "one",
         label: "Replace this occurrence only",
         onActive: () => highlightRanges(view, [{ from: sel.from, to: sel.to }]),
-        run: () => applyIntroduceAction(view, variants.one, id),
+        run: () => applyIntroduceAction(view, variants.one, id, caretAfterCommit),
       },
       {
         id: "all",
         label: n > 1 ? tx`Replace all ${n} occurrences` : "Replace all occurrences",
         onActive: () => highlightRanges(view, n ? occurrences : [{ from: sel.from, to: sel.to }]),
-        run: () => applyIntroduceAction(view, variants.all, id),
+        run: () => applyIntroduceAction(view, variants.all, id, caretAfterCommit),
       },
     ],
     onClose: () => clearTemporaryHighlight(view),
@@ -192,11 +216,43 @@ function insertedTokens(before: Token[], after: Token[]): Token[] {
 const SERVER_DEFAULT =
   /^(new[A-Z_]\w*|NewType(?:_\d+)?|newLocal\w*|var_name\d*|fun_name\d*|extracted\w*|new_\w+|value\d*)$/;
 
+/** Characters that end a type argument list's search: never inside `<...>`. */
+const OUTSIDE_TYPE_ARGS = /[;=(){}&|\n]/;
+
+/**
+ * Whether `from` in `text` sits inside a `<...>` that closes on the same line — a
+ * type argument, never an introduced name. A comparison's `<` has no matching `>`
+ * before the expression ends, so it does not count.
+ */
+function insideTypeArgs(text: string, from: number): boolean {
+  let depth = 0;
+  let open = false;
+  for (let i = from - 1; i >= 0 && !OUTSIDE_TYPE_ARGS.test(text[i]!); i--) {
+    if (text[i] === ">" && text[i - 1] !== "-") depth++;
+    else if (text[i] === "<" && depth-- === 0) {
+      open = true;
+      break;
+    }
+  }
+  if (!open) return false;
+  depth = 0;
+  for (let i = from; i < text.length && !OUTSIDE_TYPE_ARGS.test(text[i]!); i++) {
+    if (text[i] === "<") depth++;
+    else if (text[i] === ">" && text[i - 1] !== "-" && depth-- === 0) return true;
+  }
+  return false;
+}
+
 /**
  * The name a refactoring introduced, and every place the edit wrote it, from
  * the text before and after (servers may apply the edit through a command,
  * so the edit itself is not always known). Null when no new name appears at
  * least twice (declaration and use).
+ *
+ * A postfix `.var` on a whole statement is the exception: the introduced name
+ * appears only in the declaration (`HashMap<Object, Object> map = new …;`).
+ * Type arguments such as `Object` must not be mistaken for it — they are
+ * inside `<...>` and the real name sits immediately before `=`.
  */
 export function introducedName(before: string, after: string): { name: string; spans: Span[] } | null {
   let start = 0;
@@ -219,6 +275,8 @@ export function introducedName(before: string, after: string): { name: string; s
   const byName = new Map<string, Span[]>();
   for (const t of inserted) {
     if (!WORD.test(t.text[0]!) || !isIdentifier(t.text) || isKeyword(t.text)) continue;
+    // A type argument (`<Object, Object>`) is inserted twice but is not the new name.
+    if (insideTypeArgs(after, t.from)) continue;
     let list = byName.get(t.text);
     if (!list) byName.set(t.text, (list = []));
     list.push({ from: t.from, to: t.from + t.text.length });
@@ -229,6 +287,14 @@ export function introducedName(before: string, after: string): { name: string; s
     if (spans.length < 2) continue;
     if (!best || score(name, spans) > score(best.name, best.spans)) best = { name, spans };
   }
+  // A whole-statement `.var` writes the new name once, in its declaration (`T name = …;`).
+  if (!best)
+    for (const [name, spans] of byName) {
+      if (spans.length === 1 && /^\s*=(?!=)/.test(after.slice(spans[0]!.to, afterTo))) {
+        best = { name, spans };
+        break;
+      }
+    }
   if (!best) return null;
   // The server picked a name free in scope, so every plain (non-member) use in the changed
   // region is the new one; the token alignment alone may pair one with an old member name.
@@ -278,13 +344,18 @@ async function docChange(view: EditorView, before: EditorView["state"]["doc"], m
  * Applies a server extract / introduce action, then renames the introduced
  * name in place (as IDEA does), with name suggestions for an expression.
  */
-export async function applyIntroduceAction(view: EditorView, action: CodeAction, id: RefactoringId): Promise<void> {
+export async function applyIntroduceAction(
+  view: EditorView,
+  action: CodeAction,
+  id: RefactoringId,
+  caretAfterCommit = false,
+): Promise<void> {
   const expression = await expressionInfo(view);
   // The server's edit, its reformatting and the rename undo as one step, as in IDEA.
   beginHistoryGroup(view);
   let renaming = false;
   try {
-    renaming = await introduce(view, action, id, expression);
+    renaming = await introduce(view, action, id, expression, caretAfterCommit);
   } finally {
     if (!renaming) endHistoryGroup(view, "refactor.introduce");
   }
@@ -296,6 +367,7 @@ async function introduce(
   action: CodeAction,
   id: RefactoringId,
   expression: Awaited<ReturnType<typeof expressionInfo>>,
+  caretAfterCommit: boolean,
 ): Promise<boolean> {
   const before = view.state.doc;
   await applyCodeAction(view, action);
@@ -319,6 +391,7 @@ async function introduce(
     others,
     suggestions: names.length > 1 ? names : undefined,
     hint: keys ? tx`Press ${keys} to show dialog with more options` : "↵ to finish, Esc to keep the name",
+    caretAfterCommit,
     commit: (name) => renameIntroduced(view, [primary, ...others], found.name, name),
     dialog: (typed) =>
       openPopup({

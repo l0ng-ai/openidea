@@ -262,7 +262,7 @@ fn adding_a_file_before_its_new_folder() {
     let wc = repo.checkout("wc");
     let file = write(&wc, "newdir/inside.txt", "inside\n");
     let dir = wc.root().join("newdir");
-    assert_eq!(rows(&wc), ["newdir:Untracked"]);
+    assert_eq!(rows(&wc), ["newdir/inside.txt:Untracked"]);
     wc.stage(&[file, dir]).unwrap();
     let svn = svn_status(&repo, &wc);
     assert!(svn.lines().any(|l| l.starts_with('A') && l.ends_with(" newdir")), "{svn}");

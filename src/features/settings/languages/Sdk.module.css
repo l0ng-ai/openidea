@@ -279,7 +279,7 @@
   padding: 6px 8px;
   border-radius: var(--radius-small);
   background: var(--bg-editor);
-  color: var(--fg-secondary);
+  color: var(--fg-editor);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   white-space: pre-wrap;
@@ -977,4 +977,7 @@
   /* The first line sits level with the row label. */
   padding: max(0px, calc((var(--h-field) - 1.4em) / 2)) 0 0;
   list-style: none;
+}
+.sideItem.moduleFacet {
+  padding-inline-start: calc(var(--space-4) + var(--space-2));
 }

@@ -14,11 +14,14 @@ function fakeView(tops: number[]) {
   const dispatch = vi.fn();
   const view = {
     scrollDOM,
+    dom: document.createElement("div"),
+    state: { doc: {}, selection: {} },
     defaultLineHeight: LINE,
     get documentTop() {
       return -scrollDOM.scrollTop;
     },
     lineBlockAt: (pos: number) => ({ top: tops[pos] }),
+    coordsAtPos: (pos: number) => ({ top: view.documentTop + tops[pos]! }),
     requestMeasure: (m: MeasureRequest) => m.write?.(m.read(view as unknown as EditorView), view as never),
     dispatch,
   };
@@ -52,7 +55,6 @@ describe("smoothScrollIntoView", () => {
     frames.shift()!(100);
     expect(scrollDOM.scrollTop).toBe(6000 + LINE / 2 - 200);
     expect(step).toHaveBeenCalledTimes(3);
-    expect(frames).toEqual([]);
     // CodeMirror's own scrollIntoView, which measures the drawn target, has the last word.
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
@@ -60,8 +62,61 @@ describe("smoothScrollIntoView", () => {
   it("jumps at once without animation when motion is reduced", () => {
     const { view, scrollDOM, dispatch } = fakeView([0, 4000]);
     smoothScrollIntoView(view, 1, { smooth: false });
-    expect(frames).toEqual([]);
     expect(scrollDOM.scrollTop).toBe(0);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("aims again when lines drawn after the jump move the position, until it rests", () => {
+    // The other pane of an aligned diff draws its lines after following, resizing the spacers above.
+    const tops = [0, 4000];
+    const { view, dispatch } = fakeView(tops);
+    const step = vi.fn();
+    smoothScrollIntoView(view, 1, { smooth: false, step });
+    frames.shift()!(0);
+    frames.shift()!(16);
+    tops[1] = 4172;
+    frames.shift()!(32);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(step).toHaveBeenCalledTimes(2);
+    while (frames.length) frames.shift()!(48);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves the scroll to the user once they scroll, even as lines arrive in the same frame", () => {
+    const tops = [0, 4000];
+    const { view, scrollDOM, dispatch } = fakeView(tops);
+    smoothScrollIntoView(view, 1, { smooth: false });
+    frames.shift()!(0);
+    scrollDOM.dispatchEvent(new WheelEvent("wheel"));
+    scrollDOM.scrollTop = 900;
+    tops[1] = 4172;
+    while (frames.length) frames.shift()!(16);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops without reading the position once the document has changed under it", () => {
+    // An edit from outside (a file changed on disk) can leave `pos` past the end of the document.
+    const { view, dispatch } = fakeView([0, 4000]);
+    smoothScrollIntoView(view, 1, { smooth: false });
+    const edited = view as unknown as { state: object; coordsAtPos: () => never };
+    edited.state = { ...view.state, doc: {} };
+    edited.coordsAtPos = () => {
+      throw new RangeError("Invalid position");
+    };
+    expect(() => frames.shift()!(0)).not.toThrow();
+    expect(frames).toEqual([]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the scroll alone once the selection moves elsewhere", () => {
+    // Another navigation (the diff overview, a key) has scrolled to its own position.
+    const tops = [0, 4000];
+    const { view, dispatch } = fakeView(tops);
+    smoothScrollIntoView(view, 1, { smooth: false });
+    frames.shift()!(0);
+    (view as unknown as { state: object }).state = { ...view.state, selection: {} };
+    tops[1] = 4172;
+    while (frames.length) frames.shift()!(16);
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 

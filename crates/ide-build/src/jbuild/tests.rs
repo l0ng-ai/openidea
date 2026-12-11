@@ -124,6 +124,72 @@ fn maven_compile_goal_overrides_do_not_affect_gradle_or_other_safety_checks() {
     assert!(project.unsupported(false, &ignored).unwrap().contains("missing processor"));
 }
 
+/// A reactor module that only reaches another one through `-processorpath`: javac loads the
+/// processor from that folder, so it has to be compiled before its consumer, whether the processor
+/// is the last one of a chain or the middle one (#8976).
+#[test]
+fn launch_projects_compile_reactor_annotation_processors_before_their_consumers() {
+    let set = |output: &str, processor_path: &[&str]| SourceSet {
+        output: PathBuf::from(output),
+        compiler: (!processor_path.is_empty()).then(|| CompilerConfig {
+            processor_path: Some(processor_path.iter().map(PathBuf::from).collect()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let project = |dir: &str, artifact: &str, main: SourceSet| ProjectModel {
+        dir: PathBuf::from(dir),
+        artifact_id: artifact.into(),
+        main,
+        test: set(&format!("{dir}/test-classes"), &[]),
+        ..Default::default()
+    };
+    // `base` generates code `i18n` reads, and `app` compiles with `i18n` as its processor only:
+    // nothing on its classpath names either processor, so neither edge existed before.
+    let base = project("/r/base", "base-processor", set("/r/base/classes", &[]));
+    let i18n = project("/r/i18n", "i18n-processor", set("/r/i18n/classes", &["/r/base/classes"]));
+    let lib = project("/r/lib", "lib", set("/r/lib/classes", &[]));
+    let app = project("/r/app", "app", set("/r/app/classes", &["/r/i18n/classes"]));
+    let app = ProjectModel { main: SourceSet { classpath: vec![PathBuf::from("/r/lib/classes")], ..app.main }, ..app };
+    let model = ReactorModel { version: 1, projects: vec![app.clone(), i18n.clone(), base.clone(), lib.clone()] };
+
+    let compile_order = |target: &ProjectModel, test: bool| -> Vec<String> {
+        launch_projects(&model, target, test).iter().map(|(p, t)| format!("{}:{t}", p.artifact_id)).collect()
+    };
+    let members = |order: &[String]| {
+        let mut sorted = order.to_vec();
+        sorted.sort();
+        sorted
+    };
+    let before = |order: &[String], dependency: &str, consumer: &str| {
+        let index = |name: &str| order.iter().position(|p| p == name).unwrap();
+        assert!(index(dependency) < index(consumer), "{dependency} compiled after {consumer}: {order:?}");
+    };
+
+    // `app` compiles with `i18n`, which reads `base`'s generated code: neither processor is on
+    // `app`'s classpath, so both edges have to come from the processor path.
+    let order = compile_order(&app, false);
+    assert_eq!(members(&order), ["app:false", "base-processor:false", "i18n-processor:false", "lib:false"]);
+    before(&order, "base-processor:false", "i18n-processor:false");
+    before(&order, "i18n-processor:false", "app:false");
+    before(&order, "lib:false", "app:false");
+    // A processor that is also on the classpath is compiled once.
+    let both = ProjectModel {
+        main: SourceSet {
+            classpath: vec![PathBuf::from("/r/lib/classes"), PathBuf::from("/r/i18n/classes")],
+            ..app.main.clone()
+        },
+        ..app.clone()
+    };
+    assert_eq!(members(&compile_order(&both, false)), members(&order));
+    // The test source set has its own processor path, compiled before the tests.
+    let app = ProjectModel { test: set("/r/app/test-classes", &["/r/i18n/classes"]), ..app };
+    let order = compile_order(&app, true);
+    assert_eq!(members(&order), ["app:false", "app:true", "base-processor:false", "i18n-processor:false", "lib:false"]);
+    before(&order, "app:false", "app:true");
+    before(&order, "i18n-processor:false", "app:true");
+}
+
 /// A JDK (`JAVA_HOME`) and Maven on the search path, else `None` (the test is skipped).
 fn tools() -> Option<(PathBuf, PathBuf)> {
     let home = std::env::var_os("JAVA_HOME").map(PathBuf::from).filter(|h| h.join("bin").is_dir())?;
@@ -336,6 +402,29 @@ fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
     assert!(!f.root.join("app/target/app-1.jar").exists());
     assert!(f.steps().iter().all(|step| step.starts_with("javac")), "the prepared model was reused");
     assert!(matches!(go(&[]), Built::Unsupported(reason) if reason.contains(goal)));
+}
+
+#[test]
+fn builds_a_maven_reactor_with_inherited_javac_launcher_options() {
+    let pom = ROOT_POM.replace(
+        "<parameters>true</parameters>",
+        "<compilerArgs><arg>-Xlint:unchecked</arg><arg>-Xlint:deprecation</arg>\
+         <arg>-J-Duser.language=en_us</arg><arg>-parameters</arg></compilerArgs>",
+    );
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &pom),
+        ("lib/src/main/java/l/L.java", "package l; public class L {}"),
+        ("app/src/main/java/a/A.java", "package a; public class A { public void compile(l.L dependency) {} }"),
+    ]) else {
+        return;
+    };
+
+    let build = f.build(Target::Project);
+    assert_eq!(build.failure, None, "{:?}", build.messages);
+    assert!(f.out("t.lib/classes/l/L.class").is_file());
+    let class = fs::read(f.out("t.app/classes/a/A.class")).unwrap();
+    let attribute = b"MethodParameters";
+    assert!(class.windows(attribute.len()).any(|bytes| bytes == attribute), "javac should keep -parameters");
 }
 
 #[test]
@@ -618,6 +707,38 @@ fn an_api_change_from_a_failed_build_still_reaches_other_modules() {
 }
 
 #[test]
+fn reads_the_compile_time_constants_of_a_class_file() {
+    let Some((home, _)) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "p/Api.java",
+        "package p;\npublic interface Api {\n  String BASE = \"/manage/api\";\n  String V1 = BASE + \"/1\";\n  int PORT = 8080; long BIG = 1L << 40; boolean ON = true; char SEP = '/'; double RATIO = 0.5;\n  java.util.List<String> NOT_CONSTANT = java.util.List.of();\n}\n",
+    );
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .args(["-d", "out", "p/Api.java"])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let constants = classfile::constant_fields(&fs::read(tmp.path().join("out/p/Api.class")).unwrap()).unwrap();
+    use classfile::ConstantValue as V;
+    assert_eq!(
+        constants,
+        [
+            ("BASE".to_owned(), V::String("/manage/api".into())),
+            ("V1".to_owned(), V::String("/manage/api/1".into())),
+            ("PORT".to_owned(), V::Integer(8080)),
+            ("BIG".to_owned(), V::Integer(1 << 40)),
+            ("ON".to_owned(), V::Boolean(true)),
+            ("SEP".to_owned(), V::Char('/')),
+            ("RATIO".to_owned(), V::Float(0.5)),
+        ]
+    );
+    assert_eq!(classfile::constant_fields(b"not a class"), None);
+}
+
+#[test]
 fn reads_what_a_class_file_declares() {
     let Some((home, _)) = tools() else { return };
     let tmp = tempfile::tempdir().unwrap();
@@ -726,6 +847,45 @@ fn javac_options_follow_the_compiler_configuration() {
 }
 
 #[test]
+fn javac_options_keep_class_path_processors_running_on_jdk_23() {
+    let set = |release: Option<&str>, proc: Option<&str>, processor_path: Option<Vec<PathBuf>>| SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig {
+            release: release.map(str::to_owned),
+            proc: proc.map(str::to_owned),
+            processor_path,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let proc = |set: &SourceSet, jdk: Option<u32>| {
+        javac_options(set, &[], Path::new("/gen"), jdk)
+            .into_iter()
+            .filter(|a| a.starts_with("-proc:"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(proc(&set(Some("8"), None, None), Some(25)), ["-proc:full"]);
+    assert_eq!(proc(&set(Some("17"), None, None), Some(23)), ["-proc:full"]);
+    assert_eq!(proc(&set(Some("23"), None, None), Some(23)), ["-proc:full"]);
+    assert_eq!(proc(&set(Some("23"), None, None), Some(25)), ["-proc:full"]);
+    // The usual Java 8 POM sets only `maven.compiler.source` / `target`.
+    let source_only = SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig { source: Some("1.8".into()), target: Some("1.8".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    assert_eq!(proc(&source_only, Some(25)), ["-proc:full"]);
+    assert!(proc(&set(Some("8"), None, None), Some(21)).is_empty());
+    assert!(proc(&set(Some("8"), None, None), None).is_empty());
+    assert_eq!(proc(&set(None, None, None), Some(25)), ["-proc:full"]);
+    // The project's choice, and Gradle's processor path (empty: Gradle runs no processors).
+    assert_eq!(proc(&set(Some("8"), Some("none"), None), Some(25)), ["-proc:none"]);
+    assert_eq!(proc(&set(Some("23"), Some("only"), None), Some(25)), ["-proc:only"]);
+    assert!(proc(&set(Some("8"), None, Some(Vec::new())), Some(25)).is_empty());
+    assert_eq!(proc(&set(Some("23"), None, Some(vec![PathBuf::from("/p.jar")])), Some(25)), ["-proc:full"]);
+}
+
+#[test]
 fn javac_options_always_keep_debug_info() {
     // `<debug>false</debug>` makes Maven pass `-g:none`; the IDE's build still emits the line
     // numbers and variables the debugger needs (#7786).
@@ -745,6 +905,40 @@ fn javac_options_always_keep_debug_info() {
     let debug: Vec<_> = args.iter().filter(|a| a.starts_with("-g")).collect();
     assert_eq!(debug, ["-g"], "{args:?}");
     assert!(args.iter().any(|a| a == "-Xlint:all") && args.iter().any(|a| a == "-Xlint:none"), "{args:?}");
+}
+
+#[test]
+fn javac_options_drop_launcher_only_options() {
+    // `-J...` is a launcher option: `javac`'s executable consumes it before the compiler sees
+    // the option, and in process it is an invalid flag that fails the build (#9560). Maven
+    // drops it too when it doesn't fork, which is why `mvn compile` accepts such a POM.
+    let set = |compiler: CompilerConfig| SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(compiler),
+        ..Default::default()
+    };
+    let plain = CompilerConfig {
+        release: Some("17".into()),
+        parameters: Some(true),
+        compiler_args: vec!["-Xlint:unchecked".into(), "-Xlint:processing".into(), "-parameters".into()],
+        compiler_argument: Some("-Xlint:none -Xlint:deprecation".into()),
+        compiler_arguments: [("Xlint:all".to_owned(), Some("v".to_owned()))].into(),
+        ..Default::default()
+    };
+    let mut launcher = plain.clone();
+    launcher.compiler_args.insert(2, "-J-Duser.language=en_us".into());
+    launcher.compiler_args.push("-J-Xmx2g".into());
+    launcher.compiler_argument = Some("-J-Duser.language=en_us -Xlint:none -J-Xmx2g -Xlint:deprecation".into());
+    launcher.compiler_arguments.insert("J-Duser.language=en_us".to_owned(), None);
+
+    let options = javac_options(&set(launcher), &[], Path::new("/gen"), Some(21));
+    let plain_options = javac_options(&set(plain), &[], Path::new("/gen"), Some(21));
+    assert!(!options.iter().any(|a| a.starts_with("-J")), "{options:?}");
+    // Only the launcher options go: the other arguments, and their order, stay as Maven passes them.
+    for kept in ["-Xlint:unchecked", "-Xlint:processing", "-parameters", "-Xlint:all", "v", "-Xlint:none"] {
+        assert!(plain_options.iter().any(|a| a == kept), "{kept} in {plain_options:?}");
+    }
+    assert_eq!(options, plain_options);
 }
 
 #[test]
@@ -1280,6 +1474,59 @@ fn a_processor_that_merges_its_previous_metadata_keeps_the_build_incremental() {
     assert_eq!(fs::read_to_string(&metadata).unwrap(), "p.A\np.B\n");
 }
 
+fn assert_read_only_processor_output_is_not_tracked(resource: &str, contents: Option<&str>) {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    let must_exist = contents.is_some();
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    try {{ processingEnv.getFiler().getResource(StandardLocation.CLASS_OUTPUT, \"\", \"{resource}\").getCharContent(false); }} catch (Exception ex) {{ if ({must_exist}) throw new IllegalStateException(ex); }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let pom = app_pom_with_processor(&dir);
+    let mut files = vec![
+        ("app/pom.xml", pom.as_str()),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ];
+    let resource_source = format!("app/src/main/resources/{resource}");
+    if let Some(contents) = contents {
+        files.push((&resource_source, contents));
+    }
+    let Some(f) = Fixture::new(&files) else { return };
+    let output = f.out(&format!("t.app/classes/{resource}"));
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&output).ok().as_deref(), contents);
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"]);
+
+    if let Some(contents) = contents {
+        f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() { missing(); } }\n");
+        let output_of_failure = f.launch(false);
+        assert!(output_of_failure.failure.is_some(), "{:?}", output_of_failure.messages);
+        assert_eq!(fs::read_to_string(&output).unwrap(), contents);
+    }
+}
+
+#[test]
+fn a_processors_read_of_an_output_it_never_writes_keeps_the_build_incremental() {
+    let resource = "META-INF/services/p.Api";
+    assert_read_only_processor_output_is_not_tracked(resource, None);
+    assert_read_only_processor_output_is_not_tracked(resource, Some("p.A\n"));
+}
+
+#[test]
+fn the_additional_spring_configuration_metadata_keeps_the_build_incremental() {
+    assert_read_only_processor_output_is_not_tracked(
+        "META-INF/additional-spring-configuration-metadata.json",
+        Some("{\"properties\": []}\n"),
+    );
+}
+
 #[test]
 fn a_generated_source_follows_the_source_it_was_generated_from() {
     generated_source_follows_its_origin(&[]);
@@ -1290,6 +1537,43 @@ fn a_generated_source_follows_the_source_it_was_generated_from() {
 #[test]
 fn a_generated_source_follows_its_origin_through_the_servers_processor_wrapper() {
     generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
+}
+
+/// Lombok before 1.18.2 casts its environment to javac's own and otherwise generates nothing,
+/// so the server's wrapper must leave it alone (#3971).
+#[test]
+fn the_servers_processor_wrapper_leaves_lombok_unwrapped() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap());
+    write(
+        tmp.path(),
+        "processor/lombok/P.java",
+        &format!(
+            "{}@SupportedAnnotationTypes(\"*\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    if (!processingEnv.getClass().getName().endsWith(\".JavacProcessingEnvironment\")) processingEnv.getMessager().printMessage(javax.tools.Diagnostic.Kind.ERROR, \"wrapped: \" + processingEnv.getClass().getName());\n    return false;\n  }}\n}}\n",
+            PROCESSOR_IMPORTS.replace("package proc;", "package lombok;")
+        ),
+    );
+    let dir = tmp.path().join("processor-classes");
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .arg("-d")
+        .arg(&dir)
+        .arg(tmp.path().join("processor/lombok/P.java"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let pom = app_pom_with_processor(&dir).replace("proc.P", "lombok.P");
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("app/src/main/java/p/A.java", "package p;\npublic class A {}\n"),
+        (".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n"),
+    ]) else {
+        return;
+    };
+    f.steps_of_launch();
+    assert!(f.out("t.app/classes/p/A.class").is_file(), "{}", f.build_states());
 }
 
 fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {

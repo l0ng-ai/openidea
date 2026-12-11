@@ -2,7 +2,7 @@ name: Plugin index
 
 # Refreshes the community plugins in the latest release's plugins-index.json
 # (what released apps read) from the registry, l0ng-ai/openidea-plugins. The
-# official plugins, their key and revocations stay as the release wrote them.
+# openidea publisher's key and revocations stay as the release wrote them.
 on:
   schedule:
     - cron: "17 * * * *"

@@ -72,7 +72,7 @@ import {
   detailsKey,
   connectedTargets,
   createDatabase,
-  dropDatabase,
+  dropDatabases,
   renameDatabase,
   loadDetails,
   loadGrants,
@@ -395,7 +395,9 @@ function CreateDialog({ id, what }: { id: string; what: "database" | "schema" })
 /** PostgreSQL 13 added `drop database … with (force)`. */
 const PG_FORCE_DROP = 130000;
 
-function DropDatabaseDialog({ id, database }: { id: string; database: string }) {
+function DropDatabaseDialog({ id, databases }: { id: string; databases: string[] }) {
+  const [completed, setCompleted] = useState(0);
+  const running = useRef(false);
   const driver = driverOf(id);
   const [force, setForce] = useState(false);
   const [version, setVersion] = useState<number | null>(null);
@@ -411,38 +413,56 @@ function DropDatabaseDialog({ id, database }: { id: string; database: string }) 
     };
   }, [id, driver]);
   const canForce = driver === "sqlServer" || (version ?? 0) >= PG_FORCE_DROP;
-  const sql = dropDatabaseSql(driver, database, force && canForce);
+  const pending = databases.slice(completed);
+  const count = pending.length;
+  const plan = pending.map((database) => ({ database, sql: dropDatabaseSql(driver, database, force && canForce) }));
+  const sql = plan.map((item) => item.sql).join("\n");
   const submit = async () => {
+    if (running.current) return;
+    running.current = true;
     setBusy(true);
-    if (await dropDatabase(id, database, sql)) closeDialog();
-    else setBusy(false);
+    const dialog = useDatabase.getState().dialog;
+    try {
+      const dropped = await dropDatabases(id, plan);
+      if (useDatabase.getState().dialog !== dialog) return;
+      if (dropped === plan.length) closeDialog();
+      else setCompleted(completed + dropped);
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
+  const cancel = () => {
+    if (!running.current) closeDialog();
   };
   return (
     <Dialog
       open
-      onClose={closeDialog}
+      onClose={cancel}
       title="Confirm Drop"
       width={520}
       buttons={[
-        { label: "Cancel", role: "cancel" },
+        { label: "Cancel", role: "cancel", disabled: busy },
         { label: "OK", role: "default", disabled: busy, onClick: () => void submit() },
       ]}
     >
       <div className={styles.dialogBody}>
         <div className={styles.dialogLead}>
-          {tx`Drop database`} <strong>{database}</strong>
+          {count === 1 ? tx`Drop database` : tx`Drop ${count} databases:`} <strong>{pending.join(", ")}</strong>
           {tx`? This cannot be undone.`}
         </div>
         <span className={styles.formHint}>
-          <T>The IDE closes its own connections to the database first.</T>
+          {count === 1
+            ? tx`The IDE closes its own connections to the database first.`
+            : tx`The IDE closes its own connections to each database first.`}
         </span>
         <Checkbox
           checked={force && canForce}
           onChange={setForce}
-          disabled={!canForce}
+          disabled={busy || !canForce}
           label="Close the sessions of other clients"
         />
-        <SqlPreview sql={sql} />
+        <SqlPreview key={sql} sql={sql} />
       </div>
     </Dialog>
   );
@@ -1575,7 +1595,13 @@ export function ObjectDialogs() {
     case "createSchema":
       return <CreateDialog id={dialog.id} what="schema" />;
     case "dropDatabase":
-      return <DropDatabaseDialog id={dialog.id} database={dialog.database} />;
+      return (
+        <DropDatabaseDialog
+          key={JSON.stringify([dialog.id, dialog.databases])}
+          id={dialog.id}
+          databases={dialog.databases}
+        />
+      );
     case "modifyTable":
       return (
         <ModifyTableDialog

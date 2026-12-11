@@ -86,6 +86,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("qwen", "Qwen Code", Driver::Acp, &["qwen", "--experimental-acp"], "Run `qwen` in a terminal and sign in."),
     ("qoder", "Qoder", Driver::Acp, &["qodercli", "--acp"], "Run `qodercli login` in a terminal."),
     ("qodercn", "Qoder CN", Driver::Acp, &["qoderclicn", "--acp"], "Run `qoderclicn login` in a terminal."),
+    ("codebuddy", "CodeBuddy Code", Driver::Acp, &["codebuddy", "--acp"], "Run `codebuddy` in a terminal and sign in."),
     ("kimi", "Kimi CLI", Driver::Acp, &["kimi", "acp"], "Run `kimi` in a terminal and sign in."),
     ("goose", "Goose", Driver::Acp, &["goose", "acp"], "Run `goose configure` in a terminal."),
     ("auggie", "Auggie", Driver::Acp, &["auggie", "--acp"], "Run `auggie login` in a terminal."),
@@ -94,6 +95,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("omp", "OMP", Driver::Acp, &["omp", "acp"], "Run `omp` in a terminal and sign in."),
     ("hermes", "Hermes Agent", Driver::Acp, &["hermes", "acp"], "Run `hermes model` in a terminal."),
     ("antigravity-acp", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy acp --login` in a terminal."),
+    ("jcode", "Jcode", Driver::Acp, &["jcode", "acp"], "Run `jcode login` in a terminal."),
 ];
 
 fn builtins() -> Vec<ProviderSpec> {
@@ -214,9 +216,28 @@ impl ProviderSpec {
         self
     }
 
+    pub(crate) fn prepare_node(mut self, cwd: &Path) -> IdeResult<Self> {
+        let mut program = PathBuf::from(&self.command);
+        crate::node_runtime::prepare(&self.name, &mut program, &mut self.args, &mut self.env, cwd)?;
+        if program != Path::new(&self.command) {
+            self.command = program.to_string_lossy().into_owned();
+        }
+        Ok(self)
+    }
+
     /// Resolves the executable, arguments, and environment to run this agent's interactive
     /// sign-in flow directly in an IDE PTY without shell quoting.
-    pub(crate) fn login_launch(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> Option<LoginLaunch> {
+    pub(crate) fn login_launch(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> IdeResult<LoginLaunch> {
+        let mut launch = self.resolve_login(cwd, terminal_auth_args).ok_or_else(|| {
+            IdeError::unavailable(format!("{} cannot be signed in directly from OpenIDEA", self.name))
+        })?;
+        let mut env = launch.env.into_iter().collect();
+        crate::node_runtime::prepare(&self.name, &mut launch.program, &mut launch.args, &mut env, cwd)?;
+        launch.env = env.into_iter().collect();
+        Ok(launch)
+    }
+
+    fn resolve_login(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> Option<LoginLaunch> {
         let search = ide_core::tool_path::search_path();
         let resolve_exe = |cmd: &str, env: &[(String, String)]| -> Option<PathBuf> {
             let spawned = ide_jsonrpc::resolve_spawn_program(cmd, env);
@@ -267,7 +288,7 @@ impl ProviderSpec {
     }
 
     pub(crate) fn can_sign_in(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> bool {
-        self.login_launch(cwd, terminal_auth_args).is_some()
+        self.resolve_login(cwd, terminal_auth_args).is_some()
     }
 }
 
@@ -618,7 +639,7 @@ fn registry_uses_separate_binary(id: &str) -> bool {
     id == "antigravity-acp"
 }
 
-fn uses_package_runner(command: &str) -> bool {
+pub(crate) fn uses_package_runner(command: &str) -> bool {
     matches!(command, "npx" | "bunx" | "uvx")
 }
 
@@ -626,8 +647,19 @@ fn allows_additional_args(builtin: &ProviderSpec, driver: Driver) -> bool {
     builtin.driver == Driver::Acp && driver == Driver::Acp && !uses_package_runner(&builtin.command)
 }
 
-/// Public launch metadata, keeping the built-in defaults separate from agent-file overrides.
+/// [`describe_with_login`] without a project or terminal sign-in arguments.
+#[cfg(test)]
 pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
+    describe_with_login(spec, Path::new("."), None)
+}
+
+/// Public launch metadata, keeping the built-in defaults separate from agent-file overrides;
+/// whether it can sign in is resolved for `cwd` and the terminal sign-in arguments.
+pub(crate) fn describe_with_login(
+    spec: &ProviderSpec,
+    cwd: &Path,
+    terminal_auth_args: Option<&[String]>,
+) -> AgentProvider {
     let builtin = builtin_spec(&spec.id);
     let reason = if matches!(spec.source, AgentSource::Registry { .. }) {
         Some(AgentCommandReadOnlyReason::Registry)
@@ -660,7 +692,7 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
         command_read_only_reason: reason,
         installed: installed_with_env(spec.executable(), &spec.env),
         cli_install_command: None,
-        can_sign_in: spec.can_sign_in(Path::new("."), None),
+        can_sign_in: spec.can_sign_in(cwd, terminal_auth_args),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
         base: spec.base.clone(),
         can_duplicate: builtin.is_some(),
@@ -1253,6 +1285,39 @@ fn is_executable(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn node_agent_login_reports_an_unsatisfied_engine_before_starting() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("bin");
+        let package = temp.path().join("lib/node_modules/@qoder-ai/qodercli");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@qoder-ai/qodercli","bin":{"qodercli":"cli.js"},"engines":{"node":">=999999"}}"#,
+        )
+        .unwrap();
+        let entry = package.join("cli.js");
+        std::fs::write(&entry, "#!/usr/bin/env node\n").unwrap();
+        symlink(&entry, bin.join("qodercli")).unwrap();
+        std::fs::write(bin.join("node"), "#!/bin/sh\necho v16.20.2\n").unwrap();
+        for executable in [entry, bin.join("node")] {
+            std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            temp.path().join("qoder.toml"),
+            format!("name = 'Qoder'\ncommand = 'qodercli'\n[env]\nPATH = {:?}\n", bin.to_str().unwrap()),
+        )
+        .unwrap();
+
+        let error = crate::login_launch_without_project(Some(temp.path()), None, temp.path(), "qoder").unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
+        assert!(error.message.contains("Qoder needs Node.js >=999999, found 16.20.2 on PATH"), "{error}");
+    }
     use serde_json::json;
 
     #[test]
@@ -1303,7 +1368,7 @@ mod tests {
         assert_eq!(reg.source, AgentSource::Registry { version: "1.5.2".into(), update: None });
         assert_eq!(reg.login_hint, "Sign in with the agent's own command line first.");
         assert_eq!(describe(&reg).login_hint.as_deref(), Some("Sign in with the agent's own command line first."));
-        assert!(reg.login_launch(dir.path(), None).is_none());
+        assert!(reg.login_launch(dir.path(), None).is_err());
         let terminal_launch = reg.login_launch(dir.path(), Some(&["--login".into()])).unwrap();
         assert_eq!(terminal_launch.program, bin);
         assert_eq!(terminal_launch.args, ["--login"]);
@@ -2174,6 +2239,24 @@ github.com
         assert_eq!(launch.program, bin);
         assert!(launch.args.is_empty());
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn describe_with_login_uses_terminal_auth_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("mine");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut input = custom_input("mine");
+        input.command = bin.to_string_lossy().into_owned();
+        input.args = Vec::new();
+        save_custom(dir.path(), None, &input).unwrap();
+        let spec = spec_of(dir.path(), "mine").unwrap();
+        assert!(!describe(&spec).can_sign_in);
+        assert!(describe_with_login(&spec, dir.path(), Some(&["login".to_owned()])).can_sign_in);
     }
 
     #[test]

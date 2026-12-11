@@ -119,8 +119,12 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg-island);
+  background-color: var(--bg-island);
   border-radius: var(--island-radius);
+}
+.anchor {
+  composes: surface from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-island);
 }
 
 /*
@@ -535,6 +539,10 @@
 .headerActions:has([aria-expanded="true"]) {
   opacity: 1;
 }
+/* No hover on a touch screen: the header actions stay visible. */
+:global(:root[data-touch]) .headerActions {
+  opacity: 1;
+}
 .body {
   flex: 1;
   display: flex;
@@ -585,11 +593,22 @@
 
 /* Settings › Appearance › "Different tool window background". */
 :global(:root[data-tool-window-bg="different"]) .anchor {
-  background: var(--bg-elev);
+  --background-image-surface: var(--bg-elev);
+  background-color: var(--background-image-surface);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .stripeButton {
     transition: none;
   }
+}
+
+.surface {
+  display: contents;
+}
+.detached {
+  display: flex;
+  height: 100vh;
+  min-width: 0;
+  background: var(--bg-island);
 }

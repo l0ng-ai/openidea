@@ -5,7 +5,7 @@ import { useProject } from "@/platform/project";
 import { HomeEditor } from "./HomeEditor";
 import { SessionEditor } from "./SessionEditor";
 import { emptyDraft, type ComposerDraft } from "./composerModel";
-import { setCaret, textOf, typeIn } from "./composerTesting";
+import { textOf, typeIn } from "./composerTesting";
 import { HOME_KEY, SESSION_KIND, sessionKey } from "./model";
 import {
   HOME,
@@ -44,6 +44,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentPrompt: backend.prompt,
     agentUnqueue: backend.unqueue,
     agentSendQueuedNow: backend.sendQueued,
+    fsProbe: async () => ({ status: "ok", data: null }),
     agentSubscribe: async () => ({ status: "ok", data: [] }),
     agentProviders: async () => ({ status: "ok", data: [provider] }),
     agentRefreshModels: async (id: string) => ({
@@ -180,6 +181,8 @@ describe.each(paths)("$name acknowledgement", (path) => {
     return { ...response, pending };
   }
   const success = () => ok(path.key === HOME ? task("created") : null);
+  // A session send clears its composer at once; a new task clears Home once it's created.
+  const clearsAtOnce = path.key !== HOME;
 
   it.each([
     { name: "text", draft: { ...emptyDraft(), text: "hello" } },
@@ -190,7 +193,7 @@ describe.each(paths)("$name acknowledgement", (path) => {
     updateComposer(path.key, draft);
     const response = begin();
     expect(path.mock).toHaveBeenCalledTimes(1);
-    expect(composerDraft(path.key)).toEqual(draft);
+    expect(composerDraft(path.key)).toEqual(clearsAtOnce ? emptyDraft() : draft);
     response.resolve(success());
     await response.pending;
     expect(composerDraft(path.key)).toEqual(emptyDraft());
@@ -247,7 +250,14 @@ describe.each(paths)("$name acknowledgement", (path) => {
     const rejected = expect(response.pending).rejects.toThrow("send failed");
     response.resolve({ status: "error", error: { kind: "internal", message: "send failed" } });
     await rejected;
-    expect(composerDraft(path.key)).toEqual(next);
+    if (!clearsAtOnce) expect(composerDraft(path.key)).toEqual(next);
+    else if (!edited) expect(composerDraft(path.key)).toEqual(mixed());
+    else
+      expect(composerDraft(path.key)).toMatchObject({
+        text: `${mixed().text}\nunsent changes`,
+        files: mixed().files,
+        images: [image("sent.png"), image("new.png")],
+      });
   });
 
   it.each([false, true])("keeps current content after a transport error (edited=%s)", async (edited) => {
@@ -258,7 +268,13 @@ describe.each(paths)("$name acknowledgement", (path) => {
     const rejected = expect(response.pending).rejects.toThrow("connection lost");
     response.reject(new Error("connection lost"));
     await rejected;
-    expect(composerDraft(path.key)).toEqual(next);
+    if (!clearsAtOnce) expect(composerDraft(path.key)).toEqual(next);
+    else
+      expect(composerDraft(path.key)).toMatchObject({
+        text: mixed().text,
+        files: edited ? [file("sent.ts"), file("new.ts")] : mixed().files,
+        images: mixed().images,
+      });
   });
 
   it("clears only the submitted composer and keeps the last edited destination", async () => {
@@ -333,7 +349,7 @@ describe.each(paths)("$name acknowledgement", (path) => {
     if (order === "old first") {
       first.resolve(success());
       await first.pending;
-      expect(composerDraft(path.key).text).toBe("second");
+      expect(composerDraft(path.key).text).toBe(clearsAtOnce ? "" : "second");
       second.resolve(success());
       await second.pending;
     } else {
@@ -382,6 +398,19 @@ describe("queued message actions", () => {
     return within(screen.getByLabelText("Queued messages"));
   }
 
+  it("labels an attachment-only message as queued", () => {
+    const queued = {
+      id: "image-only",
+      prompt: { text: "[Image #1]", files: [], images: [{ ...image("queued.png"), inlineNumber: 1 }] },
+    };
+    useAgents.setState({ tasks: new Map([["A", { ...task("A"), status: "running", queue: [queued] }]]) });
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+    const queue = within(screen.getByLabelText("Queued messages"));
+    expect(queue.getByText("Queued")).toBeInTheDocument();
+    expect(queue.queryByText("[Image #1]")).not.toBeInTheDocument();
+    expect(queue.getByRole("button", { name: "Edit" })).toBeEnabled();
+  });
+
   it("locks only the pending row and leaves the draft alone when another turn takes it", async () => {
     const response = deferred();
     backend.unqueue.mockReturnValue(response.promise);
@@ -424,34 +453,40 @@ describe("queued message actions", () => {
   });
 
   it("restores a preserved draft after sending an edited queued message and supports Alt+Up", async () => {
-    const withFiles = {
+    const withAttachments = {
       id: "second",
-      prompt: { text: "second queued", files: ["/project-a/a.ts"], images: [] },
+      prompt: {
+        text: "[Image #1] @a.ts:2-4 second queued @teammate",
+        files: ["/project-a/a.ts"],
+        images: [{ ...image("queued.png"), inlineNumber: 1 }],
+      },
     };
     useAgents.setState({
-      tasks: new Map([["A", { ...task("A"), queue: [item("first"), withFiles] }]]),
+      tasks: new Map([["A", { ...task("A"), queue: [item("first"), withAttachments] }]]),
     });
     updateComposer("A", { text: "in progress draft" });
     render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
 
-    expect(screen.getByLabelText("1 attachment")).toBeInTheDocument();
-    backend.unqueue.mockResolvedValueOnce(ok(withFiles));
-    backend.prompt.mockResolvedValueOnce(ok(null));
     const queue = within(screen.getByLabelText("Queued messages"));
+    expect(queue.getByText("second queued @teammate")).toHaveAttribute("title", "second queued @teammate");
+    expect(queue.queryByLabelText("2 attachments")).not.toBeInTheDocument();
+    backend.unqueue.mockResolvedValueOnce(ok(withAttachments));
+    backend.prompt.mockResolvedValueOnce(ok(null));
     fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[1]!);
-    await waitFor(() => expect(composerDraft("A").text).toBe("second queued"));
+    await waitFor(() => expect(composerDraft("A").text).toBe(withAttachments.prompt.text));
 
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(composerDraft("A").text).toBe("in progress draft"));
+    expect(backend.prompt).toHaveBeenLastCalledWith("A", withAttachments.prompt, false);
 
     // Alt+Up at the start of an empty composer edits the most recently queued item.
     act(() => updateComposer("A", emptyDraft()));
-    backend.unqueue.mockResolvedValueOnce(ok(withFiles));
+    backend.unqueue.mockResolvedValueOnce(ok(withAttachments));
     const box = screen.getByRole("textbox", { name: "Message" });
     fireEvent.keyDown(box, { key: "ArrowUp", altKey: true });
     await waitFor(() => expect(backend.unqueue).toHaveBeenCalledTimes(2));
     expect(backend.unqueue).toHaveBeenLastCalledWith("A", "second");
-    await waitFor(() => expect(composerDraft("A").text).toBe("second queued"));
+    await waitFor(() => expect(composerDraft("A").text).toBe(withAttachments.prompt.text));
   });
 
   it("re-queues a prior edited item when opening a second queued item and avoids executing on idle cancel", async () => {
@@ -497,7 +532,7 @@ describe("composer UI during submission", () => {
     response.reject(new Error("Send failed"));
     await expect(result).rejects.toThrow("Send failed");
     expect(useAgents.getState().pendingPrompts.has("A")).toBe(false);
-    expect(composerDraft("A").text).toBe("Newer draft");
+    expect(composerDraft("A").text).toBe("  submitted prompt  \nNewer draft");
   });
 
   it("shows a queued send only in the queue, even if the idle status was stale", async () => {
@@ -552,16 +587,25 @@ describe("composer UI during submission", () => {
     expect(screen.getByTitle("Codex")).toHaveTextContent("Codex");
   });
 
-  it("clears an unchanged session draft after only moving the caret", async () => {
+  it("clears the session composer as soon as Send is pressed", async () => {
     const response = deferred();
     backend.prompt.mockReturnValue(response.promise);
     render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
     const box = screen.getByRole("textbox", { name: "Message" });
     typeIn(box, "sent message");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    setCaret(box, 2);
+    expect(textOf(box)).toBe("");
     await act(async () => response.resolve(ok(null)));
     expect(textOf(box)).toBe("");
+  });
+
+  it("puts a session message back when the connection drops before Send is acknowledged", () => {
+    backend.prompt.mockReturnValue(new Promise(() => {}));
+    updateComposer("A", mixed());
+    void sendMessage("A", false);
+    expect(composerDraft("A")).toEqual(emptyDraft());
+    disconnect();
+    expect(composerDraft("A")).toEqual(mixed());
   });
 
   it("keeps the next Home draft when task creation succeeds and opens the created task", async () => {

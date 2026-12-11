@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.22.0";
+pub const ENGINE_VERSION: &str = "1.23.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -188,6 +188,8 @@ pub const EVENT_KINDS: &[&str] = &[
     "project-closed",
     "watched-files-changed",
     "project-tree-expanded",
+    "build-synced",
+    "java-classes-redefined",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -426,6 +428,9 @@ impl Manifest {
             if matches!(cap, Capability::BuildRead) {
                 self.needs_api(&format!("capability `{cap}`"), 10)?;
             }
+            if matches!(cap, Capability::BuildRun) {
+                self.needs_api(&format!("capability `{cap}`"), 23)?;
+            }
             if matches!(cap, Capability::ClipboardRead) {
                 self.needs_api(&format!("capability `{cap}`"), 11)?;
             }
@@ -487,6 +492,10 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))
+            {
+                self.needs_api(&format!("`{event}`"), 23)?;
             }
             if !seen.insert(event) {
                 return Err(format!("duplicate activation event {event}"));
@@ -550,6 +559,19 @@ impl Manifest {
             .filter(|(point, _)| self.contributes.contains_key(*point))
             .map(|(_, cap)| cap)
             .collect()
+    }
+
+    /// Declared capabilities and any additional ones from validated contributions,
+    /// with their optional status. Refusing a contribution's capability leaves
+    /// the rest of the plugin working.
+    pub fn capabilities_with_contributions<'a>(
+        &'a self,
+        derived: &'a [Capability],
+    ) -> impl Iterator<Item = (&'a Capability, bool)> {
+        self.capabilities
+            .all()
+            .map(|cap| (cap, self.capabilities.is_optional(cap)))
+            .chain(derived.iter().filter(|cap| !self.declares(cap)).map(|cap| (cap, true)))
     }
 
     /// The declarations of one extension point: `[[contributes.x]]` gives
@@ -1143,6 +1165,36 @@ mod net_ask_api_tests {
                 parsed.unwrap();
             } else {
                 assert!(parsed.unwrap_err().contains("new in plugin API 1.21"), "{engine}");
+            }
+        }
+    }
+
+    #[test]
+    fn build_synced_requires_api_1_23() {
+        for engine in ["^1.22", "^1.23"] {
+            let manifest = format!(
+                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:build-synced\"]\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.23" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.23"), "{engine}");
+            }
+        }
+    }
+
+    #[test]
+    fn java_classes_redefined_event_requires_api_1_23() {
+        for engine in ["^1.22", "^1.23"] {
+            let manifest = format!(
+                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:java-classes-redefined\"]\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.23" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.23"), "{engine}");
             }
         }
     }

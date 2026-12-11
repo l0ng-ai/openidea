@@ -16,6 +16,7 @@
 //! projects) and folders linked with `openidea-plugin link` (`links.json`).
 
 mod api;
+pub(crate) use api::net_runtime;
 mod auth;
 mod build_graph;
 pub mod commands;
@@ -453,7 +454,7 @@ pub struct PluginHost {
     /// language store's policy (plugin language servers and debug adapters).
     pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
     /// The last marketplace index read: trust root for signatures, revocations.
-    market: RwLock<Option<ide_extension::package::Index>>,
+    market: RwLock<Option<Arc<market::CachedMarketIndex>>>,
     /// The official publisher's keys the index is pinned to (none: as listed).
     official_keys: RwLock<Vec<String>>,
     /// `id@version` of the updates last announced.
@@ -541,7 +542,7 @@ impl PluginHost {
             registry.clone(),
         );
         let official_keys = market::built_in_official_keys();
-        let market = RwLock::new(Self::load_market_index(&plugins_dir, &official_keys));
+        let market = RwLock::new(Self::load_market_index(&plugins_dir, &official_keys).map(Arc::new));
         let host = Self {
             market,
             official_keys: RwLock::new(official_keys),
@@ -1094,13 +1095,10 @@ impl PluginHost {
             .and_then(|_| self.ledger.lock().get(&Subject::Installed(m.id.clone())).cloned())
             .filter(|g| g.confirmed);
         let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.has(c));
-        let mut capabilities: Vec<CapabilityInfo> =
-            m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), granted(c))).collect();
-        for extra in &set.capabilities {
-            if !m.declares(extra) {
-                capabilities.push(CapabilityInfo::new(extra, true, granted(extra)));
-            }
-        }
+        let mut capabilities: Vec<_> = m
+            .capabilities_with_contributions(&set.capabilities)
+            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
+            .collect();
         annotate_java_agent_vm_options(&mut capabilities, m);
         explain_capabilities(&mut capabilities, &pkg);
         capabilities.sort_by(|a, b| b.risk.cmp(&a.risk).then(a.id.cmp(&b.id)));
@@ -1162,7 +1160,7 @@ impl PluginHost {
             )));
         }
         let version = pkg.manifest.version.clone();
-        if let Some(r) = self.market.read().as_ref().and_then(|i| i.revocation(&id, &version)) {
+        if let Some(r) = self.market.read().as_ref().and_then(|cache| cache.index.revocation(&id, &version)) {
             return Err(IdeError::invalid(format!("{id} {version} was revoked: {}", r.reason)));
         }
         let mut files = set.files.clone();
@@ -3817,13 +3815,10 @@ impl PluginHost {
             )
         };
         let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.confirmed && g.has(c));
-        let mut capabilities: Vec<CapabilityInfo> =
-            m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), granted(c))).collect();
-        for extra in &declared_extra {
-            if !m.declares(extra) {
-                capabilities.push(CapabilityInfo::new(extra, true, granted(extra)));
-            }
-        }
+        let mut capabilities: Vec<_> = m
+            .capabilities_with_contributions(&declared_extra)
+            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
+            .collect();
         annotate_java_agent_vm_options(&mut capabilities, m);
         explain_capabilities(&mut capabilities, &p.pkg);
         // Hosts remembered through `net:ask` are grants of their own: listed

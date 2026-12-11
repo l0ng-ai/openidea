@@ -1,9 +1,8 @@
 import type { FileStatus } from "@/bindings";
-import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { rootOf, stripSlash } from "./model";
+import { addFilesTitle, rootOf, stripSlash, vcsNameOf } from "./model";
 import { runOp } from "./ops";
 import { refreshNow, useVcs, type VcsState } from "./store";
 
@@ -56,9 +55,8 @@ export function createUnityMetadataStaging() {
     }
     if (!files.length) return;
     staging = true;
-    void runOp(files.length === 1 ? tx("Add 1 file to Git") : tx`Add ${files.length} files to Git`, () =>
-      call(commands.vcsStage(files)),
-    ).finally(() => {
+    const title = addFilesTitle(files.length, vcsNameOf(files, vcs.roots, vcs.kinds));
+    void runOp(title, () => call(commands.vcsStage(files))).finally(() => {
       staging = false;
       drain();
     });

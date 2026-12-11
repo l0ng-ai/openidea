@@ -6,8 +6,9 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use specta::Type;
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The first `dotnet` command of a machine can take a while (first-run setup).
@@ -159,9 +160,101 @@ fn add_member(
     }
 }
 
+/// `secrets.json` of a `UserSecretsId`, where `dotnet user-secrets` and the configuration provider
+/// look for it: under `%APPDATA%` when that is set (Windows), else `$HOME`.
+fn user_secrets_path(id: &str, appdata: Option<PathBuf>, home: Option<PathBuf>) -> Result<PathBuf, String> {
+    // The id comes from a project file: it names one folder, never a path.
+    if matches!(id, "" | "." | "..") || id.contains(['/', '\\', '\0']) {
+        return Err(format!("'{id}' is not a valid UserSecretsId"));
+    }
+    let set = |dir: Option<PathBuf>| dir.filter(|d| !d.as_os_str().is_empty());
+    let root = match set(appdata) {
+        Some(dir) => dir.join("Microsoft").join("UserSecrets"),
+        None => set(home).ok_or("neither APPDATA nor HOME is set")?.join(".microsoft").join("usersecrets"),
+    };
+    Ok(root.join(id).join("secrets.json"))
+}
+
+/// Writes `{}` to a missing secrets file, readable by its owner only, as `dotnet user-secrets` does.
+fn create_secrets(path: &Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        Ok(mut file) => file.write_all(b"{}\n"),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The secrets file of a `UserSecretsId` on this machine, created when missing.
+pub fn user_secrets(id: &str) -> Result<PathBuf, String> {
+    let var = |name| ide_core::process::host_var_os(name).map(PathBuf::from);
+    let path = user_secrets_path(id, var("APPDATA"), var("HOME"))?;
+    create_secrets(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_secrets_live_under_appdata_on_windows_and_the_home_folder_elsewhere() {
+        let windows = user_secrets_path("my-id", Some("C:/Users/me/AppData/Roaming".into()), Some("C:/h".into()));
+        let expected = Path::new("C:/Users/me/AppData/Roaming/Microsoft/UserSecrets/my-id/secrets.json");
+        assert_eq!(windows.unwrap(), expected);
+        let unix = user_secrets_path("my-id", Some("".into()), Some("/home/me".into()));
+        assert_eq!(unix.unwrap(), Path::new("/home/me/.microsoft/usersecrets/my-id/secrets.json"));
+        assert!(user_secrets_path("my-id", None, None).is_err());
+        for id in ["", ".", "..", "../x", "a/b", "a\\b", "a\0"] {
+            assert!(user_secrets_path(id, None, Some("/home/me".into())).is_err(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn real_dotnet_user_secrets_writes_where_the_ide_looks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("App.csproj");
+        std::fs::write(
+            &project,
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework>\
+             <UserSecretsId>openidea-test</UserSecretsId></PropertyGroup></Project>",
+        )
+        .unwrap();
+        // The folder variable of this platform; `APPDATA` unset elsewhere.
+        let appdata = cfg!(windows).then(|| tmp.path().join("appdata"));
+        let mut command = std::process::Command::new("dotnet");
+        command.args(["user-secrets", "set", "Key", "value", "--project"]).arg(&project).current_dir(tmp.path());
+        command.env("HOME", tmp.path()).env("DOTNET_CLI_HOME", tmp.path()).env_remove("APPDATA");
+        if let Some(dir) = &appdata {
+            command.env("APPDATA", dir);
+        }
+        let Ok(output) = command.output() else {
+            assert!(std::env::var_os("CI").is_none(), "dotnet is required in CI");
+            return;
+        };
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        let path = user_secrets_path("openidea-test", appdata, Some(tmp.path().into())).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"value\""), "{path:?}");
+    }
+
+    #[test]
+    fn a_secrets_file_is_created_empty_and_an_existing_one_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("usersecrets/id/secrets.json");
+        create_secrets(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&path.metadata().unwrap().permissions()) & 0o777, 0o600);
+        std::fs::write(&path, "{\"Key\": \"value\"}").unwrap();
+        create_secrets(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"Key\": \"value\"}");
+    }
 
     #[test]
     fn pinning_keeps_everything_else_as_it_was() {

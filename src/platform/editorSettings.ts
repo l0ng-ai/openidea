@@ -196,6 +196,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
   autoImport: { addUnambiguous: false, optimizeOnTheFly: false, importsOnPaste: "ask" as "ask" | "always" | "never" },
   folding: {
     showOutline: true,
+    showBottomArrows: true,
     outlineVisibility: "hover" as "hover" | "always",
     fileHeader: true,
     imports: true,
@@ -265,6 +266,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     codeVision: true,
     codeVisionUsages: true,
     codeVisionAuthor: true,
+    codeVisionInheritors: true,
     codeVisionNoUsages: true,
     codeVisionUsagesPosition: "top" as "top" | "right",
     codeVisionAuthorPosition: "top" as "top" | "right",
@@ -417,7 +419,7 @@ export function powerSaveExtras(p: EditorExtras): EditorExtras {
     ...p,
     completion: { ...p.completion, autoPopup: false, parameterInfo: false, showDocumentation: false },
     codeEditing: { ...p.codeEditing, quickDocOnHover: false, highlightUsages: false },
-    inlay: { ...p.inlay, codeVisionUsages: false },
+    inlay: { ...p.inlay, codeVisionUsages: false, codeVisionInheritors: false },
     inlineCompletion: { ...p.inlineCompletion, enabled: false },
   };
 }

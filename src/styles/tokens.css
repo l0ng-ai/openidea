@@ -120,10 +120,11 @@ html[data-os="windows"] {
   --gutter-modified: #375fad;
   --gutter-added: #549159;
   --gutter-deleted: #868a91;
-  /* diff viewer change types (IDEA DIFF_MODIFIED / INSERTED / DELETED) */
+  /* diff viewer change types (IDEA DIFF_MODIFIED / INSERTED / DELETED) and merge conflicts (DIFF_CONFLICT) */
   --diff-modified: #385570;
   --diff-inserted: #294436;
   --diff-deleted: #484a4a;
+  --diff-conflict: #45302b;
   /* their error stripe marks (ERROR_STRIPE_COLOR of the same keys and DIFF_CONFLICT) */
   --diff-modified-stripe: #43698d;
   --diff-inserted-stripe: #447152;
@@ -254,6 +255,8 @@ html[data-os="windows"] {
   --fg-deprecated: #8c8f95;
   --bg-identifier-under-caret: #373b39;
   --bg-identifier-under-caret-write: #402f33;
+  --identifier-under-caret-stripe: #5b786a;
+  --identifier-under-caret-write-stripe: #ba6387;
   --fg-identifier-under-caret: inherit;
   --fg-identifier-under-caret-write: inherit;
   --fg-inlay: #868a91;
@@ -368,6 +371,8 @@ html[data-os="windows"] {
   --h-header: 40px;
   /* JBUI.CurrentTheme.ToolWindow.defaultHeaderHeight(): 41, no Islands override. */
   --h-toolwindow-header: 41px;
+  --w-toolwindow-toolbar: 32px;
+  --size-icon-button-small: 20px;
   --h-tabbar: 38px;
   --h-tab: 28px;
   --h-row: 24px;
@@ -514,6 +519,10 @@ html[data-os="windows"] {
   --bg-list-match: #ba9752;
   --fg-list-match: #191a1c;
   --bg-dialog: #191a1c;
+  /* AlertDialog.background uses the popup surface in Islands Dark. */
+  --bg-message-dialog: var(--bg-popup);
+  /* Button.default.startBackground and endBackground in Islands. */
+  --bg-message-dialog-primary: #3871e1;
   --bg-popup-inline: #26282c;
   --bg-popup-advertiser: #26282c;
   --bg-feedback-info: #233558;
@@ -660,6 +669,7 @@ html[data-os="windows"] {
   --diff-modified: #c2d8f2;
   --diff-inserted: #bee6be;
   --diff-deleted: #d6d6d6;
+  --diff-conflict: #ffd5cc;
   --diff-modified-stripe: #b6d2f2;
   --diff-inserted-stripe: #aadeaa;
   --diff-deleted-stripe: #c8c8c8;
@@ -774,6 +784,8 @@ html[data-os="windows"] {
   --fg-deprecated: #6c707e;
   --bg-identifier-under-caret: #edebfc;
   --bg-identifier-under-caret-write: #fce8f4;
+  --identifier-under-caret-stripe: #d0a1ff;
+  --identifier-under-caret-write-stripe: #f0a8d2;
   --fg-identifier-under-caret: inherit;
   --fg-identifier-under-caret-write: inherit;
   --fg-inlay: #73767c;
@@ -894,6 +906,8 @@ html[data-os="windows"] {
   --bg-list-match: #fee6b1;
   --fg-list-match: #000000;
   --bg-dialog: #f7f8f9;
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: #3871e1;
   --bg-popup-inline: #f7f8f9;
   --bg-popup-advertiser: #f7f8f9;
   --bg-feedback-info: #f7f8ff;
@@ -927,7 +941,7 @@ html[data-os="windows"] {
   --bg-selected: #1f3a73;
   --bg-selected-strong: #2a4b8f;
   --bg-current-line: #131418;
-  --bg-debug-line: #1b2c52;
+  --bg-debug-line: #002673;
   --bg-breakpoint-line: #3a1c1f;
   --bg-backdrop: #1a1b1e;
   --bg-input: #000000;
@@ -974,6 +988,7 @@ html[data-os="windows"] {
   --diff-modified: #000099;
   --diff-inserted: #00400f;
   --diff-deleted: #4d2e08;
+  --diff-conflict: #661300;
   --diff-modified-stripe: #1aabff;
   --diff-inserted-stripe: #009924;
   --diff-deleted-stripe: #a66a32;
@@ -1082,6 +1097,8 @@ html[data-os="windows"] {
   --fg-deprecated: #b6b8be;
   --bg-identifier-under-caret: #3f4a44;
   --bg-identifier-under-caret-write: #553840;
+  --identifier-under-caret-stripe: #6f9a85;
+  --identifier-under-caret-write-stripe: #d0779a;
   --fg-inlay: #ccced3;
   --bg-inlay: #33353b;
   --wave-error: #ff6b78;
@@ -1184,6 +1201,8 @@ html[data-os="windows"] {
   --bg-list-match: #e5bf5c;
   --fg-list-match: #000000;
   --bg-dialog: #0e0f11;
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: var(--bg-button-primary);
   --traffic-close: #ff5f57;
   --traffic-close-border: #e0443e;
   --traffic-close-pressed: #bf4942;
@@ -1224,6 +1243,8 @@ html[data-os="windows"] {
   --bg-control: var(--palette-bg);
   --bg-button: var(--palette-bg);
   --bg-dialog: var(--palette-bg);
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: var(--bg-button-primary);
   --bg-frame: var(--palette-panel);
   --bg-elev: var(--palette-panel);
   --bg-backdrop: var(--palette-panel);
@@ -1315,6 +1336,7 @@ html[data-os="windows"] {
   --diff-modified: color-mix(in srgb, var(--palette-blue) 30%, var(--palette-bg));
   --diff-inserted: color-mix(in srgb, var(--palette-green) 30%, var(--palette-bg));
   --diff-deleted: color-mix(in srgb, var(--palette-fg) 18%, var(--palette-bg));
+  --diff-conflict: color-mix(in srgb, var(--palette-red) 30%, var(--palette-bg));
   --diff-modified-stripe: color-mix(in srgb, var(--palette-blue) 50%, var(--palette-bg));
   --diff-inserted-stripe: color-mix(in srgb, var(--palette-green) 50%, var(--palette-bg));
   --diff-deleted-stripe: color-mix(in srgb, var(--palette-fg) 35%, var(--palette-bg));
@@ -1491,8 +1513,10 @@ html[data-os="windows"] {
   --terminal-ansi-bright-white: var(--ansi-bright-white);
 }
 
-/* Plugin themes can opt into stripe colours; otherwise their base tooltip tokens win. */
+/* Plugin themes can opt into message and stripe colours; otherwise their base tokens win. */
 :root[data-plugin-theme] {
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: var(--bg-button-primary);
   --bg-stripe-tooltip: var(--bg-tooltip);
   --fg-stripe-tooltip: var(--fg-tooltip);
   --border-stripe-tooltip: var(--border-tooltip);
@@ -1649,6 +1673,33 @@ html[data-os="windows"] {
   --radius-control: 3px;
   /* MainToolbar.Button.arc 12 → 8 and Button.ToolWindow.arc 12 → 8 (stripe buttons). */
   --radius-toolbar-button: 4px;
+}
+/*
+ * Touch screens (platform/formFactor): rows, fields, buttons and tabs sized for a
+ * finger, overriding compact mode. Rows grow by the same 12px `ui/density` adds.
+ */
+:root[data-touch] {
+  --h-titlebar: 48px;
+  --titlebar-tool-button: 40px;
+  --h-toolbar-widget: 40px;
+  --stripe-icon-button: 40px;
+  --h-header: 48px;
+  --h-tabbar: 48px;
+  --h-tab: 40px;
+  --h-row: 36px;
+  --h-list-row: 36px;
+  --h-statusbar: 36px;
+  --h-field: 40px;
+  --h-button: 40px;
+  --h-floating-toolbar-button: 36px;
+  --fs-chrome: var(--fs-ui);
+  --island-gap: 6px;
+  --island-radius: 10px;
+  --tree-inset: 6px;
+  --radius-control: 4px;
+  --radius-toolbar-button: 6px;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 /* Use contrast scrollbars. */
 :root[data-contrast-scrollbars] {

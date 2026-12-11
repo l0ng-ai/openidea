@@ -1,15 +1,22 @@
 /**
  * Model and settings controls shared by the New Task and session composers.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import type { AgentConfigOption } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
+import { providerIcon } from "./model";
 import { useTx } from "@/platform/i18n";
-import { Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
+import { Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
-import { useAgentSettings } from "./agentSettings";
-import { isContextOption, limitParts, mainOptions, meterTone, modelConfigOptions, modeIcon } from "./composerModel";
+import {
+  isContextOption,
+  isUncategorizedBooleanOption,
+  mainOptions,
+  modelConfigOptions,
+  modeIcon,
+} from "./composerModel";
 import { togglePinnedModel, useAgents } from "./store";
 import styles from "./Composer.module.css";
 
@@ -17,6 +24,8 @@ import styles from "./Composer.module.css";
 export function isLongModelList(option: AgentConfigOption): boolean {
   return option.values.length > 8 || option.values.some((v) => v.value.includes("/"));
 }
+
+const OPAQUE_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 export function configPickerOptions(
   option: AgentConfigOption,
@@ -33,12 +42,14 @@ export function configPickerOptions(
     if (seenValues.has(v.value)) return [];
     seenValues.add(v.value);
     const slash = v.value.indexOf("/");
-    const provider = slash >= 0 ? v.value.slice(0, slash) : "";
+    const prefix = slash >= 0 ? v.value.slice(0, slash) : "";
+    // A generated id (Qoder's `qoder-custom-<uuid>`) names no provider a user would recognise:
+    // its models are listed without a group, under their names.
+    const provider = OPAQUE_ID.test(prefix) ? "" : prefix;
     const path = slash >= 0 ? v.value.slice(slash + 1) : "";
     // Prefer the agent-reported display name (e.g. "opencode/Beam Free" → "Beam Free"); agents
     // that just echo the id keep the compact id tail. The raw id stays in the detail line.
-    const prefix = provider ? `${provider}/` : "";
-    const reported = v.name.startsWith(prefix) ? v.name.slice(prefix.length).trim() : v.name;
+    const reported = prefix && v.name.startsWith(`${prefix}/`) ? v.name.slice(prefix.length + 1).trim() : v.name;
     const label = path
       ? reported && reported !== path
         ? reported
@@ -110,10 +121,10 @@ function agentValueOption(v: AgentConfigOption["values"][number]): SelectOption 
   return { value: v.value, label: v.name, verbatim: true, detail: v.description ?? undefined, verbatimDetail: true };
 }
 
-/** The on and off values of a two-state permissions or fast option, or null when it has other values. */
+/** The on and off values for options presented as switches. */
 function switchValues(option: AgentConfigOption): { on: string; off: string } | null {
   const isFast = option.id === "fast" || (option.category === "model_config" && !isContextOption(option.id));
-  if (option.category !== "permissions" && !isFast) return null;
+  if (option.category !== "permissions" && !isFast && !isUncategorizedBooleanOption(option)) return null;
   const on = option.values.find((v) => /^(on|true)$/i.test(v.value))?.value;
   const off = option.values.find((v) => /^(off|false)$/i.test(v.value))?.value;
   return on && off ? { on, off } : null;
@@ -239,28 +250,17 @@ interface ModelRefresh {
   onRefresh: () => void;
 }
 
-export function ConfigPickers({
-  config,
-  values,
-  provider,
-  onChange,
-  modelRefresh,
-}: {
+interface ConfigPickerProps {
   config: readonly AgentConfigOption[];
   /** Chosen values that override `current`, by option id. */
   values?: Record<string, string>;
-  /** Provider id, used to surface its subscription usage limits inside the model popup. */
-  provider?: string;
   onChange: ChangeOption;
   modelRefresh?: ModelRefresh;
-}) {
-  const tx = useTx();
-  const [open, setOpen] = useState(false);
-  const [overflow, setOverflow] = useState<OverflowLayout>({ compactDetail: false, collapsedCount: 0 });
-  const anchor = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
+}
+
+function composerOptions(config: readonly AgentConfigOption[], draft = false) {
   const options = mainOptions(config);
-  if (modelRefresh?.draft && !options.some((o) => o.category === "model"))
+  if (draft && !options.some((o) => o.category === "model"))
     options.unshift({
       id: "model",
       name: "Model",
@@ -270,6 +270,157 @@ export function ConfigPickers({
       values: [],
       via: "option",
     });
+  return options;
+}
+
+/** On phones the composer presents its provider and settings together. */
+export function ComposerConfigPickers({
+  provider,
+  agentName,
+  agentPicker,
+  extraControls,
+  ...props
+}: ConfigPickerProps & {
+  provider?: string;
+  agentName: string;
+  agentPicker: (phone: boolean) => ReactNode;
+  extraControls?: (phone: boolean) => ReactNode;
+}) {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  if (!phone)
+    return (
+      <>
+        {agentPicker(false)}
+        {extraControls?.(false)}
+        <ConfigPickers key={provider} {...props} />
+      </>
+    );
+  return (
+    <PhoneConfigPickers
+      {...props}
+      provider={provider}
+      agentName={agentName}
+      agentPicker={agentPicker(true)}
+      extraControls={extraControls?.(true)}
+    />
+  );
+}
+
+function PhoneConfigPickers({
+  config,
+  values,
+  provider,
+  onChange,
+  modelRefresh,
+  agentName,
+  agentPicker,
+  extraControls,
+}: ConfigPickerProps & { provider?: string; agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
+  const tx = useTx();
+  const [page, setPage] = useState<"settings" | "access" | null>(null);
+  const options = composerOptions(config, modelRefresh?.draft).map((o) => ({
+    ...o,
+    current: values?.[o.id] ?? o.current,
+  }));
+  const model = options.find((o) => o.category === "model");
+  const name = (model && selected(model, model.current)?.name) || model?.current || agentName;
+  const access = options.find((o) => {
+    if (!o.current) return false;
+    if (o.category === "mode") return modeIcon(o.current) === "unlock";
+    return modeApprovalSwitch(o)?.on === o.current;
+  });
+  const accessName =
+    access && (modeApprovalSwitch(access)?.chipLabel ?? selected(access, access.current)?.name ?? access.name);
+  const close = () => setPage(null);
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.phoneModel}
+        title={tx("Agent settings")}
+        aria-label={`${tx("Agent settings")}: ${name}`}
+        aria-haspopup="dialog"
+        aria-expanded={page === "settings"}
+        onClick={() => setPage("settings")}
+      >
+        <Icon name={providerIcon(provider ?? "")} size={16} />
+        <span>{name}</span>
+        <Icon name="chevron-down" size={12} />
+      </button>
+      {access && (
+        <button
+          type="button"
+          className={styles.phoneAccess}
+          title={tx(access.name)}
+          aria-haspopup="dialog"
+          aria-expanded={page === "access"}
+          onClick={() => setPage("access")}
+        >
+          <Icon name="unlock" size={14} />
+          <span>{tx(accessName ?? access.name)}</span>
+        </button>
+      )}
+      <Dialog
+        open={page !== null}
+        onClose={close}
+        phoneBottomSheet
+        dismissOnBackdrop
+        title={page === "access" && access ? tx(access.name) : tx("Agent settings")}
+      >
+        {page === "access" && access ? (
+          <SelectListbox
+            value={access.current}
+            options={configPickerOptions(access)}
+            onChoose={(value) => {
+              onChange(access.id, value);
+              close();
+            }}
+          />
+        ) : (
+          <div className={styles.phoneSettings}>
+            <div className={styles.phoneRow}>
+              <span>{tx("Agent")}</span>
+              {agentPicker || <span>{agentName}</span>}
+            </div>
+            {options.map((o) => (
+              <div className={styles.phoneRow} key={o.id}>
+                <span>{tx(settingName(o))}</span>
+                {o === model ? (
+                  <ModelPicker
+                    model={o}
+                    modelValue={o.current}
+                    settings={[]}
+                    onChange={onChange}
+                    modelRefresh={modelRefresh}
+                  />
+                ) : (
+                  <Select
+                    variant="ghost"
+                    aria-label={tx(settingName(o))}
+                    value={o.current}
+                    placeholder={tx("Default")}
+                    options={configPickerOptions(o)}
+                    onChange={(value) => onChange(o.id, value)}
+                  />
+                )}
+              </div>
+            ))}
+            {!model && modelRefresh && <ModelRefreshFooter {...modelRefresh} />}
+            {extraControls}
+          </div>
+        )}
+      </Dialog>
+    </>
+  );
+}
+
+export function ConfigPickers({ config, values, onChange, modelRefresh }: ConfigPickerProps) {
+  const tx = useTx();
+  const [open, setOpen] = useState(false);
+  const [overflow, setOverflow] = useState<OverflowLayout>({ compactDetail: false, collapsedCount: 0 });
+  const anchor = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const options = composerOptions(config, modelRefresh?.draft);
   const valueOf = (o: AgentConfigOption) => values?.[o.id] ?? o.current ?? null;
   const model = options.find((o) => o.category === "model");
   const effort = config.find((o) => o.category === "thought_level" && o.values.length > 0);
@@ -386,7 +537,6 @@ export function ConfigPickers({
               <ModelPicker
                 model={o}
                 modelValue={valueOf(o)}
-                provider={provider}
                 settings={(tuckedEffort ? [tuckedEffort, ...modelConfigs] : modelConfigs)
                   .filter((opt) => opt.values.length > 0)
                   .map((opt) => ({ ...opt, current: valueOf(opt) }))}
@@ -544,14 +694,12 @@ function settingsSummary(options: AgentConfigOption[], tx: ReturnType<typeof use
 function ModelPicker({
   model,
   modelValue,
-  provider,
   settings,
   onChange,
   modelRefresh,
 }: {
   model: AgentConfigOption;
   modelValue: string | null;
-  provider?: string;
   settings: AgentConfigOption[];
   onChange: ChangeOption;
   modelRefresh?: ModelRefresh;
@@ -677,7 +825,6 @@ function ModelPicker({
                 {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
               </p>
             )}
-            {provider && <ModelLimitsFooter provider={provider} />}
             {modelRefresh && <ModelRefreshFooter key={modelRefresh.retryAtMs} {...modelRefresh} />}
           </>
         )}
@@ -747,43 +894,6 @@ function LoadingSettingsChip() {
     <span className={clsx(styles.chip, styles.chipLoading)} title={tx("Loading model settings…")}>
       <Spinner size={12} label={tx("Loading model settings…")} />
     </span>
-  );
-}
-
-function ModelLimitsFooter({ provider }: { provider: string }) {
-  const tx = useTx();
-  const { showUsageLimits } = useAgentSettings();
-  const limits = useAgents((s) => s.limits.get(provider));
-  const [now] = useState(Date.now);
-  if (!showUsageLimits || !limits?.length) return null;
-  const items = limits.map((limit) => ({ window: limit.window, ...limitParts(limit, now) }));
-  return (
-    <div className={styles.modelLimitsFooter} role="group" aria-label={tx("Usage limits")}>
-      {items.map((item) => {
-        const tone = meterTone(item.percent);
-        return (
-          <div key={item.window} className={styles.modelLimitRow} data-tone={tone}>
-            <div className={styles.modelLimitMeta}>
-              <span className={styles.modelLimitName}>{item.name}</span>
-              <span className={styles.modelLimitRight}>
-                {item.resetIn && <span className={styles.modelLimitReset}>{item.resetIn}</span>}
-                <span className={styles.modelLimitPercent}>{item.percent}%</span>
-              </span>
-            </div>
-            <div className={styles.modelLimitTrack} aria-hidden="true">
-              <span
-                className={clsx(
-                  styles.modelLimitFill,
-                  tone === "danger" && styles.modelLimitDanger,
-                  tone === "warning" && styles.modelLimitWarning,
-                )}
-                style={{ width: `${Math.min(100, Math.max(0, item.percent))}%` }}
-              />
-            </div>
-          </div>
-        );
-      })}
-    </div>
   );
 }
 

@@ -3,7 +3,8 @@ import type { Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { confirm } from "@/workbench/messages";
 import { notifications } from "@/workbench/contributions";
-import { replyOperations, replyTurns, turnNumbers } from "./model";
+import { fileCheckpointExpired, replyOperations, replyTurns, turnNumbers } from "./model";
+import { toggleReadAloud } from "./readAloud";
 import { forkTask, quoteInComposer, rerunFrom, rollBackTo, useAgents } from "./store";
 
 export interface CopyReply {
@@ -58,8 +59,23 @@ async function runReplyOperation(task: string, title: string, run: () => Promise
   }
 }
 
+/** Reads a reply aloud with the system's voices, or stops it if it is the one being read. */
+export const readReplyAloudAction: Action = {
+  id: "agents.readReplyAloud",
+  title: "Read Aloud",
+  category: "Agents",
+  icon: "speaker",
+  hidden: true,
+  keywords: ["speak", "speech", "voice", "text to speech", "tts", "listen"],
+  run: ({ arg }) => {
+    const reply = arg as { text?: unknown } | undefined;
+    if (typeof reply?.text === "string" && reply.text.trim()) toggleReadAloud(reply.text);
+  },
+};
+
 export const replyActions: Action[] = [
   copyReplyAction,
+  readReplyAloudAction,
   {
     id: "agents.jumpToLatest",
     title: "Jump to Latest",
@@ -83,6 +99,7 @@ export const replyActions: Action[] = [
       const task = useAgents.getState().tasks.get(target.task);
       const entries = useAgents.getState().entries.get(target.task);
       if (!task || !entries || task.status === "archived" || !task.capabilities?.rollback) return;
+      if (fileCheckpointExpired(task, target.turn)) return;
       const turns = turnNumbers(entries);
       const index = [...turns].find(([, turn]) => turn === target.turn)?.[0];
       const prompt = index === undefined ? undefined : entries[index];

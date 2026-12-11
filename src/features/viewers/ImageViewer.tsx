@@ -18,10 +18,15 @@ import { create } from "zustand";
 import { call, commands } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { editorService, type EditorInput } from "@/workbench/contributions";
-import { IconButton, T } from "@/ui";
+import { IconButton, showContextMenu, T, type MenuItem } from "@/ui";
+import { ColorPicker, rememberColor } from "@/ui/ColorPicker";
+import type { Rgba } from "@/ui/colorPickerValues";
+import { writeClipboardPng } from "@/platform/clipboard";
+import { notifications } from "@/workbench/contributions";
 import { formatSize, isSvgPath } from "./fileKinds";
 import { clampZoom, fitZoom, initialZoom, stepZoom, wheelZoomFactor, zoomAt, zoomLabel, type View } from "./imageZoom";
 import { useForwardFocus } from "./forwardFocus";
+import { imagePng, pixelAt } from "./imagePixels";
 import styles from "./Viewers.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -29,7 +34,22 @@ export interface ImageViewerHandle {
   zoom(dir: 1 | -1): void;
   actualSize(): void;
   fit(): void;
+  copyImage(): void;
+  /** Opens the colour picker on the pixel at `at` (client coordinates), else at the viewer's centre. */
+  showColorPicker(at?: { x: number; y: number }): void;
 }
+
+const CONTEXT_MENU = (at: { x: number; y: number }): MenuItem[] => [
+  { kind: "action", action: "image.copyImage" },
+  { kind: "separator" },
+  { kind: "action", action: "image.toggleChessboard" },
+  { kind: "separator" },
+  { kind: "action", action: "image.zoomIn" },
+  { kind: "action", action: "image.zoomOut" },
+  { kind: "action", action: "image.actualSize" },
+  { kind: "action", action: "image.fitToWindow" },
+  { kind: "action", action: "image.showColorPicker", arg: at },
+];
 
 const CHESSBOARD_KEY = "openidea.imageViewer.chessboard";
 
@@ -47,7 +67,10 @@ interface ImageViewerState {
   chessboard: boolean;
 }
 
-export const useImageViewers = create<ImageViewerState>(() => ({ active: null, chessboard: storedChessboard() }));
+export const useImageViewers = create<ImageViewerState>(() => ({
+  active: null,
+  chessboard: storedChessboard(),
+}));
 
 export function toggleChessboard() {
   const chessboard = !useImageViewers.getState().chessboard;
@@ -84,6 +107,16 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
   const chessboard = useImageViewers((s) => s.chessboard);
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const viewRef = useRef<View | null>(null);
+  useLayoutEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+  const [picker, setPicker] = useState<{
+    anchor: { x: number; y: number };
+    value: Rgba;
+    id: number;
+  } | null>(null);
 
   useEffect(() => {
     if (live) return;
@@ -118,7 +151,11 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
       const el = canvasRef.current;
       const w = (natural?.w ?? 0) * z;
       const h = (natural?.h ?? 0) * z;
-      return { z, x: ((el?.clientWidth ?? 0) - w) / 2, y: ((el?.clientHeight ?? 0) - h) / 2 };
+      return {
+        z,
+        x: ((el?.clientWidth ?? 0) - w) / 2,
+        y: ((el?.clientHeight ?? 0) - h) / 2,
+      };
     },
     [natural],
   );
@@ -136,6 +173,35 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
         if (!natural) return;
         const a = available();
         setView(centered(fitZoom(natural.w, natural.h, a.w, a.h)));
+      },
+      copyImage: () => {
+        const img = imgRef.current;
+        if (!img?.complete || !img.naturalWidth) return;
+        writeClipboardPng(imagePng(img)).catch((error: unknown) =>
+          notifications().notify({
+            level: "error",
+            title: "Couldn't copy the image",
+            body: String(error),
+          }),
+        );
+      },
+      showColorPicker: (at) => {
+        const el = canvasRef.current;
+        const img = imgRef.current;
+        const v = viewRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        const anchor = at ?? {
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        };
+        const sampled =
+          img && v ? pixelAt(img, (anchor.x - rect.left - v.x) / v.z, (anchor.y - rect.top - v.y) / v.z) : null;
+        setPicker((p) => ({
+          anchor,
+          value: sampled ?? [255, 255, 255, 1],
+          id: (p?.id ?? 0) + 1,
+        }));
       },
     }),
     [natural, available, centered],
@@ -173,7 +239,14 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
     const a = available();
     const el = canvasRef.current;
     const z = initialZoom(w, h, a.w, a.h);
-    setView((v) => v ?? { z, x: ((el?.clientWidth ?? 0) - w * z) / 2, y: ((el?.clientHeight ?? 0) - h * z) / 2 });
+    setView(
+      (v) =>
+        v ?? {
+          z,
+          x: ((el?.clientWidth ?? 0) - w * z) / 2,
+          y: ((el?.clientHeight ?? 0) - h * z) / 2,
+        },
+    );
   };
 
   // Native listener: React's wheel handler is passive, so preventDefault would be ignored.
@@ -283,9 +356,18 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
           onPointerMove={onPointerMove}
           onPointerUp={endDrag}
           onPointerCancel={endDrag}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            useImageViewers.setState({ active: handle });
+            showContextMenu(e, CONTEXT_MENU({ x: e.clientX, y: e.clientY }), {
+              owner: rootRef.current,
+            });
+          }}
         >
           {shownSrc && (
             <img
+              ref={imgRef}
               src={shownSrc}
               alt={path.slice(path.lastIndexOf("/") + 1)}
               draggable={false}
@@ -304,6 +386,17 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
             />
           )}
         </div>
+      )}
+      {picker && (
+        <ColorPicker
+          key={picker.id}
+          anchor={picker.anchor}
+          initial={picker.value}
+          onFinish={(commit, value) => {
+            if (commit) rememberColor(value);
+            setPicker(null);
+          }}
+        />
       )}
     </div>
   );

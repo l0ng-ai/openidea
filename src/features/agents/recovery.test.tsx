@@ -224,6 +224,33 @@ describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () 
       act(dispose);
     }
   });
+
+  it("marks background work of a ready task without counting it as running", async () => {
+    backend.tasks = [
+      makeTask("bg-1", {
+        title: "Build watcher",
+        background: [{ id: "b1", kind: "local_bash", description: "sleep 900", startedMs: Date.now() }],
+      }),
+    ];
+    await connect();
+    const dispose = activate();
+    try {
+      await vi.waitFor(() => expect(useAgents.getState().loaded).toBe(true));
+      render(
+        <>
+          <AgentsView />
+          <AgentsStatus />
+        </>,
+      );
+
+      expect(screen.getByText("Build watcher")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Running in the background" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /1 in background/i })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /1 running/i })).not.toBeInTheDocument();
+    } finally {
+      act(dispose);
+    }
+  });
 });
 
 describe("reopen balloons, remote daemon restart detection, and browser online wake", () => {
@@ -384,7 +411,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     await vi.waitFor(() => expect(backend.cancel).toHaveBeenCalledWith("n1"));
   });
 
-  it("shows the retry number during backoff and offers Retry once Cursor is still at capacity", async () => {
+  it("shows the retry number during backoff and offers Retry once Cursor keeps failing", async () => {
     const task = makeTask("cursor-retry", {
       provider: "cursor",
       status: "running",
@@ -411,7 +438,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
         onOpenSubagent={() => {}}
       />,
     );
-    expect(screen.getByText("Cursor is still at capacity. Automatic retries have stopped.")).toBeVisible();
+    expect(screen.getByText("Cursor requests kept failing. Automatic retries have stopped.")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith(paused.id));
   });
@@ -431,6 +458,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     };
     render(
       <Entry
+        index={0}
         task={t}
         entry={recoveryEntry}
         turn={1}

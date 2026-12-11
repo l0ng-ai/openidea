@@ -19,7 +19,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { parseDelimited, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
@@ -37,11 +37,13 @@ import {
 } from "./cellEditors";
 import { copyAggregate, registerCellGrid, type CellActions } from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
+import { useProject } from "@/platform/project";
 import type { DbDriver } from "@/platform/ipc";
 
 export interface GridColumn {
   name: string;
   type: string;
+  comment?: string | null;
   primaryKey?: boolean;
   foreignKey?: boolean;
   /** Whether the column accepts SQL NULL (`undefined`: unknown — the editor assumes it does). */
@@ -82,6 +84,8 @@ export interface GridProps {
   isModified?: (row: number, col: number) => boolean;
   editable?: boolean;
   onEdit?: (row: number, col: number, value: Cell) => void;
+  /** Cells are plain text (a CSV file): the menu leaves out Set NULL and Set DEFAULT. */
+  plainText?: boolean;
   /** The data source's driver: which literals boolean editors write (`t`/`f`, `1`/`0`…). */
   driver?: DbDriver;
   /** Omit an inserted cell from the INSERT, so its database default applies. */
@@ -89,7 +93,8 @@ export interface GridProps {
   sort?: ReadonlyArray<{ column: string; descending: boolean }>;
   onSort?: (column: string, add: boolean) => void;
   /** Extra context menu items for the selected rows. */
-  rowMenu?: (rows: number[]) => MenuItem[];
+  /** Extra context-menu items for the selected rows (and columns). */
+  rowMenu?: (rows: number[], cols: number[]) => MenuItem[];
   /** More Copy as entries for the selected rows (SQL statements of the whole rows). */
   copyAs?: (rows: number[]) => MenuItem[];
   /** Row number shown for row 0 (paging). */
@@ -100,6 +105,8 @@ export interface GridProps {
   onSelectionChange?: (range: GridRange | null) => void;
   /** The header's filter button (IDEA's local filter); `filtered` marks the columns with one. */
   onFilter?: (col: number, anchor: HTMLElement) => void;
+  /** A header was dragged onto column `to` (IDEA's CSV table editor): the file's columns are reordered. */
+  onMoveColumn?: (from: number, to: number) => void;
   filtered?: (col: number) => boolean;
   /** Cells matching the search bar's query. */
   isMatch?: (row: number, col: number) => boolean;
@@ -139,6 +146,14 @@ interface Sel {
 }
 
 const ROW_H = 24;
+
+/**
+ * A row's height: the theme's 24px, or taller when Editor › Font › Size is larger, so a bigger
+ * font is not clipped (#8625).
+ */
+export function gridRowHeight(fontSize: number | undefined): number {
+  return fontSize ? Math.max(ROW_H, Math.round(fontSize * 1.6)) : ROW_H;
+}
 
 /** Wide enough for the whole header (icon, name, filter, sort) and the longest sampled value. */
 function initialWidth(c: GridColumn, sample: Cell[], decorations: number): number {
@@ -213,6 +228,7 @@ export function Grid(props: GridProps) {
     copyFormat = "tsv",
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const rowH = gridRowHeight(useProject((s) => s.settings?.editor?.fontSize) ?? undefined);
   const numberWidth = Math.max(40, String(firstRowNumber + rowCount - 1).length * 8 + 8);
   const [sel, setSel] = useState<Sel | null>(null);
   /** A drag that started on a cell extends the block; one on a row number extends whole rows. */
@@ -237,6 +253,12 @@ export function Grid(props: GridProps) {
     if (!editing?.dialog) skipBlurCommit.current = false;
   }, [editing?.dialog]);
   const columnKey = columns.map((c) => c.name).join("\u0000");
+  /** The caller reorders columns by dragging a header onto another one. */
+  const movable = typeof props.onMoveColumn === "function";
+  /** Header drag-and-drop (IDEA's CSV table editor): the header the pointer holds and the one it
+   * rests on, so their cells render the drag (`.headerDrag` / `.headerDrop`). */
+  const [heldCol, setHeldCol] = useState<number | null>(null);
+  const [dropCol, setDropCol] = useState<number | null>(null);
   const [widths, setWidths] = useState<number[]>([]);
   const [numeric, setNumeric] = useState<boolean[]>([]);
   /** Boolean columns edit as a checkbox; enum columns offer their allowed values. */
@@ -250,6 +272,8 @@ export function Grid(props: GridProps) {
     setNumeric(columns.map((c, ci) => isNumericColumn(c.type, samples[ci]!)));
     setSel(null);
     setEditing(null);
+    setHeldCol(null);
+    setDropCol(null);
     // Re-measure only when the column set changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [columnKey]);
@@ -266,12 +290,15 @@ export function Grid(props: GridProps) {
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_H,
+    estimateSize: () => rowH,
     overscan: 12,
     // Rows are drawn one header row lower than the virtualizer places them, and a horizontal
     // scrollbar takes the bottom of the viewport: keep a revealed row clear of both.
-    scrollPaddingEnd: ROW_H + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
+    scrollPaddingEnd: rowH + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
   });
+  useLayoutEffect(() => {
+    virtualizer.measure();
+  }, [rowH, virtualizer]);
   /** Scrolls sideways so column `c` is visible (the first one with the row numbers). */
   const scrollColumnIntoView = (c: number) => {
     const el = scrollRef.current;
@@ -633,8 +660,8 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    const rows = parseDelimited(text, "\t");
-    const { top, left } = norm(sel);
+    const { top, left, right: selectionRight } = norm(sel);
+    const rows = parseGridPaste(text, selectionRight - left + 1);
     let bottom = top;
     let right = left;
     rows.forEach((cells, dr) =>
@@ -688,16 +715,50 @@ export function Grid(props: GridProps) {
       items.push(
         { kind: "separator" },
         { kind: "action", action: "db.editCell", arg: cellActions.current },
-        { kind: "action", action: "db.setCellNull", arg: cellActions.current },
-        { kind: "action", action: "db.setCellDefault", arg: cellActions.current },
+        ...(props.plainText
+          ? []
+          : ([
+              { kind: "action", action: "db.setCellNull", arg: cellActions.current },
+              { kind: "action", action: "db.setCellDefault", arg: cellActions.current },
+            ] as const)),
       );
     }
     if (props.onFilter) {
       items.push({ kind: "separator" }, { kind: "action", action: "db.localFilter", arg: cellActions.current });
     }
-    const extra = rowMenu?.(selectedRows()) ?? [];
+    const extra = rowMenu?.(selectedRows(), selectedCols()) ?? [];
     if (extra.length) items.push({ kind: "separator" }, ...extra);
     showContextMenu(e, items);
+  };
+
+  const startHeaderDrag = (e: MouseEvent, col: number) => {
+    if (e.button !== 0 || !movable) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setHeldCol(col);
+    const headerAt = (x: number, y: number) => {
+      const cell = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-col-index]");
+      return cell === undefined || cell === null ? null : Number(cell.dataset.colIndex);
+    };
+    const over = (ev: PointerEvent) => {
+      setDropCol(headerAt(ev.clientX, ev.clientY));
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", over);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      const to = headerAt(ev.clientX, ev.clientY);
+      setHeldCol(null);
+      setDropCol(null);
+      if (to !== null && to !== col) {
+        props.onMoveColumn?.(col, to);
+      } else {
+        onSort?.(columns[col]?.name ?? "", ev.shiftKey);
+      }
+    };
+    window.addEventListener("pointermove", over);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
 
   const startResize = (e: MouseEvent, col: number) => {
@@ -782,8 +843,12 @@ export function Grid(props: GridProps) {
           />
         </Dialog>
       )}
-      <div className={styles.gridInner} style={{ width: totalWidth, height: virtualizer.getTotalSize() + ROW_H }}>
-        <div className={clsx(styles.gridRow, styles.gridHeader)} style={{ gridTemplateColumns: template }} role="row">
+      <div className={styles.gridInner} style={{ width: totalWidth, height: virtualizer.getTotalSize() + rowH }}>
+        <div
+          className={clsx(styles.gridRow, styles.gridHeader)}
+          style={{ gridTemplateColumns: template, height: rowH }}
+          role="row"
+        >
           <div className={styles.rowNumber} />
           {columns.map((c, ci) => {
             const s = sort?.find((k) => k.column === c.name);
@@ -792,9 +857,26 @@ export function Grid(props: GridProps) {
                 // oxlint-disable-next-line react/no-array-index-key -- SQL aliases can repeat; cells and selection use column positions
                 key={ci}
                 role="columnheader"
-                className={clsx(styles.headerCell, onSort && styles.sortable)}
-                title={`${c.name}: ${c.type}${onSort ? "\nClick to sort, ⇧-click to add to the sort" : ""}`}
-                onClick={(e) => onSort?.(c.name, e.shiftKey)}
+                data-col-index={ci}
+                data-movable={movable ? "" : undefined}
+                onMouseDown={(e) => startHeaderDrag(e, ci)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  // A movable header sorts when it is released where it was pressed.
+                  if (!movable) onSort?.(c.name, e.shiftKey);
+                }}
+                className={clsx(
+                  styles.headerCell,
+                  onSort && styles.sortable,
+                  heldCol === ci && styles.headerDrag,
+                  dropCol === ci && heldCol !== ci && styles.headerDrop,
+                )}
+                title={
+                  `${c.name}: ${c.type}` +
+                  (c.comment?.trim() ? `\n${c.comment}` : "") +
+                  (onSort ? "\nClick to sort, ⇧-click to add to the sort" : "") +
+                  (movable ? "\nDrag onto another header to move the column before it" : "")
+                }
               >
                 <Icon
                   name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"}
@@ -847,7 +929,7 @@ export function Grid(props: GridProps) {
                 state === "deleted" && styles.rowDeleted,
                 state === "inserted" && styles.rowInserted,
               )}
-              style={{ gridTemplateColumns: template, transform: `translateY(${v.start + ROW_H}px)` }}
+              style={{ gridTemplateColumns: template, height: rowH, transform: `translateY(${v.start + rowH}px)` }}
             >
               <div
                 className={clsx(styles.rowNumber, rowSelected(r) && styles.rowNumberSelected)}

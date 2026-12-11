@@ -1,4 +1,4 @@
-package openidea:plugin@1.21.0;
+package openidea:plugin@1.22.0;
 
 /// Forking recorded native agent sessions into new tasks (API 1.18). Requires
 /// the `agents` capability. The session must belong to the invoking window's

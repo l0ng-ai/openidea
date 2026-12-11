@@ -32,6 +32,7 @@ rust-analyzer 加载项目期间暂时无法回答跳转请求。OpenIDEA 会等
 | **标准库**                  | 用于跳转和补全的 `std` 源码（`RUST_SRC_PATH`）。留空时从工具链自动识别。                                                                                                                                                                 |
 | **外部工具**（外部 Linter） | **Cargo Check** 或 **Clippy**。                                                                                                                                                                                                          |
 | **保存时运行外部 Linter**   | 每次保存后由 rust-analyzer 运行外部工具并报告其诊断，默认开启。                                                                                                                                                                          |
+| **实时运行外部 Linter**     | 在 Rust 文件中停止输入片刻后也会保存文件，让外部工具检查正在编辑的代码。默认关闭，需要开启 **保存时运行外部 Linter**。                                                                                                                   |
 | **附加实参**（Rustfmt）     | 格式化时传给 rustfmt 的参数，例如 `--edition 2024`。                                                                                                                                                                                     |
 
 **重新格式化代码**（`⌘⌥L` / `Ctrl+Alt+L`）通过 rust-analyzer 调用 rustfmt。

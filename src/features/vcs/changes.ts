@@ -1,7 +1,16 @@
 /** Commit tool window model: change groups, directory tree, inclusion (pure). */
 import type { ChangelistState, FileStatus, StagingPatchEntry } from "@/bindings";
-import { baseName, dirName, effectiveKind, relTo, repoLabel, rootOf, stripSlash, type EffectiveKind } from "./model";
-import { tx } from "@/platform/i18n";
+import {
+  baseName,
+  dirName,
+  effectiveKind,
+  relTo,
+  renameFrom,
+  repoLabel,
+  rootOf,
+  stripSlash,
+  type EffectiveKind,
+} from "./model";
 import type { ChangeModule } from "./changeModules";
 import type { DiffData } from "./diffInput";
 import type { RepoHead } from "./store";
@@ -51,7 +60,9 @@ export interface ChangeNode {
   repository?: string;
   /** Module root path of a module grouping node. */
   module?: string;
-  /** Detail text: the relative directory (flat mode), the old name or a repository's branch. */
+  /** A renamed file's origin, after its name: `- moved from ../old/`. */
+  origin?: string;
+  /** Detail text: the relative directory (flat mode) or a repository's branch. */
   detail?: string;
   /** A file's path relative to its root, shown when its row is cut off. */
   relPath?: string;
@@ -148,13 +159,8 @@ function fileNode(fs: FileStatus, root: string, group: GroupId, flat: boolean, s
     kind,
     path,
     relPath: rel,
-    detail: !fs.renamedFrom
-      ? flat
-        ? dir
-        : undefined
-      : flat && dir
-        ? tx`${dir} · from ${fs.renamedFrom}`
-        : tx`from ${fs.renamedFrom}`,
+    origin: fs.renamedFrom ? renameFrom(fs.relPath, fs.renamedFrom) : undefined,
+    detail: flat ? dir : undefined,
   };
 }
 
@@ -460,6 +466,63 @@ export function buildChangeTree(
     });
   }
   return roots;
+}
+
+/** The change-tree group a diff chain's file was listed under (IntelliJ's `ChangesBrowserNode.Tag`). */
+export interface ChainTag {
+  group: GroupId;
+  /** The change list's name, for a file of a change list group. */
+  list?: string;
+}
+
+/** One file of a diff chain for {@link chainChangeTree}. */
+export interface ChainFile {
+  status: FileStatus;
+  tag?: ChainTag;
+}
+
+/**
+ * A diff chain's files as the change tree groups them, for the diff window's files popup:
+ * one node per tag in the order the chain first meets it, then repositories, modules and
+ * directories as {@link buildChangeTree} builds them. Each file node keeps its entry's
+ * `status` object, so `files[0]` finds the chain entry.
+ */
+export function chainChangeTree(
+  files: readonly ChainFile[],
+  root: string,
+  groupByDir: boolean,
+  repos: readonly string[] = [],
+  heads: Readonly<Record<string, RepoHead>> = {},
+  byRepo = true,
+  modules: readonly ChangeModule[] = [],
+  byModule = false,
+): ChangeNode[] {
+  const repoRoots = byRepo ? repos : [];
+  const moduleList = byModule ? modules : [];
+  const tags = new Map<string, { tag: ChainTag | undefined; files: FileStatus[] }>();
+  for (const { status, tag } of files) {
+    const id = tag ? `${tag.group}:${tag.list ?? ""}` : "";
+    let entry = tags.get(id);
+    if (!entry) tags.set(id, (entry = { tag, files: [] }));
+    entry.files.push(status);
+  }
+  const untagged = tags.get("");
+  if (tags.size === 1 && untagged) {
+    return repoNodes(untagged.files, root, "changes", groupByDir, "chain", repoRoots, heads, moduleList);
+  }
+  return [...tags].map(([id, { tag, files: own }]) => {
+    const group = tag?.group ?? "changes";
+    const scope = `chain:${id}`;
+    return {
+      key: `group:${scope}`,
+      type: "group" as const,
+      label: tag?.list ?? GROUP_LABEL[group],
+      group,
+      children: repoNodes(own, root, group, groupByDir, scope, repoRoots, heads, moduleList),
+      files: own,
+      ...(tag?.list !== undefined && { changelist: tag.list }),
+    };
+  });
 }
 
 export function changeGroupPaths(roots: readonly ChangeNode[], path: string): string[] {

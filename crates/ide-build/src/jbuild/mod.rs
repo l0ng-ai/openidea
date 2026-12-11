@@ -22,7 +22,7 @@ mod incremental;
 mod javac;
 mod model;
 
-pub use classfile::{ClassFile, class_file_name};
+pub use classfile::{ClassFile, ConstantValue, class_file_name, constant_fields};
 pub use javac::{JavacPool, Reply, ServerKey};
 
 use incremental::{ClassRecord, SetStamp, SetState};
@@ -758,6 +758,13 @@ fn is_debug_option(arg: &str) -> bool {
     arg == "-g" || arg.starts_with("-g:")
 }
 
+/// A javac launcher option (`-J-Xmx2g`, `-J-Duser.language=en_us`): the `javac` executable
+/// consumes it before the compiler sees the option, and the in-process compiler rejects it as
+/// an invalid flag. Maven drops it when it doesn't fork, so a POM with one still builds (#9560).
+fn is_launcher_option(arg: &str) -> bool {
+    arg.starts_with("-J")
+}
+
 /// The JDK feature version of `release` / `source` (`1.8` → 8).
 fn feature(version: &str) -> Option<u32> {
     let v = version.trim();
@@ -790,6 +797,8 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     }
     if let Some(proc) = c.proc.as_deref().filter(|p| !p.is_empty()) {
         args.push(format!("-proc:{proc}"));
+    } else if jdk_major.is_some_and(|m| m >= 23) && c.processor_path.as_ref().is_none_or(|path| !path.is_empty()) {
+        args.push("-proc:full".into());
     }
     args.push("-g".into());
     if c.parameters == Some(true) {
@@ -821,7 +830,7 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     }
     for (key, value) in &c.compiler_arguments {
         let key = if key.starts_with('-') { key.clone() } else { format!("-{key}") };
-        if is_debug_option(&key) {
+        if is_debug_option(&key) || is_launcher_option(&key) {
             continue;
         }
         args.push(key);
@@ -830,9 +839,13 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
         }
     }
     if let Some(argument) = &c.compiler_argument {
-        args.extend(argument.split_whitespace().filter(|a| !is_debug_option(a)).map(str::to_owned));
+        args.extend(
+            argument.split_whitespace().filter(|a| !is_debug_option(a) && !is_launcher_option(a)).map(str::to_owned),
+        );
     }
-    args.extend(c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a)).cloned());
+    args.extend(
+        c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a) && !is_launcher_option(a)).cloned(),
+    );
     args
 }
 
@@ -1406,7 +1419,8 @@ impl JavaBuild<'_> {
 }
 
 /// The source sets a launch of `target` needs, dependencies first: its main classes (and
-/// its test classes for a test launch) and the reactor projects on their classpath.
+/// its test classes for a test launch) and the reactor projects on their classpath or their
+/// annotation processor path.
 fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: bool) -> Vec<(&'a ProjectModel, bool)> {
     let by_output: HashMap<&Path, &ProjectModel> =
         model.projects.iter().map(|p| (p.main.output.as_path(), p)).collect();
@@ -1431,6 +1445,14 @@ fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: 
                 visit(upstream, false, by_output, by_test_output, seen, out);
             } else if let Some(upstream) = by_test_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
                 visit(upstream, true, by_output, by_test_output, seen, out);
+            }
+        }
+        // javac loads the processors from `-processorpath`, whose reactor modules the classpath
+        // need not name at all: their classes have to exist before this project compiles, or javac
+        // reads the processor's `META-INF/services` from an output folder no compile has filled yet.
+        for entry in project.set(test).compiler.iter().flat_map(|c| c.processor_path.iter().flatten()) {
+            if let Some(upstream) = by_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
+                visit(upstream, false, by_output, by_test_output, seen, out);
             }
         }
         out.push((project, test));

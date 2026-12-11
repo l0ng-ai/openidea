@@ -8,6 +8,7 @@
 
 mod angular;
 mod arduino;
+mod blade;
 mod caps;
 mod clang_tidy;
 mod closing_labels;
@@ -73,8 +74,8 @@ pub use uri::{path_to_uri_string, uri_target, uri_to_path};
 
 use caps::{ServerCaps, SyncKind};
 use convert::{Conv, lsp_range};
-use futures::StreamExt;
 use futures::future::join_all;
+use futures::{FutureExt, StreamExt};
 use ide_core::error::ErrorKind;
 use ide_core::{
     CancellationToken, DocId, IdeError, IdeResult, LanguageId, Location, OutlineItem, Pos, Range, SharedSink, TextEdit,
@@ -149,6 +150,42 @@ struct Attached {
     opened_gen: Option<u64>,
 }
 
+/// Marks a file as having a revision request in flight, whatever way that
+/// request ends (including cancellation). The file, not one document, is what
+/// the server and the swap belong to.
+struct RevisionBusy<'a> {
+    lsp: &'a LspManager,
+    path: PathBuf,
+}
+
+impl Drop for RevisionBusy<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.lsp.revision_busy.lock();
+        match busy.get_mut(&self.path) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                busy.remove(&self.path);
+            }
+        }
+    }
+}
+
+/// A document whose text the server currently holds as a Git revision's.
+struct SwappedRevision {
+    /// The working copy's text, to put back when it is needed again.
+    text: Arc<DocText>,
+}
+
+/// The versions one file has been sent at. The servers keep a counter of their
+/// own: a revision swap moves it on without the editor's documents moving, so
+/// `offset` is what the servers are ahead of the editor by.
+struct ServedVersions {
+    /// The last version the servers have seen for the file.
+    last: i32,
+    /// The servers' version minus the editor's, kept until the file closes.
+    offset: i32,
+}
+
 struct DocState {
     path: PathBuf,
     /// `path` with links resolved, to recognise a document under another name.
@@ -165,14 +202,58 @@ struct DocState {
     /// When the servers last got new text (open or change): diagnostics published before are stale.
     changed: std::time::Instant,
     flutter_outline: Option<FlutterOutline>,
+    /// The `textDocument/documentSymbol` request in flight for the current text, joined by every
+    /// caller: the outline, Code Vision, gutter markers and Next Method each ask after an edit.
+    symbols: Option<SymbolsRequest>,
     /// The Dart server's closing labels for the current text; dropped on the next change.
     closing_labels: Option<ClosingLabels>,
+}
+
+/// Builds full-text `didChange` notifications for every server that has `d`
+/// open. Sending them is deliberately left to the caller, outside the `docs`
+/// lock: a slow server pipe must not stall every document operation.
+fn full_text_notifications(d: &DocState, text: &str) -> Vec<(Arc<Server>, Running, Value)> {
+    let mut out = Vec::new();
+    for a in &d.servers {
+        let Some(run) = a.server.running() else { continue };
+        if a.opened_gen != Some(run.generation) || run.caps.read().sync == SyncKind::None {
+            continue;
+        }
+        out.push((
+            a.server.clone(),
+            run,
+            json!({
+                "textDocument": { "uri": d.uri, "version": d.version },
+                "contentChanges": [{ "text": text }],
+            }),
+        ));
+    }
+    out
+}
+
+fn send_full_texts(notifications: Vec<(Arc<Server>, Running, Value)>) {
+    for (server, run, params) in notifications {
+        if let Err(e) = run.peer.notify("textDocument/didChange", params) {
+            tracing::debug!("{}: didChange (revision): {e}", server.name);
+        }
+    }
 }
 
 struct ClosingLabels {
     server: ide_core::ServerId,
     generation: u64,
     hints: Vec<InlayHint>,
+}
+
+type SymbolsAnswer = IdeResult<Option<Vec<OutlineItem>>>;
+type SharedSymbols = futures::future::Shared<futures::future::BoxFuture<'static, SymbolsAnswer>>;
+
+struct SymbolsRequest {
+    version: i32,
+    /// The instances asked; a restart or another server becoming ready asks again.
+    servers: Vec<(ide_core::ServerId, u64)>,
+    /// Weak: when every caller gives up, the request is dropped (and cancelled) as before.
+    answer: futures::future::WeakShared<futures::future::BoxFuture<'static, SymbolsAnswer>>,
 }
 
 /// The widget tree last published for a document, valid while that server instance runs.
@@ -323,12 +404,35 @@ pub struct LspManager {
     /// workspace folders; `projectConfigurations` stays unset so the opened root is
     /// still discovered automatically.
     jdtls_import_roots: RwLock<Vec<PathBuf>>,
+    /// Folders of the Maven projects linked inside `project_root` (canonical). Two or more
+    /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
+    /// root, so navigation between them reaches workspace sources, not library copies.
+    linked_build_roots: RwLock<Vec<PathBuf>>,
+    /// The projects of a workspace window, as a container or attached to the opened one.
+    java_workspace_projects: RwLock<Vec<PathBuf>>,
+    /// Those of [`Self::java_workspace_projects`] with a `pom.xml` at their top, when there are two
+    /// or more: they share one java-analyzer at the window's root, which imports each of them as a
+    /// workspace folder. Empty otherwise.
+    java_workspace_members: RwLock<Vec<PathBuf>>,
     languages: Arc<LanguageRegistry>,
     sink: SharedSink,
     launcher: Arc<dyn Launcher>,
     runtime: tokio::runtime::Handle,
     servers: Mutex<Vec<Arc<Server>>>,
     docs: Mutex<HashMap<DocId, DocState>>,
+    /// Documents whose text is currently a Git revision's, so the working copy
+    /// can be put back when a request or edit needs it again.
+    swapped: Mutex<HashMap<PathBuf, SwappedRevision>>,
+    /// The versions the servers hold for a file. Two documents can share one
+    /// file (an editor tab and a diff pane) while the server keeps a single
+    /// counter: every change we send goes through this one.
+    served: Mutex<HashMap<PathBuf, ServedVersions>>,
+    /// Files with a revision request in flight: the swap must survive the
+    /// request, even when it comes from another document of the same file.
+    revision_busy: Mutex<HashMap<PathBuf, usize>>,
+    /// The last version a file was sent at with a revision's text: a late report
+    /// for it describes the revision, not the working copy.
+    revision_versions: Mutex<HashMap<PathBuf, i32>>,
     apply_edit_hook: RwLock<Option<ApplyEditHook>>,
     applied_edits: tokio::sync::broadcast::Sender<(ide_core::ServerId, WorkspaceEdit)>,
     config_hook: RwLock<Option<ConfigHook>>,
@@ -644,6 +748,9 @@ impl LspManager {
             project_root,
             content_roots: RwLock::new(Vec::new()),
             jdtls_import_roots: RwLock::new(Vec::new()),
+            linked_build_roots: RwLock::new(Vec::new()),
+            java_workspace_projects: RwLock::new(Vec::new()),
+            java_workspace_members: RwLock::new(Vec::new()),
             languages,
             sink: {
                 let me = me.clone();
@@ -661,6 +768,10 @@ impl LspManager {
             runtime: runtime_handle(),
             servers: Mutex::new(Vec::new()),
             docs: Mutex::new(HashMap::new()),
+            swapped: Mutex::new(HashMap::new()),
+            served: Mutex::new(HashMap::new()),
+            revision_busy: Mutex::new(HashMap::new()),
+            revision_versions: Mutex::new(HashMap::new()),
             apply_edit_hook: RwLock::new(None),
             applied_edits: tokio::sync::broadcast::channel(64).0,
             config_hook: RwLock::new(None),
@@ -729,6 +840,147 @@ impl LspManager {
         }
     }
 
+    /// The Maven projects linked inside the opened root ([`Self::linked_build_roots`]).
+    pub fn set_linked_build_roots(&self, mut roots: Vec<PathBuf>) {
+        roots.sort();
+        roots.dedup();
+        let changed = {
+            let mut current = self.linked_build_roots.write();
+            let changed = *current != roots;
+            *current = roots;
+            changed
+        };
+        if changed && let Some(me) = self.me.upgrade() {
+            me.reconfigure_soon();
+        }
+    }
+
+    /// The projects of the workspace window ([`Self::java_workspace_projects`]). Their folders are
+    /// resolved when the members are picked, so a folder created later still joins.
+    pub fn set_java_workspace_projects(&self, mut projects: Vec<PathBuf>) {
+        projects.sort();
+        projects.dedup();
+        *self.java_workspace_projects.write() = projects;
+        self.recheck_java_workspace_members();
+    }
+
+    /// Creations and removals can change which workspace projects have a `pom.xml`.
+    pub fn java_build_files_changed<'a>(&self, paths: impl IntoIterator<Item = &'a PathBuf>) {
+        let relevant = {
+            let projects = self.java_workspace_projects.read();
+            let members = self.java_workspace_members.read();
+            !projects.is_empty()
+                && paths.into_iter().any(|path| {
+                    if projects.contains(path) || members.contains(path) {
+                        return true;
+                    }
+                    let Some(parent) =
+                        path.parent().filter(|_| path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("pom.xml")))
+                    else {
+                        return false;
+                    };
+                    // A removed directory can only match its declared or previously resolved path.
+                    projects.iter().chain(members.iter()).any(|dir| dir == parent)
+                        || dunce::canonicalize(parent).is_ok_and(|parent| {
+                            projects.iter().any(|dir| dunce::canonicalize(dir).is_ok_and(|dir| dir == parent))
+                        })
+                })
+        };
+        if relevant {
+            self.recheck_java_workspace_members();
+        }
+    }
+
+    /// Updates [`Self::java_workspace_members`]. java-analyzer gets its workspace folders only when
+    /// it starts, so a changed set restarts it: open files attach to the servers the new set picks.
+    fn recheck_java_workspace_members(&self) {
+        let changed = {
+            let projects = self.java_workspace_projects.read();
+            let mut current = self.java_workspace_members.write();
+            let mut members: Vec<_> = projects
+                .iter()
+                .filter_map(|p| dunce::canonicalize(p).ok())
+                .filter(|p| p.join("pom.xml").is_file())
+                .collect();
+            members.sort();
+            members.dedup();
+            if members.len() < 2 {
+                members.clear();
+            }
+            let changed = *current != members;
+            *current = members;
+            changed
+        };
+        if changed
+            && self.servers.lock().iter().any(|s| s.name == "java-analyzer")
+            && let Some(me) = self.me.upgrade()
+        {
+            self.runtime.spawn(async move { me.restart_java_analyzer().await });
+        }
+    }
+
+    /// Stops every java-analyzer and attaches the open files to the servers they get now.
+    async fn restart_java_analyzer(&self) {
+        // Like `reconfigure`: no start races a reconfiguration, and none follows a shutdown.
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) || !self.execution_allowed.load(Ordering::Acquire) {
+            return;
+        }
+        let retired = {
+            let _gate = self.injections.gate.lock();
+            let mut servers = self.servers.lock();
+            let retired: Vec<_> = servers.iter().filter(|s| s.name == "java-analyzer").cloned().collect();
+            servers.retain(|s| s.name != "java-analyzer");
+            for doc in self.docs.lock().values_mut() {
+                doc.servers.retain(|a| a.server.name != "java-analyzer");
+            }
+            retired
+        };
+        if retired.is_empty() {
+            return;
+        }
+        for server in &retired {
+            self.stop_instance(server, true).await;
+        }
+        self.forget(&retired);
+        self.attach_fallbacks();
+        let pending: Vec<_> = self.servers.lock().iter().filter(|s| s.name == "java-analyzer").cloned().collect();
+        for server in pending {
+            self.ensure_started(&server);
+        }
+    }
+
+    /// The root of the java-analyzer serving a file whose build is at `marked`, when it is one
+    /// shared by several Maven projects; `project` is the root holding the file. java-analyzer
+    /// imports one workspace: with several Maven projects linked side by side in the opened
+    /// folder, their files are served from the opened root (which the server scans for every
+    /// project), and in a workspace window the members' files are served from the window's
+    /// root, which imports every member (#8224).
+    fn java_analyzer_route(
+        &self,
+        cfg: &LanguageServerConfig,
+        root: PathBuf,
+        project: &Path,
+    ) -> (PathBuf, Option<Vec<PathBuf>>) {
+        if cfg.name != "java-analyzer" {
+            return (root, None);
+        }
+        let Ok(marked) = dunce::canonicalize(&root) else { return (root, None) };
+        {
+            let members = self.java_workspace_members.read();
+            if !members.is_empty()
+                && dunce::canonicalize(project).is_ok_and(|project| {
+                    members.contains(&project)
+                        && (marked == project || (marked.starts_with(&project) && marked.join("pom.xml").is_file()))
+                })
+            {
+                return (self.project_root.clone(), Some(members.clone()));
+            }
+        }
+        let linked = self.linked_build_roots.read();
+        (if linked.len() >= 2 && linked.contains(&marked) { project.to_path_buf() } else { root }, None)
+    }
+
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {
         self.jdtls_import_roots.read().clone()
     }
@@ -788,7 +1040,9 @@ impl LspManager {
                 return self.project_and_import_roots();
             }
         }
-        vec![server.root.clone()]
+        // The members only: a container window's own folder holds no sources, and an attached
+        // workspace's opened project is one of the members.
+        server.java_workspace_folders.clone().unwrap_or_else(|| vec![server.root.clone()])
     }
 
     fn project_and_import_roots(&self) -> Vec<PathBuf> {
@@ -826,22 +1080,29 @@ impl LspManager {
         let mut servers = self.servers.lock();
         let project = self.project_root_for(path);
         let sketch = (cfg.name == arduino::SERVER).then(|| arduino::sketch_root(&project, path)).flatten();
-        let root = if shared.as_ref().is_some_and(|state| state.shared) || self.imports_external_java(cfg, path) {
-            // One server for the opened root and a linked external Maven project, so
-            // Java completion and navigation see the import jdtls made of both.
-            self.project_root.clone()
-        } else {
-            sketch.or_else(|| launch::find_root(&project, path, &cfg.root_markers)).unwrap_or_else(|| {
-                // Outside the project (library sources, …): reuse a running instance.
-                servers
-                    .iter()
-                    .filter(|s| s.name == cfg.name)
-                    .min_by_key(|s| s.root != self.project_root)
-                    .map(|s| s.root.clone())
-                    .unwrap_or_else(|| self.project_root.clone())
-            })
-        };
-        if let Some(s) = servers.iter().find(|s| s.name == cfg.name && s.root == root) {
+        let (root, java_workspace_folders) =
+            if shared.as_ref().is_some_and(|state| state.shared) || self.imports_external_java(cfg, path) {
+                // One server for the opened root and a linked external Maven project, so
+                // Java completion and navigation see the import jdtls made of both.
+                (self.project_root.clone(), None)
+            } else {
+                sketch
+                    .or_else(|| launch::find_root(&project, path, &cfg.root_markers))
+                    .map(|root| self.java_analyzer_route(cfg, root, &project))
+                    .unwrap_or_else(|| {
+                        // Outside the project (library sources, …): reuse a running instance.
+                        servers
+                            .iter()
+                            .filter(|s| s.name == cfg.name)
+                            .min_by_key(|s| s.root != self.project_root)
+                            .map(|s| (s.root.clone(), s.java_workspace_folders.clone()))
+                            .unwrap_or_else(|| (self.project_root.clone(), None))
+                    })
+            };
+        if let Some(s) = servers
+            .iter()
+            .find(|s| s.name == cfg.name && s.root == root && s.java_workspace_folders == java_workspace_folders)
+        {
             if !path.starts_with(&project) {
                 tracing::debug!(
                     server = ?s.id,
@@ -857,7 +1118,9 @@ impl LspManager {
             }
             return s;
         }
-        let server = Arc::new(Server::new(cfg.clone(), root, language.clone()));
+        let mut server = Server::new(cfg.clone(), root, language.clone());
+        server.java_workspace_folders = java_workspace_folders;
+        let server = Arc::new(server);
         tracing::debug!(
             server = ?server.id,
             name = %server.name,
@@ -1288,6 +1551,18 @@ impl LspManager {
         if let Err(e) = peer.notify("workspace/didChangeConfiguration", json!({ "settings": settings })) {
             tracing::debug!("{}: didChangeConfiguration: {e}", server.name);
         }
+        if server.name == roslyn::NAME {
+            let root = server.root.clone();
+            let projects = tokio::task::spawn_blocking(move || roslyn::referenced_projects_outside(&root))
+                .await
+                .unwrap_or_default();
+            if !projects.is_empty() {
+                let projects: Vec<_> = projects.iter().map(|p| uri::path_to_uri_string(p)).collect();
+                if let Err(e) = peer.notify("project/open", json!({ "projects": projects })) {
+                    tracing::debug!("{}: project/open: {e}", server.name);
+                }
+            }
+        }
 
         self.refresh_external_project(&server, &run).await;
         self.replay_java_source_attachments(&server, &run).await;
@@ -1493,6 +1768,7 @@ impl LspManager {
     pub(crate) fn conv(&self, enc: Encoding) -> Conv<'_> {
         Conv::new(enc, move |p: &Path| self.text_for_path(p))
             .with_injections(move |loc| self.map_injected_location(loc), move |edit| self.map_injected_edit(edit))
+            .with_versions(move |p: &Path, v: i32| self.editor_version(p, v))
     }
 
     // ---- document sync (driven by ide-workspace's DocumentObserver) ----
@@ -1558,8 +1834,16 @@ impl LspManager {
             notebook: None,
             changed: std::time::Instant::now(),
             flutter_outline: None,
+            symbols: None,
             closing_labels: None,
         };
+        // A diff pane may have this file swapped while an editor tab opens it:
+        // put the working copy back first, so both documents agree again, then
+        // take a version above whatever the restore sent to the servers.
+        self.restore_revision_path(&state.path, false, None);
+        // The same file can be open as two documents (an editor tab and a diff
+        // pane) while the server keeps one version counter.
+        state.version = self.send_version(&state.path, state.version);
         let compose_added = {
             let mut docs = self.docs.lock();
             let already_detected =
@@ -1605,12 +1889,22 @@ impl LspManager {
     }
 
     pub fn did_change(&self, doc: DocId, version: u32, changes: &[AppliedChange], full_text: &dyn Fn() -> String) {
+        // The servers may be holding a revision's text while a jump is being
+        // answered. That text is stale the moment the user edits; drop it so
+        // the 30 s restore cannot put the pre-edit copy back. This edit is sent
+        // in full below, since the servers cannot apply incremental changes
+        // computed against the working copy to a revision.
+        let had_swap = self.cancel_revision_swap(doc);
         let _gate = self.injections.gate.lock();
         let mut docs = self.docs.lock();
         let Some(d) = docs.get_mut(&doc) else { return };
-        d.version = version as i32;
+        // One counter per file, above the swap's versions too: a change the
+        // server sees as stale would be dropped, leaving its text on the
+        // revision.
+        d.version = self.send_version(&d.path, version as i32);
         d.changed = std::time::Instant::now();
         d.closing_labels = None;
+        d.symbols = None;
 
         // Servers that have this document open on their current instance.
         let targets: Vec<(Arc<Server>, Running, SyncKind, Encoding)> = d
@@ -1632,23 +1926,31 @@ impl LspManager {
         let mut events: HashMap<u8, Vec<Value>> = HashMap::new();
         let text = Arc::make_mut(&mut d.text);
         let mut in_sync = true;
-        for c in changes {
-            for (need, enc, key) in
-                [(need8, Encoding::Utf8, 8u8), (need16, Encoding::Utf16, 16), (need32, Encoding::Utf32, 32)]
-            {
-                if need {
-                    let range = lsp_range(text, enc, c.range);
-                    events.entry(key).or_default().push(json!({ "range": range, "text": c.text }));
+        if had_swap {
+            // Both the local copy and the servers hold the revision's text.
+            // The workspace has already applied the edit: take its full text
+            // instead of replaying changes against the wrong content.
+            text.set(&full_text());
+            in_sync = false;
+        } else {
+            for c in changes {
+                for (need, enc, key) in
+                    [(need8, Encoding::Utf8, 8u8), (need16, Encoding::Utf16, 16), (need32, Encoding::Utf32, 32)]
+                {
+                    if need {
+                        let range = lsp_range(text, enc, c.range);
+                        events.entry(key).or_default().push(json!({ "range": range, "text": c.text }));
+                    }
+                }
+                if text.apply(c.range, &c.text).is_err() {
+                    in_sync = false;
+                    break;
                 }
             }
-            if text.apply(c.range, &c.text).is_err() {
-                in_sync = false;
-                break;
+            if !in_sync {
+                tracing::warn!("lsp text copy of {} out of sync; resending full text", d.path.display());
+                text.set(&full_text());
             }
-        }
-        if !in_sync {
-            tracing::warn!("lsp text copy of {} out of sync; resending full text", d.path.display());
-            text.set(&full_text());
         }
         let full = OnceLock::new();
         for (server, run, sync, enc) in targets {
@@ -1674,11 +1976,24 @@ impl LspManager {
         } else {
             false
         };
+        // The same file can be open twice (an editor tab and a diff pane): they
+        // share one server document, so they must share its text.
         drop(docs);
+        {
+            let mut all = self.docs.lock();
+            let shared = all.get(&doc).map(|d| (d.path.clone(), d.text.clone(), d.version));
+            if let Some((path, text, version)) = shared {
+                for other in all.values_mut().filter(|o| o.path == path) {
+                    other.text = text.clone();
+                    other.version = version;
+                }
+            }
+        }
         if compose_changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
         self.schedule_pull(doc, None, pull::AFTER_EDIT);
+        self.pull_dependents_after_edit(doc);
         self.invalidate_injections(doc);
         self.schedule_injections(doc);
     }
@@ -1690,11 +2005,12 @@ impl LspManager {
         if run.caps.read().sync == SyncKind::None {
             return;
         }
-        let docs = self.docs.lock();
-        for d in docs.values().filter(|d| d.notebook.is_none()) {
+        let mut docs = self.docs.lock();
+        for d in docs.values_mut().filter(|d| d.notebook.is_none()) {
             if !d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)) {
                 continue;
             }
+            d.symbols = None;
             let params = json!({
                 "textDocument": { "uri": d.uri, "version": d.version },
                 "contentChanges": [{ "text": d.text.as_str() }],
@@ -1717,8 +2033,9 @@ impl LspManager {
         if run.caps.read().sync == SyncKind::None {
             return;
         }
-        let docs = self.docs.lock();
-        for d in docs.values().filter(|d| d.notebook.is_none() && d.language.as_str() == "java" && d.path.is_absolute())
+        let mut docs = self.docs.lock();
+        for d in
+            docs.values_mut().filter(|d| d.notebook.is_none() && d.language.as_str() == "java" && d.path.is_absolute())
         {
             if !d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)) {
                 continue;
@@ -1726,6 +2043,7 @@ impl LspManager {
             if !run.opens_document(&d.language, &d.path) {
                 continue;
             }
+            d.symbols = None;
             if let Err(e) = run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } })) {
                 tracing::debug!("{}: didClose: {e}", server.name);
                 continue;
@@ -1740,6 +2058,8 @@ impl LspManager {
     pub fn did_save(&self, doc: DocId, text: &str) {
         let mut docs = self.docs.lock();
         let Some(d) = docs.get_mut(&doc) else { return };
+        // A save can rebuild the project (and the text may differ): ask for symbols again.
+        d.symbols = None;
         if d.text.as_str() != text {
             Arc::make_mut(&mut d.text).set(text);
         }
@@ -1771,12 +2091,13 @@ impl LspManager {
 
     fn close_document(&self, doc: DocId) {
         self.go_mod_queries.lock().cancel(doc);
-        let (d, compose_removed) = {
+        let (d, compose_removed, path_closed) = {
             let mut docs = self.docs.lock();
             let Some(d) = docs.remove(&doc) else { return };
             let removed =
                 d.compose_detected && !docs.values().any(|other| other.compose_detected && other.path == d.path);
-            (d, removed)
+            let closed = !docs.values().any(|other| other.path == d.path);
+            (d, removed, closed)
         };
         if compose_removed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
@@ -1784,6 +2105,13 @@ impl LspManager {
         if d.language.as_str() == "razor" {
             let servers: Vec<Arc<Server>> = d.servers.iter().map(|a| a.server.clone()).collect();
             self.close_razor_document(d.uri.as_str(), &servers);
+        }
+        if path_closed {
+            // The servers forget the file with its last document, so their
+            // version counter starts again with the next one.
+            self.swapped.lock().remove(&d.path);
+            self.served.lock().remove(&d.path);
+            self.revision_versions.lock().remove(&d.path);
         }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
@@ -1868,6 +2196,20 @@ impl LspManager {
         feature: &str,
         pred: impl Fn(&ServerCaps) -> bool,
     ) -> IdeResult<(DocSnap, Vec<Target>)> {
+        self.doc_targets_impl(doc, feature, pred, true).await
+    }
+
+    async fn doc_targets_impl(
+        &self,
+        doc: DocId,
+        feature: &str,
+        pred: impl Fn(&ServerCaps) -> bool,
+        restore: bool,
+    ) -> IdeResult<(DocSnap, Vec<Target>)> {
+        // A request on the working copy means the revision text must go.
+        if restore {
+            self.restore_revision(doc);
+        }
         let snap = self.snapshot(doc)?;
         let targets = self.doc_ready_targets(&snap, &snap.servers, pred).await;
         if targets.is_empty() {
@@ -2097,6 +2439,14 @@ impl LspManager {
     }
 
     pub async fn goto(&self, doc: DocId, pos: Pos, kind: GotoKind) -> IdeResult<Vec<Location>> {
+        self.goto_with(doc, pos, kind, true).await
+    }
+
+    /// [`Self::goto`]; `restore = false` answers with the text the servers
+    /// already hold: the caller mapped its positions into that text, so putting
+    /// the working copy back would both re-parse the file and invalidate the
+    /// mapping.
+    pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
             if let Some(result) =
@@ -2110,7 +2460,7 @@ impl LspManager {
             }
         }
         let (method, cap, feature) = goto_method(kind);
-        let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
+        let (snap, targets) = self.doc_targets_impl(doc, feature, |c| c.has(cap), restore).await?;
         let result = self.goto_in(&snap, &targets, method, pos, None, None).await;
         // JDT's selection-based definition can name the functional interface method for an
         // inherited method reference. Ask the Java binding command when that is what came back,
@@ -2136,6 +2486,143 @@ impl LspManager {
             return Ok(found);
         }
         result
+    }
+
+    /// Answers a definition inside a Git revision's text by swapping the working
+    /// document in the server, the way a second isolated analysis would: the
+    /// revision text stays in place while the diff pane is in use, and the
+    /// working copy returns on the next request or edit that needs it.
+    pub async fn revision_definition(&self, doc: DocId, text: &str, pos: Pos) -> IdeResult<Vec<Location>> {
+        let path = {
+            let docs = self.docs.lock();
+            let Some(d) = docs.get(&doc) else { return Err(IdeError::not_found(format!("{doc} is not open"))) };
+            d.path.clone()
+        };
+        *self.revision_busy.lock().entry(path.clone()).or_insert(0) += 1;
+        // Cleared on drop as well: a cancelled request must not leave the file
+        // marked busy, which would block every later restore. Keyed by path:
+        // another document of the same file shares the server and the swap.
+        let _busy = RevisionBusy { lsp: self, path: path.clone() };
+        self.swap_revision_text(doc, text);
+        self.goto(doc, pos, GotoKind::Definition).await
+    }
+
+    /// The version to send for a change the editor makes at `client`: the
+    /// editor's own, unless a swap already moved the servers' counter on.
+    fn send_version(&self, path: &Path, client: i32) -> i32 {
+        let mut served = self.served.lock();
+        let v = match served.get(path) {
+            Some(e) => (client + e.offset).max(e.last + 1),
+            None => client,
+        };
+        served.insert(path.to_path_buf(), ServedVersions { last: v, offset: v - client });
+        v
+    }
+
+    /// The version the servers see when the file's text is swapped for a
+    /// revision or put back: always new to them.
+    fn swap_version(&self, path: &Path, client: i32) -> i32 {
+        let mut served = self.served.lock();
+        let v = served.get(path).map_or(client, |e| e.last) + 1;
+        served.insert(path.to_path_buf(), ServedVersions { last: v, offset: v - client });
+        v
+    }
+
+    /// The editor's version for a file the servers hold at `server`, so an edit
+    /// they computed is checked against the document it belongs to.
+    fn editor_version(&self, path: &Path, server: i32) -> i32 {
+        self.served.lock().get(path).map_or(server, |e| server - e.offset)
+    }
+
+    /// Forgets a live swap when the working copy is edited: the text the
+    /// servers hold is now stale, and the change that follows is sent in full.
+    fn cancel_revision_swap(&self, doc: DocId) -> bool {
+        let path = self.docs.lock().get(&doc).map(|d| d.path.clone());
+        let Some(path) = path else { return false };
+        self.swapped.lock().remove(&path).is_some()
+    }
+
+    /// Sends `text` as the document's content, keeping the working copy to
+    /// restore. Notifications are sent after the lock is released.
+    fn swap_revision_text(&self, doc: DocId, text: &str) {
+        let mut docs = self.docs.lock();
+        let Some(path) = docs.get(&doc).map(|d| d.path.clone()) else { return };
+        // The working copy to restore: the entry's, if one is already swapped
+        // (its text is the revision's now), else the document's own.
+        let previous = match self.swapped.lock().get(&path).map(|s| s.text.clone()) {
+            Some(working) => {
+                // The document already holds this revision: nothing to send.
+                if docs.get(&doc).is_some_and(|d| d.text.as_str() == text) {
+                    return;
+                }
+                working
+            }
+            None => docs.get(&doc).map(|d| d.text.clone()).unwrap_or_else(|| Arc::new(DocText::new(""))),
+        };
+        let client = docs.get(&doc).map_or(0, |d| self.editor_version(&path, d.version));
+        let version = self.swap_version(&path, client);
+        let notifications = if let Some(d) = docs.get_mut(&doc) {
+            d.version = version;
+            d.text = Arc::new(DocText::new(text));
+            full_text_notifications(d, text)
+        } else {
+            Vec::new()
+        };
+        self.swapped.lock().insert(path.clone(), SwappedRevision { text: previous });
+        self.revision_versions.lock().insert(path.clone(), version);
+        drop(docs);
+        send_full_texts(notifications);
+    }
+
+    /// Whether a `publishDiagnostics` for `path` at `version` describes a Git revision's
+    /// text: sent while the file is swapped, or naming the version the swap was sent at.
+    pub(crate) fn revision_diagnostics(&self, path: &Path, version: Option<i32>) -> bool {
+        self.is_swapped(path) || version.is_some_and(|v| self.revision_versions.lock().get(path) == Some(&v))
+    }
+
+    /// Whether the servers currently hold `path`'s text as a Git revision's.
+    pub fn is_swapped(&self, path: &Path) -> bool {
+        self.swapped.lock().contains_key(path)
+    }
+
+    /// While swapped: the revision's text the servers hold, and the working
+    /// copy's text waiting to go back. Every document of the file shares both.
+    pub fn swapped_texts(&self, path: &Path) -> Option<(String, String)> {
+        let restored = self.swapped.lock().get(path)?.text.as_str().to_owned();
+        let held = self.docs.lock().values().find(|d| d.path == path)?.text.as_str().to_owned();
+        Some((held, restored))
+    }
+
+    /// Puts the working copy back on every document of the file: they share one
+    /// server document, so they must share one text and one version too.
+    fn restore_revision(&self, doc: DocId) -> bool {
+        let path = self.docs.lock().get(&doc).map(|d| d.path.clone());
+        let Some(path) = path else { return false };
+        self.restore_revision_path(&path, true, Some(doc))
+    }
+
+    pub fn restore_revision_path(&self, path: &Path, check_busy: bool, caller: Option<DocId>) -> bool {
+        if check_busy && self.revision_busy.lock().contains_key(path) {
+            return false;
+        }
+        let Some(state) = self.swapped.lock().remove(path) else { return false };
+        let mut docs = self.docs.lock();
+        let client = docs.values().find(|d| d.path == path).map_or(0, |d| self.editor_version(path, d.version));
+        let version = self.swap_version(path, client);
+        for other in docs.values_mut().filter(|d| d.path == path) {
+            other.text = state.text.clone();
+            other.version = version;
+        }
+        // Send through a document the servers have open. Every document of the
+        // file now holds the same text and the same version.
+        let notifications = caller
+            .and_then(|id| docs.get(&id))
+            .or_else(|| docs.values().find(|d| d.path == path))
+            .map(|d| full_text_notifications(d, d.text.as_str()))
+            .unwrap_or_default();
+        drop(docs);
+        send_full_texts(notifications);
+        true
     }
 
     /// Go to Implementation, with the implementations found first passed to `partial` while
@@ -2823,8 +3310,67 @@ impl LspManager {
     pub async fn document_symbols(&self, doc: DocId) -> IdeResult<Option<Vec<OutlineItem>>> {
         let snap = self.snapshot(doc)?;
         let targets = self.doc_ready_targets(&snap, &snap.servers, |c| c.has("documentSymbolProvider")).await;
+        let servers: Vec<_> = targets.iter().map(|t| (t.server.id, t.run.generation)).collect();
+        let version = snap.version;
+        let started = std::time::Instant::now();
+        let me = self.me.upgrade().ok_or_else(IdeError::cancelled)?;
+        let (answer, joined) = {
+            let mut docs = self.docs.lock();
+            // A notebook cell's version moves before its servers get the text: don't join across that.
+            let mut d = docs.get_mut(&doc).filter(|d| d.version == version && d.notebook.is_none());
+            let asking = d
+                .as_ref()
+                .and_then(|d| d.symbols.as_ref())
+                .filter(|r| r.version == version && r.servers == servers)
+                .and_then(|r| r.answer.upgrade())
+                .filter(|s| s.peek().is_none());
+            match asking {
+                Some(shared) => (shared, Some((snap, targets))),
+                None => {
+                    let shared: SharedSymbols =
+                        async move { me.ask_document_symbols(&snap, &targets).await }.boxed().shared();
+                    if let Some(d) = d.as_mut() {
+                        d.symbols = shared.downgrade().map(|answer| SymbolsRequest { version, servers, answer });
+                    }
+                    (shared, None)
+                }
+            }
+        };
+        let result = answer.clone().await;
+        // Only requests in flight are shared: a server can answer differently for the same text
+        // later (a build, a classpath or settings change), so the next caller asks again.
+        {
+            let mut docs = self.docs.lock();
+            if let Some(d) = docs.get_mut(&doc)
+                && d.symbols.as_ref().and_then(|r| r.answer.upgrade()).is_some_and(|s| s.ptr_eq(&answer))
+            {
+                d.symbols = None;
+            }
+        }
+        // A caller that joined late would have had its own timeout: a failure isn't its answer.
+        // It asks again within what is left of that timeout.
+        match (result, joined) {
+            (Err(e), Some((snap, targets))) => match DEFAULT_TIMEOUT.checked_sub(started.elapsed()) {
+                Some(left) => {
+                    tokio::time::timeout(left, self.ask_document_symbols(&snap, &targets)).await.unwrap_or(Err(e))
+                }
+                None => Err(e),
+            },
+            (result, _) => result,
+        }
+    }
+
+    /// Callers after this don't join a symbols request of `path` (of every document for `None`)
+    /// sent before: the server analysed again (a build, a classpath change).
+    pub(crate) fn forget_document_symbols(&self, path: Option<&Path>) {
+        for d in self.docs.lock().values_mut().filter(|d| path.is_none_or(|p| d.path == p)) {
+            d.symbols = None;
+        }
+    }
+
+    async fn ask_document_symbols(&self, snap: &DocSnap, targets: &[Target]) -> SymbolsAnswer {
         let mut out = Outcome::new();
-        for t in &targets {
+        for t in targets {
             let params = json!({ "textDocument": snap.ident() });
             match self
                 .call::<_, Option<lsp::DocumentSymbolResponse>>(
@@ -3660,6 +4206,18 @@ impl LspManager {
         self.watched_files_changed_for(None, created, modified, removed, excluded_dirs);
     }
 
+    /// As `watched_files_changed`, with ignored paths that require a matching registered watcher.
+    pub fn watched_files_changed_with_ignored(
+        &self,
+        created: &[PathBuf],
+        modified: &[PathBuf],
+        removed: &[PathBuf],
+        excluded_dirs: &[PathBuf],
+        ignored: [&[PathBuf]; 3],
+    ) {
+        self.dispatch_watched_files(None, created, modified, removed, excluded_dirs, ignored);
+    }
+
     /// [`Self::watched_files_changed`] for the servers in `only` (all when `None`).
     pub(crate) fn watched_files_changed_for(
         &self,
@@ -3669,8 +4227,25 @@ impl LspManager {
         removed: &[PathBuf],
         excluded_dirs: &[PathBuf],
     ) {
+        self.dispatch_watched_files(only, created, modified, removed, excluded_dirs, [&[]; 3]);
+    }
+
+    fn dispatch_watched_files(
+        &self,
+        only: Option<&HashSet<ide_core::ServerId>>,
+        created: &[PathBuf],
+        modified: &[PathBuf],
+        removed: &[PathBuf],
+        excluded_dirs: &[PathBuf],
+        [ignored_created, ignored_modified, ignored_removed]: [&[PathBuf]; 3],
+    ) {
         use file_watch::Change;
-        if !created.is_empty() || !removed.is_empty() || !excluded_dirs.is_empty() {
+        if !created.is_empty()
+            || !removed.is_empty()
+            || !excluded_dirs.is_empty()
+            || !ignored_created.is_empty()
+            || !ignored_removed.is_empty()
+        {
             self.configuration_cache.lock().invalidate_paths();
         }
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
@@ -3693,8 +4268,15 @@ impl LspManager {
             }
             open
         };
-        let canonical: HashMap<_, _> =
-            created.iter().chain(modified).filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c))).collect();
+        let canonical: HashMap<_, _> = created
+            .iter()
+            .chain(modified)
+            .chain(ignored_created)
+            .chain(ignored_modified)
+            .filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c)))
+            .collect();
+        // The tree also reports an ignored removal when it cannot tell whether a directory vanished.
+        let ignored_deletions: HashSet<_> = ignored_removed.iter().collect();
         for s in servers {
             if only.is_some_and(|only| !only.contains(&s.id)) {
                 continue;
@@ -3713,9 +4295,11 @@ impl LspManager {
             };
             let all = [(created, Change::Created), (modified, Change::Changed), (removed, Change::Deleted)]
                 .into_iter()
-                .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
+                .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)))
+                .filter(|(p, change)| *change != Change::Deleted || !ignored_deletions.contains(p));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
+            let mut projects: Vec<PathBuf>;
             let mut changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
                 // Dart watches the filesystem itself and rejects this unregistered notification.
                 if s.name == "dart" {
@@ -3729,13 +4313,61 @@ impl LspManager {
                 })
                 .collect()
             } else {
+                let ignored = [
+                    (ignored_created, Change::Created),
+                    (ignored_modified, Change::Changed),
+                    (ignored_removed, Change::Deleted),
+                ]
+                .into_iter()
+                .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
                 all.chain(excluded_dirs.iter().map(|p| (p, Change::Created)))
+                    .chain(ignored)
                     .filter(|(p, change)| roots.iter().any(|root| watchers.wants(root, p, *change)) && send(p, *change))
                     .collect()
             };
             drop(watchers);
             if s.name == roslyn::NAME {
                 changes.extend(reload.iter().map(|p| (p, Change::Changed)));
+                // Roslyn built its project model when the server started, so a source file
+                // created outside the editor stays outside it (#9159): its declaration is
+                // unresolved until the analyzer restarts. The projects above the file are
+                // reported as changed, which has Roslyn reload them with the file. The same
+                // open/canonical filter as above keeps a restored or atomic-replace copy of
+                // an open document from reloading the project behind the editor's back.
+                let languages = s.languages();
+                // Each directory once: a checkout creates many files under the same folders.
+                let dirs: std::collections::BTreeSet<&Path> = created
+                    .iter()
+                    .filter(|p| {
+                        roots.iter().any(|root| p.starts_with(root))
+                            && languages.contains(&self.languages.detect(p, None))
+                            && send(p, Change::Created)
+                    })
+                    .flat_map(|p| {
+                        p.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
+                    })
+                    .collect();
+                projects = dirs
+                    .into_iter()
+                    .filter_map(|dir| std::fs::read_dir(dir).ok())
+                    .flatten()
+                    .filter_map(|entry| entry.ok().map(|e| e.path()))
+                    .filter(|path| {
+                        path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                            ["csproj", "fsproj", "vbproj"]
+                                .iter()
+                                .any(|project_ext| ext.eq_ignore_ascii_case(project_ext))
+                        }) && path.is_file()
+                    })
+                    .collect();
+                projects.sort();
+                projects.dedup();
+                let new: Vec<(&PathBuf, Change)> = projects
+                    .iter()
+                    .map(|p| (p, Change::Changed))
+                    .filter(|(p, _)| !changes.iter().any(|(c, _)| c == p))
+                    .collect();
+                changes.extend(new);
             }
             if changes.is_empty() {
                 continue;
@@ -5053,6 +5685,26 @@ impl LspManager {
         }
     }
 
+    /// Stops the running servers launched from `dir` or loading files from it, and returns
+    /// them to be started again: Windows keeps a running program's files locked, so a tool
+    /// can't be replaced under its server (updating jdtls while it runs).
+    pub async fn stop_using(&self, dir: &Path) -> Vec<ide_core::ServerId> {
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        let servers: Vec<Arc<Server>> = self
+            .servers
+            .lock()
+            .iter()
+            .filter(|s| s.running().is_some() || s.is_starting())
+            .filter(|s| {
+                s.resolved_binary.read().as_deref().is_some_and(|b| b.starts_with(dir))
+                    || config_mentions(&s.effective_config(), dir)
+            })
+            .cloned()
+            .collect();
+        join_all(servers.iter().map(|s| self.stop_instance(s, true))).await;
+        servers.iter().map(|s| s.id).collect()
+    }
+
     /// Stops `server` on request. It stays down until a document it serves is opened again,
     /// which starts it like any first start.
     pub async fn stop(&self, server: ide_core::ServerId) -> IdeResult<()> {
@@ -5167,6 +5819,35 @@ fn source_actions_only(only: &[String]) -> bool {
 /// then retries at the enclosing declaration.
 fn no_hierarchy_target() -> IdeError {
     IdeError::not_found("No symbol to show the hierarchy of at the caret")
+}
+
+/// Whether a server's launch names a path inside `dir` (a bundle it loads, a jar on its command line).
+fn config_mentions(config: &LanguageServerConfig, dir: &Path) -> bool {
+    let Ok(text) = serde_json::to_string(config) else { return false };
+    let dir = dir.to_string_lossy();
+    // In JSON a Windows path's backslashes are escaped; the launch may also use forward slashes.
+    [dir.replace('\\', "\\\\"), dir.replace('\\', "/")].iter().any(|d| text.contains(d.as_str()))
+}
+
+#[cfg(test)]
+mod tool_dir_tests {
+    use super::*;
+
+    #[test]
+    fn a_launch_naming_a_file_of_the_tool_uses_it() {
+        let mut config: LanguageServerConfig = toml::from_str(
+            r#"name = "jdtls"
+command = "jdtls""#,
+        )
+        .unwrap();
+        let tool = Path::new(r"C:\Users\me\AppData\Roaming\openidea\tools\java-debug");
+        assert!(!config_mentions(&config, tool));
+        config.args = vec![r"-javaagent:C:\Users\me\AppData\Roaming\openidea\tools\java-debug\bin\x.jar".into()];
+        assert!(config_mentions(&config, tool));
+        config.args = vec!["--bundle=C:/Users/me/AppData/Roaming/openidea/tools/java-debug/bin/x.jar".into()];
+        assert!(config_mentions(&config, tool));
+        assert!(!config_mentions(&config, Path::new(r"C:\Users\me\AppData\Roaming\openidea\tools\jdtls")));
+    }
 }
 
 #[cfg(test)]

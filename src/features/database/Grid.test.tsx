@@ -8,7 +8,8 @@ import { ContextMenuHost } from "@/ui";
 import { within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { DataView } from "./DataView";
-import { Grid } from "./Grid";
+import { Grid, gridRowHeight } from "./Grid";
+import { useProject } from "@/platform/project";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
 import { installCellActions } from "./cellActions";
@@ -25,16 +26,45 @@ beforeEach(() => {
 });
 afterEach(() => disposeCellActions());
 
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getTotalSize: () => count * 24,
-    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, start: index * 24, key: index })),
-    scrollToIndex: () => {},
-    measure: () => {},
-  }),
-}));
+const { measure, hitElement } = vi.hoisted(() => {
+  const hitElement = { current: null as Element | null };
+  // The header drag reads the element under the cursor off the document.
+  document.elementFromPoint = () => hitElement.current;
+  return { measure: vi.fn(), hitElement };
+});
+
+vi.mock("@tanstack/react-virtual", async () => {
+  const { useMemo } = await import("react");
+  return {
+    useVirtualizer: ({ count }: { count: number }) =>
+      useMemo(
+        () => ({
+          getTotalSize: () => count * 24,
+          getVirtualItems: () =>
+            Array.from({ length: count }, (_, index) => ({ index, start: index * 24, key: index })),
+          scrollToIndex: () => {},
+          measure,
+        }),
+        [count],
+      ),
+  };
+});
 
 describe("database grid", () => {
+  it("grows its rows with Editor › Font › Size so a larger font is not clipped (#8625)", () => {
+    expect([gridRowHeight(undefined), gridRowHeight(13), gridRowHeight(18)]).toEqual([24, 24, 29]);
+    try {
+      render(<Grid columns={[{ name: "a", type: "text" }]} rowCount={2} value={() => "x"} />);
+      measure.mockClear();
+      act(() => useProject.setState({ settings: { editor: { fontSize: 18 } } as never }));
+      expect(measure).toHaveBeenCalled();
+      const rows = screen.getAllByRole("row");
+      expect(rows.map((row) => row.style.height)).toEqual(["29px", "29px", "29px"]);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   const disposers: Array<() => void> = [];
   afterEach(() => {
     disposers
@@ -91,6 +121,62 @@ describe("database grid", () => {
     fireEvent.keyDown(screen.getByRole("grid"), { key: "c", code: "KeyC", ctrlKey: true });
     expect(writeText).toHaveBeenCalledWith("one\ttwo\nthree\tfour");
     expect(globalCopy).not.toHaveBeenCalled();
+  });
+  it("drags a column header onto another to reorder it", () => {
+    const onMoveColumn = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "a", type: "text" },
+          { name: "b", type: "text" },
+          { name: "c", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => "x"}
+        onMoveColumn={onMoveColumn}
+        onSort={vi.fn()}
+      />,
+    );
+    const headers = screen.getAllByRole("columnheader");
+    // The drag is plain mouse tracking: press a header, move onto another, release there.
+    fireEvent.mouseDown(headers[2]!, { button: 0, clientX: 200, clientY: 10 });
+    hitElement.current = headers[0]!;
+    act(() => {
+      fireEvent.pointerMove(window, { clientX: 10, clientY: 10 });
+    });
+    expect(screen.getAllByRole("columnheader")[0]!.className).toContain("headerDrop");
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onMoveColumn).toHaveBeenCalledWith(2, 0);
+  });
+  it("sorts the column when the header is pressed and released without moving", () => {
+    const onSort = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "a", type: "text" }]}
+        rowCount={1}
+        value={() => "x"}
+        onSort={onSort}
+        onMoveColumn={vi.fn()}
+      />,
+    );
+    const header = screen.getByRole("columnheader");
+    fireEvent.mouseDown(header, { button: 0 });
+    // hitElement stays null: the pointer never moved onto another header.
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onSort).toHaveBeenCalledWith("a", false);
+  });
+  it("leaves the header non-draggable when the caller cannot reorder columns", () => {
+    render(<Grid columns={[{ name: "a", type: "text" }]} rowCount={1} value={() => "x"} />);
+    const onMoveColumn = vi.fn();
+    fireEvent.mouseDown(screen.getByRole("columnheader"), { button: 0 });
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onMoveColumn).not.toHaveBeenCalled();
   });
   it("adds and removes separate rows with ⌘-click on their numbers, and drags across numbers for a range", () => {
     const writeText = vi.fn();
@@ -200,6 +286,72 @@ describe("database grid", () => {
     fireEvent.mouseUp(window);
     fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true });
     expect(writeText).toHaveBeenCalledWith("one,two\r\nthree,four");
+  });
+  it.each([
+    ["Last-Level-Support", "EndOfOrder", "Last-Level-Support,EndOfOrder"],
+    ["North, East", 'line 1\n"line 2"', '"North, East","line 1\n""line 2"""'],
+    ["Last-Level-Support", "End,Of\tOrder", 'Last-Level-Support,"End,Of\tOrder"'],
+    ["Last-Level-Support", "End\tOfOrder", 'Last-Level-Support,"End\tOfOrder"'],
+  ])("pastes a row copied as CSV into a new row (%j, %j)", (team, status, csv) => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "team", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={2}
+        value={(row, col) => (row === 0 ? [team, status][col]! : null)}
+        rowState={(row) => (row === 1 ? "inserted" : null)}
+        copyFormat="csv"
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const [, source, target] = screen.getAllByRole("row");
+    fireEvent.mouseDown(source!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    const grid = screen.getByRole("grid");
+    fireEvent.keyDown(grid, { key: "c", metaKey: true });
+    expect(writeText).toHaveBeenCalledWith(csv);
+    fireEvent.mouseDown(target!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    expect(onEdit.mock.calls).toEqual([
+      [1, 0, team],
+      [1, 1, status],
+    ]);
+  });
+  it("keeps comma-containing values intact in plain text and TSV pastes", () => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "team", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => null}
+        copyFormat="csv"
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East" } });
+    expect(onEdit.mock.calls).toEqual([[0, 0, "North, East"]]);
+    onEdit.mockClear();
+    fireEvent.mouseDown(screen.getAllByRole("row")[1]!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East\tOpen" } });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, "North, East"],
+      [0, 1, "Open"],
+    ]);
   });
   it("pastes a rectangle as pending edits and skips deleted rows", () => {
     const onEdit = vi.fn();
@@ -459,6 +611,23 @@ describe("JSON value editor (#2333)", () => {
     expect(EditorView.findFromDOM(content)!.state.doc.toString()).toBe(draft);
     fireEvent.click(within(dialog).getByRole("button", { name: "Apply" }));
     expect(onEdit).toHaveBeenCalledWith(0, 0, draft);
+  });
+
+  it("moves the Value panel below the grid and back, and remembers where", () => {
+    const { container, unmount } = render(
+      <DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />,
+    );
+    const panel = () => screen.getByRole("complementary", { name: "Value panel" });
+    fireEvent.click(screen.getByRole("button", { name: "Move to Bottom" }));
+    expect(panel().className).toMatch(/sidePanelBottom/);
+    expect((container.firstElementChild as HTMLElement).className).toMatch(/dataViewStacked/);
+    expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("bottom");
+    unmount();
+    render(<DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />);
+    expect(panel().className).toMatch(/sidePanelBottom/);
+    fireEvent.click(screen.getByRole("button", { name: "Move to Right" }));
+    expect(panel().className).not.toMatch(/sidePanelBottom/);
+    expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("right");
   });
 
   it("does not reformat or apply a read-only Value panel", () => {
@@ -811,6 +980,20 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     expect(entry.getAttribute("aria-disabled")).toBe("true");
     await act(async () => void fireEvent.click(entry));
     expect(onEdit).toHaveBeenCalledTimes(1); // the disabled item changes nothing
+  });
+
+  it("leaves Set NULL and Set DEFAULT out of a plain-text grid's menu (a CSV file)", () => {
+    render(
+      <>
+        <Grid columns={[columns[0]!]} rowCount={1} value={() => "old"} editable plainText onEdit={vi.fn()} />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    expect(screen.getByRole("menuitem", { name: /Edit Cell/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Set NULL/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Set DEFAULT/ })).toBeNull();
   });
 
   it("sets DEFAULT from the context menu and ⇧⌘⌫: literals, added rows, never expressions", async () => {

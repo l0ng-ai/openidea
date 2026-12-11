@@ -1,4 +1,4 @@
-import type { AgentEntry } from "@/bindings";
+import type { AgentEntry, AgentPlanItem } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
@@ -7,7 +7,7 @@ import clsx from "clsx";
 import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
@@ -240,12 +240,11 @@ export const ToolEntry = memo(function ToolEntry({
   const took = toolDuration(entry);
   const run = entry.kind === "execute" ? toolRun(entry) : null;
   // Commands lose the `cd <dir> &&` agents start them with; another folder shows as a tag.
-  // The structured command, when the agent sent one, names what ran better than a generic title ("Run command").
-  const commandText = entry.kind === "execute" ? entry.command?.trim() || run?.command || null : null;
-  const fullTitle = commandText ?? (entry.title || entry.kind);
+  const commandText = entry.command?.trim() || run?.command || null;
+  const fullTitle = (entry.kind === "execute" && commandText) || entry.title || entry.kind;
   const { title, dir } =
     entry.kind === "execute"
-      ? commandTitle(task, fullTitle)
+      ? commandTitle(task, commandText, fullTitle)
       : { title: shortTitle(task, entry.title || entry.kind), dir: null };
   const isExecuteCard = entry.kind === "execute";
   const isEditCard = entry.diffs.length > 0;
@@ -327,7 +326,12 @@ export const ToolEntry = memo(function ToolEntry({
               <IconButton
                 size="small"
                 icon="revert"
-                title="Rollback Changes"
+                title={
+                  task.expiredCheckpoints?.baseline
+                    ? "File rollback is unavailable because this checkpoint expired."
+                    : "Rollback Changes"
+                }
+                disabled={task.expiredCheckpoints?.baseline}
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -383,14 +387,17 @@ export const ToolEntry = memo(function ToolEntry({
     const termHead = (
       <>
         <Icon name="terminal" size={14} className={styles.toolKindIcon} />
-        {dir && (
+        {dir && !entry.description && (
           <span className={styles.toolDir} title={dir}>
             <Icon name="folder" size={11} className={styles.toolDirIcon} />
             {basename(dir)}
           </span>
         )}
-        <span className={clsx(styles.toolTitle, styles.toolCardCommand)} title={fullTitle}>
-          {title}
+        <span
+          className={clsx(styles.toolTitle, !entry.description && styles.toolCardCommand)}
+          title={entry.description || fullTitle}
+        >
+          {entry.description || title}
         </span>
         {run?.exitCode != null && run.exitCode !== 0 && (
           <span className={styles.exitCode} title={tx("Exit code")}>
@@ -401,23 +408,31 @@ export const ToolEntry = memo(function ToolEntry({
           {took != null && took >= 1000 && <span className={styles.muted}>{formatDuration(took)}</span>}
           {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
           {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
-          <span className={styles.toolCardAction}>
-            <IconButton
-              size="small"
-              icon="copy"
-              title="Copy Command"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                void copyText(fullTitle);
-              }}
-            />
-          </span>
+          {(!entry.description || commandText) && (
+            <span className={styles.toolCardAction}>
+              <IconButton
+                size="small"
+                icon="copy"
+                title="Copy Command"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void copyText(fullTitle);
+                }}
+              />
+            </span>
+          )}
         </span>
       </>
     );
-    const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
-    if (!entry.output) {
+    const cardClass = clsx(
+      styles.process,
+      styles.toolEntry,
+      styles.toolCard,
+      styles.commandCard,
+      isFailed && styles.toolCardFailed,
+    );
+    if (!commandText && !entry.output) {
       return (
         <div className={cardClass}>
           <div className={styles.toolCardHeader}>{termHead}</div>
@@ -428,7 +443,8 @@ export const ToolEntry = memo(function ToolEntry({
       <div className={cardClass}>
         <Fold
           className={styles.toolDetails}
-          open={live || expandToolOutput}
+          id={`command:${entry.id}`}
+          open={expandToolOutput}
           // A `!` command the user ran from the composer: its output is what they asked for.
           defaultOpen={entry.id.startsWith("shell-")}
           summary={
@@ -444,9 +460,9 @@ export const ToolEntry = memo(function ToolEntry({
                 <span className={styles.prompt}>$</span> {commandText}
               </pre>
             )}
-            {(run?.output || entry.output) && (
+            {run?.output && (
               <pre className={styles.terminalOutput}>
-                <ToolOutput text={run?.output || entry.output} />
+                <ToolOutput text={run.output} />
               </pre>
             )}
           </div>
@@ -677,6 +693,84 @@ export function SubagentCard({
     </div>
   );
 }
+
+/** Steps of an agent plan, shared between the inline fold and the composer activity drawer. */
+export function PlanList({ items }: { items: readonly AgentPlanItem[] }) {
+  return (
+    <div className={styles.planList}>
+      {items.map((item, i) => (
+        <div
+          // oxlint-disable-next-line react/no-array-index-key -- plan items can repeat; position is the identity
+          key={i}
+          className={clsx(
+            styles.planItem,
+            item.status === "completed" && styles.planDone,
+            item.status === "in_progress" && styles.planCurrent,
+          )}
+        >
+          <Icon
+            name={
+              item.status === "completed" ? "check" : item.status === "in_progress" ? "step-active" : "step-pending"
+            }
+            size={12}
+            className={clsx(
+              styles.planStepIcon,
+              item.status === "in_progress" && styles.planStepActive,
+              item.status === "completed" && styles.planStepDone,
+            )}
+          />
+          <span className={styles.planStepText}>{item.content}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A quiet collapsible row for an agent's plan update, expandable to inspect every step. */
+export const PlanEntry = memo(function PlanEntry({
+  items,
+  foldId,
+}: {
+  items: readonly AgentPlanItem[];
+  foldId?: string;
+}) {
+  const tx = useTx();
+  if (!items.length) return null;
+  const done = items.filter((item) => item.status === "completed").length;
+  const current =
+    items.find((item) => item.status === "in_progress") ?? items.find((item) => item.status !== "completed") ?? null;
+  const label = tx`Plan ${done}/${items.length}`;
+  const fullSummary = current ? `${label} · ${current.content}` : label;
+  return (
+    <div className={styles.toolEntry}>
+      <Fold
+        id={foldId}
+        className={styles.toolDetails}
+        summary={
+          <summary className={styles.tool}>
+            <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+            <Icon name="todo" size={13} className={styles.toolKindIcon} />
+            <span className={styles.planSummaryLabel}>{label}</span>
+            {current && (
+              <>
+                <span className={styles.planSummarySep} aria-hidden="true">
+                  ·
+                </span>
+                <span className={styles.planSummaryCurrent} title={fullSummary}>
+                  {current.content}
+                </span>
+              </>
+            )}
+          </summary>
+        }
+      >
+        <div className={styles.planBody}>
+          <PlanList items={items} />
+        </div>
+      </Fold>
+    </div>
+  );
+});
 
 /** The subagents of the conversation still at work, to look in on. */
 export function WorkingSubagents({ entries, onOpen }: { entries: AgentEntry[] | null; onOpen: (id: string) => void }) {

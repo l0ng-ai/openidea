@@ -78,7 +78,7 @@ description: "issue 如何分流、PR 需要包含什么、验证说明如何检
 
 - **Rust**：在 macOS、Ubuntu、Windows 上运行 `cargo fmt --check`（仅 Linux）、带 `-D warnings` 的 clippy、`cargo nextest run --workspace`，并检查 `src/bindings.ts` 是否最新。
 - **Remote server**：`openidea-server` 的静态 Linux（musl）构建。
-- **Plugins**：SDK、官方插件和测试夹具的格式、clippy（宿主与 `wasm32-wasip2`）和测试；插件 Web 页面的类型检查与测试；`plugins/build.sh --check`。
+- **Plugins**：SDK 和测试夹具的格式、clippy（宿主与 `wasm32-wasip2`）和测试；`plugins/build.sh --check`。
 - **Cargo deny**：`cargo deny check`（许可证、安全公告、依赖来源）。
 - **Frontend**：类型检查、lint、格式检查、knip、测试、构建。
 - **E2E**：在 Chromium 中运行 `pnpm e2e`。
@@ -91,7 +91,7 @@ description: "issue 如何分流、PR 需要包含什么、验证说明如何检
 
 ## 插件
 
-向本仓库提的插件 PR 只限于新增或修改官方插件（`plugins/official/`）和插件 API。社区插件放在作者自己的仓库，通过 [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins) 收录。见[发布插件](/zh/plugins/publishing/marketplace)。
+向本仓库提的插件 PR 只限于修改插件 API、SDK 和宿主。插件本身放在作者自己的仓库，通过 [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins) 收录。见[发布插件](/zh/plugins/publishing/marketplace)。
 
 ## 评审与合并
 

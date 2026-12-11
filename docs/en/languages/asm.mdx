@@ -1,0 +1,26 @@
+---
+title: "Assembly"
+description: "Assembly support with the asm-lsp language server for the NASM, GAS and Go dialects."
+---
+
+OpenIDEA recognizes assembly files (`.asm` for NASM, `.s` for GAS, matched case-insensitively so `.S` is covered too) and provides code intelligence through [asm-lsp](https://github.com/bergercookie/asm-lsp): hover documentation for instructions and registers, completion, go to definition, references and diagnostics for the NASM, GAS and Go flavors. There is no bundled tree-sitter grammar, so files use the C-like highlight mode. For the other languages, see the [support matrix](/en/languages/index).
+
+## Language server
+
+| Server    | When it runs                                                                   |
+| --------- | ------------------------------------------------------------------------------ |
+| `asm-lsp` | Default. No root markers: the IDE uses the project root as the workspace root. |
+
+The IDE does not install asm-lsp. When it is not on your `PATH`, the notification offers the install hint instead: `cargo install asm-lsp`. You can also point the IDE to your own binary in **Settings › Languages & Frameworks › Language Servers**.
+
+## Setup
+
+asm-lsp reads its own optional `.asm-lsp.toml` and `compile_flags.txt` from the project, which select the instruction sets and dialects it serves. These files belong to the server, not to OpenIDEA; see the asm-lsp README for their format.
+
+The server also expects the project to be a git repository, so a scratch folder without one gets no answers.
+
+## Limitations
+
+- No outline or folding: there is no bundled tree-sitter grammar for assembly.
+- Hover on NASM `equ` labels answers "no information available"; that is a limitation of asm-lsp.
+- There is no line-comment toggle: `;` comments NASM but separates statements in x86 GAS, and `#` is an immediate prefix on AArch64.

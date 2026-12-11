@@ -30,7 +30,6 @@ def _save(figure):
     digest = hashlib.sha1(data).digest()
     if _saved.get(figure) == digest:
         return
-    _saved[figure] = digest
     os.makedirs(directory, exist_ok=True)
     name = "%d-%d-%d.png" % (time.time_ns(), os.getpid(), next(_counter))
     # Written under a hidden name first: the IDE reads only finished files.
@@ -38,6 +37,7 @@ def _save(figure):
     with open(partial, "wb") as file:
         file.write(data)
     os.replace(partial, os.path.join(directory, name))
+    _saved[figure] = digest
 
 
 class FigureManagerOpenidea(FigureManagerBase):

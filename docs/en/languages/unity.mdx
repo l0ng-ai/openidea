@@ -3,7 +3,7 @@ title: "Unity"
 description: "Use OpenIDEA as Unity's external script editor, browse a Unity project, and keep .meta files in step with your assets."
 ---
 
-OpenIDEA recognizes a folder as a Unity project when it has an `Assets` folder and `ProjectSettings/ProjectVersion.txt`. It opens scripts that Unity sends it, hides Unity's caches, moves `.meta` files along with their assets, and uses the C# language server for code intelligence. No Unity package or editor plugin is needed.
+OpenIDEA recognizes a folder as a Unity project when it has an `Assets` folder and `ProjectSettings/ProjectVersion.txt`. It opens scripts that Unity sends it, hides Unity's caches, moves `.meta` files along with their assets, and uses the C# language server for code intelligence. Opening scripts needs no Unity package; code intelligence needs the C# project files that Unity's Visual Studio Editor package generates (see [Generate the C# project files](#generate-the-c-project-files)).
 
 ## Set OpenIDEA as the external script editor
 
@@ -78,13 +78,45 @@ When Git asks whether to add a new file you created in the IDE, the `.meta` file
 
 C# in a Unity project uses the same language server as any other C# project (Roslyn, or csharp-ls); see [C# and .NET](/en/languages/csharp) for installation. A Unity project is a workspace root for it even before a solution exists.
 
-The server reads the `.sln` and `.csproj` files that Unity generates. When they are missing, the Unity pane shows:
+The server reads the `.sln` / `.slnx` and `.csproj` files that Unity generates; see below for how to get them. When they are missing, the Unity pane shows:
 
 > C# project files are missing. In Unity, select an external script editor in Preferences > External Tools, then regenerate project files.
 
 The IDE notices when Unity writes those files and picks them up without reopening the project.
 
 **Navigate › Declaration or Usages** on a Unity type such as `MonoBehaviour` opens the decompiled source read-only. Decompiled files are not checked for errors, since they often use a different C# language version than your project.
+
+### Generate the C# project files
+
+Unity writes `.sln` / `.csproj` files only through an editor package, and only for the editor selected under **External Script Editor**. The [Visual Studio Editor](https://docs.unity3d.com/Packages/com.unity.ide.visualstudio@2.0/manual/index.html) package (`com.unity.ide.visualstudio`, installed by default in new projects) recognizes Visual Studio and Visual Studio Code. It does not recognize OpenIDEA, and neither does the Rider Editor package, so with OpenIDEA selected Unity opens scripts but writes no project files. Generate them once with Visual Studio Code selected:
+
+<Steps>
+  <Step title="Install the package">
+    In **Window › Package Manager**, make sure **Visual Studio Editor** is installed (version 2.0.20 or newer).
+  </Step>
+  <Step title="Install the Unity extension in VS Code">
+    In VS Code, install Microsoft's **Unity** extension (`visualstudiotoolsforunity.vstuc`). It ships [Microsoft.Unity.Analyzers](https://github.com/microsoft/Microsoft.Unity.Analyzers), which Unity adds to the generated projects (see [Unity messages and serialized fields](#unity-messages-and-serialized-fields)). You don't need to use VS Code to edit.
+  </Step>
+  <Step title="Select Visual Studio Code">
+    In **External Tools**, choose **Visual Studio Code** as the **External Script Editor**. Unity lists it only when VS Code is installed.
+  </Step>
+  <Step title="Regenerate">
+    Under **Generate .csproj files for**, tick the kinds of packages you want to edit (**Embedded packages** and **Local packages** are the usual ones), then click **Regenerate project files**. Unity writes `<project>.slnx` and one `.csproj` per assembly (`Assembly-CSharp.csproj`, `Assembly-CSharp-Editor.csproj` and one per assembly definition) in the project root.
+  </Step>
+  <Step title="Switch back to OpenIDEA">
+    Set **External Script Editor** back to OpenIDEA (see above). The generated files stay.
+  </Step>
+</Steps>
+
+OpenIDEA picks the files up without reopening the project. The generated projects list their scripts one by one, and Unity updates them only while a recognized editor is selected. After you add or remove scripts, add an assembly definition or change packages, select Visual Studio Code again and click **Regenerate project files**, or keep it selected and open scripts from OpenIDEA directly (double-clicks in Unity then open VS Code).
+
+What works with these files: the language server loads the whole solution, resolves `UnityEngine` and `UnityEditor` types and the project's own assemblies (assembly definitions are project references), reports errors and warnings as in any C# project, and **Navigate › Declaration or Usages** goes to the decompiled Unity type or to your source in another assembly. This is covered by the `unity-app` fixture, which reproduces the package's output; see [Limitations](#limitations).
+
+### Unity messages and serialized fields
+
+Unity calls messages such as `Awake`, `Start`, `Update`, `OnCollisionEnter` and `OnValidate` by name, and fills `[SerializeField]` fields in the Inspector. Roslyn learns this from Microsoft.Unity.Analyzers, which the generated `.csproj` lists as an `<Analyzer>` item. With it, those methods are not greyed out as unused, those fields are not reported as never assigned or as ones that can be made read-only, and the analyzer adds its own `UNT` diagnostics (such as an empty Unity message). Members that nothing uses are still greyed out.
+
+If Unity messages are greyed out, search a generated `.csproj` for `Microsoft.Unity.Analyzers`. If it isn't there, install the Unity extension in VS Code and regenerate the project files (see [above](#generate-the-c-project-files)).
 
 ## Debugging
 
@@ -100,7 +132,9 @@ Breakpoints in your C# scripts work as in any other debug session. Stopping the 
 
 ## Limitations
 
-- OpenIDEA does not generate Unity's C# project files; Unity has to.
+- OpenIDEA does not generate Unity's C# project files; Unity has to, with Visual Studio Code selected (see [above](#generate-the-c-project-files)).
+- The projects generated by the Visual Studio Editor package, with Microsoft.Unity.Analyzers, are covered by tests against a fixture that reproduces their output. Unity's source generators and the Rider Editor package's files are not.
 - The debugger attaches to a running Unity Editor only (see above). Attaching to a player build is not supported.
-- There are no Unity-specific inspections, run configurations or ShaderLab support.
+- There are no Unity-specific inspections beyond those analyzers, and no Unity-specific run configurations.
+- ShaderLab (`.shader`) and HLSL (`.hlsl`, `.cginc`, `.compute`) files get syntax highlighting, comments and indentation only: there is no language server for them, so no completion, navigation or error checking.
 - Opening files from Unity works for local projects only, not projects in WSL.

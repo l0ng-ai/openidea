@@ -5,6 +5,7 @@
 //! resolved against the `[agents.skills.<name>]` policies of the global and workspace
 //! settings, and staged into a per-session folder the CLIs each receive their own way.
 
+use crate::frontmatter::{Frontmatter, unquote};
 use crate::{
     AgentCommand, AgentCommandSource, AgentSkill, AgentSkillMode, AgentSkillOrigin, AgentSkillPolicy, AgentSkillSource,
     AgentSkillState,
@@ -86,7 +87,7 @@ fn skills(dir: &Path) -> Vec<AgentCommand> {
                 return None;
             }
             let name = meta.get("name").filter(|n| !n.is_empty()).map(str::to_owned).or_else(|| file_name(&path))?;
-            Some(meta.command(name, &text, AgentCommandSource::Skill))
+            Some(frontmatter_command(&meta, name, &text, AgentCommandSource::Skill))
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -104,7 +105,12 @@ fn commands(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<AgentCommand>)
         } else if let Some(stem) = name.strip_suffix(".md")
             && let Ok(text) = std::fs::read_to_string(&path)
         {
-            out.push(Frontmatter::parse(&text).command(format!("{prefix}{stem}"), &text, AgentCommandSource::Command));
+            out.push(frontmatter_command(
+                &Frontmatter::parse(&text),
+                format!("{prefix}{stem}"),
+                &text,
+                AgentCommandSource::Command,
+            ));
         }
     }
 }
@@ -125,102 +131,23 @@ fn file_name(path: &Path) -> Option<String> {
     path.file_name()?.to_str().map(str::to_owned)
 }
 
-struct Frontmatter {
-    fields: Vec<(String, String)>,
-    lists: Vec<(String, Vec<String>)>,
-    body: usize,
-}
-
-impl Frontmatter {
-    fn parse(text: &str) -> Self {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let mut lines = text.split_inclusive('\n');
-        let mut offset = 0;
-        let mut fields: Vec<(String, String)> = Vec::new();
-        let mut lists: Vec<(String, Vec<String>)> = Vec::new();
-        match lines.next() {
-            Some(first) if first.trim_end() == "---" => offset += first.len(),
-            _ => return Self { fields, lists, body: 0 },
-        }
-        for line in lines {
-            offset += line.len();
-            let line = line.trim_end();
-            if line == "---" {
-                return Self { fields, lists, body: offset };
-            }
-            let unindented_list_item = (line == "-" || line.starts_with("- ") || line.starts_with("-\t"))
-                && fields.last().is_some_and(|(_, v)| v.is_empty());
-            if line.starts_with([' ', '\t']) || unindented_list_item {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix('-')
-                    && (rest.is_empty() || rest.starts_with([' ', '\t']))
-                    && let Some((key, _)) = fields.last()
-                {
-                    let item = unquote(rest.trim());
-                    if !item.is_empty() {
-                        if let Some((_, existing)) = lists.iter_mut().find(|(k, _)| k == key) {
-                            existing.push(item.to_owned());
-                        } else {
-                            lists.push((key.clone(), vec![item.to_owned()]));
-                        }
-                    }
-                    if unindented_list_item {
-                        continue;
-                    }
-                }
-                if let Some((_, value)) = fields.last_mut() {
-                    if !value.is_empty() {
-                        value.push(' ');
-                    }
-                    value.push_str(trimmed);
-                }
-                continue;
-            }
-            if let Some((key, value)) = line.split_once(':') {
-                let value = value.trim();
-                let value = if matches!(value, ">" | "|" | ">-" | "|-") { "" } else { unquote(value) };
-                fields.push((key.trim().to_owned(), value.to_owned()));
-            }
-        }
-        // No closing fence: not frontmatter.
-        Self { fields: Vec::new(), lists: Vec::new(), body: 0 }
+/// `description`, else the body's first line.
+fn frontmatter_command(fm: &Frontmatter, name: String, text: &str, source: AgentCommandSource) -> AgentCommand {
+    let description = fm.get("description").filter(|d| !d.is_empty()).map(str::to_owned).unwrap_or_else(|| {
+        fm.body_text(text)
+            .lines()
+            .map(|l| l.trim().trim_start_matches('#').trim())
+            .find(|l| !l.is_empty())
+            .unwrap_or_default()
+            .to_owned()
+    });
+    AgentCommand {
+        name,
+        source,
+        description: truncate(&description),
+        hint: fm.get("argument-hint").filter(|h| !h.is_empty()).map(str::to_owned),
+        choices: Vec::new(),
     }
-
-    fn get(&self, key: &str) -> Option<&str> {
-        self.fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
-    }
-
-    fn list(&self, key: &str) -> Option<&[String]> {
-        self.lists.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_slice())
-    }
-
-    /// `description`, else the body's first line.
-    fn command(&self, name: String, text: &str, source: AgentCommandSource) -> AgentCommand {
-        let description = self.get("description").filter(|d| !d.is_empty()).map(str::to_owned).unwrap_or_else(|| {
-            let body = text.get(self.body..).unwrap_or_default();
-            body.lines()
-                .map(|l| l.trim().trim_start_matches('#').trim())
-                .find(|l| !l.is_empty())
-                .unwrap_or_default()
-                .to_owned()
-        });
-        AgentCommand {
-            name,
-            source,
-            description: truncate(&description),
-            hint: self.get("argument-hint").filter(|h| !h.is_empty()).map(str::to_owned),
-            choices: Vec::new(),
-        }
-    }
-}
-
-fn unquote(value: &str) -> &str {
-    for q in ['"', '\''] {
-        if let Some(inner) = value.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {
-            return inner;
-        }
-    }
-    value
 }
 
 fn truncate(s: &str) -> String {

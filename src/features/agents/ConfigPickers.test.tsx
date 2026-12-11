@@ -2,7 +2,13 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption } from "@/bindings";
 import { useI18n } from "@/platform/i18n";
-import { ConfigPickers, computeOverflowLayout, configPickerOptions, isLongModelList } from "./ConfigPickers";
+import {
+  ComposerConfigPickers,
+  ConfigPickers,
+  computeOverflowLayout,
+  configPickerOptions,
+  isLongModelList,
+} from "./ConfigPickers";
 import { useAgents } from "./store";
 
 beforeEach(() => {
@@ -69,6 +75,20 @@ describe("configPickerOptions", () => {
         verbatimDetail: true,
         keywords: "opencode",
       },
+    ]);
+  });
+  it("lists models of a generated provider id under their names, without a group (#9097)", () => {
+    const id = "qoder-custom-d767cc2f-568a-43d5-9412-99623d969541/deepseek-ai/DeepSeek-V4.1-Flash";
+    expect(configPickerOptions(config([value(id, "guiji-DeepSeek-V4.1-Flash"), value("qwen3-coder-plus")]))).toEqual([
+      {
+        value: id,
+        label: "guiji-DeepSeek-V4.1-Flash",
+        verbatim: true,
+        detail: "deepseek-ai/DeepSeek-V4.1-Flash",
+        verbatimDetail: true,
+        keywords: "",
+      },
+      { value: "qwen3-coder-plus", label: "qwen3-coder-plus", verbatim: true, verbatimDetail: true, keywords: "" },
     ]);
   });
   it("falls back to the compact id tail when the agent echoes the id as its name", () => {
@@ -533,6 +553,31 @@ describe("model settings", () => {
     expect(within(dialog).getByRole("switch", { name: "Fast" })).toHaveAttribute("aria-checked", "false");
   });
 
+  it.each([null, "custom"])("shows a boolean session option with category %s as a toggle", (category) => {
+    const option: AgentConfigOption = {
+      id: "show_thinking",
+      name: "Show thinking",
+      category,
+      description: null,
+      current: "false",
+      via: "option",
+      boolean: true,
+      values: [value("false", "Off"), value("true", "On")],
+    };
+    const cfg = [...copilotConfig(null), option];
+    const onChange = vi.fn();
+    const { rerender } = render(<ConfigPickers config={cfg} onChange={onChange} />);
+    const toggle = screen.getByRole("switch", { name: option.name });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    expect(onChange).toHaveBeenLastCalledWith(option.id, "true");
+
+    rerender(<ConfigPickers config={cfg} values={{ [option.id]: "true" }} onChange={onChange} />);
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(toggle);
+    expect(onChange).toHaveBeenLastCalledWith(option.id, "false");
+  });
+
   it("keeps the model list to models and the settings chip to every model setting", () => {
     const onChange = vi.fn();
     const cfg = copilotConfig().map((o) =>
@@ -614,7 +659,7 @@ describe("model settings", () => {
     expect(onChange).toHaveBeenLastCalledWith("model", "gpt-6-sol");
   });
 
-  it("shows compact subscription usage limits inside the model popup when reported", () => {
+  it("omits reported usage limits from the model popup", () => {
     useAgents.setState({
       limits: new Map([
         [
@@ -626,11 +671,20 @@ describe("model settings", () => {
         ],
       ]),
     });
-    render(<ConfigPickers config={copilotConfig()} provider="claude" onChange={vi.fn()} />);
+    render(
+      <ComposerConfigPickers
+        agentName="Claude Code"
+        agentPicker={() => null}
+        config={copilotConfig()}
+        provider="claude"
+        onChange={vi.fn()}
+        modelRefresh={{ refreshing: false, retryAtMs: null, error: null, onRefresh: vi.fn() }}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Model" }));
-    const limits = screen.getByLabelText("Usage limits");
-    expect(within(limits).getByText("42%")).toBeVisible();
-    expect(within(limits).getByText("85%")).toBeVisible();
+    const popup = within(screen.getByRole("dialog", { name: "Model" }));
+    expect(popup.queryByLabelText("Usage limits")).not.toBeInTheDocument();
+    expect(popup.getByRole("button", { name: "Refresh models" })).toBeEnabled();
   });
 
   it("treats Cursor context option id as Context Size in chip summary and popup", () => {

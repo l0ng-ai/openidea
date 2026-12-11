@@ -5,10 +5,9 @@
 import clsx from "clsx";
 import { useEffect } from "react";
 import { create } from "zustand";
-import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { editorController } from "@/editor/core/controller";
-import { AUX_CLOSED, type AuxCloseResult } from "@/platform/auxWindow";
+import { installAuxCloseGuard } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
 import { isImeKey } from "@/platform/ime";
 import { call, commands, type ComparisonLaunch, type ProjectInfo } from "@/platform/ipc";
@@ -58,48 +57,27 @@ export function activateComparisonWindow(
         : local.openFile(path, options);
     },
   });
-  let disposed = false;
-  let closing = false;
-  let stopClose: (() => void) | undefined;
-  void native
-    .onCloseRequested(async (event) => {
-      if (closing) {
-        event.preventDefault();
-        return;
-      }
-      closing = true;
+  const stopClose = installAuxCloseGuard({
+    parent,
+    warnLabel: "comparison",
+    onClose: async () => {
       const models = [...editorController().manager.byId.values()];
-      let closed = false;
-      try {
-        await Promise.all(models.map((model) => model.sync.whenIdle()));
-        closed = await confirmLeave(projectName);
-        if (closed) {
-          for (const model of models) model.dispose();
-          await Promise.all(
-            models.map((model) =>
-              commands.docClose(model.doc).catch((error) => console.warn("cannot release comparison document", error)),
-            ),
-          );
-        }
-      } catch (error) {
-        notifications().notify({ level: "error", title: "Could not close comparison", body: String(error) });
-      } finally {
-        if (!closed) event.preventDefault();
-        const result: AuxCloseResult = {
-          label: native.label,
-          closed,
-          documents: closed ? models.map((model) => model.doc) : [],
-        };
-        await emitTo(parent, AUX_CLOSED, result).catch((error) =>
-          console.warn("cannot report comparison close", error),
+      await Promise.all(models.map((model) => model.sync.whenIdle()));
+      const closed = await confirmLeave(projectName);
+      if (closed) {
+        for (const model of models) model.dispose();
+        await Promise.all(
+          models.map((model) =>
+            commands.docClose(model.doc).catch((error) => console.warn("cannot release comparison document", error)),
+          ),
         );
-        closing = false;
       }
-    })
-    .then((off) => {
-      if (disposed) off();
-      else stopClose = off;
-    });
+      return { closed, documents: models.map((model) => model.doc) };
+    },
+    onError: (error) => {
+      notifications().notify({ level: "error", title: "Could not close comparison", body: String(error) });
+    },
+  });
   const onKey = (event: KeyboardEvent) => {
     if (event.defaultPrevented || isImeKey(event) || isPopupOpen()) return;
     if (event.key === "Escape") {
@@ -140,8 +118,7 @@ export function activateComparisonWindow(
     useComparison.setState({ launch });
   })().catch((error) => useComparison.setState({ error: String(error) }));
   return () => {
-    disposed = true;
-    stopClose?.();
+    stopClose();
     window.removeEventListener("keydown", onKey);
     window.removeEventListener("keydown", onCloseShortcut, true);
   };

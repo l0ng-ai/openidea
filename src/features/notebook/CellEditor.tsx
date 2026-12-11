@@ -28,6 +28,7 @@ import { multiCaretMouse } from "@/editor/core/cm/multiCaret";
 import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/core/cm/languages";
 import { effectiveIndent, indentExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { lineCommentStyle } from "@/editor/core/cm/comments";
+import { codeSoftWraps } from "@/editor/core/cm/prefs";
 import { editorPrefs, lineCommentStyleFor } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import type { EditorSettings } from "@/platform/ipc";
@@ -143,7 +144,8 @@ export function CellEditor({
       language.of([]),
       services.current.of(languageServices(type, initialDoc.current)),
       readonly.current.of(EditorState.readOnly.of(session.getState().frozen)),
-      EditorView.lineWrapping,
+      // Cells always wrap, hanging wrapped parts at the line's indent as the editor does.
+      codeSoftWraps(true, editorPrefs({ editor: useProject.getState().settings?.editor }).general.softWrapIndent),
       CELL_EDITOR_THEME,
       adjacentEditor.of((direction, col) => session.revealAdjacent(id, direction, col)),
       EditorView.contentAttributes.of({

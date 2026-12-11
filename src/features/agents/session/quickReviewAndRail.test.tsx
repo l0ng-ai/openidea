@@ -104,6 +104,7 @@ describe("Stream TurnRail", () => {
     render(
       <Stream
         task={task}
+        revision={0}
         entries={[userEntry("First"), agentEntry("One"), userEntry("Second"), agentEntry("Two")]}
         loadError={null}
         subagent={null}
@@ -123,6 +124,7 @@ describe("Stream TurnRail", () => {
     render(
       <Stream
         task={task}
+        revision={0}
         entries={[
           userEntry("First question"),
           agentEntry("One"),
@@ -152,5 +154,63 @@ describe("Stream TurnRail", () => {
     expect(within(nav).getByText("First question")).toBeVisible();
     fireEvent.mouseLeave(ticks[0]!);
     expect(within(nav).queryByText("First question")).not.toBeInTheDocument();
+  });
+
+  it("caps background history preloading on huge sessions while keeping all turns reachable from TurnRail", async () => {
+    const hugeEntries: AgentEntry[] = Array.from({ length: 200 }, (_, turn): AgentEntry[] => [
+      userEntry(`Turn ${turn}`),
+      ...Array.from({ length: 4 }, (_, k): AgentEntry => ({
+        type: "tool",
+        id: `huge-${turn}-${k}`,
+        kind: "read",
+        title: `Read src/f${k}.ts`,
+        status: "completed",
+        locations: [],
+        output: null,
+        diffs: [],
+      })),
+      agentEntry(`Answer ${turn}`),
+    ]).flat();
+    const task = makeTask({ id: "huge-cap-test" });
+    render(
+      <Stream
+        task={task}
+        revision={0}
+        entries={hugeEntries}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    // TurnRail shows a window of 24 ticks ending at the active (latest) turn and counts the rest.
+    const nav = screen.getByRole("navigation", { name: "Conversation turns" });
+    const ticks = () => within(nav).getAllByRole("button", { name: /^#\d+ / });
+    expect(ticks()).toHaveLength(24);
+    expect(ticks()[23]).toHaveAttribute("aria-label", "#200 Turn 199");
+    expect(ticks()[23]).toHaveAttribute("aria-current", "location");
+    expect(within(nav).getByRole("button", { name: "176 more above" })).toHaveTextContent("+176");
+    expect(within(nav).queryByRole("button", { name: /more below/ })).toBeNull();
+    expect(screen.getByText("Answer 199")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByText("Turn 0")).toBeNull();
+
+    // "+N" pages the window up; the wheel scrolls it one tick per step.
+    fireEvent.click(within(nav).getByRole("button", { name: "176 more above" }));
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#155 Turn 154");
+    expect(within(nav).getByRole("button", { name: "22 more below" })).toBeInTheDocument();
+    fireEvent.wheel(nav, { deltaY: 48 });
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#157 Turn 156");
+    fireEvent.wheel(nav, { deltaY: -100000 });
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#1 Turn 0");
+    expect(within(nav).queryByRole("button", { name: /more above/ })).toBeNull();
+
+    // Clicking Turn #1 in TurnRail loads earlier history on demand so Turn 0 mounts and becomes reachable.
+    fireEvent.click(ticks()[0]!);
+    expect(await screen.findByText("Turn 0")).toBeInTheDocument();
   });
 });

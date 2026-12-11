@@ -129,6 +129,7 @@ fn the_directory_descriptors_do_not_block_a_normal_unmount() {
 
     let repo = Repo::discover(&root).unwrap().unwrap();
     repo.set_execution_allowed(true);
+    repo.metadata_dirs().unwrap();
     let out = image.unmount();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(repo.status().is_err());

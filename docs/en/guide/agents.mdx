@@ -22,10 +22,12 @@ These agents are built in. Use **Install CLI** in [Coding Agents](#manage-agents
 | Qwen Code          | `qwen --experimental-acp`   | `qwen`                |
 | Qoder              | `qodercli --acp`            | `qodercli login`      |
 | Qoder CN           | `qoderclicn --acp`          | `qoderclicn login`    |
+| CodeBuddy Code     | `codebuddy --acp`           | `codebuddy`           |
 | Kimi CLI           | `kimi acp`                  | `kimi`                |
 | Goose              | `goose acp`                 | `goose configure`     |
 | Auggie             | `auggie --acp`              | `auggie login`        |
 | Kiro               | `kiro-cli acp`              | `kiro-cli login`      |
+| Jcode              | `jcode acp`                 | `jcode login`         |
 | Mistral Vibe       | `vibe-acp`                  | `vibe`                |
 | Hermes Agent       | `hermes acp`                | `hermes model`        |
 | Google Antigravity | `agy acp`                   | `agy acp --login`     |
@@ -76,7 +78,9 @@ Codex keeps its own project trust decision. If it disables the current project's
 
 The task tab shows the conversation: your messages, the agent's replies, its reasoning, plans, the tools it runs and the subagents it starts. While the agent works:
 
-- Messages you send are queued and delivered when the turn ends (**Queued messages**). **Send now** stops the current turn and sends that message next; queued messages can also be edited or removed.
+- Messages you send are queued and delivered when the turn ends (**Queued messages**). Queued messages can be edited or removed.
+- `⌘↵` / `Ctrl+↵` sends a message right away (`⌘⇧↵` / `Ctrl+Shift+↵` when you send with `⌘↵`). For an agent that takes messages mid-turn, the button reads **Steer**: the message joins the running turn and the agent keeps going. For other agents it reads **Send now**: the current turn stops and the message is sent next. Claude Code, Codex and GitHub Copilot can be steered, and so can any ACP agent that advertises `_session/steering`.
+- To steer by default, set **Settings › Agents › General › While the agent works, sending** to **Sends it into the turn**. The shortcut then queues instead.
 - **Stop** ends the current turn.
 - `⌘F` / `Ctrl+F` finds text in the conversation.
 
@@ -95,6 +99,8 @@ With focus anywhere else, the same shortcut jumps to the message input of the ta
 The shortcut is unavailable when effort is unsupported or has only one level, for archived tasks or subagent conversations, and while a popup or dialog is open. It does not take focus from the code editor or terminal. Change or remove it under **Settings › Keymap › Agents › Cycle Agent Effort**.
 
 Right-click a link and choose **Copy Link Address** to copy its URL; **Copy** copies the selected text.
+
+To continue with another installed agent, use **Choose Agent for Next Message** in the composer. Choose the incoming agent’s model, effort, and other supported settings before sending your message. If a turn is running, your message waits for it to finish. The new agent works in the same directory and receives the first request, recent messages, and tool names and outcomes within a size limit. Reattach any files or images the new agent needs.
 
 ### Permissions
 
@@ -128,7 +134,7 @@ Tasks are saved per project and survive restarts. When the agent supports resumi
 
 **Settings › Agents › Coding Agents** (also **More Agents…** in the agent picker) lists built-in agents and agents from the ACP Registry.
 
-- **Built-in**: for each built-in agent, whether its executable was found on `PATH`, a field to point at a **Custom executable**, **Environment variables** for the agent process (written as `NAME=value; OTHER=value`; the values are kept in the OS credential store) and how to sign in. Changes apply to new sessions. When the agent is a global npm install (such as Claude Code, Codex or Gemini CLI), **Check for updates** compares it with npm's latest stable release and **Update to…** updates that installation.
+- **Built-in**: for each built-in agent, whether its executable was found on `PATH`, a field to point at a **Custom executable**, **Environment variables** for the agent process (written as `NAME=value; OTHER=value`; the values are kept in the OS credential store) and how to sign in. Changes apply to new sessions. For supported built-in agents (such as GitHub Copilot, Claude Code, Codex or Gemini CLI), **Check for updates** compares the installed version with npm's latest stable release: writable global npm or OpenIDEA-managed installs update in place with **Update to…**, and non-npm or read-only `PATH` installs can switch to an OpenIDEA-managed copy with **Install … in OpenIDEA** (and revert anytime with **Remove OpenIDEA copy**).
 - **ACP Registry**: agents published in the [ACP Registry](https://agentclientprotocol.com). Search, **Install**, **Update** and **Remove**. Installed agents are kept in OpenIDEA's data directory; downloads are checked against the registry's SHA-256 when it provides one.
 
 **Install CLI** shows the npm command for supported built-in agents before running it. The command runs as your user on the project host, which can be your computer, an SSH host, a WSL distribution, or a dev container. Node.js and npm must be available there. OpenIDEA installs the CLI into its own data directory without needing sudo and enables **Sign In…** once it finds the executable. For agents without **Install CLI**, use the agent vendor's installer on the project host.
@@ -220,6 +226,68 @@ MY_AGENT_LOG = "info"
 </ParamField>
 
 The file name (without `.toml`) is the agent's id. A file named after a built-in agent (`gemini.toml`, `claude.toml`…) replaces that agent's command; this is what the **Built-in** tab writes when you set a custom executable or environment. Files that fail to parse are skipped and logged.
+
+## Swarms
+
+A swarm splits a larger task among several agents that work at the same time. The task you start becomes the **coordinator**: it plans the team, briefs each member, judges their reports and tells you the result. Each member is an ordinary task with its own conversation, usually in its own worktree, and members of one swarm can use different agents and models.
+
+<Steps>
+  <Step title="Turn on Swarm">
+    On the **New Agent Task** page, click **Swarm** in the composer toolbar, or start the message with `/swarm`. The
+    agent picker becomes the **Coordinator**. Name an agent, a model or a machine for a piece in the message (`API with
+    @codex on @build-01, the review on Opus`) and the coordinator uses it for that member: `@` offers the agents and
+    machines you can use, and in the coordinator's conversation the members too.
+  </Step>
+  <Step title="Talk to the coordinator">
+    The coordinator is the only one you talk to. It looks at the project, adds members as the work needs them, briefs
+    each one, judges their reports and tells you the result. Ask it for changes in its conversation; it checks who is
+    available and passes follow-up work to a suitable member. Members may add helpers for parts of their own piece;
+    helpers report to them.
+  </Step>
+  <Step title="Follow the work">
+    Click **View Swarm** below the coordinator’s first assignment reply, or **Open Swarm** in the conversation header.
+    Both open the same editor tab. **Overview** opens with the goal, assignments and team. Expand a thread to see its
+    tasks and open the board post behind a status update. Select a member to filter the overview. **Graph › Hive**
+    replays tracked work by thread, including review progress and who is waiting on whom. Older boards without tracked
+    tasks show their member briefs and mention history. The **Board** shows every post in order: the briefs, the
+    members' reports, the reviewer's findings and the coordinator's decisions. `#12` in a post links to post 12. The
+    **Members** tab groups the members by what they are doing (**Needs Input**, **Working**, **Waiting**…); click one to
+    open its conversation. Search the board by text, sender, or recipient. Its unread divider follows the member whose
+    conversation opened the tab. Click a member’s latest post number to read the report. In **Graph**, arrows show who
+    mentioned whom, and their width shows how many posts connected them. Step through the posts or play the timeline,
+    then click **Live** to follow new posts.
+  </Step>
+  <Step title="Review the result">
+    For code changes, authors commit on their own branches. After review, the coordinator assigns a member to combine
+    the approved commits and test the result. The coordinator reports the tested branch and commit. For research,
+    members hand back their sources and dates.
+  </Step>
+</Steps>
+
+- A member that has finished its turn waits without running anything until a post mentions it. When every member has stopped and there are posts the coordinator has not read, the coordinator is woken to decide what comes next; a silent or failed turn is reported on the board. If everyone is idle with outstanding tracked work after the board has been read, the scheduler posts one reminder per work update. Tasks blocked solely on user input or an external event can wait.
+- Members ask for permissions like any task, and show under **Needs Input**. In the **Agents** tool window, members appear under their coordinator. The team stays under **Running** between reports, moves to **Needs Input** when a member needs you, and appears under **Ready to Review** after the coordinator finishes the swarm and its turn.
+- **Stop All** in the Swarm editor tab stops every member's turn, and nobody is woken until you click **Resume**. Removing a member also removes its helpers and keeps their tasks and branches. Deleting the coordinator deletes the swarm's board.
+- A swarm runs at most eight members at a time, and each machine only as many as **Members at once** allows (four by default): the others wait under **Waiting for a Place** and start by themselves. Every member is a full agent session: a swarm of four uses about as much of your quota as four tasks.
+- Swarm gives each member a private connection with three tools: `swarm`, `post_message` and `read_board`. It works with the IDE MCP server turned off. To give a local Swarm task IDE tools as well, enable the IDE server and select **openidea** in that task’s MCP picker. For project work in a folder without Git, local members share the project folder.
+
+### Members on other machines
+
+A member can run on another machine you reach over SSH, so that a swarm isn't limited by one computer's agents or capacity. Its task, conversation and permission requests stay in OpenIDEA as for any member; only the agent runs there.
+
+1. Add the machine in **Tools › SSH Configurations**, and install and sign in to the agent CLIs there (for example `claude` or `codex`).
+2. In **Settings › Agents › Swarm**, turn the machine on, set **Members at once**, and click **Check Agents** to see which agents it has. Uncheck the agents members may not use there.
+3. Name the machine in your request (`@build-01`), or leave it to the coordinator: a member goes wherever there is room, this computer first.
+
+How it works:
+
+- Web research and other work independent of project files can use a private, per-task folder on the selected machine. The folder is reused when the member resumes there. Results shared on the board are available everywhere. Files stay on that machine.
+- Start a request with a single machine handle (for example `@build-01`) to direct its members there. If the machine cannot start them, the coordinator reports the failure and asks before changing machines.
+- For project work, the member's branch is copied to the machine with Git and checked out in a folder of its own under `~/.openidea/swarm/` there. Changes nobody committed are not copied.
+- The commits it makes there come back to its branch here before anyone is woken, so the coordinator and the reviewer read and merge them as usual. Files it did not commit stay there.
+- Before it is woken, the other members' branches are copied there too, as `swarm/heads/<branch>`.
+- The agent reaches its private Swarm tools through the SSH connection; other MCP servers, skills and memory files of this computer are not available there.
+- **More Actions › Move to Another Machine** in the **Members** tab moves a member, for example off a machine that went offline. It goes on from its branch's last commit that came back, with its conversation handed over to a fresh session there.
+- **Settings › Agents › Swarm** also sets the model members of each agent start with, unless the coordinator chooses one.
 
 ## Agent automations
 

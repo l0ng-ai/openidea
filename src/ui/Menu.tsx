@@ -5,7 +5,9 @@
  */
 import {
   Fragment,
+  useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -17,6 +19,7 @@ import { getAction, isActionEnabled, isActionVisible, executeActionFrom, actionT
 import { getContext, useContextKeys, type ContextKeys } from "@/platform/context";
 import { hasPrimaryModifier, shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
+import { focusedPopupDocument, PopupDocument } from "./popupDocument";
 import { Popup, type PopupAnchor } from "./Popup";
 import type { Placement } from "@floating-ui/react-dom";
 import styles from "./Menu.module.css";
@@ -61,6 +64,12 @@ export type MenuItem =
       run?: (row?: HTMLElement) => void;
       /** Run instead of `run` on ⌘-click (macOS) / Ctrl-click, e.g. "only this one" in a multi-choice filter. */
       runWithModifier?: () => void;
+      /**
+       * Leave the menu open after running, as IntelliJ keeps popups open for toggles
+       * (`KeepPopupOnPerform`): a choice in a multi-choice filter. The menu's owner passes the
+       * items again with the new `checked` states.
+       */
+      keepOpen?: boolean;
       /** Tooltip of the whole row (the label's own tooltip shows a truncated label). */
       hint?: string;
       /** The pointer or the keyboard made it the active item (not on opening the menu). */
@@ -85,6 +94,7 @@ interface Resolved {
   danger?: boolean;
   run?: (row?: HTMLElement) => void;
   runWithModifier?: () => void;
+  keepOpen?: boolean;
   hint?: string;
   onActive?: () => void;
   submenu?: MenuItem[];
@@ -189,6 +199,7 @@ export function MenuList({
 }: MenuListProps) {
   // Action enablement follows the context keys: opening the menu moves focus
   // (e.g. editorTextFocus → popupOpen) right after the first render.
+  const document = useContext(PopupDocument) ?? globalThis.document;
   useContextKeys();
   const resolved = resolveMenuItems(items);
   const title = resolved.find((item) => item.kind === "title")?.label;
@@ -259,7 +270,7 @@ export function MenuList({
       return;
     }
     const row = itemRefs.current[i] ?? undefined;
-    onDone();
+    if (!item!.keepOpen) onDone();
     if (item!.runWithModifier && modifiers && hasPrimaryModifier(modifiers)) item!.runWithModifier();
     else item!.run?.(row);
   };
@@ -316,15 +327,17 @@ export function MenuList({
   };
 
   // Track movement across the gap too; submenu portals are outside this level's DOM.
+  const onDocumentPointerMove = useEffectEvent((e: PointerEvent) => {
+    if (submenuRef.current?.parentElement?.contains(e.target as Node)) enterSubmenu();
+    else pointerMove({ x: e.clientX, y: e.clientY });
+  });
+  const submenuOpen = openSub !== null;
   useEffect(() => {
-    if (openSub === null) return;
-    const onMove = (e: PointerEvent) => {
-      if (submenuRef.current?.parentElement?.contains(e.target as Node)) enterSubmenu();
-      else pointerMove({ x: e.clientX, y: e.clientY });
-    };
+    if (!submenuOpen) return;
+    const onMove = (e: PointerEvent) => onDocumentPointerMove(e);
     document.addEventListener("pointermove", onMove);
     return () => document.removeEventListener("pointermove", onMove);
-  });
+  }, [submenuOpen, document]);
 
   const hover = (i: number, point: MenuPointer) => {
     const item = resolved[i];
@@ -578,15 +591,43 @@ interface ContextMenuState {
   menu:
     | (ContextMenuPosition & {
         items: MenuItem[];
+        document: Document;
         title?: string;
         numbers: boolean;
         id: number;
         /** The text selection the menu was opened on (see `restoreSelection`). */
         selection: Range[] | null;
         owner: Element | null;
+        /** Where the right button went down when the press itself opened the menu (macOS). */
+        press: { x: number; y: number } | null;
       })
     | null;
 }
+
+/**
+ * The right button's press while it is held. macOS opens context menus on the press, and like
+ * its native menus, releasing the button over a row after dragging there runs that row.
+ */
+let rightPress: { x: number; y: number } | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "mousedown",
+    (e) => {
+      if (e.button === 2) rightPress = { x: e.clientX, y: e.clientY };
+    },
+    true,
+  );
+  window.addEventListener(
+    "mouseup",
+    (e) => {
+      if (e.button === 2) queueMicrotask(() => (rightPress = null));
+    },
+    true,
+  );
+}
+
+/** A release farther than this from the press is a drag onto a row, not a plain right-click. */
+const DRAG_RELEASE_DISTANCE = 4;
 
 export const useContextMenuStore = create<ContextMenuState>(() => ({ menu: null }));
 let menuSeq = 0;
@@ -601,21 +642,25 @@ export function showContextMenu(
       ? { centered: true }
       : { x: "clientX" in at ? at.clientX : at.x, y: "clientY" in at ? at.clientY : at.y };
   const title = options?.title;
+  const target = typeof at === "object" && "target" in at ? (at.target as Node | null) : null;
+  const doc = options?.owner?.ownerDocument ?? target?.ownerDocument ?? focusedPopupDocument();
   useContextMenuStore.setState({
     menu: {
       ...position,
+      document: doc,
       items: title ? [{ kind: "header", label: title }, ...items] : items,
       title,
       numbers: !!options?.numbers,
       id: ++menuSeq,
-      selection: textSelection(),
+      selection: textSelection(doc),
       owner: options?.owner ?? null,
+      press: rightPress,
     },
   });
 }
 
 /** The page's text selection, unless it is in an editable element (editors keep their own). */
-function textSelection(): Range[] | null {
+function textSelection(document: Document): Range[] | null {
   const sel = document.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
   const node = sel.anchorNode;
@@ -664,25 +709,43 @@ export function ContextMenuHost() {
     // After the popup has given focus back; a click elsewhere selects afresh after this.
     return () => queueMicrotask(() => restoreSelection(selection));
   }, [selection]);
+  const press = menu?.press ?? null;
+  useEffect(() => {
+    if (!press) return;
+    const onUp = (e: MouseEvent) => {
+      if (e.button !== 2) return;
+      window.removeEventListener("mouseup", onUp, true);
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) <= DRAG_RELEASE_DISTANCE) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const row = target?.closest<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]');
+      if (row) {
+        if (row.getAttribute("aria-disabled") !== "true" && !row.hasAttribute("aria-haspopup")) row.click();
+      } else if (!target?.closest('[role="menu"]')) hideContextMenu();
+    };
+    window.addEventListener("mouseup", onUp, true);
+    return () => window.removeEventListener("mouseup", onUp, true);
+  }, [press]);
   if (!menu) return null;
   return (
-    <Popup
-      key={menu.id}
-      open
-      anchor={menu.centered ? "center" : { x: menu.x, y: menu.y }}
-      placement="bottom-start"
-      offset={2}
-      role="presentation"
-      autoFocus={false}
-      onClose={hideContextMenu}
-      className={styles.popup}
-    >
-      <MenuList
-        items={menu.items}
-        numbers={menu.numbers}
-        onDone={hideContextMenu}
-        aria-label={menu.title ? tx(menu.title) : "Context menu"}
-      />
-    </Popup>
+    <PopupDocument.Provider value={menu.document}>
+      <Popup
+        key={menu.id}
+        open
+        anchor={menu.centered ? "center" : { x: menu.x, y: menu.y }}
+        placement="bottom-start"
+        offset={2}
+        role="presentation"
+        autoFocus={false}
+        onClose={hideContextMenu}
+        className={styles.popup}
+      >
+        <MenuList
+          items={menu.items}
+          numbers={menu.numbers}
+          onDone={hideContextMenu}
+          aria-label={menu.title ? tx(menu.title) : "Context menu"}
+        />
+      </Popup>
+    </PopupDocument.Provider>
   );
 }

@@ -13,8 +13,8 @@
  * The cache outlives the editor view (switching tabs remounts it) until other
  * files change, a language server settles or its classpath changes: on some servers (jdtls) every
  * implementation search walks the whole workspace, so asking again is costly.
- * Library sources ask no inheritors from the server (`isLibrarySource`); explicit
- * Go to Implementation still answers.
+ * In library sources only java-analyzer answers automatic inheritor searches, for types
+ * and for methods visible in the gutter. Explicit Go to Implementation still answers.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -45,6 +45,7 @@ import {
 import { tx } from "@/platform/i18n";
 import { editorPrefs, type EditorExtras } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { requestLibrarySourceOrigin } from "@/platform/libraryOrigin";
 import { gutterIconMarkup } from "@/ui";
 import {
   MARKER_ICONS,
@@ -66,6 +67,7 @@ import {
   classLocation,
   declarationKey,
   forgetInheritanceGraph,
+  updateInheritanceGraphForChanged,
   inheritanceIndex,
   methodInOutline,
   pythonInheritanceGraph,
@@ -80,7 +82,7 @@ const DEBOUNCE_MS = 500;
 const gutterBackoff = featureBackoff();
 const MAX_CACHED_DOCS = 32;
 
-interface DocMarkers {
+export interface DocMarkers {
   doc: Text;
   cache: MarkerCache;
   outline: { items: OutlineItem[]; candidates: MarkerCandidate[] } | null;
@@ -114,13 +116,14 @@ export function affectsMarkers(paths: readonly string[]): boolean {
  * change or a server settles (the index may have moved on).
  */
 /** Subscribes once per window and stays subscribed, so the settle echo guard survives remounts. */
-function watchChanges() {
+export function watchChanges() {
   if (watching) return;
   watching = true;
   onIdeEvent("fsChanged", (e) => {
     if (!affectsMarkers([...e.created, ...e.modified, ...e.removed])) return;
     changes++;
-    forgetInheritanceGraph();
+    // A save of open documents patches their entries instead of refetching the whole graph.
+    updateInheritanceGraphForChanged([...e.created, ...e.modified, ...e.removed]);
     // A class added, moved or removed changes the targets and tooltips of the open
     // documents: re-render them instead of waiting for an edit or a settling server.
     for (const plugin of live) plugin.refreshSoon();
@@ -132,6 +135,7 @@ function watchChanges() {
     for (const plugin of live) plugin.refreshSoon();
   };
   onServerSettled(refreshCaches);
+  onIdeEvent("languageServerRemoved", refreshCaches);
   onIdeEvent("lspRefresh", (e) => {
     if (e.kind === "inheritance") refreshCaches();
   });
@@ -154,6 +158,41 @@ export function markersOf(path: string, doc: Text): DocMarkers {
   docMarkers.set(path, entry);
   if (docMarkers.size > MAX_CACHED_DOCS) docMarkers.delete(docMarkers.keys().next().value!);
   return entry;
+}
+
+/**
+ * The document outline and its marker candidates for one pass, cached on the doc
+ * entry the inheritance gutter and the implementations lens share: whichever asks
+ * first fills it, and both read the same candidates.
+ */
+export async function outlinedMarkers(
+  ctx: EditorDocContext,
+  text: Text,
+  entry: DocMarkers,
+  stale: () => boolean,
+): Promise<NonNullable<DocMarkers["outline"]>> {
+  if (!entry.outline) {
+    const items = await lspRequest(
+      () => commands.docOutline(ctx.doc),
+      () => !stale(),
+    );
+    if (!stale()) {
+      const candidates = markerCandidates(items, (l) => (l < text.lines ? text.line(l + 1).text : ""), {
+        implicitInterfaces: ctx.language === "go",
+        rustTraits: ctx.language === "rust",
+      });
+      const library = isLibrarySource(ctx);
+      const indexed = library && ctx.language === "java" && (await indexedLibrarySource(ctx.path));
+      const indexedMethods = indexed && !stale() && (await usesJavaAnalyzer(ctx.doc));
+      if (!stale()) {
+        entry.outline = {
+          items,
+          candidates: library ? libraryCandidates(candidates, indexed, indexedMethods) : candidates,
+        };
+      }
+    }
+  }
+  return entry.outline!;
 }
 
 function markersStale(path: string, doc: Text): boolean {
@@ -195,6 +234,8 @@ export interface MarkerDeps {
    * relative to `from`. Disambiguates a base name two files both declare.
    */
   moduleFile?: (module: string, from: string) => Promise<string | null>;
+  /** Whether a viewport-limited declaration is visible in the gutter. */
+  visible?: (candidate: MarkerCandidate) => boolean;
   /** False once the pass is stale (an edit, a navigation): its partial answers stay out of the cache. */
   wanted?: () => boolean;
 }
@@ -245,7 +286,12 @@ export async function fillMarkers(
   const fallback = (graph?.length ?? 0) > 0;
   const down =
     groups.has("inheritors") && (fallback || !cache.unsupported.has("inheritors"))
-      ? candidates.filter((c) => c.inheritable && cache.entries.get(candidateKey(c))?.inheritors === undefined)
+      ? candidates.filter(
+          (c) =>
+            c.inheritable &&
+            (!c.viewportInheritors || deps.visible?.(c)) &&
+            cache.entries.get(candidateKey(c))?.inheritors === undefined,
+        )
       : [];
   const askSupers = groups.has("supers") && (fallback || !cache.unsupported.has("supers"));
   const up = askSupers
@@ -272,6 +318,7 @@ export async function fillMarkers(
       try {
         asked = await deps.implementations(ask.map((c) => ({ line: c.line, col: c.col })));
       } catch (e) {
+        if (deps.wanted?.() === false) return;
         if (isCancelled(e)) throw e;
         // With a fallback the candidates stay: the graph may still answer them.
         if (!fallback) {
@@ -280,6 +327,7 @@ export async function fillMarkers(
         }
       }
     }
+    if (deps.wanted?.() === false) return;
     implementations = down.map((c) => withoutSelf(path, c, known.get(c) ?? asked[ask.indexOf(c)] ?? []));
   }
   // Some servers (Pyrefly) answer implementation requests with nothing while their
@@ -436,6 +484,7 @@ export async function fillMarkers(
     ...supers.flatMap((s) => s ?? []).map((s) => s.location.path),
     ...satisfied.flat().map((l) => l.path),
   ]);
+  if (deps.wanted?.() === false) return;
   const outlines = new Map<string, Promise<OutlineItem[] | null>>();
   const outlineOf = (p: string) => {
     let o = outlines.get(p);
@@ -569,7 +618,7 @@ async function fromHierarchy(
   if (!supers.subtypes) return known;
   const byOwner = new Map<string, MarkerCandidate[]>();
   for (const c of down) {
-    if (!c.method || !c.owner || !c.symbol.includes("(")) continue;
+    if (!c.method || c.viewportInheritors || !c.owner || !c.symbol.includes("(")) continue;
     const key = `${c.owner.line}:${c.owner.col}`;
     byOwner.set(key, [...(byOwner.get(key) ?? []), c]);
   }
@@ -833,10 +882,27 @@ export function eagerCandidates(
   return candidates.filter((c) => !c.superGoto || (c.line >= first && c.line <= last));
 }
 
+/** CodeMirror renders extra lines around the scroller. Query only the visible library methods. */
+function visibleDeclarations(view: EditorView): MarkerDeps["visible"] {
+  const { scrollDOM, visibleRanges } = view;
+  const height = scrollDOM.clientHeight;
+  if (!height) return undefined;
+  const top = scrollDOM.getBoundingClientRect().top + scrollDOM.clientTop - view.documentTop;
+  const from = view.lineBlockAtHeight(top).from;
+  const to = view.lineBlockAtHeight(top + height - 1).to;
+  const text = view.state.doc;
+  return ({ line, col }) => {
+    if (line >= text.lines) return false;
+    const pos = text.line(line + 1).from + col;
+    return from <= pos && pos <= to && visibleRanges.some((range) => range.from <= pos && pos < range.to);
+  };
+}
+
 class MarkersPlugin {
   private refresh = debounce(() => void this.run(), DEBOUNCE_MS);
   private generation = 0;
   private skipped = false;
+  private watchLibraryViewport = false;
   /** A pass was cancelled or held back by a navigation: run again once it is done. */
   private yielded = false;
   private request: RequestId | null = null;
@@ -847,6 +913,7 @@ class MarkersPlugin {
   constructor(private view: EditorView) {
     live.add(this);
     watchChanges();
+    view.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true });
     this.refresh();
     this.offSettings = useProject.subscribe((s, prev) => {
       if (s.settings !== prev.settings) this.refresh();
@@ -870,6 +937,13 @@ class MarkersPlugin {
     this.refresh();
   }
 
+  private onScroll = () => {
+    if (!this.watchLibraryViewport) return;
+    this.generation++;
+    this.cancelRequest();
+    this.refresh();
+  };
+
   update(u: ViewUpdate) {
     if (u.docChanged) {
       // Other documents' markers may depend on this one.
@@ -878,7 +952,8 @@ class MarkersPlugin {
       this.generation++;
       this.cancelRequest();
       this.refresh();
-    } else if (u.viewportChanged || (this.skipped && shownAgain(u))) this.refresh();
+    } else if (this.watchLibraryViewport && (u.viewportChanged || u.geometryChanged)) this.onScroll();
+    else if (u.viewportChanged || (this.skipped && shownAgain(u))) this.refresh();
     // A local Gutter Icons override can enable requests the global setting suppresses.
     else if (u.startState.field(localAppearanceField, false) !== u.state.field(localAppearanceField, false))
       this.refresh();
@@ -916,6 +991,7 @@ class MarkersPlugin {
     this.cancelRequest();
     const groups = enabledGroups(editorPrefs(), view.state);
     if (!groups.size || gutterBackoff.active(ctx.doc)) {
+      this.watchLibraryViewport = false;
       if (!groups.size) this.show([]);
       return;
     }
@@ -923,19 +999,10 @@ class MarkersPlugin {
     const stale = () => gen !== this.generation || view.state.doc !== text;
     const entry = markersOf(ctx.path, text);
     try {
-      if (!entry.outline) {
-        const items = await lspRequest(
-          () => commands.docOutline(ctx.doc),
-          () => !stale(),
-        );
-        if (stale()) return;
-        const candidates = markerCandidates(items, (l) => (l < text.lines ? text.line(l + 1).text : ""), {
-          implicitInterfaces: ctx.language === "go",
-          rustTraits: ctx.language === "rust",
-        });
-        entry.outline = { items, candidates: isLibrarySource(ctx) ? libraryCandidates(candidates) : candidates };
-      }
-      const { candidates, items } = entry.outline;
+      const { candidates, items } = await outlinedMarkers(ctx, text, entry, stale);
+      if (stale()) return;
+      this.watchLibraryViewport = groups.has("inheritors") && candidates.some((c) => c.viewportInheritors);
+      const visible = this.watchLibraryViewport ? visibleDeclarations(view) : undefined;
       const { from, to } = view.viewport;
       const [first, last] = [text.lineAt(from).number - 1, text.lineAt(to).number - 1];
       const batches = markerBatches(eagerCandidates(candidates, first, last), first, last);
@@ -947,7 +1014,7 @@ class MarkersPlugin {
           ctx.path,
           batch,
           groups,
-          markerDeps(ctx, items, request, entry.cache, () => !stale(), this.hierarchyRequests),
+          { ...markerDeps(ctx, items, request, entry.cache, () => !stale(), this.hierarchyRequests), visible },
           entry.cache,
         );
         if (this.request === request) this.request = null;
@@ -957,12 +1024,14 @@ class MarkersPlugin {
         if ((this.skipped = !view.dom.isConnected)) return;
       }
     } catch (e) {
+      if (stale()) return;
       if (isUnavailable(e)) gutterBackoff.mark(ctx.doc);
       else if (!isCancelled(e)) console.debug("[lineMarkers]", e);
     }
   }
 
   destroy() {
+    this.view.scrollDOM.removeEventListener("scroll", this.onScroll);
     this.refresh.cancel();
     this.cancelRequest();
     this.offSettings();
@@ -976,9 +1045,44 @@ class MarkersPlugin {
  * project and its dependencies (jdtls builds a full type hierarchy). A JDK interface
  * such as `java.util.function.Function` then keeps the status bar at "Creating type
  * hierarchy" and times out. Keep super-method markers, but ask for no inheritors.
+ * An indexing server can answer for types and for methods in the visible gutter.
  */
-export function libraryCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
-  return candidates.map((c) => ({ ...c, inheritable: false, implicit: false, superGoto: undefined }));
+export function libraryCandidates(
+  candidates: readonly MarkerCandidate[],
+  indexed = false,
+  indexedMethods = indexed,
+): MarkerCandidate[] {
+  return candidates.map((c) => ({
+    ...c,
+    inheritable: c.inheritable && (c.method ? indexedMethods : indexed),
+    viewportInheritors: indexedMethods && c.method && c.inheritable,
+    implicit: false,
+    superGoto: undefined,
+  }));
+}
+
+/** Whether `path` is a library file java-analyzer materialized: it finds inheritors in its index, unlike jdtls. */
+async function indexedLibrarySource(path: string): Promise<boolean> {
+  try {
+    return (await requestLibrarySourceOrigin(path)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** A cached library source can outlive the server that materialized it. */
+async function usesJavaAnalyzer(doc: DocId): Promise<boolean> {
+  try {
+    const [ids, servers] = await Promise.all([
+      lspRequest(() => commands.lspDocumentServers(doc)),
+      lspRequest(commands.lspServers),
+    ]);
+    return (
+      ids.length > 0 && ids.every((id) => servers.some((s) => s.id === id && (s.label ?? s.name) === "java-analyzer"))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** LSP access for one pass: this document's outline as known, others' opened on demand, each asked once. */

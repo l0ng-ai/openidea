@@ -12,6 +12,7 @@ import { activate as activateViewers } from "./index";
 import {
   associatedApplication,
   binaryInput,
+  formatDuration,
   formatSize,
   imageInput,
   isImagePath,
@@ -78,6 +79,12 @@ describe("file kinds", () => {
     expect(formatSize(512)).toBe("512 B");
     expect(formatSize(1536)).toBe("1.5 KB");
     expect(formatSize(300 * 1024 * 1024)).toBe("300 MB");
+  });
+
+  it("formats media lengths", () => {
+    expect(formatDuration(0)).toBe("0:00");
+    expect(formatDuration(65.9)).toBe("1:05");
+    expect(formatDuration(3723)).toBe("1:02:03");
   });
 
   it("lets a text editor wrapper take precedence over the image viewer", async () => {

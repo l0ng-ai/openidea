@@ -277,7 +277,7 @@ impl Phpstan {
 }
 
 impl DocumentObserver for Phpstan {
-    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str) {
+    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str, _bytes: &[u8]) {
         self.files_saved([path.to_path_buf()]);
     }
 

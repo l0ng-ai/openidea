@@ -116,6 +116,12 @@ describe("commandLineConfig", () => {
     );
   });
 
+  it("keeps an absolute UNC interpreter when running a Python command in another folder", () => {
+    const command = "\\\\server\\share\\venv\\Scripts\\python.exe";
+    const configs = [config({ kind: "python", command, cwd: "api", args: ["-m", "api"] })];
+    expect(commandLineConfig("python -m api", at("C:/p/api"), "C:/p", configs, true)).toMatchObject({ command });
+  });
+
   it("runs with the shell's PATH (not on Windows)", () => {
     const shell = at("/p/web", { PATH: "/home/u/.nvm/bin:/usr/bin" });
     expect(commandLineConfig("npm run test", shell, "/p", CONFIGS, false)?.env).toEqual({

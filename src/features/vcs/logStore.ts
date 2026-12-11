@@ -83,6 +83,11 @@ interface LogState {
   branchScope: string | null;
   /** Bumped to ask the list to scroll the selection into view. */
   revealTick: number;
+  /**
+   * One-shot: a navigation (blame click) that selected `id` also wants the changes browser to
+   * preselect `path` (the annotated file, absolute) once that commit's files load.
+   */
+  revealFile: { id: string; path: string } | null;
   /** The current user (`user.email`, else `user.name`), for View Options › Highlight › My Commits. */
   user: string | null;
   generation: number;
@@ -226,6 +231,7 @@ const initialLog = (): Omit<LogState, "generation" | "viewsVersion"> => ({
   shownLog: "log",
   branchScope: null,
   revealTick: 0,
+  revealFile: null,
   user: null,
   bookmarks: {},
   fragments: emptyFragments(),
@@ -667,7 +673,9 @@ export function installGitLog(): () => void {
         if (comparisons.has(id)) void reloadLog({ preserve: true }, id);
         else parked.set(id, { ...freshView(view.filters), options: withApplicationLogOptions(view.options) });
       }
-      void reloadLog({ preserve: comparisons.has(shownLog) });
+      // A log nobody has looked at yet loads when it is shown.
+      const { commits, loading, done, error } = useGitLog.getState();
+      if (commits.length || loading || done || error !== null) void reloadLog({ preserve: comparisons.has(shownLog) });
     }
   });
   return () => {
@@ -1315,11 +1323,12 @@ export function refsSignature(head: BranchInfo | null, branches: readonly Branch
   return [`HEAD:${head?.head ?? ""}@${head?.headCommit ?? ""}`, ...tips].join("\n");
 }
 
-export function selectCommit(id: string | null, reveal = false) {
+export function selectCommit(id: string | null, reveal = false, file?: string) {
   useGitLog.setState((s) => ({
     selected: id,
     selection: id ? [id] : [],
     revealTick: reveal ? s.revealTick + 1 : s.revealTick,
+    revealFile: id && file ? { id, path: file } : null,
   }));
 }
 
@@ -1369,7 +1378,7 @@ async function pageUntil(find: () => boolean) {
 }
 
 /** Selects `id` in the log, seeking directly to it (and clearing filters only if needed). */
-export async function revealCommit(id: string, repo = currentRepo(), tab = "log") {
+export async function revealCommit(id: string, repo = currentRepo(), tab = "log", file?: string) {
   if (useGitLog.getState().logTabs.find((t) => t.id === tab)?.location === "editor") showLogView(tab);
   else selectGitTab(tab);
   if (tab === "log") initLogBranchFilter();
@@ -1405,7 +1414,7 @@ export async function revealCommit(id: string, repo = currentRepo(), tab = "log"
   };
   if (find() && !loadPromises.has(tab)) {
     const hit = find();
-    if (hit) selectCommit(commitKey(hit), true);
+    if (hit) selectCommit(commitKey(hit), true, file);
     return;
   }
   useGitLog.setState({ seek: { repo, id } });
@@ -1424,7 +1433,7 @@ export async function revealCommit(id: string, repo = currentRepo(), tab = "log"
     if (!valid() || useGitLog.getState().generation !== generation) return;
   }
   const hit = find();
-  if (hit) selectCommit(commitKey(hit), true);
+  if (hit) selectCommit(commitKey(hit), true, file);
 }
 
 /** Navigate visible graph parents, offering a choice at a merge. */

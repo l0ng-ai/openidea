@@ -7,6 +7,7 @@ import { CLEAR_COLOR, _setSchemeSource, resolvedAttribute } from "@/platform/col
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { usePlugins } from "@/features/plugins/store";
+import { addContributedScheme, pluginSchemeRef, useContributedSchemes } from "@/platform/themes";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { languagePageId } from "../pages/editor/colorSchemeMeta";
 import { openSettings, stage, stagedValue, useSettingsDialog } from "../model/staging";
@@ -338,6 +339,35 @@ describe("scheme attribute state", () => {
       expect(preview.style.getPropertyValue("--syn-comment")).not.toBe("#5c6370");
     } finally {
       usePlugins.setState({ activeTheme: null });
+      _setSchemeSource("");
+    }
+  });
+
+  it("selects a theme plugin's editor scheme and exports its colours", async () => {
+    _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
+    const id = pluginSchemeRef("mi.ayu", "ayu-dark");
+    try {
+      act(() => {
+        addContributedScheme({
+          id,
+          label: "Ayu Dark",
+          kind: "dark",
+          origin: "Ayu",
+          tokens: { "--syn-keyword": "#ff8f40", "--bg-island": "#10141c" },
+        });
+        stage("editor.colorScheme", "global", "editor.colorScheme", id);
+      });
+      expect(screen.getByRole("textbox", { name: "Foreground hex" })).toHaveValue("#ff8f40");
+      const preview = screen.getByLabelText("Color scheme preview");
+      expect(preview.style.getPropertyValue("--syn-keyword")).toBe("#ff8f40");
+      // A theme ships it: it is not an imported scheme to delete.
+      expect(screen.getByRole("button", { name: "Delete Scheme" })).toBeDisabled();
+      await run("export");
+      const exported = String(mocks.write.mock.calls.at(-1)?.[1] ?? "");
+      // fsCreateFileBytes takes base64 bytes.
+      expect(Buffer.from(exported, "base64").toString("utf8")).toContain("ff8f40");
+    } finally {
+      useContributedSchemes.setState({ schemes: [] });
       _setSchemeSource("");
     }
   });

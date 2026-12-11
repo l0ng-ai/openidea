@@ -3,6 +3,7 @@
  * (one Run tool window tab each). Output streams through a Channel into a
  * per-session `ConsoleModel`, batched per animation frame.
  */
+import { withMavenRunnerToggles } from "@/platform/buildModel";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
@@ -42,6 +43,7 @@ import {
   toolWindowService,
   useDebugRunSessions,
 } from "@/workbench/contributions";
+import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
 import { applyBuildPolicyToCommand } from "./buildCommand";
 import { ConsoleModel } from "./console";
 import { jvmFrameTarget } from "./links";
@@ -104,7 +106,7 @@ import {
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
-import { followLaunchBuild } from "@/features/build/store";
+import { followLaunchBuild } from "@/workbench/contributions";
 import { UNITY_CONFIG_KIND } from "./unity";
 
 /** The permanent "Current File" pseudo-configuration of the chooser (runs the active file's context). */
@@ -206,6 +208,8 @@ interface RunState {
   recent: string[];
   /** The chooser's "All Configurations" group is expanded (kept per project). */
   allExpanded: boolean;
+  /** Chooser groups (kinds, plus "pinned" and "recent") listed collapsed (kept per project). */
+  collapsedGroups: string[];
   sessions: RunSession[];
   activeSession: string | null;
   /** Output version per session (re-render trigger for the console). */
@@ -234,6 +238,7 @@ export const useRun = create<RunState>(() => ({
   pinned: [],
   recent: [],
   allExpanded: false,
+  collapsedGroups: [],
   sessions: [],
   activeSession: null,
   versions: {},
@@ -332,6 +337,7 @@ export async function loadConfigs(): Promise<void> {
       pinned: history(PINNED_KEY),
       recent: history(RECENT_KEY),
       allExpanded: readAllExpanded(root, cmake),
+      collapsedGroups: readIds(COLLAPSED_GROUPS_KEY, root),
       loaded: true,
       loadError: null,
       selectedId,
@@ -424,6 +430,7 @@ export function selectConfig(id: string | null) {
 const PINNED_KEY = "openidea.run.pinned:";
 const RECENT_KEY = "openidea.run.recent:";
 const ALL_EXPANDED_KEY = "openidea.run.allExpanded:";
+const COLLAPSED_GROUPS_KEY = "openidea.run.collapsedGroups:";
 export const MAX_RECENT = 5;
 
 function readAllExpanded(root: string, defaultExpanded: boolean): boolean {
@@ -448,6 +455,16 @@ export function toggleAllConfigurations() {
   } catch {
     /* storage unavailable */
   }
+}
+
+/** Folds or unfolds one of the chooser's labelled groups ("npm", "Pinned", …). Kept per project. */
+export function toggleGroupCollapsed(group: string) {
+  const { collapsedGroups } = useRun.getState();
+  const next = collapsedGroups.includes(group)
+    ? collapsedGroups.filter((g) => g !== group)
+    : [...collapsedGroups, group];
+  useRun.setState({ collapsedGroups: next });
+  writeIds(COLLAPSED_GROUPS_KEY, next);
 }
 
 function readIds(key: string, root: string): string[] {
@@ -571,15 +588,47 @@ function sameApplication(a: RunConfig, b: RunConfig): boolean {
   return main !== null && main === parseJavaArgs(b.args).mainClass && (a.module ?? a.cwd) === (b.module ?? b.cwd);
 }
 
+/** Split Maven's attached and separate profile options from the other arguments. */
+function splitMavenProfiles(args: readonly string[]): { other: string[]; profiles: string[] } {
+  const other: string[] = [];
+  const profiles: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") {
+      other.push(...args.slice(i));
+      break;
+    }
+    if (arg === "-P" || arg === "--activate-profiles") {
+      profiles.push(arg);
+      if (i + 1 < args.length && args[i + 1] !== "--") profiles.push(args[++i]!);
+    } else if (arg.startsWith("-P") || arg.startsWith("--activate-profiles=")) {
+      profiles.push(arg);
+    } else {
+      other.push(arg);
+    }
+  }
+  return { other, profiles };
+}
+
+function withGoalProfiles(saved: RunConfig, goal: RunConfig): RunConfig {
+  const { other: args, profiles: previous } = splitMavenProfiles(saved.args);
+  const { profiles } = splitMavenProfiles(goal.args);
+  if (!previous.length && !profiles.length) return saved;
+  const end = args.indexOf("--");
+  args.splice(end < 0 ? args.length : end, 0, ...profiles);
+  return { ...saved, args };
+}
+
 /**
- * IDEA's `isConfigurationFromContext` for a Maven / Gradle goal: the same command line run by the
- * same build tool in the same build directory, whatever the configuration is named (#4436). The
- * existing configuration is run as is, so reuse must not drop option flags.
+ * IDEA's `isConfigurationFromContext` for a Maven / Gradle goal: same tool, directory and
+ * arguments. Maven tool-window goals supply their own profiles, so those don't affect reuse.
  */
-function sameBuildGoal(a: RunConfig, b: RunConfig): boolean {
+function sameBuildGoal(a: RunConfig, b: RunConfig, mavenGoal: boolean): boolean {
   if ((a.kind !== "maven" && a.kind !== "gradle") || a.kind !== b.kind) return false;
   if (a.command !== b.command || (a.cwd ?? "") !== (b.cwd ?? "")) return false;
-  return a.args.length > 0 && a.args.length === b.args.length && a.args.every((arg, i) => arg === b.args[i]);
+  const aArgs = mavenGoal ? splitMavenProfiles(a.args).other : a.args;
+  const bArgs = mavenGoal ? splitMavenProfiles(b.args).other : b.args;
+  return aArgs.length > 0 && aArgs.length === bArgs.length && aArgs.every((arg, i) => arg === bArgs[i]);
 }
 
 /**
@@ -589,17 +638,18 @@ function sameBuildGoal(a: RunConfig, b: RunConfig): boolean {
  * of false (a Maven / Gradle tool-window goal run, like IDEA) adopts the temporary
  * configuration without changing which configuration is selected.
  */
-export function adoptTemporary(config: RunConfig, select = true): RunConfig {
+export function adoptTemporary(config: RunConfig, select = true, mavenGoal = false): RunConfig {
+  mavenGoal = mavenGoal && config.kind === "maven";
   const state = useRun.getState();
   // IDEA's `findExistingConfiguration`: a configuration the user keeps for this context wins.
   const existing =
     state.configs.find((c) => c.id === config.id) ??
     state.configs.find(
-      (c) => !state.temporary.includes(c.id) && (sameApplication(c, config) || sameBuildGoal(c, config)),
+      (c) => !state.temporary.includes(c.id) && (sameApplication(c, config) || sameBuildGoal(c, config, mavenGoal)),
     );
   if (existing && !state.temporary.includes(config.id)) {
     if (select) selectConfig(existing.id);
-    return existing;
+    return mavenGoal && existing.kind === "maven" ? withGoalProfiles(existing, config) : existing;
   }
   // Two configurations with one name can't be saved (IDEA's `suggestUniqueName`): goals that differ
   // only in options (`clean install` / `clean install -U`) are named alike.
@@ -1040,7 +1090,7 @@ async function startRunIn(
 ): Promise<RunSession | null> {
   const check = options.check;
   check?.signal.throwIfAborted();
-  config = withRunTarget(config);
+  config = withMavenRunnerToggles(withRunTarget(config));
   try {
     config = await withExpandedCwd(config);
   } catch (e) {
@@ -1050,7 +1100,7 @@ async function startRunIn(
   check?.signal.throwIfAborted();
   if (!options.launch && isCMakeBuild(config)) {
     const root = useProject.getState().project?.root;
-    const error = await buildCMake(config.id, options.show !== false);
+    const error = await buildCMake(config.id, options.show !== false, config.name);
     if (!error && isCMakeTargetBuild(config) && useProject.getState().project?.root === root) {
       const { configs } = useRun.getState();
       markRecent(cmakeCompanionBuilds(configs).get(config.id) ?? config.id);
@@ -1289,6 +1339,11 @@ async function startRunIn(
       launch = await onDevice(launch, "run");
       if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
+    // Raw output, so the dashboard is found in terminal runs (dotnet watch) too.
+    if (launch.params?.aspireHost) {
+      const watch = watchAspireDashboard(`aspire:${sessionId}`, config.name);
+      rt.outputListeners.add((_, text) => watch(text));
+    }
     const machine = isFlutterMachineRun(launch);
     if (machine) rt.stdout = flutterMachineOutput(sessionId, config);
     // Debug launches read the agent's output lines, `flutter run --machine` speaks JSON: never through a terminal.
@@ -1448,6 +1503,7 @@ async function resolveJvmApplication(sessionId: string, config: RunConfig): Prom
 const pendingExits = new Map<RunId, number | null>();
 
 function finishSession(sessionId: string, code: number | null) {
+  expireAspireDashboard(`aspire:${sessionId}`);
   const rt = runtimes.get(sessionId);
   const session = getSession(sessionId);
   if (!session) return;
@@ -1844,12 +1900,11 @@ export function waitForExit(sessionIds: readonly string[], timeoutMs: number | n
   });
 }
 
-/**
- * What rerunning a session launches: its configuration as saved now (edited since, as IDEA), or
- * the one it ran with when that was deleted or never saved. A derived run (Rerun Failed Tests) keeps its tests.
+/** Rerun a Maven goal with the arguments its session launched with. A derived test run keeps its
+ * tests. Other runs use the saved configuration, or their original launch if it has been deleted.
  */
 export function rerunConfig(session: Pick<RunSession, "config" | "baseConfig">): RunConfig {
-  if (session.baseConfig) return session.config;
+  if (session.baseConfig || session.config.kind === "maven") return session.config;
   return useRun.getState().configs.find((c) => c.id === session.config.id) ?? session.config;
 }
 
@@ -2157,6 +2212,7 @@ export function resetRuns(stopBackend = true) {
     pinned: [],
     recent: [],
     allExpanded: false,
+    collapsedGroups: [],
     sessions: [],
     activeSession: null,
     versions: {},

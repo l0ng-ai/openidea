@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -50,7 +50,7 @@ describe("Markdown preview search & selection highlights", () => {
 
   beforeEach(() => {
     disposers.push(registerMarkdownLiveSource());
-    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
+    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "split" } })));
   });
 
   afterEach(() => {
@@ -353,4 +353,31 @@ describe("a word selected in the preview", () => {
       root.remove();
     }
   });
+
+  it.each(["forward", "backward"])(
+    "preserves the direction of a %s drag through a word boundary (#8771)",
+    (direction) => {
+      const root = document.createElement("div");
+      root.innerHTML = "<p>Manage <strong>Order</strong> items</p>";
+      document.body.append(root);
+      try {
+        const strong = root.querySelector("strong")!.firstChild!;
+        const after = root.querySelector("strong")!.nextSibling!;
+        const sel = window.getSelection()!;
+        const backward = direction === "backward";
+        if (backward) sel.setBaseAndExtent(after, 1, strong, 0);
+        else sel.setBaseAndExtent(strong, 0, after, 1);
+        const clear = vi.spyOn(sel, "removeAllRanges");
+        expect(previewSelectionOf(root)?.text).toBe("Order");
+        // Clearing the ranges mid-drag drops the selection WebKit is dragging out.
+        expect(clear).not.toHaveBeenCalled();
+        expect(sel.toString()).toBe("Order");
+        expect([sel.anchorNode, sel.anchorOffset]).toEqual([backward ? after : strong, 0]);
+        expect([sel.focusNode, sel.focusOffset]).toEqual([backward ? strong : after, 0]);
+        clear.mockRestore();
+      } finally {
+        root.remove();
+      }
+    },
+  );
 });

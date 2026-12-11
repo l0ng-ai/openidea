@@ -9,9 +9,9 @@ overrides:
 
 patchedDependencies:
   '@codemirror/language@6.13.1': eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc
-  '@codemirror/view': 788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1
+  '@codemirror/view': 5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536
   '@lezer/lr': 1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8
-  '@replit/codemirror-vim-core@0.1.0': e5f0b0d3fd721504269ba2268124524f764f83a04ac4ffa6a0ff8fd121583e4f
+  '@replit/codemirror-vim-core@0.1.0': b042d3451a81388630ce8fa85089e7b398519c76ef5662c1a4ebd1bc3f4a0383
 
 importers:
 
@@ -73,7 +73,7 @@ importers:
         version: 6.7.6
       '@codemirror/view':
         specifier: ^6.44.2
-        version: 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+        version: 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@floating-ui/react-dom':
         specifier: ^2.1.9
         version: 2.1.9(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -109,13 +109,16 @@ importers:
         version: 1.2.0
       '@replit/codemirror-vim':
         specifier: 6.4.0
-        version: 6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1))
+        version: 6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536))
       '@tanstack/react-virtual':
         specifier: ^3.14.21
         version: 3.14.21(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tauri-apps/api':
         specifier: ^2.13
         version: 2.13.0
+      '@tauri-apps/plugin-barcode-scanner':
+        specifier: ^2.5.3
+        version: 2.5.3
       '@tauri-apps/plugin-dialog':
         specifier: ^2.8.3
         version: 2.8.3
@@ -125,6 +128,9 @@ importers:
       '@xterm/addon-fit':
         specifier: 0.12.0-beta.334
         version: 0.12.0-beta.334(@xterm/xterm@6.1.0-beta.338)
+      '@xterm/addon-image':
+        specifier: 0.10.0-beta.333
+        version: 0.10.0-beta.333(@xterm/xterm@6.1.0-beta.338)
       '@xterm/addon-search':
         specifier: 0.17.0-beta.332
         version: 0.17.0-beta.332(@xterm/xterm@6.1.0-beta.338)
@@ -182,6 +188,9 @@ importers:
       sucrase:
         specifier: ^3.35.0
         version: 3.35.1
+      unbash:
+        specifier: 6.0.1
+        version: 6.0.1
       zustand:
         specifier: ^5.0.15
         version: 5.0.15(@types/react@19.3.0)(immer@11.1.21)(react@19.3.1)
@@ -1281,6 +1290,9 @@ packages:
     engines: {node: '>= 10'}
     hasBin: true
 
+  '@tauri-apps/plugin-barcode-scanner@2.5.3':
+    resolution: {integrity: sha512-Ienqx/XkIcxkf6oM7CCy5FnWNUtiuWC5mkLtM7GughgrYvd5EIGPGxuISboFhvtgiNSJZF8hSan8+dSznlsdBQ==}
+
   '@tauri-apps/plugin-dialog@2.8.3':
     resolution: {integrity: sha512-Hd/yBfk2R5v2MFrz/0VArSXeh8xKLLXGunqSiTtcHKn1zNZwaKujuA0VSwUvNfwC4hDoF1PveS+gBDNe3nHspw==}
 
@@ -1559,6 +1571,11 @@ packages:
 
   '@xterm/addon-fit@0.12.0-beta.334':
     resolution: {integrity: sha512-fIFQHJ15PER9KhAG24IhA5vF4ysHEKrJgImt/ZqRcahvNUGF1T3WnpJ6bLvlvnsft7bVT0ofBWySx6nxFNAXkA==}
+    peerDependencies:
+      '@xterm/xterm': ^6.1.0-beta.338
+
+  '@xterm/addon-image@0.10.0-beta.333':
+    resolution: {integrity: sha512-dpw6MoSOX6mPCgHnLnf+03gzNYgfY6gcU2KHjHIoKy2Y9MGzok9l8tFXqLbA0CijtEbnTL0BQ2TaaG/bEf/bcg==}
     peerDependencies:
       '@xterm/xterm': ^6.1.0-beta.338
 
@@ -2982,14 +2999,14 @@ snapshots:
     dependencies:
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/common': 1.5.6
 
   '@codemirror/commands@6.11.1':
     dependencies:
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/common': 1.5.6
 
   '@codemirror/lang-angular@0.1.4':
@@ -3029,7 +3046,7 @@ snapshots:
       '@codemirror/lang-javascript': 6.2.5
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/common': 1.5.6
       '@lezer/css': 1.3.9
       '@lezer/html': 1.3.13
@@ -3045,7 +3062,7 @@ snapshots:
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/lint': 6.9.7
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/common': 1.5.6
       '@lezer/javascript': 1.5.6
 
@@ -3055,7 +3072,7 @@ snapshots:
       '@codemirror/lang-html': 6.4.12
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/common': 1.5.6
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11(patch_hash=1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8)
@@ -3079,7 +3096,7 @@ snapshots:
       '@codemirror/lang-html': 6.4.12
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/common': 1.5.6
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11(patch_hash=1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8)
@@ -3090,7 +3107,7 @@ snapshots:
       '@codemirror/lang-html': 6.4.12
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/common': 1.5.6
       '@lezer/markdown': 1.8.0
 
@@ -3153,7 +3170,7 @@ snapshots:
       '@codemirror/autocomplete': 6.20.3
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/common': 1.5.6
       '@lezer/xml': 1.0.6
 
@@ -3197,7 +3214,7 @@ snapshots:
     dependencies:
       '@codemirror/state': 6.7.6
       '@codemirror/streamparser': 6.0.0
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/common': 1.5.6
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11(patch_hash=1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8)
@@ -3210,21 +3227,21 @@ snapshots:
   '@codemirror/lint@6.9.7':
     dependencies:
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       crelt: 1.0.7
 
   '@codemirror/merge@6.12.2':
     dependencies:
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       '@lezer/highlight': 1.2.5
       style-mod: 4.1.4
 
   '@codemirror/search@6.7.2':
     dependencies:
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
       crelt: 1.0.7
 
   '@codemirror/state@6.7.6':
@@ -3233,7 +3250,7 @@ snapshots:
 
   '@codemirror/streamparser@6.0.0': {}
 
-  '@codemirror/view@6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)':
+  '@codemirror/view@6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)':
     dependencies:
       '@codemirror/state': 6.7.6
       crelt: 1.0.7
@@ -3752,16 +3769,16 @@ snapshots:
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11(patch_hash=1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8)
 
-  '@replit/codemirror-vim-core@0.1.0(patch_hash=e5f0b0d3fd721504269ba2268124524f764f83a04ac4ffa6a0ff8fd121583e4f)': {}
+  '@replit/codemirror-vim-core@0.1.0(patch_hash=b042d3451a81388630ce8fa85089e7b398519c76ef5662c1a4ebd1bc3f4a0383)': {}
 
-  '@replit/codemirror-vim@6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1))':
+  '@replit/codemirror-vim@6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536))':
     dependencies:
       '@codemirror/commands': 6.11.1
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/search': 6.7.2
       '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
-      '@replit/codemirror-vim-core': 0.1.0(patch_hash=e5f0b0d3fd721504269ba2268124524f764f83a04ac4ffa6a0ff8fd121583e4f)
+      '@codemirror/view': 6.44.2(patch_hash=5e5913d68c3c2c9b55ef34417234df5346e033f6019724c52decd4bb3c7f7536)
+      '@replit/codemirror-vim-core': 0.1.0(patch_hash=b042d3451a81388630ce8fa85089e7b398519c76ef5662c1a4ebd1bc3f4a0383)
 
   '@rolldown/binding-android-arm-eabi@1.2.14':
     optional: true
@@ -3866,6 +3883,10 @@ snapshots:
       '@tauri-apps/cli-win32-arm64-msvc': 2.13.0
       '@tauri-apps/cli-win32-ia32-msvc': 2.13.0
       '@tauri-apps/cli-win32-x64-msvc': 2.13.0
+
+  '@tauri-apps/plugin-barcode-scanner@2.5.3':
+    dependencies:
+      '@tauri-apps/api': 2.13.0
 
   '@tauri-apps/plugin-dialog@2.8.3':
     dependencies:
@@ -4133,6 +4154,10 @@ snapshots:
   '@xmldom/xmldom@0.9.12': {}
 
   '@xterm/addon-fit@0.12.0-beta.334(@xterm/xterm@6.1.0-beta.338)':
+    dependencies:
+      '@xterm/xterm': 6.1.0-beta.338
+
+  '@xterm/addon-image@0.10.0-beta.333(@xterm/xterm@6.1.0-beta.338)':
     dependencies:
       '@xterm/xterm': 6.1.0-beta.338
 

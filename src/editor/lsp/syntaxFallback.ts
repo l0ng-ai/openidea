@@ -9,6 +9,7 @@ import type { Location, Pos, Range, SymbolKind, SymbolMatch } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { structure, type Locals, type LocalSymbol, type NodeAt } from "@/editor/structure";
 import { comparePos, rangeContains, rangeToOffsets } from "./positions";
+import { isJvmLanguage, narrowByImports, packageOf } from "./jvmImports";
 import { tx } from "@/platform/i18n";
 
 /** Subtle marker for answers that did not come from the language server. */
@@ -219,15 +220,42 @@ export async function declarationFallback(
   if (!name) return { kind: "targets", targets: [], ambiguous: false };
   // A member (`obj.name`) can be any member of that name; only a plain name has a syntactic role.
   const role = locals?.status === "notLocal" && locals.reason === "member" ? "other" : usageRole(at);
-  const targets = await projectIndexDefinitions(doc.path, name, role);
+  const targets = await resolveImported(doc, text, name, await projectIndexDefinitions(doc.path, name, role));
   return { kind: "targets", targets, ambiguous: targets.length > 1 };
+}
+
+/** At most this many same-named candidates are read for their package. */
+const MAX_PACKAGE_READS = 20;
+
+/** Of several same-named JVM classes, the one the file's imports or package refer to. */
+async function resolveImported(
+  doc: { path: string; language: string },
+  text: Text,
+  name: string,
+  targets: DeclarationTarget[],
+): Promise<DeclarationTarget[]> {
+  if (!isJvmLanguage(doc.language) || targets.length < 2 || targets.length > MAX_PACKAGE_READS) return targets;
+  const source = text.toString();
+  const packages = new Map<string, string | null>();
+  await Promise.all(
+    [...new Set(targets.map((t) => t.path))].map(async (path) => {
+      const content = await call(commands.fsReadText(path)).catch(() => null);
+      packages.set(path, content === null ? null : packageOf(content));
+    }),
+  );
+  return narrowByImports(doc.language, source, name, targets, (t) => {
+    const pkg = packages.get(t.path);
+    if (pkg === null || pkg === undefined) return null;
+    const outer = t.container ? `${t.container}.` : "";
+    return `${pkg ? `${pkg}.` : ""}${outer}${t.name ?? name}`;
+  });
 }
 
 const IDENT = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
 const IDENT_PART = /[\p{L}\p{N}_$]/u;
 
 /** Name of a leaf identifier node, or the identifier at `pos` in a macro replacement body. */
-function identifierText(text: Text, at: NodeAt | null, pos: Pos): string | null {
+export function identifierText(text: Text, at: NodeAt | null, pos: Pos): string | null {
   if (at?.node.kind === "preproc_arg") {
     if (pos.line >= text.lines) return null;
     const line = text.line(pos.line + 1).text;

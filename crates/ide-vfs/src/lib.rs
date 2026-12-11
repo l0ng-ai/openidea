@@ -35,8 +35,8 @@ pub use decode_stream::{DecodedReader, decode_stream};
 use encoding::SNIFF_LEN;
 pub use encoding::{
     Fallback, LARGE_FILE_THRESHOLD, MAX_OPEN_SIZE, READ_ONLY_THRESHOLD, decode_properties_escapes, encode,
-    encode_properties_ascii, save_file, save_file_strict, save_properties_text, write_atomic, write_atomic_private,
-    write_atomic_strict,
+    encode_properties_ascii, save_file, save_file_strict, save_properties_text, sync_file, write_atomic,
+    write_atomic_private, write_atomic_strict, write_atomic_unsynced,
 };
 pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;
@@ -125,7 +125,12 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 ///
 /// Inside an archive (`<archive>!/<entry>`, or the archive file itself) lists its entries.
 pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
-    read_dir_with(dir, excludes, None, None)
+    read_dir_in(dir, dir, excludes)
+}
+
+/// Like [`read_dir`], but anchors exclusions at the repository enclosing `root`, or at `root` outside Git.
+pub fn read_dir_in(dir: &Path, root: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
+    read_dir_with(dir, excludes, None, Some(root))
 }
 
 /// [`read_dir`] matching `.gitignore` / `.ignore` with `shared` rules (a watcher's, kept current by its
@@ -150,7 +155,8 @@ pub(crate) fn read_dir_with(
     let gitignore = match shared {
         Some(shared) => shared,
         None => {
-            fresh = rules::GitignoreStack::cached(dir);
+            // Nested repositories have their own ignore rules, not their own project exclusion roots.
+            fresh = rules::GitignoreStack::cached(exclude_base.unwrap_or(dir));
             &fresh
         }
     };
@@ -403,23 +409,28 @@ pub struct FsBatch {
     /// below ignored folders. Kept apart from worktree changes (no Local History,
     /// deployment or `fsChanged`): the index tracks their filenames, not contents.
     pub ignored: Vec<PathBuf>,
+    /// The ignored entries language servers follow (files, plus removed paths whose kind
+    /// is no longer known), with the change that produced them. A generated type file
+    /// that appears reloads the server's project; an edited one only updates its snapshot.
+    pub ignored_changes: PathChanges,
     /// Subtrees whose ignore rules changed (including repository-level rules).
     pub ignore_rules: Vec<PathBuf>,
     /// Files changed, created or removed in generated source folders below excluded or
     /// ignored build output (see [`is_generated_source`]). Only language servers hear of
     /// them: a code generator's output reaches a running server without a restart, while
     /// the rest of the build folder stays out of the project's views and index.
-    pub generated: GeneratedChanges,
+    pub generated: PathChanges,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct GeneratedChanges {
+/// Files created, modified or removed in one batch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PathChanges {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
 }
 
-impl GeneratedChanges {
+impl PathChanges {
     pub fn is_empty(&self) -> bool {
         self.created.is_empty() && self.modified.is_empty() && self.removed.is_empty()
     }
@@ -442,6 +453,7 @@ impl FsBatch {
             && self.vcs.is_empty()
             && self.excluded_dirs.is_empty()
             && self.ignored.is_empty()
+            && self.ignored_changes.is_empty()
             && self.ignore_rules.is_empty()
             && self.generated.is_empty()
     }

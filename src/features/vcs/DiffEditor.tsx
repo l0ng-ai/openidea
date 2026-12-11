@@ -32,16 +32,25 @@ import {
   Chunk,
 } from "@codemirror/merge";
 import { useStore } from "zustand";
-import { attachDocument, diffSideExtensions, embeddedEditorExtensions, type DocumentAttachment } from "@/editor/api";
+import {
+  attachDocument,
+  diffSideExtensions,
+  embeddedEditorExtensions,
+  revisionSideExtensions,
+  type DocumentAttachment,
+  type WorkingCopyTarget,
+} from "@/editor/api";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
-import { softWrapActive } from "@/editor/core/cm/prefs";
+import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
+import { useDocMeta } from "@/editor/core/model/document";
+import { unifiedChunkRows } from "./chunkRows";
 import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction, getAction } from "@/platform/actions";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { reducedMotion } from "@/platform/motion";
 import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
@@ -61,7 +70,6 @@ import {
   documentTooltips,
   firstLineOf,
   languageFor,
-  unifiedLeftDiff,
   viewerBase,
 } from "./cm";
 import { collapsedDiffLines } from "./collapsedDiffLines";
@@ -117,6 +125,7 @@ import { diffAnnotations } from "./diffAnnotations";
 import { setAllInOneDiff } from "./allInOneDiff";
 import { annotationsShown, blameSlot } from "./blame";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
+import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
 import { changedChainNeighbour } from "./diffNavigation";
 import { movedCodeHighlights } from "./movedCode";
 import {
@@ -215,6 +224,36 @@ export function mapLine(chunks: readonly Chunk[], line: number, from: Text, to: 
   return Math.max(0, Math.min(line + shift, to.lines - 1));
 }
 
+const WORD = /[\p{L}\p{N}_$]+/gu;
+const LINES = ideaDiffConfig("none", "lines");
+const WORD_WINDOW = 25;
+
+/**
+ * Where `offset` of a pane's text is in the working copy `working`: the same column on the mapped
+ * line when that line is unchanged, else the nearest whole-word occurrence of the identifier under
+ * `offset` close to it; null when the word is gone.
+ */
+export function mapToWorkingCopy(pane: Text, working: string, offset: number): { line: number; col: number } | null {
+  const to = Text.of(working.split(/\r?\n/));
+  const at = pane.lineAt(offset);
+  const col = offset - at.from;
+  const line = mapLine(Chunk.build(pane, to, LINES), at.number - 1, pane, to);
+  if (to.line(line + 1).text === at.text) return { line, col };
+  // A Kotlin template `$name` matches `${name}`.
+  const bare = (w: string) => w.replace(/^\$+/, "");
+  const word = [...at.text.matchAll(WORD)].find((m) => m.index <= col && col <= m.index + m[0].length)?.[0];
+  if (!word || !bare(word)) return null;
+  let best: { line: number; col: number } | null = null;
+  let bestCost = Infinity;
+  for (let n = Math.max(0, line - WORD_WINDOW); n <= Math.min(to.lines - 1, line + WORD_WINDOW); n++) {
+    for (const m of to.line(n + 1).text.matchAll(WORD)) {
+      const cost = Math.abs(n - line) * 1e6 + Math.abs(m.index - col);
+      if (bare(m[0]) === bare(word) && cost < bestCost) [best, bestCost] = [{ line: n, col: m.index }, cost];
+    }
+  }
+  return best;
+}
+
 /** `chunks` seen from the right side (B ↔ A swapped), for `mapLine` from right to left. */
 const swapped = (chunks: readonly Chunk[]) =>
   chunks.map((c) => ({ fromA: c.fromB, toA: c.toB, fromB: c.fromA, toB: c.toA }) as unknown as Chunk);
@@ -306,9 +345,20 @@ const NO_CONTRIBUTIONS: DiffViewerContribution[] = [];
 /** A file without a language; one value, so finding none again doesn't rebuild the views. */
 const NO_LANGUAGE: Extension = [];
 
-/** Joins the open document of a file-backed side (working file, Compare Files); null for revisions / texts. */
+/** The read-only revision document a `rev` side shows, so its pane navigates like an editor. */
+function revisionUri(side: DiffSide, path: string): string | null {
+  if (side.type !== "rev") return null;
+  const target = side.path ?? path;
+  const repo = repoOf(target);
+  if (!repo) return null;
+  const bytes = new TextEncoder().encode(JSON.stringify({ repo, revision: side.rev, path: target }));
+  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `git-revision:${encoded}/${encodeURIComponent(target.split("/").at(-1)!)}`;
+}
+
+/** Joins the open document of a side: a file's for the working file / Compare Files, a revision's own for a revision. */
 async function attachSide(side: DiffSide, path: string): Promise<DocumentAttachment | null> {
-  const file = sideFile(side, path);
+  const file = sideFile(side, path) ?? revisionUri(side, path);
   if (!file) return null;
   try {
     return await attachDocument(file);
@@ -539,7 +589,6 @@ function TwoPaneDiff({
   const indexState = useStore(indexDoc?.status ?? emptyStagedStatus);
   const indexReady = !!indexState.base;
   const edited = typedSidesOf(input_);
-  const editedText = (s: Side) => edited[originOf(s, swapped)]?.toString();
   const needsAttach = !gitlink && (!!sideFile(left, path) || !!sideFile(right, path));
   const emptyAttached = useMemo<Attached>(() => ({ key: sidesKey, a: null, b: null }), [sidesKey]);
   const [attachedFor, setAttached] = useState<Attached | null>(null);
@@ -600,6 +649,9 @@ function TwoPaneDiff({
   const reloadTicket = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
+    enabled: !binary,
+  });
   useEmbeddedStagedSave(!!data.embedded, indexDoc, rootRef);
   const viewsRef = useRef<Views | null>(null);
   // The sides' tooltips live under `document.body` (`documentTooltips`): a hidden diff (another
@@ -664,6 +716,13 @@ function TwoPaneDiff({
       got?.a?.release();
       got?.b?.release();
       setAttached(null);
+      // The pane's revision session ends with it: a file that stays open keeps
+      // its document, so the servers go back to the working copy it shows. A
+      // file nobody else has open closes with the pane, and the backend drops
+      // the session's bookkeeping with the document.
+      queueMicrotask(() => {
+        if (isTauri() && useDocMeta.getState()[path]) void commands.lspRestoreRevision(path).catch(() => {});
+      });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sidesKey, needsAttach, metadataLoading]);
@@ -724,6 +783,10 @@ function TwoPaneDiff({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sidesKey, sidesCacheKey, attached, modeLeft, modeRight, cacheableRevs, sidesCache]);
+  // The diff's build effect reloads through this ref: a VCS refresh changes `reload`'s identity
+  // (its cache key carries the VCS version), and as a dependency it would rebuild every pane.
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
   useLayoutEffect(
     () => () => {
       reloadTicket.current++;
@@ -802,9 +865,13 @@ function TwoPaneDiff({
   // Soft wraps follow the editor's (Settings › Editor › General) unless toggled in the viewer settings.
   const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
   const softWrap = opts.softWrap ?? editorSoftWrap;
+  // Wrapped parts hang at the line's indent, as in the editor ("Use original line's indent for wrapped parts").
+  const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
   const wrapSlot = useMemo(() => new Compartment(), []);
   const softWrapRef = useRef(softWrap);
   softWrapRef.current = softWrap;
+  const softWrapIndentRef = useRef(softWrapIndent);
+  softWrapIndentRef.current = softWrapIndent;
   const toggleSoftWrapRef = useRef(() => {});
   toggleSoftWrapRef.current = () => setOpts({ softWrap: !softWrapRef.current });
 
@@ -920,10 +987,11 @@ function TwoPaneDiff({
         findBar: true,
         lineNumbers: viewMode === "split" ? (notes === "left" ? "after" : true) : single,
         path: att?.path ?? path,
+        fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
       }),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
-      wrapSlot.of(softWrapRef.current ? EditorView.lineWrapping : []),
+      wrapSlot.of(codeSoftWraps(softWrapRef.current, softWrapIndentRef.current)),
       // Esc closes the find bar before it collapses the selection (a found match); open popups go first.
       Prec.high(keymap.of([{ key: "Escape", run: () => findEscape.current() }])),
       lang,
@@ -931,6 +999,7 @@ function TwoPaneDiff({
       att?.extension ?? [],
       // The file's open document: quick docs and ⌘/Ctrl-click navigation, as in its editor.
       att ? [diffSideExtensions(att.context()), documentTooltips] : [],
+      !att && (key === "a" ? left : right).type === "rev" ? revisionSideExtensions(toWorkingCopy) : [],
       editable ? [stage && key === indexSide ? [] : editableExtensions(), embeddedEditorExtensions(path)] : [],
       diffAnnotations(
         (data.annotations ?? []).filter((n) => n.side === notes),
@@ -981,7 +1050,7 @@ function TwoPaneDiff({
         editingIndex.current = false;
         setBusy(false);
         void stage.reload();
-        if (viewsRef.current === views && inputKey.current === builtKey) void reload();
+        if (viewsRef.current === views && inputKey.current === builtKey) void reloadRef.current();
       });
       return true;
     };
@@ -1014,6 +1083,19 @@ function TwoPaneDiff({
               sync: syncScroll.current,
               arrows: canReplaceA || canRevert ? { toA: canReplaceA, toB: canRevert, apply } : undefined,
             });
+      // The source gutter scrolls with the padded pane, including when the working
+      // copy's gutter is occupied by inclusion checkboxes.
+      const alignedRevert =
+        !fit && aligned && canRevert
+          ? hunkButtons("a", (chunk) => ({
+              label: "Revert Change",
+              icon: "diff-arrow-right",
+              run: () => {
+                const index = merge?.chunks.indexOf(chunk) ?? -1;
+                if (index >= 0) apply(index, "a");
+              },
+            }))
+          : [];
       // IDEA's colouring: lines by chunk type, carried into the gutters, and typed word highlights.
       const colours = [
         changedLineGutters,
@@ -1034,6 +1116,7 @@ function TwoPaneDiff({
             listener("a", false),
             keepEdits("a"),
             indexControls("a"),
+            alignedRevert,
             canReplaceA ? hoverRevert((_v, i) => merge && applyChunk(merge, i, "b")) : [],
           ],
         },
@@ -1118,12 +1201,13 @@ function TwoPaneDiff({
               : [],
           includable ? unifiedCommitSelection : [],
           highlightChanges ? diffWords : [],
-          unifiedOnLeft ? unifiedLeftDiff(highlightChanges) : [],
+          unifiedChunkRows(unifiedOnLeft, highlightChanges),
           unifiedMergeView({
             original: unifiedOnLeft ? textB : textA,
             highlightChanges,
-            gutter: !unifiedOnLeft,
-            syntaxHighlightDeletions: true,
+            // `unifiedChunkRows` draws the other side's rows and the change gutter.
+            gutter: false,
+            syntaxHighlightDeletions: false,
             mergeControls: false,
             collapseUnchanged,
             diffConfig,
@@ -1239,8 +1323,8 @@ function TwoPaneDiff({
     unifiedOnLeft,
     sidesKey,
     swapped,
-    reload,
     viewState,
+    fontZoomKey,
   ]);
 
   useEffect(() => {
@@ -1263,7 +1347,7 @@ function TwoPaneDiff({
       if (!view) continue;
       const anchor = anchors ? (view === views.a ? anchors.a : anchors.b) : view.scrollSnapshot();
       view.dispatch({
-        effects: [wrapSlot.reconfigure(softWrap ? EditorView.lineWrapping : []), ...(anchor ? [anchor] : [])],
+        effects: [wrapSlot.reconfigure(codeSoftWraps(softWrap, softWrapIndent)), ...(anchor ? [anchor] : [])],
       });
     }
     // MergeView inserts alignment spacers on its next measure, after the panes have reflowed.
@@ -1278,9 +1362,14 @@ function TwoPaneDiff({
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [softWrap, wrapSlot, fit]);
+  }, [softWrap, softWrapIndent, wrapSlot, fit]);
 
   useEffect(() => viewsRef.current?.panes?.setSync(opts.syncScroll), [opts.syncScroll]);
+
+  useEffect(() => {
+    const views = viewsRef.current;
+    if (views) applyDiffFontZoom([views.a, views.b], fontZoom);
+  }, [fontZoom, viewsGen]);
 
   // The editor area focuses the tab's host (`[data-editor-focus]`), e.g. after F7 opened the next
   // file: hand that focus on to the diff, so its keymap and Jump to Source apply right away.
@@ -1476,6 +1565,15 @@ function TwoPaneDiff({
   const statusDir = useVcs((s) => s.status.some((f) => stripSlash(f.path) === stripSlash(path) && f.dir));
   const isDir = !gitlink && (statusDir || sourceIsDir === path);
   const source = gitlink || metadataLoading || isDir ? null : (fileSource ?? worktreeSource);
+
+  const toWorkingCopy = useCallback(
+    async (view: EditorView, offset: number): Promise<WorkingCopyTarget> => {
+      const text = await readWorkingText(path);
+      const target = text === null ? null : mapToWorkingCopy(view.state.doc, text, offset);
+      return target ? { path, ...target } : { hint: "Cannot find this position in the current file" };
+    },
+    [path],
+  );
 
   const jumpToSource = useCallback(() => {
     if (gitlink || metadataLoading || isDir) return;
@@ -1860,7 +1958,8 @@ function TwoPaneDiff({
         ? selected
         : [{ first: line, last: line }];
       const lines =
-        unified ?? (target?.closest(".cm-deletedChunk") ? null : { [hit.side === "left" ? "old" : "current"]: ranges });
+        unified ??
+        (target?.closest(".cm-diffChunkRows-deleted") ? null : { [hit.side === "left" ? "old" : "current"]: ranges });
       const arg = lines && commitLineTarget({ path, view: local, selection: lines });
       if (arg) {
         inclusion.push(
@@ -1926,21 +2025,47 @@ function TwoPaneDiff({
 
   const stagedA = indexReady && indexSide === "a";
   const stagedB = indexReady && indexSide === "b";
-  const textA = editedText("a") ?? attached?.a?.text() ?? (stagedA ? indexState.text : statics?.a) ?? "";
-  const textB = editedText("b") ?? attached?.b?.text() ?? (stagedB ? indexState.text : statics?.b) ?? "";
-  const eolA = attached?.a?.lineEnding() ?? detectLineEnding(stagedA ? (statics?.a ?? "") : textA);
-  const eolB = attached?.b?.lineEnding() ?? detectLineEnding(stagedB ? (statics?.b ?? "") : textB);
-  const rawA = attached?.a || stagedA ? liveSideText(textA, eolA) : textA;
-  const rawB = attached?.b || stagedB ? liveSideText(textB, eolB) : textB;
-  const badgeA = lineEndingBadge(rawA);
-  const badgeB = lineEndingBadge(rawB);
-  const sameText =
-    rawA === rawB ||
-    ((rawA.includes("\r") || rawB.includes("\r")) && rawA.replace(/\r\n?/g, "\n") === rawB.replace(/\r\n?/g, "\n"));
-  const eolOnly = ready && !binary && rawA !== rawB && sameText;
+  // Each keystroke and selection used to re-derive both whole texts. A live document's Text
+  // snapshot changes identity with each edit, so it versions these memos: an unchanged side is
+  // not rebuilt, rescanned or compared again.
+  const editedA = edited[originOf("a", swapped)];
+  const editedB = edited[originOf("b", swapped)];
+  const contentsA = attached?.a?.contents();
+  const contentsB = attached?.b?.contents();
+  const attachedEolA = attached?.a?.lineEnding();
+  const attachedEolB = attached?.b?.lineEnding();
+  const liveA = !!attached?.a || stagedA;
+  const liveB = !!attached?.b || stagedB;
+  const indexText = indexState.text;
+  const staticTextA = statics?.a;
+  const staticTextB = statics?.b;
+  const sideA = useMemo(() => {
+    const text = editedA?.toString() ?? contentsA?.toString() ?? (stagedA ? indexText : staticTextA) ?? "";
+    const eol = attachedEolA ?? detectLineEnding(stagedA ? (staticTextA ?? "") : text);
+    const raw = liveA ? liveSideText(text, eol) : text;
+    return { eol, raw, badge: lineEndingBadge(raw) };
+  }, [editedA, contentsA, stagedA, indexText, staticTextA, attachedEolA, liveA]);
+  const sideB = useMemo(() => {
+    const text = editedB?.toString() ?? contentsB?.toString() ?? (stagedB ? indexText : staticTextB) ?? "";
+    const eol = attachedEolB ?? detectLineEnding(stagedB ? (staticTextB ?? "") : text);
+    const raw = liveB ? liveSideText(text, eol) : text;
+    return { eol, raw, badge: lineEndingBadge(raw) };
+  }, [editedB, contentsB, stagedB, indexText, staticTextB, attachedEolB, liveB]);
+  const { eol: eolA, raw: rawA, badge: badgeA } = sideA;
+  const { eol: eolB, raw: rawB, badge: badgeB } = sideB;
+  const { equal, sameText } = useMemo(() => {
+    const equal = rawA === rawB;
+    return {
+      equal,
+      sameText:
+        equal ||
+        ((rawA.includes("\r") || rawB.includes("\r")) && rawA.replace(/\r\n?/g, "\n") === rawB.replace(/\r\n?/g, "\n")),
+    };
+  }, [rawA, rawB]);
+  const eolOnly = ready && !binary && !equal && sameText;
   const eolDiffers = ready && !binary && (badgeA !== badgeB || eolOnly);
   // Texts typed into a blank diff aren't files: no "identical" notice for them.
-  const identical = ready && chunkInfo.count === 0 && rawA === rawB && !isEditableText(left) && !isEditableText(right);
+  const identical = ready && chunkInfo.count === 0 && equal && !isEditableText(left) && !isEditableText(right);
   // Equal texts with different git modes: the change git records (chmod).
   const modeChange =
     identical && modes !== null && modes.a !== null && modes.b !== null && modes.a !== modes.b

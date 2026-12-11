@@ -19,18 +19,27 @@ pub type Lookup<'a> = Box<dyn Fn(&Path) -> Option<Arc<DocText>> + Send + Sync + 
 /// the identity; otherwise line text comes from open documents or disk.
 type MapLocation<'a> = Box<dyn Fn(Location) -> Option<Location> + Send + Sync + 'a>;
 type MapEdit<'a> = Box<dyn Fn(&mut WorkspaceEdit) + Send + Sync + 'a>;
+type MapVersion<'a> = Box<dyn Fn(&Path, i32) -> i32 + Send + Sync + 'a>;
 
 pub struct Conv<'a> {
     pub enc: Encoding,
     map_location: Option<MapLocation<'a>>,
     map_edit: Option<MapEdit<'a>>,
+    map_version: Option<MapVersion<'a>>,
     lookup: Lookup<'a>,
     cache: Mutex<HashMap<PathBuf, Option<Arc<DocText>>>>,
 }
 
 impl<'a> Conv<'a> {
     pub fn new(enc: Encoding, lookup: impl Fn(&Path) -> Option<Arc<DocText>> + Send + Sync + 'a) -> Self {
-        Self { enc, lookup: Box::new(lookup), cache: Mutex::new(HashMap::new()), map_location: None, map_edit: None }
+        Self {
+            enc,
+            lookup: Box::new(lookup),
+            cache: Mutex::new(HashMap::new()),
+            map_location: None,
+            map_edit: None,
+            map_version: None,
+        }
     }
 
     pub fn with_injections(
@@ -40,6 +49,13 @@ impl<'a> Conv<'a> {
     ) -> Self {
         self.map_location = Some(Box::new(location));
         self.map_edit = Some(Box::new(edit));
+        self
+    }
+
+    /// Maps a version the servers hold for `path` to the editor's own, since a
+    /// revision swap moves the servers' counter away from the editor's.
+    pub fn with_versions(mut self, version: impl Fn(&Path, i32) -> i32 + Send + Sync + 'a) -> Self {
+        self.map_version = Some(Box::new(version));
         self
     }
 
@@ -356,6 +372,7 @@ pub fn completion_item(conv: &Conv, path: &Path, item: lsp::CompletionItem, serv
         command: None,
         data: None,
         server,
+        distance: None,
     };
     overlay_completion(conv, path, &mut out, item, true);
     out
@@ -699,7 +716,11 @@ pub fn workspace_edit(conv: &Conv, e: lsp::WorkspaceEdit) -> WorkspaceEdit {
             })
             .map(|e| conv.text_edit(&path, e))
             .collect();
-        files.push(FileEdit::Edit { path: path.into(), edits, version: e.text_document.version });
+        let version = e.text_document.version.map(|v| match &conv.map_version {
+            Some(map) => map(&path, v),
+            None => v,
+        });
+        files.push(FileEdit::Edit { path: path.into(), edits, version });
     };
     if let Some(changes) = e.document_changes {
         match changes {
@@ -813,17 +834,35 @@ pub fn goto_response(conv: &Conv, r: lsp::GotoDefinitionResponse) -> Vec<Locatio
     out
 }
 
+/// Canonicalizes ordinary file locations for project membership and collapses aliases. Roslyn's
+/// generated metadata sources keep their spelling so Roslyn recognizes them when opened.
 pub fn dedup_locations(v: &mut Vec<Location>) {
-    let mut canonical = std::collections::HashMap::new();
-    for location in v.iter_mut().filter(|l| l.uri.is_none()) {
-        let path =
-            canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok()).clone();
-        if let Some(path) = path {
-            location.path = path.into();
-        }
-    }
+    let mut canonical = HashMap::new();
     let mut seen = std::collections::HashSet::new();
-    v.retain(|l| seen.insert(l.clone()));
+    v.retain_mut(|location| {
+        let mut key = location.clone();
+        if location.uri.is_none() {
+            let real =
+                canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok());
+            if let Some(real) = real {
+                key.path = real.clone().into();
+                if !roslyn_metadata_source(&location.path) || !roslyn_metadata_source(real) {
+                    location.path = key.path.clone();
+                }
+            }
+        }
+        seen.insert(key)
+    });
+}
+
+fn roslyn_metadata_source(path: &Path) -> bool {
+    path.ancestors().skip(1).any(|dir| {
+        dir.parent().and_then(Path::file_name).is_some_and(|name| name == "MetadataAsSource")
+            && dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    })
 }
 
 pub fn highlight(conv: &Conv, path: &Path, h: lsp::DocumentHighlight) -> Highlight {
@@ -854,6 +893,7 @@ pub fn document_symbols(conv: &Conv, path: &Path, r: lsp::DocumentSymbolResponse
                         visibility: None,
                         implements: None,
                         self_type: None,
+                        flavor: None,
                     }
                 })
                 .collect();
@@ -875,6 +915,7 @@ fn document_symbol(conv: &Conv, path: &Path, s: lsp::DocumentSymbol) -> OutlineI
         visibility: None,
         implements: None,
         self_type: None,
+        flavor: None,
     }
 }
 
@@ -1664,6 +1705,21 @@ mod tests {
         assert!(matches!(edit.files[1], FileEdit::Edit { version: Some(8), .. }));
     }
 
+    /// A revision swap moves the servers' counter away from the editor's: their
+    /// guards still name the editor's version, which is what applying checks.
+    #[test]
+    fn workspace_edits_map_swapped_versions_back_to_the_editor() {
+        let conv = Conv::utf16().with_versions(|_, v| v - 2);
+        let incoming = serde_json::from_value(json!({
+            "documentChanges": [{
+                "textDocument": { "uri": "file:///a.rs", "version": 7 },
+                "edits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } }, "newText": "x" }]
+            }]
+        }))
+        .unwrap();
+        assert!(matches!(workspace_edit(&conv, incoming).files[0], FileEdit::Edit { version: Some(5), .. }));
+    }
+
     #[test]
     fn semantic_token_decoding() {
         let data: [i64; 15] = [1, 2, 3, 0, 1, 0, 5, 2, 1, 0, 2, 0, 4, 2, 3];
@@ -1881,6 +1937,21 @@ mod alias_tests {
     use super::*;
 
     #[test]
+    fn a_single_alias_outside_the_workspace_resolves_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        let src = workspace.join("Main.cs");
+        let alias = dir.path().join("alias.cs");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(&src, "class Main {}").unwrap();
+        std::os::unix::fs::symlink(&src, &alias).unwrap();
+        let mut locations =
+            vec![Location { path: alias.into(), range: Range::new(Pos::new(0, 6), Pos::new(0, 10)), uri: None }];
+        dedup_locations(&mut locations);
+        assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(src).unwrap());
+    }
+
+    #[test]
     fn references_to_a_file_and_its_symlink_are_one_location() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("main.cpp");
@@ -1894,5 +1965,23 @@ mod alias_tests {
         dedup_locations(&mut locations);
         assert_eq!(locations.len(), 1);
         assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(real).unwrap());
+    }
+
+    #[test]
+    fn roslyn_metadata_locations_keep_the_servers_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let file = link.join("MetadataAsSource/0123456789abcdef0123456789abcdef/DecompilationMetadataAsSourceFileProvider/JsonConvert.cs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "class JsonConvert {}").unwrap();
+        let at = |line| Location {
+            path: file.clone().into(),
+            range: Range::new(Pos::new(line, 0), Pos::new(line, 1)),
+            uri: None,
+        };
+        let mut locations = vec![at(0), Location { path: dunce::canonicalize(&file).unwrap().into(), ..at(0) }, at(2)];
+        dedup_locations(&mut locations);
+        assert_eq!(locations, vec![at(0), at(2)]);
     }
 }

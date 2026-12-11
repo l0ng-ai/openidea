@@ -133,8 +133,16 @@ fn the_negotiating_request_carries_both_versions() {
     );
     // Forms only: URL mode would open pages the agent names.
     assert_eq!(p["clientCapabilities"]["elicitation"], json!({ "form": {} }));
-    assert_eq!(p["clientCapabilities"]["session"], json!({ "promptSuggestions": {} }));
-    assert_eq!(p["capabilities"]["session"], json!({ "promptSuggestions": {} }));
+    // Boolean `type: "boolean"` config options are only sent to a client that says it renders
+    // them. The spec nests the flag under `configOptions`; agents whose binding names it flat
+    // read `booleanConfig`, so both go out.
+    let session = json!({
+        "promptSuggestions": {},
+        "booleanConfig": true,
+        "configOptions": { "boolean": {} },
+    });
+    assert_eq!(p["clientCapabilities"]["session"], session);
+    assert_eq!(p["capabilities"]["session"], session);
     // What we sent in the capture is what claude-agent-acp negotiated v2 and v1 from.
     let sent = frames(TURN, "out")[0]["params"]["clientCapabilities"].clone();
     let mut expected = sent;
@@ -158,7 +166,7 @@ async fn discovery_reads_effort_and_fast_from_session_new_then_stops_the_agent()
             match method {
                 "initialize" => Ok(json!({
                     "protocolVersion": 1,
-                    "agentCapabilities": { "loadSession": true }
+                    "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "close": {} } }
                 })),
                 "session/new" => Ok(json!({
                     "sessionId": "discover",
@@ -203,8 +211,13 @@ async fn discovery_reads_effort_and_fast_from_session_new_then_stops_the_agent()
     );
     mgr.commands("cursor", None).await.unwrap();
     let calls = agent.calls.lock();
-    assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["initialize", "session/new"]);
+    assert_eq!(
+        calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(),
+        ["initialize", "session/new", "session/close"]
+    );
     assert_eq!(calls[1].1["mcpServers"], json!([]));
+    assert_eq!(calls[1].1["_meta"]["openidea"]["ephemeral"], json!(true));
+    assert_eq!(calls[2].1, json!({ "sessionId": "discover" }));
     let cursor = mgr.providers().into_iter().find(|p| p.id == "cursor").unwrap();
     // Per-model options (`effort`, `fast`, `context`) belong to the session's model, not provider-wide config.
     assert!(!cursor.config.iter().any(|o| o.id == "fast"));

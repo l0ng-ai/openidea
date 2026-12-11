@@ -1,12 +1,14 @@
 import type { AgentEntry, AgentImage } from "@/bindings";
+import { swarmNames, swarmNotice, useSwarm, useSwarms } from "../swarm";
+import { SwarmNotice } from "./SwarmNotice";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
 import { basename, useProject } from "@/platform/project";
 import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
 import { CliSignInDialog } from "@/workbench/CliSignInDialog";
 import { Composer } from "../Composer";
@@ -14,12 +16,20 @@ import { ImageStrip } from "../ImageStrip";
 import { ReferencedText } from "../ReferenceChip";
 import styles from "../Session.module.css";
 import { SubmitButton } from "../SubmitButton";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { canSend, messageTokens, parseMention, resolveTyped, toPrompt, type FileRef } from "../composerModel";
 import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
-import { canForkAt, isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
+import {
+  canForkAt,
+  fileCheckpointExpired,
+  isBusy,
+  recoveryDividerLabel,
+  type ReplyTimes,
+  type ReplyTurn,
+} from "../model";
+import { useReadAloudWhenFinished } from "../readAloud";
 import { useRevealedText } from "../reveal";
 import {
   NO_COMMANDS,
@@ -37,7 +47,7 @@ import {
 } from "../store";
 import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
-import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
+import { PlanEntry, SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
 
 const NO_IMAGES: AgentImage[] = [];
 
@@ -81,8 +91,15 @@ function AgentMessage({
   working: boolean;
   onDiagramDrawn: () => void;
 }) {
-  const { smoothText } = useAgentSettings();
+  const { smoothText, readRepliesAloud } = useAgentSettings();
   const shown = useRevealedText(text, working && smoothText);
+  const paneShown = usePaneShown();
+  // Settings › Agents › General › Read replies aloud: the turn this reply ends has finished.
+  useReadAloudWhenFinished(
+    !!reply && reply.turn === turnCount - 1 && task.status === "ready",
+    text,
+    readRepliesAloud && paneShown,
+  );
   // The revealed text grows the conversation between its renders: keep following the end.
   useLayoutEffect(() => {
     if (working) onDiagramDrawn();
@@ -113,6 +130,7 @@ function AgentMessage({
 }
 
 interface EntryProps {
+  index: number;
   task: RowTask;
   entry: AgentEntry;
   /** Number of the turn this message started (from 0), when it started one. */
@@ -131,6 +149,7 @@ interface EntryProps {
 }
 
 function EntryView({
+  index,
   task,
   entry,
   turn,
@@ -171,26 +190,7 @@ function EntryView({
     case "tool":
       return <ToolEntry task={task} entry={entry} />;
     case "plan":
-      return (
-        <div className={styles.plan}>
-          <div className={styles.planTitle}>
-            <T>Plan</T>
-          </div>
-          {entry.items.map((item, i) => (
-            <div
-              // oxlint-disable-next-line react/no-array-index-key -- plan items can repeat; position is the identity
-              key={i}
-              className={clsx(styles.planItem, item.status === "completed" && styles.planDone)}
-            >
-              <Icon
-                name={item.status === "completed" ? "check" : item.status === "in_progress" ? "run" : "minus"}
-                size={12}
-              />
-              {item.content}
-            </div>
-          ))}
-        </div>
-      );
+      return <PlanEntry items={entry.items} foldId={`plan:${index}`} />;
     case "subagent":
       return (
         <SubagentCard
@@ -356,6 +356,17 @@ export function UserMessage({
   const [editing, setEditing] = useState(false);
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
+  const swarm = useSwarm(useAgents((s) => s.tasks.get(task.id)?.swarm?.swarmId));
+  const providers = useAgents((s) => s.providers);
+  const machines = useSwarms((s) => s.machines);
+  // In a swarm `@` also names agents and machines: they stay text too.
+  const names = useMemo(
+    () =>
+      swarm
+        ? new Set([...swarmNames(swarm), ...providers.map((p) => p.id), ...machines.map((m) => m.handle)])
+        : undefined,
+    [swarm, providers, machines],
+  );
   if (entry.recovery) {
     const attempt = entry.retryAttempt;
     return (
@@ -370,12 +381,16 @@ export function UserMessage({
       </div>
     );
   }
+  const notice = swarmNotice(entry.text);
+  if (notice !== null) return <SwarmNotice text={notice} />;
   const failed = (title: string) => (e: unknown) => notifications().notify({ level: "error", title, body: String(e) });
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";
   const { rollback = false } = task.capabilities ?? {};
+  const expired = turn !== null && fileCheckpointExpired(task, turn);
   // Editing and running again from a message need an agent that can drop turns.
-  const inPlace = !archived && rollback && turn !== null;
+  const canRewind = !archived && rollback && turn !== null;
+  const inPlace = canRewind && !expired;
   const canFork = turn !== null && canForkAt(task, turn, turnCount);
   const text = userMessageText(entry.text);
   const images = entry.images ?? NO_IMAGES;
@@ -401,12 +416,13 @@ export function UserMessage({
           <MessageActions>
             <IconButton size="small" icon="copy" title="Copy" onClick={() => void copyText(text)} />
             {inPlace && entry.text && <IconButton size="small" icon="edit" title="Edit" onClick={startEditing} />}
-            {inPlace && (
+            {canRewind && (
               <IconButton
                 size="small"
                 icon="diff-revert"
                 iconSize={14}
-                title="Roll Back to Here"
+                title={expired ? "File rollback is unavailable because this checkpoint expired." : "Roll Back to Here"}
+                disabled={expired}
                 action="agents.rollBackToMessage"
                 actionArg={{ task: task.id, turn }}
               />
@@ -459,7 +475,7 @@ export function UserMessage({
         />
       ) : (
         <div ref={bubbleRef} className={styles.user}>
-          <ReferencedText text={text} cwd={task.cwd} />
+          <ReferencedText text={text} cwd={task.cwd} names={names} />
           <ImageStrip images={images} />
           {files.length > 0 && (
             <div className={styles.attachments}>

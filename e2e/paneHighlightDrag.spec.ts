@@ -53,6 +53,8 @@ test("dragging in a large file after visiting Markdown and hiding an Agent searc
   test.slow();
   await page.goto("/");
   await page.getByRole("tree", { name: "Project" }).waitFor();
+  // The start-up splash covers the editor until it has faded out.
+  await expect(page.locator("#splash")).toHaveCount(0);
   const source = "/dev/acme-api/catalog.html";
   await page.evaluate(async (path) => {
     const backendPath = "/src/editor/core/backend.ts";

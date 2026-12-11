@@ -55,6 +55,10 @@ pub struct SymbolMatch {
     pub range: Range,
     /// Whether the declaration carries its implementation (not a C/C++ prototype).
     pub definition: bool,
+    /// Kotlin `object`, `annotation class` or `abstract class` (the kind is `class`).
+    #[serde(default)]
+    #[specta(optional)]
+    pub flavor: Option<ide_core::TypeFlavor>,
     pub score: u32,
     /// Matched char indices within `name`.
     pub indices: MatchIndices,
@@ -82,6 +86,8 @@ pub enum SymbolFilter {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<ide_core::event::IndexScan>,
     pub indexing: bool,
     pub files: u32,
     pub symbols: u32,
@@ -93,6 +99,18 @@ pub struct IndexStatus {
 pub struct ExtensionCount {
     pub extension: String,
     pub files: u32,
+}
+
+/// Outcome of a cooperatively interruptible [`ProjectIndex::files_matching_until`] query.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FilesMatch {
+    /// Matching files (up to `limit`).
+    Found(Vec<PathBuf>),
+    /// The index currently holds no files (`file_count == 0`, either before initial indexing or in
+    /// an empty project); callers may fall back to walking the disk.
+    Empty,
+    /// Cooperative `stopped` predicate tripped before completion.
+    Interrupted,
 }
 
 pub struct ProjectIndex {
@@ -168,14 +186,18 @@ impl ProjectIndex {
 
     /// Changes what is indexed besides the root (content roots) and the exclude
     /// globs, rescanning in the background (unchanged files are not re-read).
+    /// When exclusions only tighten without changing roots, already-indexed
+    /// paths are pruned in place instead of re-walking the whole project.
     /// Returns whether anything changed.
     pub fn set_scope(&self, content_roots: impl Into<IndexRoots>, excludes: Vec<String>) -> bool {
         let content_roots = content_roots.into();
-        if self.shared.filter().same_config(&content_roots, &excludes) {
+        let current = self.shared.filter();
+        if current.same_config(&content_roots, &excludes) {
             return false;
         }
+        let prune_only = current.strictly_narrowed(&content_roots, &excludes);
         self.shared.set_filter(filter::PathFilter::new(&self.root, &content_roots, &excludes));
-        self.shared.enqueue(Job::Rescan);
+        self.shared.enqueue(if prune_only { Job::PruneExcluded } else { Job::Rescan });
         true
     }
 
@@ -185,9 +207,15 @@ impl ProjectIndex {
         self.shared.enqueue(Job::Reparse(before));
     }
 
+    /// Applies only to the named pass, so a delayed resume cannot affect a later scan.
+    pub fn set_scan_paused(&self, id: ide_core::TaskId, paused: bool) {
+        self.shared.set_scan_paused(id, paused);
+    }
+
     pub fn status(&self) -> IndexStatus {
         let d = self.shared.data.read();
         IndexStatus {
+            scan: self.shared.scan_state(),
             indexing: self.shared.indexing.load(Ordering::SeqCst),
             files: d.file_count,
             symbols: d.symbol_count,
@@ -233,6 +261,7 @@ impl ProjectIndex {
                     range: s.range,
                     definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    flavor: s.flavor,
                 })
                 .collect(),
         )
@@ -295,25 +324,38 @@ impl ProjectIndex {
     /// Unlike interactive fuzzy search, this must not truncate candidates before package matching.
     pub fn files_named(&self, name: &str) -> Vec<PathBuf> {
         let data = self.shared.data.read();
-        let mut files: Vec<_> = data.files.iter().flatten().filter(|file| file.name() == name).collect();
+        let mut files: Vec<_> =
+            data.slots_named(name).iter().filter_map(|&slot| data.files[slot as usize].as_ref()).collect();
         files.sort_by(|a, b| a.rel.len().cmp(&b.rel.len()).then_with(|| a.rel.cmp(&b.rel)));
         files.into_iter().map(|file| file.path.clone()).collect()
     }
 
-    /// Find exact basenames across the indexed workspace in a single pass.
+    /// Find exact basenames across the indexed workspace in O(matches) via the basename index.
     pub fn files_with_names(&self, names: &HashSet<&OsStr>) -> Vec<PathBuf> {
         if names.is_empty() {
             return Vec::new();
         }
-        self.shared
-            .data
-            .read()
-            .files
-            .iter()
-            .flatten()
-            .filter(|file| !file.ignored && file.path.file_name().is_some_and(|name| names.contains(name)))
-            .map(|file| file.path.clone())
-            .collect()
+        let data = self.shared.data.read();
+        let mut out = Vec::new();
+        for &name in names {
+            let Some(name_str) = name.to_str() else {
+                return data
+                    .files
+                    .iter()
+                    .flatten()
+                    .filter(|file| !file.ignored && file.path.file_name().is_some_and(|n| names.contains(n)))
+                    .map(|file| file.path.clone())
+                    .collect();
+            };
+            for &slot in data.slots_named(name_str) {
+                if let Some(file) = data.files[slot as usize].as_ref()
+                    && !file.ignored
+                {
+                    out.push(file.path.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Exact folder names in the project scope, including empty folders absent from file search.
@@ -326,22 +368,70 @@ impl ProjectIndex {
     /// `dir` satisfies `matches`: a file list without walking the disk. `None` while nothing is
     /// indexed yet (first scan without a cache).
     pub fn files_matching(&self, dir: &Path, matches: impl Fn(&Path) -> bool, limit: usize) -> Option<Vec<PathBuf>> {
-        let d = self.shared.data.read();
-        if d.file_count == 0 {
-            return None;
+        match self.files_matching_until(dir, |_| true, matches, limit, &|| false) {
+            FilesMatch::Found(files) => Some(files),
+            FilesMatch::Empty | FilesMatch::Interrupted => None,
         }
+    }
+
+    /// Like [`Self::files_matching`], scanning contiguous [`HotFiles`] with an optional basename
+    /// pre-filter for UTF-8 names and cooperative interruption (`stopped`), including lock waits.
+    pub fn files_matching_until(
+        &self,
+        dir: &Path,
+        name_matches: impl Fn(&str) -> bool,
+        matches: impl Fn(&Path) -> bool,
+        limit: usize,
+        stopped: &impl Fn() -> bool,
+    ) -> FilesMatch {
+        let d = loop {
+            if stopped() {
+                return FilesMatch::Interrupted;
+            }
+            if let Some(data) = self.shared.data.try_read_for(Duration::from_millis(1)) {
+                break data;
+            }
+        };
+        if d.file_count == 0 {
+            return FilesMatch::Empty;
+        }
+        if limit == 0 {
+            return FilesMatch::Found(Vec::new());
+        }
+
+        let arena = d.hot.text();
         let mut out = Vec::new();
-        for file in d.files.iter().flatten().filter(|f| !f.ignored) {
-            if out.len() >= limit {
-                break;
+        for (slot, row) in d.hot.rows.iter().enumerate() {
+            if slot & 0xfff == 0 && stopped() {
+                return FilesMatch::Interrupted;
+            }
+            if !row.live || row.ignored {
+                continue;
+            }
+            let name = row.name(arena);
+            let name_matched = name_matches(name);
+            // A rejected display name might contain replacement characters for invalid UTF-8.
+            if !name_matched && (row.ascii || !name.contains('\u{fffd}')) {
+                continue;
+            }
+            let Some(file) = &d.files[slot] else { continue };
+            debug_assert_eq!(file.ignored, row.ignored);
+            if !name_matched && file.path.file_name().and_then(OsStr::to_str).is_some() {
+                continue;
             }
             if let Ok(rel) = file.path.strip_prefix(dir)
                 && matches(rel)
             {
                 out.push(file.path.clone());
+                if out.len() >= limit {
+                    break;
+                }
             }
         }
-        Some(out)
+        if stopped() {
+            return FilesMatch::Interrupted;
+        }
+        FilesMatch::Found(out)
     }
 
     /// Fuzzy search for folders that hold indexed files; `rel_path` ends in `/`.
@@ -606,6 +696,7 @@ pub mod bench_support {
                         range: Range::default(),
                         definition: true,
                         bases: Vec::new(),
+                        flavor: None,
                     })
                     .collect();
                 let record = FileRecord { symbols, ..Default::default() };

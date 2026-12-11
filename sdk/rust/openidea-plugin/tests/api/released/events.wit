@@ -1,4 +1,4 @@
-package openidea:plugin@1.21.0;
+package openidea:plugin@1.22.0;
 
 /// Workbench events, delivered in batches to `event-handler.handle`.
 interface events {
@@ -97,12 +97,20 @@ interface events {
     unsubscribe: func(kind: string);
     /// Wakes this plugin once, `after-ms` milliseconds from now (API 1.21), for retries,
     /// backoff and polling the plugin paces itself: a `timer` event (JSON string: `id`)
-    /// arrives through `other`, in the window of the call that scheduled it. Scheduling an
-    /// `id` again replaces it, so the next delay is the plugin's own choice. An idle plugin
-    /// is activated for it. `after-ms` is 250 ms to 24 h; `id` is 1-128 bytes; at most 16
-    /// timers are pending per plugin. They end when they fire, on `cancel-schedule`, when
-    /// the window closes, or when the plugin stops (disabled, updated, uninstalled); idle
-    /// reclaim keeps them. No capability: a plugin only wakes itself.
+    /// arrives through `other`, carrying the window (if any) of the call that scheduled it.
+    ///
+    /// When scheduled from a call with no window (`lifecycle.activate`, `scheduled`, or
+    /// another windowless timer), the timer is global: it fires with `client` and
+    /// `workspace-root` set to `none` (in SDKs, `invocation.project()` is `none`), even
+    /// while a project window is open. Check `workspace-root` (or `invocation.project()`),
+    /// schedule from a window command or event such as `project-opened` for per-project work,
+    /// or handle open projects across the workspace in the callback.
+    ///
+    /// Scheduling an `id` again replaces it, so the next delay is the plugin's own choice.
+    /// An idle plugin is activated for it. `after-ms` is 250 ms to 24 h; `id` is 1-128 bytes;
+    /// at most 16 timers are pending per plugin. They end when they fire, on `cancel-schedule`,
+    /// when the window it was scheduled from closes, or when the plugin stops (disabled,
+    /// updated, uninstalled); idle reclaim keeps them. No capability: a plugin only wakes itself.
     schedule: func(id: string, after-ms: u32) -> result<_, error>;
     /// Cancels the pending `schedule` with this `id` (API 1.21); an unknown id does nothing.
     cancel-schedule: func(id: string);

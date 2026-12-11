@@ -225,7 +225,7 @@
 }
 .conversationRow {
   min-width: 0;
-  contain-intrinsic-size: auto 120px;
+  contain-intrinsic-size: auto var(--row-height, 120px);
 }
 /* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
 .conversationRow[data-measured]:not([data-near]) {
@@ -324,6 +324,30 @@
   width: 14px;
   background: var(--accent);
   opacity: 1;
+}
+.turnRailTick[data-edge="1"] .turnRailBar {
+  opacity: 0.2;
+}
+.turnRailTick[data-edge="2"] .turnRailBar {
+  opacity: 0.35;
+}
+.turnRailMore {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.turnRailMore:hover {
+  color: var(--fg-strong);
+}
+.turnRailMore:focus-visible {
+  outline: 1px solid var(--focus-ring);
 }
 .turnRailLabel {
   position: absolute;
@@ -432,6 +456,9 @@
   flex-direction: column;
   align-items: flex-start;
 }
+.swarmReplyLink {
+  margin-top: var(--space-1);
+}
 .agentAuthor {
   display: flex;
   align-items: center;
@@ -470,7 +497,8 @@
   .shownElsewhere {
     display: none;
   }
-  .processBody {
+  .processBody,
+  .planBody {
     padding-left: var(--space-2);
   }
   .processBody > .thoughtEntry ~ .toolEntry {
@@ -758,12 +786,6 @@
   -webkit-user-select: none;
   user-select: none;
 }
-.markdown :global(.mermaid-output svg[data-natural-width]) {
-  display: block;
-  margin: 0 var(--mermaid-margin-right, auto) 0 var(--mermaid-margin-left, auto);
-  width: calc(min(var(--diagram-width), 100%) * var(--markdown-zoom-scale, 1));
-  height: auto;
-}
 .markdown :global([data-mermaid-state="error"] > .mermaid-output) {
   margin-top: 6px;
   padding: 6px 10px;
@@ -776,14 +798,6 @@
   text-align: left;
   white-space: pre-wrap;
 }
-.fileLink {
-  color: var(--link);
-  cursor: pointer;
-}
-.fileLink:hover {
-  text-decoration: underline;
-}
-
 .markdown :global(ul),
 .markdown :global(ol) {
   --md-list-indent: 1.55em;
@@ -1092,18 +1106,64 @@
   color: var(--fg-secondary);
 }
 
-.plan {
-  display: grid;
-  gap: var(--space-0-5);
+.planSummaryLabel {
+  flex: none;
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.planTitle {
-  font-weight: 600;
-  color: var(--fg-strong);
+.planSummarySep {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+}
+.planSummaryCurrent {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.planBody {
+  margin: var(--space-1) 0 var(--space-1) var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+}
+.planList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }
 .planItem {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--fg-secondary);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  line-height: 1.45;
+}
+.planStepIcon {
+  flex: none;
+  /* Align the 12px icon with the first line of the plan item. */
+  margin-top: calc((1.45em - 12px) / 2);
+  color: var(--fg-muted);
+  --icon-color: currentColor;
+}
+.planStepActive {
+  color: var(--accent);
+}
+.planStepDone {
+  color: var(--fg-muted);
+}
+.planStepText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.planCurrent {
+  color: var(--fg);
 }
 .planDone {
   color: var(--fg-muted);
@@ -1391,7 +1451,7 @@
 }
 .queued {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-field);
   padding: 4px 4px 4px 8px;
@@ -1401,16 +1461,10 @@
 }
 .queuedIcon {
   flex: none;
-  margin-top: 4px;
-}
-.queuedBody {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
 }
 .queuedText {
+  flex: 1;
+  min-width: 0;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1418,14 +1472,6 @@
   line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.queuedAttachments {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0-5);
-  color: var(--fg-muted);
-  font-size: var(--fs-tiny, 11px);
-  font-variant-numeric: tabular-nums;
 }
 .queuedActions {
   flex: none;
@@ -2128,32 +2174,29 @@
 .trayAsk {
   min-width: 0;
 }
-.planCurrent {
-  color: var(--fg);
-}
 
-/* Work in progress: a light sweeps across its label. The conversation's one spinner is the
-   working row at its end. */
+/* Work in progress: the label pulses softly on the compositor (`opacity` only — animating
+   `background-position` forces WebKit's main thread to run full style, compositing and
+   IntersectionObserver updates every frame). The conversation's one spinner is the working
+   row at its end. */
 .shimmer {
-  background: linear-gradient(90deg, var(--fg-muted) 40%, var(--fg) 50%, var(--fg-muted) 60%) 0 0 / 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer 2s linear infinite;
+  color: var(--fg);
+  animation: shimmer 1.8s ease-in-out infinite;
 }
 @keyframes shimmer {
-  from {
-    background-position: 100% 0;
+  0%,
+  100% {
+    opacity: 0.48;
   }
-  to {
-    background-position: 0 0;
+  50% {
+    opacity: 0.92;
   }
 }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .shimmer {
     animation: none;
-    background: none;
     color: var(--fg-muted);
+    opacity: 1;
   }
 }
 
@@ -2576,6 +2619,9 @@
   padding: 2px var(--space-2);
   font-size: var(--fs-small);
 }
+.activityStrip + .background {
+  margin-block-start: calc(-1 * var(--space-1));
+}
 .activityStripMain {
   display: flex;
   flex: 1 1 auto;
@@ -2659,6 +2705,9 @@
   border-top: 1px solid var(--border);
   background: var(--bg-app);
   font-size: var(--fs-small);
+}
+.activityDrawer .planItem {
+  font-size: inherit;
 }
 .activityFileRow {
   display: flex;
@@ -2808,6 +2857,23 @@
 .toolCardHeader:hover {
   color: var(--fg);
 }
+.processBody > .commandCard {
+  margin-block: 0;
+}
+.processBody > .commandCard:not(:has(.toolDetails[open])) {
+  border-color: transparent;
+  border-radius: var(--radius-row);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader {
+  min-height: var(--h-row);
+  padding: 0 var(--space-1);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader:hover,
+.processBody .commandCard .toolCardHeader:focus-within {
+  background: var(--bg-tree-hover);
+}
 .toolCardFile {
   flex: none;
   padding: 0;
@@ -2946,59 +3012,56 @@
   color: var(--fg-secondary);
 }
 
-/* Inline semantic entities inside Markdown replies: file/folder icons, PR/Issue status pills, Commit SHA chips. */
+/* Inline references are links, including those written as code spans in a reply. */
+.iconReference {
+  /* Reserve the icon’s space on the first line so long labels still flow with the paragraph. */
+  position: relative;
+  padding-inline-start: calc(var(--reference-icon-size) + var(--space-1));
+}
+.shortReference {
+  white-space: nowrap;
+}
 .inlineEntityIcon {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
   display: inline-flex;
+  height: 1em;
   align-items: center;
-  vertical-align: -2px;
-  margin-right: 4px;
   -webkit-user-select: none;
   user-select: none;
 }
-.entityPill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 6px 0 5px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg-elev);
-  color: var(--fg-strong);
-  font-size: var(--agent-fs-small, var(--fs-small));
-  line-height: 1.45;
+.markdown :is(.fileLink, .entityLink, .commitChip) {
+  border-radius: var(--radius-small);
+  background: transparent;
+  box-shadow: none;
+  color: var(--link);
+  cursor: pointer;
   text-decoration: none;
-  vertical-align: baseline;
-  transition:
-    background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
-.entityPill:hover {
+.markdown :is(.fileLink, .entityLink, .commitChip):hover {
   background: var(--bg-toolbar-hover);
-  border-color: var(--border-strong);
-  text-decoration: none;
+  text-decoration: underline;
 }
-.entityPill[data-gh-state="open"] .inlineEntityIcon {
+.entityLink {
+  padding-inline-end: var(--space-0-5);
+}
+.entityLink[data-gh-state="open"] .inlineEntityIcon {
   color: var(--success);
 }
-.entityPill[data-gh-state="merged"] .inlineEntityIcon {
+.entityLink[data-gh-state="merged"] .inlineEntityIcon {
   color: var(--accent);
 }
-.entityPill[data-gh-state="closed"] .inlineEntityIcon {
+.entityLink[data-gh-state="closed"] .inlineEntityIcon {
   color: var(--danger);
 }
-.entityPill[data-gh-state="draft"] .inlineEntityIcon {
+.entityLink[data-gh-state="draft"] .inlineEntityIcon {
   color: var(--fg-muted);
 }
 
-.commitChip {
-  cursor: pointer;
-  color: var(--link);
-}
-.commitChip:hover {
-  text-decoration: underline;
-}
-
-.toolDirIcon {
-  flex: none;
+.toolDir .toolDirIcon {
+  display: inline-block;
   margin-right: 3px;
   vertical-align: -1px;
   color: var(--fg-muted);

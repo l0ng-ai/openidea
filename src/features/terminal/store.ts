@@ -15,7 +15,7 @@ import { confirm } from "@/workbench/messages";
 import { CLI_KIND, cliData } from "./cli";
 import { completionAlert, completionPrefs, raiseCompletionNotification, type CompletionInfo } from "./completion";
 import { readStored, writeStored, type StoredTerminals } from "./persist";
-import { TerminalSession, type SessionOptions, type SessionSnapshot } from "./session";
+import { TerminalSession, type Dispose, type SessionOptions, type SessionSnapshot } from "./session";
 
 export type SplitOrientation = "horizontal" | "vertical";
 
@@ -31,6 +31,7 @@ export interface TerminalTab {
   id: string;
   /** Default name ("Local", "Local (2)", or the directory name for "Open in Terminal"). */
   name: string;
+  generatedName: boolean;
   /** Set by the user via rename; wins over `name`. */
   customName: string | null;
   /** Predefined shell program. Absent for the default shell and for one-shot commands. */
@@ -160,7 +161,7 @@ function createSession(
   return session;
 }
 
-function disposeSession(key: string, kill = true) {
+function disposeSession(key: string, kill: Dispose = true) {
   const session = sessions.get(key);
   const focus = document.activeElement;
   // Removing the focused pane fires no blur, so `terminalFocus` would stay set (⌘T would keep
@@ -178,6 +179,16 @@ export function nextTabName(existing: readonly string[], base = "Local"): string
     const name = `${base} (${i})`;
     if (!existing.includes(name)) return name;
   }
+}
+
+/** Localizes a default tab name; the "(2)" counter is not part of its catalog entry. */
+export function localizeTabName(name: string, translate: (text: string) => string): string {
+  const numbered = /^(.*) \((\d+)\)$/.exec(name);
+  return numbered ? `${translate(numbered[1]!)} (${numbered[2]})` : translate(name);
+}
+
+function isLegacyGeneratedName(name: string): boolean {
+  return /^Local(?: \(\d+\))?$/.test(name);
 }
 
 /** Shortens `text` to `max` characters by eliding its middle. */
@@ -204,10 +215,15 @@ function appTitle(tab: TerminalTab, sessions?: Record<string, SessionSnapshot>):
  * The tab's label: a name the user gave it, else the title the running command
  * set (OSC 0/2, middle-trimmed), else the default name.
  */
-export function tabTitle(tab: TerminalTab, sessions?: Record<string, SessionSnapshot>): string {
+export function tabTitle(
+  tab: TerminalTab,
+  sessions?: Record<string, SessionSnapshot>,
+  translate?: (text: string) => string,
+): string {
   if (tab.customName) return tab.customName;
   const app = appTitle(tab, sessions);
-  return app ? trimMiddle(app, APP_TITLE_MAX) : tab.name;
+  if (app) return trimMiddle(app, APP_TITLE_MAX);
+  return translate && tab.generatedName ? localizeTabName(tab.name, translate) : tab.name;
 }
 
 /** Untrimmed title for the tab's tooltip. */
@@ -233,11 +249,15 @@ function tabOfSession(key: string): TerminalTab | undefined {
   return useTerminals.getState().tabs.find((t) => t.session === key);
 }
 
-function defaultTabName(base = workflowSettings().terminal.tabName): string {
-  return nextTabName(
-    useTerminals.getState().tabs.map((t) => t.name),
-    base,
-  );
+function defaultTabName(base?: string): Pick<TerminalTab, "name" | "generatedName"> {
+  const configured = workflowSettings().terminal.tabName;
+  return {
+    name: nextTabName(
+      useTerminals.getState().tabs.map((t) => t.name),
+      base ?? configured,
+    ),
+    generatedName: base === undefined && configured === "Local",
+  };
 }
 
 /** Opens a tab in the active tab's group. */
@@ -246,7 +266,7 @@ export function newTab(cwd: string, name?: string, command?: SessionOptions["com
   const { tabs, layout, activeTab } = useTerminals.getState();
   const tab: TerminalTab = {
     id: `t${seq}`,
-    name: defaultTabName(name),
+    ...defaultTabName(name),
     customName: null,
     shell: command?.shell ? command.program : null,
     session: session.key,
@@ -270,7 +290,7 @@ export function newTabRunning(cwd: string, name: string | undefined, lines: read
 }
 
 export function newTabAt(dir: string): TerminalTab {
-  return newTab(dir, basename(dir) || "Local");
+  return newTab(dir, basename(dir) || undefined);
 }
 
 type Placement = Pick<TerminalState, "tabs" | "layout" | "selected" | "activeTab">;
@@ -325,6 +345,7 @@ export interface TerminalDropTarget {
 
 export interface AdoptedTabMeta {
   name: string;
+  generatedName?: boolean;
   customName?: string | null;
   shell?: string | null;
 }
@@ -352,12 +373,13 @@ export function adoptTab(session: TerminalSession, meta: AdoptedTabMeta, target?
   const groups = layoutGroups(s.layout);
   const fallback = s.tabs.find((t) => t.id === s.activeTab)?.group ?? groups[0]!;
   const anchor = target?.group && groups.includes(target.group) ? target.group : fallback;
+  const name = { name: meta.name, generatedName: meta.generatedName ?? isLegacyGeneratedName(meta.name) };
   if (target?.edge && groupTabs(s.tabs, anchor).length > 0) {
     const group = newGroupId();
     const orientation: SplitOrientation = target.edge === "left" || target.edge === "right" ? "horizontal" : "vertical";
     const tab: TerminalTab = {
       id: `t${++seq}`,
-      name: meta.name,
+      ...name,
       customName: meta.customName ?? null,
       shell: meta.shell ?? null,
       session: session.key,
@@ -381,7 +403,7 @@ export function adoptTab(session: TerminalSession, meta: AdoptedTabMeta, target?
   }
   const tab: TerminalTab = {
     id: `t${++seq}`,
-    name: meta.name,
+    ...name,
     customName: meta.customName ?? null,
     shell: meta.shell ?? null,
     session: session.key,
@@ -460,7 +482,7 @@ export function requestCloseSession(key: string): Promise<boolean> {
   return tab ? requestCloseTab(tab.id) : Promise.resolve(false);
 }
 
-export function closeAll(kill = true) {
+export function closeAll(kill: Dispose = true) {
   for (const t of useTerminals.getState().tabs) disposeSession(t.session, kill);
   useTerminals.setState({ tabs: [], layout: newGroupId(), selected: {}, activeTab: null, sessions: {} });
 }
@@ -575,7 +597,7 @@ export function splitTab(id: string, orientation: SplitOrientation, move = false
   const session = createSession(sessions.get(tab.session)?.state.cwd ?? "/", undefined, boundProject ?? undefined);
   const copy: TerminalTab = {
     id: `t${seq}`,
-    name: defaultTabName(),
+    ...defaultTabName(),
     customName: null,
     shell: null,
     session: session.key,
@@ -730,6 +752,7 @@ function capture(): StoredTerminals {
           {
             id: t.id,
             name: t.name,
+            generatedName: t.generatedName,
             customName: t.customName,
             cwd,
             group: t.group,
@@ -808,6 +831,7 @@ function restore(saved: StoredTerminals, root: string, remote: boolean) {
     tabs.push({
       id,
       name: savedTab.name,
+      generatedName: savedTab.generatedName ?? isLegacyGeneratedName(savedTab.name),
       customName: savedTab.customName,
       shell: savedTab.shell,
       session: session.key,
@@ -827,16 +851,8 @@ function restore(saved: StoredTerminals, root: string, remote: boolean) {
   for (const session of toAttach) void session.start();
 }
 
-/** Adopts any live PTYs on a remote daemon that were not already claimed by a saved tab or CLI editor tab. */
-async function reconcileRemoteTerminals(scope: string, root: string) {
-  if (!isTauri()) return;
-  let live: TerminalSessionInfo[];
-  try {
-    live = await commands.termList();
-  } catch {
-    return;
-  }
-  if (boundScope !== scope || !live.length) return;
+/** Terminal ids this window already shows: in a tab or in a CLI editor tab. */
+function claimedTerminals(): Set<number> {
   const claimed = new Set<number>();
   for (const s of sessions.values()) {
     const id = s.persistedTerminalId ?? s.state.terminalId;
@@ -848,33 +864,58 @@ async function reconcileRemoteTerminals(scope: string, root: string) {
       if (tid != null) claimed.add(tid);
     }
   }
-  const unclaimed = live.filter((info) => !claimed.has(info.id));
-  if (!unclaimed.length) return;
-  for (const info of unclaimed) {
-    const session = createSession(info.cwd || root, undefined, root, info.id);
-    const { tabs, layout, activeTab } = useTerminals.getState();
-    const tab: TerminalTab = {
-      id: `t${seq}`,
-      name: defaultTabName(info.title || undefined),
-      customName: null,
-      shell: null,
-      session: session.key,
-      group: tabs.find((t) => t.id === activeTab)?.group ?? layoutGroups(layout)[0]!,
-    };
-    useTerminals.setState((s) => ({
-      tabs: [...s.tabs, tab],
-      sessions: { ...s.sessions, [session.key]: session.state },
-      selected: { ...s.selected, [tab.group]: s.selected[tab.group] ?? tab.id },
-      activeTab: s.activeTab ?? tab.id,
-    }));
-    void session.start();
-  }
+  return claimed;
 }
 
-let pendingRemoteRestore: Promise<void> | null = null;
+/** Shows live PTY `info` of the project in a new tab, attached to it. */
+function adopt(info: { id: number; title: string; cwd?: string }, root: string) {
+  const session = createSession(info.cwd || root, undefined, root, info.id);
+  const { tabs, layout, activeTab } = useTerminals.getState();
+  const tab: TerminalTab = {
+    id: `t${seq}`,
+    ...defaultTabName(info.title || undefined),
+    customName: null,
+    shell: null,
+    session: session.key,
+    group: tabs.find((t) => t.id === activeTab)?.group ?? layoutGroups(layout)[0]!,
+  };
+  useTerminals.setState((s) => ({
+    tabs: [...s.tabs, tab],
+    sessions: { ...s.sessions, [session.key]: session.state },
+    selected: { ...s.selected, [tab.group]: s.selected[tab.group] ?? tab.id },
+    activeTab: s.activeTab ?? tab.id,
+  }));
+  void session.start();
+}
+
+/**
+ * Adopts the project's live PTYs no tab here shows: a remote daemon's after a reconnect, and those
+ * the project's other windows opened (a desktop's and a paired phone's share the project).
+ */
+async function reconcileLiveTerminals(scope: string, root: string, remote: boolean) {
+  if (!isTauri()) return;
+  let live: TerminalSessionInfo[];
+  try {
+    live = await commands.termList();
+  } catch {
+    return;
+  }
+  if (boundScope !== scope || !live.length) return;
+  const claimed = claimedTerminals();
+  // A local window lists its own PTYs as shown: those it restores itself.
+  for (const info of live) if (!claimed.has(info.id) && (remote || !info.shown)) adopt(info, root);
+}
+
+/** Another window of the project opened terminal `id`: show it here too. */
+export function adoptTerminal(id: number, title: string) {
+  if (!boundScope || !boundProject || claimedTerminals().has(id)) return;
+  adopt({ id, title }, boundProject);
+}
+
+let pendingRestore: Promise<void> | null = null;
 
 export function waitForTerminalRestore(): Promise<void> {
-  return pendingRemoteRestore ?? Promise.resolve();
+  return pendingRestore ?? Promise.resolve();
 }
 
 /**
@@ -890,20 +931,20 @@ export function syncTerminalProject(root: string | null, scope: string | null = 
   boundProject = root;
   boundScope = scope;
   boundRemote = nextRemote;
-  pendingRemoteRestore = null;
+  pendingRestore = null;
   try {
-    closeAll(!wasRemote);
+    closeAll(wasRemote ? false : "release");
     if (!root || !scope) return;
     const saved = readStored(scope);
     if (saved?.tabs.length) restore(saved, root, nextRemote);
   } finally {
     restoring = false;
   }
-  if (nextRemote && scope && root) {
-    const p = reconcileRemoteTerminals(scope, root).finally(() => {
-      if (pendingRemoteRestore === p) pendingRemoteRestore = null;
+  if (scope && root) {
+    const p = reconcileLiveTerminals(scope, root, nextRemote).finally(() => {
+      if (pendingRestore === p) pendingRestore = null;
     });
-    pendingRemoteRestore = p;
+    pendingRestore = p;
   }
 }
 
@@ -916,7 +957,7 @@ export function unbindTerminals() {
   boundScope = null;
   boundRemote = false;
   try {
-    closeAll(!wasRemote);
+    closeAll(wasRemote ? false : "release");
   } finally {
     restoring = false;
   }

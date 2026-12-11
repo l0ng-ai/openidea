@@ -1,0 +1,20 @@
+---
+title: "WGSL"
+description: "Code intelligence for WebGPU Shading Language files with wgsl-analyzer."
+---
+
+OpenIDEA recognizes WGSL files (`.wgsl`, also `.wesl`) and provides code intelligence through [wgsl-analyzer](https://github.com/wgsl-analyzer/wgsl-analyzer): go to definition, completion, hover and diagnostics. There is no bundled tree-sitter grammar yet, so files use the C-like highlight mode and the outline and folding are not available. For the other languages, see the [support matrix](/en/languages/index).
+
+## Language server
+
+| Server          | When it runs                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------ |
+| `wgsl-analyzer` | Default. Workspace root: `wesl.toml`, or the `[package.metadata.wgsl-analyzer]` table in `Cargo.toml`. |
+
+The IDE does not install wgsl-analyzer. When it is not on your `PATH`, the notification offers the install hint instead: `brew install wgsl-analyzer`, or `cargo xtask install --server` after cloning the repository. You can also point the IDE to your own binary in **Settings › Languages & Frameworks › Language Servers**.
+
+## Setup
+
+Most features need no configuration: open a `.wgsl` file in a project whose root contains `wesl.toml` or a `[package.metadata.wgsl-analyzer]` table in `Cargo.toml`, and the IDE starts the server with that folder as the workspace root.
+
+wgsl-analyzer is young: hover is limited on builtin types such as `vec3` and `f32`, and some answers may be null. Diagnostics and navigation work on your own structs, functions and entry points.

@@ -19,6 +19,8 @@ import {
   type Extension,
   type Text,
 } from "@codemirror/state";
+import { findChangedRanges } from "@/editor/core/cm/find";
+import { foldedRanges, foldState } from "@codemirror/language";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
   closeHoverTooltips,
@@ -56,17 +58,33 @@ import {
   type ContributedDefinition,
   type EditorDocContext,
   openCodeLocation,
+  scrollbarMarks,
+  type ScrollbarMark,
 } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { executeAction } from "@/platform/actions";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { fileIconName } from "@/ui";
-import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
-import { offsetToPos, rangeContains, rangeToOffsets } from "./positions";
+import {
+  NO_SERVER,
+  debounce,
+  docOf,
+  isUnavailable,
+  lspDoc,
+  lspRequest,
+  reportLspError,
+  viaWorkingCopy,
+  workingCopyTarget,
+} from "./lsp";
+import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./positions";
+import { componentRegistration, tagNameAt } from "./vueComponentRegistration";
+import { revealJavaPackage } from "./javaPackageNavigation";
+import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import {
   SYNTAX_NOTE,
   declarationFallback,
+  identifierText,
   indexDefinitions,
   isDeclarationName,
   isSelfTarget,
@@ -485,7 +503,9 @@ const latestGesture = new WeakMap<EditorView, number>();
 const pendingGestureHints = new WeakMap<EditorView, () => void>();
 let gestures = 0;
 
-export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number) {
+export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number): Promise<void> {
+  if (!docOf(view) && view.state.facet(workingCopyTarget))
+    return viaWorkingCopy(view, at ?? view.state.selection.main.head, (v) => gotoTargets(v, kind));
   // Navigating closes the hover popups (quick documentation, problems), as IntelliJ hides its
   // hints: a diff's popups live under `document.body` and would stay over the target's tab.
   if (hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips });
@@ -602,7 +622,7 @@ async function implementationFallbackTargets(
   path: string,
   pos: Pos,
 ): Promise<readonly DeclarationTarget[]> {
-  const declaration = await requestNavigation(view, offset, "definition").catch(() => []);
+  const declaration = await requestNavigation(view, offset, "definition", true).catch(() => []);
   const targets = declaration.filter((l) => !isSelfTarget([l], path, pos));
   const doc = docOf(view);
   if (!doc || !CLANGD_LANGUAGES.has(doc.language)) return targets;
@@ -714,6 +734,17 @@ async function throughLocalAliases(
   return locs;
 }
 
+/**
+ * Vue 2's Options API: the server may find nothing for a component tag, which Volar maps through
+ * the type of `components: { … }`, though that registration resolves. Start from it then.
+ */
+function componentRegistrationTarget(view: EditorView, doc: EditorDocContext, offset: number): DeclarationTarget[] {
+  const text = view.state.doc.toString();
+  const tag = tagNameAt(text, offset);
+  const at = tag && componentRegistration(text, tag.name);
+  return at ? [{ path: doc.path, range: offsetsToRange(view.state.doc, at.from, at.to) }] : [];
+}
+
 /** `more` after `first`, without a target whose declaration line is already there. */
 function mergeTargets(first: readonly DeclarationTarget[], more: readonly DeclarationTarget[]): DeclarationTarget[] {
   return dedupeLocations([
@@ -794,7 +825,7 @@ async function gotoResolved(
   try {
     const stream = kind === "implementation" ? streamedImplementations(view, offset, done, superseded) : null;
     streamed = stream;
-    const request = stream ? () => stream.request(doc.doc, pos) : () => requestNavigation(view, offset, kind);
+    const request = stream ? () => stream.request(doc.doc, pos) : () => requestNavigation(view, offset, kind, true);
     locs = dedupeLocations(await gotoAfterEdits(view, request, superseded));
   } catch (e) {
     // The chooser shows the first ones: closing it cancelled the search, or the rest failed.
@@ -843,7 +874,10 @@ async function gotoResolved(
   // A server that only sees its own root answers the import statement for a name it cannot
   // resolve; the import names the module that declares it, also in an attached project.
   if (declaration && doc.language === "python") locs = await withImportedDeclaration(view, doc, offset, locs);
-  if (declaration && doc.language === "vue") locs = await throughLocalAliases(view, doc, offset, locs);
+  if (declaration && doc.language === "vue") {
+    if (!locs.length && !fromSyntax) locs = componentRegistrationTarget(view, doc, offset);
+    locs = await throughLocalAliases(view, doc, offset, locs);
+  }
   if (graphTargets) locs = mergeTargets(locs, await graphTargets);
   if (streamed && (await streamed.opened())) {
     await streamed.complete(locs);
@@ -895,6 +929,34 @@ async function gotoResolved(
     )
       return;
     if (superseded()) return;
+    // A package segment of a Java `package` / `import` line: IDEA selects the package in the Project view.
+    if (declaration && !fromSyntax && doc.language === "java" && (await revealJavaPackage(view, doc.path, offset)))
+      return;
+    if (superseded()) return;
+    // A property key in a string literal (`getProperty("a.b")`, Spring's `${a.b}`): IDEA resolves it
+    // to the key in the project's `.properties` (and for a placeholder `application.yml`).
+    const propertyKey =
+      declaration && !fromSyntax && (doc.language === "java" || doc.language === "kotlin")
+        ? propertyKeyAt(view.state.doc.lineAt(offset).text, offset - view.state.doc.lineAt(offset).from)
+        : null;
+    if (propertyKey) {
+      const keys = await propertyKeyTargets(propertyKey);
+      if (superseded()) return;
+      if (keys.length === 1) {
+        await navigateTo(keys[0]!);
+        return;
+      }
+      if (keys.length > 1) {
+        openPopup({
+          kind: "list",
+          anchor: caretAnchor(view, offset),
+          title: chooserTitle(kind, propertyKey.key, keys.length),
+          items: await locationItems(keys),
+          pin: pinToFind(propertyKey.key, keys),
+        });
+        return;
+      }
+    }
     // ⌘B on a declaration's own name shows its usages also when the server has no definition
     // there instead of answering the declaration itself (kotlin-language-server).
     if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {
@@ -1269,6 +1331,24 @@ async function probeNavigation(
       }
     }
   }
+  if (!navigable && doc && doc.path.startsWith("git-revision:")) {
+    // A revision pane's changed line has no faithful mapped answer: mark the
+    // word from the syntax tree alone — an affordance to click, whose target
+    // the click still asks the servers for. The diff hands over the ranges it
+    // changed; a word fully inside one sits on a changed line.
+    const word = navigationWord(view, offset);
+    const changed = view.state.facet(findChangedRanges)?.(view.state) ?? [];
+    if (word && changed.some((range) => range.from <= word.from && word.to <= range.to)) {
+      const start = offsetToPos(view.state.doc, word.from);
+      try {
+        const at = await structure.nodeAt(doc.doc, { start, end: offsetToPos(view.state.doc, word.to) });
+        navigable = identifierText(view.state.doc, at, start) !== null;
+      } catch {
+        // No grammar for the language: nothing certain to mark.
+        navigable = false;
+      }
+    }
+  }
   if (!navigable) return null;
   return { info: null };
 }
@@ -1478,12 +1558,15 @@ const linkPlugin = ViewPlugin.fromClass(
       const version = ++this.probeVersion;
       clearTimeout(this.probeTimer);
       // A timed-out probe must be retryable, rather than cached as "no target".
+      // A revision pane's first answer derives and type-checks HEAD in the
+      // server: give it the time to arrive instead of discarding the link.
+      const probeTimeout = doc?.path.startsWith("git-revision:") ? 10000 : 3000;
       this.probeTimer = setTimeout(() => {
         if (this.probeVersion === version) {
           this.probeVersion++;
           this.probing = null;
         }
-      }, 3000);
+      }, probeTimeout);
       const docAt = view.state.doc;
       const epochAt = navigationEpoch();
       const revision = this.revision;
@@ -1596,7 +1679,7 @@ function placeCaretAndFocus(view: EditorView, e: MouseEvent): number | null {
 interface HighlightState {
   deco: DecorationSet;
   /** The highlighted usages (the decorations also hold whole-line backgrounds). */
-  ranges: readonly { from: number; to: number }[];
+  ranges: readonly { from: number; to: number; kind: Highlight["kind"] }[];
   sticky: boolean;
 }
 
@@ -1662,7 +1745,7 @@ const highlightField = StateField.define<HighlightState>({
         const items = e.value.items.filter((i) => i.from < i.to);
         return {
           deco: highlightDeco(tr.state.doc, tr.state.tabSize, items),
-          ranges: items.map(({ from, to }) => ({ from, to })),
+          ranges: items.map(({ from, to, kind }) => ({ from, to, kind })),
           sticky: e.value.sticky,
         };
       }
@@ -1670,13 +1753,70 @@ const highlightField = StateField.define<HighlightState>({
     if (tr.docChanged)
       return {
         deco: value.deco.map(tr.changes),
-        ranges: value.ranges.map((r) => ({ from: tr.changes.mapPos(r.from, 1), to: tr.changes.mapPos(r.to, -1) })),
+        ranges: value.ranges.map((r) => ({
+          from: tr.changes.mapPos(r.from, 1),
+          to: tr.changes.mapPos(r.to, -1),
+          kind: r.kind,
+        })),
         sticky: value.sticky,
       };
     return value;
   },
-  provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+  provide: (f) => [
+    EditorView.decorations.from(f, (v) => v.deco),
+    // IDEA's error stripe marks every usage of the element at the caret, writes in their own colour.
+    scrollbarMarks.compute([f], (s): readonly ScrollbarMark[] =>
+      s.field(f).ranges.map((r) => ({
+        from: r.from,
+        to: r.to,
+        color:
+          r.kind === "write" ? "var(--identifier-under-caret-write-stripe)" : "var(--identifier-under-caret-stripe)",
+      })),
+    ),
+  ],
 });
+
+/**
+ * A folded region holding a highlighted usage colours its placeholder (`…`), the write colour
+ * when a write is inside, as IDEA does. The placeholders are fold widgets, which marks don't
+ * wrap, so their DOM gets the class after each update that can change it.
+ */
+const foldOccurrencePlugin = ViewPlugin.fromClass(
+  class {
+    constructor(view: EditorView) {
+      this.schedule(view);
+    }
+    update(u: ViewUpdate) {
+      if (
+        u.docChanged ||
+        u.viewportChanged ||
+        u.state.field(highlightField) !== u.startState.field(highlightField) ||
+        u.state.field(foldState, false) !== u.startState.field(foldState, false)
+      )
+        this.schedule(u.view);
+    }
+    schedule(view: EditorView) {
+      view.requestMeasure({ key: this, read: () => null, write: () => paintFoldOccurrences(view) });
+    }
+  },
+);
+
+function paintFoldOccurrences(view: EditorView) {
+  const { ranges } = view.state.field(highlightField);
+  const folded = foldedRanges(view.state);
+  for (const el of view.contentDOM.querySelectorAll<HTMLElement>(".cm-foldPlaceholder")) {
+    let kind: "read" | "write" | null = null;
+    if (ranges.length) {
+      const at = view.posAtDOM(el);
+      folded.between(at, at, (from, to) => {
+        const inside = ranges.filter((r) => r.from >= from && r.to <= to);
+        if (inside.length) kind = inside.some((r) => r.kind === "write") ? "write" : "read";
+      });
+    }
+    el.classList.toggle("cm-lsp-fold-occurrence", kind !== null);
+    el.classList.toggle("cm-lsp-fold-occurrence-write", kind === "write");
+  }
+}
 
 /**
  * The latest usages found per editor, for its current document: a caret landing in one shows
@@ -1853,6 +1993,26 @@ const highlightPlugin = ViewPlugin.fromClass(
   },
 );
 
+/** ⌘/Ctrl-click in a revision pane (no document, so no link plugin): the same gesture as in an editor. */
+export function workingCopyNavigation(): Extension {
+  return EditorView.domEventHandlers({
+    mousedown(e, view) {
+      if (e.button !== 0 || isAddCaretGesture(e) || isRectangularSelectionGesture(e) || !isNavigationHoverGesture(e))
+        return false;
+      // The actions are enabled only once this pane has focus, so the click focuses it first.
+      if (!view.hasFocus) placeCaretAndFocus(view, e);
+      if (
+        dispatchMouseShortcut(e, () => placeCaretAndFocus(view, e) != null) ||
+        (isNavigationGesture(e) && navigateFromPointer(view, e))
+      ) {
+        e.preventDefault();
+        return true;
+      }
+      return false;
+    },
+  });
+}
+
 export function navigationExtension(): Extension {
   return [
     EditorView.updateListener.of((u) => {
@@ -1864,6 +2024,7 @@ export function navigationExtension(): Extension {
     linkField,
     linkPlugin,
     highlightField,
+    foldOccurrencePlugin,
     highlightPlugin,
     Prec.high(
       keymap.of([

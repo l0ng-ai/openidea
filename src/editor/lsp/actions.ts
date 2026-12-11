@@ -13,7 +13,7 @@ import {
   type DocumentAttachment,
   type TextEditorHandle,
 } from "@/editor/api";
-import { call, commands, type GotoKind } from "@/platform/ipc";
+import { call, commands, nextRequestId, type GotoKind } from "@/platform/ipc";
 import { maybeEditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { validateLanguages } from "@/platform/languageSettings";
@@ -27,13 +27,21 @@ import { showMacroExpansion } from "./macroExpansion";
 import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
-import { alsoInDiff, docOf, reportLspError } from "./lsp";
+import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
 import type { GenerateEntry } from "./semantic/languages";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
 import { startRename } from "./rename";
-import { fixRuffDocument, formatAttachedDocument, formatDocument, reformatDialog, type FormatResult } from "./format";
+import {
+  fixRuffDocument,
+  formatAsFile,
+  formatAttachedDocument,
+  formatDocument,
+  reformatDialog,
+  vcsChangedRanges,
+  type FormatResult,
+} from "./format";
 import { showHint } from "./hint";
 import {
   refactorThis,
@@ -45,10 +53,12 @@ import {
 import { evaluateWhen } from "@/platform/context";
 import { isolateHistory } from "@codemirror/commands";
 import { textEditsToChanges } from "./positions";
+import { ChangeSet } from "@codemirror/state";
 import { tx } from "@/platform/i18n";
 
 /** Editor actions apply to the active text editor unless a tool window or popup owns the keyboard. */
-export const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+/** The editor tab, or a popup run on it (Find Action); not while a preview has focus (its keys are its own). */
+export const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /**
  * Languages whose servers (or, for Python, the editor itself) offer Generate (constructors,
@@ -162,6 +172,35 @@ const optimizeImports = async (v: EditorView) => {
   });
 };
 
+/**
+ * Optimize Imports in a merge result, which has no document of its own: the text is organized
+ * as the file it will be written to (`formatAsFile`), like Reformat Code there.
+ */
+export async function optimizeSnapshotImports(view: EditorView, path: string): Promise<void> {
+  const start = view.state.doc;
+  let text = start;
+  let changes = ChangeSet.empty(start.length);
+  // As in `removeUnusedImports`: TypeScript and JavaScript servers drop unused imports apart.
+  const kinds = /\.[cm]?[jt]sx?$/i.test(path)
+    ? ["source.removeUnusedImports", "source.organizeImports"]
+    : ["source.organizeImports"];
+  try {
+    for (const kind of kinds) {
+      // oxlint-disable-next-line no-await-in-loop -- each kind applies to the previous one's result
+      const edits = await lspRequest(() => commands.lspSourceActionText(path, text.toString(), kind, nextRequestId()));
+      const step = ChangeSet.of(textEditsToChanges(text, edits), text.length);
+      changes = changes.compose(step);
+      text = step.apply(text);
+    }
+  } catch (e) {
+    reportLspError(view, e, true);
+    return;
+  }
+  // Typed over while the server worked: the edits no longer fit.
+  if (view.state.doc !== start || changes.empty) return;
+  view.dispatch({ changes, userEvent: "input.format" });
+}
+
 /** Languages Rearrange Code arranges (backend `doc_rearrange`). */
 export const REARRANGE_LANGUAGES: readonly string[] = [
   "python",
@@ -209,25 +248,6 @@ export interface CleanupOptions {
   reformat?: boolean;
   /** Reformats only the lines changed since the last commit (IDEA's "Only VCS changed text"). */
   changedTextOnly?: boolean;
-}
-
-/** The lines changed since the last commit, as document ranges; none outside version control. */
-async function vcsChangedRanges(target: EditorView | DocumentAttachment): Promise<Array<{ from: number; to: number }>> {
-  const path = "context" in target ? target.path : docOf(target)?.path;
-  if (!path) return [];
-  // The hunks are computed against the backend's copy of the text.
-  if ("context" in target) await target.synced();
-  else await whenSynced(target);
-  let hunks;
-  try {
-    hunks = await call(commands.vcsLineHunks(path));
-  } catch {
-    return [];
-  }
-  const doc = "context" in target ? target.contents() : target.state.doc;
-  return hunks
-    .filter((h) => h.lines > 0 && h.start < doc.lines)
-    .map((h) => ({ from: doc.line(h.start + 1).from, to: doc.line(Math.min(h.start + h.lines, doc.lines)).to }));
 }
 
 /** Code Cleanup of one document: the server's fix-all, organize imports, then reformat (whose result it returns). */
@@ -379,9 +399,17 @@ export function registerLspActions(): () => void {
     editorAction("code.applyQuickFix", "Apply Quick Fix", "Code", applyQuickFix, {
       keywords: ["fix error", "problem", "lightbulb"],
     }),
-    editorAction("code.reformat", "Reformat Code", "Code", reformat, {
-      keywords: ["format", "prettier"],
-    }),
+    // Also in a diff or a preview (Find in Files): the editable side of a file, and a merge result,
+    // which is formatted as the file it will be. On a read-only side it says so instead of doing nothing.
+    alsoInDiff(
+      editorAction("code.reformat", "Reformat Code", "Code", reformat, { keywords: ["format", "prettier"] }),
+      (view) => {
+        const doc = docOf(view);
+        const editable = doc ? !doc.readOnly : !view.state.readOnly && view.state.facet(formatAsFile) !== null;
+        return editable ? reformat(view) : showHint(view, "This view is read-only");
+      },
+      () => true,
+    ),
     editorAction(
       "code.reformatWithPrettier",
       "Reformat with Prettier",
@@ -440,9 +468,13 @@ export function registerLspActions(): () => void {
       when: `${EDITOR_WHEN} && (${REARRANGE_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ")})`,
       keywords: ["arrange", "sort", "members", "methods", "order"],
     }),
-    editorAction("code.optimizeImports", "Optimize Imports", "Code", optimizeImports, {
-      keywords: ["organize imports"],
-    }),
+    alsoInDiff(
+      editorAction("code.optimizeImports", "Optimize Imports", "Code", optimizeImports, {
+        keywords: ["organize imports"],
+      }),
+      (view) => optimizeSnapshotImports(view, view.state.facet(formatAsFile)!),
+      (view) => !view.state.readOnly && view.state.facet(formatAsFile) !== null,
+    ),
     // Project view / editor tab variants: `{ path }` of a file, opened first.
     {
       id: "code.reformatFile",

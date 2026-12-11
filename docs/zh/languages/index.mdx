@@ -36,7 +36,7 @@ OpenIDEA 用一个小的定义文件 `languages/<id>.toml` 描述每种语言：
 
 ## 安装语言服务器和调试器
 
-OpenIDEA 不内置语言服务器。打开一个文件而它的服务器缺失时，会弹出通知提示该服务器未安装，并提供 **安装** 按钮；安装完成后会重新启动这种语言的代码洞察。也可以在一个页面里统一管理所有工具：
+OpenIDEA 不内置语言服务器。打开文件时，如果缺少 IDE 可以安装的语言服务器，通知会提供 **安装** 按钮。安装完成后，IDE 会重新启动这种语言的代码洞察。也可以在一个页面里统一管理所有工具：
 
 <Steps>
   <Step title="打开语言服务器页面">
@@ -47,7 +47,8 @@ OpenIDEA 不内置语言服务器。打开一个文件而它的服务器缺失�
     按工具或语言过滤。每一项都会显示它是由 IDE 安装的、在 `PATH` 上找到的、指定了自定义可执行文件，还是缺失。
   </Step>
   <Step title="安装，或指向自己的版本">
-    点击 **安装**（或 **重新安装**）让 IDE 安装；也可以把 **可执行文件** 设为你自己安装的程序。
+    如果页面提供 **安装**（或 **重新安装**）按钮，可以点击让 IDE 安装。也可以在 **可执行文件 › 路径**
+    中填写自己安装的程序路径。
   </Step>
 </Steps>
 
@@ -90,7 +91,9 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 | ------------------- | ------------------ | ----------------------------------------------------------- | ---- | ----------- | ------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | .env                | `dotenv`           | `.env`                                                      | 是   | —           | —                                                                                                 | —                                     |
 | Arduino             | `arduino`          | `.ino`                                                      | 是   | 是          | arduino-language-server                                                                           | —                                     |
+| ArkTS               | `arkts`            | `.ets`                                                      | 是   | 是          | arkts（在语言服务器设置中指定 **可执行文件 › 路径**）                                             | —                                     |
 | AsciiDoc            | `asciidoc`         | `.adoc`, `.asciidoc`                                        | 是   | —           | —                                                                                                 | —                                     |
+| Assembly            | `asm`              | `.asm`, `.s`                                                | —    | —           | asm-lsp                                                                                           | —                                     |
 | Astro               | `astro`            | `.astro`                                                    | 是   | —           | **astro-ls** + **oxlint**                                                                         | —                                     |
 | Batch               | `bat`              | `.bat`, `.cmd`                                              | 是   | —           | —                                                                                                 | —                                     |
 | Blade               | `blade`            | `.blade.php`                                                | 是   | —           | **intelephense** → **phpantom** → **phpactor** → **phoxite** → devsense-php-ls + **laravel-lsp**  | —                                     |
@@ -122,6 +125,7 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 | Groovy              | `groovy`           | `.groovy`, `.gradle`, `.gvy`, `.gy`, `.gsh`                 | 是   | —           | groovy-language-server                                                                            | —                                     |
 | Haskell             | `haskell`          | `.hs`, `.hs-boot`, `.hsig`                                  | 是   | 是          | haskell-language-server                                                                           | —                                     |
 | HCL                 | `hcl`              | `.hcl`, `.nomad`, `.pkr.hcl`                                | 是   | 是          | —                                                                                                 | —                                     |
+| HLSL                | `hlsl`             | `.hlsl`, `.hlsli`, `.cginc`, `.compute`                     | 是   | —           | —                                                                                                 | —                                     |
 | HTML                | `html`             | `.html`, `.htm`, `.xhtml`, `.shtml`, `.html.tmpl`           | 是   | 是          | **vscode-html-language-server** + **angular-language-server**                                     | —                                     |
 | HTTP Request        | `http`             | `.http`, `.rest`                                            | 是   | —           | —                                                                                                 | —                                     |
 | Ignore File         | `ignore`           | `.gitignore`, `.dockerignore`                               | —    | —           | —                                                                                                 | —                                     |
@@ -141,7 +145,7 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 | Log                 | `log`              | `.log`                                                      | 是   | —           | —                                                                                                 | —                                     |
 | Lua                 | `lua`              | `.lua`, `.luau`, `.rockspec`                                | 是   | 是          | **lua-language-server**                                                                           | —                                     |
 | Makefile            | `makefile`         | `.mk`, `.mak`, `.make`                                      | 是   | 是          | —                                                                                                 | —                                     |
-| Markdown            | `markdown`         | `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, …            | 是   | 是          | **marksman**                                                                                      | —                                     |
+| Markdown            | `markdown`         | `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, …            | 是   | 是          | **marksman** → markdown-oxide                                                                     | —                                     |
 | MDX                 | `mdx`              | `.mdx`                                                      | 是   | 是          | **mdx-language-server**                                                                           | —                                     |
 | Nix                 | `nix`              | `.nix`                                                      | 是   | 是          | nil → nixd                                                                                        | —                                     |
 | Objective-C         | `objective-c`      | `.m`                                                        | 是   | 是          | **clangd**                                                                                        | lldb-dap                              |
@@ -155,6 +159,7 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 | Prisma              | `prisma`           | `.prisma`                                                   | 是   | 是          | **prisma-language-server**                                                                        | —                                     |
 | Properties          | `properties`       | `.properties`, `.prefs`                                     | 是   | —           | —                                                                                                 | —                                     |
 | Protocol Buffers    | `proto`            | `.proto`                                                    | 是   | 是          | **buf**                                                                                           | —                                     |
+| Protobuf Text       | `textproto`        | `.txtpb`, `.textproto`, `.pbtxt`, `.textpb`                 | 是   | —           | —                                                                                                 | —                                     |
 | Python              | `python`           | `.py`, `.pyi`, `.pyw`                                       | 是   | 是          | **basedpyright** → **pyright** → **ty** → **pyrefly** + **ruff**                                  | **debugpy**                           |
 | R                   | `r`                | `.r`, `.rprofile`                                           | 是   | —           | r-languageserver                                                                                  | —                                     |
 | reStructuredText    | `restructuredtext` | `.rst`                                                      | 是   | —           | —                                                                                                 | —                                     |
@@ -163,6 +168,7 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 | Sass                | `sass`             | `.sass`                                                     | 是   | —           | **some-sass-language-server**                                                                     | —                                     |
 | Scala               | `scala`            | `.scala`, `.sc`, `.sbt`, `.mill`                            | 是   | 是          | metals                                                                                            | —                                     |
 | SCSS                | `scss`             | `.scss`                                                     | 是   | —           | **vscode-css-language-server** + **stylelint**                                                    | —                                     |
+| ShaderLab           | `shaderlab`        | `.shader`                                                   | 是   | —           | —                                                                                                 | —                                     |
 | Shell Script        | `shellscript`      | `.sh`, `.bash`, `.zsh`, `.ksh`, `.ash`, …                   | 是   | 是          | **bash-language-server**                                                                          | **bash-debug**                        |
 | Slint               | `slint`            | `.slint`                                                    | 是   | —           | **slint-lsp**                                                                                     | —                                     |
 | SQL                 | `sql`              | `.sql`, `.ddl`, `.dml`, `.psql`, `.pgsql`, …                | 是   | —           | **sqls**                                                                                          | —                                     |
@@ -177,6 +183,7 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 | TypeScript JSX      | `typescriptreact`  | `.tsx`                                                      | 是   | 是          | **vtsls** → **typescript-language-server** + **oxlint** + **biome**                               | **js-debug**                          |
 | Typst               | `typst`            | `.typ`                                                      | —    | —           | **tinymist**                                                                                      | —                                     |
 | Vue                 | `vue`              | `.vue`                                                      | 是   | —           | **vue-language-server**, **vtsls** + **oxlint**                                                   | —                                     |
+| WGSL                | `wgsl`             | `.wgsl`, `.wesl`                                            | —    | —           | wgsl-analyzer                                                                                     | —                                     |
 | Xcode Config        | `xcconfig`         | `.xcconfig`                                                 | 是   | —           | —                                                                                                 | —                                     |
 | XML                 | `xml`              | `.xml`, `.xsd`, `.xsl`, `.xslt`, `.svg`, …                  | 是   | 是          | **lemminx** + **phpantom**（随 PHP）                                                              | —                                     |
 | YAML                | `yaml`             | `.yaml`, `.yml`                                             | 是   | 是          | **yaml-language-server** + **phpantom**（随 PHP）                                                 | —                                     |

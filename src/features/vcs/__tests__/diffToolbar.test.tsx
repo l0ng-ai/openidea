@@ -11,6 +11,7 @@ const probe = vi.fn();
 const openFile = vi.fn();
 const openInput = vi.fn();
 const blame = vi.fn();
+const diffHunks = vi.fn();
 const texts: Record<string, string> = { HEAD: "a\n", abc123: "a\n" };
 let working = "a\n";
 let workingEol = "lf";
@@ -24,6 +25,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       fsProbe: (path: string) => probe(path),
       vcsFileAt: (_path: string, rev: string) => Promise.resolve({ status: "ok", data: texts[rev] }),
       vcsBlame: (...args: unknown[]) => blame(...args),
+      vcsDiffHunks: (base: string, text: string) => diffHunks(base, text),
       fsReadText: () => Promise.resolve({ status: "ok", data: working }),
     },
   };
@@ -40,6 +42,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
     Promise.resolve({
       path,
       text: () => working,
+      contents: () => Text.of(working.split("\n")),
       lineEnding: () => workingEol,
       readOnly: false,
       subscribeReadOnly: () => () => {},
@@ -52,8 +55,13 @@ vi.mock("@/editor/api", async (importOriginal) => ({
 }));
 
 import { DiffEditor, mapLine } from "../DiffEditor";
+import { diffWordPieces } from "../cm";
 import { DiffEditorTab } from "../diff-editor-tab";
-import { diffInput, withChain, type DiffData } from "../diffInput";
+import { changeTreeDiffData, diffInput, withChain, type DiffData } from "../diffInput";
+import { buildChangeTree, changeFileNodes } from "../changes";
+import { chainTree } from "../DiffFilesPopup";
+import { useCommit } from "../commitStore";
+import type { FileStatus } from "@/bindings";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { useProject } from "@/platform/project";
 import { useVcs } from "../store";
@@ -74,6 +82,12 @@ const input = {
 } as unknown as EditorInput;
 
 /** `d` attributes of an SVG, which is what tells two icons apart. */
+/** The highlighted words of every diff pane in `root`. */
+const wordsIn = (root: HTMLElement) =>
+  [...root.querySelectorAll<HTMLElement>(".cm-editor")].flatMap((e) => {
+    const view = EditorView.findFromDOM(e);
+    return view ? diffWordPieces(view).map((p) => view.state.sliceDoc(p.from, p.to)) : [];
+  });
 const paths = (html: string) => [...html.matchAll(/ d="([^"]+)"/g)].map((m) => m[1]);
 
 beforeEach(() => {
@@ -81,6 +95,7 @@ beforeEach(() => {
   probe.mockReset();
   openFile.mockReset();
   openInput.mockReset();
+  diffHunks.mockReset().mockResolvedValue([]);
   texts.HEAD = texts.abc123 = working = "a\n";
   probe.mockResolvedValue({ status: "ok", data: { size: 3, binary: false, tooLarge: false } });
 });
@@ -155,7 +170,8 @@ describe("Diff toolbar", () => {
     await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(1));
     expect(mounted.container.querySelector(".cm-mergeView")).toBeNull();
     // Nothing to compare word by word: the lines are tinted, without darker fragments.
-    expect(mounted.container.querySelector(".cm-changedText, .cm-diffWord")).toBeNull();
+    expect(mounted.container.querySelector(".cm-changedText")).toBeNull();
+    expect(wordsIn(mounted.container)).toEqual([]);
     expect(screen.getByRole("button", { name: "Side-by-side Viewer" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Unified Viewer" })).toBeDisabled();
     expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).mode).toBe("split");
@@ -172,7 +188,8 @@ describe("Diff toolbar", () => {
     const mounted = render(<DiffEditor input={{ ...input, data } as EditorInput} />);
     await waitFor(() => expect(mounted.container.querySelectorAll(".cm-diffLine-inserted")).toHaveLength(3));
     expect(mounted.container.querySelector(".cm-mergeView")).toBeNull();
-    expect(mounted.container.querySelector(".cm-changedText, .cm-deletedText, .cm-diffWord")).toBeNull();
+    expect(mounted.container.querySelector(".cm-changedText, .cm-diffChunkWord")).toBeNull();
+    expect(wordsIn(mounted.container)).toEqual([]);
     mounted.unmount();
     localStorage.removeItem("openidea.vcs.diffOptions");
   });
@@ -578,16 +595,17 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
   });
 
   it("lists the change set's files under the files counter, as IntelliJ's diff window does", async () => {
+    useVcs.setState({ root: "/p", roots: ["/p"] });
     render(<DiffEditor input={chained(0)} />);
     fireEvent.click(screen.getByRole("button", { name: "1/3 files" }));
     const popup = await screen.findByRole("dialog", { name: "Changed files" });
     const tree = within(popup).getByRole("tree", { name: "Changed files" });
-    // Grouped by folder (all three share /p), the shown file selected.
+    // Directly under the project's root, the shown file selected.
     expect(
       within(tree)
         .getAllByRole("treeitem")
         .map((row) => row.textContent),
-    ).toEqual([".", "a.ts", "b.ts", "c.ts"]);
+    ).toEqual(["a.ts", "b.ts", "c.ts"]);
     expect(within(tree).getByRole("treeitem", { name: /a\.ts/ })).toHaveAttribute("aria-selected", "true");
     fireEvent.doubleClick(within(tree).getByText("c.ts"));
     await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
@@ -595,6 +613,130 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     expect(shown).toMatchObject({ path: "/p/c.ts", reveal: "first" });
     expect(shown.chain?.map((d) => d.path)).toEqual(["/p/a.ts", "/p/b.ts", "/p/c.ts"]);
     expect(screen.queryByRole("dialog", { name: "Changed files" })).toBeNull();
+  });
+
+  it("groups the files popup like the Commit tree: Staged / Unstaged, then repository and directory", async () => {
+    const status: FileStatus[] = [
+      {
+        path: "/p/api/src/main/Order.java",
+        relPath: "src/main/Order.java",
+        staged: "modified",
+        unstaged: "modified",
+        renamedFrom: null,
+      },
+      {
+        path: "/p/api/src/main/dto/Req.java",
+        relPath: "src/main/dto/Req.java",
+        staged: null,
+        unstaged: "modified",
+        renamedFrom: null,
+      },
+      {
+        path: "/p/web/docs/README.md",
+        relPath: "docs/README.md",
+        staged: null,
+        unstaged: "modified",
+        renamedFrom: null,
+      },
+    ];
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/web"], status, heads: {} });
+    const roots = buildChangeTree(status, "/p", true, undefined, ["/p/api", "/p/web"], true);
+    const unstaged = changeFileNodes(roots).find((n) => n.group === "unstaged" && n.label === "Order.java")!;
+    render(<DiffEditor input={diffInput(changeTreeDiffData(roots, unstaged))} />);
+    fireEvent.click(screen.getByRole("button", { name: "3/4 files" }));
+    const popup = await screen.findByRole("dialog", { name: "Changed files" });
+    const rows = within(within(popup).getByRole("tree", { name: "Changed files" })).getAllByRole("treeitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Staged Changes1 file",
+      "api1 file",
+      "src/main1 file",
+      "Order.java",
+      "Unstaged Changes3 files",
+      "api2 files",
+      "src/main2 files",
+      "dto1 file",
+      "Req.java",
+      "Order.java",
+      "web1 file",
+      "docs1 file",
+      "README.md",
+    ]);
+    // The file the diff shows is the unstaged one, not its staged twin.
+    expect(rows.filter((row) => row.getAttribute("aria-selected") === "true").map((row) => row.textContent)).toEqual([
+      "Order.java",
+    ]);
+    expect(rows.findIndex((row) => row.getAttribute("aria-selected") === "true")).toBe(9);
+    fireEvent.doubleClick(within(rows[3]!).getByText("Order.java"));
+    await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
+    expect(openInput.mock.calls[0]![0].data).toMatchObject({
+      path: "/p/api/src/main/Order.java",
+      tag: { group: "staged" },
+    });
+  });
+
+  it("switches the files popup's grouping from its View Options, apart from the Commit tree's", async () => {
+    localStorage.removeItem("openidea.vcs.diffFilesGrouping");
+    // The Commit tree's own choice, set to the opposite of what the popup ends on.
+    useCommit.setState({ groupByDir: true, groupByRepo: false });
+    const status: FileStatus[] = [
+      { path: "/p/api/src/A.java", relPath: "src/A.java", staged: null, unstaged: "modified", renamedFrom: null },
+      { path: "/p/web/docs/B.md", relPath: "docs/B.md", staged: null, unstaged: "modified", renamedFrom: null },
+    ];
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/web"], status, heads: {} });
+    const roots = buildChangeTree(status, "/p", false, undefined, ["/p/api", "/p/web"]);
+    render(
+      <>
+        <DiffEditor input={diffInput(changeTreeDiffData(roots, changeFileNodes(roots)[0]!))} />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "1/2 files" }));
+    const popup = await screen.findByRole("dialog", { name: "Changed files" });
+    const rows = () =>
+      within(within(popup).getByRole("tree", { name: "Changed files" }))
+        .getAllByRole("treeitem")
+        .map((row) => row.textContent);
+    expect(rows()).toEqual(["Changes2 files", "api1 file", "src1 file", "A.java", "web1 file", "docs1 file", "B.md"]);
+    const toggle = async (label: string) => {
+      fireEvent.click(within(popup).getByRole("button", { name: "View Options" }));
+      fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: label }));
+    };
+    await toggle("Directory");
+    await waitFor(() => expect(rows()).toEqual(["Changes2 files", "api1 file", "A.javasrc", "web1 file", "B.mddocs"]));
+    await toggle("Repository");
+    await waitFor(() => expect(rows()).toEqual(["Changes2 files", "A.javaapi/src", "B.mdweb/docs"]));
+    expect(useCommit.getState()).toMatchObject({ groupByDir: true, groupByRepo: false });
+  });
+
+  it("lists files outside the project from the folder they share, without repository rows", async () => {
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/web"], status: [], heads: {} });
+    const side = (path: string) => ({ type: "text" as const, text: "", label: path });
+    const chain: DiffData[] = ["/tmp/cmp/a/x.txt", "/tmp/cmp/b/y.txt"].map((path) => ({
+      path,
+      left: side(path),
+      right: side(path),
+    }));
+    const { roots } = chainTree(chain, "/p", { byDir: true, byRepo: true, byModule: false }, ["/p/api", "/p/web"]);
+    const labels: string[] = [];
+    const walk = (nodes: readonly { label: string; children?: unknown[] }[]) => {
+      for (const n of nodes) {
+        labels.push(n.label);
+        walk((n.children ?? []) as never);
+      }
+    };
+    walk(roots);
+    expect(labels).toEqual(["a", "x.txt", "b", "y.txt"]);
+  });
+
+  it("has no repository rows when a file in the project is outside every repository", () => {
+    const side = (path: string) => ({ type: "text" as const, text: "", label: path });
+    const chain: DiffData[] = ["/p/api/src/x.ts", "/p/notes/y.txt"].map((path) => ({
+      path,
+      left: side(path),
+      right: side(path),
+    }));
+    const { roots } = chainTree(chain, "/p", { byDir: true, byRepo: true, byModule: false }, ["/p/api", "/p/web"]);
+    expect(roots.map((n) => n.label)).toEqual(["api/src", "notes"]);
   });
 
   it("has no file buttons for a single diff", () => {
@@ -806,6 +948,51 @@ describe("Unified Revert", () => {
         localStorage.clear();
       }
     });
+  }
+});
+
+it("reverts a deletion from the aligned split diff alongside commit inclusion controls", async () => {
+  const { status, byPath } = useVcs.getState();
+  const changed: FileStatus = {
+    path: "/p/a.ts",
+    relPath: "a.ts",
+    staged: null,
+    unstaged: "modified",
+    renamedFrom: null,
+  };
+  useVcs.setState({
+    status: [changed],
+    byPath: new Map([[changed.path, changed]]),
+  });
+  localStorage.setItem(
+    "openidea.vcs.diffOptions",
+    JSON.stringify({ mode: "split", alignChanges: true, collapse: false }),
+  );
+  const middle = "same 1\nsame 2\nsame 3\nsame 4\n";
+  diffHunks.mockResolvedValue([
+    { kind: "deleted", oldStart: 1, oldLines: 1, oldText: "removed\n", start: 1, lines: 0 },
+    { kind: "modified", oldStart: 6, oldLines: 1, oldText: "old ending\n", start: 5, lines: 1 },
+  ]);
+  texts.HEAD = `start\nremoved\n${middle}old ending\n`;
+  working = `start\n${middle}new ending\n`;
+  const mounted = render(
+    <DiffEditor
+      input={diffInput({ path: "/p/a.ts", left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" } })}
+    />,
+  );
+  try {
+    await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+    const [left, right] = mounted.container.querySelectorAll<HTMLElement>(".cm-editor");
+    expect((await within(right!).findAllByRole("checkbox")).length).toBeGreaterThan(0);
+    const [first] = await within(left!).findAllByRole("button", { name: "Revert Change" });
+    fireEvent.click(first!);
+    await waitFor(() =>
+      expect(EditorView.findFromDOM(right!)!.state.doc.toString()).toBe(`start\nremoved\n${middle}new ending\n`),
+    );
+  } finally {
+    mounted.unmount();
+    useVcs.setState({ status, byPath });
+    localStorage.removeItem("openidea.vcs.diffOptions");
   }
 });
 

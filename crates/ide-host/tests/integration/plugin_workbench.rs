@@ -56,14 +56,15 @@ async fn window_editor_reports_use_document_language_dirty_state_and_focus() {
     assert!(editors[0].dirty && editors[0].active);
     assert_eq!(editors[0].language, "rust");
     assert!(workspace.open_editors("second").unwrap().is_empty());
+    // Another window on the folder shows the same buffer, unsaved edit and all.
     let second = f.host.project("second").unwrap();
     second.documents.open(&path).unwrap();
     f.host.mcp_reports.set_open_editors("second", vec![path.clone()]);
-    assert!(!workspace.open_editors("second").unwrap()[0].dirty);
+    assert!(workspace.open_editors("second").unwrap()[0].dirty);
     assert!(workspace.open_editors("main").unwrap()[0].dirty);
     assert!(workspace.buffer_text_in(Some("main"), &path).unwrap().contains("unsaved"));
-    assert!(!workspace.buffer_text_in(Some("second"), &path).unwrap().contains("unsaved"));
-    assert_ne!(workspace.document_in("main", &path), workspace.document_in("second", &path));
+    assert!(workspace.buffer_text_in(Some("second"), &path).unwrap().contains("unsaved"));
+    assert_eq!(workspace.document_in("main", &path), workspace.document_in("second", &path));
     f.host.mcp_reports.forget_window("main");
     assert!(workspace.open_editors("main").unwrap().is_empty());
 }
@@ -90,13 +91,11 @@ async fn text_search_uses_overlay_excludes_utf16_and_limits() {
     assert_eq!(found.matches.len(), 2, "{found:?}; text={:?}", workspace.buffer_text(&path));
     assert_eq!(found.matches[0].location.range, Range::new(Pos::new(0, 2), Pos::new(0, 8)));
     assert!(found.matches.iter().all(|m| m.location.path == path));
+    // Another window on the folder searches the same unsaved buffer.
     let only_file = TextQuery { include: vec!["a.txt".into()], ..query.clone() };
-    assert!(
-        workspace
-            .search_text(Some("second"), &f.root, only_file, 10, &CancellationToken::new())
-            .unwrap()
-            .matches
-            .is_empty()
+    assert_eq!(
+        workspace.search_text(Some("second"), &f.root, only_file, 10, &CancellationToken::new()).unwrap().matches.len(),
+        2
     );
     let capped = workspace.search_text(Some("main"), &f.root, query.clone(), 1, &CancellationToken::new()).unwrap();
     assert_eq!(capped.matches.len(), 1);
@@ -392,8 +391,13 @@ async fn plugin_run_output_mode_precedence_and_disallowed_combinations() {
 
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/execution-output");
     plugins.install_from_dir(&package, &Consent::all()).unwrap();
-    let exe = std::env::current_exe().unwrap();
-    plugins.choose_program("test.execution-output", "process:execution-tool", Some(&f.root), Some(&exe)).unwrap();
+    // Nothing runs it, but every start re-hashes the approved file: the test binary (hundreds of MB)
+    // can take a busy runner past the 5 s command timeout.
+    let tool = f.root.with_file_name("execution-tool");
+    std::fs::write(&tool, "").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    plugins.choose_program("test.execution-output", "process:execution-tool", Some(&f.root), Some(&tool)).unwrap();
 
     plugins.refresh_run_configurations(&f.root);
     let detected = plugins.run_detection().detect(&f.root);

@@ -7,7 +7,7 @@ import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
-import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
+import { currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import {
@@ -17,9 +17,8 @@ import {
   vcsMenuLabel,
   type MenuGroupContext,
 } from "@/workbench/contributions";
-import type { FolderRole } from "@/platform/languageSettings";
 import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
-import { directoryRole, markDirectory } from "./markDirectory";
+import { directoryRole, markDirectoryMenu, markFileMenu } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
 import type { ProjectNode } from "./model";
 import { packageKindAt } from "./packages";
@@ -50,7 +49,6 @@ import {
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
 import { isUnavailablePath, useProjectTree } from "./store";
-import { tx, txPart } from "@/platform/i18n";
 import { gitEnabled } from "@/platform/gitEnabled";
 
 /** Keys handled by the project view itself (the default keymap has no entries for them). */
@@ -71,12 +69,12 @@ export const keyLabel = (id: string) =>
 
 /**
  * The comparison for a selection, shared by the context menu and Compare With… (⌘D): two folders,
- * two files or one node. Mixed file/folder selections cannot apply.
+ * two or three files (the middle one is the base) or one node. Mixed file/folder selections cannot apply.
  */
 export function compareTarget(nodes: ProjectNode[]): { action: string; arg: unknown; label: string } | null {
   if (nodes.length === 2 && nodes.every((n) => n.dir && !n.placeholder))
     return { action: "diff.compareDirectories", arg: nodes.map((n) => n.path), label: "Compare Directories" };
-  if (nodes.length === 2 && nodes.every((n) => !n.dir))
+  if ((nodes.length === 2 || nodes.length === 3) && nodes.every((n) => !n.dir))
     return { action: "diff.compareFiles", arg: nodes.map((n) => n.path), label: "Compare Files" };
   const single = nodes.length === 1 ? nodes[0]! : null;
   if (!single || single.placeholder) return null;
@@ -211,9 +209,15 @@ function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
 }
 
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
-export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
+/** `outsideTree`: shown away from the tree (the navigation bar), so New asks as ⌘N in the editor does. */
+export function contextMenuItems(
+  nodes: ProjectNode[],
+  at: MenuPoint = "center",
+  { outsideTree = false } = {},
+): MenuItem[] {
   const contributionContext = projectViewMenuGroupContext(nodes);
-  if (nodes.some((n) => n.virtualFolder)) {
+  const hasVirtualFolder = nodes.some((n) => n.virtualFolder);
+  if (hasVirtualFolder) {
     nodes = nodes.filter((n) => !n.virtualFolder);
     if (!nodes.length) return menuGroupItems("projectView", contributionContext);
   }
@@ -259,7 +263,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   push(...workspaceMemberItems(single));
 
   push(
-    { id: "new", label: "New", submenu: newMenuItems(folder) },
+    { id: "new", label: "New", submenu: newMenuItems(folder, { outsideTree }) },
     single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
@@ -485,41 +489,14 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
 
   push({ kind: "separator" });
 
-  // An attached project keeps its own excluded folders; its other roles aren't applied yet.
-  const attached = !inProject && single?.dir ? attachedProjectOf(single.path) : null;
-  if ((inProject || attached) && single?.dir && !single.root && !single.placeholder) {
-    const current = directoryRole(single.path);
-    const roles: Array<[FolderRole, string, string]> = (
-      [
-        ["source", "Sources Root", "folder-source"],
-        ["test", "Test Sources Root", "folder-test"],
-        ["resources", "Resources Root", "folder-resources"],
-        ["testResources", "Test Resources Root", "folder-test-resources"],
-        ["excluded", "Excluded", "folder-excluded"],
-      ] as Array<[FolderRole, string, string]>
-    ).filter(([role]) => !attached || role === "excluded");
-    push({
-      id: "markAs",
-      label: "Mark Directory as",
-      submenu: [
-        ...roles
-          .filter(([role]) => role !== current)
-          .map(([role, label, icon]) => ({ id: role, label, icon, run: () => void markDirectory(single.path, role) })),
-        ...(current && (!attached || current === "excluded")
-          ? [
-              {
-                id: "unmark",
-                label:
-                  current === "excluded"
-                    ? "Cancel Exclusion"
-                    : tx`Unmark as ${txPart(roles.find(([r]) => r === current)![1])}`,
-                run: () => void markDirectory(single.path, null),
-              },
-            ]
-          : []),
-      ],
-    });
-  }
+  // Keep the existing single-module menu, but never bulk-mark a module or part of a selection.
+  if (
+    !hasVirtualFolder &&
+    nodes.every((n) => n.dir && !n.root && !n.placeholder && !n.group && (single || !isModuleNode(n)))
+  )
+    push(markDirectoryMenu(nodes.map((n) => n.path)));
+  else if (!hasVirtualFolder && nodes.every((n) => !n.dir && !n.root && !n.placeholder && !n.group))
+    push(markFileMenu(nodes.map((n) => n.path)));
   if (inProject && canAddAsLibrary(nodes))
     push({
       id: "addAsLibrary",

@@ -13,7 +13,7 @@
 }
 .body {
   display: flex;
-  min-width: 600px;
+  min-width: 409px;
   flex: 1;
   min-height: 0;
   border-radius: var(--radius-small);
@@ -24,11 +24,9 @@
 /* list */
 .side {
   display: flex;
-  flex: none;
+  flex: 1;
   flex-direction: column;
-  width: 220px;
   min-height: 0;
-  border-right: 1px solid var(--border);
 }
 .toolbar {
   display: flex;

@@ -1,4 +1,4 @@
-//! Child-process helpers shared by every crate that spawns tools.
+//! Process startup and child-process helpers.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -11,6 +11,77 @@ pub const ASKPASS_PORT_ENV: &str = "OPENIDEA_ASKPASS_PORT";
 pub const ASKPASS_SILENT_ENV: &str = "OPENIDEA_ASKPASS_SILENT";
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+
+/// Raises the workbench's soft descriptor limit before it starts child processes.
+pub fn raise_open_file_limit() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    match raise_nofile() {
+        Ok((old, new)) => tracing::info!(old, new, "open file descriptor limit"),
+        Err(error) => tracing::warn!(%error, "could not raise the open file descriptor limit"),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn nofile_limit() -> std::io::Result<libc::rlimit> {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: limit is writable storage of the required type.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(limit)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_nofile_cap() -> std::io::Result<libc::rlim_t> {
+    let mut cap: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&cap);
+    // SAFETY: kern.maxfilesperproc is an int sysctl; the buffer is writable and no new value is passed.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&mut cap as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if cap <= 0 || size != std::mem::size_of_val(&cap) {
+        return Err(std::io::Error::other("invalid kern.maxfilesperproc"));
+    }
+    Ok(cap as libc::rlim_t)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t, cap: libc::rlim_t) -> libc::rlim_t {
+    soft.max(hard.min(cap))
+}
+
+// Children inherit the limit. Avoid handing them an enormous value if they scan the full range.
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+const LINUX_NOFILE_CAP: libc::rlim_t = 65_536;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn raise_nofile() -> std::io::Result<(libc::rlim_t, libc::rlim_t)> {
+    let mut limit = nofile_limit()?;
+    let old = limit.rlim_cur;
+    #[cfg(target_os = "linux")]
+    let cap = LINUX_NOFILE_CAP;
+    // Darwin can report an unlimited hard limit but rejects an unlimited soft limit.
+    #[cfg(target_os = "macos")]
+    let cap = macos_nofile_cap()?;
+    let target = nofile_target(old, limit.rlim_max, cap);
+    if target > old {
+        limit.rlim_cur = target;
+        // SAFETY: limit is initialized and retains the current hard limit.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok((old, limit.rlim_cur))
+}
 
 /// Windows `CREATE_NO_WINDOW` creation flag, for call sites that combine it
 /// with other flags (and then call [`host_env`] themselves). Prefer [`prepare`] otherwise.
@@ -1200,6 +1271,79 @@ pub fn executable_names(name: &str, windows: bool, pathext: Option<&str>) -> Vec
     exts.iter().map(|e| format!("{name}{}", e.to_ascii_lowercase())).collect()
 }
 
+/// What one [`with_lookup_cache`] scope has learned about the file system.
+#[derive(Default)]
+struct Lookups {
+    /// A path's metadata: whether it is a file, and whether it is executable.
+    files: std::collections::HashMap<std::path::PathBuf, (bool, bool)>,
+    search_paths: std::collections::HashMap<Option<std::path::PathBuf>, OsString>,
+}
+
+thread_local! {
+    static LOOKUPS: std::cell::RefCell<Option<Lookups>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with executable lookups on this thread answered once per path: a caller that
+/// resolves the same programs many times over (every agent's launch, sign-in and install
+/// checks) stats each candidate once. Nothing outlives the call, so a tool installed
+/// afterwards is found by the next one.
+pub fn with_lookup_cache<T>(f: impl FnOnce() -> T) -> T {
+    let outer = LOOKUPS.with(|l| {
+        let mut l = l.borrow_mut();
+        let outer = l.is_some();
+        if !outer {
+            *l = Some(Lookups::default());
+        }
+        outer
+    });
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            if !self.0 {
+                LOOKUPS.with(|l| *l.borrow_mut() = None);
+            }
+        }
+    }
+    let _reset = Reset(outer);
+    f()
+}
+
+/// `path`'s (is a file, is executable), from the [`with_lookup_cache`] scope when one is active.
+pub(crate) fn file_kind(path: &std::path::Path) -> (bool, bool) {
+    let read = || match path.metadata() {
+        Ok(m) => {
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o111 != 0
+            };
+            #[cfg(not(unix))]
+            let executable = true;
+            (m.is_file(), m.is_file() && executable)
+        }
+        Err(_) => (false, false),
+    };
+    LOOKUPS.with(|l| match l.borrow_mut().as_mut() {
+        Some(lookups) => *lookups.files.entry(path.to_path_buf()).or_insert_with(read),
+        None => read(),
+    })
+}
+
+/// `compute`d once per `dir` in a [`with_lookup_cache`] scope.
+pub(crate) fn cached_search_path(dir: Option<&std::path::Path>, compute: impl FnOnce() -> OsString) -> OsString {
+    let key = dir.map(std::path::Path::to_path_buf);
+    if let Some(hit) = LOOKUPS.with(|l| l.borrow().as_ref().and_then(|l| l.search_paths.get(&key).cloned())) {
+        return hit;
+    }
+    let value = compute();
+    LOOKUPS.with(|l| {
+        if let Some(l) = l.borrow_mut().as_mut() {
+            l.search_paths.insert(key, value.clone());
+        }
+    });
+    value
+}
+
 /// First `search` directory holding `name` (see [`executable_names`]).
 pub fn find_executable_in(
     name: &str,
@@ -1210,7 +1354,7 @@ pub fn find_executable_in(
     let names = executable_names(name, windows, pathext);
     std::env::split_paths(search)
         .filter(|d| !d.as_os_str().is_empty())
-        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| p.is_file()))
+        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| file_kind(p).0))
 }
 
 /// Whether `program` is a script to start as `/bin/sh <program>`: on Unix, a `#!` script
@@ -1329,7 +1473,69 @@ fn append_path_entries(path: &OsStr, extra: &OsStr) -> OsString {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lookup_scope_answers_each_path_once_and_forgets_it_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let search = dir.path().as_os_str().to_owned();
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, "").unwrap();
+        super::with_lookup_cache(|| {
+            assert_eq!(super::find_executable_in("tool", &search, false, None), Some(tool.clone()));
+            std::fs::remove_file(&tool).unwrap();
+            // Nested scopes share the outer one.
+            super::with_lookup_cache(|| {
+                assert_eq!(super::find_executable_in("tool", &search, false, None), Some(tool.clone()));
+            });
+        });
+        assert_eq!(super::find_executable_in("tool", &search, false, None), None);
+    }
+
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn startup_raises_the_soft_file_limit_in_a_child_process() {
+        const CHILD_FLAG: &str = "OPENIDEA_TEST_RAISE_NOFILE_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let result = Command::new("sh")
+                .args([
+                    "-c",
+                    r#"ulimit -Sn 64 && exec "$0" --exact process::tests::startup_raises_the_soft_file_limit_in_a_child_process"#,
+                ])
+                .arg(std::env::current_exe().unwrap())
+                .env(CHILD_FLAG, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+
+        let before = nofile_limit().unwrap();
+        assert_eq!(before.rlim_cur, 64);
+        #[cfg(target_os = "linux")]
+        let target = before.rlim_max.min(65_536);
+        #[cfg(target_os = "macos")]
+        let target = before.rlim_max.min(macos_nofile_cap().unwrap());
+        assert!(target > before.rlim_cur);
+
+        raise_open_file_limit();
+        let after = nofile_limit().unwrap();
+        assert_eq!(after.rlim_cur, target);
+        assert_eq!(after.rlim_max, before.rlim_max);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn linux_file_limit_raise_respects_the_cap_and_inherited_limits() {
+        assert_eq!(nofile_target(64, 524_288, LINUX_NOFILE_CAP), 65_536);
+        assert_eq!(nofile_target(64, 8_192, LINUX_NOFILE_CAP), 8_192);
+        assert_eq!(nofile_target(131_072, 524_288, LINUX_NOFILE_CAP), 131_072);
+    }
 
     #[cfg(unix)]
     #[test]

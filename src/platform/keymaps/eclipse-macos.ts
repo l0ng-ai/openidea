@@ -6,6 +6,8 @@
 import { intellijMacos } from "./intellij-macos";
 
 export const eclipseMacos: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "agents.focusInput": ["Meta+L"],
   "agents.cycleEffort": ["Alt+T"],
@@ -123,6 +125,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "db.findInValue": [],
   "code.reformat": ["Shift+Meta+F"],
   "project.reformatCode": ["Shift+Meta+F"],
+  "vcs.reformatCommitMessage": ["Shift+Meta+F"],
   "code.unwrap": [],
   "find.replaceInFile": [],
   "find.replaceInPath": [],

@@ -67,11 +67,65 @@ describe("data source folders", () => {
     expect(tree.getByText("PostgreSQL").closest('[role="treeitem"]')).toHaveAttribute("aria-level", "2");
     expect(tree.getByText("SQLite").closest('[role="treeitem"]')).toHaveAttribute("aria-level", "1");
   });
+
+  it("lists sources alphabetically at the root and inside folders, like IntelliJ", () => {
+    useDatabase.setState({
+      sources: [
+        { id: "pg", name: "PostgreSQL", driver: "postgres" },
+        { id: "lite", name: "SQLite", driver: "sqlite" },
+        { id: "mysql", name: "MySQL", driver: "mysql" },
+        { id: "prod1", name: "zeta-prod", driver: "postgres" },
+        { id: "prod2", name: "alpha-prod", driver: "postgres" },
+      ],
+      folders: [{ id: "prod", name: "Production", order: 0, sources: ["prod1", "prod2"] }],
+      treeExpanded: new Set(["source-folder:prod"]),
+    });
+    render(<DatabaseView />);
+    const tree = within(screen.getByRole("tree", { name: "Data sources" }));
+    const namesOf = (level: number) =>
+      tree
+        .getAllByRole("treeitem")
+        .filter((item) => item.getAttribute("aria-level") === String(level))
+        .map((item) => item.textContent?.split("\n")[0] ?? "");
+    expect(namesOf(2).slice(0, 2)).toEqual(["alpha-prod", "zeta-prod"]);
+    expect(namesOf(1)).toEqual(["Production2", "MySQL", "PostgreSQL", "SQLite", "Query Workspace"]);
+  });
 });
 
 afterEach(async () => {
   dispose();
   await setLocale("en");
+});
+
+it("keeps Show Only Matches active when selecting a matching table", () => {
+  useDatabase.setState({
+    schemas: { lite: { status: "ok", value: ["main"] } },
+    sources: [{ id: "lite", name: "SQLite", driver: "sqlite" }],
+    tables: {
+      [tablesKey("lite", "main")]: {
+        status: "ok",
+        value: [
+          { name: "orders", kind: "table" },
+          { name: "customers", kind: "table" },
+        ],
+      },
+    },
+    treeExpanded: new Set(["lite", "lite/main", "lite/main/tables"]),
+  });
+  render(<DatabaseView />);
+  const tree = screen.getByRole("tree", { name: "Data sources" });
+  expect(within(tree).getByText("customers")).toBeInTheDocument();
+  for (const key of "orders") fireEvent.keyDown(tree, { key });
+  fireEvent.click(screen.getByRole("button", { name: "Show Only Matches" }));
+  expect(within(tree).queryByText("customers")).toBeNull();
+  const orders = within(tree).getByRole("treeitem", { name: "orders" });
+  fireEvent.mouseDown(orders, { button: 0 });
+  fireEvent.click(orders);
+  expect(useDatabase.getState().selectedNode).toMatchObject({ table: { name: "orders" } });
+  expect(within(tree).queryByText("customers")).toBeNull();
+  expect(screen.getByRole("button", { name: "Show Only Matches" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.keyDown(tree, { key: "Escape" });
+  expect(within(tree).getByText("customers")).toBeInTheDocument();
 });
 
 describe("routine grouping", () => {

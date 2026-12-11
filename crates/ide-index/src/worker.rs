@@ -4,6 +4,7 @@
 use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol, safe_rel};
 use crate::filter::{Found, PathFilter, mtime_of};
 use crate::store::Store;
+use ide_core::event::IndexScan;
 use ide_core::{IdeEvent, SharedSink, TaskId};
 use ide_language::{LanguageRegistry, Syntax};
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -32,6 +33,9 @@ pub const MAX_SYMBOL_FILE: u64 = 2 * 1024 * 1024;
 /// Leading bytes checked for NUL to tell a binary file from text.
 const BINARY_SNIFF: usize = 8192;
 const CHUNK: usize = 512;
+/// Changed files in one folder from which a watcher batch lists that folder with a parallel walker
+/// of its own: below it, reading the folder directly measured as fast or faster.
+const BUSY_DIR: usize = 1_000;
 /// Insert/persist batch of the initial scan's streaming pass.
 const SCAN_BATCH: usize = 2048;
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -68,8 +72,10 @@ pub(crate) enum Job {
     Changed(Vec<PathBuf>),
     Removed(Vec<PathBuf>),
     SaveRecent,
-    /// The roots or excludes changed: scan again (unchanged files are kept).
+    /// The roots or excludes widened: scan again (unchanged files are kept).
     Rescan,
+    /// Exclusions only tightened: drop newly excluded entries in place without walking.
+    PruneExcluded,
     IgnoreRules(Vec<PathBuf>),
     /// File types changed: re-parse the indexed files whose language under the
     /// previous registry differs from the current one.
@@ -97,6 +103,8 @@ pub(crate) struct Shared {
     /// Non-cached content reads, including binary/unsupported files; used by tests.
     pub parsed: std::sync::atomic::AtomicUsize,
     queue: Mutex<Queue>,
+    scan_state: Mutex<Option<IndexScan>>,
+    scan_resumed: Condvar,
     wake: Condvar,
     idle: Condvar,
     /// Coalesced post-update snapshot refresh.
@@ -129,6 +137,8 @@ impl Shared {
             cancelled: AtomicBool::new(false),
             parsed: Default::default(),
             queue: Mutex::default(),
+            scan_state: Mutex::default(),
+            scan_resumed: Condvar::new(),
             wake: Condvar::new(),
             idle: Condvar::new(),
             snapshot_due: Mutex::default(),
@@ -152,9 +162,34 @@ impl Shared {
 
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        {
+            let _scan = self.scan_state.lock();
+            self.scan_resumed.notify_all();
+        }
         let _q = self.queue.lock();
         self.wake.notify_all();
         self.idle.notify_all();
+    }
+
+    pub(crate) fn scan_state(&self) -> Option<IndexScan> {
+        *self.scan_state.lock()
+    }
+
+    pub(crate) fn set_scan_paused(&self, id: TaskId, paused: bool) {
+        let mut state = self.scan_state.lock();
+        let Some(scan) = state.as_mut().filter(|s| s.id == id) else { return };
+        scan.paused = paused;
+        self.scan_resumed.notify_all();
+        drop(state);
+        self.emit_state();
+    }
+
+    fn wait_if_paused(&self) -> parking_lot::MutexGuard<'_, Option<IndexScan>> {
+        let mut state = self.scan_state.lock();
+        while state.is_some_and(|s| s.paused) && !self.is_cancelled() {
+            self.scan_resumed.wait(&mut state);
+        }
+        state
     }
 
     fn is_cancelled(&self) -> bool {
@@ -178,7 +213,12 @@ impl Shared {
             let d = self.data.read();
             (d.file_count, d.symbol_count)
         };
-        self.sink.emit(IdeEvent::IndexState { indexing: self.indexing.load(Ordering::SeqCst), files, symbols });
+        self.sink.emit(IdeEvent::IndexState {
+            scan: self.scan_state(),
+            indexing: self.indexing.load(Ordering::SeqCst),
+            files,
+            symbols,
+        });
     }
 
     // ---------------------------------------------------------------- thread
@@ -626,33 +666,25 @@ impl Shared {
         if task.is_none() && total >= QUIET_SCAN_FILES {
             task = Some(self.start_scan());
         }
+        if let Some(id) = task.filter(|_| total > 0) {
+            *self.scan_state.lock() = Some(IndexScan { id, paused: false });
+            self.emit_state();
+        }
         let update_started = Instant::now();
         let mut laps = ChunkLaps::default();
         {
-            // One streaming parallel pass: parse on `INDEX_POOL` without
-            // per-chunk joins (a straggler file at a join's tail idles every
-            // other core), while parsed files flow to this thread to be
-            // inserted and persisted in batches. `filter` moves into the
-            // parse thread; this thread keeps the outer one.
+            // Wait outside the process-wide pool so a paused project leaves its workers
+            // available to other projects. Results already in flight are still published.
             let filter = self.filter();
             // Bounded: when inserting and persisting fall behind, the parse waits instead
             // of holding the whole project's records (and their bytes) in the channel.
             let (tx, rx) = std::sync::mpsc::sync_channel::<ParsedFile>(2 * SCAN_BATCH);
-            let cancelled = &self.cancelled;
             let mut done = 0usize;
             let mut last_progress = Instant::now();
             let pass_started = Instant::now();
             std::thread::scope(|scope| -> () {
                 scope.spawn(move || {
-                    INDEX_POOL.install(|| {
-                        todo.par_iter().for_each(|&(f, prev_hash)| {
-                            if cancelled.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            let Some(out) = self.parse_found(f, prev_hash, &filter) else { return };
-                            let _ = tx.send(out);
-                        });
-                    });
+                    self.parse_scan_files(&todo, &filter, tx);
                     // `tx` drops here: the consumer's loop ends with the channel.
                 });
                 let mut batch: Vec<ParsedFile> = Vec::with_capacity(SCAN_BATCH);
@@ -687,6 +719,10 @@ impl Shared {
             });
             laps.extract = pass_started.elapsed();
         }
+        if task.is_some() && total > 0 {
+            *self.wait_if_paused() = None;
+            self.emit_state();
+        }
         if self.is_cancelled() {
             self.end_scan(task);
             return None;
@@ -703,10 +739,10 @@ impl Shared {
             let recent: Vec<String> = self.recent.lock().iter().filter_map(|p| filter.recent_key(p)).collect();
             // process() may already have applied the change and deleted the snapshot;
             // a follow-up reconcile scan can have scheduled=0 and still need to write it.
-            // A full scan writes it at once; a subtree scan within the gap after the last
-            // write leaves it to the scheduled refresh.
+            // Respect the refresh backoff for both full and subtree scans so rapid
+            // rescans don't rewrite a multi-second snapshot back-to-back.
             if index_changed || !store.snapshot_exists() {
-                if dirs.is_none() || self.snapshot_may_refresh() {
+                if self.snapshot_may_refresh() {
                     self.write_snapshot(store, &filter, guard);
                 } else {
                     deferred_snapshot = true;
@@ -775,6 +811,39 @@ impl Shared {
             "index scan completed"
         );
         Some(counts)
+    }
+
+    fn parse_scan_files(
+        &self,
+        todo: &[(&Found, Option<ContentHash>)],
+        filter: &std::sync::Arc<PathFilter>,
+        tx: std::sync::mpsc::SyncSender<ParsedFile>,
+    ) {
+        // Keep one parallel pass on the normal path. On pause, collect only the
+        // unstarted slices and release the pool before waiting for Resume.
+        let mut remaining: Vec<_> = todo.chunks(32).collect();
+        while !remaining.is_empty() {
+            drop(self.wait_if_paused());
+            if self.is_cancelled() {
+                break;
+            }
+            remaining = INDEX_POOL.install(|| {
+                remaining
+                    .into_par_iter()
+                    .filter_map(|chunk| {
+                        if self.scan_state().is_some_and(|scan| scan.paused) {
+                            return Some(chunk);
+                        }
+                        chunk.par_iter().for_each(|&(f, prev_hash)| {
+                            if let Some(out) = self.parse_found(f, prev_hash, filter) {
+                                let _ = tx.send(out);
+                            }
+                        });
+                        None
+                    })
+                    .collect()
+            });
+        }
     }
 
     /// Extracts records in parallel, then publishes them to memory and disk.
@@ -1028,6 +1097,7 @@ impl Shared {
                     range: t.range,
                     definition: t.definition,
                     bases: t.bases,
+                    flavor: t.flavor,
                 })
                 .collect();
             return Extracted::New(rec, Extraction::Symbols);
@@ -1035,11 +1105,34 @@ impl Shared {
         Extracted::New(rec, Extraction::Unsupported)
     }
 
+    fn prune_excluded(&self, filter: &PathFilter) {
+        self.pending_dirs.lock().retain(|d| !filter.is_excluded(d));
+        let excluded: Vec<PathBuf> = {
+            let d = self.data.read();
+            d.paths().filter(|p| filter.is_excluded(p)).cloned().collect()
+        };
+        if !excluded.is_empty() {
+            {
+                let mut d = self.data.write();
+                for path in &excluded {
+                    d.remove(path);
+                }
+            }
+            let deletes: Vec<String> = excluded.iter().filter_map(|p| filter.store_key(p)).collect();
+            if !deletes.is_empty() {
+                self.persist(&[], &deletes, true);
+            }
+            self.emit_state();
+        }
+        self.schedule_snapshot();
+    }
+
     fn process(&self, jobs: Vec<Job>) {
         let mut changed: Vec<PathBuf> = Vec::new();
         let mut removed: Vec<PathBuf> = Vec::new();
         let mut save_recent = false;
         let mut rescan = false;
+        let mut prune_excluded = false;
         let mut rule_dirs = Vec::new();
         let mut reparse: Vec<std::sync::Arc<LanguageRegistry>> = Vec::new();
         for job in jobs {
@@ -1048,6 +1141,7 @@ impl Shared {
                 Job::Removed(p) => removed.extend(p),
                 Job::SaveRecent => save_recent = true,
                 Job::Rescan => rescan = true,
+                Job::PruneExcluded => prune_excluded = true,
                 Job::IgnoreRules(dirs) => rule_dirs.extend(dirs),
                 Job::Reparse(before) => reparse.push(before),
             }
@@ -1089,6 +1183,9 @@ impl Shared {
             removed.clear();
         }
         let filter = self.filter();
+        if prune_excluded && !rescan {
+            self.prune_excluded(&filter);
+        }
         let mut touched = false;
 
         // Removals first; a path removed then re-created shows up in `changed` too.
@@ -1138,9 +1235,16 @@ impl Shared {
             }
         }
         // Listing the folder applies every ignore file (nested, global) to tell ignored files apart.
-        for (dir, wanted) in by_dir {
-            files.extend(filter.list_dir(&dir).into_iter().filter(|f| wanted.contains(&f.path)));
+        let wanted = |path: &Path| path.parent().and_then(|dir| by_dir.get(dir)).is_some_and(|w| w.contains(path));
+        // Folders with few changed files are read one after another; a folder
+        // with many reads their metadata faster with a parallel walker of its own.
+        let (busy, quiet): (Vec<&Path>, Vec<&Path>) =
+            by_dir.keys().map(PathBuf::as_path).partition(|dir| by_dir[*dir].len() >= BUSY_DIR);
+        for dir in busy {
+            let named = &by_dir[dir];
+            files.extend(filter.list_dir(dir).into_iter().filter(|f| named.contains(&f.path)));
         }
+        files.extend(filter.list_files(quiet, wanted));
         let files: Vec<(Found, Option<ContentHash>)> = {
             let d = self.data.read();
             files.into_iter().filter_map(|f| prev_hash_if_stale(&d, &f).map(|h| (f, h))).collect()
@@ -1726,12 +1830,273 @@ mod metric_tests {
     }
 
     #[test]
+    fn full_scan_defers_snapshot_within_refresh_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        let mut index = shared(&root);
+        let store = Store::open(&cache, &root, "throttle-test").unwrap();
+        index.store = Some(store);
+
+        // First full scan writes the snapshot immediately.
+        assert!(index.scan(None, &[], None, SystemTime::now()).is_some());
+        assert!(index.store.as_ref().unwrap().snapshot_exists());
+
+        // Simulate a recent expensive write whose backoff gap has not elapsed yet, and drop the
+        // snapshot on disk as an intermediate write would.
+        *index.snapshot_saved.lock() = Some((Instant::now(), Duration::from_secs(60)));
+        index.persist(&[], &[], false);
+        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+
+        // A back-to-back full scan must defer the snapshot write instead of rewriting immediately.
+        assert!(index.scan(None, &[], None, SystemTime::now()).is_some());
+        assert!(!index.store.as_ref().unwrap().snapshot_exists(), "full scan must honor snapshot_may_refresh");
+        assert!(index.snapshot_due.lock().is_some(), "deferred snapshot must be scheduled");
+    }
+
+    #[test]
     fn cancelled_scan_does_not_report_completion() {
         let dir = tempfile::tempdir().unwrap();
         let shared = shared(dir.path());
         shared.cancel();
         assert!(shared.scan(None, &[], None, SystemTime::now()).is_none());
         assert!(!shared.indexing.load(Ordering::Relaxed));
+    }
+
+    /// #8927: the folder manifest a write takes with its folder stats on several threads is the
+    /// one it takes on the calling thread alone, which is also what a write falls back to when no
+    /// thread can be started: git-ignored folders listed, `files.exclude` folders left out, ignore
+    /// files probed where they exist and where they do not.
+    #[test]
+    fn threaded_folder_stats_match_the_sequential_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        for d in 0..1100 {
+            std::fs::create_dir_all(root.join(format!("out/g{}/d{d}", d % 10))).unwrap();
+        }
+        for d in 0..20 {
+            std::fs::create_dir_all(root.join(format!("node_modules/p{d}"))).unwrap();
+        }
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("out/g5/d5/.gitignore")).unwrap();
+        for (path, text) in [
+            (".gitignore", "out/\n"),
+            ("src/main.rs", "fn main() {}\n"),
+            ("out/g1/d1/gen.rs", "fn gen() {}\n"),
+            ("out/g2/d2/.gitignore", "*.tmp\n"),
+            ("out/g3/d3/.ignore", "*.tmp\n"),
+            ("out/g4/d4/.gitignore", "*.tmp\n"),
+            ("out/g4/d4/.ignore", "*.tmp\n"),
+            ("node_modules/p1/.gitignore", "*.tmp\n"),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        // A distinct mtime per folder, so a stat paired with the wrong folder shows.
+        #[cfg(unix)]
+        for d in 0..1100 {
+            let folder = std::fs::File::open(root.join(format!("out/g{}/d{d}", d % 10))).unwrap();
+            folder.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + d)).unwrap();
+        }
+        let root = dunce::canonicalize(root).unwrap();
+        let mut shared = shared(&root);
+        let excludes = ["**/node_modules".to_owned()];
+        shared.set_filter(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes));
+        shared.store = Some(Store::open(&dir.path().join("cache"), &root, "stat-threads").unwrap());
+        let guard = || SystemTime::now() + std::time::Duration::from_secs(2);
+        shared.scan(None, &[], None, guard()).unwrap();
+        let store = shared.store.as_ref().unwrap();
+        let filter = shared.filter();
+
+        crate::store::STAT_THREADS.set(Some(0));
+        shared.write_snapshot(store, &filter, guard());
+        let started = crate::store::STAT_THREADS.get().unwrap();
+        let threaded = snapshot_manifest(store);
+        crate::store::STAT_THREADS.set(None);
+        shared.write_snapshot(store, &filter, guard());
+        crate::store::STAT_THREADS.set(Some(0));
+        let sequential = snapshot_manifest(store);
+
+        if std::thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
+            assert!(started > 1, "stats ran on {started} threads");
+        }
+        assert_eq!(threaded, sequential);
+        // A folder changed after the scan drops the snapshot, with and without threads: the root,
+        // checked first, and (on Unix, where a folder's mtime can be set) one deep in the tree.
+        shared.write_snapshot(store, &filter, SystemTime::UNIX_EPOCH);
+        assert!(store.load_snapshot().is_none());
+        #[cfg(unix)]
+        {
+            let folder = std::fs::File::open(root.join("out/g7/d1007")).unwrap();
+            let late = SystemTime::now() + std::time::Duration::from_secs(3600);
+            for threads in [Some(0), None] {
+                folder.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_001_007)).unwrap();
+                shared.write_snapshot(store, &filter, guard());
+                assert!(store.load_snapshot().is_some());
+                folder.set_modified(late).unwrap();
+                crate::store::STAT_THREADS.set(threads);
+                shared.write_snapshot(store, &filter, guard());
+                crate::store::STAT_THREADS.set(Some(0));
+                assert!(store.load_snapshot().is_none(), "threads {threads:?}");
+            }
+            folder.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_001_007)).unwrap();
+        }
+        let (dirs, ignores) = threaded;
+        assert!(dirs.len() > 1100, "{} folders", dirs.len());
+        assert!(dirs.iter().any(|(rel, _)| rel == "out/g1/d1") && dirs.iter().any(|(rel, _)| rel == "out/g9/d9"));
+        assert!(dirs.iter().all(|(rel, _)| !rel.starts_with("node_modules")));
+        for (rel, mtime) in &dirs {
+            assert_eq!(*mtime, mtime_of(&std::fs::symlink_metadata(root.join(rel)).unwrap()), "{rel}");
+        }
+        let ignores: Vec<_> = ignores.iter().map(|p| Path::new(p).strip_prefix(&root).unwrap().to_owned()).collect();
+        let expected =
+            [".gitignore", "out/g2/d2/.gitignore", "out/g3/d3/.ignore", "out/g4/d4/.gitignore", "out/g4/d4/.ignore"];
+        assert_eq!(ignores, expected.map(PathBuf::from));
+    }
+
+    /// #8927: a dangling `.ignore` symlink whose target appears after the scan, before the write,
+    /// drops the snapshot with and without threads, as it does on the single-thread path.
+    #[cfg(unix)]
+    #[test]
+    fn ignore_symlink_target_created_after_the_scan_drops_the_snapshot() {
+        for threads in [Some(0), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("project");
+            for d in 0..1100 {
+                std::fs::create_dir_all(root.join(format!("out/g{}/d{d}", d % 10))).unwrap();
+            }
+            std::fs::write(root.join(".gitignore"), "out/\n").unwrap();
+            let target = dir.path().join("rules");
+            std::os::unix::fs::symlink(&target, root.join("out/g9/d1099/.ignore")).unwrap();
+            let root = dunce::canonicalize(root).unwrap();
+            let mut shared = shared(&root);
+            shared.store = Some(Store::open(&dir.path().join("cache"), &root, "dangling").unwrap());
+            shared.scan(None, &[], None, SystemTime::now() + std::time::Duration::from_secs(2)).unwrap();
+            let store = shared.store.as_ref().unwrap();
+            let filter = shared.filter();
+            let guard = SystemTime::now();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::fs::write(&target, "*.tmp\n").unwrap();
+            crate::store::STAT_THREADS.set(threads);
+            shared.write_snapshot(store, &filter, guard);
+            crate::store::STAT_THREADS.set(Some(0));
+            assert!(store.load_snapshot().is_none(), "threads {threads:?}");
+        }
+    }
+
+    /// The directory manifest as `save_snapshot` built it before #8927: a sequential walk, then
+    /// an `lstat` and two ignore-file probes per folder. Valid for a filter without excludes.
+    fn sequential_manifest(root: &Path) -> (Vec<(String, u64)>, Vec<String>) {
+        let mut dirs = std::collections::BTreeSet::new();
+        dirs.insert(String::new());
+        let walk = ignore::WalkBuilder::new(root)
+            .standard_filters(false)
+            .follow_links(false)
+            .filter_entry(|e| e.file_name() != ".git")
+            .build();
+        for e in walk.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_dir())) {
+            dirs.insert(e.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+        }
+        let mut out = Vec::new();
+        let mut ignores = std::collections::BTreeSet::new();
+        for rel in dirs {
+            let path = if rel.is_empty() { root.to_owned() } else { root.join(&rel) };
+            out.push((rel, std::fs::symlink_metadata(&path).map_or(0, |m| mtime_of(&m))));
+            for name in [".gitignore", ".ignore"] {
+                if path.join(name).is_file() {
+                    ignores.insert(path.join(name).to_string_lossy().into_owned());
+                }
+            }
+        }
+        (out, ignores.into_iter().collect())
+    }
+
+    /// The manifest a written snapshot holds, in the same form.
+    fn snapshot_manifest(store: &Store) -> (Vec<(String, u64)>, Vec<String>) {
+        let s = store.load_snapshot().expect("snapshot written");
+        let dirs = (0..s.dirs_len()).map(|i| (s.dir(i).to_owned(), s.dir_mtime(i))).collect();
+        let ignores =
+            (0..s.ignore_len()).filter(|&i| !s.ignore_external(i)).map(|i| s.ignore_path(i).to_owned()).collect();
+        (dirs, ignores)
+    }
+
+    /// #8927: snapshot write cost with a large git-ignored tree, on the build disk (not tmpfs).
+    /// `cargo test --release -p ide-index snapshot_write_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn snapshot_write_cost_with_a_large_ignored_tree() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        // Folders: small 25, threshold 1.1k (just past PARALLEL_STAT_DIRS), medium 2.3k, large 121.5k,
+        // flat 1.1k plus 300k excluded files in one folder.
+        let cases = [
+            ("small", 1, 0, 10, 0),
+            ("threshold", 1, 0, 1_000, 0),
+            ("medium", 5, 1_000, 100, 0),
+            ("large", 190, 100_000, 20_000, 0),
+            ("flat", 1, 0, 1_000, 300_000),
+        ];
+        let only = std::env::var("SNAPSHOT_BENCH").ok();
+        for (label, src_dirs, ign_dirs, empty_dirs, logs) in cases {
+            if only.as_deref().is_some_and(|only| !only.split(',').any(|o| o == label)) {
+                continue;
+            }
+            let tmp = tempfile::tempdir_in(&base).unwrap();
+            let root = tmp.path().join("project");
+            for d in 0..src_dirs {
+                let sub = root.join(format!("pkg{}/mod{d}/src", d % 10));
+                std::fs::create_dir_all(&sub).unwrap();
+                for f in 0..1000 {
+                    std::fs::write(sub.join(format!("f{f}.txt")), "x").unwrap();
+                }
+            }
+            for d in 0..ign_dirs {
+                let sub = root.join(format!("gen/g{}/h{}/d{d}", d % 50, d % 1000));
+                std::fs::create_dir_all(&sub).unwrap();
+                for f in 0..2 {
+                    std::fs::write(sub.join(format!("o{f}.txt")), "x").unwrap();
+                }
+                if d % 500 == 0 {
+                    std::fs::write(sub.join(".gitignore"), "*.tmp\n").unwrap();
+                }
+            }
+            for d in 0..empty_dirs {
+                std::fs::create_dir_all(root.join(format!("gen/e{}/x{d}", d % 100))).unwrap();
+            }
+            if logs > 0 {
+                std::fs::create_dir_all(root.join("logs")).unwrap();
+                for f in 0..logs {
+                    std::fs::write(root.join(format!("logs/l{f}.log")), "x").unwrap();
+                }
+            }
+            std::fs::write(root.join(".gitignore"), "gen/\n").unwrap();
+            let root = dunce::canonicalize(root).unwrap();
+            let mut shared = shared(&root);
+            // The default files.exclude, plus the flat case's logs.
+            let excludes = ["**/.git", "**/node_modules", "**/target", "**/*.log"].map(String::from);
+            shared.set_filter(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes));
+            shared.store = Some(Store::open(&tmp.path().join("cache"), &root, "snapshot-bench").unwrap());
+            let guard = || SystemTime::now() + std::time::Duration::from_secs(5);
+            let t = Instant::now();
+            shared.scan(None, &[], None, guard()).unwrap();
+            eprintln!("{label}: cold full scan {:?}, files {}", t.elapsed(), shared.data.read().file_count);
+            let store = shared.store.as_ref().unwrap();
+            let filter = shared.filter();
+            shared.write_snapshot(store, &filter, guard());
+            let old = sequential_manifest(&root);
+            assert_eq!(snapshot_manifest(store), old, "{label}: same manifest as the sequential walk");
+            eprintln!("{label}: {} dirs, {} nested ignore files", old.0.len(), old.1.len());
+            let mut times: Vec<std::time::Duration> = (0..9)
+                .map(|_| {
+                    let t = Instant::now();
+                    shared.write_snapshot(store, &filter, guard());
+                    t.elapsed()
+                })
+                .collect();
+            times.sort();
+            eprintln!("{label}: save_snapshot min {:?}, median {:?}, max {:?}", times[0], times[4], times[8]);
+        }
     }
 }
 

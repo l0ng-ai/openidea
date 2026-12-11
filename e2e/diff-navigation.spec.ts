@@ -49,7 +49,7 @@ test("includes and excludes original and working lines in a unified diff selecti
   const file = page.getByRole("checkbox", { name: "Include file in commit" });
   await expect(file).toBeChecked();
   // The block checkbox sits on the block's first row, its first deleted line.
-  const first = page.locator(".cm-deletedLine").filter({ hasText: "old one" });
+  const first = page.locator(".cm-diffChunkRows-deleted > .cm-diffChunkRow").filter({ hasText: "old one" });
   await expect
     .poll(async () => {
       const box = await marker.boundingBox();
@@ -61,7 +61,7 @@ test("includes and excludes original and working lines in a unified diff selecti
   await expect(file).not.toBeChecked();
   await marker.check();
   await expect(file).toBeChecked();
-  const old = page.locator(".cm-deletedLine").filter({ hasText: "old two" });
+  const old = page.locator(".cm-diffChunkRows-deleted > .cm-diffChunkRow").filter({ hasText: "old two" });
   await old.click({ button: "right", position: { x: 14, y: 8 } });
   const menu = page.getByRole("menu", { name: "Context menu" });
   await menu.getByRole("menuitem", { name: "Exclude Selected Lines from Commit" }).click();
@@ -117,6 +117,138 @@ test("includes and excludes original and working lines in a unified diff selecti
   await marker.check();
   await expect(file).toBeChecked();
   await expect(toolbar).not.toContainText("0 included");
+});
+
+// #9508: the checkbox column emptied on every edit until the blocks were rechecked; when it came back
+// the text moved right and the caret stayed drawn where the text had been.
+const recheckCases = [
+  { name: "an edit is rechecked", from: "hunk", to: "hunk", long: false },
+  { name: "an edit is rechecked, with a long line", from: "hunk", to: "hunk", long: true },
+  { name: "the first change shows the column", from: "empty", to: "hunk", long: false },
+  { name: "an edit back to the original hides the column", from: "hunk", to: "empty", long: false },
+  { name: "a failed recheck hides the column", from: "hunk", to: "throw", long: false },
+] as const;
+for (const { name, from, to, long } of recheckCases) {
+  test(`keeps the caret at the typed text when ${name}`, async ({ workbench: page }) => {
+    await stubDesktop(page);
+    await page.evaluate(
+      async ({ from, long }) => {
+        const path = "/dev/acme-api/version.d.ts";
+        const first = long ? `interface Version { // ${"x".repeat(600)}` : "interface Version {";
+        const before = `${first}\n  id: string;\n}\n`;
+        const after = `${first}\n  id: string;\n  checksum?: string; // \n}\n`;
+        const state = window as unknown as { recheck: string };
+        state.recheck = from;
+        const handlers = window.__ipc.handlers;
+        handlers.vcs_file_at = () => before;
+        handlers.vcs_diff_hunks = () => {
+          if (state.recheck === "throw") throw new Error("unavailable");
+          if (state.recheck === "empty") return [];
+          return [{ kind: "added", start: 2, lines: 1, oldStart: 2, oldLines: 0, oldText: "" }];
+        };
+        handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+        const backendPath = "/src/editor/core/backend.ts";
+        const { docBackend } = await import(/* @vite-ignore */ backendPath);
+        (docBackend() as MemoryBackend).files.set(path, after);
+        const storePath = "/src/features/vcs/store.ts";
+        const { useVcs } = await import(/* @vite-ignore */ storePath);
+        const status = { path, relPath: "version.d.ts", unstaged: "modified", staged: null, renamedFrom: null };
+        useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+        const inputPath = "/src/features/vcs/diffInput.ts";
+        const { openDiff } = await import(/* @vite-ignore */ inputPath);
+        await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+      },
+      { from, long },
+    );
+
+    const right = page.locator(".cm-merge-b");
+    const marker = right.locator(".cm-include-hunk");
+    await expect(right.locator(".cm-content")).toBeVisible();
+    await expect(marker).toHaveCount(from === "hunk" ? 1 : 0);
+    await right.locator(".cm-line").nth(2).click();
+    await page.keyboard.press("End");
+    await page.evaluate((to) => ((window as unknown as { recheck: string }).recheck = to), to);
+    await page.keyboard.type("md");
+    // The column is back, or gone, once the edit has been rechecked.
+    if (to === "hunk") await expect(marker).toBeEnabled();
+    else await expect(right.locator(".cm-include-control")).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const content = document.querySelector(".cm-merge-b .cm-content") as HTMLElement & {
+            cmTile: { view: EditorView };
+          };
+          const view = content.cmTile.view;
+          const caret = view.dom.querySelector(".cm-cursor-primary")!.getBoundingClientRect();
+          return Math.round(Math.abs(caret.left - view.coordsAtPos(view.state.selection.main.head)!.left));
+        }),
+      )
+      .toBeLessThan(3);
+  });
+}
+
+test("keeps the gutter width and caret when an existing hunk is offscreen", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", collapse: false }));
+    const path = "/dev/acme-api/version.d.ts";
+    const lines = Array.from({ length: 500 }, (_, i) => "// line " + i);
+    const before = lines.join("\n") + "\n";
+    lines[450] = "// existing change";
+    const after = lines.join("\n") + "\n";
+    const handlers = window.__ipc.handlers;
+    handlers.vcs_file_at = () => before;
+    handlers.vcs_diff_hunks = ({ newText }) => {
+      const hunk = (start: number) => ({
+        kind: "modified",
+        start,
+        lines: 1,
+        oldStart: start,
+        oldLines: 1,
+        oldText: "// line " + start + "\n",
+      });
+      return newText === after ? [hunk(450)] : [hunk(2), hunk(450)];
+    };
+    handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+    const backendPath = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    (docBackend() as MemoryBackend).files.set(path, after);
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    const status = { path, relPath: "version.d.ts", unstaged: "modified", staged: null, renamedFrom: null };
+    useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(/* @vite-ignore */ inputPath);
+    await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+  });
+  const right = page.locator(".cm-merge-b");
+  const marker = right.locator(".cm-include-hunk");
+  const gutter = right.locator(".cm-include-gutter");
+  await expect(right.locator(".cm-content")).toBeVisible();
+  await expect(marker).toHaveCount(1);
+  await right.locator(".cm-content").evaluate((content) => {
+    const view = (content as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).to }, scrollIntoView: true });
+    view.focus();
+  });
+  await expect(marker).toHaveCount(0);
+  await expect.poll(async () => (await gutter.boundingBox())?.width ?? 0).toBeGreaterThan(0);
+  const width = (await gutter.boundingBox())!.width;
+  await page.keyboard.type("md");
+  await expect(marker).toBeEnabled();
+  expect((await gutter.boundingBox())!.width).toBe(width);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const content = document.querySelector(".cm-merge-b .cm-content") as HTMLElement & {
+          cmTile: { view: EditorView };
+        };
+        const view = content.cmTile.view;
+        const caret = view.dom.querySelector(".cm-cursor-primary")!.getBoundingClientRect();
+        return Math.round(Math.abs(caret.left - view.coordsAtPos(view.state.selection.main.head)!.left));
+      }),
+    )
+    .toBeLessThan(3);
 });
 
 test("a narrow diff keeps navigation, settings and the difference count visible", async ({ workbench: page }) => {
@@ -484,7 +616,10 @@ for (const reducedMotion of ["reduce", "no-preference"] as const) {
         await expect(toolbar).toContainText(`${n} of 8 differences`);
         await expect
           .poll(() =>
-            content.evaluate((content) => {
+            content.evaluate(async (content) => {
+              // Judge where the caret rests, not where it passes: the other pane draws its lines
+              // a few frames after the jump, which can still move it.
+              for (let i = 0; i < 20; i++) await new Promise(requestAnimationFrame);
               const view = (content as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
               const head = view.state.selection.main.head;
               const caret = view.coordsAtPos(head);
@@ -561,4 +696,71 @@ test("Go to Implementation works in the working-copy pane of a diff, by key and 
   const second = (await requests())[1]!;
   expect(second.doc).toBe(first!.doc);
   expect(second.pos).toEqual(first!.pos);
+});
+
+test("Find Usages and Show Usages work on a declaration in the working-copy pane of a diff", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  const path = "/dev/acme-api/Billing.kt";
+  const other = "/dev/acme-api/settings.gradle.kts";
+  await page.evaluate(
+    async ({ path, other }) => {
+      const after = "val order = service.create(req)\nprintln(order)\n";
+      const handlers = window.__ipc.handlers;
+      handlers.vcs_file_at = () => "val order = service.make(req)\nprintln(order)\n";
+      handlers.vcs_diff_hunks = () => [
+        { kind: "modified", start: 0, lines: 1, oldStart: 0, oldLines: 1, oldText: "val order = service.make(req)\n" },
+      ];
+      handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+      handlers.lsp_references = () => ({
+        locations: [
+          { path, range: { start: { line: 0, col: 4 }, end: { line: 0, col: 9 } } },
+          { path: other, range: { start: { line: 20, col: 12 }, end: { line: 20, col: 17 } } },
+        ],
+        incomplete: null,
+      });
+      const keymap = "/src/platform/keymap.ts";
+      (await import(/* @vite-ignore */ keymap)).applyKeymapSettings("intellij-macos", {});
+      const backendPath = "/src/editor/core/backend.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backendPath);
+      (docBackend() as MemoryBackend).files.set(path, after);
+      const storePath = "/src/features/vcs/store.ts";
+      const { useVcs } = await import(/* @vite-ignore */ storePath);
+      const status = { path, relPath: "Billing.kt", unstaged: "modified", staged: null, renamedFrom: null };
+      useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+      const inputPath = "/src/features/vcs/diffInput.ts";
+      const { openDiff } = await import(/* @vite-ignore */ inputPath);
+      await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+    },
+    { path, other },
+  );
+
+  const diffTab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: /Billing\.kt/ });
+  const right = page.locator(".cm-merge-b .cm-content");
+  const requests = async () => (await ipcCalls(page, "lsp_references")) as { pos: unknown }[];
+
+  await right
+    .locator(".cm-line")
+    .first()
+    .click({ position: { x: 30, y: 8 } });
+  await expect(right).toBeFocused();
+  await page.keyboard.press("Alt+F7");
+  const tree = page.getByRole("tree", { name: /usages/i });
+  await expect(tree.getByRole("treeitem", { name: "settings.gradle.kts 1 usage" })).toBeVisible();
+  await expect(diffTab).toBeVisible();
+  expect((await requests())[0]).toMatchObject({ pos: { line: 0 } });
+
+  await diffTab.click();
+  await right
+    .locator(".cm-line")
+    .first()
+    .click({ position: { x: 30, y: 8 } });
+  await expect(right).toBeFocused();
+  await page.keyboard.press("Alt+Meta+F7");
+  const popup = page.getByRole("dialog", { name: "Usages" });
+  await expect(popup.getByTestId("usage-row")).toHaveCount(2);
+  await expect(popup.getByRole("option", { name: /^settings\.gradle\.kts/ })).toBeVisible();
+  await expect(diffTab).toBeVisible();
+  await expect.poll(async () => (await requests()).length).toBe(2);
 });

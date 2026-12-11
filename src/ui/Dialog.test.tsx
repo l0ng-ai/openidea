@@ -89,6 +89,38 @@ describe("Dialog chrome", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["windows", "linux", "macos"])(
+    "%s: message alerts have platform close controls without a title bar",
+    (os) => {
+      usePlatform.setState({ os });
+      const onClose = vi.fn();
+      render(
+        <Dialog
+          open
+          onClose={onClose}
+          title="Run failed"
+          icon="error"
+          variant="message"
+          buttons={[{ label: "OK", role: "default" }]}
+        >
+          Compilation failed.
+        </Dialog>,
+      );
+      const dialog = screen.getByRole("dialog", { name: "Run failed" });
+      expect(dialog.querySelector("[data-dialog-titlebar]")).toBeNull();
+      expect(footerLabels()).toEqual(["OK"]);
+      if (os === "macos") {
+        expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+      } else {
+        const close = within(dialog).getByRole("button", { name: "Close" });
+        fireEvent.click(close);
+        expect(onClose).toHaveBeenCalledTimes(1);
+        fireEvent.keyDown(dialog, { key: "Escape" });
+        expect(onClose).toHaveBeenCalledTimes(2);
+      }
+    },
+  );
+
   it("follows the host platform by default", () => {
     usePlatform.setState({ os: "windows" });
     show();
@@ -150,6 +182,19 @@ describe("Dialog chrome", () => {
     expect([dialog.style.width, dialog.style.height]).toEqual(["500px", "300px"]);
     expect(dialog.style.translate).toBe("250px 0px");
     expect(onResized).toHaveBeenCalledExactlyOnceWith({ w: 500, h: 300 });
+  });
+
+  it("keeps the default form width as its resize minimum", () => {
+    render(
+      <Dialog open onClose={() => {}} title="Options" resizable="both">
+        <div>Options</div>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 100, clientY: 200 });
+    fireEvent.pointerUp(window);
+    expect(dialog.style.width).toBe("480px");
   });
 
   it("opens a resizable popup at a remembered size", () => {
@@ -391,6 +436,7 @@ describe("Dialog keyboard", () => {
     expect(ok).not.toHaveBeenCalled();
     // ⌘Enter submits from a text area.
     fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true });
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true, repeat: true });
     expect(ok).toHaveBeenCalledTimes(1);
     rerender(
       <Dialog

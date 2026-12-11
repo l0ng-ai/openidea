@@ -109,9 +109,7 @@
   padding: var(--space-3) var(--space-4);
   overflow: auto;
   color: var(--fg);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
+  white-space: pre;
 }
 
 .valuePopupValue:focus-visible {
