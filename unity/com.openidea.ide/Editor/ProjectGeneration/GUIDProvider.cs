@@ -6,7 +6,7 @@
 #if !UNITY_MSBUILD_ENABLED
 namespace OpenIdea.Unity.Editor
 {
-	public interface IGUIDGenerator
+	internal interface IGUIDGenerator
 	{
 		string ProjectGuid(string projectName, string assemblyName);
 		string SolutionGuid(string projectName, ScriptingLanguage scriptingLanguage);

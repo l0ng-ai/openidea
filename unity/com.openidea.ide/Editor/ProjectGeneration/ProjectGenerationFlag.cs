@@ -9,7 +9,7 @@ using System;
 namespace OpenIdea.Unity.Editor
 {
 	[Flags]
-	public enum ProjectGenerationFlag
+	internal enum ProjectGenerationFlag
 	{
 		None = 0,
 		Embedded = 1,

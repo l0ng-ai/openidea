@@ -19,13 +19,13 @@ using UnityEngine;
 
 namespace OpenIdea.Unity.Editor
 {
-	public enum ScriptingLanguage
+	internal enum ScriptingLanguage
 	{
 		None,
 		CSharp
 	}
 
-	public interface IGenerator
+	internal interface IGenerator
 	{
 		bool SyncIfNeeded(IEnumerable<string> affectedFiles, IEnumerable<string> reimportedFiles);
 		void Sync();
@@ -36,7 +36,7 @@ namespace OpenIdea.Unity.Editor
 		IAssemblyNameProvider AssemblyNameProvider { get; }
 	}
 
-	public class ProjectGeneration : IGenerator
+	internal class ProjectGeneration : IGenerator
 	{
 		// do not remove because of the Validation API, used in LegacyStyleProjectGeneration
 		public static readonly string MSBuildNamespaceUri = "http://schemas.microsoft.com/developer/msbuild/2003";
@@ -1046,7 +1046,7 @@ namespace OpenIdea.Unity.Editor
 		}
 	}
 
-	public static class SolutionGuidGenerator
+	internal static class SolutionGuidGenerator
 	{
 		public static string GuidForProject(string projectName)
 		{

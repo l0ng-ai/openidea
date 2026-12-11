@@ -44,13 +44,17 @@ namespace OpenIdea.Unity.Editor
 			return CollapseDoubledWinSeparators(path);
 		}
 
-		/// <summary>Collapses doubled backslashes, keeping the leading <c>\\</c> of a UNC path.</summary>
+		/// <summary>
+		/// Collapses every run of backslashes to one, except that a path starting with two or more keeps
+		/// <c>\\</c> as its UNC prefix.
+		/// </summary>
 		internal static string CollapseDoubledWinSeparators(string path)
 		{
 			var doubled = string.Concat(WinSeparator, WinSeparator);
 			var unc = path.StartsWith(doubled, StringComparison.Ordinal);
-			path = path.Replace(doubled, WinSeparator.ToString());
-			return unc && !path.StartsWith(doubled, StringComparison.Ordinal) ? WinSeparator + path : path;
+			while (path.Contains(doubled))
+				path = path.Replace(doubled, WinSeparator.ToString());
+			return unc ? WinSeparator + path : path;
 		}
 
 		public static string NormalizeWindowsToUnix(this string path)

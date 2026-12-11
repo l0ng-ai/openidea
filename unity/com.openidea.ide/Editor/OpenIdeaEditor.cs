@@ -7,7 +7,7 @@ namespace OpenIdea.Unity.Editor
 {
 	/// <summary>Lists OpenIDEA under External Script Editor, opens files in it and keeps the C# project files up to date.</summary>
 	[InitializeOnLoad]
-	public class OpenIdeaEditor : IExternalCodeEditor
+	internal class OpenIdeaEditor : IExternalCodeEditor
 	{
 #if !UNITY_MSBUILD_ENABLED
 		static IGenerator s_Generator;

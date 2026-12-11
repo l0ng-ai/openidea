@@ -9,7 +9,7 @@ using System.Text;
 
 namespace OpenIdea.Unity.Editor
 {
-	public interface IFileIO
+	internal interface IFileIO
 	{
 		bool Exists(string fileName);
 

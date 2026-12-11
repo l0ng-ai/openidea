@@ -13,7 +13,7 @@ using UnityEditor.PackageManager;
 
 namespace OpenIdea.Unity.Editor
 {
-	public interface IAssemblyNameProvider
+	internal interface IAssemblyNameProvider
 	{
 		string[] ProjectSupportedExtensions { get; }
 		string ProjectGenerationRootNamespace { get; }
@@ -29,7 +29,7 @@ namespace OpenIdea.Unity.Editor
 		void ToggleProjectGeneration(ProjectGenerationFlag preference);
 	}
 
-	public class AssemblyNameProvider : IAssemblyNameProvider
+	internal class AssemblyNameProvider : IAssemblyNameProvider
 	{
 		private readonly Dictionary<string, UnityEditor.PackageManager.PackageInfo> m_PackageInfoCache = new Dictionary<string, UnityEditor.PackageManager.PackageInfo>();
 

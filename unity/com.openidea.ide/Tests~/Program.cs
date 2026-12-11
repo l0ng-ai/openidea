@@ -31,7 +31,9 @@ static class Program
 		}
 		finally
 		{
-			Directory.Delete(Scratch, true);
+			// Never let a cleanup error replace the result.
+			if (Directory.Exists(Scratch))
+				Directory.Delete(Scratch, true);
 		}
 	}
 
@@ -178,6 +180,7 @@ static class Program
 		Check(Collapse(@"\\server\share\\Game") == @"\\server\share\Game", "doubled separators after the UNC prefix");
 		Check(Collapse(@"C:\\Games\\My Game") == @"C:\Games\My Game", "a drive path");
 		Check(Collapse(@"\\\\server\share") == @"\\server\share", "four leading separators become a UNC prefix");
+		Check(Collapse(@"\\\\\\server\\\share") == @"\\server\share", "longer runs, at the start and inside");
 	}
 
 	static void FindsAppImagesInAnyCaseAndSkipsUnreadableFolders()
@@ -189,7 +192,8 @@ static class Program
 		Check(found.SequenceEqual(new[] { "OpenIDEA_0.1.59_amd64.AppImage", "openidea.appimage" }), "found: " + string.Join(", ", found));
 		Check(Discovery.AppImages(Path.Combine(dir, "missing")).Length == 0, "a missing folder");
 
-		if (OperatingSystem.IsWindows())
+		// Root reads a mode-000 folder anyway, and Windows has no Unix modes.
+		if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
 			return;
 		var locked = Directory.CreateDirectory(Path.Combine(dir, "locked")).FullName;
 		File.SetUnixFileMode(locked, UnixFileMode.None);
