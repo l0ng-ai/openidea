@@ -1110,6 +1110,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Widescreen tool window layout",
               "Remember size for each tool window",
               "Hide open tool windows on shortcut",
+              "Choose where tool windows open",
               "stripes",
             ],
             component: ToolWindowsGrid,

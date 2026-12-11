@@ -9,6 +9,7 @@ import {
   applyToolWindowLayout,
   collapseSidesForNarrowWindow,
   enterDistractionFreeLayout,
+  openInActionId,
   exitDistractionFreeLayout,
   toolWindowLayoutSnapshot,
   restoreSidesAfterNarrowWindow,
@@ -976,6 +977,53 @@ describe("choose where tool windows open", () => {
     expect(isToolWindowVisible("terminal")).toBe(true);
     setOpenIn(true);
     expect(useToolWindowLayout.getState().visible.bottom).toBe("terminal");
+  });
+
+  it("swaps two windows whose Open In areas are each other's", () => {
+    setOpenIn(true);
+    localStorage.setItem(
+      "openidea.layout.v1:/work/b",
+      JSON.stringify({
+        v: 2,
+        visible: { left: "terminal", bottom: "project" },
+        placements: { terminal: { anchor: "left", openIn: "bottom" }, project: { anchor: "left", openIn: "left" } },
+      }),
+    );
+    loadToolWindowLayout("/work/b");
+    expect(useToolWindowLayout.getState().visible).toMatchObject({ left: "project", bottom: "terminal" });
+  });
+
+  it("forgets a window's maximized state when Open In moves it to another side", () => {
+    setOpenIn(true);
+    showToolWindow("terminal");
+    toggleMaximizeToolWindow("terminal");
+    expect(useToolWindowLayout.getState().maximizedWindows.terminal).toBe(true);
+    setToolWindowOpenIn("terminal", "right");
+    expect(useToolWindowLayout.getState().maximized).toBeNull();
+    expect(useToolWindowLayout.getState().maximizedWindows.terminal).toBeUndefined();
+  });
+
+  it("restores a window hidden by Distraction Free Mode in the Open In area chosen meanwhile", () => {
+    setOpenIn(true);
+    showToolWindow("terminal");
+    enterDistractionFreeLayout();
+    setToolWindowOpenIn("terminal", "right");
+    exitDistractionFreeLayout();
+    expect(useToolWindowLayout.getState().visible.right).toBe("terminal");
+    expect(useToolWindowLayout.getState().visible.bottom).toBeNull();
+  });
+
+  it("sets the Open In area through the toolwindow.openIn actions", async () => {
+    const dispose = installToolWindowActions();
+    try {
+      setOpenIn(true);
+      await executeAction(openInActionId("right"), "terminal");
+      expect(useToolWindowLayout.getState().placements.terminal?.openIn).toBe("right");
+      await executeAction(openInActionId(null), "terminal");
+      expect(useToolWindowLayout.getState().placements.terminal).not.toHaveProperty("openIn");
+    } finally {
+      dispose();
+    }
   });
 
   it("keeps a valid stored Open In area and drops an invalid one", () => {

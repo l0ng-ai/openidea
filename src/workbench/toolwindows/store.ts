@@ -207,7 +207,27 @@ export function setToolWindowOpenIn(id: string, slot: ToolWindowSlot | null) {
     visible[newSlot] = id;
   }
   const droppedMaximized = moved && s.maximized === slotAnchor(oldSlot) && slotAnchor(oldSlot) !== slotAnchor(newSlot);
-  update({ placements, visible, maximized: droppedMaximized ? null : s.maximized });
+  let maximizedWindows = s.maximizedWindows;
+  if (droppedMaximized && maximizedWindows[id]) {
+    const next = { ...maximizedWindows };
+    delete next[id];
+    maximizedWindows = next;
+  }
+  update({ placements, visible, maximized: droppedMaximized ? null : s.maximized, maximizedWindows });
+}
+
+const OPEN_IN_KEYS: Record<ToolWindowSlot, string> = {
+  left: "leftTop",
+  "left-split": "leftBottom",
+  bottom: "bottomLeft",
+  "bottom-split": "bottomRight",
+  right: "rightTop",
+  "right-split": "rightBottom",
+};
+
+/** The `toolwindow.openIn.*` action for an area, or (null) for "Where Its Button Is". */
+export function openInActionId(slot: ToolWindowSlot | null): string {
+  return `toolwindow.openIn.${slot ? OPEN_IN_KEYS[slot] : "button"}`;
 }
 
 export function anchorOf(id: string): ToolWindowAnchor | undefined {
@@ -491,22 +511,25 @@ function withoutSessionWindows(visible: SlotRecord): SlotRecord {
 
 /**
  * Moves visible windows recorded in an area they don't dock in (a layout
- * saved before a window became split, or before split areas existed) to
- * their area, unless that area already shows another window. Null: no change.
+ * saved before a window became split, or before split areas existed, or an
+ * "Open In" change) to their area, unless a window that stays shows there.
+ * All moving windows leave their areas first, so two windows can swap.
+ * Null: no change.
  */
 function reconcile(visible: SlotRecord, placements: Readonly<Record<string, ToolWindowPlacement>>): SlotRecord | null {
   const windows = useContributions.getState().toolWindows;
-  let out: SlotRecord | null = null;
+  const moves: Array<{ from: ToolWindowSlot; to: ToolWindowSlot; id: string }> = [];
   for (const slot of SLOTS) {
     const id = visible[slot];
     const tw = id ? windows.get(id) : undefined;
     if (!tw) continue;
     const home = panelSlotOf(placed(tw, placements), placements);
-    if (home === slot) continue;
-    out ??= { ...visible };
-    out[slot] = null;
-    if (!out[home]) out[home] = id;
+    if (home !== slot) moves.push({ from: slot, to: home, id: tw.id });
   }
+  if (!moves.length) return null;
+  const out = { ...visible };
+  for (const { from } of moves) out[from] = null;
+  for (const { to, id } of moves) out[to] ??= id;
   return out;
 }
 
@@ -790,7 +813,7 @@ export function hideAllToolWindows() {
     update({
       detached: s.stashedDetached,
       stashedDetached: [],
-      visible: { ...s.stashed },
+      visible: reconcile(s.stashed, s.placements) ?? { ...s.stashed },
       maximized: s.stashedMaximized,
       stashed: null,
       stashedMaximized: null,
@@ -821,7 +844,7 @@ export function enterDistractionFreeLayout() {
 export function exitDistractionFreeLayout() {
   const s = useToolWindowLayout.getState();
   if (!s.distractionFreeStash) return;
-  const visible = { ...s.distractionFreeStash };
+  const visible = reconcile(s.distractionFreeStash, s.placements) ?? { ...s.distractionFreeStash };
   const mounted = new Set(s.mounted);
   for (const id of Object.values(visible)) if (id) mounted.add(id);
   update({
@@ -885,7 +908,7 @@ export function restoreSidesAfterNarrowWindow() {
     visible[slot] = id;
     mounted.add(id);
   }
-  update({ visible, mounted, narrowStash: null });
+  update({ visible: reconcile(visible, s.placements) ?? visible, mounted, narrowStash: null });
 }
 
 export function hideActiveToolWindow() {

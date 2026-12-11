@@ -48,13 +48,13 @@ import {
   MAX_SPLIT,
   MIN_SPLIT,
   moveToolWindow,
+  openInActionId,
   openInEnabled,
   panelSlotOf,
   placed,
   resetToolWindowPlacements,
   hasStripeButton,
   removeFromStripe,
-  setToolWindowOpenIn,
   setToolWindowSize,
   setToolWindowSplit,
   showToolWindow,
@@ -185,19 +185,20 @@ function viewModeMenu(id: string, current: ToolWindowViewMode): MenuItem {
   };
 }
 
-/** "Open In" submenu (Settings › Appearance › Choose where tool windows open): the area the panel opens in. */
+/** "Open In" submenu (Settings › Appearance › Choose where tool windows open): the `toolwindow.openIn.*` actions for this window. */
 function openInMenu(tw: ToolWindowContribution): MenuItem {
   const current = useToolWindowLayout.getState().placements[tw.id]?.openIn;
   return {
     label: "Open In",
     submenu: [
-      { label: "Where Its Button Is", checked: !current, run: () => setToolWindowOpenIn(tw.id, null) },
+      { kind: "action", action: openInActionId(null), arg: tw.id, label: "Where Its Button Is", checked: !current },
       { kind: "separator" },
       ...MOVE_TARGETS.map(([slot, label]): MenuItem => ({
-        id: slot,
+        kind: "action",
+        action: openInActionId(slot),
+        arg: tw.id,
         label,
         checked: slot === current,
-        run: () => setToolWindowOpenIn(tw.id, slot),
       })),
     ],
   };
