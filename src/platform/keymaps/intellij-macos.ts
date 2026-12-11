@@ -282,6 +282,8 @@ export const intellijMacos: Record<string, string[]> = {
   "window.previous": ["Meta+Alt+Shift+`"],
   "file.reloadFromDisk": ["Meta+Alt+Y"],
   // Before the project view's ⇧⌘C (Copy Absolute Path), which wins there.
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Meta+Shift+C"],
 
@@ -437,6 +439,7 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.log.copyRevision": ["Meta+Alt+Shift+C"],
   "vcs.log.maximizeCommitMessage": [],
   "vcs.log.copyCommitSubject": [],
+  "vcs.log.copyCommitMessage": [],
   "vcs.log.goToRef": ["Meta+F"],
   "vcs.log.editMessage": ["F2", "Shift+F6"],
   "vcs.log.newBranch": ["Meta+Alt+N"],

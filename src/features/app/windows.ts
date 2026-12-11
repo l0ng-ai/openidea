@@ -158,12 +158,29 @@ async function openProjectWindow(path: string, newWindow: boolean, files: readon
   return call(commands.windowOpenProject(path, newWindow, [...files], inTab));
 }
 
+/** The phone has one window: a project opens in it, as a recent project does there. */
+async function openOnPhone(path: string, files: readonly string[]): Promise<void> {
+  if (useProject.getState().project?.root === path) return openInEditor(files);
+  if (!(await confirmLeaveProject(false))) return;
+  const { openPhoneProject } = await import("@/phone/project");
+  try {
+    const next = await openPhoneProject(path);
+    useProject.setState({ project: next, settings: next.settings, lightEdit: false });
+  } catch (e) {
+    maybeEditorService()?.cancelClose?.();
+    openFailed(path, e);
+    return;
+  }
+  await openInEditor(files);
+}
+
 /**
  * Opens `path`, focusing the window that already has it. `newWindow`: always a
  * new window; otherwise this window unless it already has a project or LightEdit
  * session. `files` then open in the project's editor.
  */
 export async function openProjectInWindow(path: string, newWindow: boolean, files: readonly string[] = []) {
+  if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(path, files);
   if (desktopOnly()) return;
   const s = useProject.getState();
   const inNew = newWindow || s.project !== null || s.lightEdit;
@@ -192,6 +209,7 @@ export async function openProjectWithPolicy(
   files: readonly string[] = [],
   override?: ProjectWindowOverride | null,
 ): Promise<void> {
+  if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(path, files);
   if (desktopOnly()) return;
   const { project: current, lightEdit } = useProject.getState();
   if (!current && !lightEdit) return openProjectInWindow(path, override === "new", files);
@@ -697,6 +715,7 @@ export function windowActions(): Action[] {
         if (typeof c.arg === "string") return openProjectWithPolicy(c.arg);
         const arg = c.arg as { path?: unknown; newWindow?: unknown } | null;
         if (!arg || typeof arg.path !== "string" || typeof arg.newWindow !== "boolean") return;
+        if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(arg.path, []);
         try {
           const outcome = await openProjectWindow(arg.path, arg.newWindow);
           if (outcome.kind === "current") await openHere(arg.path);

@@ -3,7 +3,9 @@
 //! `.slnx`) under the Roslyn language server installed as Settings does. The Unity install the
 //! projects reference is replaced by stub assemblies built from `UnityStubs`. The server loads the
 //! solution from the project root, reports no errors, and navigates both into another assembly of
-//! the project and into the Unity assembly. It downloads the server, so it runs only on request:
+//! the project and into the Unity assembly. The projects list Microsoft.Unity.Analyzers (restored
+//! from NuGet), so the messages Unity calls and the `[SerializeField]` fields are not reported as
+//! unused. It downloads the server, so it runs only on request:
 //! `cargo test -p ide-host --test integration roslyn_unity -- --ignored`; skipped without a .NET SDK.
 
 use crate::common;
@@ -53,9 +55,10 @@ async fn roslyn_loads_unity_generated_projects() {
     // The Unity install the generated projects point at.
     dotnet(&["build", "UnityStubs/UnityEngine.CoreModule", "-nologo", "-v", "q"], &root);
     dotnet(&["build", "UnityStubs/UnityEditor.CoreModule", "-nologo", "-v", "q"], &root);
+    dotnet(&["build", "UnityStubs/Microsoft.Unity.Analyzers", "-nologo", "-v", "q"], &root);
     // A Unity install has no sources: left in the folder, the server would load the stub projects
     // and navigate to their files instead of the assemblies.
-    for stub in ["UnityEngine.CoreModule", "UnityEditor.CoreModule"] {
+    for stub in ["UnityEngine.CoreModule", "UnityEditor.CoreModule", "Microsoft.Unity.Analyzers"] {
         std::fs::remove_dir_all(root.join("UnityStubs").join(stub)).unwrap();
     }
 
@@ -78,10 +81,13 @@ async fn roslyn_loads_unity_generated_projects() {
     let player = root.join("Assets/Scripts/PlayerController.cs");
     let health = root.join("Assets/Core/Health.cs");
     let editor = root.join("Assets/Editor/PlayerControllerEditor.cs");
+    let spawner = root.join("Assets/Scripts/Spawner.cs");
     let text = std::fs::read_to_string(&player).unwrap();
     let doc = ops::doc::doc_open(&host, WINDOW, player.clone()).await.unwrap().id;
     ops::doc::doc_open(&host, WINDOW, health.clone()).await.unwrap();
     ops::doc::doc_open(&host, WINDOW, editor.clone()).await.unwrap();
+
+    ops::doc::doc_open(&host, WINDOW, spawner.clone()).await.unwrap();
 
     let at = |needle: &str, offset: u32| {
         let (line, col) = text
@@ -114,7 +120,8 @@ async fn roslyn_loads_unity_generated_projects() {
     let [location] = found.as_slice() else { panic!("Health: {found:#?}") };
     assert_eq!(location.path.to_path_buf(), health);
 
-    // Only the warning the script has on purpose: no unresolved Unity or `System` types.
+    // The first reports can come before the projects are loaded: wait for one per file that only
+    // the loaded project and its analyzers produce.
     let start = Instant::now();
     let reports = loop {
         let mut latest = std::collections::HashMap::new();
@@ -123,23 +130,38 @@ async fn roslyn_loads_unity_generated_projects() {
                 latest.insert((path.to_path_buf(), source.clone()), items.clone());
             }
         }
-        let has = |file: &Path| latest.keys().any(|(p, _)| p == file);
-        if (has(&player) && has(&health) && has(&editor)) || start.elapsed() > Duration::from_secs(180) {
+        let has = |file: &Path, code: &str| {
+            latest.iter().any(|((p, _), items)| p == file && items.iter().any(|d| d.code.as_deref() == Some(code)))
+        };
+        let loaded = has(&player, "CS0219") && has(&health, "IDE0130") && has(&spawner, "IDE0051");
+        if (loaded && latest.keys().any(|(p, _)| p == &editor)) || start.elapsed() > Duration::from_secs(180) {
             break latest;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
-    let mut codes: Vec<(String, Option<String>)> = reports
+    let mut found: Vec<(String, String, u32, bool)> = reports
         .iter()
         .flat_map(|((path, _), items)| {
-            items.iter().map(|d| (path.file_name().unwrap().to_string_lossy().into_owned(), d.code.clone()))
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            items.iter().filter_map(move |d| {
+                let code = d.code.clone()?;
+                Some((file.clone(), code, d.range.start.line + 1, d.unnecessary))
+            })
         })
         .collect();
-    codes.sort();
-    codes.dedup();
+    found.sort();
+    found.dedup();
     let errors: Vec<_> = reports.values().flatten().filter(|d| d.severity == Severity::Error).collect();
     assert!(errors.is_empty(), "{errors:#?}");
-    assert!(codes.contains(&("PlayerController.cs".into(), Some("CS0219".into()))), "{codes:#?}");
+    assert!(found.contains(&("PlayerController.cs".into(), "CS0219".into(), 19, false)), "{found:#?}");
+    // The analyzer's own inspection, which shows that it is loaded: the empty `OnGUI`.
+    assert!(found.iter().any(|(file, code, ..)| file == "Spawner.cs" && code == "UNT0001"), "{found:#?}");
+    // Unused members (IDE0051, faded), never assigned fields (CS0649) and "make it readonly"
+    // (IDE0044): only for the two members of `Spawner` that nothing uses, none for `Awake`,
+    // `Update`, `OnCollisionEnter`, ... or a `[SerializeField]` field.
+    found.retain(|(_, code, ..)| ["CS0649", "IDE0044", "IDE0051"].contains(&code.as_str()));
+    let unused = |code: &str, line, faded| ("Spawner.cs".to_owned(), code.to_owned(), line, faded);
+    assert_eq!(found, [unused("IDE0044", 9, false), unused("IDE0051", 9, true), unused("IDE0051", 25, true)]);
 
     host.shutdown().await;
 }
