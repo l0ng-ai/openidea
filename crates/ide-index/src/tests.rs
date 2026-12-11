@@ -107,6 +107,52 @@ fn sample() -> Fixture {
 }
 
 #[test]
+fn paused_scan_resumes_or_closes_and_ignores_stale_requests() {
+    for close in [false, true] {
+        let fx = Fixture::new(&[("main.rs", "fn main() {}")]);
+        let (started, scan) = std::sync::mpsc::sync_channel(1);
+        let (release, gate) = std::sync::mpsc::sync_channel(1);
+        let gate = Mutex::new(Some(gate));
+        let sink: SharedSink = Arc::new(move |event| {
+            if let IdeEvent::IndexState { scan: Some(scan), .. } = event {
+                let first = gate.lock().take();
+                if let Some(gate) = first {
+                    started.send(scan.id).unwrap();
+                    gate.recv_timeout(WAIT).unwrap();
+                }
+            }
+        });
+        let index = ProjectIndex::open(
+            &fx.root,
+            &fx.cache,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(LanguageRegistry::load(None).unwrap()),
+            Arc::new(Syntax::new()),
+            sink,
+        )
+        .unwrap();
+        let id = scan.recv_timeout(WAIT).unwrap();
+        index.set_scan_paused(id, true);
+        release.send(()).unwrap();
+        index.set_scan_paused(ide_core::TaskId::next(), false);
+        assert!(index.status().scan.unwrap().paused);
+        assert!(!index.wait_idle(Duration::from_millis(50)));
+        assert_eq!(index.status().files, 0);
+        if close {
+            drop(index);
+        } else {
+            let changed = fx.write("later.rs", "fn later() {}");
+            index.update(&[changed], &[]);
+            index.set_scan_paused(id, false);
+            assert!(index.wait_idle(WAIT));
+            assert_eq!(index.status().files, 2);
+            assert!(index.status().scan.is_none());
+        }
+    }
+}
+
+#[test]
 fn indexes_files_and_symbols_honouring_excludes() {
     let fx = sample();
     let events = Arc::new(Mutex::new(Vec::new()));
