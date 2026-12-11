@@ -484,7 +484,7 @@ pub(crate) fn precomposes_unicode(repo: &gix::Repository) -> bool {
 
 /// The index's spelling of the file or directory `rel` when it differs only in ASCII case
 /// (git's own case folding), `None` when the index has `rel` as spelled or not at all.
-fn index_spelling(index: &gix::index::State, rel: &str) -> Option<String> {
+pub(crate) fn index_spelling(index: &gix::index::State, rel: &str) -> Option<String> {
     let rel = rel.as_bytes();
     if index.entry_by_path(rel.as_bstr()).is_some() {
         return None;

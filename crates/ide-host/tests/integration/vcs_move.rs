@@ -28,13 +28,95 @@ async fn open(base: &Path, root: &Path, repos: usize) -> (Host, Arc<Project>) {
     let host = Host::new(common::host_config(base));
     host.trust.decide(root, true, false).unwrap();
     let project = host.open_project("main", root).unwrap();
+    wait_for_repositories(&project, repos).await;
+    (host, project)
+}
+
+async fn wait_for_repositories(project: &Project, repos: usize) {
     for _ in 0..500 {
         if project.repos().all().len() >= repos {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    (host, project)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_mode_renames_on_disk_without_writing_the_git_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    init(&root);
+    std::fs::write(root.join("old.txt"), "stage me\n").unwrap();
+    git(&root, &["add", "old.txt"]);
+    let index = root.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, false, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    wait_for_repositories(&project, 1).await;
+    assert!(!project.is_trusted());
+    assert_eq!(project.repos().all().len(), 1);
+
+    ide_host::ops::fs::fs_rename(&host, "main", root.join("old.txt"), root.join("new.txt")).await.unwrap();
+    assert!(!root.join("old.txt").exists());
+    assert_eq!(std::fs::read_to_string(root.join("new.txt")).unwrap(), "stage me\n");
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_index_move_notifies_without_losing_the_file_move_or_its_undo() {
+    use ide_core::{IdeEvent, event::NotifyLevel};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    init(&root);
+    std::fs::write(root.join("old.txt"), "stage me\n").unwrap();
+    git(&root, &["add", "old.txt"]);
+    let index = root.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    let notifications = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let received = notifications.clone();
+    let host = Host::new(ide_host::HostConfig {
+        sink_for: Box::new(move |_| {
+            let received = received.clone();
+            Arc::new(move |event| {
+                if let IdeEvent::Notify { level: NotifyLevel::Error, title, body } = event {
+                    received.lock().push((title, body));
+                }
+            })
+        }),
+        ..common::host_config(&base)
+    });
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    wait_for_repositories(&project, 1).await;
+    let lock = root.join(".git/index.lock");
+    std::fs::write(&lock, b"another writer").unwrap();
+    let id = ide_host::ops::refactor::refactor_move_files(
+        &host,
+        "main",
+        vec![ide_workspace::FileMove { from: root.join("old.txt").into(), to: root.join("new.txt").into() }],
+        ide_core::WorkspaceEdit::default(),
+        "Rename".into(),
+    )
+    .await
+    .unwrap();
+    assert!(root.join("new.txt").is_file());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    assert!(
+        notifications
+            .lock()
+            .iter()
+            .any(|(title, body)| { title == "Could not update version control for the moved files" && body.is_some() })
+    );
+
+    std::fs::remove_file(lock).unwrap();
+    ide_host::ops::refactor::refactor_undo_file_move(&host, "main", id).await.unwrap();
+    assert!(root.join("old.txt").is_file());
+    assert!(!root.join("new.txt").exists());
+    assert_eq!(git(&root, &["ls-files"]), "old.txt");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

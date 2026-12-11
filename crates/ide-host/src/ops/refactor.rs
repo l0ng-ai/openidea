@@ -35,15 +35,28 @@ pub(crate) fn record_moves(
     let all = moves.iter().map(|m| (m, false)).chain(companions.iter().map(|m| (m, true)));
     for ((from, to), companion) in all {
         let source = project.with_backend_of(from, |r| Ok(r.root().to_path_buf())).ok();
-        let recorded = project.with_backend_of(to, |r| match r.as_git() {
-            Some(git) if source.as_deref() == Some(r.root()) => git.move_index_entries(from, to, only),
-            Some(_) => Ok(Vec::new()),
-            None if companion => Ok(Vec::new()),
-            None => r.file_moved(from, to).map(|()| Vec::new()),
-        });
+        let Ok(recorded) = project.with_backend_of(to, |r| {
+            Ok(match r.as_git() {
+                Some(git) if project.is_trusted() && source.as_deref() == Some(r.root()) => {
+                    git.move_index_entries(from, to, only)
+                }
+                Some(_) => Ok(Vec::new()),
+                None if companion => Ok(Vec::new()),
+                None => r.file_moved(from, to).map(|()| Vec::new()),
+            })
+        }) else {
+            continue;
+        };
         match recorded {
             Ok(paths) => moved.extend(paths),
-            Err(e) => tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display()),
+            Err(e) => {
+                tracing::warn!("vcs file_moved {} → {}: {e}", from.display(), to.display());
+                project.sink.emit(ide_core::IdeEvent::Notify {
+                    level: ide_core::event::NotifyLevel::Error,
+                    title: "Could not update version control for the moved files".into(),
+                    body: Some(e.message),
+                });
+            }
         }
     }
     moved

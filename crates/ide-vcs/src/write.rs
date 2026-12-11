@@ -1,4 +1,4 @@
-//! Operations delegated to the git CLI (all writes, plus blame and textual diffs).
+//! Git mutations, blame and textual diffs.
 
 use crate::TextEncoding;
 use crate::case_rename;
@@ -17,6 +17,7 @@ use ide_core::error::{ErrorData, ErrorKind, PushDivergence};
 use ide_core::workflow_settings::{FetchTagsMode, GitAnnotateMovement, GitAnnotateSettings};
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const UNCOMMITTED_AUTHOR: &str = "Not Committed Yet";
@@ -556,6 +557,21 @@ pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()>
     run_paths(r, &["rm", "--cached", "-q", "--ignore-unmatch"], &added)
 }
 
+/// The cache-tree and the entry offsets can be rebuilt after a move. Every other extension
+/// needs to be preserved, including those that Gitoxide's reader skips.
+fn rebuildable_index_extensions(mut extensions: &[u8]) -> bool {
+    while !extensions.is_empty() {
+        let Some((signature, data)) = extensions.split_first_chunk::<4>() else { return false };
+        let Some((len, data)) = data.split_first_chunk::<4>() else { return false };
+        if !matches!(signature, b"TREE" | b"EOIE" | b"IEOT") {
+            return false;
+        }
+        let Some(rest) = data.get(u32::from_be_bytes(*len) as usize..) else { return false };
+        extensions = rest;
+    }
+    true
+}
+
 /// A file or folder the IDE moved keeps its index entries under the new name, as `git mv` would
 /// have: an added file stays added (also intent-to-add), a committed one shows as renamed, and
 /// staged content stays staged. Left as they were: paths Git does not track, entries whose new
@@ -571,21 +587,38 @@ pub(crate) fn move_index_entries(
     to: &Path,
     only: Option<&HashSet<PathBuf>>,
 ) -> IdeResult<Vec<PathBuf>> {
-    use gix::index::entry::{Flags, Mode, Stage};
+    use gix::index::{
+        entry::{Flags, Mode, Stage, Stat},
+        write::{Extensions, Options},
+    };
     fn under<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
         path.strip_prefix(dir).filter(|rest| rest.is_empty() || rest.starts_with(b"/"))
     }
-    let from = r.rel_path(from)?;
-    // As given: the index's spelling would be the old name in a case-only rename.
+    let from = r.given_rel_path(from)?;
     let to = r.given_rel_path(to)?;
-    if from.is_empty() || to.is_empty() || from == to {
+    if from.is_empty() || to.is_empty() || from == to || only.is_some_and(HashSet::is_empty) {
         return Ok(Vec::new());
     }
-    let moved_link = std::fs::symlink_metadata(r.abs_path(&to)).is_ok_and(|m| m.file_type().is_symlink());
     let repo = r.gix()?;
     let fold = crate::repo::ignores_case(&repo);
     let key = |path: &[u8]| if fold { path.to_ascii_lowercase() } else { path.to_vec() };
-    let index = repo.index_or_empty().map_err(gx)?;
+    let index_path = repo.index_path();
+    if !index_path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    // Hold Git's normal index lock from the planning read until publication so a concurrent
+    // stage cannot be overwritten by a move planned from an earlier index.
+    let _status_writes = crate::index_writes::lock();
+    let mut lock =
+        gix::lock::File::acquire_to_update_resource(&index_path, gix::lock::acquire::Fail::Immediately, None, 0)
+            .map_err(gx)?;
+    let mut index = repo.open_index().map_err(gx)?;
+    // Only the source uses the index's spelling. The destination keeps the requested casing.
+    let from = if fold { crate::repo::index_spelling(&index, &from).unwrap_or(from) } else { from };
+    if from == to {
+        return Ok(Vec::new());
+    }
+    let moved_link = std::fs::symlink_metadata(r.abs_path(&to)).is_ok_and(|m| m.file_type().is_symlink());
     // What stays in the index: the entries that are not moving, and the folders above them.
     let mut staying = std::collections::HashSet::new();
     let mut staying_dirs = std::collections::HashSet::new();
@@ -607,11 +640,10 @@ pub(crate) fn move_index_entries(
     if crossed(&from) {
         return Ok(Vec::new());
     }
-    let mut info = Vec::new();
+    let mut removed = HashSet::new();
+    let mut replacements = Vec::new();
     let mut moved = Vec::new();
-    let mut intent = Vec::new();
-    let mut intent_after = Vec::new();
-    for entry in index.entries() {
+    for (position, entry) in index.entries().iter().enumerate() {
         let path: &[u8] = entry.path(&index);
         let Some(rest) = under(path, from.as_bytes()) else { continue };
         if only.is_some_and(|only| !only.contains(&r.abs_path(&String::from_utf8_lossy(path)))) {
@@ -621,16 +653,15 @@ pub(crate) fn move_index_entries(
             return Ok(Vec::new());
         }
         let new = [to.as_bytes(), rest].concat();
-        let new_rel = String::from_utf8_lossy(&new).into_owned();
+        let Ok(new_rel) = std::str::from_utf8(&new) else { continue };
         let taken = staying_dirs.contains(&key(&new))
-            || Path::new(&new_rel)
+            || Path::new(new_rel)
                 .ancestors()
                 .filter(|p| !p.as_os_str().is_empty())
                 .any(|p| staying.contains(&key(p.to_string_lossy().as_bytes())));
-        let Ok(meta) = std::fs::symlink_metadata(r.abs_path(&new_rel)) else { continue };
-        // `git mv` keeps skip-worktree and assume-unchanged; --index-info would drop them.
+        let Ok(meta) = std::fs::symlink_metadata(r.abs_path(new_rel)) else { continue };
         let hidden = entry.flags.intersects(Flags::SKIP_WORKTREE | Flags::ASSUME_VALID);
-        // An intent-to-add entry is re-added from the worktree, which must still be the same kind of file.
+        // An intent-to-add entry still describes the working file and must match its kind.
         let retyped = entry.flags.contains(Flags::INTENT_TO_ADD)
             && (entry.mode == Mode::SYMLINK) != meta.file_type().is_symlink();
         if taken
@@ -639,47 +670,55 @@ pub(crate) fn move_index_entries(
             || entry.mode == Mode::COMMIT
             || meta.is_dir()
             || (moved_link && !rest.is_empty())
-            || crossed(&new_rel)
+            || crossed(new_rel)
         {
             continue;
         }
-        moved.push(r.abs_path(&new_rel));
-        let id = entry.id.to_hex().to_string();
-        info.extend_from_slice(format!("0 {id}\t").as_bytes());
-        info.extend_from_slice(path);
-        info.push(0);
-        if entry.flags.contains(Flags::INTENT_TO_ADD) {
-            // A case-only rename on a worktree that ignores case: Git takes the new name for the old
-            // entry until that one is gone, so this one is added after it.
-            // Re-added from the worktree: keep the entry's own executable bit, as `git mv` does.
-            let chmod = match entry.mode {
-                Mode::FILE_EXECUTABLE => Some("--chmod=+x"),
-                Mode::FILE => Some("--chmod=-x"),
-                _ => None,
-            };
-            if key(path) == key(&new) { intent_after.push((new_rel, chmod)) } else { intent.push((new_rel, chmod)) }
-        } else {
-            info.extend_from_slice(format!("{:o} {id}\t", entry.mode.bits()).as_bytes());
-            info.extend_from_slice(&new);
-            info.push(0);
-        }
+        moved.push(r.abs_path(new_rel));
+        removed.insert(position);
+        replacements.push((new, entry.id, entry.flags, entry.mode));
     }
-    if info.is_empty() {
+    if replacements.is_empty() {
         return Ok(moved);
     }
-    // The new intent-to-add entries first: should that fail, the old ones are still there.
-    let add_intent = |paths: &[(String, Option<&str>)]| -> IdeResult<()> {
-        for chmod in [None, Some("--chmod=+x"), Some("--chmod=-x")] {
-            let group: Vec<String> = paths.iter().filter(|(_, c)| *c == chmod).map(|(p, _)| p.clone()).collect();
-            if !group.is_empty() {
-                run_paths(r, &[&["add", "--intent-to-add", "--force"], chmod.as_slice()].concat(), &group)?;
-            }
-        }
-        Ok(())
-    };
-    add_intent(&intent)?;
-    run(r.root(), &["update-index", "-z", "--index-info"], Some(&info))?;
-    add_intent(&intent_after)?;
+    if index.link().is_some() || index.is_sparse() {
+        return Err(IdeError::unavailable("The Git index uses a split or sparse representation"));
+    }
+
+    // Require a lossless round trip of the entry data so the writer cannot drop unsupported
+    // flags or change an index version it cannot write. Check the extension bytes separately
+    // because their caches may have a different encoding even when the entries are identical.
+    let original = std::fs::read(&index_path)?;
+    let hash = repo.object_hash();
+    let skip_hash = original.ends_with(hash.null().as_bytes());
+    let options = Options { extensions: Extensions::None, skip_hash };
+    let mut encoded = Vec::with_capacity(original.len());
+    index.write_to(&mut encoded, options).map_err(gx)?;
+    let entries_end = encoded.len() - hash.len_in_bytes();
+    let extension_end = original.len().saturating_sub(hash.len_in_bytes());
+    if original.get(..entries_end) != Some(&encoded[..entries_end])
+        || !original.get(entries_end..extension_end).is_some_and(rebuildable_index_extensions)
+    {
+        return Err(IdeError::unavailable("The Git index cannot be rewritten without losing information"));
+    }
+
+    index.remove_entries(|position, _, _| removed.contains(&position));
+    for (path, id, flags, mode) in replacements {
+        // Clear the stat cache so any unstaged changes at the new path are compared with its staged blob.
+        index.dangerously_push_entry(Stat::default(), id, flags, mode, path.as_bstr());
+    }
+    index.sort_entries();
+    // Both the old and new parent trees need rebuilding.
+    index.remove_tree();
+    encoded.clear();
+    index.write_to(&mut encoded, options).map_err(gx)?;
+    let permissions = std::fs::metadata(&index_path)?.permissions();
+    lock.with_mut(|out| {
+        out.write_all(&encoded)?;
+        out.set_permissions(permissions)?;
+        out.sync_all()
+    })?;
+    lock.commit().map_err(gx)?;
     Ok(moved)
 }
 
@@ -694,6 +733,9 @@ impl Repo {
         only: Option<&HashSet<PathBuf>>,
     ) -> IdeResult<Vec<PathBuf>> {
         let _scope = self.execution_scope();
+        if !crate::execution_allowed() {
+            return Ok(Vec::new());
+        }
         move_index_entries(self, from, to, only)
     }
 }

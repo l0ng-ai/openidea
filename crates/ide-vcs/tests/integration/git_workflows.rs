@@ -4442,6 +4442,69 @@ fn moving_a_folder_with_an_intent_to_add_file_in_the_ide_and_back() {
     assert_eq!(fx.git(&["diff", "--cached", "--name-only", "--", "dir/i.txt"]), "");
 }
 
+#[test]
+fn moving_with_a_held_index_lock_in_the_ide_leaves_the_index_unchanged() {
+    let fx = Fixture::new();
+    fx.write("old/committed.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.write("old/intent.txt", "intent\n");
+    fx.git(&["add", "-N", "old/intent.txt"]);
+    let index = fx.path(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    let index_lock = fx.path(".git/index.lock");
+    std::fs::write(&index_lock, b"another writer").unwrap();
+    std::fs::rename(fx.path("old"), fx.path("new")).unwrap();
+    assert!(Backend::file_moved(&fx.repo(), &fx.path("old"), &fx.path("new")).is_err());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    assert_eq!(std::fs::read(&index_lock).unwrap(), b"another writer");
+}
+
+#[test]
+fn moving_with_a_split_index_in_the_ide_leaves_the_index_unchanged() {
+    let fx = Fixture::new();
+    fx.write("old.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.git(&["update-index", "--split-index"]);
+    let index = fx.path(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    std::fs::rename(fx.path("old.txt"), fx.path("new.txt")).unwrap();
+    assert!(Backend::file_moved(&fx.repo(), &fx.path("old.txt"), &fx.path("new.txt")).is_err());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
+#[test]
+fn moving_with_a_sparse_index_in_the_ide_leaves_the_index_unchanged() {
+    let fx = Fixture::new();
+    fx.write("kept/old.txt", MOVE_TEXT);
+    fx.write("elsewhere/file.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "kept"]);
+    assert_eq!(fx.git(&["ls-files", "--sparse"]), "elsewhere/\nkept/old.txt");
+    let index = fx.path(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    std::fs::rename(fx.path("kept/old.txt"), fx.path("kept/new.txt")).unwrap();
+    assert!(Backend::file_moved(&fx.repo(), &fx.path("kept/old.txt"), &fx.path("kept/new.txt")).is_err());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
+#[test]
+fn moving_with_an_unknown_index_extension_in_the_ide_leaves_the_index_unchanged() {
+    let fx = Fixture::new();
+    fx.write("old.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    let index = fx.path(".git/index");
+    let mut before = std::fs::read(&index).unwrap();
+    let hash_bytes = fx.git(&["rev-parse", "HEAD"]).len() / 2;
+    before.truncate(before.len() - hash_bytes);
+    before.extend_from_slice(b"ZZZZ\0\0\0\x01x");
+    before.resize(before.len() + hash_bytes, 0);
+    std::fs::write(&index, &before).unwrap();
+    assert_eq!(fx.git(&["ls-files"]), "old.txt");
+    std::fs::rename(fx.path("old.txt"), fx.path("new.txt")).unwrap();
+    assert!(Backend::file_moved(&fx.repo(), &fx.path("old.txt"), &fx.path("new.txt")).is_err());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
 /// Entries hidden with skip-worktree or assume-unchanged stay where they are, as on main;
 /// re-adding them under the new name would drop the flag and stage the hidden edits.
 #[test]

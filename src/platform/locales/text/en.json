@@ -389,6 +389,7 @@
   "Choose an editable text .worktreeinclude file": "Choose an editable text .worktreeinclude file",
   "Could not open .worktreeinclude": "Could not open .worktreeinclude",
   "Could not update .worktreeinclude": "Could not update .worktreeinclude",
+  "Could not update version control for the moved files": "Could not update version control for the moved files",
   "File is read-only": "File is read-only",
   "Resize stash panes": "Resize stash panes",
   "Untracked Files": "Untracked Files",

@@ -343,6 +343,7 @@
   "Choose an editable text .worktreeinclude file": "请选择可编辑的 .worktreeinclude 文本文件",
   "Could not open .worktreeinclude": "无法打开 .worktreeinclude",
   "Could not update .worktreeinclude": "无法更新 .worktreeinclude",
+  "Could not update version control for the moved files": "无法为移动的文件更新版本控制",
   "File is read-only": "文件为只读",
   "Resize stash panes": "调整储藏窗格大小",
   "Untracked Files": "未跟踪的文件",
