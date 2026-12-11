@@ -23,6 +23,7 @@ struct Harness {
     pending: mpsc::UnboundedReceiver<Pending>,
     launches: Arc<AtomicUsize>,
     live: Arc<AtomicUsize>,
+    closes: Arc<Mutex<Vec<Value>>>,
 }
 
 struct Live(Arc<AtomicUsize>);
@@ -41,14 +42,17 @@ impl Harness {
         let (pending_tx, pending) = mpsc::unbounded_channel();
         let launches = Arc::new(AtomicUsize::new(0));
         let live = Arc::new(AtomicUsize::new(0));
+        let closes = Arc::new(Mutex::new(Vec::new()));
         let connector: Connector = Arc::new({
             let launches = launches.clone();
             let live = live.clone();
+            let closes = closes.clone();
             move |_, _, client, _| {
                 let launch = launches.fetch_add(1, Ordering::SeqCst);
                 live.fetch_add(1, Ordering::SeqCst);
                 let guard = Live(live.clone());
                 let pending = pending_tx.clone();
+                let closes = closes.clone();
                 let initialize = initialize.clone();
                 let (notifications_tx, mut notifications) = mpsc::unbounded_channel::<Value>();
                 let (client_io, server_io) = tokio::io::duplex(1 << 16);
@@ -76,6 +80,10 @@ impl Harness {
                         }
                         let response = match request["method"].as_str().unwrap() {
                             "initialize" => json!({ "id": id, "jsonrpc": "2.0", "result": initialize }),
+                            "session/close" => {
+                                closes.lock().push(request.clone());
+                                json!({ "id": id, "jsonrpc": "2.0", "result": {} })
+                            }
                             "session/new"
                             | "session/set_config_option"
                             | "session/set_model"
@@ -122,7 +130,7 @@ impl Harness {
                 Ok(Peer::connect_framed(read, write, client, Framing::Lines))
             }
         });
-        Self { connector, pending, launches, live }
+        Self { connector, pending, launches, live, closes }
     }
 
     async fn next(&mut self) -> Pending {
@@ -265,6 +273,92 @@ async fn successful_refresh_replaces_models_and_efforts_and_old_sessions_cannot_
         fresh.refreshed_at_ms
     );
     assert!(!tmp.path().join("store").exists(), "refresh never creates tasks");
+}
+
+#[tokio::test]
+async fn discovery_closes_its_session_and_marks_it_ephemeral() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let catalogs = Arc::new(AgentCatalogs::default());
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {} } },
+    }));
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut events = events(&manager);
+    let cached = manager.refresh_models(PROVIDER, false, None).unwrap();
+    assert!(cached.refreshing);
+    let pending = harness.next().await;
+    assert_eq!(pending.params["mcpServers"], json!([]));
+    assert_eq!(pending.params["_meta"]["openidea"]["ephemeral"], json!(true));
+    pending.reply.send(Ok(response(&["a"], &["medium"]))).unwrap();
+    let fresh = completed(&mut events).await;
+    assert_eq!(model_values(&fresh), ["a"]);
+    stopped(&harness).await;
+    let closes = harness.closes.lock();
+    assert_eq!(closes.len(), 1);
+    assert_eq!(closes[0]["params"], json!({ "sessionId": "discovery-only" }));
+}
+
+#[tokio::test]
+async fn discovery_skips_close_when_the_agent_does_not_advertise_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let catalogs = Arc::new(AgentCatalogs::default());
+    let mut harness = Harness::new();
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut events = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+    let pending = harness.next().await;
+    assert_eq!(pending.params["_meta"]["openidea"]["ephemeral"], json!(true));
+    pending.reply.send(Ok(response(&["a"], &["medium"]))).unwrap();
+    assert_eq!(model_values(&completed(&mut events).await), ["a"]);
+    stopped(&harness).await;
+    assert!(harness.closes.lock().is_empty());
+}
+
+#[tokio::test]
+async fn failed_session_creation_does_not_send_session_close() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let catalogs = Arc::new(AgentCatalogs::default());
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {} } },
+    }));
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut events = events(&manager);
+    let cached = manager.refresh_models(PROVIDER, false, None).unwrap();
+    assert!(cached.refreshing);
+    let pending = harness.next().await;
+    pending.reply.send(Err("boom".to_string())).unwrap();
+    let failed = completed(&mut events).await;
+    assert!(failed.error.is_some());
+    stopped(&harness).await;
+    assert!(harness.closes.lock().is_empty());
+}
+
+#[tokio::test]
+async fn a_rejected_model_switch_closes_the_session_discovery_already_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let catalogs = Arc::new(AgentCatalogs::default());
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {} } },
+    }));
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut events = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, false, Some("second")).unwrap().refreshing);
+    harness.next().await.reply.send(Ok(response(&["first", "second"], &["low"]))).unwrap();
+    let select_model = harness.next().await;
+    assert_eq!(select_model.method, "session/set_config_option");
+    select_model.reply.send(Err("model selection rejected".into())).unwrap();
+    assert!(completed(&mut events).await.error.unwrap().contains("Sign in required"));
+    stopped(&harness).await;
+    let closes = harness.closes.lock();
+    assert_eq!(closes.len(), 1);
+    assert_eq!(closes[0]["params"], json!({ "sessionId": "discovery-only" }));
 }
 
 #[tokio::test]

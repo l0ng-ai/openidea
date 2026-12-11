@@ -65,14 +65,18 @@ async fn run_once(
         .map_err(|e| format!("Couldn't start {} for model discovery: {e}", launch.name))?;
     let _stop = crate::catalogs::KillPeer(peer.clone());
     let conn = Conn::new(peer.clone(), client);
+    let mut session_to_close = None;
     let work = async {
-        conn.initialize(&client_info()).await.map_err(discovery_error)?;
+        let negotiated = conn.initialize(&client_info()).await.map_err(discovery_error)?;
         let cwd_s = cwd.to_string_lossy().into_owned();
         // No project MCP during discovery: Cursor can spend a long time spawning servers.
-        let new: Value = conn
-            .request("session/new", json!({ "cwd": cwd_s, "mcpServers": [] }), None)
-            .await
-            .map_err(discovery_error)?;
+        let mut params = json!({ "cwd": cwd_s, "mcpServers": [] });
+        crate::mark_ephemeral(&mut params);
+        let new: Value = conn.request("session/new", params, None).await.map_err(discovery_error)?;
+        let session_id = new.get("sessionId").and_then(Value::as_str);
+        if negotiated.session("close") {
+            session_to_close = session_id.map(str::to_owned);
+        }
         let mut options = config::options_of(&new);
         config::add_client_options(launch.base_id(), &mut options);
         let model_option = options.iter().find(|o| o.category.as_deref() == Some("model"));
@@ -85,8 +89,7 @@ async fn run_once(
             && let Some(option) = model_option.filter(|o| o.values.iter().any(|v| v.value == selected))
             && !levels.contains_key(selected)
         {
-            let session =
-                new.get("sessionId").and_then(Value::as_str).ok_or("The agent did not return a session ID")?;
+            let session = session_id.ok_or("The agent did not return a session ID")?;
             let (method, mut params) = config::set_request(option, selected);
             params["sessionId"] = json!(session);
             updates.config.lock().session = Some(session.to_owned());
@@ -128,6 +131,11 @@ async fn run_once(
         Ok::<_, String>(Discovered { config: options, commands, levels })
     };
     let result = tokio::time::timeout(DISCOVER_TIMEOUT, work).await;
+    // Close frees the resources of the active session. The ephemeral hint above controls persistence.
+    if let Some(session_id) = session_to_close {
+        let close = conn.request::<_, Value>("session/close", json!({ "sessionId": session_id }), None);
+        let _ = tokio::time::timeout(CONFIG_UPDATE_TIMEOUT, close).await;
+    }
     peer.kill();
     match result {
         Ok(result) => result,
