@@ -670,6 +670,19 @@ describe("single-file producers (scratches)", () => {
     }
     expect(with_(run(), "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool");
     expect(with_(run("--", "--bin", "other"), "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool");
+    // A package nested in the project: detection appends its directory to the id.
+    const nested = [
+      cfg({
+        id: "cargo:run:tool:tools/helper",
+        kind: "cargo",
+        command: "cargo",
+        args: ["run"],
+        module: "tools/helper",
+      }),
+    ];
+    expect(with_(nested, "tools/helper/src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool:tools/helper");
+    expect(mains(nested, "tools/helper/src/bin/tool/main.rs")).toHaveLength(1);
+    expect(with_(nested, "tools/helper/src/bin/helper/main.rs")).toBeNull();
     // A package without that binary doesn't take an outer package's binary of the same name.
     const outer = [
       cfg({ id: "cargo:run:tool", kind: "cargo", command: "cargo", args: ["run", "-p", "app", "--bin", "tool"] }),

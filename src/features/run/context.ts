@@ -429,7 +429,7 @@ export function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig 
         const targeted = cargoArgs.some((a) => /^--(?:bin|example)(?:=|$)/.test(a));
         return (
           cargoDirTarget(relPath, [configScope(c)])?.name === dir.name &&
-          ((c.id === `cargo:run:${dir.name}` && !targeted) ||
+          ((!targeted && [`cargo:run:${dir.name}`, `cargo:run:${dir.name}:${configScope(c)}`].includes(c.id)) ||
             cargoArgs.some((a, i) => a === `--bin=${dir.name}` || (a === dir.name && cargoArgs[i - 1] === "--bin")))
         );
       };
