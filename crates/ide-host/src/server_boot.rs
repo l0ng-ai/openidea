@@ -9,7 +9,6 @@ use std::process::Command;
 
 pub const SERVER_SERVICE_LABEL: &str = "ai.l0ng.openidea.server";
 pub const SERVER_SYSTEMD_UNIT: &str = "openidea-server.service";
-const SERVER_WINDOWS_SCRIPT: &str = "openidea-server.cmd";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -126,25 +125,11 @@ pub fn render_macos_plist(exe: &Path, base_dir: &Path) -> IdeResult<String> {
     ))
 }
 
-pub fn render_windows_cmd(exe: &Path, base_dir: &Path) -> IdeResult<String> {
-    let exe_raw = validate_path(exe, "server executable")?;
-    let home_raw = validate_path(base_dir, "server home")?;
-    if exe_raw.contains('"') || home_raw.contains('"') {
-        return Err(IdeError::invalid("Windows Startup script path cannot contain '\"'"));
-    }
-    let home_esc = home_raw.replace('%', "%%");
-    let exe_esc = exe_raw.replace('%', "%%");
-    Ok(format!("@echo off\r\nset \"OPENIDEA_SERVER_HOME={home_esc}\"\r\nstart \"\" /B \"{exe_esc}\" --serve\r\n"))
-}
-
 pub fn service_file_path(platform: ServerPlatform, home: &Path) -> Option<PathBuf> {
     match platform {
         ServerPlatform::Macos => Some(home.join("Library/LaunchAgents").join(format!("{SERVER_SERVICE_LABEL}.plist"))),
         ServerPlatform::Linux => Some(home.join(".config/systemd/user").join(SERVER_SYSTEMD_UNIT)),
-        ServerPlatform::Windows => std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .map(|d| d.join("Microsoft/Windows/Start Menu/Programs/Startup").join(SERVER_WINDOWS_SCRIPT)),
-        ServerPlatform::Other => None,
+        ServerPlatform::Windows | ServerPlatform::Other => None,
     }
 }
 
@@ -176,8 +161,13 @@ fn launchd_domain() -> String {
     format!("gui/{}", rustix::process::getuid().as_raw())
 }
 
-pub fn install(exe: &Path, base_dir: &Path, home: &Path) -> IdeResult<ServerServiceStatus> {
+pub fn install(exe: &Path, base_dir: &Path, home: &Path, start_now: bool) -> IdeResult<ServerServiceStatus> {
     let platform = ServerPlatform::host();
+    if platform == ServerPlatform::Windows {
+        return Err(IdeError::unavailable(
+            "The background --serve boot service is currently supported on Linux and macOS only.",
+        ));
+    }
     if platform == ServerPlatform::Linux && !linux_has_systemd() {
         return Ok(ServerServiceStatus {
             platform,
@@ -205,12 +195,21 @@ pub fn install(exe: &Path, base_dir: &Path, home: &Path) -> IdeResult<ServerServ
     let content = match platform {
         ServerPlatform::Macos => render_macos_plist(exe, base_dir)?,
         ServerPlatform::Linux => render_systemd_unit(exe, base_dir)?,
-        ServerPlatform::Windows => render_windows_cmd(exe, base_dir)?,
-        ServerPlatform::Other => unreachable!(),
+        ServerPlatform::Windows | ServerPlatform::Other => unreachable!(),
     };
     std::fs::write(&unit_path, content).map_err(|e| {
         IdeError::new(ide_core::error::ErrorKind::Io, format!("cannot write {}: {e}", unit_path.display()))
     })?;
+
+    // Hand off an idle detached daemon (e.g. spawned by `openidea-server pair`) before starting
+    // the managed OS service so `--serve` doesn't collide on the host socket. If an active
+    // session is already running (or `start_now == false`), enable the unit for next login/boot
+    // without disturbing active terminals or projects.
+    #[cfg(unix)]
+    let can_start_now =
+        if start_now { crate::daemon::handoff_idle_host(base_dir).map_err(IdeError::unavailable)? } else { false };
+    #[cfg(not(unix))]
+    let can_start_now = start_now;
 
     match platform {
         ServerPlatform::Linux => {
@@ -218,13 +217,18 @@ pub fn install(exe: &Path, base_dir: &Path, home: &Path) -> IdeResult<ServerServ
             if code != 0 {
                 return Err(IdeError::unavailable(format!("systemctl daemon-reload failed: {}", err.trim())));
             }
-            let (code, _, err) = run_cmd("systemctl", &["--user", "enable", "--now", SERVER_SYSTEMD_UNIT])?;
+            let args: &[&str] = if can_start_now {
+                &["--user", "enable", "--now", SERVER_SYSTEMD_UNIT]
+            } else {
+                &["--user", "enable", SERVER_SYSTEMD_UNIT]
+            };
+            let (code, _, err) = run_cmd("systemctl", args)?;
             if code != 0 {
-                return Err(IdeError::unavailable(format!("systemctl enable --now failed: {}", err.trim())));
+                return Err(IdeError::unavailable(format!("systemctl enable failed: {}", err.trim())));
             }
         }
         #[cfg(target_os = "macos")]
-        ServerPlatform::Macos => {
+        ServerPlatform::Macos if can_start_now => {
             let domain = launchd_domain();
             let target = format!("{domain}/{SERVER_SERVICE_LABEL}");
             let _ = run_cmd("launchctl", &["bootout", &target]);
@@ -238,7 +242,19 @@ pub fn install(exe: &Path, base_dir: &Path, home: &Path) -> IdeResult<ServerServ
         _ => {}
     }
 
-    status(exe, home)
+    let mut st = status(exe, home)?;
+    if !can_start_now {
+        st.running = !start_now || st.running;
+        let deferred = format!(
+            "Boot service registered at {}. An active openidea-server session is currently running in standby; the OS service will take over automatically after the next restart or reboot.",
+            unit_path.display()
+        );
+        st.hint = Some(match st.hint {
+            Some(existing) => format!("{deferred}\n{existing}"),
+            None => deferred,
+        });
+    }
+    Ok(st)
 }
 
 pub fn uninstall(home: &Path) -> IdeResult<ServerServiceStatus> {

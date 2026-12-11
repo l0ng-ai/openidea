@@ -131,9 +131,9 @@ export function activate(): () => void {
       {
         id: "remote.settings",
         title: "Remote Development Settings…",
-        description: "Configure boot service, idle timeout, P2P pairing, and SSH/P2P transport switching.",
+        description: "Configure boot service, idle timeout, and P2P pairing.",
         category: "File",
-        keywords: ["remote", "settings", "p2p", "iroh", "boot", "service", "switch", "ssh"],
+        keywords: ["remote", "settings", "p2p", "iroh", "boot", "service", "pairing", "ssh"],
         when: "projectRemote",
         run: () => void executeAction("file.settings", "tools.remoteDevelopment"),
       },

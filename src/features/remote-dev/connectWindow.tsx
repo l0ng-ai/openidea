@@ -9,7 +9,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Window } from "@tauri-apps/api/window";
 import { logError } from "@/platform/errorLog";
 import { call, commands, isCancelled, isTauri, type RemoteProgress, type RemoteTarget } from "@/platform/ipc";
-import { isRemoteWindow, restoreRemote, switchRemoteTransport, useRemoteProgress } from "@/platform/remote";
+import { isRemoteWindow, useRemoteProgress } from "@/platform/remote";
 import { closeDialogWindow, useDialogWindow } from "@/workbench/dialogWindow";
 import { showError } from "@/workbench/messages";
 import { OverlayHost } from "@/workbench/OverlayHost";
@@ -23,8 +23,6 @@ import { openConnectDialog, useConnectDialog } from "./model";
 const REQUEST = "openidea://connect/request";
 const PROGRESS = "openidea://connect/progress";
 const RESULT = "openidea://connect/result";
-const SWITCH_REQUEST = "openidea://remote/switch-transport";
-const SWITCH_RESULT = "openidea://remote/switch-transport-result";
 
 interface ConnectRequest {
   id: number;
@@ -35,16 +33,6 @@ interface ConnectRequest {
 interface ConnectResult {
   id: number;
   opened: boolean;
-  error?: string;
-}
-interface SwitchRequest {
-  id: number;
-  from: string;
-  target: RemoteTarget;
-}
-interface SwitchResult {
-  id: number;
-  ok: boolean;
   error?: string;
 }
 
@@ -68,7 +56,6 @@ export function installConnectHandoff(): () => void {
   }
   let disposed = false;
   let off: (() => void) | undefined;
-  let offSwitch: (() => void) | undefined;
   void self
     .listen<ConnectRequest>(REQUEST, ({ payload: { id, from, target, path } }) => {
       void self.setFocus().catch(() => {});
@@ -98,58 +85,10 @@ export function installConnectHandoff(): () => void {
         });
     })
     .then((u) => (disposed ? u() : (off = u)));
-  void self
-    .listen<SwitchRequest>(SWITCH_REQUEST, ({ payload: { id, from, target } }) => {
-      void switchRemoteTransport(target)
-        .then(
-          () => emitTo(from, SWITCH_RESULT, { id, ok: true } satisfies SwitchResult),
-          (e: unknown) => emitTo(from, SWITCH_RESULT, { id, ok: false, error: errorText(e) } satisfies SwitchResult),
-        )
-        .catch(() => {});
-    })
-    .then((u) => (disposed ? u() : (offSwitch = u)));
   return () => {
     disposed = true;
     off?.();
-    offSwitch?.();
   };
-}
-
-/** Switches transport (SSH ↔ P2P) for the current project window, handing off if called from an auxiliary settings window. */
-export async function requestTransportSwitch(target: RemoteTarget): Promise<void> {
-  if (!isTauri()) {
-    await switchRemoteTransport(target);
-    return;
-  }
-  let self: ReturnType<typeof getCurrentWebviewWindow>;
-  try {
-    self = getCurrentWebviewWindow();
-  } catch {
-    await switchRemoteTransport(target);
-    return;
-  }
-  if (!self.label.startsWith("settings-")) {
-    await switchRemoteTransport(target);
-    return;
-  }
-  const parent = self.label.slice("settings-".length);
-  const id = ++nextId;
-  let off: (() => void) | undefined;
-  try {
-    const done = new Promise<SwitchResult>((resolve) => {
-      void self
-        .listen<SwitchResult>(SWITCH_RESULT, ({ payload }) => payload.id === id && resolve(payload))
-        .then((u) => {
-          off = u;
-        });
-    });
-    await emitTo(parent, SWITCH_REQUEST, { id, from: self.label, target } satisfies SwitchRequest);
-    const { ok, error } = await done;
-    if (!ok) throw new Error(error || "Failed to switch remote transport");
-    await restoreRemote();
-  } finally {
-    off?.();
-  }
 }
 
 function errorText(e: unknown) {

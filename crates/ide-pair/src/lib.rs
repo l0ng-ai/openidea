@@ -664,10 +664,15 @@ async fn serve_tcp_stream(mut send: SendStream, mut recv: RecvStream, host: &str
         return;
     }
     let (mut tcp_r, mut tcp_w) = tcp.split();
-    let c2s = tokio::io::copy(&mut recv, &mut tcp_w);
-    let s2c = tokio::io::copy(&mut tcp_r, &mut send);
+    let c2s = async {
+        let _ = tokio::io::copy(&mut recv, &mut tcp_w).await;
+        let _ = tcp_w.shutdown().await;
+    };
+    let s2c = async {
+        let _ = tokio::io::copy(&mut tcp_r, &mut send).await;
+        let _ = send.finish();
+    };
     let _ = tokio::join!(c2s, s2c);
-    let _ = send.finish();
 }
 
 /// The phone's side: connects to `addr`, pairing with `code` or as a paired device.

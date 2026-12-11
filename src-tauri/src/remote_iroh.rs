@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{State, Window};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -131,6 +132,9 @@ pub struct RemoteIroh {
     store: IrohHostStore,
     endpoint: tokio::sync::OnceCell<Endpoint>,
     pool: tokio::sync::Mutex<HashMap<String, Connection>>,
+    /// Per-host single-flight mutexes serializing dial, stale-eviction, repair, and forget so two
+    /// windows opening concurrently on the same host never race and disconnect each other.
+    host_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl RemoteIroh {
@@ -140,7 +144,16 @@ impl RemoteIroh {
             store: IrohHostStore::load(config_dir.join("iroh-hosts.json")),
             endpoint: tokio::sync::OnceCell::new(),
             pool: tokio::sync::Mutex::new(HashMap::new()),
+            host_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn host_lock(&self, host_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.host_locks
+            .lock()
+            .entry(host_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     pub fn hosts(&self) -> Vec<IrohHostInfo> {
@@ -167,6 +180,9 @@ impl RemoteIroh {
     pub async fn pair_ticket_with_ssh(&self, raw_ticket: &str, ssh_config: Option<String>) -> IdeResult<IrohHostInfo> {
         let ticket =
             Ticket::decode(raw_ticket.trim()).map_err(|e| IdeError::invalid(format!("invalid pairing code: {e}")))?;
+        let id = ticket.addr.id.to_string();
+        let host_lock = self.host_lock(&id);
+        let _guard = host_lock.lock().await;
         let endpoint = self.endpoint().await?;
         let name = desktop_name();
         let (conn, welcome) = tokio::time::timeout(
@@ -177,7 +193,6 @@ impl RemoteIroh {
         .map_err(|_| IdeError::unavailable("timed out connecting to P2P host"))?
         .map_err(|e| IdeError::unavailable(format!("pairing refused: {e}")))?;
 
-        let id = ticket.addr.id.to_string();
         let host_name = if welcome.desktop.trim().is_empty() { ticket.desktop } else { welcome.desktop };
         let linked_ssh = ssh_config.or_else(|| self.store.get(&id).and_then(|existing| existing.ssh_config));
         let stored = StoredIrohHost {
@@ -208,6 +223,8 @@ impl RemoteIroh {
 
     /// Removes a paired P2P host and closes any active QUIC connection to it.
     pub async fn forget(&self, host_id: &str) -> IdeResult<bool> {
+        let host_lock = self.host_lock(host_id);
+        let _guard = host_lock.lock().await;
         if let Some(conn) = self.pool.lock().await.remove(host_id) {
             conn.close(0u32.into(), b"forgotten");
         }
@@ -215,7 +232,8 @@ impl RemoteIroh {
     }
 
     /// Returns a live pooled QUIC connection to `host_id`, dialing one if needed.
-    async fn connection(&self, host_id: &str) -> IdeResult<(Connection, StoredIrohHost)> {
+    /// Caller must hold `self.host_lock(host_id)` so concurrent dials to the same host serialize.
+    async fn connection_locked(&self, host_id: &str) -> IdeResult<(Connection, StoredIrohHost)> {
         let stored = self
             .store
             .get(host_id)
@@ -247,15 +265,22 @@ impl RemoteIroh {
         Ok((conn, updated))
     }
 
-    /// Opens a fresh independent JSON-RPC bi-stream to `host_id`, redialing once if a cached
-    /// QUIC connection had gone stale.
+    /// Opens a fresh independent JSON-RPC bi-stream to `host_id`, serializing per-host dial
+    /// and redialing once if a cached QUIC connection had gone stale.
     pub async fn open_rpc(&self, host_id: &str) -> IdeResult<(Connection, String, SendStream, RecvStream)> {
-        let (conn, stored) = self.connection(host_id).await?;
+        let host_lock = self.host_lock(host_id);
+        let _guard = host_lock.lock().await;
+        let (conn, stored) = self.connection_locked(host_id).await?;
         match ide_pair::open_rpc_stream(&conn).await {
             Ok((send, recv)) => Ok((conn, stored.name, send, recv)),
             Err(_) => {
-                self.pool.lock().await.remove(host_id);
-                let (conn, stored) = self.connection(host_id).await?;
+                {
+                    let mut pool = self.pool.lock().await;
+                    if pool.get(host_id).is_some_and(|c| c.stable_id() == conn.stable_id()) {
+                        pool.remove(host_id);
+                    }
+                }
+                let (conn, stored) = self.connection_locked(host_id).await?;
                 let (send, recv) = ide_pair::open_rpc_stream(&conn)
                     .await
                     .map_err(|e| IdeError::unavailable(format!("cannot open RPC stream to {}: {e}", stored.name)))?;
@@ -337,10 +362,15 @@ impl IrohTunnel {
                         return;
                     };
                     let (mut local_r, mut local_w) = local.split();
-                    let l2r = tokio::io::copy(&mut local_r, &mut send);
-                    let r2l = tokio::io::copy(&mut recv, &mut local_w);
+                    let l2r = async {
+                        let _ = tokio::io::copy(&mut local_r, &mut send).await;
+                        let _ = send.finish();
+                    };
+                    let r2l = async {
+                        let _ = tokio::io::copy(&mut recv, &mut local_w).await;
+                        let _ = local_w.shutdown().await;
+                    };
                     let _ = tokio::join!(l2r, r2l);
-                    let _ = send.finish();
                 });
             }
         });
@@ -564,9 +594,11 @@ mod tests {
         let echo_port = echo.local_addr().unwrap().port();
         tokio::spawn(async move {
             if let Ok((mut s, _)) = echo.accept().await {
-                let mut buf = [0u8; 64];
-                if let Ok(n) = s.read(&mut buf).await {
-                    let _ = s.write_all(&buf[..n]).await;
+                // Read until client half-closes write side, then echo back and close: verifies EOF propagation.
+                let mut req = Vec::new();
+                if s.read_to_end(&mut req).await.is_ok() {
+                    let _ = s.write_all(&req).await;
+                    let _ = s.shutdown().await;
                 }
             }
         });
@@ -579,8 +611,12 @@ mod tests {
         let tunnel = IrohTunnel::listen(conn, None, "127.0.0.1", echo_port).await.unwrap();
         let mut client = tokio::net::TcpStream::connect(("127.0.0.1", tunnel.port())).await.unwrap();
         client.write_all(b"iroh-tunnel-ok").await.unwrap();
-        let mut buf = [0u8; 14];
-        client.read_exact(&mut buf).await.unwrap();
-        assert_eq!(&buf, b"iroh-tunnel-ok");
+        client.shutdown().await.unwrap();
+        let mut resp = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut resp))
+            .await
+            .expect("half-close EOF must propagate without hanging")
+            .unwrap();
+        assert_eq!(resp, b"iroh-tunnel-ok");
     }
 }

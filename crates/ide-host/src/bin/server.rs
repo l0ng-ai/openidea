@@ -564,15 +564,18 @@ fn add_daemon_commands(
             .map_err(|e| IdeError::internal(e.to_string()))?
     });
     let service_base = base.to_path_buf();
+    let service_phones = phones.clone();
     dispatcher.add("server_service_install", TrustClass::Always, move |c| {
         let base = service_base.clone();
+        let phones = service_phones.clone();
         async move {
             if ide_pair::scope_of(&c.window).is_some() {
                 return Err(denied());
             }
+            phones.enable_serve_mode();
             let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
             let home = dirs::home_dir().unwrap_or_default();
-            tokio::task::spawn_blocking(move || ide_host::server_boot::install(&exe, &base, &home))
+            tokio::task::spawn_blocking(move || ide_host::server_boot::install(&exe, &base, &home, false))
                 .await
                 .map_err(|e| IdeError::internal(e.to_string()))?
         }
@@ -619,7 +622,7 @@ fn run_service_cli(base: &std::path::Path, args: &[String]) -> i32 {
     };
     let home = dirs::home_dir().unwrap_or_default();
     let res = match args.first().map(String::as_str) {
-        Some("install") => ide_host::server_boot::install(&exe, base, &home),
+        Some("install") => ide_host::server_boot::install(&exe, base, &home, true),
         Some("uninstall") => ide_host::server_boot::uninstall(&home),
         Some("status") | None => ide_host::server_boot::status(&exe, &home),
         _ => {
@@ -839,11 +842,30 @@ async fn run_devices_cli(base: &std::path::Path, args: &[String]) -> i32 {
                             )
                             .await;
                         peer.kill();
-                        res.unwrap_or(false)
+                        match res {
+                            Ok(removed) => removed,
+                            Err(e) => {
+                                eprintln!("error: live daemon failed to revoke device {id}: {e}");
+                                return 1;
+                            }
+                        }
                     }
-                    Err(_) => false,
+                    Err(e) => {
+                        eprintln!("error: cannot communicate with running daemon to revoke device {id}: {e}");
+                        return 1;
+                    }
                 },
-                _ => ide_pair::DeviceStore::load(&devices_file).remove(id).unwrap_or(false),
+                Ok(None) => match ide_pair::DeviceStore::load(&devices_file).remove(id) {
+                    Ok(removed) => removed,
+                    Err(e) => {
+                        eprintln!("error: failed to update paired device store: {e}");
+                        return 1;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: cannot reach running openidea-server daemon to revoke device {id}: {e}");
+                    return 1;
+                }
             };
             if removed {
                 println!("Revoked device {id}.");
