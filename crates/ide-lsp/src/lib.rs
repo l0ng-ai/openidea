@@ -864,16 +864,26 @@ impl LspManager {
         self.recheck_java_workspace_members();
     }
 
-    /// Files created or removed: a workspace project's `pom.xml` may have appeared or gone.
+    /// Creations and removals can change which workspace projects have a `pom.xml`.
     pub fn java_build_files_changed<'a>(&self, paths: impl IntoIterator<Item = &'a PathBuf>) {
         let relevant = {
             let projects = self.java_workspace_projects.read();
+            let members = self.java_workspace_members.read();
             !projects.is_empty()
-                && paths.into_iter().any(|p| {
-                    p.file_name().is_some_and(|n| n == "pom.xml")
-                        && p.parent()
-                            .and_then(|d| dunce::canonicalize(d).ok())
-                            .is_some_and(|d| projects.iter().any(|m| dunce::canonicalize(m).is_ok_and(|m| m == d)))
+                && paths.into_iter().any(|path| {
+                    if projects.contains(path) || members.contains(path) {
+                        return true;
+                    }
+                    let Some(parent) =
+                        path.parent().filter(|_| path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("pom.xml")))
+                    else {
+                        return false;
+                    };
+                    // A removed directory can only match its declared or previously resolved path.
+                    projects.iter().chain(members.iter()).any(|dir| dir == parent)
+                        || dunce::canonicalize(parent).is_ok_and(|parent| {
+                            projects.iter().any(|dir| dunce::canonicalize(dir).is_ok_and(|dir| dir == parent))
+                        })
                 })
         };
         if relevant {
@@ -884,24 +894,27 @@ impl LspManager {
     /// Updates [`Self::java_workspace_members`]. java-analyzer gets its workspace folders only when
     /// it starts, so a changed set restarts it: open files attach to the servers the new set picks.
     fn recheck_java_workspace_members(&self) {
-        // Resolved, as files are matched by their resolved folder; one that doesn't exist yet isn't a member.
-        let mut members: Vec<PathBuf> = self
-            .java_workspace_projects
-            .read()
-            .iter()
-            .filter_map(|p| dunce::canonicalize(p).ok())
-            .filter(|p| p.join("pom.xml").is_file())
-            .collect();
-        members.sort();
-        members.dedup();
-        let members = if members.len() >= 2 { members } else { Vec::new() };
         let changed = {
+            let projects = self.java_workspace_projects.read();
             let mut current = self.java_workspace_members.write();
+            let mut members: Vec<_> = projects
+                .iter()
+                .filter_map(|p| dunce::canonicalize(p).ok())
+                .filter(|p| p.join("pom.xml").is_file())
+                .collect();
+            members.sort();
+            members.dedup();
+            if members.len() < 2 {
+                members.clear();
+            }
             let changed = *current != members;
             *current = members;
             changed
         };
-        if changed && let Some(me) = self.me.upgrade() {
+        if changed
+            && self.servers.lock().iter().any(|s| s.name == "java-analyzer")
+            && let Some(me) = self.me.upgrade()
+        {
             self.runtime.spawn(async move { me.restart_java_analyzer().await });
         }
     }
@@ -948,12 +961,19 @@ impl LspManager {
             return None;
         }
         let marked = dunce::canonicalize(marked).ok()?;
-        let linked = self.linked_build_roots.read();
-        if linked.len() >= 2 && linked.contains(&marked) {
-            return Some(project.to_path_buf());
+        let is_workspace_member = {
+            let members = self.java_workspace_members.read();
+            !members.is_empty()
+                && dunce::canonicalize(project).is_ok_and(|project| {
+                    members.contains(&project)
+                        && (marked == project || (marked.starts_with(&project) && marked.join("pom.xml").is_file()))
+                })
+        };
+        if is_workspace_member {
+            return Some(self.project_root.clone());
         }
-        let members = self.java_workspace_members.read();
-        members.iter().any(|m| marked.starts_with(m)).then(|| self.project_root.clone())
+        let linked = self.linked_build_roots.read();
+        (linked.len() >= 2 && linked.contains(&marked)).then(|| project.to_path_buf())
     }
 
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {

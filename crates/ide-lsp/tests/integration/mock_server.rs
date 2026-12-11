@@ -12222,6 +12222,7 @@ async fn an_attached_workspace_shares_one_java_analyzer_with_the_opened_project(
     let root = dunce::canonicalize(&h.root).unwrap();
     let files = java_projects(&[root.clone(), other.clone()], 2);
     h.mgr.set_content_roots(vec![other.clone()]);
+    h.mgr.set_linked_build_roots(vec![root.clone(), other.clone()]);
     h.mgr.set_java_workspace_projects(vec![root.clone(), other.clone()]);
     for file in &files {
         h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
@@ -12305,5 +12306,52 @@ async fn a_member_folder_created_after_opening_joins_the_shared_java_analyzer() 
     let init = state.requested("initialize").pop().unwrap();
     assert_eq!(init["rootUri"], json!(uri_of(&h.root)));
     assert_eq!(folder_uris(&init), members.iter().map(|m| json!(uri_of(m))).collect::<Vec<_>>());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_non_maven_workspace_member_keeps_its_own_java_analyzer() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
+    });
+    let outside = tempfile::tempdir().unwrap();
+    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let members = vec![outside.join("app"), outside.join("lib"), outside.join("app/nested")];
+    let files = java_projects(&members, 2);
+    h.mgr.set_content_roots(members.clone());
+    h.mgr.set_java_workspace_projects(members.clone());
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 2).await;
+    let inits = state.requested("initialize");
+    let shared = inits.iter().find(|init| init["rootUri"] == uri_of(&h.root)).unwrap();
+    assert_eq!(folder_uris(shared), [json!(uri_of(&members[0])), json!(uri_of(&members[1]))]);
+    assert!(inits.iter().any(|init| init["rootUri"] == uri_of(&members[2])));
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_member_folder_stops_sharing_its_java_analyzer() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let outside = tempfile::tempdir().unwrap();
+    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let members = vec![outside.join("app"), outside.join("lib")];
+    let files = java_projects(&members, 2);
+    h.mgr.set_content_roots(members.clone());
+    h.mgr.set_java_workspace_projects(members.clone());
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 1).await;
+    assert_eq!(folder_uris(&state.requested("initialize")[0]).len(), 2);
+
+    std::fs::remove_dir_all(&members[1]).unwrap();
+    h.mgr.java_build_files_changed(&[members[1].clone(), members[1].join("pom.xml")]);
+    eventually(|| state.requested("initialize").iter().any(|init| init["rootUri"] == uri_of(&members[0]))).await;
+    let init = state.requested("initialize").pop().unwrap();
+    assert_eq!(folder_uris(&init), [json!(uri_of(&members[0]))]);
     h.mgr.shutdown_all().await;
 }
