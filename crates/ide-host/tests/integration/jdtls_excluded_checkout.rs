@@ -90,7 +90,7 @@ async fn excluded_checkout_does_not_shadow_the_projects_own_build() {
     let at = Pos::new(3, 24);
     let deadline = Instant::now() + Duration::from_secs(420);
     let found = loop {
-        let found = ops::lsp::lsp_goto(&host, WINDOW, doc, at, GotoKind::Definition).await;
+        let found = ops::lsp::lsp_goto(&host, WINDOW, doc, at, GotoKind::Definition, Some(true)).await;
         if let Ok(locs) = &found
             && let Some(first) = locs.first()
         {
