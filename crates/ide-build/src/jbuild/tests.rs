@@ -1429,6 +1429,43 @@ fn a_generated_source_follows_its_origin_through_the_servers_processor_wrapper()
     generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
 }
 
+/// Lombok before 1.18.2 casts its environment to javac's own and otherwise generates nothing,
+/// so the server's wrapper must leave it alone (#3971).
+#[test]
+fn the_servers_processor_wrapper_leaves_lombok_unwrapped() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap());
+    write(
+        tmp.path(),
+        "processor/lombok/P.java",
+        &format!(
+            "{}@SupportedAnnotationTypes(\"*\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    if (!processingEnv.getClass().getName().endsWith(\".JavacProcessingEnvironment\")) processingEnv.getMessager().printMessage(javax.tools.Diagnostic.Kind.ERROR, \"wrapped: \" + processingEnv.getClass().getName());\n    return false;\n  }}\n}}\n",
+            PROCESSOR_IMPORTS.replace("package proc;", "package lombok;")
+        ),
+    );
+    let dir = tmp.path().join("processor-classes");
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .arg("-d")
+        .arg(&dir)
+        .arg(tmp.path().join("processor/lombok/P.java"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let pom = app_pom_with_processor(&dir).replace("proc.P", "lombok.P");
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("app/src/main/java/p/A.java", "package p;\npublic class A {}\n"),
+        (".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n"),
+    ]) else {
+        return;
+    };
+    f.steps_of_launch();
+    assert!(f.out("t.app/classes/p/A.class").is_file(), "{}", f.build_states());
+}
+
 fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
     let tmp = tempfile::tempdir().unwrap();
     if tools().is_none() {
