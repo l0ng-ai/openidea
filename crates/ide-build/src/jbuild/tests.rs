@@ -1471,3 +1471,150 @@ fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
     assert!(!f.out("t.app/classes/p/A.class").exists());
     assert!(f.out("t.app/classes/p/BImpl.class").is_file());
 }
+
+/// A POM of `t:<artifact>:<version>` with `deps` (`artifact:version`) of group `t`.
+fn standalone_pom(artifact: &str, version: &str, deps: &[&str]) -> String {
+    let deps: String = deps
+        .iter()
+        .map(|d| {
+            let (a, v) = d.split_once(':').unwrap();
+            format!("<dependency><groupId>t</groupId><artifactId>{a}</artifactId><version>{v}</version></dependency>")
+        })
+        .collect();
+    format!(
+        "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>{artifact}</artifactId>\
+         <version>{version}</version><properties><maven.compiler.release>11</maven.compiler.release>\
+         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>\
+         <dependencies>{deps}</dependencies></project>"
+    )
+}
+
+/// #9365: independent Maven projects linked side by side (no aggregator POM), each its own reactor,
+/// with a private local repository in front of the user's (`maven.repo.local.tail`, Maven 3.9).
+/// `installed` POMs are put into that repository first, built from `CORE_JAR` as their sources.
+fn workspace(projects: &[(&str, String)], installed: &[String], files: &[(&str, &str)]) -> Option<Fixture> {
+    let (home, mvn) = tools()?;
+    let user_repo = dirs::home_dir()?.join(".m2/repository");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let repo = root.join(".repo");
+    let options =
+        [format!("-Dmaven.repo.local={}", repo.display()), format!("-Dmaven.repo.local.tail={}", user_repo.display())];
+    for (i, pom) in installed.iter().enumerate() {
+        let staging = root.join(".staging").join(i.to_string());
+        write(&staging, "pom.xml", pom);
+        write(&staging, "src/main/java/c/C.java", CORE_JAR);
+        let status = std::process::Command::new(&mvn)
+            .args(["-q", "-B", "install", "-DskipTests"])
+            .args(&options)
+            .current_dir(&staging)
+            .env("JAVA_HOME", &home)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    for (dir, pom) in projects {
+        write(&root, &format!("{dir}/pom.xml"), pom);
+    }
+    for (rel, text) in files {
+        write(&root, rel, text);
+    }
+    let cache = root.join(".cache");
+    let settings = ide_core::settings::MavenSettings {
+        linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
+        ..Default::default()
+    };
+    let mut model = crate::load_linked(&root, &cache, Some(repo), &settings, &Default::default());
+    for p in &mut model.maven.as_mut().unwrap().projects {
+        p.command = mvn.to_string_lossy().into_owned();
+        p.options.extend(options.iter().cloned());
+        p.env.insert("JAVA_HOME".into(), home.to_string_lossy().into_owned());
+    }
+    Some(Fixture {
+        _tmp: tmp,
+        root,
+        cache,
+        model,
+        key: "app",
+        service: JavaBuildService::default(),
+        events: StdMutex::default(),
+    })
+}
+
+const CORE_JAR: &str = "package c;\npublic class C { public static String name() { return \"jar\"; } }\n";
+const CORE_SRC: &str = "package c;\npublic class C { public static String name() { return \"workspace\"; } }\n";
+const APP_SRC: &str =
+    "package a;\npublic class A { public static void main(String[] args) { System.out.println(c.C.name()); } }\n";
+const SOURCES: [(&str, &str); 2] = [("core/src/main/java/c/C.java", CORE_SRC), ("app/src/main/java/a/A.java", APP_SRC)];
+
+/// Runs `a.A` on `classpath` and returns what it printed.
+fn run_app(classpath: &[PathBuf]) -> String {
+    let java = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap()).join("bin/java");
+    let out = std::process::Command::new(java)
+        .arg("-cp")
+        .arg(std::env::join_paths(classpath).unwrap())
+        .arg("a.A")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn is_installed_core(entry: &Path) -> bool {
+    entry.to_string_lossy().contains(".repo")
+        && entry.file_name().is_some_and(|n| n.to_string_lossy().starts_with("core-"))
+}
+
+#[test]
+fn a_launch_runs_linked_workspace_projects_instead_of_their_installed_snapshots() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    // The SNAPSHOT is in the local repository too, built from older sources.
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let core_out = model::output_root(&f.cache, "core").join("t.core/classes");
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    // The workspace project is built (it never was) and runs from its output, not the installed jar.
+    assert!(core_out.join("c/C.class").is_file(), "{:?}", f.steps());
+    assert!(built.class_paths.contains(&core_out), "{:?}", built.class_paths);
+    assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+
+    // Unchanged: nothing compiles. A body change compiles the workspace project alone.
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+    f.write("core/src/main/java/c/C.java", &CORE_SRC.replace("workspace", "workspace 2"));
+    assert_eq!(f.steps_of_launch(), ["javac core (main, 1 file)"]);
+    assert_eq!(run_app(&f.launch(false).class_paths), "workspace 2");
+    // An API change reaches the project that uses it, across the two builds.
+    f.write("core/src/main/java/c/C.java", "package c;\npublic class C { public static void name() {} }\n");
+    let failed = f.launch(false);
+    assert!(failed.failure.as_deref().is_some_and(|e| e.contains("'void' type not allowed")), "{failed:?}");
+}
+
+#[test]
+fn a_launch_keeps_the_jar_of_another_version_than_the_workspace_project() {
+    let projects =
+        [("core", standalone_pom("core", "2.0-SNAPSHOT", &[])), ("app", standalone_pom("app", "1", &["core:1.0"]))];
+    let Some(f) = workspace(&projects, &[standalone_pom("core", "1.0", &[])], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(built.class_paths.iter().any(|p| p.ends_with("t/core/1.0/core-1.0.jar")), "{:?}", built.class_paths);
+    assert!(!model::output_root(&f.cache, "core").exists());
+    assert_eq!(run_app(&built.class_paths), "jar");
+}
+
+#[test]
+fn a_launch_builds_a_workspace_project_of_another_reactor() {
+    // `core` is a module of the `libs` aggregator; `app` stands alone beside it.
+    let libs = "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>libs</artifactId>\
+                <version>1</version><packaging>pom</packaging><modules><module>core</module></modules></project>";
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let projects = [("libs", libs.to_owned()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let mut files = vec![("libs/core/pom.xml", core.as_str())];
+    files.extend([("libs/core/src/main/java/c/C.java", CORE_SRC), ("app/src/main/java/a/A.java", APP_SRC)]);
+    let Some(f) = workspace(&projects, std::slice::from_ref(&core), &files) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let out = model::output_root(&f.cache, "libs").join("t.core/classes");
+    assert!(built.class_paths.contains(&out), "{:?}", built.class_paths);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+}

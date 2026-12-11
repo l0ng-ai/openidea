@@ -567,7 +567,8 @@ struct SetBuild<'a> {
     dir: &'a Path,
     project: &'a ProjectModel,
     test: bool,
-    outputs: &'a HashMap<PathBuf, (String, bool)>,
+    /// Output folders of the projects built here, with their compile state.
+    outputs: &'a HashMap<PathBuf, PathBuf>,
     /// Sources to compile even unchanged (Recompile).
     force: &'a BTreeSet<PathBuf>,
 }
@@ -1007,6 +1008,19 @@ impl JavaBuild<'_> {
         cancel: &CancellationToken,
         on_event: &(dyn Fn(BuildEvent) + Sync),
     ) -> IdeResult<Built> {
+        self.build_in(target, kind, cancel, on_event, &mut Vec::new())
+    }
+
+    /// [`Self::build`] from inside the builds of the reactors in `building` (their keys), which
+    /// wait for this one.
+    fn build_in(
+        &self,
+        target: Target,
+        kind: BuildKind,
+        cancel: &CancellationToken,
+        on_event: &(dyn Fn(BuildEvent) + Sync),
+        building: &mut Vec<String>,
+    ) -> IdeResult<Built> {
         let rel = |path: &Path| path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
         let (tops, title) = match target {
             Target::Project => {
@@ -1041,67 +1055,66 @@ impl JavaBuild<'_> {
         let mut messages = Vec::new();
         let mut class_path = Vec::new();
         let mut written_classes = Vec::new();
+        let mut upstream_failure = None;
         for top in tops {
             let dir = model::reactor_dir(self.cache, &top.key());
             let lock = self.service.lock(&dir);
             let _guard = lock.lock().unwrap();
-            let Some(reactor_model) = self.prepared(top, &dir, kind, cancel, &nested)? else {
+            let Some(mut reactor_model) = self.prepared(top, &dir, kind, cancel, &nested)? else {
                 // The build tool's own build reports why (a build script error, a version the
                 // extension doesn't load in).
                 return Ok(Built::Unsupported(format!("{} could not prepare the build", top.name())));
             };
-            let project_at = |path: &Path| {
-                reactor_model
-                    .projects
-                    .iter()
-                    .filter(|p| path.starts_with(&p.dir))
-                    .max_by_key(|p| p.dir.components().count())
-            };
             let mut force = BTreeSet::new();
-            let projects: Vec<(&ProjectModel, bool)> = match target {
-                Target::Launch { module, test } => {
-                    let Some(project) = reactor_model.projects.iter().find(|p| p.dir == module) else {
-                        return Ok(Built::Unsupported(format!(
-                            "the build has no Java project at {}",
-                            module.display()
-                        )));
-                    };
-                    class_path = class_paths(project, test);
-                    launch_projects(&reactor_model, project, test)
+            if let Target::File(file) = target {
+                force.insert(file.to_path_buf());
+            }
+            // Linked workspace projects of other reactors that the selection uses as installed
+            // jars are built first, and run from their outputs (#9365).
+            let wanted = match select(target, &reactor_model) {
+                Ok((projects, _)) => self.workspace_artifacts(top, &projects),
+                Err(reason) => return Ok(Built::Unsupported(reason)),
+            };
+            let mut upstream: HashMap<PathBuf, (PathBuf, PathBuf)> = HashMap::new();
+            for (jar, module, key) in wanted {
+                let Some(other) = self.reactor_of(&module) else { continue };
+                if building.contains(&other.key()) {
+                    continue;
                 }
-                Target::Module(path) => {
-                    let Some(project) = project_at(path) else {
-                        return Ok(Built::Unsupported(format!("no Java project holds {}", path.display())));
-                    };
-                    let mut all: Vec<(&ProjectModel, bool)> = Vec::new();
-                    for member in reactor_model.projects.iter().filter(|p| p.dir.starts_with(&project.dir)) {
-                        for set in launch_projects(&reactor_model, member, true) {
-                            if !all.iter().any(|(p, t)| p.dir == set.0.dir && *t == set.1) {
-                                all.push(set);
+                // Build Project builds every reactor anyway: a rebuild cleans each one once.
+                let kind = if matches!(target, Target::Project) { BuildKind::Build } else { kind };
+                building.push(top.key());
+                let built =
+                    self.build_in(Target::Launch { module: &module, test: false }, kind, cancel, &nested, building);
+                building.pop();
+                let Built::Done(outputs) = built? else { continue };
+                messages.extend(outputs.messages);
+                written_classes.extend(outputs.written_classes);
+                upstream_failure = upstream_failure.or(outputs.failure);
+                if let Some(output) = outputs.class_paths.into_iter().next() {
+                    let state = state_path_of(&model::reactor_dir(self.cache, &other.key()), &key, false, "compile");
+                    upstream.insert(jar, (output, state));
+                }
+            }
+            if !upstream.is_empty() {
+                for project in &mut reactor_model.projects {
+                    for set in [&mut project.main, &mut project.test] {
+                        for entry in set.classpath.iter_mut().chain(set.runtime_classpath.iter_mut()) {
+                            if let Some((output, _)) = upstream.get(entry) {
+                                *entry = output.clone();
                             }
                         }
                     }
-                    all
                 }
-                Target::File(file) => {
-                    let Some(project) = project_at(file) else {
-                        return Ok(Built::Unsupported(format!("no Java project holds {}", file.display())));
-                    };
-                    let test = project.test.source_roots.iter().any(|r| file.starts_with(r));
-                    force.insert(file.to_path_buf());
-                    launch_projects(&reactor_model, project, test)
-                }
-                Target::Project => {
-                    let mut all: Vec<(&ProjectModel, bool)> = Vec::new();
-                    for project in &reactor_model.projects {
-                        for set in launch_projects(&reactor_model, project, true) {
-                            if !all.iter().any(|(p, t)| p.dir == set.0.dir && *t == set.1) {
-                                all.push(set);
-                            }
-                        }
+            }
+            let projects = match select(target, &reactor_model) {
+                Ok((projects, launch)) => {
+                    if !launch.is_empty() {
+                        class_path = launch;
                     }
-                    all
+                    projects
                 }
+                Err(reason) => return Ok(Built::Unsupported(reason)),
             };
             for (project, test) in &projects {
                 if let Some(reason) = project.unsupported(*test, self.ignored_maven_compile_goals) {
@@ -1121,10 +1134,13 @@ impl JavaBuild<'_> {
                 failure.class_paths = class_path;
                 return Ok(Built::Done(failure));
             }
-            let outputs: HashMap<PathBuf, (String, bool)> = reactor_model
+            let outputs: HashMap<PathBuf, PathBuf> = reactor_model
                 .projects
                 .iter()
-                .flat_map(|p| [(p.main.output.clone(), (p.key(), false)), (p.test.output.clone(), (p.key(), true))])
+                .flat_map(|p| {
+                    [false, true].map(|test| (p.set(test).output.clone(), state_path(&dir, p, test, "compile")))
+                })
+                .chain(upstream.into_values())
                 .collect();
             let total = projects.len();
             for (i, (project, tests)) in projects.iter().enumerate() {
@@ -1150,7 +1166,42 @@ impl JavaBuild<'_> {
                 }
             }
         }
-        Ok(Built::Done(LaunchOutputs { class_paths: class_path, failure: None, messages, written_classes }))
+        Ok(Built::Done(LaunchOutputs { class_paths: class_path, failure: upstream_failure, messages, written_classes }))
+    }
+
+    /// The linked Maven projects of other reactors that `projects` use as installed jars (the
+    /// local repository's `<group>/<artifact>/<version>/<artifact>-<version>.jar`), with their
+    /// folders and keys. A jar of another version stays: the workspace project isn't that artifact.
+    fn workspace_artifacts(&self, top: Reactor, projects: &[(&ProjectModel, bool)]) -> Vec<(PathBuf, PathBuf, String)> {
+        let Some(m) = &self.model.maven else { return Vec::new() };
+        let own = top.key();
+        let mut out: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+        for (project, test) in projects {
+            let set = project.set(*test);
+            for entry in set.classpath.iter().chain(&set.runtime_classpath) {
+                if out.iter().any(|(jar, ..)| jar == entry) {
+                    continue;
+                }
+                let Some(name) = entry.file_name().and_then(|n| n.to_str()) else { continue };
+                let found = m.projects.iter().find(|p| {
+                    p.packaging != "pom"
+                        && name == format!("{}-{}.jar", p.artifact_id, p.version)
+                        && entry.parent().is_some_and(|dir| {
+                            dir.ends_with(
+                                p.group_id
+                                    .split('.')
+                                    .chain([p.artifact_id.as_str(), p.version.as_str()])
+                                    .collect::<PathBuf>(),
+                            )
+                        })
+                        && maven_reactor_dir(m, &p.dir).is_some_and(|other| other.dir != own)
+                });
+                if let Some(p) = found {
+                    out.push((entry.clone(), subdir(self.root, &p.dir), format!("{}:{}", p.group_id, p.artifact_id)));
+                }
+            }
+        }
+        out
     }
 
     /// The reactor's model, from the record when it is current, else from a prepare run.
@@ -1356,9 +1407,7 @@ impl JavaBuild<'_> {
         let upstream_states: Vec<(PathBuf, PathBuf)> = classpath
             .iter()
             .filter(|e| **e != set.output)
-            .filter_map(|e| {
-                outputs.get(e).map(|(key, entry_test)| (e.clone(), state_path_of(dir, key, *entry_test, "compile")))
-            })
+            .filter_map(|e| outputs.get(e).map(|state| (e.clone(), state.clone())))
             .collect();
         let libraries: Vec<PathBuf> =
             classpath.iter().filter(|e| **e != set.output && !outputs.contains_key(*e)).cloned().collect();
@@ -1404,6 +1453,56 @@ impl JavaBuild<'_> {
                 None => "No JDK is installed to compile the module".to_owned(),
             })
         })
+    }
+}
+
+/// Source sets of a reactor model, each a project and whether it is its tests.
+type Sets<'m> = Vec<(&'m ProjectModel, bool)>;
+
+/// The source sets `target` compiles in `model`, dependencies first, and for a launch the
+/// classpath it runs with; why the service can't build it otherwise.
+fn select<'m>(target: Target, model: &'m ReactorModel) -> Result<(Sets<'m>, Vec<PathBuf>), String> {
+    let project_at = |path: &Path| {
+        model.projects.iter().filter(|p| path.starts_with(&p.dir)).max_by_key(|p| p.dir.components().count())
+    };
+    let merge = |all: &mut Sets<'m>, sets: Sets<'m>| {
+        for set in sets {
+            if !all.iter().any(|(p, t)| p.dir == set.0.dir && *t == set.1) {
+                all.push(set);
+            }
+        }
+    };
+    match target {
+        Target::Launch { module, test } => {
+            let Some(project) = model.projects.iter().find(|p| p.dir == module) else {
+                return Err(format!("the build has no Java project at {}", module.display()));
+            };
+            Ok((launch_projects(model, project, test), class_paths(project, test)))
+        }
+        Target::Module(path) => {
+            let Some(project) = project_at(path) else {
+                return Err(format!("no Java project holds {}", path.display()));
+            };
+            let mut all = Vec::new();
+            for member in model.projects.iter().filter(|p| p.dir.starts_with(&project.dir)) {
+                merge(&mut all, launch_projects(model, member, true));
+            }
+            Ok((all, Vec::new()))
+        }
+        Target::File(file) => {
+            let Some(project) = project_at(file) else {
+                return Err(format!("no Java project holds {}", file.display()));
+            };
+            let test = project.test.source_roots.iter().any(|r| file.starts_with(r));
+            Ok((launch_projects(model, project, test), Vec::new()))
+        }
+        Target::Project => {
+            let mut all = Vec::new();
+            for project in &model.projects {
+                merge(&mut all, launch_projects(model, project, true));
+            }
+            Ok((all, Vec::new()))
+        }
     }
 }
 
