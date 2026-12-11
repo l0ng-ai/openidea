@@ -2094,7 +2094,20 @@ fn put_in_place(pkg: &Path, dest: &Path, aside: &Path, cancel: &CancellationToke
     }
     let replaced = dest.exists();
     if replaced {
-        std::fs::rename(dest, aside)?;
+        match retry_while_locked(cancel, &LOCKED_RETRIES, is_locked, || std::fs::rename(dest, aside)) {
+            Ok(()) => {}
+            Err(e) if is_locked(&e) => {
+                let name = dest.file_name().unwrap_or_default().to_string_lossy();
+                return Err(IdeError::new(
+                    ErrorKind::Io,
+                    format!(
+                        "The installed {name} is still in use by another program (another OpenIDEA window or \
+                         instance, a build daemon, or antivirus scanning it). Close it and install again. ({e})"
+                    ),
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        }
     }
     if let Err(e) = std::fs::rename(pkg, dest) {
         if replaced {
@@ -2103,6 +2116,35 @@ fn put_in_place(pkg: &Path, dest: &Path, aside: &Path, cancel: &CancellationToke
         return Err(e.into());
     }
     Ok(())
+}
+
+/// Waits between attempts to move a tool's folder that a program that just stopped (a
+/// language server, the debug bundle it loaded) still holds: Windows releases a process's
+/// files a moment after it exits, and antivirus scans hold new files briefly.
+const LOCKED_RETRIES: [std::time::Duration; 8] = [std::time::Duration::from_millis(250); 8];
+
+/// A file another process has open (Windows: access denied, sharing or lock violation).
+fn is_locked(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// `op`, tried again after each delay while it fails with an error `locked` accepts.
+fn retry_while_locked<T>(
+    cancel: &CancellationToken,
+    delays: &[std::time::Duration],
+    locked: impl Fn(&std::io::Error) -> bool,
+    mut op: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut delays = delays.iter();
+    loop {
+        match op() {
+            Err(e) if locked(&e) && !cancel.is_cancelled() => match delays.next() {
+                Some(delay) => std::thread::sleep(*delay),
+                None => return Err(e),
+            },
+            result => return result,
+        }
+    }
 }
 
 fn clear_quarantine(dir: &Path) {
