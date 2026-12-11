@@ -264,7 +264,18 @@ class CheckboxMarker extends GutterMarker {
   }
 }
 
+class InclusionSpacer extends GutterMarker {
+  constructor(readonly elementClass: string) {
+    super();
+  }
+}
+
+const emptySpacer = new InclusionSpacer("");
+const checkboxSpacer = new InclusionSpacer("cm-include-spacer");
+const spacer = (state: EditorState) => (state.field(shownField).length ? checkboxSpacer : emptySpacer);
+
 const theme = EditorView.baseTheme({
+  ".cm-include-spacer": { minWidth: "var(--h-control-small)" },
   ".cm-include-control": {
     position: "relative",
     display: "inline-grid",
@@ -333,6 +344,7 @@ export function inclusionGutter(
     class {
       timer: ReturnType<typeof setTimeout> | null = null;
       seq = 0;
+      editRevision = 0;
       live = true;
       unsubscribe: () => void;
       unsubscribeLists: () => void;
@@ -358,7 +370,10 @@ export function inclusionGutter(
         this.unsubscribeDefault = onWorkflowSettingsChange((s) => s.vcs.commit.includeChangesByDefault, redraw);
       }
       update(u: ViewUpdate) {
-        if (u.docChanged) this.schedule(250);
+        if (u.docChanged) {
+          this.editRevision++;
+          this.schedule(250);
+        }
         if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setBlocks) || e.is(refresh)))) {
           reportInclusion(this.view);
         }
@@ -369,15 +384,16 @@ export function inclusionGutter(
       }
       async run() {
         const seq = ++this.seq;
+        const editRevision = this.editRevision;
         const text = this.view.state.doc.toString();
         let hunks: LineHunk[];
         try {
           hunks = await commands.vcsDiffHunks(base, text);
         } catch {
-          if (seq !== this.seq || !this.live) return;
+          if (seq !== this.seq || editRevision !== this.editRevision || !this.live) return;
           const { state } = this.view;
           const shown = state.field(shownField);
-          if (shown.length && shown !== state.field(blocksField) && state.doc.toString() === text)
+          if (shown.length && shown !== state.field(blocksField))
             this.view.dispatch({ effects: dropShown.of(null), ...redrawCaret(state) });
           return;
         }
@@ -428,6 +444,11 @@ export function inclusionGutter(
           changed: (u) =>
             u.transactions.some((t) => t.effects.some((e) => e.is(setBlocks) || e.is(refresh) || e.is(dropShown))),
         })
-      : gutter({ class: "cm-include-gutter", markers }),
+      : gutter({
+          class: "cm-include-gutter",
+          markers,
+          initialSpacer: (view) => spacer(view.state),
+          updateSpacer: (_, update) => spacer(update.state),
+        }),
   ];
 }

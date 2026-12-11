@@ -187,6 +187,68 @@ for (const { name, from, to, long } of recheckCases) {
   });
 }
 
+test("caret redraws when a new visible hunk widens the gutter and another hunk is offscreen", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", collapse: false }));
+    const path = "/dev/acme-api/version.d.ts";
+    const lines = Array.from({ length: 500 }, (_, i) => "// line " + i);
+    const before = lines.join("\n") + "\n";
+    lines[450] = "// existing change";
+    const after = lines.join("\n") + "\n";
+    const handlers = window.__ipc.handlers;
+    handlers.vcs_file_at = () => before;
+    handlers.vcs_diff_hunks = ({ newText }) => {
+      const hunk = (start: number) => ({
+        kind: "modified",
+        start,
+        lines: 1,
+        oldStart: start,
+        oldLines: 1,
+        oldText: "// line " + start + "\n",
+      });
+      return newText === after ? [hunk(450)] : [hunk(2), hunk(450)];
+    };
+    handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+    const backendPath = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    (docBackend() as MemoryBackend).files.set(path, after);
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    const status = { path, relPath: "version.d.ts", unstaged: "modified", staged: null, renamedFrom: null };
+    useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(/* @vite-ignore */ inputPath);
+    await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+  });
+  const right = page.locator(".cm-merge-b");
+  const marker = right.locator(".cm-include-hunk");
+  const gutter = right.locator(".cm-include-gutter");
+  await expect(right.locator(".cm-content")).toBeVisible();
+  await expect(marker).toHaveCount(0);
+  await expect.poll(async () => (await gutter.boundingBox())?.width ?? 0).toBeGreaterThan(0);
+  const width = (await gutter.boundingBox())!.width;
+  await right.locator(".cm-line").nth(2).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("md");
+  await expect(marker).toBeEnabled();
+  expect((await gutter.boundingBox())!.width).toBe(width);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const content = document.querySelector(".cm-merge-b .cm-content") as HTMLElement & {
+          cmTile: { view: EditorView };
+        };
+        const view = content.cmTile.view;
+        const caret = view.dom.querySelector(".cm-cursor-primary")!.getBoundingClientRect();
+        return Math.round(Math.abs(caret.left - view.coordsAtPos(view.state.selection.main.head)!.left));
+      }),
+    )
+    .toBeLessThan(3);
+});
+
 test("a narrow diff keeps navigation, settings and the difference count visible", async ({ workbench: page }) => {
   const toolbar = await openChain(page);
   await page.setViewportSize({ width: 400, height: 600 });

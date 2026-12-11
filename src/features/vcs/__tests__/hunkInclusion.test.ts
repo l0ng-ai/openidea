@@ -90,6 +90,24 @@ it("holds the places for a newer edit when an older recheck fails", async () => 
   view.destroy();
 });
 
+it("holds the places when an older recheck of the same text fails after an edit and undo", async () => {
+  const view = await open();
+  let fail = (_: Error) => {};
+  hunks.pending = new Promise((_, reject) => (fail = reject));
+  edit(view);
+  await vi.advanceTimersByTimeAsync(250);
+  edit(view);
+  const end = view.state.doc.line(3).to;
+  view.dispatch({ changes: { from: end - 1, to: end } });
+  fail(new Error("unavailable"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect([boxes(view), places(view)]).toEqual([0, 1]);
+
+  await vi.runAllTimersAsync();
+  expect([boxes(view), places(view)]).toEqual([1, 1]);
+  view.destroy();
+});
+
 it("keeps checkboxes already rechecked when a later recheck of the same text fails", async () => {
   const view = await open();
   edit(view);
