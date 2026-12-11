@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { AgentSkillMode, AgentSkillSource, AgentSkillState } from "@/bindings";
 import { SkillsPicker } from "./SkillsPicker";
-import type { SkillsBackend } from "./skillsModel";
+import { skillMarkdownPath, type SkillsBackend } from "./skillsModel";
 
 const state = (name: string, source: AgentSkillSource, mode: AgentSkillMode): AgentSkillState => ({
   skill: {
@@ -29,10 +29,12 @@ function Harness({
   provider = "copilot",
   backend,
   skills = SKILLS,
+  onOpenFile,
 }: {
   provider?: string;
   backend?: SkillsBackend;
   skills?: AgentSkillState[];
+  onOpenFile?: (path: string) => void;
 }) {
   const [overrides, setOverrides] = useState<Record<string, AgentSkillMode>>({});
   return (
@@ -41,6 +43,7 @@ function Harness({
       overrides={overrides}
       onChange={setOverrides}
       backend={backend}
+      onOpenFile={onOpenFile}
       testData={{ skills }}
     />
   );
@@ -107,7 +110,63 @@ describe("SkillsPicker", () => {
 
     // Untrusted workspace skill stays locked and cannot be turned on via session override.
     expect(screen.queryByRole("switch", { name: "Enable repo-script for this session" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open repo-script SKILL.md" })).not.toBeInTheDocument();
     expect(screen.getByText("Untrusted workspace")).toBeInTheDocument();
+  });
+
+  it("opens SKILL.md from a row and closes the popup", async () => {
+    const opened: string[] = [];
+    const skills: AgentSkillState[] = [
+      ...SKILLS,
+      {
+        skill: {
+          name: "win-skill",
+          description: "Windows skill",
+          path: "C:/Users/dev/.agents/skills/win-skill/",
+          source: "user",
+          valid: true,
+          warnings: [],
+        },
+        mode: "auto",
+        origin: "none",
+      },
+      {
+        skill: {
+          name: "pathless",
+          description: "Missing path",
+          path: "   ",
+          source: "user",
+          valid: false,
+          warnings: [],
+        },
+        mode: "auto",
+        origin: "none",
+      },
+    ];
+    render(<Harness skills={skills} onOpenFile={(p) => opened.push(p)} />);
+
+    const trigger = screen.getByRole("button", { name: "Skills" });
+    fireEvent.click(trigger);
+
+    const openTdd = await screen.findByRole("button", { name: "Open tdd SKILL.md" });
+    expect(openTdd).toHaveTextContent("Open");
+    expect(openTdd).toHaveAttribute("title", "Open /skills/tdd/SKILL.md");
+    expect(screen.queryByRole("button", { name: "Open pathless SKILL.md" })).not.toBeInTheDocument();
+
+    fireEvent.click(openTdd);
+    expect(opened).toEqual(["/skills/tdd/SKILL.md"]);
+    await waitFor(() => expect(screen.queryByText("Session Skills")).not.toBeInTheDocument());
+
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("button", { name: "Open win-skill SKILL.md" }));
+    expect(opened).toEqual(["/skills/tdd/SKILL.md", "C:/Users/dev/.agents/skills/win-skill/SKILL.md"]);
+  });
+
+  it("joins SKILL.md to the discovered directory without altering its name", () => {
+    expect(skillMarkdownPath("/skills/tdd/")).toBe("/skills/tdd/SKILL.md");
+    expect(skillMarkdownPath("/skills/tdd/SKILL.md")).toBe("/skills/tdd/SKILL.md/SKILL.md");
+    expect(skillMarkdownPath("/skills/tdd ")).toBe("/skills/tdd /SKILL.md");
+    expect(skillMarkdownPath("   ")).toBe("");
   });
 
   it("brings a session-off skill back with its toggle", async () => {
