@@ -39,7 +39,6 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   mcpServers: {},
   mcpRegistryUrl: "",
   defaultAgent: "",
-  swarm: { machines: {}, memberModels: {} },
   skills: {},
   memory: {
     providers: {},
