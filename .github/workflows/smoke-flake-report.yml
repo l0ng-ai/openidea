@@ -24,4 +24,5 @@ jobs:
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           DAYS: ${{ inputs.days }}
+        shell: bash
         run: node scripts/ci/smoke-flakes.mjs --days "$DAYS" | tee -a "$GITHUB_STEP_SUMMARY"
