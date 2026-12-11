@@ -13,9 +13,14 @@
   </dependency>
   <!-- Win32 calls in dependencies (gitoxide's ownership check of a submodule's
        `<worktree>/../../.git/modules/…` path) accept paths past MAX_PATH when
-       the system enables long paths. -->
+       the system enables long paths.
+       Per-monitor DPI awareness (v2, v1 before Windows 10 1703) is declared here as well as
+       set at run time by tao: the run-time call fails once anything made a DPI-related call
+       first, leaving the process DPI-unaware (#9298: a blank window at 175% scaling). -->
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
       <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
     </windowsSettings>
   </application>
