@@ -39,8 +39,8 @@ use ide_core::{CancellationToken, IdeError, IdeResult, Pos, Range, Severity};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, TryLockError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn subdir(root: &Path, rel: &str) -> PathBuf {
     root.join(rel).components().collect()
@@ -56,7 +56,7 @@ fn maven_project_selection<'a>(projects: impl Iterator<Item = &'a ProjectModel>)
     selection.join(",")
 }
 
-/// The resident part of the build: javac servers and one lock per reactor.
+/// The resident part of the build: javac servers and workspace and reactor build locks.
 #[derive(Default)]
 pub struct JavaBuildService {
     pub servers: JavacPool,
@@ -994,10 +994,20 @@ impl JavaBuild<'_> {
     /// build): the outputs of the last build, `None` when the module was never built here.
     pub fn recorded_launch(&self, module: &Path, test: bool) -> Option<Vec<PathBuf>> {
         let top = self.reactor_of(module)?;
-        let record = model::load_record(&model::reactor_dir(self.cache, &top.key()))?;
+        let dir = model::reactor_dir(self.cache, &top.key());
+        let record = model::load_record(&dir)?;
         let project = record.model.projects.iter().find(|p| p.dir == module)?;
         let paths = class_paths(project, test);
-        paths.first().is_some_and(|p| p.exists()).then_some(paths)
+        if !paths.first().is_some_and(|p| p.exists()) {
+            return None;
+        }
+        if let Ok(bytes) = std::fs::read(state_path(&dir, project, test, "launch"))
+            && let Ok((original, resolved)) = serde_json::from_slice::<(Vec<PathBuf>, Vec<PathBuf>)>(&bytes)
+            && original == paths
+        {
+            return Some(resolved);
+        }
+        Some(paths)
     }
 
     /// Builds `target`. A launch gets the classpath to run with; the others an empty one.
@@ -1008,6 +1018,33 @@ impl JavaBuild<'_> {
         cancel: &CancellationToken,
         on_event: &(dyn Fn(BuildEvent) + Sync),
     ) -> IdeResult<Built> {
+        // Recursive builds can take reactor locks in either order. Enter a linked workspace
+        // once at the outer build so concurrent launches cannot hold opposing reactor locks.
+        let workspace = self
+            .model
+            .maven
+            .as_ref()
+            .filter(|m| {
+                let mut reactors = m.projects.iter().filter(|p| !p.aggregated);
+                reactors.next().is_some() && (reactors.next().is_some() || !self.model.gradle.is_empty())
+            })
+            .map(|_| self.service.lock(self.cache));
+        let _workspace = if let Some(workspace) = &workspace {
+            Some(loop {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                match workspace.try_lock() {
+                    Ok(guard) => break guard,
+                    Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+                    Err(TryLockError::Poisoned(_)) => {
+                        return Err(IdeError::internal("Java workspace build lock was poisoned"));
+                    }
+                }
+            })
+        } else {
+            None
+        };
         self.build_in(target, kind, cancel, on_event, &mut Vec::new())
     }
 
@@ -1071,8 +1108,8 @@ impl JavaBuild<'_> {
             }
             // Linked workspace projects of other reactors that the selection uses as installed
             // jars are built first, and run from their outputs (#9365).
-            let wanted = match select(target, &reactor_model) {
-                Ok((projects, _)) => self.workspace_artifacts(top, &projects),
+            let (wanted, original_classpath) = match select(target, &reactor_model) {
+                Ok((projects, launch)) => (self.workspace_artifacts(top, &projects), launch),
                 Err(reason) => return Ok(Built::Unsupported(reason)),
             };
             let mut upstream: HashMap<PathBuf, (PathBuf, PathBuf)> = HashMap::new();
@@ -1178,6 +1215,17 @@ impl JavaBuild<'_> {
                         messages,
                         written_classes,
                     }));
+                }
+            }
+            if upstream_failure.is_none()
+                && let Target::Launch { module, test } = target
+                && let Some(project) = reactor_model.projects.iter().find(|p| p.dir == module)
+            {
+                let path = state_path(&dir, project, test, "launch");
+                if original_classpath != class_path {
+                    model::write_json(&path, &(original_classpath, &class_path))?;
+                } else if path.is_file() {
+                    std::fs::remove_file(path)?;
                 }
             }
         }

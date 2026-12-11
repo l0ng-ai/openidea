@@ -335,8 +335,17 @@ impl Fixture {
     }
 
     fn try_build(&self, target: Target, ignored_maven_compile_goals: &[String]) -> IdeResult<Built> {
-        let jdk = |_: Option<u32>| None;
-        let build = JavaBuild {
+        let on_event = |e: BuildEvent| self.events.lock().unwrap().push(e);
+        self.java_build(ignored_maven_compile_goals).build(
+            target,
+            BuildKind::Build,
+            &CancellationToken::new(),
+            &on_event,
+        )
+    }
+
+    fn java_build<'a>(&'a self, ignored_maven_compile_goals: &'a [String]) -> JavaBuild<'a> {
+        JavaBuild {
             root: &self.root,
             model: &self.model,
             cache: &self.cache,
@@ -345,10 +354,8 @@ impl Fixture {
             local_repo: None,
             ignored_maven_compile_goals,
             service: &self.service,
-            jdk: &jdk,
-        };
-        let on_event = |e: BuildEvent| self.events.lock().unwrap().push(e);
-        build.build(target, BuildKind::Build, &CancellationToken::new(), &on_event)
+            jdk: &|_| None,
+        }
     }
 
     /// The steps of the launch builds since the last call.
@@ -1582,6 +1589,7 @@ fn a_launch_runs_linked_workspace_projects_instead_of_their_installed_snapshots(
     assert!(built.class_paths.contains(&core_out), "{:?}", built.class_paths);
     assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
     assert_eq!(run_app(&built.class_paths), "workspace");
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
 
     // Unchanged: nothing compiles. A body change compiles the workspace project alone.
     assert_eq!(f.steps_of_launch(), Vec::<String>::new());
@@ -1645,4 +1653,49 @@ fn a_launch_says_why_a_workspace_project_depending_on_it_keeps_its_jar() {
         built.messages
     );
     assert_eq!(run_app(&built.class_paths), "workspace");
+}
+
+#[test]
+fn concurrent_launches_of_mutually_dependent_reactors_do_not_deadlock() {
+    use std::sync::{Condvar, mpsc};
+    use std::time::Duration;
+
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &["app:1"]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let Some(f) = workspace(&projects, &[standalone_pom("app", "1", &[]), core], &SOURCES) else { return };
+    let fixture = Arc::new(f);
+    let preparing = Arc::new((Mutex::new(0), Condvar::new()));
+    let (send, receive) = mpsc::channel();
+    let mut launches = Vec::new();
+    for module in ["app", "core"] {
+        let (fixture, preparing, send) = (fixture.clone(), preparing.clone(), send.clone());
+        launches.push(std::thread::spawn(move || {
+            let first_prepare = std::sync::atomic::AtomicBool::new(true);
+            let on_event = |event| {
+                if matches!(event, BuildEvent::Progress { ref message, .. } if message.starts_with("Generating sources"))
+                    && first_prepare.swap(false, std::sync::atomic::Ordering::Relaxed)
+                {
+                    let (count, ready) = &*preparing;
+                    let mut count = count.lock().unwrap();
+                    *count += 1;
+                    ready.notify_all();
+                    // With per-reactor locks only, both launches already hold their first lock.
+                    drop(ready.wait_timeout_while(count, Duration::from_secs(3), |n| *n < 2).unwrap());
+                }
+            };
+            let module = fixture.root.join(module);
+            let result = fixture.java_build(&[]).build_launch(
+                &module, false, BuildKind::Build, &CancellationToken::new(), &on_event,
+            );
+            send.send(result).unwrap();
+        }));
+    }
+    for _ in 0..launches.len() {
+        let result = receive.recv_timeout(Duration::from_secs(25)).expect("linked reactor launches deadlocked");
+        let Built::Done(outputs) = result.unwrap() else { panic!("expected the IDE build to handle the reactor") };
+        assert!(outputs.failure.is_none(), "{:?}", outputs.messages);
+    }
+    for launch in launches {
+        launch.join().unwrap();
+    }
 }
