@@ -26,7 +26,7 @@ use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use models::{ALLOW_ALL, CONTEXT_TIER, EFFORT, MODE, MODEL, Mode, ModelEntry, Settings, UserDefaults};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -169,6 +169,11 @@ pub(crate) fn is_transient_timeout_or_network_text(text: &str) -> bool {
         || ["timed out", "timeout", "the agent did not answer"].iter().any(|k| lower.contains(k))
 }
 
+fn is_rate_limit_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["usage limit", "rate limit", "rate_limit", "quota", "too many requests", "429"].iter().any(|k| lower.contains(k))
+}
+
 /// Classifies an RPC error from Copilot headless setup into an `AcpFallback` policy.
 pub(crate) fn fallback_for_rpc_error(err: &RpcError, after_handshake: bool) -> AcpFallback {
     match err {
@@ -184,6 +189,7 @@ pub(crate) fn fallback_for_rpc_error(err: &RpcError, after_handshake: bool) -> A
             if crate::acp::auth_required(*code, message)
                 || crate::is_transient_network_error(err)
                 || crate::usage_limit(err).is_some()
+                || is_rate_limit_text(&details)
                 || is_transient_timeout_or_network_text(&details)
             {
                 AcpFallback::None
@@ -497,7 +503,7 @@ pub(super) fn attach_with_context(
         catalog: Mutex::new(None),
         catalog_fetch: tokio::sync::Mutex::new(()),
         config_mu: tokio::sync::Mutex::new(()),
-        refreshing: AtomicBool::new(false),
+        refresh_queue: Mutex::new(RefreshQueue::default()),
     });
     let copilot = connect_copilot(Arc::new(CopilotEvents(Arc::downgrade(&shim))))?;
     let _ = shim.copilot.set(copilot.clone());
@@ -586,6 +592,12 @@ struct CatalogSlot {
     stale: bool,
 }
 
+#[derive(Default)]
+struct RefreshQueue {
+    active: bool,
+    sessions: HashSet<String>,
+}
+
 struct CopilotShim {
     me: Weak<CopilotShim>,
     runtime: tokio::runtime::Handle,
@@ -598,7 +610,7 @@ struct CopilotShim {
     catalog: Mutex<Option<CatalogSlot>>,
     catalog_fetch: tokio::sync::Mutex<()>,
     config_mu: tokio::sync::Mutex<()>,
-    refreshing: AtomicBool,
+    refresh_queue: Mutex<RefreshQueue>,
 }
 
 #[derive(Default)]
@@ -725,7 +737,9 @@ fn from_copilot(e: RpcError) -> ResponseError {
             let is_auth = !protocol && crate::acp::auth_required(code, &message);
             let code = if is_auth { AUTH_REQUIRED } else { code };
             let details = crate::with_details(message.clone(), data.as_ref());
-            let transient = !protocol && !is_auth && (transient_net || is_transient_timeout_or_network_text(&details));
+            let transient = !protocol
+                && !is_auth
+                && (transient_net || is_transient_timeout_or_network_text(&details) || is_rate_limit_text(&details));
             ResponseError { code, message, data, transient }
         }
         RpcError::Timeout => ResponseError {
@@ -988,6 +1002,7 @@ impl CopilotShim {
     async fn resume_session(self: &Arc<Self>, params: &Value, session_id: &str) -> Result<Value, ResponseError> {
         let cwd = str_param(params, "cwd")?;
         let (catalog, mut needs_refresh) = self.models_for_resume().await?;
+        // Local stdio read of `~/.copilot/config.json` (no network call); falls back to CLI flags/defaults.
         let defaults = fetch_user_defaults(self.copilot(), &self.args).await;
         let mut settings = Settings::new(&catalog, &defaults);
 
@@ -1034,56 +1049,84 @@ impl CopilotShim {
     }
 
     fn refresh_catalog_in_background(self: &Arc<Self>, session_id: &str) {
-        if self.refreshing.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return;
+        {
+            let mut q = self.refresh_queue.lock();
+            q.sessions.insert(session_id.to_owned());
+            if q.active {
+                return;
+            }
+            q.active = true;
         }
         let shim = self.clone();
-        let sid = session_id.to_owned();
         self.runtime.spawn(async move {
-            struct ClearRefreshing<'a>(&'a AtomicBool);
-            impl Drop for ClearRefreshing<'_> {
+            struct ClearRefreshActive<'a> {
+                queue: &'a Mutex<RefreshQueue>,
+                disarmed: bool,
+            }
+            impl Drop for ClearRefreshActive<'_> {
                 fn drop(&mut self) {
-                    self.0.store(false, Ordering::Release);
+                    if !self.disarmed {
+                        let mut q = self.queue.lock();
+                        q.active = false;
+                        q.sessions.clear();
+                    }
                 }
             }
-            let _guard = ClearRefreshing(&shim.refreshing);
+            let mut guard = ClearRefreshActive { queue: &shim.refresh_queue, disarmed: false };
             let Ok(fresh) = shim.refresh_catalog().await else {
                 return;
             };
-            // Serialize commit + notification with `set_config` so an in-flight user config
-            // edit can neither be reverted by our `config_option_update` nor clobber our
-            // refreshed model/effort/tier settings.
-            let _cfg = shim.config_mu.lock().await;
-            let unedited = {
-                let st = shim.state.lock();
-                match st.sessions.get(&sid) {
-                    Some(entry) => entry.config_seq == 0,
-                    None => return,
-                }
-            };
-            let current = if unedited {
-                shim.call("session.model.getCurrent", json!({ "sessionId": sid })).await.ok()
-            } else {
-                None
-            };
-            let update = {
-                let mut st = shim.state.lock();
-                st.sessions.get_mut(&sid).map(|entry| {
-                    if entry.config_seq == 0
-                        && let Some(current) = current.as_ref()
-                    {
-                        let model_id = current.get("modelId").or_else(|| current.get("model")).and_then(Value::as_str);
-                        let effort = current.get("reasoningEffort").and_then(Value::as_str);
-                        let tier = current.get("contextTier").and_then(Value::as_str);
-                        let _ = entry.settings.adopt_resumed(&fresh, model_id, effort, tier);
-                    } else {
-                        entry.settings.fit_to_model(&fresh);
+            loop {
+                let pending: Vec<String> = {
+                    let mut q = shim.refresh_queue.lock();
+                    if q.sessions.is_empty() {
+                        q.active = false;
+                        guard.disarmed = true;
+                        return;
                     }
-                    models::config_options(&fresh, &entry.settings)
-                })
-            };
-            if let Some(options) = update {
-                shim.send_update(&sid, json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
+                    q.sessions.drain().collect()
+                };
+                for sid in pending {
+                    let unedited = {
+                        let st = shim.state.lock();
+                        match st.sessions.get(&sid) {
+                            Some(entry) => entry.config_seq == 0,
+                            None => continue,
+                        }
+                    };
+                    // Run `session.model.getCurrent` outside `config_mu` so user config edits
+                    // never block on this peer RPC; re-check `config_seq == 0` under `config_mu`
+                    // before committing and notifying.
+                    let current = if unedited {
+                        shim.call("session.model.getCurrent", json!({ "sessionId": sid })).await.ok()
+                    } else {
+                        None
+                    };
+                    let _cfg = shim.config_mu.lock().await;
+                    let update = {
+                        let mut st = shim.state.lock();
+                        st.sessions.get_mut(&sid).map(|entry| {
+                            if entry.config_seq == 0
+                                && let Some(current) = current.as_ref()
+                            {
+                                let model_id =
+                                    current.get("modelId").or_else(|| current.get("model")).and_then(Value::as_str);
+                                let effort = current.get("reasoningEffort").and_then(Value::as_str);
+                                let tier = current.get("contextTier").and_then(Value::as_str);
+                                let _ = entry.settings.adopt_resumed(&fresh, model_id, effort, tier);
+                            } else {
+                                entry.settings.fit_to_model(&fresh);
+                            }
+                            models::config_options(&fresh, &entry.settings)
+                        })
+                    };
+                    if let Some(options) = update {
+                        shim.send_update(
+                            &sid,
+                            json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+                        );
+                    }
+                }
             }
         });
     }
@@ -1244,7 +1287,7 @@ impl CopilotShim {
             let mut st = self.state.lock();
             if let Some(entry) = st.sessions.get_mut(session_id) {
                 entry.settings = next_settings;
-                entry.config_seq = entry.config_seq.wrapping_add(1);
+                entry.config_seq = entry.config_seq.saturating_add(1);
                 if matches!(option, MODEL | CONTEXT_TIER)
                     && let (Some(used), Some(size)) = (last_used, new_limit.filter(|&s| s > 0))
                 {

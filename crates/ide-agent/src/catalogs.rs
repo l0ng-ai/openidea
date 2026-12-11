@@ -245,7 +245,7 @@ impl AgentCatalogs {
         }
         let cache = shared.known.lock();
         let saved = cache.get(&spec.id)?.catalogs.get(&shared.root_key())?;
-        (saved.schema >= CATALOG_SCHEMA && saved.fingerprint == context.fingerprint()).then(|| saved.catalog.clone())
+        (saved.schema == CATALOG_SCHEMA && saved.fingerprint == context.fingerprint()).then(|| saved.catalog.clone())
     }
 
     /// The entry a chat may switch to: exactly what the picker offers from the cached catalog,
@@ -822,7 +822,9 @@ async fn discover(
                     if fallback.is_ok() && err.acp_fallback == native::copilot::AcpFallback::Sticky {
                         shared.mark_copilot_acp_fallback(&spec);
                     }
-                    fallback
+                    fallback.map_err(|acp_err| {
+                        format!("{} (fallback to `copilot --acp` also failed: {acp_err})", err.message)
+                    })
                 }
                 Err(err) => Err(err.message),
             }

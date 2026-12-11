@@ -8978,7 +8978,7 @@ pub(crate) fn usage_limit(e: &RpcError) -> Option<Option<f64>> {
     if let Some(limit) = data.as_ref().and_then(|d| d.pointer("/openidea/usageLimit")) {
         return Some(limit.get("resetsAtMs").and_then(Value::as_f64));
     }
-    let m = with_details(message.clone(), data.as_ref()).to_lowercase();
+    let m = message.to_lowercase();
     ["usage limit", "rate limit", "rate_limit", "quota", "too many requests", "429"]
         .iter()
         .any(|k| m.contains(k))

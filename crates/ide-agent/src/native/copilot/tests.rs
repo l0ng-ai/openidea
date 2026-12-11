@@ -226,7 +226,7 @@ fn parses_tiered_context_windows_pricing_and_uses_copilots_own_defaults() {
     assert_eq!(gemini.default_effort(None), Some("medium"));
     assert_eq!(gemini.default_context_tier(None), Some("default"));
     assert_eq!(
-        gemini.context_tiers.iter().map(|t| (t.id, t.label.as_str(), t.tokens)).collect::<Vec<_>>(),
+        gemini.context_tiers.iter().map(|t| (t.id.as_str(), t.label.as_str(), t.tokens)).collect::<Vec<_>>(),
         [("default", "200K", 200_000), ("long_context", "1M", 1_000_000)]
     );
     let pricing = gemini.pricing.as_ref().unwrap();
@@ -401,7 +401,7 @@ fn parses_headless_sdk_models_list_flat_token_prices_and_single_tier_models() {
     let catalog = models::parse_catalog(&sdk_list, Some(&units));
     let carbon = catalog.iter().find(|m| m.id == "gemini-4-carbon").unwrap();
     assert_eq!(
-        carbon.context_tiers.iter().map(|t| (t.id, t.label.as_str())).collect::<Vec<_>>(),
+        carbon.context_tiers.iter().map(|t| (t.id.as_str(), t.label.as_str())).collect::<Vec<_>>(),
         [("default", "200K"), ("long_context", "1M")]
     );
     let cp = carbon.pricing.as_ref().unwrap();
@@ -410,7 +410,7 @@ fn parses_headless_sdk_models_list_flat_token_prices_and_single_tier_models() {
 
     let sol = catalog.iter().find(|m| m.id == "gpt-6-sol").unwrap();
     assert_eq!(
-        sol.context_tiers.iter().map(|t| (t.id, t.label.as_str())).collect::<Vec<_>>(),
+        sol.context_tiers.iter().map(|t| (t.id.as_str(), t.label.as_str())).collect::<Vec<_>>(),
         [("default", "272K"), ("long_context", "1M")]
     );
 
@@ -1357,6 +1357,13 @@ fn fallback_for_rpc_error_treats_rate_limits_and_data_timeouts_as_transient() {
     };
     assert_eq!(super::fallback_for_rpc_error(&rate_limit, true), super::AcpFallback::None);
 
+    let data_rate_limit = ide_jsonrpc::RpcError::Server {
+        code: codes::INTERNAL_ERROR,
+        message: "Internal error".into(),
+        data: Some(json!({ "details": "upstream rate limit exceeded (429)" })),
+    };
+    assert_eq!(super::fallback_for_rpc_error(&data_rate_limit, true), super::AcpFallback::None);
+
     let data_timeout = ide_jsonrpc::RpcError::Server {
         code: codes::INTERNAL_ERROR,
         message: "Internal error".into(),
@@ -1367,6 +1374,162 @@ fn fallback_for_rpc_error_treats_rate_limits_and_data_timeouts_as_transient() {
     let proto =
         ide_jsonrpc::RpcError::Server { code: codes::METHOD_NOT_FOUND, message: "Method not found".into(), data: None };
     assert_eq!(super::fallback_for_rpc_error(&proto, true), super::AcpFallback::Sticky);
+}
+
+#[test]
+fn parse_token_label_and_custom_context_tiers_roundtrip() {
+    assert_eq!(models::parse_token_label("200K"), Some(200_000));
+    assert_eq!(models::parse_token_label("1M"), Some(1_000_000));
+    assert_eq!(models::parse_token_label("1.5M tokens"), Some(1_500_000));
+    assert_eq!(models::parse_token_label("128k ctx"), Some(128_000));
+    assert_eq!(models::parse_token_label("1,000,000"), Some(1_000_000));
+    assert_eq!(models::parse_token_label("custom"), None);
+
+    let saved = crate::catalogs::CatalogData {
+        config: config::options_of(&json!({
+            "configOptions": [{
+                "id": MODEL,
+                "name": "Model",
+                "category": MODEL,
+                "currentValue": "custom-m",
+                "options": [{ "value": "custom-m", "name": "Custom Model" }]
+            }]
+        })),
+        thought_levels: [(
+            "custom-m".into(),
+            config::options_of(&json!({
+                "configOptions": [{
+                    "id": CONTEXT_TIER,
+                    "name": "Context Size",
+                    "category": CONTEXT_TIER,
+                    "currentValue": "default",
+                    "options": [
+                        { "value": "default", "name": "200K", "description": "Standard tier" },
+                        { "value": "extended", "name": "Extended", "description": "Future custom tier" }
+                    ]
+                }]
+            })),
+        )]
+        .into_iter()
+        .collect(),
+        refreshed_at_ms: None,
+    };
+    let restored = models::entries_from_catalog_data(&saved);
+    let m = restored.iter().find(|e| e.id == "custom-m").unwrap();
+    assert_eq!(m.context_tiers.len(), 2);
+    assert_eq!(m.context_tiers[0].description, "Standard tier");
+    assert_eq!(m.context_tiers[1].id, "extended");
+    assert_eq!(m.context_tiers[1].tokens, 0);
+    assert_eq!(m.context_tiers[1].description, "Future custom tier");
+    assert_eq!(m.context_tokens(Some("extended")), Some(200_000));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_session_background_refresh_updates_all_concurrently_resumed_sessions() {
+    struct CollectSessionUpdates(Mutex<Vec<(String, Value)>>);
+
+    impl Handler for CollectSessionUpdates {
+        fn on_notification(&self, method: &str, params: Value) {
+            if method == "session/update"
+                && let Some(sid) = params["sessionId"].as_str()
+            {
+                self.0.lock().push((sid.to_owned(), params["update"].clone()));
+            }
+        }
+
+        fn on_request(&self, method: &str, _params: Value) -> Result<Value, (i64, String)> {
+            Err((codes::METHOD_NOT_FOUND, format!("unexpected {method}")))
+        }
+    }
+
+    struct DelayedServer {
+        models_calls: Mutex<usize>,
+    }
+
+    impl Handler for DelayedServer {
+        fn on_notification(&self, _: &str, _: Value) {}
+
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            match method {
+                "connect" => Ok(json!({ "version": "1.0.124" })),
+                "models.list" => {
+                    *self.models_calls.lock() += 1;
+                    std::thread::sleep(Duration::from_millis(80));
+                    Ok(sample_models_list())
+                }
+                "models.listTokenPriceUnits" => Ok(sample_price_units()),
+                "user.settings.get" => Ok(json!({ "settings": {} })),
+                "commands.list" => Ok(json!({ "commands": [] })),
+                "skills.discover" => Ok(json!({ "skills": [] })),
+                "session.resume" => Ok(json!({ "sessionId": params["sessionId"] })),
+                "session.model.getCurrent" => Ok(json!({
+                    "modelId": "gpt-5.6-sol",
+                    "reasoningEffort": "high",
+                    "contextTier": "long_context",
+                })),
+                "session.getMessages" => Ok(json!({ "events": [] })),
+                "session.usage.getMetrics" => Ok(json!({})),
+                _ => Err((codes::METHOD_NOT_FOUND, format!("unexpected {method}"))),
+            }
+        }
+    }
+
+    let cache = Arc::new(super::CatalogCache::default());
+    let key = "test-cache-multi-session-refresh-key".to_owned();
+    let stale_only = models::parse_catalog(
+        &json!({
+            "models": [{
+                "id": "gemini-4-carbon",
+                "name": "Gemini 4 Carbon",
+                "supportedReasoningEfforts": ["low", "medium", "high"],
+                "defaultReasoningEffort": "medium"
+            }]
+        }),
+        None,
+    );
+    cache.insert_stale(key.clone(), Arc::new(stale_only));
+
+    let server = Arc::new(DelayedServer { models_calls: Mutex::new(0) });
+    let updates = Arc::new(CollectSessionUpdates(Mutex::new(Vec::new())));
+    let srv_peer_slot = Arc::new(Mutex::new(None));
+    let srv_peer_slot_c = srv_peer_slot.clone();
+    let srv_clone = server.clone();
+    let client =
+        super::attach_with_context(updates.clone(), Vec::new(), Some(key.clone()), cache.clone(), move |events| {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            let (ar, aw) = tokio::io::split(a);
+            let (br, bw) = tokio::io::split(b);
+            *srv_peer_slot_c.lock() = Some(Peer::connect_framed(br, bw, srv_clone, Framing::ContentLength));
+            Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+        })
+        .unwrap();
+
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let _: Value = client
+        .request("session/load", json!({ "sessionId": "cop-stale-a", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    let _: Value = client
+        .request("session/load", json!({ "sessionId": "cop-stale-b", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+
+    let mut seen_a = false;
+    let mut seen_b = false;
+    for _ in 0..100 {
+        {
+            let list = updates.0.lock();
+            seen_a = list.iter().any(|(sid, u)| sid == "cop-stale-a" && u["sessionUpdate"] == "config_option_update");
+            seen_b = list.iter().any(|(sid, u)| sid == "cop-stale-b" && u["sessionUpdate"] == "config_option_update");
+        }
+        if seen_a && seen_b {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(seen_a, "first resumed session must receive config_option_update");
+    assert!(seen_b, "second resumed session queued during refresh must also receive config_option_update");
+    assert_eq!(*server.models_calls.lock(), 1, "both sessions must share a single background models.list call");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
