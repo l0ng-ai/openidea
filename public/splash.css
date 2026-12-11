@@ -90,8 +90,8 @@ body,
     transform: scaleX(0.92);
   }
 }
-/* The fill stays: it grows in place, which reduced motion allows. */
-@media (prefers-reduced-motion: reduce) {
+/* Keep the splash opaque as the phone mounts its first screen underneath. */
+@media (pointer: coarse), (prefers-reduced-motion: reduce) {
   .splash {
     animation: none;
   }
