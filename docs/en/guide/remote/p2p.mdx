@@ -39,7 +39,9 @@ You can set up a P2P host through either of two paths:
   </Step>
   <Step title="Optional: opt into idle standby on host boot">
     To keep the host reachable after reboots without keeping projects loaded in RAM, click **`SSH: <host>` → Remote
-    Development Settings…** and click **Install Boot Service** under **Start backend on host boot**.
+    Development Settings…** and click **Install Boot Service** under **Start backend on host boot**. On Linux with
+    `loginctl enable-linger`, the service starts before login; on macOS, the per-user LaunchAgent starts automatically
+    after you log in.
 
     <Frame caption="Settings › Tools › Remote Development: opt-in boot service and P2P pairing">
       <img
@@ -77,6 +79,20 @@ You can set up a P2P host through either of two paths:
 Use this path when SSH is not exposed from the host (for example, a workstation behind home NAT or a cloud container).
 
 <Steps>
+  <Step title="Install openidea-server on the remote host">
+    Download the `openidea-server-<os>-<arch>.gz` release asset matching your OpenIDEA Desktop version from
+    [GitHub releases](https://github.com/l0ng-ai/openidea/releases) (or build from source per
+    [openidea-server](/en/guide/remote/server#build-from-source)), unpack it, make it executable, and put it on your
+    `PATH` (or invoke it by full path):
+
+    ```bash
+    gunzip openidea-server-<os>-<arch>.gz
+    chmod 755 openidea-server-<os>-<arch>
+    mkdir -p ~/.local/bin
+    mv openidea-server-<os>-<arch> ~/.local/bin/openidea-server
+    ```
+
+  </Step>
   <Step title="Start the idle standby service on the remote host">
     Install the per-user boot service so `openidea-server --serve` runs in lightweight standby (zero projects or
     language servers loaded until a client connects):
@@ -86,9 +102,10 @@ Use this path when SSH is not exposed from the host (for example, a workstation 
     ```
 
     - **Linux (`systemd --user`):** On headless machines, also run `sudo loginctl enable-linger $USER` so the user
-      service starts automatically on boot before SSH login.
+      service starts automatically on boot before login.
     - **macOS (`launchd`):** Registers a per-user LaunchAgent at
-      `~/Library/LaunchAgents/ai.l0ng.openidea.server.plist`.
+      `~/Library/LaunchAgents/ai.l0ng.openidea.server.plist`, which starts automatically when your user account logs in
+      after a reboot (pre-login startup is not supported by per-user LaunchAgents).
     - **Containers without systemd (e.g. Coder):** Start `openidea-server --serve` from your container startup script.
 
   </Step>
