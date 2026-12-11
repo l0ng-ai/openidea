@@ -24,8 +24,8 @@ import {
 } from "@codemirror/commands";
 import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
-import { executeAction, registerActions, type Action } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { executeAction, registerActions, type Action, type ActionContext } from "@/platform/actions";
+import { getContext, type ContextKeys } from "@/platform/context";
 import { focusedCellEditor, focusedDiffPane } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
 import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
@@ -237,6 +237,18 @@ function withTextView(run: (view: EditorView) => unknown, editable: boolean) {
     const view = focusedDiffPane(editable);
     if (view) run(view);
   };
+}
+
+/**
+ * Another CodeMirror field (the agent composer) has focus, not the editor an edit would change. A
+ * disabled action leaves the key to that field. Plain inputs, in a popup or not (Find, Rename,
+ * Search Everywhere), need no check: the dispatcher already keeps editor keys out of them.
+ */
+function otherEditorFocused(ctx: ContextKeys): boolean {
+  if (ctx.diffEditorFocus || ctx.embeddedEditorFocus || focusedCellEditor()) return false;
+  const el = typeof document !== "undefined" ? document.activeElement : null;
+  const field = el?.closest(".cm-editor");
+  return !!field && field !== activeSlot()?.view?.dom;
 }
 
 function withView(run: (view: EditorView, slot: EditorSlot | null) => unknown) {
@@ -1000,6 +1012,9 @@ export function registerEditorActions(): () => void {
       ...text(id, title, run, extra),
       when: `${TEXT_WHEN} || diffEditorFocus || embeddedEditorFocus`,
       run: withTextView(run, editable),
+      ...(editable && {
+        enabled: (c: ActionContext) => !otherEditorFocused(c.ctx) && (extra.enabled?.(c) ?? true),
+      }),
     });
   const edit = diffText(true);
   const caret = diffText(false);
