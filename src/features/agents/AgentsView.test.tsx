@@ -336,6 +336,7 @@ describe("Agents docked view", () => {
       { kind: "action", action: "agents.useEditor", icon: "", checked: false },
       { kind: "separator" },
       { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+      { kind: "action", action: "agents.openObservability", label: "Observability…", icon: "toolwindow-profiler" },
       {
         kind: "item",
         id: "automated-runs-filter",

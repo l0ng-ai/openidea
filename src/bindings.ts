@@ -377,8 +377,8 @@ export const commands = {
 	/**
 	 *  Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
 	 *  Reliability & Latency Hotspots, and Unified Plugin Impact).
-	 *  Reuses cached per-task records from `<store_dir>/observability-index.jsonl` when `updated_ms`
-	 *  matches, snapshotting and recomputing only stale or newly modified tasks.
+	 *  Reuses cached per-task records from `<store_dir>/observability-index.jsonl` when both
+	 *  `updated_ms` and the live `catalog_fingerprint` match, snapshotting only stale tasks.
 	 */
 	agentWorkspaceObservability: (filter: WorkspaceObservabilityFilter_Deserialize) => typedError<WorkspaceObservabilityReport_Serialize, IdeError>(__TAURI_INVOKE("agent_workspace_observability", { filter })),
 	/**  Locate Duplicates over the files of `scope`. */
@@ -4552,7 +4552,8 @@ export type AgentObservabilitySettings_Deserialize = {
 	otlpEndpoint?: string,
 	/**
 	 *  Optional non-secret HTTP headers sent with OTLP trace export requests. Secret-bearing header
-	 *  names (`Authorization`, `Cookie`, `*token*`, `*secret*`, `*api-key*`, etc.) are rejected.
+	 *  names (`Authorization`, `Cookie`, `*token*`, `*secret*`, `*api-key*`, etc.) are stripped on
+	 *  load and refused if passed to `push_otlp_traces`.
 	 */
 	otlpHeaders?: { [key in string]: string },
 	/**  Automatically push finished task turns to `otlp_endpoint` when configured. */
@@ -4572,7 +4573,8 @@ export type AgentObservabilitySettings_Serialize = {
 	otlpEndpoint: string,
 	/**
 	 *  Optional non-secret HTTP headers sent with OTLP trace export requests. Secret-bearing header
-	 *  names (`Authorization`, `Cookie`, `*token*`, `*secret*`, `*api-key*`, etc.) are rejected.
+	 *  names (`Authorization`, `Cookie`, `*token*`, `*secret*`, `*api-key*`, etc.) are stripped on
+	 *  load and refused if passed to `push_otlp_traces`.
 	 */
 	otlpHeaders: { [key in string]: string },
 	/**  Automatically push finished task turns to `otlp_endpoint` when configured. */
