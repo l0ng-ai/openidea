@@ -153,7 +153,7 @@ const PHONE_STARTUP = new Set([
   // Images, media, binary files and Markdown previews in the editor.
   "viewers",
   "app",
-  // The title's project popup, with Projects and Connections.
+  // The title's project popup, with Switch Project.
   "welcome",
   "search",
   "vcs",
