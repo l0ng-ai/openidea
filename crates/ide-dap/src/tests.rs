@@ -2152,12 +2152,18 @@ async fn java_repl_executes_assignment_statements_through_set_variable() {
         assert_eq!(commands, ["args", r#""sadas""#, "4", "service.refresh()", "x + 1"]);
     }
 
+    let evaluations = requests(&h, "evaluate").len();
+    assert!(h.manager.evaluate_in(id, Some(11), "lookup().field = x".into(), Some("repl".into())).await.is_err());
     assert!(h.manager.evaluate_in(id, Some(11), "args[1] = x".into(), Some("repl".into())).await.is_err());
+    assert_eq!(requests(&h, "evaluate").len(), evaluations, "an unsupported frame must not invoke receiver methods");
     for (input, context) in [("x = 3; if (true) x = 5;", "repl"), ("x = 3", "watch")] {
         let _ = h.manager.evaluate_in(id, Some(10), input.into(), Some(context.into())).await;
         assert_eq!(requests(&h, "evaluate").last().unwrap()["expression"], input);
     }
     assert_eq!(requests(&h, "setVariable").len(), 3);
+    let result =
+        h.manager.evaluate_in(id, Some(10), "{ service.refresh(); }".into(), Some("repl".into())).await.unwrap();
+    assert_eq!(result.evaluate_name, None);
     h.manager.stop(id).await.unwrap();
 }
 

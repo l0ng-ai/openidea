@@ -2080,6 +2080,7 @@ impl DebugManager {
         const MAX_FRAMES: u64 = 400;
         let session = self.session(s)?;
         session.check_thread(thread_id)?;
+        let stop = session.suspended.ticket();
         let request = |start: u64, levels: u64| {
             session.conn.request_timeout(
                 "stackTrace",
@@ -2123,7 +2124,7 @@ impl DebugManager {
         };
         let mut frames: Vec<StackFrame> = raw.iter().map(frame).collect();
         if session.adapter == adapter::JAVA_ANALYZER {
-            session.java_evaluate_frames.lock().stack(thread_id, frames.first().map(|f| f.id));
+            session.java_evaluate_frames.lock().stack(thread_id, stop, frames.first().map(|f| f.id));
         }
         if session.adapter == dotnet_symbols::ADAPTER {
             // Reads PDBs from disk the first time a module shows up.
@@ -2194,6 +2195,7 @@ impl DebugManager {
             && session.supports("supportsSetVariable")
             && let Some(frame) = frame_id
         {
+            let stop = session.suspended.ticket();
             let input = expression.clone();
             let statements = tokio::task::spawn_blocking(move || java_evaluate::statements(&input))
                 .await
@@ -2201,12 +2203,16 @@ impl DebugManager {
             if let Some(statements) = statements {
                 let mut result = None;
                 for statement in statements {
-                    let evaluated = match statement {
-                        java_evaluate::Statement::Evaluate(expr) => {
-                            evaluate_request(&session, Some(frame), &expr, "repl").await
-                        }
-                        java_evaluate::Statement::Assign { expression, target, value } => {
-                            self.java_assign(&session, frame, &expression, target, &value).await
+                    let evaluated = if !session.suspended.is_current(stop) {
+                        Err(IdeError::unavailable("The program is no longer paused at the evaluation frame"))
+                    } else {
+                        match statement {
+                            java_evaluate::Statement::Evaluate(expr) => {
+                                evaluate_request(&session, Some(frame), &expr, "repl").await
+                            }
+                            java_evaluate::Statement::Assign { expression, target, value } => {
+                                self.java_assign(&session, frame, stop, &expression, target, &value).await
+                            }
                         }
                     };
                     if evaluated.is_err() {
@@ -2217,6 +2223,7 @@ impl DebugManager {
                 if let Some(mut result) = result {
                     session.emit(ide_core::event::DebugEvent::Invalidated { areas: vec!["variables".into()] });
                     result.name = expression;
+                    result.evaluate_name = None;
                     return Ok(result);
                 }
             }
@@ -2232,11 +2239,27 @@ impl DebugManager {
         &self,
         session: &Arc<Session>,
         frame_id: i64,
+        stop: u64,
         expression: &str,
         target: java_evaluate::Target,
         value: &str,
     ) -> IdeResult<Variable> {
         use java_evaluate::Target;
+
+        // The adapter evaluates field and array RHS expressions in its last stopped thread's
+        // top frame. Check before evaluating a receiver or index, which can call target methods.
+        let require_top_frame = || {
+            if session.java_evaluate_frames.lock().is_top(frame_id, stop) {
+                Ok(())
+            } else {
+                Err(IdeError::unavailable(
+                    "java-analyzer can assign fields and array elements only in the stopped thread's top frame",
+                ))
+            }
+        };
+        if !matches!(&target, Target::Local(_)) {
+            require_top_frame()?;
+        }
 
         let (container, name, frame_local) = match target {
             Target::Local(name) => {
@@ -2283,12 +2306,11 @@ impl DebugManager {
                 (variable.variables_reference, index, false)
             }
         };
-        // The adapter evaluates field/array RHS expressions in the last stopped thread's
-        // top frame. Refuse other frames rather than silently reading unrelated locals.
-        if !frame_local && !session.java_evaluate_frames.lock().is_top(frame_id) {
-            return Err(IdeError::unavailable(
-                "java-analyzer can assign fields and array elements only in the stopped thread's top frame",
-            ));
+        if !session.suspended.is_current(stop) {
+            return Err(IdeError::unavailable("The program is no longer paused at the evaluation frame"));
+        }
+        if !frame_local {
+            require_top_frame()?;
         }
         let mut result = self.set_variable(session.id, container, name, None, Some(frame_id), value.to_owned()).await?;
         result.name = expression.to_owned();

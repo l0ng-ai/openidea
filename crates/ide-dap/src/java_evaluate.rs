@@ -5,23 +5,25 @@ use tree_sitter::{Node, Parser};
 #[derive(Default)]
 pub(crate) struct Frames {
     thread: Option<i64>,
-    top: std::collections::HashSet<i64>,
+    stop: u64,
+    top: Option<i64>,
 }
 
 impl Frames {
-    pub(crate) fn stopped(&mut self, thread: Option<i64>) {
+    pub(crate) fn stopped(&mut self, thread: Option<i64>, stop: u64) {
         self.thread = thread;
-        self.top.clear();
+        self.stop = stop;
+        self.top = None;
     }
 
-    pub(crate) fn stack(&mut self, thread: i64, top: Option<i64>) {
-        if self.thread == Some(thread) {
-            self.top.extend(top);
+    pub(crate) fn stack(&mut self, thread: i64, stop: u64, top: Option<i64>) {
+        if self.stop == stop && self.thread == Some(thread) {
+            self.top = top;
         }
     }
 
-    pub(crate) fn is_top(&self, frame: i64) -> bool {
-        self.top.contains(&frame)
+    pub(crate) fn is_top(&self, frame: i64, stop: u64) -> bool {
+        self.stop == stop && self.top == Some(frame)
     }
 }
 
@@ -45,8 +47,9 @@ pub(crate) fn statements(input: &str) -> Option<Vec<Statement>> {
     parser.set_language(&tree_sitter_java::LANGUAGE.into()).ok()?;
     let input = input.trim();
     let suffix = if input.ends_with([';', '}']) { "" } else { ";" };
-    let prefix = "class __Eval { void __eval() { ";
-    let source = format!("{prefix}{input}{suffix}\n }} }}");
+    let prefix = "class __Eval { void __eval() ";
+    let class_close = " }";
+    let source = format!("{prefix}{{ {input}{suffix}\n }}{class_close}");
     let tree = parser.parse(&source, None)?;
     let root = tree.root_node();
     if root.has_error() {
@@ -55,7 +58,7 @@ pub(crate) fn statements(input: &str) -> Option<Vec<Statement>> {
     let class = root.named_child(0)?;
     let method = class.child_by_field_name("body")?.named_child(0)?;
     let body = method.child_by_field_name("body")?;
-    if body.start_byte() != prefix.len() - 2 || body.end_byte() != source.len() - 2 {
+    if body.start_byte() != prefix.len() || body.end_byte() != source.len() - class_close.len() {
         return None;
     }
     let mut result = Vec::new();
@@ -173,12 +176,16 @@ mod tests {
     #[test]
     fn field_assignment_context_is_only_the_last_stopped_threads_top_frame() {
         let mut frames = Frames::default();
-        frames.stopped(Some(1));
-        frames.stack(1, Some(10));
-        frames.stack(2, Some(20));
-        assert!(frames.is_top(10));
-        assert!(!frames.is_top(20));
-        frames.stopped(Some(2));
-        assert!(!frames.is_top(10));
+        frames.stopped(Some(1), 1);
+        frames.stack(1, 1, Some(10));
+        frames.stack(2, 1, Some(20));
+        assert!(frames.is_top(10, 1));
+        assert!(!frames.is_top(20, 1));
+        frames.stopped(Some(1), 2);
+        frames.stack(1, 2, Some(11));
+        frames.stack(1, 1, Some(10));
+        assert!(frames.is_top(11, 2));
+        assert!(!frames.is_top(10, 2));
+        assert!(!frames.is_top(11, 1));
     }
 }

@@ -266,6 +266,11 @@ impl Suspension {
         self.0.lock().ticket
     }
 
+    pub fn is_current(&self, ticket: u64) -> bool {
+        let stops = self.0.lock();
+        stops.ticket == ticket && stops.latest().is_some()
+    }
+
     /// The ticket of a stop of `thread` (its own or every thread's) taken after ticket `after`.
     pub fn stopped_since(&self, thread: i64, after: u64) -> Option<u64> {
         let stops = self.0.lock();
@@ -891,7 +896,10 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
                 return;
             }
             s.suspended.stopped(int("threadId"), all);
-            s.java_evaluate_frames.lock().stopped(int("threadId"));
+            if s.adapter == crate::adapter::JAVA_ANALYZER {
+                let stop = s.suspended.ticket();
+                s.java_evaluate_frames.lock().stopped(int("threadId"), stop);
+            }
             let mut reason = str_("reason").unwrap_or_else(|| "pause".into());
             if let Some(quirks) = s.kotlin_lsp_quirks() {
                 quirks.saw_threads(s.suspended.ticket(), int("threadId"));
@@ -913,7 +921,10 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
             }
         }
         "continued" => {
-            s.java_evaluate_frames.lock().stopped(None);
+            if s.adapter == crate::adapter::JAVA_ANALYZER {
+                let stop = s.suspended.ticket();
+                s.java_evaluate_frames.lock().stopped(None, stop);
+            }
             let all = body.get("allThreadsContinued").and_then(Value::as_bool);
             // DAP: an event without the flag continues its thread alone. The UI keeps treating
             // it as all threads; the suspension, which holds only threads that stopped, need not.
