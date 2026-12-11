@@ -1,4 +1,7 @@
 {
+  "Pause Indexing": "Pause Indexing",
+  "Resume Indexing": "Resume Indexing",
+  "Indexing Paused": "Indexing Paused",
   "Cannot find this position in the current file": "Cannot find this position in the current file",
   "The file could not be opened for navigation": "The file could not be opened for navigation",
   "This view is read-only": "This view is read-only",
@@ -15,6 +18,8 @@
   "Open as Hex": "Open as Hex",
   "No implementations found": "No implementations found",
   "Conversation turns": "Conversation turns",
+  "{above} more above": "{above} more above",
+  "{below} more below": "{below} more below",
   "Turn {turnNumber}": "Turn {turnNumber}",
   "Open at line {hunkLine}": "Open at line {hunkLine}",
   "Cannot find type declaration": "Cannot find type declaration",
@@ -5959,6 +5964,9 @@
   "Handler": "Handler",
   "HTTP Client": "HTTP Client",
   "HTTP request": "HTTP request",
+  "Response handler error": "Response handler error",
+  "HTTP test failed": "HTTP test failed",
+  "{count} HTTP tests failed": "{count} HTTP tests failed",
   "Method": "Method",
   "Module": "Module",
   "Module…": "Module…",
@@ -6560,5 +6568,7 @@
   "Select two or three files to compare": "Select two or three files to compare",
   "Set defaults with {host::localhost} or {port::5432}.": "Set defaults with {host::localhost} or {port::5432}.",
   "Size project tabs to their names": "Size project tabs to their names",
-  "Project tabs of a window group no longer share the row equally": "Project tabs of a window group no longer share the row equally"
+  "Project tabs of a window group no longer share the row equally": "Project tabs of a window group no longer share the row equally",
+  "Tests ({passed}/{total})": "Tests ({passed}/{total})",
+  "Passed": "Passed"
 }

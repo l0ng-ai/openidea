@@ -551,6 +551,23 @@ describe("conversation rows", () => {
     ).not.toBeNull();
   });
 
+  it("ends a multi-click selection in the reply text before its footer", async () => {
+    backend.entries.set("A", [
+      { type: "user", text: "Question", attachments: [], steered: false, sentMs: 1, doneMs: 2 },
+      { type: "agent", text: "Final reply" },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    const reply = await screen.findByText("Final reply");
+    const text = reply.firstChild!;
+    const footer = stream().querySelector(`.${styles.messageFooter}`)!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 0, footer, 0);
+    fireEvent.mouseUp(reply, { detail: 3 });
+    expect(selection.focusNode).toBe(text);
+    expect(selection.toString()).toBe("Final reply");
+  });
+
   it("builds only the requested tail, with absolute indexes", () => {
     const entries = Array.from({ length: 45 }, (_, i) => ({ type: "agent", text: `reply ${i}` }) as AgentEntry);
     const rows = conversationRows(entries, 40);
