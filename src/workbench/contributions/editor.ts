@@ -22,6 +22,11 @@ export interface EditorKindContribution {
    * trimmed; an empty string restores the automatic title.
    */
   rename?(input: EditorInput, title: string): void | Promise<void>;
+  /**
+   * Initial text for the inline tab rename field when it differs from the formatted tab
+   * `title` (for example a Model Comparison tab displays `"Compare: <name>"` while editing `<name>`).
+   */
+  renameInitial?(input: EditorInput): string;
   icon?: (input: EditorInput) => string;
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::FoldKind;
-use ide_core::{OutlineItem, Pos, SymbolKind, Visibility};
+use ide_core::{OutlineItem, Pos, SymbolKind, TypeFlavor, Visibility};
 
 fn syntax() -> &'static Syntax {
     static S: OnceLock<Syntax> = OnceLock::new();
@@ -460,6 +460,129 @@ fun top() = 1
         Function top
         ",
     );
+}
+
+#[test]
+fn kotlin_class_flavors_set_objects_annotations_and_abstract_classes_apart() {
+    use ide_core::{SymbolKind as K, TypeFlavor as F};
+    let src = r#"class Plain {}
+
+object Single {
+  fun f() {}
+}
+
+class Host {
+  companion object Inner {
+    val k = 1
+  }
+}
+
+class Anon {
+  companion object {
+    val k = 1
+  }
+}
+
+annotation class Tag
+
+@Target(AnnotationTarget.CLASS)
+annotation class Marker(val v: String = "")
+
+abstract class Base {
+  abstract fun run()
+}
+
+abstract class Impl2 : Base() {}
+
+data class P(val x: Int)
+
+enum class E { A }
+
+interface I {
+  fun m()
+}
+"#;
+    let flavors = |items: &[OutlineItem]| {
+        fn walk(items: &[OutlineItem], out: &mut Vec<(String, SymbolKind, Option<TypeFlavor>)>) {
+            for i in items {
+                out.push((i.name.clone(), i.kind, i.flavor));
+                walk(&i.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(items, &mut out);
+        out
+    };
+    let items = syntax().outline(&lang("kotlin"), src);
+    let got = flavors(&items);
+    let expect = |name: &str, kind: SymbolKind, flavor: Option<TypeFlavor>| {
+        assert!(got.contains(&(name.to_owned(), kind, flavor)), "{name}: {kind:?} {flavor:?} in {got:?}");
+    };
+    expect("Plain", K::Class, None);
+    expect("Single", K::Class, Some(F::Object));
+    expect("Inner", K::Class, Some(F::Object));
+    expect("companion", K::Class, Some(F::Object));
+    expect("Host", K::Class, None);
+    expect("Tag", K::Class, Some(F::Annotation));
+    expect("Marker", K::Class, Some(F::Annotation));
+    expect("Base", K::Class, Some(F::Abstract));
+    expect("Impl2", K::Class, Some(F::Abstract));
+    expect("P", K::Class, None);
+    expect("E", K::Enum, None);
+    expect("I", K::Interface, None);
+
+    // The symbol index gets the same flavors.
+    let tags = syntax().tags(&lang("kotlin"), src);
+    let tag = |name: &str| tags.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("tag {name}"));
+    assert_eq!((tag("Single").kind, tag("Single").flavor), (K::Class, Some(F::Object)));
+    assert_eq!((tag("Base").kind, tag("Base").flavor), (K::Class, Some(F::Abstract)));
+    assert_eq!((tag("Plain").kind, tag("Plain").flavor), (K::Class, None));
+
+    // A server that reports an object as a value keeps its own kinds for the rest.
+    let mut lsp = items.clone();
+    for i in &mut lsp {
+        i.flavor = None;
+        if i.name == "Single" {
+            i.kind = K::Variable;
+        }
+    }
+    crate::merge_flavors(&mut lsp, &items);
+    let single = lsp.iter().find(|i| i.name == "Single").unwrap();
+    assert_eq!((single.kind, single.flavor), (K::Class, Some(F::Object)));
+    assert_eq!(lsp.iter().find(|i| i.name == "Plain").unwrap().flavor, None);
+    assert_eq!(lsp.iter().find(|i| i.name == "Base").unwrap().flavor, Some(F::Abstract));
+}
+
+#[test]
+fn merge_flavors_matches_the_identifier_whatever_the_server_reports() {
+    use SymbolKind as K;
+    use TypeFlavor as F;
+    let src = "class Host {\n  companion object {}\n}\nannotation class Tag\nfun plain() {}\n";
+    let items = syntax().outline(&lang("kotlin"), src);
+    let mut lsp = items.clone();
+    fn walk(items: &mut [OutlineItem]) {
+        for i in items {
+            i.flavor = None;
+            match i.name.as_str() {
+                "companion" => (i.name, i.kind) = ("Companion".into(), K::Variable),
+                "Tag" => i.kind = K::Interface,
+                _ => {}
+            }
+            walk(&mut i.children);
+        }
+    }
+    walk(&mut lsp);
+    crate::merge_flavors(&mut lsp, &items);
+    let companion = &lsp[0].children[0];
+    assert_eq!((companion.name.as_str(), companion.kind, companion.flavor), ("Companion", K::Class, Some(F::Object)));
+    assert_eq!((lsp[1].kind, lsp[1].flavor), (K::Class, Some(F::Annotation)));
+    assert_eq!((lsp[2].kind, lsp[2].flavor), (K::Function, None));
+
+    let mut moved = lsp.clone();
+    moved[1].selection_range.start.line += 5;
+    moved[1].flavor = None;
+    crate::merge_flavors(&mut moved, &items);
+    assert_eq!(moved[1].flavor, None);
 }
 
 #[test]

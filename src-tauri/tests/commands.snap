@@ -27,12 +27,14 @@ agent_commands                               always             project_host bin
 agent_context_usage                          trusted            project_host bindings async
 agent_copilot_auth_status                    outside_restricted project_host bindings async
 agent_create                                 trusted            project_host bindings async
+agent_create_batch                           trusted            project_host bindings async
 agent_custom_import                          trusted            project_host bindings async
 agent_custom_remove                          trusted            project_host bindings async
 agent_custom_save                            trusted            project_host bindings async
 agent_delete                                 trusted            project_host bindings async
 agent_dismiss_interrupted                    always             project_host bindings async
 agent_entries                                always             project_host bindings async
+agent_entries_mobile                         always             project_host bindings async
 agent_external_sessions                      trusted            project_host bindings async
 agent_fork                                   trusted            project_host bindings async
 agent_fork_session                           trusted            project_host bindings async
@@ -40,6 +42,7 @@ agent_gh_login_spawn                         outside_restricted project_host bin
 agent_grouped_changes                        trusted            project_host bindings async
 agent_hermes_profiles                        trusted            project_host bindings async
 agent_import_session                         trusted            project_host bindings async
+agent_judge_batch                            trusted            project_host bindings async
 agent_login_spawn                            outside_restricted project_host bindings async
 agent_mark_read                              always             project_host bindings async
 agent_mcp_discover_sources                   always             project_host bindings async
@@ -76,6 +79,7 @@ agent_registry_install                       always             project_host bin
 agent_registry_list                          always             project_host bindings async
 agent_registry_remove                        always             project_host bindings async
 agent_rename                                 trusted            project_host bindings sync
+agent_rename_batch                           trusted            project_host bindings async
 agent_respond                                trusted            project_host bindings sync
 agent_resume_all_interrupted                 trusted            project_host bindings async
 agent_resume_task                            trusted            project_host bindings async
@@ -103,6 +107,8 @@ agent_skills_preview                         always             project_host bin
 agent_skills_set_mode                        always             project_host bindings sync
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
+agent_subscribe_mobile                       always             project_host bindings async
+agent_swap_accepted_changes                  trusted            project_host bindings async
 agent_swarm_available                        always             project_host bindings sync
 agent_swarm_get                              always             project_host bindings sync
 agent_swarm_list                             always             project_host bindings sync
@@ -112,6 +118,7 @@ agent_swarm_move_member                      trusted            project_host bin
 agent_swarm_remove_member                    always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
 agent_swarm_stop                             always             project_host bindings sync
+agent_unaccept_changes                       trusted            project_host bindings async
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync
@@ -833,6 +840,7 @@ settings_removed_theme                       always             project_host bin
 settings_set                                 always             project_host bindings sync
 settings_sync_has_local_changes              always             desktop      bindings async
 settings_sync_now                            always             desktop      bindings async
+settings_sync_test_connection                always             desktop      bindings async
 show_system_notification                     trusted            desktop      bindings sync
 spell_check                                  always             project_host bindings async
 spell_save_to_dictionary                     always             project_host bindings async
@@ -905,6 +913,7 @@ term_default_shell                           always             project_host bin
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync
 term_list                                    always             project_host bindings async
+term_release                                 always             project_host bindings sync
 term_resize                                  always             project_host bindings sync
 term_spawn                                   always             project_host bindings async
 term_store_image                             always             project_host bindings async

@@ -279,6 +279,18 @@ interface SortedDecorations {
   _flushCleanupDeleted?(): void;
 }
 
+/**
+ * What disposing a session does to its PTY: `true` ends it, `false` leaves it running (a remote
+ * daemon's, reattached later), `"release"` hands it to the project's other windows when the
+ * project stays open in one (a desktop and a paired phone), else ends it.
+ */
+export type Dispose = boolean | "release";
+
+function endPty(id: number, how: Dispose) {
+  if (how === "release") void commands.termRelease(id);
+  else if (how) void commands.termKill(id);
+}
+
 export class TerminalSession {
   readonly key: string;
   readonly host: HTMLDivElement;
@@ -307,13 +319,21 @@ export class TerminalSession {
   /** Bounds retries when the pane has no box yet, or xterm cannot measure a cell. */
   private fitAttempts = 0;
   private disposed = false;
-  private killOnDispose = true;
+  /** What disposing does to the PTY: end it, leave it running, or release it ([`Dispose`]). */
+  private onDispose: Dispose = true;
   private disposables: IDisposable[] = [];
   private resizeObserver: ResizeObserver | null = null;
   private readonly fitter = fitScheduler(() => this.doFit());
   private readonly ptyResize = settledResize((cols, rows) => this.resizePty(cols, rows));
   /** Keystrokes typed while the PTY is still starting; sent as soon as it exists. */
   private pendingInput = "";
+  /**
+   * Input typed while a write is in flight, sent as one write when it settles: concurrent
+   * writes have no order (the web server runs each request as its own task), so a fast burst
+   * could reach the shell scrambled and run as another command (#9346).
+   */
+  private queuedWrite: { pty: TerminalId; data: string } | null = null;
+  private writing = false;
   private outputTail = "";
   private readonly outputGate = new OutputGate({
     maxFps: () => workflowSettings().terminal.maxFps as TerminalMaxFps,
@@ -921,7 +941,7 @@ export class TerminalSession {
         const attachRows = this.opened ? rows : 0;
         const attached = await call(commands.termAttach(attachId, attachCols, attachRows, channel));
         if (this.disposed || generation !== this.generation) {
-          if (this.disposed && this.killOnDispose && !this.opts.command?.onExit) void commands.termKill(attachId);
+          if (this.disposed && !this.opts.command?.onExit) endPty(attachId, this.onDispose);
           return;
         }
         this.ptyId = attached.session.id;
@@ -971,7 +991,8 @@ export class TerminalSession {
             ),
           );
       if (this.disposed || generation !== this.generation) {
-        if (!this.disposed || this.killOnDispose) void commands.termKill(info.id);
+        if (!this.disposed) void commands.termKill(info.id);
+        else endPty(info.id, this.onDispose);
         return;
       }
       this.ptyId = info.id;
@@ -1062,13 +1083,30 @@ export class TerminalSession {
     // Ctrl-C stops the running command: its D mark must not count as a completion (#3712).
     if (this.snapshot.commandRunning && data.includes("\x03")) this.commandInterrupted = true;
     this.activity.input(Date.now());
-    void call(commands.termWrite(this.ptyId, data)).catch((error) => {
-      notifications().notify({
-        level: "error",
-        title: tx("Cannot write to terminal"),
-        body: error instanceof Error ? tx(error.message) : String(error),
+    this.write(this.ptyId, data);
+  }
+
+  /** One write at a time, in typing order; input for a PTY that has since gone is dropped. */
+  private write(pty: TerminalId, data: string) {
+    if (this.writing) {
+      this.queuedWrite = this.queuedWrite?.pty === pty ? { pty, data: this.queuedWrite.data + data } : { pty, data };
+      return;
+    }
+    this.writing = true;
+    void call(commands.termWrite(pty, data))
+      .catch((error) => {
+        notifications().notify({
+          level: "error",
+          title: tx("Cannot write to terminal"),
+          body: error instanceof Error ? tx(error.message) : String(error),
+        });
+      })
+      .finally(() => {
+        this.writing = false;
+        const next = this.queuedWrite;
+        this.queuedWrite = null;
+        if (next && next.pty === this.ptyId) this.write(next.pty, next.data);
       });
-    });
   }
 
   /** Sends keystrokes buffered while the PTY was starting. */
@@ -1246,10 +1284,10 @@ export class TerminalSession {
     return () => this.searchListeners.delete(listener);
   }
 
-  dispose(kill = true) {
+  dispose(kill: Dispose = true) {
     if (this.disposed) return;
     this.disposed = true;
-    this.killOnDispose = kill;
+    this.onDispose = kill;
     if (kill && (this.snapshot.status === "running" || this.snapshot.status === "starting"))
       this.opts.command?.onExit?.(null, true);
     this.fitter.cancel();
@@ -1261,7 +1299,7 @@ export class TerminalSession {
     this.host.removeEventListener("mousedown", this.onMiddleClick);
     this.host.removeEventListener("wheel", this.onWheelZoom, { capture: true });
     // A session with an owner (`onExit`) is ended by that owner.
-    if (kill && this.ptyId !== null && !this.opts.command?.onExit) void commands.termKill(this.ptyId);
+    if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill);
     this.ptyId = null;
     this.disposables.forEach((d) => d.dispose());
     this.term.dispose();

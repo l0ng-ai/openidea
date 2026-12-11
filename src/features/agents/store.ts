@@ -1,4 +1,5 @@
 /** Agent tasks of the open project, mirrored from `ide-agent` through `agentSubscribe`. */
+import { phoneServes } from "@/phone/route";
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type {
@@ -19,6 +20,7 @@ import type {
   AgentSkillMode,
   AgentTask,
   Isolation,
+  NewAgentBatchTarget,
   RequestId,
 } from "@/bindings";
 import { useChangesOptions } from "./changesOptions";
@@ -55,6 +57,7 @@ import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swar
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
   CHANGES_KIND,
+  COMPARE_KIND,
   SWARM_KIND,
   swarmKey,
   HOME_KEY,
@@ -64,6 +67,7 @@ import {
   appendEntry,
   appendEntryInPlace,
   changesKey,
+  compareKey,
   entriesKey,
   isBusy,
   isInterrupted,
@@ -72,6 +76,7 @@ import {
   sessionKey,
   upsertEntry,
 } from "./model";
+import { collectBatchTasks, type CompareAttemptTarget, type CompareJudgeTarget } from "./compareModel";
 
 import {
   DRAFT_KEY,
@@ -95,7 +100,7 @@ import {
   type SessionLocation,
   type StashedPrompt,
 } from "./storePersistence";
-import { sessionLocation, useAgents, type AgentsState } from "./storeState";
+import { sessionLocation, useAgents, type AgentsState, type ConversationPreview } from "./storeState";
 
 export {
   HOME,
@@ -374,6 +379,53 @@ function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: 
   });
 }
 
+// Restores for sends still waiting for their acknowledgement; a disconnect runs them.
+const pendingRestores = new Set<() => void>();
+
+/**
+ * Clears the submitted composer before its acknowledgement arrives, so the prompt leaves the
+ * input at once even over a slow (remote) connection. `restore` puts it back (above anything
+ * typed meanwhile) when the send fails or the connection changes; `settle` keeps it cleared.
+ */
+function takeSubmittedComposer(key: string, submitted: ComposerDraft) {
+  const before = useAgents.getState();
+  if (before.composers.get(key) !== submitted) return { restore: () => {}, settle: () => {} };
+  const queuedEdit = before.queuedEdits.get(key);
+  clearSubmittedComposer(key, submitted, generation);
+  const replacement = useAgents.getState().composers.get(key);
+  let done = false;
+  const settle = () => {
+    done = true;
+    pendingRestores.delete(restore);
+  };
+  const restore = () => {
+    if (done) return;
+    settle();
+    useAgents.setState((s) => {
+      const current = s.composers.get(key);
+      if (!current) return s;
+      const restored =
+        current === replacement
+          ? submitted
+          : {
+              ...current,
+              ...prependImagePrompt(current, submitted),
+              files: [
+                ...submitted.files,
+                ...current.files.filter((f) => !submitted.files.some((g) => g.path === f.path)),
+              ],
+            };
+      const composers = new Map(s.composers).set(key, restored);
+      saveComposerDraftsImmediate(composers);
+      const queuedEdits =
+        queuedEdit && !s.queuedEdits.has(key) ? new Map(s.queuedEdits).set(key, queuedEdit) : s.queuedEdits;
+      return { composers, queuedEdits };
+    });
+  };
+  pendingRestores.add(restore);
+  return { restore, settle };
+}
+
 /** Session tabs on screen; a task can be shown in more than one split. */
 const visible = new Map<string, number>();
 const windowFocused = () => document.visibilityState !== "hidden" && document.hasFocus();
@@ -567,23 +619,37 @@ async function refreshProviderModels(
   }
 }
 
+async function subscribeTasks(channel: Channel<AgentEvent>) {
+  if (phoneServes("agent_subscribe_mobile") && typeof DecompressionStream !== "undefined") {
+    try {
+      const snapshot = await call(commands.agentSubscribeMobile(channel, windowLabel()));
+      const [tasks, commandsByIndex, indices] =
+        await decodeSnapshot<[AgentTask[], AgentCommand[], number[][]]>(snapshot);
+      for (const [i, task] of tasks.entries()) task.commands = indices[i]!.map((id) => commandsByIndex[id]!);
+      return tasks;
+    } catch (error) {
+      if (
+        !(error instanceof Error && error.message.includes("command agent_subscribe_mobile is not available remotely"))
+      )
+        throw error;
+    }
+  }
+  return call(commands.agentSubscribe(channel, windowLabel()));
+}
+
 /** Subscribes this window to the project's agents (again after the project changed). */
 export async function connect(): Promise<void> {
   if (!isTauri()) return;
+  for (const restore of [...pendingRestores]) restore();
   const gen = ++generation;
   clearChangeRefreshes();
   const channel = new Channel<AgentEvent>();
   channel.onmessage = (e) => {
     if (gen === generation) onEvent(e);
   };
-  let tasks: AgentTask[], providers: AgentProvider[];
+  let tasks: AgentTask[];
   try {
-    [tasks, providers] = await Promise.all([
-      call(commands.agentSubscribe(channel, windowLabel())),
-      useProject.getState().project?.trusted === false
-        ? Promise.resolve([] as AgentProvider[])
-        : call(commands.agentProviders()),
-    ]);
+    tasks = await subscribeTasks(channel);
   } catch (e) {
     if (gen === generation)
       useAgents.setState({
@@ -616,10 +682,13 @@ export async function connect(): Promise<void> {
     changes: new Map(),
     groupedChanges: new Map(),
     turnChanges: new Map(),
-    providers,
+    // The previous list stays until the refresh below replaces it, so pickers don't flash empty.
+    ...(useProject.getState().project?.trusted === false ? { providers: [] } : {}),
     organizeRoot,
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
+  // The task list is usable while the host discovers installed providers.
+  const providersReady = useProject.getState().project?.trusted !== false ? refreshProviders() : undefined;
   notifyTabTitlesChanged();
   void loadSwarms();
   if (
@@ -637,10 +706,21 @@ export async function connect(): Promise<void> {
       (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND || t.input.kind === SWARM_KIND) &&
       task &&
       !useAgents.getState().tasks.has(task)
+    ) {
+      // oxlint-disable-next-line no-await-in-loop -- closeInput takes a tabs-state snapshot and may await guarded/busy closes; parallel closes could stack prompts/evictions
+      await editors.closeInput?.(t.input.key);
+      continue;
+    }
+    const batchId = (t.input.data as { batchId?: string } | undefined)?.batchId;
+    if (
+      t.input.kind === COMPARE_KIND &&
+      batchId &&
+      ![...useAgents.getState().tasks.values()].some((item) => item.batch?.id === batchId)
     )
       // oxlint-disable-next-line no-await-in-loop -- closeInput takes a tabs-state snapshot and may await guarded/busy closes; parallel closes could stack prompts/evictions
       await editors.closeInput?.(t.input.key);
   }
+  await providersReady;
 }
 
 type EntryEvent = Extract<AgentEvent, { type: "entry" | "append" | "toolOutput" }>;
@@ -775,12 +855,18 @@ function closeTaskTabs(taskId: string) {
 }
 
 function isTaskOpenInUi(taskId: string): boolean {
-  if (useAgents.getState().docked === taskId) return true;
-  return (editorService().openTabs?.() ?? []).some(
-    (t) =>
-      (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND) &&
-      (t.input.data as { task?: string } | undefined)?.task === taskId,
-  );
+  const s = useAgents.getState();
+  if (s.docked === taskId) return true;
+  const batchId = s.tasks.get(taskId)?.batch?.id ?? null;
+  return (editorService().openTabs?.() ?? []).some((t) => {
+    if (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND) {
+      return (t.input.data as { task?: string } | undefined)?.task === taskId;
+    }
+    if (batchId && t.input.kind === COMPARE_KIND) {
+      return (t.input.data as { batchId?: string } | undefined)?.batchId === batchId;
+    }
+    return false;
+  });
 }
 
 /** Whether a background trigger should reload a task's changes: only while they are shown or still cached. */
@@ -810,6 +896,7 @@ export function releaseClosedTaskCache(taskId: string) {
 }
 
 export function disconnect() {
+  for (const restore of [...pendingRestores]) restore();
   generation++;
   arrivedWhileLoading.clear();
   modelFlights.clear();
@@ -989,18 +1076,54 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
   });
 }
 
+async function decodeSnapshot<T>(encoded: string): Promise<T> {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  const stream = new Response(bytes).body!.pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).json();
+}
+
+async function readConversation(
+  task: string,
+  subagent: string | null,
+  preview: (snippets: ConversationPreview) => boolean,
+) {
+  if (phoneServes("agent_entries_mobile") && typeof DecompressionStream !== "undefined") {
+    try {
+      let history = await call(commands.agentEntriesMobile(task, subagent, true));
+      if (history.kind === "recent") {
+        if (!preview(history.data)) return [];
+        history = await call(commands.agentEntriesMobile(task, subagent, false));
+      }
+      if (history.kind !== "gzip") throw new Error(tx("Unknown error"));
+      return await decodeSnapshot<AgentEntry[]>(history.data);
+    } catch (error) {
+      // A newer desktop may forward this window to an older SSH backend.
+      if (!(error instanceof Error && error.message.includes("command agent_entries_mobile is not available remotely")))
+        throw error;
+    }
+  }
+  return call(commands.agentEntries(task, subagent));
+}
+
 /** Loads the entries of the task's conversation, or of its subagent `subagent`'s. */
 export async function loadEntries(task: string, subagent: string | null = null): Promise<void> {
   const key = entriesKey(task, subagent);
   if (useAgents.getState().entryLoads.get(key)?.error === null) return;
-  const load = { error: null };
+  let load: { error: null; preview?: ConversationPreview } = { error: null };
   useAgents.setState((s) => ({
     entryLoads: new Map(s.entryLoads).set(key, load),
   }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const entries = await Promise.race([
-      call(commands.agentEntries(task, subagent)),
+      readConversation(task, subagent, (preview) => {
+        if (useAgents.getState().entryLoads.get(key) !== load) return false;
+        load = { error: null, preview };
+        useAgents.setState((s) => ({ entryLoads: new Map(s.entryLoads).set(key, load) }));
+        return true;
+      }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(tx("Loading the conversation timed out. Try again."))), 35_000);
       }),
@@ -1041,6 +1164,15 @@ function clearChangeRefreshes() {
   changeRefreshes.clear();
 }
 
+/** Always loads the task's net changes since `base_commit` into `s.changes`, independent of `groupByCommit`. */
+export async function refreshSinceStartChanges(task: string): Promise<void> {
+  if (!useAgents.getState().tasks.has(task)) return;
+  const gen = generation;
+  const list = await call(commands.agentChanges(task, null)).catch(() => []);
+  if (gen !== generation || !useAgents.getState().tasks.has(task)) return;
+  useAgents.setState((s) => ({ changes: new Map(s.changes).set(task, list) }));
+}
+
 /** Waits for the first read that starts after this request, not for the queue to go idle. */
 export function refreshChanges(task: string): Promise<void> {
   if (!useAgents.getState().tasks.has(task)) return Promise.resolve();
@@ -1079,20 +1211,25 @@ async function refreshTurnChanges(task: string, stillWanted: () => boolean): Pro
 
 async function refreshTaskChanges(task: string, stillWanted: () => boolean): Promise<void> {
   // Local tasks have no commits of their own to group: the flat list is their only view.
-  const grouped =
-    useChangesOptions.getState().groupByCommit && useAgents.getState().tasks.get(task)?.isolation === "worktree";
+  const taskMeta = useAgents.getState().tasks.get(task);
+  const grouped = useChangesOptions.getState().groupByCommit && taskMeta?.isolation === "worktree";
   if (grouped) {
     try {
-      const review = await call(commands.agentGroupedChanges(task));
+      const [review, flat] = await Promise.all([
+        call(commands.agentGroupedChanges(task)),
+        taskMeta?.batch ? call(commands.agentChanges(task, null)).catch(() => []) : Promise.resolve(null),
+      ]);
       if (!stillWanted()) return;
       useAgents.setState((s) => ({
         groupedChanges: new Map(s.groupedChanges).set(task, review),
+        ...(flat ? { changes: new Map(s.changes).set(task, flat) } : {}),
       }));
     } catch {
       if (!stillWanted()) return;
       // The worktree is gone or not a repository: nothing to list.
       useAgents.setState((s) => ({
         groupedChanges: new Map(s.groupedChanges).set(task, { uncommitted: [], commits: [] }),
+        ...(taskMeta?.batch ? { changes: new Map(s.changes).set(task, []) } : {}),
       }));
     }
     return;
@@ -1130,6 +1267,40 @@ export async function acceptChanges(task: string, relPaths: string[] | null): Pr
   } finally {
     await refreshChanges(task);
   }
+}
+
+/** Puts back the files that accepting `task` replaced, leaving later edits by the user alone. */
+export async function unacceptChanges(task: string): Promise<AgentAcceptOutcome> {
+  try {
+    return await call(commands.agentUnacceptChanges(task));
+  } finally {
+    await refreshChanges(task);
+  }
+}
+
+/** Swaps accepted changes in the local checkout from `fromTask` to `toTask`. */
+export async function swapAcceptedChanges(
+  fromTask: string,
+  toTask: string,
+  relPaths: string[] | null = null,
+): Promise<AgentAcceptOutcome> {
+  try {
+    return await call(commands.agentSwapAcceptedChanges(fromTask, toTask, relPaths));
+  } finally {
+    await Promise.all([refreshChanges(fromTask), refreshChanges(toTask)]);
+  }
+}
+
+/** Runs or re-runs an AI Judge evaluation over the finished attempts of `batchId`. */
+export async function judgeComparisonBatch(
+  batchId: string,
+  target: NewAgentBatchTarget | null = null,
+): Promise<AgentTask> {
+  const judge = await call(commands.agentJudgeBatch(batchId, target));
+  useAgents.setState((s) => ({
+    tasks: s.tasks.has(judge.id) ? s.tasks : new Map(s.tasks).set(judge.id, judge),
+  }));
+  return judge;
 }
 
 /** Reloads the task's changes after a short pause (tool diffs, commits landing). */
@@ -1448,7 +1619,179 @@ export async function startTask(
   }
 }
 
-/** Sessions on this machine that no task holds yet (a terminal, another editor: #312). */
+/** Opens the Parallel Comparison tab for `batchId` in the editor area. */
+export function openComparison(batchId: string, options: { focus?: boolean; title?: string } = {}) {
+  const state = useAgents.getState();
+  const { title: batchTitle, attempts } = collectBatchTasks(state.tasks.values(), batchId, true);
+  for (const t of attempts) forgetClosed(t.id);
+  const title = options.title ?? (batchTitle || undefined);
+  useAgents.setState({ homeOpen: false, lastComposer: compareKey(batchId) });
+  void editorService().openInput(
+    { kind: COMPARE_KIND, key: compareKey(batchId), data: { batchId, title } },
+    { focus: options.focus ?? true },
+  );
+}
+
+/** Updates Compare Models targets on the New Task draft, auto-switching to New worktree when entering compare mode. */
+export function setCompareTargets(targets: CompareAttemptTarget[], judge?: CompareJudgeTarget | null) {
+  const current = useAgents.getState().draft;
+  const wasCompare = (current.compareTargets?.length ?? 0) >= 2;
+  const isCompare = targets.length >= 2;
+  const patch: Partial<Draft> = {
+    compareTargets: targets,
+    ...(judge !== undefined ? { compareJudge: judge } : {}),
+  };
+  if (isCompare && !wasCompare && !current.compareIsolationChosen) {
+    patch.isolation = "worktree";
+    patch.worktreePath = null;
+  }
+  if (!isCompare) {
+    patch.compareIsolationChosen = false;
+  }
+  updateDraft(patch);
+}
+
+export function clearCompareTargets() {
+  updateDraft({ compareTargets: [], compareJudge: null, compareIsolationChosen: false });
+}
+
+function buildTargetRequest(
+  providerId: string,
+  slotConfig: Record<string, string>,
+  draft: Draft,
+): NewAgentBatchTarget | null {
+  const providers = useAgents.getState().providers;
+  const provider = providers.find((p) => p.id === providerId);
+  const slotDraft: Draft = {
+    ...draft,
+    provider: providerId,
+    config: slotConfig,
+  };
+  const options = draftConfig(provider, slotDraft);
+  if (
+    options.some(
+      (o) =>
+        o.category === "model" && slotConfig[o.id] !== undefined && !o.values.some((v) => v.value === slotConfig[o.id]),
+    )
+  ) {
+    return null;
+  }
+  const config = sessionChoices(options, providerDefaults(providerId).service_tier);
+  return {
+    provider: providerId,
+    config,
+    mcpOverrides: draft.mcpOverrides ?? {},
+    skillOverrides: draft.skillOverrides ?? {},
+    memoryOverrides: draft.memoryOverrides ?? null,
+  };
+}
+
+/** Starts a parallel multi-model comparison batch and opens its Comparison tab. */
+export async function startCompareTasks(
+  isolation: Isolation = useAgents.getState().draft.isolation,
+  projectRoot: string | null = null,
+): Promise<void> {
+  const { draft } = useAgents.getState();
+  const targets = draft.compareTargets ?? [];
+  if (targets.length < 2) return startTask(isolation, projectRoot, null);
+  const composer = composerDraft(HOME);
+  if (!canSend(composer)) return;
+  const started = generation;
+  const command = shellCommand(composer);
+
+  const builtTargets: NewAgentBatchTarget[] = [];
+  for (const slot of targets) {
+    const req = buildTargetRequest(slot.provider, slot.config, draft);
+    if (!req) return;
+    builtTargets.push(req);
+  }
+  const builtJudge = draft.compareJudge
+    ? buildTargetRequest(draft.compareJudge.provider, draft.compareJudge.config, draft)
+    : null;
+
+  try {
+    const created = await call(
+      commands.agentCreateBatch({
+        projectRoot,
+        prompt: promptOf(HOME, composer),
+        isolation,
+        base: isolation === "worktree" ? draft.base : null,
+        targets: builtTargets,
+        judge: builtJudge,
+        idle: command !== null,
+      }),
+    );
+    if (generation !== started) return;
+    useAgents.setState((s) => {
+      const next = new Map(s.tasks);
+      for (const task of created.tasks) {
+        if (!next.has(task.id)) next.set(task.id, task);
+      }
+      return { tasks: next };
+    });
+    updateDraft({ projectRoot, worktreePath: null });
+    remember(composer.text.trim());
+    clearSubmittedComposer(HOME, composer, started);
+    if (created.failures.length > 0) {
+      notifications().notify({
+        level: "warning",
+        title: tx("Some comparison attempts could not start"),
+        body: created.failures.map((f) => `${f.provider}: ${f.error}`).join("\n"),
+      });
+    }
+    const closed = await editorService().closeInput?.(HOME_KEY);
+    if (generation === started && closed !== false) {
+      if (created.tasks.length > 1 || builtJudge) {
+        openComparison(created.batchId, { title: created.tasks[0]?.title });
+      } else if (created.tasks[0]) {
+        openTask(created.tasks[0].id);
+      }
+    }
+    if (command !== null && generation === started) {
+      for (const task of created.tasks) {
+        void execShell(task.id, command).catch((e: unknown) =>
+          notifications().notify({ level: "error", title: "Couldn't send the message", body: String(e) }),
+        );
+      }
+    }
+  } catch (e) {
+    if (generation === started) throw e;
+  }
+}
+
+/** Sends the composer draft `composerKey` to multiple comparison tasks in parallel. */
+export async function sendComparisonPrompt(
+  composerKey: string,
+  taskIds: readonly string[],
+  now: boolean,
+): Promise<void> {
+  if (!taskIds.length) return;
+  const composer = composerDraft(composerKey);
+  if (!canSend(composer)) return;
+  const started = generation;
+  const prompt = toPrompt(composer);
+  const clearPreviews = taskIds.map((id) => previewSubmittedPrompt(id, prompt));
+  const results = await Promise.allSettled(taskIds.map((id) => call(commands.agentPrompt(id, prompt, now))));
+  const failures: string[] = [];
+  results.forEach((res, idx) => {
+    if (res.status === "rejected") {
+      clearPreviews[idx]?.();
+      failures.push(res.reason instanceof Error ? res.reason.message : String(res.reason));
+    }
+  });
+  if (failures.length === taskIds.length) {
+    throw new Error(failures[0]);
+  }
+  if (failures.length > 0) {
+    notifications().notify({
+      level: "warning",
+      title: tx("Couldn't send the message"),
+      body: failures.join("\n"),
+    });
+  }
+  remember(composer.text.trim());
+  clearSubmittedComposer(composerKey, composer, started);
+}
 export async function refreshExternalSessions() {
   const started = generation;
   try {
@@ -1872,14 +2215,17 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   const started = generation;
   const prompt = promptOf(task, composer);
   const clearPreview = previewSubmittedPrompt(task, prompt);
+  const taken = takeSubmittedComposer(task, composer);
   try {
     await call(commands.agentPrompt(task, prompt, now));
   } catch (error) {
     clearPreview?.();
+    taken.restore();
     throw error;
   }
+  if (generation !== started) return taken.restore();
+  taken.settle();
   submittedDrafts.set(task, { draft: composer, prompt });
-  clearSubmittedComposer(task, composer, started);
 }
 
 /** Moves the caret to the end of composer `key`. */
@@ -2255,6 +2601,7 @@ export const answerQuestion = (task: string, question: string, answer: string | 
   call(commands.agentAnswerQuestion(task, question, answer));
 export const unarchiveTask = (task: string) => call(commands.agentUnarchive(task));
 export const renameTask = (task: string, title: string) => call(commands.agentRename(task, title));
+export const renameComparison = (batchId: string, title: string) => call(commands.agentRenameBatch(batchId, title));
 export const archiveTask = (task: string) => call(commands.agentArchive(task));
 export const deleteTask = (task: string, removeWorktree: boolean, deleteSession = false) =>
   call(commands.agentDelete(task, removeWorktree, deleteSession));

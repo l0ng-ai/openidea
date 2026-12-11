@@ -143,7 +143,13 @@ import {
 } from "./cm/verticalMotion";
 import { pasteAsPlainText, pasteFromHistory, unwrapAtCaret } from "./extras";
 import { cyclicExpandWord } from "./wordCompletion";
-import { copyReferenceToClipboard, declaredName, qualifiedReference, referenceOffset } from "./copyReference";
+import {
+  copyReferenceToClipboard,
+  declaredName,
+  propertiesKey,
+  qualifiedReference,
+  referenceOffset,
+} from "./copyReference";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { declarationChain } from "./view/outline";
 import { recordClipboard } from "./clipboardHistory";
@@ -196,7 +202,7 @@ import { shortcutLabel } from "@/platform/keymap";
  */
 export const TEXT_WHEN =
   "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
-const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 const SOURCE_SEARCH_WHEN = `${EDITOR_WHEN} && !markdownPreviewOnly`;
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
 /** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
@@ -683,6 +689,9 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
   const selection = state.selection.main;
   const line = state.doc.lineAt(selection.from);
   const meta = slot.model.getMeta();
+  // A `.properties` entry: its key, wherever on the line the caret is (IDEA's Properties plugin).
+  const key = meta.language === "properties" ? propertiesKey(line.text) : null;
+  if (key) return key;
   const root = useProject.getState().project?.root ?? null;
   const fallback = qualifiedReference({
     language: meta.language,
@@ -2290,7 +2299,7 @@ export function registerEditorActions(): () => void {
       icon: "copy",
       when: "textEditorActive",
       // ⇧⌘C / Ctrl+Shift+C stays with the terminal (copy) and other tool windows.
-      keyWhen: "editorFocus || !toolWindowFocus",
+      keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
       run: () => {
         const p = ctrl.activePath();
         if (p) copyEditorPath(pathToCopy("absolute", p) ?? p);
@@ -2302,7 +2311,7 @@ export function registerEditorActions(): () => void {
       category: "Edit",
       icon: "copy",
       when: "textEditorActive",
-      keyWhen: "editorFocus || !toolWindowFocus",
+      keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
       run: withView(copyPathReferencePopup),
     },
     {

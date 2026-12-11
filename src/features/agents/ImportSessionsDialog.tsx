@@ -28,6 +28,8 @@ interface Row {
   updatedMs: number;
   /** Open in another app, which would keep writing to it too. */
   inUse: boolean;
+  /** Has a transcript to copy; a session an ACP agent lists can only be imported. */
+  forkable: boolean;
 }
 
 interface Selection {
@@ -86,6 +88,7 @@ function ImportSessionsDialog() {
         folder: folderOf(s.cwd ?? null, root),
         updatedMs: s.updatedMs ?? 0,
         inUse: s.inUse,
+        forkable: s.forkable,
       }))
       .filter((r) => !importing.has(r.key))
       .filter(
@@ -108,7 +111,8 @@ function ImportSessionsDialog() {
   const busy = progress !== null;
   const shown = !loading && !externalError;
   // Importing a session another app has open would let both write to it: a fork is a safe copy.
-  const forkByDefault = chosen.some((r) => r.inUse);
+  const canFork = chosen.every((r) => r.forkable);
+  const forkByDefault = canFork && chosen.some((r) => r.inUse);
 
   const select = (index: number, e?: KeyboardEvent | MouseEvent) => {
     if (busy) return;
@@ -130,7 +134,7 @@ function ImportSessionsDialog() {
     });
   };
   const runChosen = (fork: boolean) => {
-    if (busy || !shown || !chosen.length) return;
+    if (busy || !shown || !chosen.length || (fork && !canFork)) return;
     setFrozen(chosen);
     setSel({ leadKey: chosen[0]!.key, anchorKey: chosen[0]!.key, keys: new Set(chosen.map((r) => r.key)) });
     const total = chosen.length;
@@ -216,7 +220,7 @@ function ImportSessionsDialog() {
           label: forkLabel,
           role: forkByDefault ? "default" : undefined,
           onClick: forkChosen,
-          disabled: busy || !shown || !chosen.length,
+          disabled: busy || !shown || !chosen.length || !canFork,
         },
         {
           label: importLabel,
