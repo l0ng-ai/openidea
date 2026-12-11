@@ -172,7 +172,7 @@ export const ProcessRun = memo(function ProcessRun({
       <div className={styles.processBody}>
         {row.entries.map(({ index, entry }) =>
           entry.type === "tool" ? (
-            <ToolEntry key={index} task={task} entry={entry} />
+            <ToolEntry key={index} task={task} entry={entry} entryIndex={index} />
           ) : entry.type === "thought" ? (
             <ThoughtEntry
               key={index}
