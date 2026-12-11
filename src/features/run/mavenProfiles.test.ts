@@ -99,6 +99,15 @@ describe("profiles on Maven tool-window launches", () => {
     expect(ipc.runStart.mock.calls[1]?.[0].args).toEqual(explicit.args);
   });
 
+  it("uses explicit typed profiles when a Maven goal reuses a configuration", async () => {
+    const explicit = { ...saved, id: "user-defined", args: [...saved.args, "-Pprod"] };
+    setSaved(explicit);
+    const typed = goal([...saved.args, "--activate-profiles", "test"]);
+    await executeAction("run.runConfig", toolWindowArg(typed));
+    expect(ipc.runStart.mock.calls[0]?.[0]).toMatchObject({ id: explicit.id, args: typed.args, env: saved.env });
+    expect(useRun.getState().configs[0]).toBe(explicit);
+  });
+
   it.each([["-P", "test"], ["-Ptest"], ["--activate-profiles", "test"], ["--activate-profiles=test"]])(
     "matches the same goal irrespective of its saved profile arguments (%s)",
     (...profileArgs) => {
