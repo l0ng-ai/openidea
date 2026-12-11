@@ -11,6 +11,7 @@
 //! back to streaming their snapshot).
 
 use super::native::claude::history;
+use crate::automation::parse_iso_timestamp_ms;
 use serde::Serialize;
 use specta::Type;
 use std::collections::HashMap;
@@ -30,6 +31,8 @@ pub struct ExternalSession {
     pub cwd: Option<String>,
     /// File modification time, ms since the epoch.
     pub updated_ms: f64,
+    /// When the session started, when the transcript names it; else unknown.
+    pub created_ms: Option<f64>,
     /// Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
     /// apps write the same session, so forking a copy is the safe choice.
     pub in_use: bool,
@@ -80,6 +83,11 @@ fn in_project(cwd: Option<&str>, root: &Path) -> bool {
     cwd.is_some_and(|cwd| Path::new(cwd).starts_with(root))
 }
 
+/// The ISO `timestamp` of a transcript entry, in ms, when it carries one.
+fn entry_timestamp(e: &serde_json::Value) -> Option<f64> {
+    e.get("timestamp").and_then(serde_json::Value::as_str).and_then(|t| parse_iso_timestamp_ms(t).ok())
+}
+
 /// Claude Code transcripts of the project at `root`: `<config>/projects/<escaped cwd>/<id>.jsonl`.
 /// Only the folders named after `root` or a folder below it are read, so other projects'
 /// transcripts (often gigabytes) are never opened.
@@ -123,6 +131,7 @@ pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
                 .filter_map(|e| e.get("cwd").and_then(serde_json::Value::as_str))
                 .next()
                 .map(str::to_owned);
+            let created_ms = entries.iter().filter_map(entry_timestamp).next();
             // Escaping is lossy (`a/b-c` and `a/b/c` share a folder): the transcript decides.
             if !in_project(cwd.as_deref(), root) {
                 continue;
@@ -133,6 +142,7 @@ pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
                 title,
                 cwd,
                 updated_ms: mtime(&path),
+                created_ms,
                 in_use: false,
                 forkable: true,
             });
@@ -180,6 +190,7 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
     let file = std::fs::File::open(path).ok()?;
     let mut id: Option<(String, Option<String>)> = None;
     let mut title: Option<String> = None;
+    let mut created_ms: Option<f64> = None;
     // `session_meta` is first, but cap the scan: giant rollouts must not stall listing.
     for line in std::io::BufReader::new(file).lines().take(400) {
         let Ok(line) = line else { break };
@@ -194,6 +205,9 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
         {
             title = Some(short(&t));
         }
+        if created_ms.is_none() {
+            created_ms = entry_timestamp(&v);
+        }
         if id.is_some() && title.is_some() {
             break;
         }
@@ -205,6 +219,7 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
         session_id,
         cwd,
         updated_ms: mtime(path),
+        created_ms,
         in_use: false,
         forkable: true,
     })
@@ -480,6 +495,7 @@ pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
             title,
             cwd,
             updated_ms: if updated_ms > 0.0 { updated_ms } else { mtime(&path) },
+            created_ms: None,
             in_use: false,
             forkable: true,
         });
@@ -516,6 +532,7 @@ pub fn jcode_sessions(jcode_home: &Path, root: &Path) -> Vec<ExternalSession> {
             title,
             cwd,
             updated_ms: mtime(&path),
+            created_ms: None,
             in_use: false,
             forkable: true,
         });
@@ -830,6 +847,7 @@ pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, root: &Path) -
                 title,
                 cwd,
                 updated_ms: mtime(&events),
+                created_ms: None,
                 in_use: copilot_session_in_use(&dir),
                 forkable: true,
             };
@@ -863,7 +881,8 @@ mod tests {
 
     fn claude_user(uuid: &str, text: &str) -> serde_json::Value {
         json!({"type": "user", "uuid": uuid, "parentUuid": null,
-            "message": {"role": "user", "content": text}, "cwd": "/work/app"})
+            "message": {"role": "user", "content": text}, "cwd": "/work/app",
+            "timestamp": "2026-01-02T03:04:05Z"})
     }
 
     #[test]
@@ -886,6 +905,7 @@ mod tests {
         assert_eq!(s.title, "Login fix");
         assert_eq!(s.cwd.as_deref(), Some("/work/app"));
         assert!(s.updated_ms > 0.0);
+        assert_eq!(s.created_ms, Some(parse_iso_timestamp_ms("2026-01-02T03:04:05Z").unwrap()));
     }
 
     #[test]
@@ -915,7 +935,7 @@ mod tests {
         write(
             &tmp.path().join("sessions/2026/01/02/rollout-01.jsonl"),
             &[
-                json!({"timestamp": "t", "type": "session_meta",
+                json!({"timestamp": "2026-01-02T03:04:05Z", "type": "session_meta",
                     "payload": {"id": "thread-1", "cwd": "/work/app"}}),
                 json!({"timestamp": "t", "type": "event_msg",
                     "payload": {"type": "user_message", "message": "add tests"}}),
@@ -928,6 +948,7 @@ mod tests {
         assert_eq!((s.provider.as_str(), s.session_id.as_str()), ("codex", "thread-1"));
         assert_eq!(s.title, "add tests");
         assert_eq!(s.cwd.as_deref(), Some("/work/app"));
+        assert_eq!(s.created_ms, Some(parse_iso_timestamp_ms("2026-01-02T03:04:05Z").unwrap()));
 
         write(
             &tmp.path().join("session_index.jsonl"),
