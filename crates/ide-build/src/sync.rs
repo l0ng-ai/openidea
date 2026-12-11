@@ -45,6 +45,8 @@ pub struct SyncOptions {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct CachedMavenProject {
     key: String,
+    #[serde(default)]
+    pom: Option<String>,
     plugins: Vec<MavenPlugin>,
     /// Effective direct dependencies, with transitive ones when `dependency:tree` ran.
     dependencies: Vec<MavenDependency>,
@@ -328,7 +330,9 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
         return;
     }
     for p in &mut model.projects {
-        if let Some(c) = cache.projects.iter().find(|c| c.key == p.key()) {
+        let key = p.key();
+        if let Some(c) = cache.projects.iter().find(|c| c.key == key && c.pom.as_ref().is_none_or(|pom| pom == &p.pom))
+        {
             if !c.plugins.is_empty() {
                 p.plugins = c.plugins.clone();
             }
@@ -512,6 +516,7 @@ pub fn sync_maven(
             args.push("-T1".into());
         }
         args.push(maven::LOCAL_REPO_TRACKING_ARG.into());
+        args.extend(top.pom_args().into_iter().flatten().map(str::to_owned));
         args.extend(sync_maven_options(&options.maven_options));
         if options.offline {
             args.push("-o".into());
@@ -538,14 +543,24 @@ pub fn sync_maven(
             .map(|t| maven::parse_effective_pom_in(&t, repo.as_deref()))
             .unwrap_or_default();
         let trees = maven::parse_dependency_tree(&out.text);
+        let members: HashMap<_, _> =
+            maven::reactor_projects(&model, top).into_iter().map(|project| (project.key(), &project.pom)).collect();
+        let start = cache.projects.len();
         for (key, plugins, deps) in effective_projects {
+            let Some(pom) = members.get(&key) else { continue };
             let dependencies = trees.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone()).unwrap_or(deps);
-            cache.projects.push(CachedMavenProject { key, plugins, dependencies });
+            cache.projects.push(CachedMavenProject { key, pom: Some((*pom).clone()), plugins, dependencies });
         }
         // Modules whose effective POM could not be written still get their tree.
         for (key, tree) in trees {
-            if !cache.projects.iter().any(|c| c.key == key) {
-                cache.projects.push(CachedMavenProject { key, plugins: Vec::new(), dependencies: tree });
+            let Some(pom) = members.get(&key) else { continue };
+            if !cache.projects[start..].iter().any(|c| c.key == key) {
+                cache.projects.push(CachedMavenProject {
+                    key,
+                    pom: Some((*pom).clone()),
+                    plugins: Vec::new(),
+                    dependencies: tree,
+                });
             }
         }
         if !out.success {
@@ -889,6 +904,7 @@ mod tests {
             jdk_activations: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
+                pom: None,
                 plugins: vec![maven::plugin(
                     "org.apache.maven.plugins",
                     "maven-clean-plugin",
@@ -940,6 +956,7 @@ mod tests {
             jdk_activations: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
+                pom: None,
                 plugins: vec![maven::plugin(
                     "org.apache.maven.plugins",
                     "maven-clean-plugin",
@@ -1299,6 +1316,42 @@ mod tests {
         let maven = loaded.maven.unwrap();
         assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
         assert_eq!(std::fs::metadata(&mvnw).unwrap().permissions().mode() & 0o777, 0o644);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn maven_sync_keeps_alternate_pom_results_separate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pom = "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>";
+        for name in ["pom.xml", "pom-xc.xml"] {
+            std::fs::write(root.join(name), pom).unwrap();
+        }
+        std::fs::write(
+            root.join("mvnw"),
+            r#"#!/bin/sh
+dep=default
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-f" ] && [ "$2" = "pom-xc.xml" ]; then dep=alternate; fi
+    shift
+done
+printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' '[INFO] g:a:jar:1' "[INFO] \- g:$dep:jar:1:compile"
+"#,
+        )
+        .unwrap();
+        let options = SyncOptions {
+            maven_settings: ide_core::settings::MavenSettings {
+                linked_projects: vec!["pom-xc.xml".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let cache = root.join("cache");
+        sync_maven(root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        let mut model = maven::load_linked(root, &options.maven_settings);
+        apply_maven_cache(root, &cache, &mut model);
+        assert_eq!(model.projects[0].dependencies[0].artifact_id, "default");
+        assert_eq!(model.projects[1].dependencies[0].artifact_id, "alternate");
     }
 
     /// `root` with module `core`, and what `profile` adds when the JDK activates it: the module

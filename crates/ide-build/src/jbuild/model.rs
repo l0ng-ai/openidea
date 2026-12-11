@@ -261,6 +261,7 @@ pub(super) fn maven_step(
         &["-B", "-Dstyle.color=never", maven::LOCAL_REPO_TRACKING_ARG],
         &subdir(root, &top.dir),
     );
+    step.args.extend(top.pom_args().into_iter().flatten().map(str::to_owned));
     step.args.extend(top.options.iter().cloned());
     step.args.push(format!("-Dmaven.ext.class.path={}", jar.display()));
     step.args.push(format!("-Dopenidea.build.output={}", output_root.display()));

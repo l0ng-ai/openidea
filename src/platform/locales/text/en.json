@@ -8,6 +8,7 @@
   "Pause Indexing": "Pause Indexing",
   "Resume Indexing": "Resume Indexing",
   "Indexing Paused": "Indexing Paused",
+  "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}": "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}",
   "Cannot find this position in the current file": "Cannot find this position in the current file",
   "The file could not be opened for navigation": "The file could not be opened for navigation",
   "This view is read-only": "This view is read-only",

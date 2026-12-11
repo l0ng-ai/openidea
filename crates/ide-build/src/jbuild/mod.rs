@@ -532,7 +532,7 @@ impl Reactor<'_> {
     /// Where its state and outputs live under the cache (`java-build/<key>`).
     fn key(&self) -> String {
         match self {
-            Reactor::Maven(top) => top.dir.clone(),
+            Reactor::Maven(top) => top.reactor_cache_key(),
             Reactor::Gradle(g) if g.dir.is_empty() => "_gradle".into(),
             Reactor::Gradle(g) => format!("{}/_gradle", g.dir),
         }

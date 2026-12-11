@@ -15,6 +15,7 @@ import {
   mavenChildren,
   mavenGoalConfig,
   mavenRoots,
+  mavenRunConfigs,
   mavenPomAtPath,
   nextProfileChoice,
   nodeIcon,
@@ -29,6 +30,28 @@ import {
   gradleHasTestTask,
   type BuildNode,
 } from "./model";
+
+it("runs the selected alternate POM relative to the Maven project's working directory", () => {
+  const alternate = project({ pom: "apps/pom-xc.xml", dir: "apps" });
+  const model = { profiles: [] };
+  const options = { offline: false, skipTests: false, profiles: {} };
+  const run = mavenGoalConfig(alternate, ["validate"], model, options);
+  expect(run).toMatchObject({
+    name: "pom-xc.xml (parent) [validate]",
+    cwd: "apps",
+    args: ["validate", "-f", "pom-xc.xml"],
+  });
+  const standard = project({ pom: "apps/pom.xml", dir: "apps" });
+  const defaultRun = mavenGoalConfig(standard, ["validate"], model, options);
+  expect(mavenRunConfigs(alternate, [defaultRun, run])).toEqual([run]);
+  expect(mavenRunConfigs(standard, [defaultRun, run])).toEqual([defaultRun]);
+  expect(nodeLabel({ kind: "mavenProject", project: alternate, key: "alternate" })).toBe("pom-xc.xml (parent)");
+  expect(mavenGoalConfig(alternate, ["-f", "own.xml", "validate"], model, options).args).toEqual([
+    "-f",
+    "own.xml",
+    "validate",
+  ]);
+});
 
 function project(over: Partial<MavenProject>): MavenProject {
   return {

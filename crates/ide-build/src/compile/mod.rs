@@ -364,6 +364,7 @@ pub(super) fn maven_steps(
             &subdir(root, &p.dir),
             Format::Maven,
         );
+        s.args.extend(p.pom_args().into_iter().flatten().map(str::to_owned));
         s.args.extend(p.options.iter().cloned());
         if skip_jacoco {
             s.args.push("-Djacoco.skip=true".into());
@@ -1879,6 +1880,37 @@ mod tests {
                 "{kind:?}: {plan:?}"
             );
         }
+    }
+
+    #[test]
+    fn build_project_selects_each_linked_pom_in_the_same_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "pom.xml", "<project><artifactId>default</artifactId></project>");
+        write(root, "pom-xc.xml", "<project><artifactId>alternate</artifactId></project>");
+        let model = BuildModel {
+            maven: Some(maven::load_linked(
+                root,
+                &ide_core::settings::MavenSettings { linked_projects: vec!["pom-xc.xml".into()], ..Default::default() },
+            )),
+            ..Default::default()
+        };
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&cache), &cancel).unwrap().steps;
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].cwd, steps[1].cwd);
+        assert!(!steps[0].args.iter().any(|arg| arg == "-f"));
+        assert!(steps[1].args.windows(2).any(|args| args == ["-f", "pom-xc.xml"]));
+
+        modules::record_module_build(&cache, root, &model, &cancel);
+        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&cache), &cancel).unwrap().steps;
+        assert!(steps.is_empty());
+
+        write(root, "pom-xc.xml", "<project><artifactId>changed</artifactId></project>");
+        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&cache), &cancel).unwrap().steps;
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].args.windows(2).any(|args| args == ["-f", "pom-xc.xml"]));
     }
 
     #[test]
