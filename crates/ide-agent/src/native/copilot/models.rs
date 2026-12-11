@@ -306,8 +306,138 @@ impl Settings {
         Ok(())
     }
 
+    /// Adopts the model/effort/context tier reported by `session.model.getCurrent` on resume.
+    /// Returns `true` when any reported value was absent from `models` (so a stale cached
+    /// catalog should be refreshed asynchronously without blocking `session/load`).
+    pub fn adopt_resumed(
+        &mut self,
+        models: &[ModelEntry],
+        model_id: Option<&str>,
+        effort: Option<&str>,
+        tier: Option<&str>,
+    ) -> bool {
+        let mut missing = false;
+        if let Some(model_id) = model_id
+            && self.set(models, MODEL, model_id).is_err()
+        {
+            self.model = model_id.to_owned();
+            self.effort = effort.map(str::to_owned);
+            self.explicit_effort = self.effort.clone();
+            self.context_tier = tier.map(str::to_owned);
+            self.explicit_context_tier = self.context_tier.clone();
+            return true;
+        }
+        if let Some(effort) = effort
+            && self.set(models, EFFORT, effort).is_err()
+        {
+            self.effort = Some(effort.to_owned());
+            self.explicit_effort = Some(effort.to_owned());
+            missing = true;
+        }
+        if let Some(tier) = tier
+            && self.set(models, CONTEXT_TIER, tier).is_err()
+        {
+            self.context_tier = Some(tier.to_owned());
+            self.explicit_context_tier = Some(tier.to_owned());
+            missing = true;
+        }
+        missing
+    }
+
     pub fn active_context_tokens(&self, models: &[ModelEntry]) -> Option<u32> {
         models.iter().find(|m| m.id == self.model).and_then(|m| m.context_tokens(self.context_tier.as_deref()))
+    }
+}
+
+/// Reconstructs `ModelEntry` items from a persisted OpenIDEA `CatalogData` snapshot
+/// (e.g. `models.json`) so cold-start `session/load` does not block on a remote `models.list`
+/// RPC before resuming a local Copilot session.
+pub(super) fn entries_from_catalog_data(catalog: &crate::catalogs::CatalogData) -> Vec<ModelEntry> {
+    let Some(model_opt) = catalog.model_option() else {
+        return Vec::new();
+    };
+    model_opt
+        .values
+        .iter()
+        .map(|val| {
+            let id = val.value.clone();
+            let name = if val.name.is_empty() { id.clone() } else { val.name.clone() };
+            let is_default = model_opt.current.as_deref() == Some(id.as_str());
+            let opts = catalog
+                .thought_levels
+                .get(&id)
+                .map(Vec::as_slice)
+                .or_else(|| is_default.then_some(catalog.config.as_slice()));
+            let effort_opt = opts.and_then(|list| {
+                list.iter().find(|o| o.id == EFFORT || o.category.as_deref() == Some("thought_level"))
+            });
+            let efforts =
+                effort_opt.map(|o| o.values.iter().map(|c| c.value.clone()).collect::<Vec<_>>()).unwrap_or_default();
+            let default_effort = effort_opt.and_then(|o| o.current.clone());
+
+            let pricing = val.pricing.as_deref().cloned();
+            let tier_opt = opts.and_then(|list| list.iter().find(|o| o.id == CONTEXT_TIER));
+            let mut context_tiers = Vec::new();
+            if let Some(tier_opt) = tier_opt {
+                for choice in &tier_opt.values {
+                    let (tier_id, description) = match choice.value.as_str() {
+                        "default" => ("default", "Default recommended context size"),
+                        "long_context" => ("long_context", "Maximum context window for longer sessions"),
+                        _ => continue,
+                    };
+                    let tokens = pricing
+                        .as_ref()
+                        .and_then(|p| p.tiers.get(tier_id))
+                        .and_then(|t| t.context_tokens)
+                        .or_else(|| parse_token_label(&choice.name))
+                        .unwrap_or(0);
+                    if tokens > 0 {
+                        let label = if choice.name.is_empty() { format_tokens(tokens) } else { choice.name.clone() };
+                        context_tiers.push(ContextTierChoice { id: tier_id, label, tokens, description });
+                    }
+                }
+            }
+            let default_context_tokens = pricing
+                .as_ref()
+                .and_then(|p| p.tiers.get("default"))
+                .and_then(|t| t.context_tokens)
+                .or_else(|| context_tiers.iter().find(|t| t.id == "default").map(|t| t.tokens));
+            let max_context_tokens = pricing
+                .as_ref()
+                .and_then(|p| p.tiers.get("long_context"))
+                .and_then(|t| t.context_tokens)
+                .or_else(|| context_tiers.iter().find(|t| t.id == "long_context").map(|t| t.tokens))
+                .or(default_context_tokens);
+
+            ModelEntry {
+                id,
+                name,
+                description: val.description.clone(),
+                is_default,
+                default_effort,
+                efforts,
+                context_tiers,
+                default_context_tokens,
+                max_context_tokens,
+                pricing,
+            }
+        })
+        .collect()
+}
+
+fn parse_token_label(label: &str) -> Option<u32> {
+    let s = label.trim().to_ascii_uppercase();
+    let parse_scaled = |num: &str, factor: f64| -> Option<u32> {
+        let v: f64 = num.trim().parse().ok()?;
+        let scaled = (v * factor).round();
+        (scaled.is_finite() && scaled >= 1.0 && scaled <= f64::from(u32::MAX)).then_some(scaled as u32)
+    };
+    if let Some(num) = s.strip_suffix('M') {
+        parse_scaled(num, 1_000_000.0)
+    } else if let Some(num) = s.strip_suffix('K') {
+        parse_scaled(num, 1_000.0)
+    } else {
+        s.parse::<u32>().ok().filter(|&n| n > 0)
     }
 }
 
