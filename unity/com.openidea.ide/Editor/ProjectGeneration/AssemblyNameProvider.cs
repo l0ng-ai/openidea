@@ -160,12 +160,6 @@ namespace OpenIdea.Unity.Editor
 #endif
 		}
 
-		public string GetCompileOutputPath(string assemblyName)
-		{
-			// We need to keep this one for API surface check (AssemblyNameProvider is public), but not used anymore
-			throw new NotImplementedException();
-		}
-
 		public IEnumerable<string> GetAllAssetPaths()
 		{
 			return AssetDatabase.GetAllAssetPaths();
@@ -263,11 +257,6 @@ namespace OpenIdea.Unity.Editor
 		internal void ResetPackageInfoCache()
 		{
 			m_PackageInfoCache.Clear();
-		}
-
-		public void ResetProjectGenerationFlag()
-		{
-			ProjectGenerationFlag = ProjectGenerationFlag.None;
 		}
 
 		public string GetAssemblyName(string assemblyOutputPath, string assemblyName)

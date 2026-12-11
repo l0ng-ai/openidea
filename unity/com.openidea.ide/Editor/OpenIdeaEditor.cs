@@ -14,6 +14,10 @@ namespace OpenIdea.Unity.Editor
 		static IGenerator Generator => s_Generator ?? (s_Generator = new SdkStyleProjectGeneration());
 #endif
 
+		// OnGUI runs for every repaint and input event.
+		static GUIStyle s_StatusStyle;
+		static GUIStyle StatusStyle => s_StatusStyle ?? (s_StatusStyle = new GUIStyle { richText = true, margin = new RectOffset(0, 4, 0, 0) });
+
 		static OpenIdeaEditor()
 		{
 			if (!UnityInstallation.IsMainUnityEditorProcess)
@@ -39,6 +43,8 @@ namespace OpenIdea.Unity.Editor
 			return true;
 		}
 
+		// Nothing to prepare: OpenProject reads CodeEditor.CurrentEditorInstallation, which is this path,
+		// on every call, so a change in Preferences takes effect without another Initialize.
 		public void Initialize(string editorInstallationPath)
 		{
 		}
@@ -47,8 +53,7 @@ namespace OpenIdea.Unity.Editor
 		{
 			GUILayout.BeginHorizontal();
 			GUILayout.FlexibleSpace();
-			var style = new GUIStyle { richText = true, margin = new RectOffset(0, 4, 0, 0) };
-			GUILayout.Label($"<size=10><color=grey>OpenIDEA Editor v{PackageVersion()} enabled</color></size>", style);
+			GUILayout.Label($"<size=10><color=grey>OpenIDEA Editor v{PackageVersion()} enabled</color></size>", StatusStyle);
 			GUILayout.EndHorizontal();
 
 #if UNITY_MSBUILD_ENABLED

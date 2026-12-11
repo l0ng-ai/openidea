@@ -373,6 +373,8 @@ jobs:
           dotnet-version: 10.0.x
       # Builds the package against a stub of the UnityEditor API and checks it without Unity.
       - run: dotnet run --project "unity/com.openidea.ide/Tests~"
+      # The Unity 6.5+ and MSBuild-mode (Unity 7) branches, which the checks above don't compile.
+      - run: dotnet build "unity/com.openidea.ide/Tests~/Unity7"
 
   deny:
     name: Cargo deny

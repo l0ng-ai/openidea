@@ -139,6 +139,11 @@ namespace UnityEditor
 
 	public class AssetPostprocessor { }
 
+	public static class FileUtil
+	{
+		public static string PathToAbsolutePath(string path) => System.IO.Path.GetFullPath(path);
+	}
+
 	public static class TypeCache
 	{
 		public static IList<Type> GetTypesDerivedFrom<T>() => Array.Empty<Type>();

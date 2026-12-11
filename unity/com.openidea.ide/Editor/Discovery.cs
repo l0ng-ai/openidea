@@ -49,16 +49,27 @@ namespace OpenIdea.Unity.Editor
 			{
 				yield return "/usr/bin/" + BinaryName;
 				foreach (var dir in new[] { Path.Combine(home, "Applications"), "/opt" })
-				{
-					if (!Directory.Exists(dir))
-						continue;
-					foreach (var image in Directory.GetFiles(dir, "*.AppImage"))
+					foreach (var image in AppImages(dir))
 						yield return image;
-				}
 			}
 		}
 
-		// ponytail: one Spotlight query with a short timeout; copies outside the index need Browse.
+		internal static string[] AppImages(string dir)
+		{
+			try
+			{
+				return Directory.Exists(dir)
+					? Directory.GetFiles(dir).Where(f => f.EndsWith(".AppImage", StringComparison.OrdinalIgnoreCase)).ToArray()
+					: Array.Empty<string>();
+			}
+			catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+			{
+				// An unreadable folder must not take the External Script Editor list down with it.
+				return Array.Empty<string>();
+			}
+		}
+
+		// One Spotlight query with a short timeout; copies outside the index need Browse.
 		static IEnumerable<string> Spotlight()
 		{
 			try
@@ -72,7 +83,12 @@ namespace OpenIdea.Unity.Editor
 				{
 					var output = process.StandardOutput.ReadToEndAsync();
 					if (!process.WaitForExit(2000))
+					{
+						process.Kill();
+						// Let the pending read finish against the closed pipe before the process is disposed.
+						output.Wait(1000);
 						return Array.Empty<string>();
+					}
 					return output.Result.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
 				}
 			}

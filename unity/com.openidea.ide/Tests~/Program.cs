@@ -17,16 +17,35 @@ static class Program
 {
 	static readonly string PackageRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
 	static readonly string Fixture = Path.GetFullPath(Path.Combine(PackageRoot, "../../fixtures/unity-app"));
+	// Everything the checks write goes under this folder, deleted when they finish.
+	static readonly string Scratch = Path.Combine(Path.GetTempPath(), "openidea-unity-" + Guid.NewGuid().ToString("N"));
 	static int s_Failures;
+
+	static string NewScratchFolder() => Directory.CreateDirectory(Path.Combine(Scratch, Guid.NewGuid().ToString("N"))).FullName;
 
 	static int Main()
 	{
+		try
+		{
+			return RunAll();
+		}
+		finally
+		{
+			Directory.Delete(Scratch, true);
+		}
+	}
+
+	static int RunAll()
+	{
 		// A home without VS Code, so the developer's own extensions never leak into the output.
-		Environment.SetEnvironmentVariable("HOME", Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "openidea-unity-" + Guid.NewGuid().ToString("N"))).FullName);
+		Environment.SetEnvironmentVariable("HOME", NewScratchFolder());
 		Run(nameof(GeneratesTheFixtureProjects), GeneratesTheFixtureProjects);
 		Run(nameof(UpdatesOnlyTheAffectedProjectWhenAScriptIsAdded), UpdatesOnlyTheAffectedProjectWhenAScriptIsAdded);
 		Run(nameof(ListsUnityAnalyzersAndSourceGenerators), ListsUnityAnalyzersAndSourceGenerators);
 		Run(nameof(ListsTheVsCodeUnityExtensionsAnalyzers), ListsTheVsCodeUnityExtensionsAnalyzers);
+		Run(nameof(PicksTheNewestVsCodeUnityExtensionByVersion), PicksTheNewestVsCodeUnityExtensionByVersion);
+		Run(nameof(KeepsTheUncPrefixWhenCollapsingSeparators), KeepsTheUncPrefixWhenCollapsingSeparators);
+		Run(nameof(FindsAppImagesInAnyCaseAndSkipsUnreadableFolders), FindsAppImagesInAnyCaseAndSkipsUnreadableFolders);
 		Run(nameof(LeavesPackageScriptsOutUnlessTheirKindIsTicked), LeavesPackageScriptsOutUnlessTheirKindIsTicked);
 		Run(nameof(RegistersAndRecognizesInstallations), RegistersAndRecognizesInstallations);
 		Run(nameof(BuildsTheApplicationArguments), BuildsTheApplicationArguments);
@@ -60,7 +79,7 @@ static class Program
 	/// <summary>A fresh project folder named like the fixture, described to the stubs as the fixture's three assemblies.</summary>
 	static string NewProject(ScriptCompilerOptions options = null)
 	{
-		var root = Path.Combine(Path.GetTempPath(), "openidea-unity-" + Guid.NewGuid().ToString("N"), "unity-app");
+		var root = Path.Combine(NewScratchFolder(), "unity-app");
 		Directory.CreateDirectory(Path.Combine(root, "Assets"));
 		Application.dataPath = Path.Combine(root, "Assets");
 		string Managed(string path) => Path.Combine(root, "UnityStubs", "Managed", path);
@@ -140,6 +159,50 @@ static class Program
 		}
 	}
 
+	static void PicksTheNewestVsCodeUnityExtensionByVersion()
+	{
+		string Newest(params string[] versions) =>
+			ProjectGeneration.NewestVersion(versions.Select(v => "/ext/visualstudiotoolsforunity.vstuc-" + v));
+
+		Check(Newest("1.9.0", "1.10.0") == "/ext/visualstudiotoolsforunity.vstuc-1.10.0", "1.10.0 must beat 1.9.0");
+		Check(Newest("1.2.1", "1.10.0", "1.9.9") == "/ext/visualstudiotoolsforunity.vstuc-1.10.0", "1.10.0 must beat 1.2.1 and 1.9.9");
+		Check(Newest("1.2.0-darwin-arm64", "1.1.9") == "/ext/visualstudiotoolsforunity.vstuc-1.2.0-darwin-arm64", "a platform-tagged version");
+		Check(Newest("preview", "0.1.0") == "/ext/visualstudiotoolsforunity.vstuc-0.1.0", "a non-version suffix sorts last");
+		Check(Newest() == null, "no extension");
+	}
+
+	static void KeepsTheUncPrefixWhenCollapsingSeparators()
+	{
+		string Collapse(string path) => FileUtility.CollapseDoubledWinSeparators(path);
+		Check(Collapse(@"\\server\share\dir") == @"\\server\share\dir", "a UNC path");
+		Check(Collapse(@"\\server\share\\Game") == @"\\server\share\Game", "doubled separators after the UNC prefix");
+		Check(Collapse(@"C:\\Games\\My Game") == @"C:\Games\My Game", "a drive path");
+		Check(Collapse(@"\\\\server\share") == @"\\server\share", "four leading separators become a UNC prefix");
+	}
+
+	static void FindsAppImagesInAnyCaseAndSkipsUnreadableFolders()
+	{
+		var dir = NewScratchFolder();
+		foreach (var name in new[] { "OpenIDEA_0.1.59_amd64.AppImage", "openidea.appimage", "notes.txt" })
+			File.WriteAllText(Path.Combine(dir, name), "");
+		var found = Discovery.AppImages(dir).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+		Check(found.SequenceEqual(new[] { "OpenIDEA_0.1.59_amd64.AppImage", "openidea.appimage" }), "found: " + string.Join(", ", found));
+		Check(Discovery.AppImages(Path.Combine(dir, "missing")).Length == 0, "a missing folder");
+
+		if (OperatingSystem.IsWindows())
+			return;
+		var locked = Directory.CreateDirectory(Path.Combine(dir, "locked")).FullName;
+		File.SetUnixFileMode(locked, UnixFileMode.None);
+		try
+		{
+			Check(Discovery.AppImages(locked).Length == 0, "an unreadable folder");
+		}
+		finally
+		{
+			File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+		}
+	}
+
 	static void UpdatesOnlyTheAffectedProjectWhenAScriptIsAdded()
 	{
 		var root = NewProject();
@@ -202,7 +265,7 @@ static class Program
 		var editor = CodeEditor.Registered.OfType<OpenIdeaEditor>().SingleOrDefault();
 		Check(editor != null, "not registered with CodeEditor");
 
-		var dir = Path.Combine(Path.GetTempPath(), "openidea-unity-" + Guid.NewGuid().ToString("N"));
+		var dir = NewScratchFolder();
 		string Make(string relative, string content)
 		{
 			var path = Path.Combine(dir, relative);

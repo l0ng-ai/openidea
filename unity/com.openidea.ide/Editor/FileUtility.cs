@@ -25,12 +25,6 @@ namespace OpenIdea.Unity.Editor
 #endif
 		}
 
-		public static string GetPackageAssetFullPath(params string[] components)
-		{
-			// Unity has special IO handling of Packages and will resolve those path to the right package location
-			return GetAbsolutePath(Path.Combine("Packages", "com.unity.ide.visualstudio", Path.Combine(components)));
-		}
-
 		public static string GetAssetFullPath(string asset)
 		{
 			var basePath = GetAbsolutePath(Path.Combine(Application.dataPath, ".."));
@@ -47,7 +41,16 @@ namespace OpenIdea.Unity.Editor
 			if (Path.DirectorySeparatorChar == UnixSeparator)
 				path = path.Replace(WinSeparator, UnixSeparator);
 
-			return path.Replace(string.Concat(WinSeparator, WinSeparator), WinSeparator.ToString());
+			return CollapseDoubledWinSeparators(path);
+		}
+
+		/// <summary>Collapses doubled backslashes, keeping the leading <c>\\</c> of a UNC path.</summary>
+		internal static string CollapseDoubledWinSeparators(string path)
+		{
+			var doubled = string.Concat(WinSeparator, WinSeparator);
+			var unc = path.StartsWith(doubled, StringComparison.Ordinal);
+			path = path.Replace(doubled, WinSeparator.ToString());
+			return unc && !path.StartsWith(doubled, StringComparison.Ordinal) ? WinSeparator + path : path;
 		}
 
 		public static string NormalizeWindowsToUnix(this string path)

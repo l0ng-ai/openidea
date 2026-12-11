@@ -12,4 +12,8 @@ with the .NET SDK, without Unity:
 
 ```bash
 dotnet run --project unity/com.openidea.ide/Tests~
+dotnet build unity/com.openidea.ide/Tests~/Unity7
 ```
+
+The second command compiles the branches for Unity 6.5 and later and for Unity's own MSBuild project
+generation, which the checks leave out.

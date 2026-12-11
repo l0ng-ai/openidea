@@ -660,17 +660,35 @@ namespace OpenIdea.Unity.Editor
 			properties.AdditionalFilePaths = ToNormalizedPaths(additionalFilePaths);
 		}
 
+		const string VsCodeUnityExtension = "visualstudiotoolsforunity.vstuc";
+
+		/// <summary>
+		/// The folder whose name ends in the highest version (<c>publisher.extension-1.10.0</c> beats <c>-1.9.0</c>);
+		/// a suffix that is not a version, such as a platform tag, sorts below all versions.
+		/// </summary>
+		internal static string NewestVersion(IEnumerable<string> extensionFolders)
+		{
+			return extensionFolders
+				.Select(path =>
+				{
+					var suffix = Path.GetFileName(path).Substring(VsCodeUnityExtension.Length + 1);
+					var dash = suffix.IndexOf('-'); // e.g. 1.2.0-darwin-arm64
+					Version.TryParse(dash < 0 ? suffix : suffix.Substring(0, dash), out var version);
+					return (path, version: version ?? new Version(0, 0));
+				})
+				.OrderByDescending(entry => entry.version)
+				.ThenByDescending(entry => entry.path, StringComparer.Ordinal)
+				.Select(entry => entry.path)
+				.FirstOrDefault();
+		}
+
 		internal static string[] VsCodeUnityAnalyzers()
 		{
 			var extensions = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".vscode", "extensions");
 			if (!Directory.Exists(extensions))
 				return Array.Empty<string>();
 
-			// The newest installed version; publisher.extension-version folders sort by version within a release line.
-			var extension = Directory
-				.EnumerateDirectories(extensions, "visualstudiotoolsforunity.vstuc-*")
-				.OrderByDescending(n => n, StringComparer.Ordinal)
-				.FirstOrDefault();
+			var extension = NewestVersion(Directory.EnumerateDirectories(extensions, $"{VsCodeUnityExtension}-*"));
 			var analyzers = extension == null ? null : Path.Combine(extension, "Analyzers");
 			return analyzers != null && Directory.Exists(analyzers)
 				? Directory.GetFiles(analyzers, "*Analyzers.dll", SearchOption.AllDirectories)
