@@ -19,7 +19,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { parseDelimited, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
@@ -660,14 +660,8 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    let rows = parseDelimited(text, "\t");
     const { top, left, right: selectionRight } = norm(sel);
-    // Without tab-separated columns, a multi-column selection can also take a CSV rectangle.
-    if (left < selectionRight && text.includes(",") && rows.every((row) => row.length === 1)) {
-      const csv = parseDelimited(text, ",");
-      const width = csv[0]?.length ?? 0;
-      if (width > 1 && width <= selectionRight - left + 1 && csv.every((row) => row.length === width)) rows = csv;
-    }
+    const rows = parseGridPaste(text, selectionRight - left + 1);
     let bottom = top;
     let right = left;
     rows.forEach((cells, dr) =>

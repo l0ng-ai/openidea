@@ -290,6 +290,8 @@ describe("database grid", () => {
   it.each([
     ["Last-Level-Support", "EndOfOrder", "Last-Level-Support,EndOfOrder"],
     ["North, East", 'line 1\n"line 2"', '"North, East","line 1\n""line 2"""'],
+    ["Last-Level-Support", "End,Of\tOrder", 'Last-Level-Support,"End,Of\tOrder"'],
+    ["Last-Level-Support", "End\tOfOrder", 'Last-Level-Support,"End\tOfOrder"'],
   ])("pastes a row copied as CSV into a new row (%j, %j)", (team, status, csv) => {
     const writeText = vi.fn();
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
