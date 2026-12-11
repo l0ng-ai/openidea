@@ -238,18 +238,33 @@ test("finds in the focused pane of a Markdown split", async ({ workbench: page }
   await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
   const editor = page.locator(".cm-content");
   const preview = page.getByRole("document", { name: "Markdown preview" });
+  const sourceReplace = page.getByRole("search", { name: "Replace in file" });
   const sourceFind = page.getByRole("search", { name: "Find in file" });
   const sourceField = sourceFind.getByRole("textbox", { name: "Find", exact: true });
   const previewFind = page.getByRole("search", { name: "Find in Preview" });
   const previewField = previewFind.getByRole("textbox", { name: "Find in Preview" });
 
+  await preview.getByText("A blue foxglove.", { exact: true }).click();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Meta+R");
+  await expect(sourceReplace).toBeHidden();
+  await expect(preview).toBeFocused();
+
   await editor.click();
+  await page.keyboard.press("Meta+R");
+  const replacementField = sourceReplace.getByRole("textbox", { name: "Replace", exact: true });
+  await expect(replacementField).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sourceReplace).toBeHidden();
   await page.keyboard.press("Meta+F");
   await expect(sourceField).toBeFocused();
   await sourceField.fill("Search");
 
   await preview.getByText("A blue foxglove.", { exact: true }).click();
   await page.keyboard.press("Meta+F");
+  await expect(previewField).toBeFocused();
+  await page.keyboard.press("Meta+R");
+  await expect(sourceReplace).toBeHidden();
   await expect(previewField).toBeFocused();
   await previewField.fill("blue foxglove");
   await expect(previewFind.locator("[aria-live]")).toHaveText("1/2");
