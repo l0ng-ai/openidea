@@ -584,6 +584,7 @@ impl Documents {
         let mut paths = Vec::new();
         let keys: Vec<String> = roots.iter().map(|path| path.to_string_lossy().to_lowercase()).collect();
         for (index, path) in roots.iter().enumerate() {
+            let named = file_identity(path);
             let backup = match fs::symlink_metadata(path) {
                 Ok(_) if spelled_elsewhere(index, roots, &keys) => None,
                 Ok(_) => {
@@ -594,7 +595,8 @@ impl Documents {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),
             };
-            let file = backup.as_ref().and_then(|_| file_identity(path));
+            // The copy is this file's only when the path named it before and after.
+            let file = backup.as_ref().and(named).filter(|named| Some(*named) == file_identity(path));
             paths.push(SavedPath { path: path.clone(), backup, file });
         }
         let mut documents = Vec::new();
@@ -818,8 +820,9 @@ impl Documents {
                     // same way. Another file moved to this path, or one that can't be written in
                     // place (read-only, no room for the save's copy), is replaced as below.
                     let before = fs::read(backup)?;
+                    let same = |meta: &fs::Metadata| saved.file == identity_of(meta);
                     if fs::read(&saved.path).is_ok_and(|now| now == before)
-                        || ide_vfs::save_file_strict(&saved.path, &before).is_ok()
+                        || ide_vfs::save_file_strict_if(&saved.path, &before, same).is_ok()
                     {
                         return Ok(());
                     }
@@ -1002,7 +1005,10 @@ type FileIdentity = (u64, u64);
 /// The device and inode of the regular file at `path`. `None` on platforms without a stable
 /// file id, where restoring replaces the file as before.
 fn file_identity(path: &Path) -> Option<FileIdentity> {
-    let meta = fs::symlink_metadata(path).ok().filter(fs::Metadata::is_file)?;
+    identity_of(&fs::symlink_metadata(path).ok().filter(fs::Metadata::is_file)?)
+}
+
+fn identity_of(meta: &fs::Metadata) -> Option<FileIdentity> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
