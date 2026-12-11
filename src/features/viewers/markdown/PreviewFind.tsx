@@ -4,6 +4,7 @@ import { useContextKeys } from "@/platform/context";
 import {
   bindingsFor,
   keyboardDispatchSuspended,
+  limitKeyActions,
   normalizeBinding,
   registerKeyClaim,
   strokeOf,
@@ -98,7 +99,14 @@ export function PreviewFind({
       if (matchesFindBinding("find.inFile", stroke)) return "open";
       if (matchesFindBinding("find.replaceInFile", stroke)) return "ignoreReplace";
     };
-    const off = registerKeyClaim((event, stroke) => !!actionFor(event, stroke));
+    const off = registerKeyClaim((event, stroke) => {
+      const action = actionFor(event, stroke);
+      if (action === "ignoreReplace") {
+        limitKeyActions(event, (id) => id !== "find.replaceInFile");
+        return false;
+      }
+      return !!action;
+    });
     const keydown = (event: KeyboardEvent) => {
       if (keyboardDispatchSuspended() || event.defaultPrevented || event.isComposing) return;
       const action = actionFor(event, strokeOf(event));

@@ -281,6 +281,33 @@ test("finds in the focused pane of a Markdown split", async ({ workbench: page }
   await expect(sourceField).toBeFocused();
 });
 
+test("a reassigned Replace shortcut still runs in the Markdown preview", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const actionsPath = "/src/platform/actions.ts";
+    const keymapPath = "/src/platform/keymap.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const { onActionExecuted } = await import(actionsPath);
+    const { useKeymap } = await import(keymapPath);
+    const path = "/dev/acme-api/replace-override.md";
+    docBackend().files.set(path, "# Preview keyboard shortcuts");
+    await editorService().openFile(path);
+    useKeymap.setState({ overrides: { "file.save": ["Meta+R"] } });
+    onActionExecuted((id: string) => {
+      if (id === "file.save") document.body.dataset.saved = "true";
+    });
+  });
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await preview.getByRole("heading", { name: "Preview keyboard shortcuts" }).click();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Meta+R");
+  await expect(page.locator("body")).toHaveAttribute("data-saved", "true");
+  await expect(page.getByRole("search", { name: "Replace in file" })).toBeHidden();
+});
+
 test("keeps unchanged preview blocks mounted while their source lines move", async ({ workbench: page }) => {
   const path = "/dev/acme-api/incremental-markdown.md";
   const workerCounts = await page.evaluateHandle(() => {
