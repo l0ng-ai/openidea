@@ -6557,5 +6557,6 @@
   "{failedQueries} statement failed.": "{failedQueries} statement failed.",
   "{failedQueries} statements failed.": "{failedQueries} statements failed.",
   "Project changed": "Project changed",
-  "Select two or three files to compare": "Select two or three files to compare"
+  "Select two or three files to compare": "Select two or three files to compare",
+  "Set defaults with {host::localhost} or {port::5432}.": "Set defaults with {host::localhost} or {port::5432}."
 }
