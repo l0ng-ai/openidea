@@ -418,7 +418,7 @@ fn classpaths(
         args.extend(["-pl", selection.as_str(), "-am"]);
     }
     let output_arg = format!("-Dmdep.outputFile={probe}");
-    let scope_arg = format!("-Dmdep.includeScope={scope}");
+    let scope_arg = format!("-DincludeScope={scope}");
     // A launch build may only have reached `compile`. Running `compile` in this
     // same Maven session lets the dependency plugin resolve Reactor siblings from
     // their target/classes without paying for package-phase plugins.
@@ -465,7 +465,7 @@ fn target_classpath(root: &Path, model: &BuildModel, target: &SingleFileTarget, 
         // Upstream reactor modules first: their freshly built classes shadow
         // installed snapshots of the same artifacts. A runtime classpath leaves the
         // `provided` ones out, as `dependency:build-classpath` would.
-        let projects: Vec<_> = if scope == "runtime" {
+        let projects = if scope == "runtime" {
             maven_classpath_projects(root, m, &target.module, target.test)
         } else {
             maven_launch_projects(root, m, &target.module, target.test)
@@ -820,7 +820,7 @@ mod tests {
         assert!(!paths.contains(&root.join("app/target/classes")), "{cp}");
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(!args.lines().any(|a| matches!(a, "compile" | "package" | "test-compile")), "{args}");
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=runtime"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=runtime"), "{args}");
 
         module_classpath(&root, &model, &root.join("app"), false, None, &root.join("cache"), &cancel).unwrap();
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
@@ -935,7 +935,7 @@ mod tests {
         assert!(cp.split(separator).count() >= 3, "{cp}");
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(!args.lines().any(|a| a == "compile" || a == "package"), "{args}");
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=compile"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=compile"), "{args}");
         fs::create_dir_all(root.join("app/target/test-classes")).unwrap();
         let target = single_file_target(root, &model, &root.join("app/src/test/java/demo/MainTest.java")).unwrap();
         let cp = single_file_classpath(root, &model, &target).unwrap();
@@ -944,7 +944,7 @@ mod tests {
         assert!(paths.contains(&root.join("app/target/classes")), "{cp}");
         assert!(!paths.contains(&root.join("lib/target/test-classes")), "{cp}");
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=test"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=test"), "{args}");
     }
 
     /// Launches request Maven's matching scope without adding reactor test outputs.
@@ -987,7 +987,7 @@ mod tests {
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(args.lines().any(|a| a == "compile"), "{args}");
         assert!(!args.lines().any(|a| a == "package"), "{args}");
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=runtime"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=runtime"), "{args}");
 
         let test =
             module_classpath(root, &model, &root.join("app"), true, None, &cache, &CancellationToken::new()).unwrap();
@@ -1001,7 +1001,7 @@ mod tests {
         assert!(!paths.contains(&root.join("shared/target/test-classes")), "{test}");
         assert!(paths.contains(&PathBuf::from("/repo/fixture/target/test-classes")), "{test}");
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=test"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=test"), "{args}");
     }
 
     #[cfg(unix)]
@@ -1276,7 +1276,9 @@ mod tests {
             root,
             "lib/pom.xml",
             r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
-            <artifactId>lib</artifactId></project>"#,
+            <artifactId>lib</artifactId><dependencies>
+            <dependency><groupId>demo</groupId><artifactId>license</artifactId><version>1</version></dependency>
+            </dependencies></project>"#,
         );
         write(
             root,
@@ -1328,6 +1330,7 @@ mod tests {
             runtime.iter().any(|p| p.ends_with("runtime.jar")),
         );
         assert!(!runtime.contains(&provided), "the launch runs a provided module's classes: {runtime:?}");
+        assert!(runtime.iter().any(|p| p.ends_with("runtime.jar")), "{runtime:?}");
         // A compile-scoped reactor module still shadows its installed snapshot.
         assert!(runtime.contains(&root.join("lib/target/classes")), "{runtime:?}");
         // Maven's test classpath and javac's compile classpath do include `provided`.

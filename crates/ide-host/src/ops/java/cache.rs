@@ -399,16 +399,13 @@ impl Session {
             }
             before = fingerprint(root, model, module, test, local_repo, cancel)?;
         }
+        let classpath_dirs =
+            model.maven.as_ref().map(|maven| compile::maven_classpath_output_dirs(root, maven, module, test));
         if let Some(outputs) = previous.as_ref()
             && policy != BuildPolicy::Rebuild
             && !cleanup
-            && let Some(maven) = &model.maven
-            && outputs.reusable(
-                &before,
-                &snapshots,
-                compile::maven_launch_output_dirs(root, maven, module, test).into_iter().filter(|dir| dir.is_dir()),
-                cancel,
-            )
+            && let Some(classpath_dirs) = &classpath_dirs
+            && outputs.reusable(&before, &snapshots, classpath_dirs.iter().filter(|dir| dir.is_dir()).cloned(), cancel)
             && !cancel.is_cancelled()
         {
             tracing::info!(module = %module.display(), test, "Reusing Maven launch snapshot");
@@ -430,6 +427,10 @@ impl Session {
         if let Some(previous) = &previous {
             self.unreferenced.push(previous.snapshot.clone());
         }
+        // An old snapshot can contain outputs that are no longer on the launch classpath.
+        let previous = previous.filter(|outputs| {
+            classpath_dirs.is_some_and(|dirs| outputs.originals.iter().all(|dir| dirs.contains(dir)))
+        });
         Ok(Err(Pending { module: module.to_path_buf(), record, before, previous, non_java, cleanup }))
     }
 
@@ -905,6 +906,38 @@ mod tests {
 
     fn calls(root: &Path) -> Vec<String> {
         fs::read_to_string(root.join("calls")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn runtime_snapshot_excludes_provided_reactor_classes_and_is_reusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = reactor_fixture(root);
+        let cache = root.join("cache");
+        let module = root.join("a");
+        let provided = root.join("lib/target/classes");
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(cache.clone());
+        let old = session.build(root, &model, &module, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(old.originals.contains(&provided));
+
+        let pom = module.join("pom.xml");
+        let text = fs::read_to_string(&pom).unwrap().replace("</dependency>", "<scope>provided</scope></dependency>");
+        fs::write(pom, text).unwrap();
+        let model = ide_build::load(root, &cache, None);
+        fs::write(root.join("broken"), "").unwrap();
+        let options = BuildOptions { policy: BuildPolicy::MakeAndContinueOnErrors, ..Default::default() };
+        let failed = session.build(root, &model, &module, options, None, &cancel).unwrap();
+        assert!(failed.failure.is_some());
+        assert!(!failed.originals.contains(&provided));
+
+        fs::remove_file(root.join("broken")).unwrap();
+        let fresh = session.build(root, &model, &module, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(provided.join("Main.class").is_file());
+        assert_eq!(fresh.originals, [module.join("target/classes")]);
+        let reused = session.build(root, &model, &module, BuildOptions::default(), None, &cancel).unwrap();
+        assert_eq!(fresh.snapshot, reused.snapshot);
+        assert_eq!(calls(root).len(), 3);
     }
 
     #[test]
