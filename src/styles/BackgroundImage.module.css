@@ -15,6 +15,18 @@
   background-attachment: scroll, fixed;
 }
 
+/* WebKit's filtered image also works before color-mix() support. */
+@supports (background-image: -webkit-filter(url(""), opacity(0.5))) {
+  .surface,
+  .editor :global(.cm-editor > .cm-scroller) {
+    background-image: -webkit-filter(var(--workbench-background-image), opacity(var(--background-image-opacity, 0)));
+    background-size: var(--background-image-size, cover);
+    background-repeat: var(--background-image-repeat, no-repeat);
+    background-position: var(--background-image-position, center);
+    background-attachment: fixed;
+  }
+}
+
 .editor {
   --background-image-surface: var(--bg-editor, var(--bg-island, var(--bg-app)));
 }
