@@ -162,19 +162,17 @@ export const ProcessRun = memo(function ProcessRun({
       <div className={styles.processBody}>
         {row.entries.map(({ index, entry }) =>
           entry.type === "tool" ? (
-            <div key={index} data-entry-index={index}>
-              <ToolEntry task={task} entry={entry} />
-            </div>
+            <ToolEntry key={index} task={task} entry={entry} entryIndex={index} />
           ) : entry.type === "thought" ? (
-            <div key={index} data-entry-index={index}>
-              <ThoughtEntry
-                task={task}
-                text={entry.text}
-                took={thinking?.get(index) ?? null}
-                working={busy && index === lastIndex}
-                onDiagramDrawn={onDiagramDrawn}
-              />
-            </div>
+            <ThoughtEntry
+              key={index}
+              task={task}
+              text={entry.text}
+              took={thinking?.get(index) ?? null}
+              working={busy && index === lastIndex}
+              entryIndex={index}
+              onDiagramDrawn={onDiagramDrawn}
+            />
           ) : null,
         )}
       </div>
