@@ -107,6 +107,8 @@
   "Start each SQL alias with a letter or underscore, then use letters, digits or underscores.": "SQL 别名须以字母或下划线开头，后续可用字母、数字或下划线。",
   "Workspace actions": "工作区操作",
   "Insert JOIN": "插入 JOIN",
+  "Show Table Sizes": "显示表大小",
+  "Data {data} · Indexes {indexes}": "数据 {data} · 索引 {indexes}",
   "Query Workspace": "查询工作区",
   "Workspace SQL": "工作区 SQL",
   "Workspace DuckDB driver": "工作区 DuckDB 驱动",
