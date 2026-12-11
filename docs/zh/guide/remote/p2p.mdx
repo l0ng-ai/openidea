@@ -66,7 +66,7 @@ OpenIDEA 支持 **P2P (iroh)** 远程开发（`iroh://`），让桌面端无需�
 
 <Steps>
   <Step title="在远程主机安装 openidea-server">
-    从 [GitHub Releases](https://github.com/l0ng-ai/openidea/releases) 下载与你桌面端版本一致的 `openidea-server-<os>-<arch>.gz`（或按 [openidea-server](/zh/guide/remote/server#从源码构建) 从源码构建），解压并赋予可执行权限，放入 `PATH`（或后续命令使用完整路径）：
+    从 [GitHub Releases](https://github.com/l0ng-ai/openidea/releases) 下载与你桌面端版本一致的 `openidea-server-<os>-<arch>.gz`（或按 [openidea-server](/zh/guide/remote/server#从源码构建) 从源码构建），解压并赋予可执行权限，放置到 `~/.local/bin/openidea-server`（如需省略路径前缀，可将 `~/.local/bin` 加入 `PATH`）：
 
     ```bash
     gunzip openidea-server-<os>-<arch>.gz
@@ -80,19 +80,19 @@ OpenIDEA 支持 **P2P (iroh)** 远程开发（`iroh://`），让桌面端无需�
     运行以下命令注册当前用户的开机待机服务（`openidea-server --serve`，在客户端连接前不加载任何项目或 LSP）：
 
     ```bash
-    openidea-server service install
+    ~/.local/bin/openidea-server service install
     ```
 
     - **Linux（`systemd --user`）：** 无头服务器请额外执行 `sudo loginctl enable-linger $USER`，确保开机后在未登录前即可自动拉起服务。
     - **macOS（`launchd`）：** 自动写入用户级 LaunchAgent（`~/Library/LaunchAgents/ai.l0ng.openidea.server.plist`），在重启并登录你的用户账号后自动启动（用户级 LaunchAgent 不支持登录前自启）。
-    - **无 systemd 的容器（如 Coder）：** 在容器启动脚本中直接运行 `openidea-server --serve`。
+    - **无 systemd 的容器（如 Coder）：** 在容器启动脚本中直接运行 `~/.local/bin/openidea-server --serve`。
 
   </Step>
   <Step title="生成一次性配对码">
     在远程主机执行：
 
     ```bash
-    openidea-server pair
+    ~/.local/bin/openidea-server pair
     ```
 
     终端会打印紧凑的 UTF-8 二维码以及一次性 `openidea-pair:…` 配对码（默认 5 分钟有效，可用 `--timeout <秒>` 调整，或加 `--no-qr` 仅输出文本）。

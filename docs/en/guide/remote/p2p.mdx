@@ -82,8 +82,9 @@ Use this path when SSH is not exposed from the host (for example, a workstation 
   <Step title="Install openidea-server on the remote host">
     Download the `openidea-server-<os>-<arch>.gz` release asset matching your OpenIDEA Desktop version from
     [GitHub releases](https://github.com/l0ng-ai/openidea/releases) (or build from source per
-    [openidea-server](/en/guide/remote/server#build-from-source)), unpack it, make it executable, and put it on your
-    `PATH` (or invoke it by full path):
+    [openidea-server](/en/guide/remote/server#build-from-source)), unpack it, make it executable, and place it at
+    `~/.local/bin/openidea-server` (add `~/.local/bin` to your `PATH` if you prefer running `openidea-server` without
+    the path prefix):
 
     ```bash
     gunzip openidea-server-<os>-<arch>.gz
@@ -98,7 +99,7 @@ Use this path when SSH is not exposed from the host (for example, a workstation 
     language servers loaded until a client connects):
 
     ```bash
-    openidea-server service install
+    ~/.local/bin/openidea-server service install
     ```
 
     - **Linux (`systemd --user`):** On headless machines, also run `sudo loginctl enable-linger $USER` so the user
@@ -106,14 +107,15 @@ Use this path when SSH is not exposed from the host (for example, a workstation 
     - **macOS (`launchd`):** Registers a per-user LaunchAgent at
       `~/Library/LaunchAgents/ai.l0ng.openidea.server.plist`, which starts automatically when your user account logs in
       after a reboot (pre-login startup is not supported by per-user LaunchAgents).
-    - **Containers without systemd (e.g. Coder):** Start `openidea-server --serve` from your container startup script.
+    - **Containers without systemd (e.g. Coder):** Start `~/.local/bin/openidea-server --serve` from your container
+      startup script.
 
   </Step>
   <Step title="Generate a one-time pairing code">
     On the remote host, run:
 
     ```bash
-    openidea-server pair
+    ~/.local/bin/openidea-server pair
     ```
 
     This prints a compact terminal QR code and a one-time `openidea-pair:…` ticket (valid for 5 minutes by default; pass
