@@ -167,10 +167,11 @@ pub struct BuiltApk {
     pub application_id: Option<String>,
 }
 
-/// The `output-metadata.json` AGP wrote for `variant` under `<module>/build/outputs/apk/`
-/// (`free/debug/`, `debug/`, …): the one whose `variantName` is `variant`.
-pub fn output_metadata(module_dir: &Path, variant: &str) -> IdeResult<PathBuf> {
-    let base = module_dir.join("build").join("outputs").join("apk");
+/// The `output-metadata.json` AGP wrote for `variant` under `<build_dir>/outputs/apk/`
+/// (`free/debug/`, `debug/`, …): the one whose `variantName` is `variant`. `build_dir` is the
+/// module's `layout.buildDirectory`.
+pub fn output_metadata(build_dir: &Path, variant: &str) -> IdeResult<PathBuf> {
+    let base = build_dir.join("outputs").join("apk");
     let mut stack = vec![(base.clone(), 0)];
     while let Some((dir, depth)) = stack.pop() {
         let file = dir.join("output-metadata.json");
@@ -609,7 +610,7 @@ mod tests {
 
     #[test]
     fn finds_the_variants_metadata_by_its_variant_name() {
-        let module = fixture("module");
+        let module = fixture("module").join("build");
         let file = output_metadata(&module, "freeDebug").unwrap();
         assert!(file.ends_with("free/debug/output-metadata.json"), "{}", file.display());
         let apk = pick_apk(&file, &strings(&["arm64-v8a"])).unwrap();

@@ -134,11 +134,23 @@ fn gradle_command(project: &Project, build_root: &Path, task: &str) -> RunConfig
     gradle
 }
 
+/// An Android App configuration builds and runs adb on this computer, not on an SSH or container target.
+pub(super) fn require_local(config: &RunConfig) -> IdeResult<()> {
+    if config.kind == android::KIND && config.extras.target.as_deref().is_some_and(|t| !t.is_empty()) {
+        return Err(IdeError::invalid(
+            "Android App configurations run on this computer: choose This Computer as the run target",
+        ));
+    }
+    Ok(())
+}
+
 /// What [`prepare`] works out before it touches the device.
 struct Plan {
     serial: String,
     module: AndroidModule,
     build_root: PathBuf,
+    /// The module's `layout.buildDirectory` as the sync reported it, else `<module>/build`.
+    build_dir: PathBuf,
     gradle: RunConfig,
     launch: Launch,
     am_flags: Vec<String>,
@@ -157,6 +169,12 @@ fn plan(project: &Project, config: &RunConfig) -> IdeResult<Plan> {
     let settings = project.settings.effective();
     let modules = ide_build::android_modules(&project.root, &project.build_cache_dir(), &settings);
     let module = app_module(modules, path)?;
+    let build_dir =
+        ide_build::reported_gradle_projects(&project.root, &project.build_cache_dir(), &settings.languages.java.gradle)
+            .into_iter()
+            .find(|p| p.path == module.path && p.dir == module.dir)
+            .and_then(|p| p.build_dir)
+            .map_or_else(|| Path::new(&module.dir).join("build"), PathBuf::from);
     let task = module.assemble_task.clone().ok_or_else(|| {
         IdeError::not_found(format!("{path} has no build variant to assemble: reload the Gradle project"))
     })?;
@@ -166,6 +184,7 @@ fn plan(project: &Project, config: &RunConfig) -> IdeResult<Plan> {
         serial: serial.to_owned(),
         gradle: gradle_command(project, &build_root, &task),
         build_root,
+        build_dir,
         launch: Launch::from_params(params),
         am_flags: flags(android::AM_FLAGS),
         install_flags: match params.get(android::INSTALL_FLAGS) {
@@ -237,7 +256,7 @@ fn run_phases(plan: &Plan, say: &Say, cancel: &CancellationToken) -> IdeResult<(
 
     // 3. The APK for the device's ABIs.
     let abis = android::device_abis(serial, cancel)?;
-    let metadata = android::output_metadata(Path::new(&plan.module.dir), variant)?;
+    let metadata = android::output_metadata(&plan.build_dir, variant)?;
     let apk = android::pick_apk(&metadata, &abis)?;
     let app_id = apk
         .application_id
@@ -325,6 +344,18 @@ mod tests {
         // A nested module is named by its last segment; the root project by its folder.
         assert_eq!(config(root, &module(":apps:wear", "application", "/p/apps/wear")).name, "wear");
         assert_eq!(config(root, &module(":", "application", "/p/notes")).name, "notes");
+    }
+
+    #[test]
+    fn an_app_refuses_an_ssh_or_container_target() {
+        let mut c = config(Path::new("/p"), &module(":app", "application", "/p/app"));
+        assert!(require_local(&c).is_ok());
+        c.extras.target = Some(String::new());
+        assert!(require_local(&c).is_ok());
+        c.extras.target = Some("ssh:devbox".into());
+        assert!(require_local(&c).unwrap_err().message.contains("This Computer"));
+        c.kind = "gradle".into();
+        assert!(require_local(&c).is_ok());
     }
 
     /// The fixture app's sync (`ide-build` testdata): `:app` with free / paid × debug / release, library `:core`.
