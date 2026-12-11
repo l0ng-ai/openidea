@@ -4584,7 +4584,9 @@ impl AgentManager {
             };
             match rev {
                 Some(rev) => worktree::file_at(at.cwd(), &path, &rev),
-                None => Ok(None),
+                // Not a git repository: what the last turn started from, so the diff is that
+                // turn's own; the working copy's pristine copy before the first turn.
+                None => worktree::subversion_base_text(at.cwd(), &path),
             }
         })
         .await
