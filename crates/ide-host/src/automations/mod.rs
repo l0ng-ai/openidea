@@ -287,8 +287,16 @@ impl AutomationService {
         self.notify.notify_waiters();
         self.owner.stop(&self.dir);
         let headless: Vec<Arc<AgentManager>> = self.headless_agents.lock().drain().map(|(_, m)| m).collect();
+        let shared: Vec<Arc<AgentManager>> = self.shared_owner_agents.lock().drain().map(|(_, m)| m).collect();
         let chat = self.chat_agents.lock().take();
-        for mgr in headless.into_iter().chain(chat) {
+        // Deduplicate: a manager can sit in more than one registry (a shared owner manager
+        // adopted from headless, say) and must receive `shutdown_with` only once.
+        let mut seen: Vec<*const AgentManager> = Vec::new();
+        for mgr in headless.into_iter().chain(shared).chain(chat) {
+            if seen.contains(&Arc::as_ptr(&mgr)) {
+                continue;
+            }
+            seen.push(Arc::as_ptr(&mgr));
             mgr.shutdown_with(ide_agent::AgentShutdownReason::Quit);
         }
         if let Some(file) = self.lease_file.lock().take() {
@@ -465,12 +473,12 @@ impl AutomationService {
 
     /// Adopts an existing headless [`AgentManager`] when opening a project window, or constructs a new one.
     ///
-    /// An agent-owned worktree window shares its owner root's manager: tasks persist under the
-    /// owner's `project_key`, so both windows converge on the same task files. Lookup order: an
-    /// open project on the owner root, then `shared_owner_agents` (the owner may never be open;
-    /// its manager is built eagerly and cached), then `headless_agents`. When the owner root
-    /// itself opens later, the same manager is adopted from the registry, mirroring the
-    /// `headless_agents` removal below.
+    /// An agent-owned worktree window shares its creating project's manager: tasks persist
+    /// under the creating project's `project_key`, so both windows converge on the same task
+    /// files. Lookup order: an open project on the creating root, then `shared_owner_agents`
+    /// (the creating project may never be open; its manager is built eagerly and cached), then
+    /// `headless_agents`. When the creating project itself opens later, the same manager is
+    /// adopted from the registry, mirroring the `headless_agents` removal below.
     pub(crate) fn take_or_build_project_agents(
         &self,
         host: &Host,
@@ -495,37 +503,44 @@ impl AutomationService {
         host.create_agent_manager(root, project_key, settings, sink, None)
     }
 
-    /// The shared manager for the owner root of an agent-owned worktree at `root`, if any.
+    /// The shared manager for the owner of an agent-owned worktree at `root`, if any. Keyed by
+    /// the creating project (which owns the task store): a project that is a subfolder of the
+    /// repository keeps its own store, while every worktree of the same creating project shares
+    /// one manager. Lookup, construction and publication happen under one lock so concurrent
+    /// opens of different worktrees cannot build two managers for the same task store.
     fn shared_owner_agents(&self, host: &Host, root: &Path, sink: &ide_core::SharedSink) -> Option<Arc<AgentManager>> {
         let owned = ide_agent::ownership_of(root).ok()??;
-        let owner_root = canonical(&owned.repo_root);
-        // An open project on the owner root already holds the manager; register it so later
+        let project_key_root = owned.project_root;
+        // An open project on the creating root already holds the manager; register it so later
         // windows (and the owner project itself reopening) find the same instance.
         for project in host.projects() {
-            if !project.light && canonical(&project.root) == owner_root {
-                self.shared_owner_agents.lock().insert(owner_root.clone(), project.agents.clone());
+            if !project.light && canonical(&project.root) == project_key_root {
+                self.shared_owner_agents.lock().insert(project_key_root.clone(), project.agents.clone());
                 return Some(project.agents.clone());
             }
         }
-        if let Some(existing) = self.shared_owner_agents.lock().get(&owner_root) {
+        // One critical section covers lookup, construction and publication: a concurrent open
+        // of another worktree of the same project waits here instead of building a second manager.
+        let mut shared = self.shared_owner_agents.lock();
+        if let Some(existing) = shared.get(&project_key_root) {
             return Some(existing.clone());
         }
-        if let Some(existing) = self.headless_agents.lock().remove(&owner_root) {
-            self.shared_owner_agents.lock().insert(owner_root.clone(), existing.clone());
-            return Some(existing);
-        }
-        // The worktree project's settings/sink are the worktree's own; the owner manager gets
-        // the owner root's settings. `sink` only carries transient boot events here: each window
-        // registers its own sink via `agent_subscribe`.
-        let owner_settings = Arc::new(ide_workspace::SettingsStore::load(&host.config_dir, Some(&owner_root)));
-        let manager = host.create_agent_manager(
-            &owner_root,
-            &crate::project::project_key(&owner_root),
-            &owner_settings,
-            sink,
-            None,
-        );
-        self.shared_owner_agents.lock().insert(owner_root, manager.clone());
+        let headless = self.headless_agents.lock().remove(&project_key_root);
+        let manager = headless.clone().unwrap_or_else(|| {
+            // The worktree project's settings/sink are the worktree's own; the owner manager gets
+            // the creating root's settings. `sink` only carries transient boot events here: each
+            // window registers its own sink via `agent_subscribe`.
+            let owner_settings =
+                Arc::new(ide_workspace::SettingsStore::load(&host.config_dir, Some(&project_key_root)));
+            host.create_agent_manager(
+                &project_key_root,
+                &crate::project::project_key(&project_key_root),
+                &owner_settings,
+                sink,
+                None,
+            )
+        });
+        shared.insert(project_key_root, manager.clone());
         Some(manager)
     }
 
