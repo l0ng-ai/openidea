@@ -4,6 +4,7 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { formatDateTime } from "@/platform/dateFormat";
+import { canOpenWithSystemApp } from "@/platform/fileManager";
 import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   bindingsFor,
@@ -483,11 +484,14 @@ export function nodeMenu(
   if (nodes.some((node) => node.group === "ignored")) {
     const items: MenuItem[] = [];
     if (first?.path) {
-      items.push(
-        ignoredDirectory(first)
-          ? { kind: "action", action: "project.revealInFinder", arg: first.path }
-          : { label: "Jump to Source", icon: "external-link", run: () => jumpToChangeSource(first) },
-      );
+      if (ignoredDirectory(first)) {
+        items.push({ kind: "action", action: "project.revealInFinder", arg: first.path });
+      } else {
+        items.push({ label: "Jump to Source", icon: "external-link", run: () => jumpToChangeSource(first) });
+        if (canOpenWithSystemApp()) {
+          items.push({ kind: "action", action: "project.openWithAssociatedApp", arg: [stripSlash(first.path)] });
+        }
+      }
     }
     if (deletable.length) {
       items.push({ label: "Delete…", icon: "trash", run: () => void deleteFiles(deletable) });
@@ -605,6 +609,7 @@ export function nodeMenu(
             ]
           : []),
       ];
+  const associatedPaths = [...new Set(files.filter((f) => onDisk(f) && !f.dir).map((f) => stripSlash(f.path)))];
   const contributed = menuGroupItems("changes", {
     paths: files.filter(onDisk).map((f) => stripSlash(f.path)),
   });
@@ -660,6 +665,16 @@ export function nodeMenu(
       disabled: !first?.path || first.kind === "deleted" || !!first.files[0]?.dir,
       run: () => first && jumpToChangeSource(first),
     },
+    ...(canOpenWithSystemApp()
+      ? [
+          {
+            kind: "action" as const,
+            action: "project.openWithAssociatedApp",
+            arg: associatedPaths,
+            disabled: !associatedPaths.length,
+          },
+        ]
+      : []),
     { label: "Copy Path", icon: "copy", run: () => copyChangePaths(nodes, "absolute") },
     { label: "Copy File Name", icon: "copy", run: () => copyChangePaths(nodes, "name") },
     ...(staging ? [] : [{ kind: "separator" as const }, ...fileActions, ...stageActions]),
