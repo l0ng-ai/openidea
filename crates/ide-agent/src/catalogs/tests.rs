@@ -280,7 +280,10 @@ async fn discovery_closes_its_session_and_marks_it_ephemeral() {
     let tmp = tempfile::tempdir().unwrap();
     configure(tmp.path(), "one");
     let catalogs = Arc::new(AgentCatalogs::default());
-    let mut harness = Harness::new();
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {} } },
+    }));
     let manager = make_manager(tmp.path(), catalogs, &harness);
     let mut events = events(&manager);
     let cached = manager.refresh_models(PROVIDER, false, None).unwrap();
@@ -298,11 +301,31 @@ async fn discovery_closes_its_session_and_marks_it_ephemeral() {
 }
 
 #[tokio::test]
-async fn failed_discovery_does_not_send_session_close() {
+async fn discovery_skips_close_when_the_agent_does_not_advertise_it() {
     let tmp = tempfile::tempdir().unwrap();
     configure(tmp.path(), "one");
     let catalogs = Arc::new(AgentCatalogs::default());
     let mut harness = Harness::new();
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut events = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+    let pending = harness.next().await;
+    assert_eq!(pending.params["_meta"]["openidea"]["ephemeral"], json!(true));
+    pending.reply.send(Ok(response(&["a"], &["medium"]))).unwrap();
+    assert_eq!(model_values(&completed(&mut events).await), ["a"]);
+    stopped(&harness).await;
+    assert!(harness.closes.lock().is_empty());
+}
+
+#[tokio::test]
+async fn failed_discovery_does_not_send_session_close() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let catalogs = Arc::new(AgentCatalogs::default());
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {} } },
+    }));
     let manager = make_manager(tmp.path(), catalogs, &harness);
     let mut events = events(&manager);
     let cached = manager.refresh_models(PROVIDER, false, None).unwrap();

@@ -166,7 +166,7 @@ async fn discovery_reads_effort_and_fast_from_session_new_then_stops_the_agent()
             match method {
                 "initialize" => Ok(json!({
                     "protocolVersion": 1,
-                    "agentCapabilities": { "loadSession": true }
+                    "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "close": {} } }
                 })),
                 "session/new" => Ok(json!({
                     "sessionId": "discover",
