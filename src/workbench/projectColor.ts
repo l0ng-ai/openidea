@@ -14,25 +14,28 @@ export function projectColorIndex(name: string): number {
 }
 
 /**
- * Project badge text: the first three letters and digits of the name, the first
- * letter uppercase and the rest lowercase ("public" → "Pub", "my-project" → "Myp").
- * Deliberately not IDEA's AvatarUtils.initials ("P", "MP"): the avatars are fixed
- * 16–26 px squares where three characters fit and tell similar project names
- * apart, and the same badge appears in the title bar, welcome list and settings.
+ * IDEA's AvatarUtils.initials: two camel-case capitals, else the first letters
+ * of the first and last words, else one letter. "py-demo" → "PD",
+ * "MyProject" → "MP", "idea" → "I".
  */
 export function projectInitials(name: string): string {
-  const chars = [...name].filter((char) => /[\p{L}\p{N}]/u.test(char)).slice(0, 3);
-  let firstLetter = true;
-  return (
-    chars
-      .map((char) => {
-        if (!/\p{L}/u.test(char)) return char;
-        const cased = firstLetter ? char.toUpperCase() : char.toLowerCase();
-        firstLetter = false;
-        return [...cased][0] ?? char;
-      })
-      .join("") || "?"
-  );
+  const text = name.trim();
+  const camel = camelInitials(text);
+  if (camel.length === 2) return camel;
+  for (const separators of [" ", ",", "-", "_", ".", "`'\""]) {
+    const words = text.split(new RegExp(`[${separators}]`)).filter(Boolean);
+    if (words.length >= 2) return ([...words[0]!][0]! + [...words.at(-1)!][0]!).toUpperCase();
+  }
+  return camel || "?";
+}
+
+/** First letter plus the next capital of the leading word: "MyProject" → "MP", "idea" → "I". */
+function camelInitials(text: string): string {
+  const word = /\p{L}[\p{L}\p{N}]*/u.exec(text)?.[0] ?? "";
+  const [first, ...rest] = [...word];
+  if (!first) return "";
+  const capital = rest.find((c) => c !== c.toLowerCase());
+  return (first + (capital ?? "")).toUpperCase();
 }
 
 /**
