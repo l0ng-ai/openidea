@@ -42,7 +42,6 @@ jobs:
       frontend: ${{ steps.classify.outputs.frontend }}
       e2e: ${{ steps.classify.outputs.e2e }}
       catalog: ${{ steps.classify.outputs.catalog }}
-      unity: ${{ steps.classify.outputs.unity }}
     steps:
       - id: classify
         env:
@@ -50,7 +49,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          jobs="rust server plugins deny frontend e2e catalog unity"
+          jobs="rust server plugins deny frontend e2e catalog"
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             for job in $jobs; do echo "$job=true" >> "$GITHUB_OUTPUT"; done
             exit 0
@@ -78,8 +77,6 @@ jobs:
           deps='(^|/)Cargo\.(toml|lock)$|^deny\.toml$'
           # The text catalog test reads the string literals of every Rust source.
           rust_source='^(crates|src-tauri/src)/.*\.rs$'
-          # The Unity editor package, built with the .NET SDK only. Its tests compare against fixtures/unity-app.
-          unity_pkg='^unity/'
 
           any() { grep -Eq "$1" files.txt; }
           outside() { [ -n "$(grep -Ev "$1" files.txt || true)" ]; }
@@ -91,16 +88,15 @@ jobs:
           fi
           on() { if "${@:2}"; then set_job "$1" true; else set_job "$1" false; fi; }
           rust_build() { outside "$1" || any "$embedded"; }
-          web_checks() { outside "$docs|$backend|$unity_pkg" || any "$read_by_web"; }
+          web_checks() { outside "$docs|$backend" || any "$read_by_web"; }
           catalog_only() { ! web_checks && any "$rust_source"; }
-          on rust rust_build "$docs|$web|$unity_pkg"
-          on server rust_build "$docs|$web|$unity_pkg|$not_server"
+          on rust rust_build "$docs|$web"
+          on server rust_build "$docs|$web|$not_server"
           on plugins any "$plugin_ws"
           on deny any "$deps"
           on frontend web_checks
           on e2e any "$app"
           on catalog catalog_only
-          on unity any "$unity_pkg|^fixtures/unity-app/"
 
   rust:
     name: Rust (${{ matrix.os }})
@@ -359,22 +355,6 @@ jobs:
       # The host's tests run the checked-in components: they must be built from these sources.
       - name: Checked-in components are up to date
         run: plugins/build.sh --check
-
-  unity:
-    name: Unity package
-    needs: changes
-    if: needs.changes.outputs.unity == 'true'
-    timeout-minutes: 10
-    runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: 10.0.x
-      # Builds the package against a stub of the UnityEditor API and checks it without Unity.
-      - run: dotnet run --project "unity/com.openidea.ide/Tests~"
-      # The Unity 6.5+ and MSBuild-mode (Unity 7) branches, which the checks above don't compile.
-      - run: dotnet build "unity/com.openidea.ide/Tests~/Unity7"
 
   deny:
     name: Cargo deny

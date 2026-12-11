@@ -26,8 +26,6 @@ and metrics; `DESIGN.md` and `PRODUCT.md` describe the design system and who the
   Plugin docs: `plugins/README.md`, `plugins/themes.md`.
 - `java/` — JDT LS extension bundles (`java-usages`, `kotlin-bridge`) and the patched
   Lombok agent, embedded into the app by `ide-sdk` / `ide-tools`.
-- `unity/com.openidea.ide` — the Unity editor package (External Script Editor entry and C# project
-  generation); `dotnet run --project unity/com.openidea.ide/Tests~` checks it without Unity.
 - `e2e/` — Playwright UI tests (`pnpm e2e`). `evals/` — code-intelligence evals (`pnpm eval`).
   `fixtures/` — sample projects per language for manual and automated testing.
 - `docs/` — the Mintlify documentation site (`docs.json` navigation, `en/` and `zh/` pages);

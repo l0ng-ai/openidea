@@ -1,7 +1,6 @@
 /**
  * Prepares the release commit: `pnpm release:prepare 0.1.38` sets the app version in
- * Cargo.toml, package.json, src-tauri/tauri.conf.json and the Unity package
- * (unity/com.openidea.ide/package.json), refreshes Cargo.lock, and,
+ * Cargo.toml, package.json and src-tauri/tauri.conf.json, refreshes Cargo.lock, and,
  * when wit/ carries a newer plugin API than the released snapshot, copies wit/*.wit
  * over sdk/rust/openidea-plugin/tests/api/released/ (the release workflow refuses a
  * tag whose wit/ and snapshot versions differ). Commit the result as `chore: v<version>`.
@@ -92,12 +91,9 @@ function main() {
   edit(join(root, "Cargo.toml"), (text) => setCargoVersion(text, version));
   edit(join(root, "package.json"), (text) => setJsonVersion(text, version));
   edit(join(root, "src-tauri/tauri.conf.json"), (text) => setJsonVersion(text, version));
-  edit(join(root, "unity/com.openidea.ide/package.json"), (text) => setJsonVersion(text, version));
   const cargo = spawnSync("cargo", ["update", "--workspace"], { cwd: root, stdio: "inherit" });
   if (cargo.status !== 0) throw new Error("cargo update --workspace failed");
-  console.log(
-    `version ${current} -> ${version} (Cargo.toml, Cargo.lock, package.json, tauri.conf.json, Unity package)`,
-  );
+  console.log(`version ${current} -> ${version} (Cargo.toml, Cargo.lock, package.json, tauri.conf.json)`);
 
   const api = syncApiSnapshot(root);
   console.log(
