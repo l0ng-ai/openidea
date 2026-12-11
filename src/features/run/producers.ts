@@ -20,9 +20,12 @@ import { goGenerateConfig } from "./goGenerate";
 import { goTestParts } from "./goArguments";
 import {
   allClosest,
+  cargoDirTarget,
+  cargoRoots,
   contextConfig,
   doctestConfig,
   fileRole,
+  mainConfigFor,
   implicitPythonTests,
   projectPython,
   PYTHON_KINDS,
@@ -905,7 +908,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
     }
     if (/\.t?scn$/i.test(rel)) return godotScene(rel, configs);
     // Project-aware: test files through the project's test runner, Cargo / Go / Gradle / Maven mains.
-    const role = fileRole(rel, input.content, undefined, hasDjangoTests(configs));
+    const role = fileRole(rel, input.content, undefined, hasDjangoTests(configs), cargoRoots(configs));
     if (role === "test") {
       const found = testConfigFor(rel, configs, undefined, input.content);
       const test = found && goTestNamed(found, input);
@@ -923,7 +926,9 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       return { name: config.name, scope: "file", config };
     }
     if (lang === "rust" && cargoOwner(rel, configs).length) {
-      const example = /(?:^|\/)examples\/([^/]+)\.rs$/.exec(rel)?.[1];
+      const dir = cargoDirTarget(rel, cargoRoots(configs));
+      const example =
+        /(?:^|\/)examples\/([^/]+)\.rs$/.exec(rel)?.[1] ?? (dir?.kind === "example" ? dir.name : undefined);
       if (example && hasRustMain(input.content)) {
         const base = cargoOwner(rel, configs).find((c) => c.args[0] === "run") ?? cargoOwner(rel, configs)[0]!;
         const config: RunConfig = {
@@ -1243,7 +1248,15 @@ export function fileTargets(
     hasDjangoTests(input.configs),
     testsInTestDirectory(input.configs),
     specsInSpecDirectory(input.configs),
+    cargoRoots(input.configs),
   );
+  // `src/bin/<name>/main.rs` runs only through its binary's configuration.
+  if (
+    rust &&
+    cargoDirTarget(s.rel, cargoRoots(input.configs))?.kind === "bin" &&
+    !mainConfigFor(s.rel, [...input.configs])
+  )
+    return targets.filter((t) => t.kind !== "main");
   return /\.java$/.test(input.path) ? [...targets, ...inheritedRunTargets(input.path, content)] : targets;
 }
 

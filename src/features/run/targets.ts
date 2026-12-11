@@ -12,7 +12,7 @@ import { formatArgs } from "./configs";
 import type { RunConfig } from "@/platform/ipc";
 import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
 import { goTestParts, withoutGoSelection } from "./goArguments";
-import { contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
+import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
 import { scanJvmTargets, simpleClassName } from "./jvmTargets";
 import { escapeRegExp } from "./testing/rerun";
@@ -84,7 +84,7 @@ function rustModulePrefix(relPath: string): string[] {
   return parts;
 }
 
-function rustTargets(lines: string[], relPath: string): RunTarget[] {
+function rustTargets(lines: string[], relPath: string, cargoRoots: readonly string[]): RunTarget[] {
   const out: RunTarget[] = [];
   const prefix = rustModulePrefix(relPath);
   const mods: Array<{ name: string; depth: number }> = [];
@@ -106,7 +106,8 @@ function rustTargets(lines: string[], relPath: string): RunTarget[] {
       else if (
         fn[1] === "main" &&
         depth === 0 &&
-        /(?:^|\/)(?:src\/main|src\/bin\/[^/]+|examples\/[^/]+)\.rs$/.test(relPath)
+        (/(?:^|\/)(?:src\/main|src\/bin\/[^/]+|examples\/[^/]+)\.rs$/.test(relPath) ||
+          ["bin", "example"].includes(cargoDirTarget(relPath, cargoRoots)?.kind ?? ""))
       )
         out.push({ line: i, kind: "main", name: "main", path: [] });
       pendingTest = false;
@@ -535,6 +536,7 @@ export function detectRunTargets(
   django = false,
   testDirectory = false,
   specDirectory = false,
+  cargoRoots: readonly string[] = [],
 ): RunTarget[] {
   if (text.length > MAX_SCAN) return [];
   const lines = text.split("\n");
@@ -543,7 +545,7 @@ export function detectRunTargets(
     case "csharp":
       return csharpTargets(text);
     case "rust":
-      return rustTargets(lines, relPath);
+      return rustTargets(lines, relPath, cargoRoots);
     case "js":
       return /\.(test|spec|cy)\.[cm]?[jt]sx?$|(^|\/)__tests__\//.test(relPath) ||
         (testDirectory && /(^|\/)test\//.test(relPath))
