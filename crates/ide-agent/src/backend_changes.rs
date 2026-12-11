@@ -231,14 +231,24 @@ pub(crate) fn put_back(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<Vec<(String, Stamp)>> {
-    let reverts: Vec<PathBuf> = scheduled(wc, &planned, before)?.into_iter().map(|r| r.path).collect();
+    let reverts = scheduled(wc, &planned, before)?;
     if !reverts.is_empty() {
-        wc.discard(&reverts)?;
+        wc.discard(&reverts.iter().map(|r| r.path.clone()).collect::<Vec<_>>())?;
     }
+    // Reverting a folder also brings back what had been deleted in it before: deleted again.
+    let deleted: Vec<PathBuf> = planned
+        .iter()
+        .filter(|f| f.content.is_none() && f.path.is_file())
+        .filter(|f| reverts.iter().any(|r| r.restores.as_ref().is_some_and(|name| within(&f.rel, name))))
+        .map(|f| f.path.clone())
+        .collect();
     // A folder that is there now is not written over.
     planned.retain(|f| !f.path.is_dir());
     let removed: Vec<PathBuf> = planned.iter().filter(|f| f.content.is_none()).map(|f| f.path.clone()).collect();
     let restamped = worktree::put_back(planned, before, saved)?;
+    if !deleted.is_empty() {
+        wc.files_deleted(&deleted)?;
+    }
     prune_new_folders(wc, &removed);
     Ok(restamped)
 }

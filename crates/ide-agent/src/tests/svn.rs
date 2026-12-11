@@ -223,6 +223,15 @@ fn a_folder_in_a_git_repository_is_not_asked_about() {
 /// `a.txt`, `lib/x.txt` and `lib/y.txt` committed, the user's own edits in `a.txt` and
 /// `lib/x.txt`, and one turn of a task in which the agent ran `work`.
 async fn after_a_turn(base: &Path, work: impl FnOnce(&Path)) -> (AgentManager, String, PathBuf) {
+    after_a_turn_with(base, |_| {}, work).await
+}
+
+/// [`after_a_turn`], the user having also run `user` before the task.
+async fn after_a_turn_with(
+    base: &Path,
+    user: impl FnOnce(&Path),
+    work: impl FnOnce(&Path),
+) -> (AgentManager, String, PathBuf) {
     let wc = checkout(base);
     std::fs::create_dir_all(wc.join("lib")).unwrap();
     std::fs::write(wc.join("lib/x.txt"), "x\n").unwrap();
@@ -232,6 +241,7 @@ async fn after_a_turn(base: &Path, work: impl FnOnce(&Path)) -> (AgentManager, S
     run(&wc, "svn", &["update", "-q"]);
     std::fs::write(wc.join("a.txt"), "base\nuser\n").unwrap();
     std::fs::write(wc.join("lib/x.txt"), "x\nuser\n").unwrap();
+    user(&wc);
 
     let mgr = svn_manager(base);
     let task = mgr
@@ -418,5 +428,29 @@ async fn rolling_back_one_file_of_a_removed_folder_changes_nothing() {
         mgr.rollback_changes(&id, all, view).await.unwrap();
         assert_as_before(&wc, &format!("{view:?}"));
         mgr.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_from_before_the_task_stays_when_its_folder_comes_back() {
+    if !have_svn() {
+        return;
+    }
+    type Work = fn(&Path);
+    let cases: [(&str, Work); 2] = [
+        ("removed folder", |wc| run(wc, "svn", &["rm", "-q", "--force", "lib"])),
+        ("moved folder", |wc| run(wc, "svn", &["mv", "-q", "lib", "moved"])),
+    ];
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        for (name, work) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = dunce::canonicalize(tmp.path()).unwrap();
+            let removed = |wc: &Path| run(wc, "svn", &["rm", "-q", "lib/y.txt"]);
+            let (mgr, id, wc) = after_a_turn_with(&base, removed, work).await;
+            mgr.rollback_changes(&id, None, view).await.unwrap();
+            let wanted = ["D       lib/y.txt", "M       a.txt", "M       lib/x.txt"];
+            assert_eq!(status(&wc), wanted, "{name}, {view:?}");
+            mgr.shutdown();
+        }
     }
 }
