@@ -44,6 +44,8 @@ pub enum RemoteTarget {
     /// The dev container of local folder `folder`, built and started with the Dev Containers CLI;
     /// `config` is its `devcontainer.json`, relative to the folder (empty = the default one).
     DevContainer { folder: String, config: String },
+    /// A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId).
+    Iroh { host: String },
 }
 
 /// Where the server is installed on the remote host (per version).
@@ -112,9 +114,11 @@ pub struct Connection {
     /// Paired phones' windows on this project (`mobile.rs`). The server knows them by these
     /// labels, as views of the same project, and its events for them go to the phone.
     pub(crate) phones: Mutex<Vec<String>>,
-    /// Keeps the SSH connection alive; `None` for WSL and dev containers.
+    /// Keeps the SSH connection alive; `None` for WSL, dev containers and iroh P2P.
     session: Option<Arc<ide_ssh::Session>>,
-    /// How to reach a dev container's ports; `None` for SSH and WSL.
+    /// The multiplexed QUIC connection for an `iroh://` remote host; `None` for other targets.
+    iroh: Option<ide_pair::Connection>,
+    /// How to reach a dev container's ports; `None` for SSH, WSL and iroh P2P.
     exec: Option<Arc<ide_remote::container_tunnel::Exec>>,
     /// Marks a dev container's container as open in a window for as long as the connection lives.
     _attached: Option<ide_host::devcontainer::AttachedContainer>,
@@ -128,11 +132,13 @@ pub struct Connection {
 /// A forwarded port's host (`None`: the remote host itself) and remote port.
 type ForwardKey = (Option<String>, u16);
 
-/// A forwarded port: through the SSH connection, `docker exec` in a dev container, or — for
-/// WSL — nothing, the distribution's `localhost` already being this machine's.
+/// A forwarded port: through the SSH connection, `docker exec` in a dev container, multiplexed
+/// iroh QUIC TCP stream, or — for WSL — nothing, the distribution's `localhost` already being
+/// this machine's.
 enum Forward {
     Ssh(ide_ssh::Tunnel),
     Container(ide_remote::container_tunnel::Tunnel),
+    Iroh(crate::remote_iroh::IrohTunnel),
     /// The remote port, reachable here on the same port without a tunnel.
     Wsl(u16),
 }
@@ -142,6 +148,7 @@ impl Forward {
         match self {
             Self::Ssh(t) => t.port(),
             Self::Container(t) => t.port(),
+            Self::Iroh(t) => t.port(),
             Self::Wsl(port) => *port,
         }
     }
@@ -185,6 +192,10 @@ impl Connection {
 
     pub(crate) fn ssh_session(&self) -> Option<Arc<ide_ssh::Session>> {
         self.session.clone()
+    }
+
+    pub(crate) fn iroh_connection(&self) -> Option<ide_pair::Connection> {
+        self.iroh.clone()
     }
 
     /// This machine's decision about the project (`None`: none yet). A dev container is its local
@@ -345,12 +356,13 @@ impl Connections {
     }
 }
 
-/// `ssh://` / `wsl://` / `devcontainer://` location, the same spelling the frontend stores.
+/// `ssh://` / `wsl://` / `devcontainer://` / `iroh://` location, the same spelling the frontend stores.
 pub fn remote_location(target: &RemoteTarget, path: &str) -> String {
     let (scheme, name) = match target {
         RemoteTarget::Ssh { config } => ("ssh", config.as_str()),
         RemoteTarget::Wsl { distro } => ("wsl", distro.as_str()),
         RemoteTarget::DevContainer { folder, .. } => ("devcontainer", folder.as_str()),
+        RemoteTarget::Iroh { host } => ("iroh", host.as_str()),
     };
     let config = match target {
         RemoteTarget::DevContainer { config, .. } if !config.is_empty() => format!(":{}", encode_uri_component(config)),
@@ -360,12 +372,14 @@ pub fn remote_location(target: &RemoteTarget, path: &str) -> String {
     format!("{scheme}://{}{config}{path}", encode_uri_component(name))
 }
 
-/// The remote project a `ssh://`, `wsl://` or `devcontainer://` location names.
+/// The remote project a `ssh://`, `wsl://`, `devcontainer://` or `iroh://` location names.
 pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
     let (kind, rest) = if let Some(rest) = location.strip_prefix("ssh://") {
         ("ssh", rest)
     } else if let Some(rest) = location.strip_prefix("wsl://") {
         ("wsl", rest)
+    } else if let Some(rest) = location.strip_prefix("iroh://") {
+        ("iroh", rest)
     } else {
         ("devcontainer", location.strip_prefix("devcontainer://")?)
     };
@@ -391,6 +405,7 @@ pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
     let target = match kind {
         "ssh" => RemoteTarget::Ssh { config: name },
         "wsl" => RemoteTarget::Wsl { distro: name },
+        "iroh" => RemoteTarget::Iroh { host: name },
         _ => RemoteTarget::DevContainer { folder: name, config },
     };
     Some((target, path))
@@ -957,6 +972,17 @@ pub(crate) async fn attach_for_phone(state: &AppState, config: &str) -> IdeResul
     Ok(peer)
 }
 
+/// Like [`attach_for_phone`], over a paired P2P (iroh) host connection.
+pub(crate) async fn attach_for_phone_iroh(state: &AppState, host_id: &str) -> IdeResult<(Peer, String)> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let (_conn, name, send, recv) = state.iroh.open_rpc(host_id).await?;
+    let tail = crate::remote_wsl::Tail::default();
+    let peer = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+    let client = format!("{}.phone-{}", desktop_id(state), NEXT.fetch_add(1, Ordering::Relaxed));
+    initialize_server(&peer, &client, &name, &tail).await?;
+    Ok((peer, name))
+}
+
 /// File › Remote Development: opens `path` on `target` (an SSH host, a WSL distribution, or a
 /// dev container, whose project folder is the container's own) in this window (installs /
 /// starts the server as needed).
@@ -992,6 +1018,7 @@ pub async fn remote_connect(
     let tail = crate::remote_wsl::Tail::default();
     let mut exec = None;
     let mut attached = None;
+    let mut iroh_conn = None;
     let (peer, session, host, title_tag) = match &target {
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
@@ -1019,6 +1046,13 @@ pub async fn remote_connect(
                 .file_name()
                 .map_or_else(|| folder.clone(), |n| n.to_string_lossy().into_owned());
             (peer, None, name.clone(), format!("Dev Container: {name}"))
+        }
+        RemoteTarget::Iroh { host: host_id } => {
+            progress(RemoteStage::Starting, None);
+            let (conn, name, send, recv) = state.iroh.open_rpc(host_id).await?;
+            iroh_conn = Some(conn);
+            let peer = Peer::connect(recv, send, handler);
+            (peer, None, name.clone(), format!("P2P: {name}"))
         }
     };
     let client = format!("{}.{label}", desktop_id(&state));
@@ -1056,6 +1090,7 @@ pub async fn remote_connect(
         next_channel: std::sync::atomic::AtomicU64::new(1),
         phones: Mutex::default(),
         session,
+        iroh: iroh_conn,
         forwards: Mutex::new(Vec::new()),
         web_forwards: Mutex::new(Vec::new()),
         exec,
@@ -1474,6 +1509,7 @@ pub async fn remote_forward_port(
 enum ForwardRoute {
     Ssh,
     Container,
+    Iroh,
     Wsl,
 }
 
@@ -1482,6 +1518,8 @@ fn forward_route(target: &RemoteTarget, host: Option<&str>) -> Option<ForwardRou
         (RemoteTarget::Ssh { .. }, None) => Some(ForwardRoute::Ssh),
         (RemoteTarget::Ssh { .. }, Some(_)) => None,
         (RemoteTarget::DevContainer { .. }, _) => Some(ForwardRoute::Container),
+        (RemoteTarget::Iroh { .. }, None) => Some(ForwardRoute::Iroh),
+        (RemoteTarget::Iroh { .. }, Some(_)) => None,
         (RemoteTarget::Wsl { .. }, None) => Some(ForwardRoute::Wsl),
         (RemoteTarget::Wsl { .. }, Some(_)) => None,
     }
@@ -1506,6 +1544,12 @@ async fn open_forward(c: &Connection, host: Option<&str>, remote_port: u16) -> I
                 ide_remote::container_tunnel::Tunnel::listen(exec, remote_port, host, remote_port).await?,
             ))
         }
+        Some(ForwardRoute::Iroh) => {
+            let conn = c.iroh.clone().ok_or_else(unsupported)?;
+            let tunnel =
+                crate::remote_iroh::IrohTunnel::listen(conn, Some(remote_port), "127.0.0.1", remote_port).await?;
+            Ok(Forward::Iroh(tunnel))
+        }
         Some(ForwardRoute::Wsl) => Ok(Forward::Wsl(remote_port)),
         None => Err(unsupported()),
     }
@@ -1528,6 +1572,8 @@ async fn forward_web_url(c: &Connection, url: &str) -> IdeResult<String> {
                 Forward::Container(
                     ide_remote::container_tunnel::Tunnel::listen(exec, remote, "127.0.0.1", remote).await?,
                 )
+            } else if let Some(conn) = c.iroh.clone() {
+                Forward::Iroh(crate::remote_iroh::IrohTunnel::listen(conn, Some(remote), "127.0.0.1", remote).await?)
             } else {
                 return Ok(url.to_owned());
             };
@@ -1871,6 +1917,7 @@ mod tests {
                 "/workspaces/app",
                 "devcontainer://%2Fwork%2Fapp/workspaces/app",
             ),
+            (RemoteTarget::Iroh { host: "abc123endpoint".into() }, "/home/me/app", "iroh://abc123endpoint/home/me/app"),
         ];
         for (target, path, location) in cases {
             assert_eq!(remote_location(&target, path), location);
@@ -1884,10 +1931,13 @@ mod tests {
         let ssh = RemoteTarget::Ssh { config: "box".into() };
         let wsl = RemoteTarget::Wsl { distro: "Ubuntu".into() };
         let container = RemoteTarget::DevContainer { folder: "/work/app".into(), config: String::new() };
+        let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
         assert_eq!(forward_route(&ssh, None), Some(ForwardRoute::Ssh));
         assert_eq!(forward_route(&ssh, Some("selenium")), None);
         assert_eq!(forward_route(&container, None), Some(ForwardRoute::Container));
         assert_eq!(forward_route(&container, Some("selenium")), Some(ForwardRoute::Container));
+        assert_eq!(forward_route(&iroh, None), Some(ForwardRoute::Iroh));
+        assert_eq!(forward_route(&iroh, Some("selenium")), None);
         assert_eq!(forward_route(&wsl, None), Some(ForwardRoute::Wsl));
         assert_eq!(forward_route(&wsl, Some("selenium")), None);
     }
@@ -2015,6 +2065,7 @@ mod tests {
             next_channel: std::sync::atomic::AtomicU64::new(1),
             phones: Mutex::default(),
             session: None,
+            iroh: None,
             exec: None,
             _attached: None,
             forwards: Mutex::new(Vec::new()),

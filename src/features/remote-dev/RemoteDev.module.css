@@ -96,3 +96,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.inlineActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.pairBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin-top: 2px;
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+}
+.pairHint {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+}
+.pairRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}

@@ -1,6 +1,7 @@
+import { useEffect, useState } from "react";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import type { RemoteSession } from "@/platform/ipc";
+import { commands, type IrohLinkInfo, type RemoteSession } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 import { BarButton, Icon, showContextMenu, Spinner } from "@/ui";
 import { canMonitorRemoteHost } from "./resources";
@@ -10,6 +11,7 @@ const BADGE: Record<RemoteSession["target"]["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  iroh: "P2P",
 };
 
 /** Status bar label of a remote window: where its project runs. */
@@ -22,8 +24,32 @@ export function RemoteStatus() {
   const lost = useRemote((s) => s.lost !== null);
   const takenOver = useRemote((s) => s.takenOver);
   const reconnecting = useRemote((s) => s.reconnecting);
+  const [irohLink, setIrohLink] = useState<IrohLinkInfo | null>(null);
+  const isIroh = session?.target.kind === "iroh" && !lost;
+
+  useEffect(() => {
+    if (!isIroh) return;
+    let live = true;
+    const poll = () => {
+      void commands
+        .irohLinkStatus()
+        .then((info) => {
+          if (live) setIrohLink(info);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = setInterval(poll, 15_000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [isIroh, session?.host]);
+
   if (!session) return null;
   const label = remoteBadge(session);
+  const activeIrohLink =
+    isIroh && session.target.kind === "iroh" && irohLink?.hostId === session.target.host ? irohLink : null;
   if (lost)
     return (
       <BarButton
@@ -45,10 +71,19 @@ export function RemoteStatus() {
         </span>
       </BarButton>
     );
+  const linkTooltip = activeIrohLink
+    ? activeIrohLink.direct
+      ? activeIrohLink.rttMs != null
+        ? tx`Project runs on ${label} (Direct P2P, ${activeIrohLink.rttMs} ms)`
+        : tx`Project runs on ${label} (Direct P2P)`
+      : activeIrohLink.rttMs != null
+        ? tx`Project runs on ${label} (Relayed P2P, ${activeIrohLink.rttMs} ms)`
+        : tx`Project runs on ${label} (Relayed P2P)`
+    : tx`Project runs on ${label}`;
   return (
     <BarButton
       data-no-tooltip=""
-      tooltip={tx`Project runs on ${label}`}
+      tooltip={linkTooltip}
       aria-label={label}
       onClick={() => void executeAction("remote.connect")}
       onContextMenu={(e) => {

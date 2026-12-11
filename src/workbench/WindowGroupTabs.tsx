@@ -14,6 +14,7 @@ const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  iroh: "P2P",
 };
 
 function resolveTabRemote(root: string | null, remoteHost: string | null | undefined) {
