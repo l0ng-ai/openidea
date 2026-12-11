@@ -405,6 +405,29 @@ fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
 }
 
 #[test]
+fn builds_a_maven_reactor_with_inherited_javac_launcher_options() {
+    let pom = ROOT_POM.replace(
+        "<parameters>true</parameters>",
+        "<compilerArgs><arg>-Xlint:unchecked</arg><arg>-Xlint:deprecation</arg>\
+         <arg>-J-Duser.language=en_us</arg><arg>-parameters</arg></compilerArgs>",
+    );
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &pom),
+        ("lib/src/main/java/l/L.java", "package l; public class L {}"),
+        ("app/src/main/java/a/A.java", "package a; public class A { public void compile(l.L dependency) {} }"),
+    ]) else {
+        return;
+    };
+
+    let build = f.build(Target::Project);
+    assert_eq!(build.failure, None, "{:?}", build.messages);
+    assert!(f.out("t.lib/classes/l/L.class").is_file());
+    let class = fs::read(f.out("t.app/classes/a/A.class")).unwrap();
+    let attribute = b"MethodParameters";
+    assert!(class.windows(attribute.len()).any(|bytes| bytes == attribute), "javac should keep -parameters");
+}
+
+#[test]
 fn builds_maven_modules_with_javac_and_only_what_changed() {
     let Some(f) = Fixture::new(&[
         (
@@ -882,6 +905,40 @@ fn javac_options_always_keep_debug_info() {
     let debug: Vec<_> = args.iter().filter(|a| a.starts_with("-g")).collect();
     assert_eq!(debug, ["-g"], "{args:?}");
     assert!(args.iter().any(|a| a == "-Xlint:all") && args.iter().any(|a| a == "-Xlint:none"), "{args:?}");
+}
+
+#[test]
+fn javac_options_drop_launcher_only_options() {
+    // `-J...` is a launcher option: `javac`'s executable consumes it before the compiler sees
+    // the option, and in process it is an invalid flag that fails the build (#9560). Maven
+    // drops it too when it doesn't fork, which is why `mvn compile` accepts such a POM.
+    let set = |compiler: CompilerConfig| SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(compiler),
+        ..Default::default()
+    };
+    let plain = CompilerConfig {
+        release: Some("17".into()),
+        parameters: Some(true),
+        compiler_args: vec!["-Xlint:unchecked".into(), "-Xlint:processing".into(), "-parameters".into()],
+        compiler_argument: Some("-Xlint:none -Xlint:deprecation".into()),
+        compiler_arguments: [("Xlint:all".to_owned(), Some("v".to_owned()))].into(),
+        ..Default::default()
+    };
+    let mut launcher = plain.clone();
+    launcher.compiler_args.insert(2, "-J-Duser.language=en_us".into());
+    launcher.compiler_args.push("-J-Xmx2g".into());
+    launcher.compiler_argument = Some("-J-Duser.language=en_us -Xlint:none -J-Xmx2g -Xlint:deprecation".into());
+    launcher.compiler_arguments.insert("J-Duser.language=en_us".to_owned(), None);
+
+    let options = javac_options(&set(launcher), &[], Path::new("/gen"), Some(21));
+    let plain_options = javac_options(&set(plain), &[], Path::new("/gen"), Some(21));
+    assert!(!options.iter().any(|a| a.starts_with("-J")), "{options:?}");
+    // Only the launcher options go: the other arguments, and their order, stay as Maven passes them.
+    for kept in ["-Xlint:unchecked", "-Xlint:processing", "-parameters", "-Xlint:all", "v", "-Xlint:none"] {
+        assert!(plain_options.iter().any(|a| a == kept), "{kept} in {plain_options:?}");
+    }
+    assert_eq!(options, plain_options);
 }
 
 #[test]
