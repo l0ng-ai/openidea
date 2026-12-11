@@ -188,11 +188,15 @@ pub fn apply(project: &Project) -> bool {
     };
     let resolved = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings);
     // The root keeps the detected SDK: its own `.envrc` overrides it live, and once the `.envrc`
-    // drops its SDK the detected one applies again. Agent worktrees have no `.envrc` of their own,
-    // so they get the effective SDK the project root uses.
-    let worktree_sdk = resolved.clone().and_then(|r| effective_sdk(Some(r), &project.root)).map(to_sdk);
+    // drops its SDK the detected one applies again. Agent worktrees have no `.envrc` of their own:
+    // they follow the root's, kept current through reloads, even when only the `.envrc` names an SDK.
+    let android = trusted && (resolved.is_some() || is_android(&project.root, &project.build_cache_dir(), &settings));
+    let worktrees = ide_core::project_env::set_android_sdk_following(
+        project.agents.worktrees_dir(),
+        resolved.clone().map(to_sdk),
+        android.then_some(project.root.as_path()),
+    );
     let root = ide_core::project_env::set_android_sdk(&project.root, resolved.map(to_sdk));
-    let worktrees = ide_core::project_env::set_android_sdk(project.agents.worktrees_dir(), worktree_sdk);
     root || worktrees
 }
 
