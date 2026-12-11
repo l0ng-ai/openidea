@@ -6,6 +6,8 @@
 import { intellijMacos } from "./intellij-macos";
 
 export const eclipseMacos: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "agents.focusInput": ["Meta+L"],
   "agents.cycleEffort": ["Alt+T"],

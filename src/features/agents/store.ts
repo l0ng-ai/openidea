@@ -2601,6 +2601,7 @@ export const answerQuestion = (task: string, question: string, answer: string | 
   call(commands.agentAnswerQuestion(task, question, answer));
 export const unarchiveTask = (task: string) => call(commands.agentUnarchive(task));
 export const renameTask = (task: string, title: string) => call(commands.agentRename(task, title));
+export const renameComparison = (batchId: string, title: string) => call(commands.agentRenameBatch(batchId, title));
 export const archiveTask = (task: string) => call(commands.agentArchive(task));
 export const deleteTask = (task: string, removeWorktree: boolean, deleteSession = false) =>
   call(commands.agentDelete(task, removeWorktree, deleteSession));

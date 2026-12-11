@@ -33,7 +33,7 @@ function PhoneApp() {
   useEffect(() => {
     return registerAction({
       id: "phone.projectsAndConnections",
-      title: "Projects and Connections…",
+      title: "Switch Project…",
       category: "File",
       icon: "remote",
       run: async () => {

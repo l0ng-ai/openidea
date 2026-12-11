@@ -15,8 +15,9 @@
  * its requests only from the frames of editor panels. Overlays
  * (`[[contributes.overlays]]`) load theirs with `?openidea=overlay` and get
  * `openidea.overlay` the same way, and dialogs (`[[contributes.dialogs]]`,
- * `?openidea=dialog`) `openidea.dialog`, and run-configuration forms
- * (`[[contributes.runConfigTypes]]`, `?openidea=run-config`) `openidea.runConfig`.
+ * `?openidea=dialog`) `openidea.dialog`, run-configuration forms
+ * (`[[contributes.runConfigTypes]]`, `?openidea=run-config`) `openidea.runConfig`,
+ * and keyed web editor tabs (`[[contributes.webTabs]]`, `?openidea=web-tab`) `openidea.tab`.
  */
 (initialTheme) => {
   const TAG = "openidea-view";
@@ -24,6 +25,7 @@
   const themeListeners = [];
   const documentListeners = [];
   const runConfigListeners = [];
+  const tabListeners = [];
   const editorListeners = {
     target: [],
     viewport: [],
@@ -37,6 +39,7 @@
   const overlayFrame = /(?:^|[?&])openidea=overlay(?:&|$)/.test(location.search.slice(1));
   const dialogFrame = /(?:^|[?&])openidea=dialog(?:&|$)/.test(location.search.slice(1));
   const runConfigFrame = /(?:^|[?&])openidea=run-config(?:&|$)/.test(location.search.slice(1));
+  const webTabFrame = /(?:^|[?&])openidea=web-tab(?:&|$)/.test(location.search.slice(1));
   const pending = new Map();
   const root = document.documentElement;
   let theme = null;
@@ -142,6 +145,8 @@
       for (const l of documentListeners) safely(l, m.document);
     } else if (runConfigFrame && m.runConfig && typeof m.runConfig === "object") {
       for (const l of runConfigListeners) safely(l, m.runConfig);
+    } else if (webTabFrame && m.webTab && typeof m.webTab === "object") {
+      for (const l of tabListeners) safely(l, m.webTab);
     } else if (editorPanel && typeof m.editor === "string") {
       // Only those lists: not `constructor` and the like.
       const list = editorListeners[m.editor];
@@ -232,10 +237,20 @@
     onChange: listen(runConfigListeners),
   });
 
+  /** The keyed web editor tab hosting this page (`[[contributes.webTabs]]`, API 1.23). */
+  const tabApi = Object.freeze({
+    /** `{ tabId, key, title, params, visible }` of this tab. */
+    get: () => call("tab.get"),
+    /** Called when `title`, `params`, or `visible` changes. */
+    onChange: listen(tabListeners),
+    /** Closes this tab. */
+    close: () => call("tab.close"),
+  });
+
   window.openidea = Object.freeze({
-    /** To the plugin's code (`ViewEvent::Message`). */
+    /** To the plugin's code (`ViewEvent::Message`, or `ViewEvent::TabMessage` inside a web tab). */
     postMessage: (text) => window.parent.postMessage({ tag: TAG, text: String(text) }, "*"),
-    /** From the plugin's code (`host::post_view_message`). */
+    /** From the plugin's code (`host::post_view_message`, or `host::post_tab_message` inside a web tab). */
     onMessage: (fn) => {
       if (typeof fn === "function") listeners.push(fn);
     },
@@ -261,5 +276,6 @@
     ...(overlayFrame ? { overlay: overlayApi } : {}),
     ...(dialogFrame ? { dialog: Object.freeze({ close: () => call("dialog.close") }) } : {}),
     ...(runConfigFrame ? { runConfig: runConfigApi } : {}),
+    ...(webTabFrame ? { tab: tabApi } : {}),
   });
 };

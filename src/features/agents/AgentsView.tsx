@@ -176,11 +176,15 @@ function sectionChildren(sectionKey: string, list: readonly ListedTask[]): Node[
         return ra - rb;
       });
       const attemptFirst = sorted.find((m) => m.batch?.role !== "judge") ?? sorted[0]!;
+      const comparisonTitle =
+        attemptFirst.batch?.role === "judge"
+          ? taskDisplayTitle(attemptFirst).replace(/^Judge:\s*/, "")
+          : taskDisplayTitle(attemptFirst);
       out.push({
         kind: "comparison",
         key: comparisonRowKey(sectionKey, batchId),
         batchId,
-        title: taskDisplayTitle(attemptFirst),
+        title: comparisonTitle,
         members: sorted,
       });
     } else {

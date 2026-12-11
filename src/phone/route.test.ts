@@ -12,6 +12,7 @@ vi.mock("@/platform/tauriCore", async (original) => ({
 }));
 function connect() {
   routeToDesktop({
+    id: "test",
     desktop: "test",
     host: false,
     os: "linux",
