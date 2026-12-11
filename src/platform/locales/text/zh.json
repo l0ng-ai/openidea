@@ -13089,6 +13089,8 @@
   "Or connect to a host directly": "或直接连接主机",
   "No recent projects on this host. Open a project on it from the computer first.": "这台主机上没有最近的项目。请先在电脑上打开它的一个项目。",
   "Forget This Host": "移除此主机",
+  "Other Computers": "其他电脑",
+  "Or connect to another computer": "或连接另一台电脑",
   "Direct Connections": "直接连接",
   "Connect even when your computer is off.": "电脑关机时，手机也能直连主机。",
   "Open OpenIDEA on your phone and scan this code.": "在手机上打开 OpenIDEA，扫描这个二维码。",
