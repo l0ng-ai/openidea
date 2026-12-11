@@ -62,12 +62,14 @@ test("content taller than the changes panel never narrows the commit tree (#7433
     (panel.firstElementChild as HTMLElement).style.minHeight = `${panel.clientHeight + 3}px`;
     return {
       overflow: panel.scrollHeight - panel.clientHeight,
+      overflowY: getComputedStyle(panel).overflowY,
       scrollbar: panel.offsetWidth - panel.clientWidth,
       narrowed: width - el.clientWidth,
     };
   });
 
   expect(result.overflow).toBeGreaterThan(0);
+  expect(result.overflowY).toBe("hidden");
   expect(result.scrollbar).toBe(0);
   expect(result.narrowed).toBe(0);
 });

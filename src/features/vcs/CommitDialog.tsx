@@ -14,7 +14,6 @@ import { CommitOptionsBody } from "./CommitOptions";
 import { useCommit } from "./commitStore";
 import {
   ChangesTree,
-  FIXED_PANEL,
   CommitMessageField,
   DialogDiffPreview,
   commitAndPushLabel,
@@ -158,7 +157,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                 className={styles.split}
                 storageKey="openidea.vcs.commitDialogMessageSplit"
               >
-                <SplitPanel id="changes" defaultSize="50%" minSize="25%" style={FIXED_PANEL}>
+                <SplitPanel id="changes" defaultSize="50%" minSize="25%" className={styles.changesPanel}>
                   <div className={styles.changes}>
                     <ChangelistChooser />
                     <div className={styles.tree}>

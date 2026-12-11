@@ -46,6 +46,9 @@
   padding: 4px 16px 12px;
   border-left: 1px solid var(--border);
 }
+.changesPanel {
+  composes: changesPanel from "./CommitView.module.css";
+}
 /* The changes column: Changelist chooser, the tree, the included counts (IDEA's legend). */
 .changes {
   flex: 1;

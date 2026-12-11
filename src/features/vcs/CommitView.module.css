@@ -12,6 +12,10 @@
   flex: 1;
   min-height: 0;
 }
+.changesPanel {
+  /* Override the splitter's inline overflow: auto. Only the tree scrolls (#7433). */
+  overflow: hidden !important;
+}
 /* Sized by flex, not `height: 100%`: WebKit does not reliably resolve a percentage against a split
    panel's height. */
 .changes {
