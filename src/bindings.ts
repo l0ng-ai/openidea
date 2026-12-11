@@ -5120,6 +5120,11 @@ export type AgentSettings = AgentSettings_Serialize | AgentSettings_Deserialize;
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
 export type AgentSettings_Deserialize = {
+	/**
+	 *  Agents › General › Enable agents. Off, no coding agent starts, running turns are
+	 *  cancelled, scheduled automations pause and the agent UI is hidden. User settings only.
+	 */
+	enabled?: boolean,
 	/**  Context window use. */
 	showContextUsage?: boolean,
 	/**  Time the agent spent on the task. */
@@ -5215,6 +5220,11 @@ export type AgentSettings_Deserialize = {
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
 export type AgentSettings_Serialize = {
+	/**
+	 *  Agents › General › Enable agents. Off, no coding agent starts, running turns are
+	 *  cancelled, scheduled automations pause and the agent UI is hidden. User settings only.
+	 */
+	enabled: boolean,
 	/**  Context window use. */
 	showContextUsage: boolean,
 	/**  Time the agent spent on the task. */

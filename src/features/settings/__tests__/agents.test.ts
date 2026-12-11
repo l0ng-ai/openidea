@@ -4,6 +4,7 @@ import { validateSettings } from "../model/schema";
 describe("agent chat settings", () => {
   it("defaults every meter but the cost to on and keeps stored values", () => {
     expect(validateSettings({}).agents).toEqual({
+      enabled: true,
       showContextUsage: true,
       showWorkTime: true,
       showUsageLimits: true,

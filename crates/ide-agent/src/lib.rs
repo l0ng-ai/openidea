@@ -151,6 +151,8 @@ pub type WorkspaceRootsHook = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 pub type GitExecutableHook = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 /// Whether the project's Git integration is on (Settings › Version Control › Git).
 pub type GitEnabledHook = Arc<dyn Fn() -> bool + Send + Sync>;
+/// Whether agents are on (Settings › Agents › General › Enable agents).
+pub type AgentsEnabledHook = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Returns the user's transient network retry window and cold-reopen recovery policy.
 pub type RecoverySettingsHook = Arc<
@@ -376,6 +378,7 @@ struct Shared {
     workspace_roots: RwLock<Option<WorkspaceRootsHook>>,
     git_executable: RwLock<Option<GitExecutableHook>>,
     git_enabled: RwLock<Option<GitEnabledHook>>,
+    agents_enabled: RwLock<Option<AgentsEnabledHook>>,
     change_reads: Arc<tokio::sync::Semaphore>,
     /// Change reads of the same task and view in progress: one runs at a time, and the
     /// requests that wait for it share the next one (`ReadFlights`).
@@ -1337,6 +1340,7 @@ impl AgentManager {
             workspace_roots: RwLock::new(None),
             git_executable: RwLock::new(None),
             git_enabled: RwLock::new(None),
+            agents_enabled: RwLock::new(None),
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
             change_flights: ReadFlights::default(),
             grouped_flights: ReadFlights::default(),
@@ -1449,6 +1453,11 @@ impl AgentManager {
     /// Sets the callback that tells whether Git integration is on; off, tasks run no git.
     pub fn set_git_enabled_hook(&self, hook: GitEnabledHook) {
         *self.shared.git_enabled.write() = Some(hook);
+    }
+
+    /// Sets the callback that tells whether agents are on; off, no agent process starts.
+    pub fn set_agents_enabled_hook(&self, hook: AgentsEnabledHook) {
+        *self.shared.agents_enabled.write() = Some(hook);
     }
 
     /// Directory holding linked Git worktrees created for agent tasks of this project.
@@ -2143,6 +2152,7 @@ impl AgentManager {
     /// Creates the task (and its worktree) and sends `req.prompt` as its first message, unless
     /// `req.idle`.
     pub async fn create(&self, req: NewAgentTask) -> IdeResult<AgentTask> {
+        check_agents_enabled(&self.shared)?;
         if req.swarm {
             return self.create_swarm_coordinator(req).await;
         }
@@ -2156,6 +2166,7 @@ impl AgentManager {
         title: String,
         automation: automation::AgentTaskAutomation,
     ) -> IdeResult<AgentTask> {
+        check_agents_enabled(&self.shared)?;
         self.create_with_meta(req, Some(title), Some(automation), None).await
     }
 
@@ -2412,6 +2423,7 @@ impl AgentManager {
     /// `base_commit` when `req.isolation == Isolation::Worktree` so each attempt starts from an
     /// identical repository tree in its own disambiguated worktree.
     pub async fn create_batch(&self, req: NewAgentBatch) -> IdeResult<AgentBatchCreated> {
+        check_agents_enabled(&self.shared)?;
         if req.targets.is_empty() {
             return Err(IdeError::invalid("select at least one agent target"));
         }
@@ -3321,6 +3333,7 @@ impl AgentManager {
     /// a busy machine) is retried on the next call instead of being shown for the rest of
     /// the session.
     pub async fn probe(&self, provider: &str, refresh: bool) -> IdeResult<AgentProbe> {
+        check_agents_enabled(&self.shared)?;
         if !refresh && let Some(p) = self.shared.probes.lock().get(provider) {
             return Ok(p.clone());
         }
@@ -3446,6 +3459,20 @@ impl AgentManager {
             text.push_str(&tail.join("\n"));
         }
         text
+    }
+
+    /// Settings › Agents › Enable agents off: cancels every running turn as Stop does, and ends
+    /// the agent process of a turn that is still connecting. Queued messages stay queued.
+    pub fn cancel_all(&self) {
+        let tasks: Vec<_> = self.tasks.read().values().cloned().collect();
+        for task in tasks {
+            if task.state.lock().busy {
+                task.cancel_explicit();
+            }
+            if let Some(peer) = task.connecting_peer.lock().take() {
+                peer.kill();
+            }
+        }
     }
 
     /// Stops the current turn (`session/cancel`); its pending requests are cancelled.
@@ -7249,6 +7276,9 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return Err("The agent manager shut down.".into());
         }
+        if !agents_enabled(&self.shared) {
+            return Err(AGENTS_DISABLED.into());
+        }
         if let Some(live) = self.live.lock().clone()
             && !live.peer.is_closed()
         {
@@ -7312,6 +7342,13 @@ impl Task {
             *self.connecting_peer.lock() = None;
             live.peer.kill();
             return Err("The agent manager shut down.".into());
+        }
+        // Turned off while the agent started.
+        if !agents_enabled(&self.shared) {
+            drop(slot);
+            *self.connecting_peer.lock() = None;
+            live.peer.kill();
+            return Err(AGENTS_DISABLED.into());
         }
         *slot = Some(live.clone());
         drop(slot);
@@ -9836,6 +9873,17 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + '
 
 fn git_enabled(shared: &Shared) -> bool {
     shared.git_enabled.read().as_ref().is_none_or(|hook| hook())
+}
+
+/// Why agent work is refused while Settings › Agents › General › Enable agents is off.
+pub const AGENTS_DISABLED: &str = "Agents are turned off (Settings › Agents › General)";
+
+fn agents_enabled(shared: &Shared) -> bool {
+    shared.agents_enabled.read().as_ref().is_none_or(|hook| hook())
+}
+
+fn check_agents_enabled(shared: &Shared) -> IdeResult<()> {
+    if agents_enabled(shared) { Ok(()) } else { Err(IdeError::unavailable(AGENTS_DISABLED)) }
 }
 
 /// [`blocking`] for work that runs git: the repositories it opens run the project's git.

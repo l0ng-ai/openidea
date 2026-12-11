@@ -274,6 +274,27 @@ impl AutomationService {
         }
     }
 
+    /// Settings › Agents › General › Enable agents changed. Off, the running and connecting turns
+    /// of every agent manager this host holds stop: open projects', those kept for a closed
+    /// window's automation runs, and the chat-only one. Either way the scheduler looks again.
+    pub fn apply_agents_enabled(&self, host: &Host) {
+        let on = host.global_settings.read_effective(|s| s.agents.enabled);
+        host.agents_on.store(on, Ordering::Release);
+        if !on {
+            self.cancel_all_agents(host);
+        }
+        self.notify.notify_waiters();
+    }
+
+    fn cancel_all_agents(&self, host: &Host) {
+        let mut managers: Vec<Arc<AgentManager>> = host.projects().into_iter().map(|p| p.agents.clone()).collect();
+        managers.extend(self.headless_agents.lock().values().cloned());
+        managers.extend(self.chat_agents.lock().clone());
+        for manager in managers {
+            manager.cancel_all();
+        }
+    }
+
     /// Whether this `AutomationService` currently holds the cross-process scheduler lease.
     pub fn holds_lease(&self) -> bool {
         self.lease_file.lock().is_some()
@@ -1277,6 +1298,7 @@ impl AutomationService {
     }
 
     pub async fn run_session_schedule_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<()> {
+        agents_enabled(host)?;
         self.ensure_owner_active(host);
         let now = self.now_ms();
         let claimed = self.with_mutated_state_and_claims(|state, in_flight, delta| {
@@ -1310,6 +1332,7 @@ impl AutomationService {
     /// Manually runs automation `id` immediately. If a non-parallelizable run of `id` is
     /// already active (`Local` checkout or `SameTask`), returns that active run idempotently.
     pub async fn run_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<AutomationRun> {
+        agents_enabled(host)?;
         self.ensure_owner_active(host);
         match self.claim_manual_run(id)? {
             ManualClaimOutcome::ExistingActive(active) => Ok(*active),
@@ -1325,6 +1348,13 @@ impl AutomationService {
         {
             self.release_lease();
             return;
+        }
+        // Agents off: due occurrences pass without running, so nothing replays once agents are
+        // back on. A headless worker reads the setting here, so it cancels its own turns too.
+        let agents_on = host.global_settings.read_effective(|s| s.agents.enabled);
+        host.agents_on.store(agents_on, Ordering::Release);
+        if !agents_on {
+            self.cancel_all_agents(host);
         }
         if !self.try_acquire_lease() {
             return;
@@ -1380,7 +1410,7 @@ impl AutomationService {
                     r.automation_id == auto_id
                         && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
                 });
-                let will_launch = !skip_misfire && !duplicate_occ && !already_active;
+                let will_launch = agents_on && !skip_misfire && !duplicate_occ && !already_active;
 
                 // Consume any one-time agent override and advance the underlying regular schedule
                 // past `now` inside the same `state.lock` transaction as the claim.
@@ -1435,6 +1465,22 @@ impl AutomationService {
 
             for sess in state.session_schedules.iter_mut() {
                 if sess.paused || sess.claimed_occurrence_id.is_some() || sess.next_run_ms > now {
+                    continue;
+                }
+                if !agents_on {
+                    match sess.kind {
+                        // The loop goes on from its next turn once agents are back on.
+                        SessionScheduleKind::Loop { interval_secs } => {
+                            sess.next_run_ms = now + (interval_secs as f64) * 1000.0;
+                        }
+                        // A message the user wrote is kept, not sent late: they resume it.
+                        SessionScheduleKind::SendLater { .. } => {
+                            sess.paused = true;
+                            sess.paused_reason = Some(AGENTS_OFF_PAUSED.to_owned());
+                            disabled_any = true;
+                        }
+                    }
+                    mutated = true;
                     continue;
                 }
                 let occ_id = format!("ssched:{}:{:.0}", sess.id, sess.next_run_ms);
@@ -3335,4 +3381,16 @@ fn read_state_file(path: &Path) -> IdeResult<Option<StoredState>> {
         )));
     }
     Ok(Some(parsed))
+}
+
+/// Why a Send Later message due while agents were off is paused.
+const AGENTS_OFF_PAUSED: &str = "Paused: agents were turned off when it was due.";
+
+/// Settings › Agents › General › Enable agents: a manual run is refused while it is off.
+fn agents_enabled(host: &Host) -> IdeResult<()> {
+    if host.global_settings.read_effective(|s| s.agents.enabled) {
+        Ok(())
+    } else {
+        Err(IdeError::unavailable(ide_agent::AGENTS_DISABLED))
+    }
 }

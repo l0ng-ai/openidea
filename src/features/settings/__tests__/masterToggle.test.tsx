@@ -7,6 +7,7 @@ import { openSettings } from "../model/staging";
 import { OptionsPage } from "../pages/OptionsPage";
 import { pageLabels } from "../pages/registry";
 import type { PageSpec } from "../pages/spec";
+import { TOOLS_PAGES } from "../pages/tools";
 import { VCS_PAGES } from "../pages/vcs";
 
 afterEach(cleanup);
@@ -73,5 +74,11 @@ describe("a page's master checkbox", () => {
     const git = VCS_PAGES.find((p) => p.id === "vcs.git")!;
     expect(git.master).toMatchObject({ key: "vcs.git.enabled", label: "Enable Git integration", scope: "global" });
     expect(pageLabels(git.id)).toContain("Enable Git integration");
+  });
+
+  it("switches agents on Agents › General and is found by search", () => {
+    const general = TOOLS_PAGES.find((p) => p.id === "agents.chat")!;
+    expect(general.master).toMatchObject({ key: "agents.enabled", label: "Enable agents", scope: "global" });
+    expect(pageLabels(general.id)).toContain("Enable agents");
   });
 });
