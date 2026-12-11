@@ -2897,15 +2897,52 @@ pub mod current {
                 return Err(Error::Denied(cap));
             }
             let mut sent = req.clone();
-            for (_, value) in &mut sent.headers {
-                while let Some(i) = value.find("{{secret:") {
+            let fill = |input: &str, encode_form: bool| -> Result<String, Error> {
+                let mut out = String::with_capacity(input.len());
+                let mut rest = input;
+                while let Some(i) = rest.find("{{secret:") {
                     require(s, "secrets")?;
-                    let end = value[i..].find("}}").ok_or_else(|| Error::Invalid("unterminated secret".into()))? + i;
-                    let name = value[i + 9..end].to_owned();
+                    out.push_str(&rest[..i]);
+                    let after = &rest[i + 9..];
+                    let end = after.find("}}").ok_or_else(|| Error::Invalid("unterminated secret".into()))?;
+                    let name = &after[..end];
                     let secret =
-                        s.secrets.get(&name).cloned().ok_or_else(|| Error::NotFound(format!("secret {name:?}")))?;
-                    value.replace_range(i..end + 2, &secret);
+                        s.secrets.get(name).cloned().ok_or_else(|| Error::NotFound(format!("secret {name:?}")))?;
+                    if encode_form {
+                        for byte in secret.bytes() {
+                            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                                out.push(byte as char);
+                            } else {
+                                use std::fmt::Write;
+                                let _ = write!(&mut out, "%{byte:02X}");
+                            }
+                        }
+                    } else {
+                        out.push_str(&secret);
+                    }
+                    rest = &after[end + 2..];
                 }
+                out.push_str(rest);
+                Ok(out)
+            };
+            for (_, value) in &mut sent.headers {
+                *value = fill(value, false)?;
+            }
+            if let Some(body) = sent.body.as_mut()
+                && body.windows(b"{{secret:".len()).any(|w| w == b"{{secret:")
+            {
+                let text = std::str::from_utf8(body)
+                    .map_err(|_| Error::Invalid("secret placeholders require a UTF-8 request body".into()))?;
+                let is_form = sent.headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("content-type")
+                        && value
+                            .split(';')
+                            .next()
+                            .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+                });
+                let filled = fill(text, is_form)?;
+                *body = filled.into_bytes();
+                sent.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
             }
             s.requests.push(sent.clone());
             match &s.net {
@@ -4573,6 +4610,52 @@ mod tests {
             .unwrap();
         assert_eq!(r.text(), "Bearer s3cr3t");
         assert!(host::secret_is_set("key"));
+
+        // Request body secret substitution (form-urlencoded percent-encoding + raw JSON + binary pass-through).
+        mock.set_secret("refresh", "xoxe-1+a/b=c&d");
+        mock.on_fetch(|r| Ok(HttpResponse { status: 200, headers: vec![], body: r.body.clone().unwrap_or_default() }));
+        let form = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/oauth/token".into(),
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            body: Some(b"grant_type=refresh_token&refresh_token={{secret:refresh}}".to_vec()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(form.text(), "grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d");
+        let json = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/json".into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: Some(br#"{"key":"{{secret:key}}"}"#.to_vec()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(json.text(), r#"{"key":"s3cr3t"}"#);
+        let bin = vec![0x89, b'P', b'N', b'G', 0xff, 0x00];
+        let raw = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/upload".into(),
+            headers: vec![],
+            body: Some(bin.clone()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(raw.body, bin);
+
+        let no_secrets = MockHost::install().with_capabilities(&["net:api.x.io"]);
+        no_secrets.set_secret("refresh", "tok");
+        assert_eq!(
+            host::fetch(&HttpRequest {
+                method: "POST".into(),
+                url: "https://api.x.io/oauth/token".into(),
+                headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+                body: Some(b"refresh_token={{secret:refresh}}".to_vec()),
+                timeout_ms: None,
+            }),
+            Err(Error::Denied("secrets".into()))
+        );
+        let mock = MockHost::install().with_capabilities(&["net:api.x.io", "secrets", "project.read", "process:java"]);
         mock.on_process("java", |args, _| {
             Ok(ProcessOutput { status: Some(0), stdout: args.join(" "), stderr: String::new() })
         });

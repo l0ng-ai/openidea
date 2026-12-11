@@ -238,6 +238,7 @@ pub trait PluginWorkspace: Send + Sync {
     }
 }
 /// Largest response body a plugin receives.
+const MAX_REQUEST_BODY: usize = 8 << 20;
 const MAX_RESPONSE: usize = 16 << 20;
 /// Largest stdout / stderr kept from a process by default.
 const MAX_OUTPUT: usize = 16 << 20;
@@ -349,17 +350,44 @@ fn redirect_capability(from: &reqwest::Url, to: &reqwest::Url) -> Result<Capabil
     }
 }
 
+const SECRET_PLACEHOLDER_PREFIX: &str = "{{secret:";
+
+fn contains_secret_placeholder(bytes: &[u8]) -> bool {
+    bytes.windows(SECRET_PLACEHOLDER_PREFIX.len()).any(|w| w == SECRET_PLACEHOLDER_PREFIX.as_bytes())
+}
+
+fn percent_encode_form_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 /// Replaces `{{secret:<name>}}` in `value` with the plugin's secrets.
 fn fill_secrets(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, HostError> {
+    fill_secrets_with(value, lookup, |secret| secret.to_owned())
+}
+
+fn fill_secrets_with(
+    value: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+    transform: impl Fn(&str) -> String,
+) -> Result<String, HostError> {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
-    while let Some(i) = rest.find("{{secret:") {
+    while let Some(i) = rest.find(SECRET_PLACEHOLDER_PREFIX) {
         out.push_str(&rest[..i]);
-        let after = &rest[i + "{{secret:".len()..];
+        let after = &rest[i + SECRET_PLACEHOLDER_PREFIX.len()..];
         let end = after.find("}}").ok_or_else(|| HostError::Invalid("unterminated {{secret:…}}".into()))?;
         let name = &after[..end];
         let secret = lookup(name).ok_or_else(|| HostError::NotFound(format!("secret {name:?} is not set")))?;
-        out.push_str(&secret);
+        out.push_str(&transform(&secret));
         rest = &after[end + 2..];
     }
     out.push_str(rest);
@@ -1470,6 +1498,29 @@ impl PluginApi {
             value.set_sensitive(true);
             headers.append(name, value);
         }
+        let is_form = headers.get_all(reqwest::header::CONTENT_TYPE).iter().filter_map(|v| v.to_str().ok()).any(|v| {
+            v.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+        });
+        let body = match request.body {
+            Some(body) if contains_secret_placeholder(&body) => {
+                let text = std::str::from_utf8(&body)
+                    .map_err(|_| HostError::Invalid("secret placeholders require a UTF-8 request body".into()))?;
+                let filled = if is_form {
+                    fill_secrets_with(text, |n| secrets.get(&id, n), percent_encode_form_value)?
+                } else {
+                    fill_secrets(text, |n| secrets.get(&id, n))?
+                };
+                if filled.len() > MAX_REQUEST_BODY {
+                    return Err(HostError::Invalid(format!(
+                        "request body larger than {} MiB after secret expansion",
+                        MAX_REQUEST_BODY >> 20
+                    )));
+                }
+                headers.remove(reqwest::header::CONTENT_LENGTH);
+                Some(filled.into_bytes())
+            }
+            other => other,
+        };
         let method = reqwest::Method::from_bytes(request.method.to_ascii_uppercase().as_bytes())
             .map_err(|_| HostError::Invalid(format!("method {:?}", request.method)))?;
         let grants = request.grants.clone();
@@ -1490,7 +1541,7 @@ impl PluginApi {
         let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
             .map_err(|e| HostError::Failed(e.message))?;
         let builder = client.request(method, &request.url).headers(headers);
-        Ok(match request.body {
+        Ok(match body {
             Some(body) => builder.body(body),
             None => builder,
         })

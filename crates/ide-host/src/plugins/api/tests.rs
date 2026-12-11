@@ -995,6 +995,146 @@ fn fetch_accepts_responses_up_to_16_mib_and_rejects_larger_bodies() {
 }
 
 #[test]
+fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn echo_body_server() -> (u16, std::thread::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break raw.len();
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let content_len: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let body = raw[header_end..header_end + content_len].to_vec();
+            let resp_head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(resp_head.as_bytes());
+            let _ = stream.write_all(&body);
+            body
+        });
+        (port, handle)
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let api = api(dir.path(), Arc::default());
+    api.shared.secrets.read().set(api.id(), "refresh", Some("xoxe-1+a/b=c&d")).unwrap();
+    api.shared.secrets.read().set(api.id(), "raw_tok", Some("tok-123")).unwrap();
+
+    // 1. application/x-www-form-urlencoded percent-encodes substituted secrets and refreshes Content-Length.
+    let (form_port, form_worker) = echo_body_server();
+    let form_body = b"grant_type=refresh_token&refresh_token={{secret:refresh}}".to_vec();
+    let resp = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://127.0.0.1:{form_port}/oauth/token"),
+                headers: vec![
+                    ("Content-Type".into(), "application/x-www-form-urlencoded; charset=utf-8".into()),
+                    ("Content-Length".into(), "1".into()),
+                ],
+                body: Some(form_body),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    let received_form = String::from_utf8(form_worker.join().unwrap()).unwrap();
+    assert_eq!(received_form, "grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d");
+
+    // 2. Non-form UTF-8 bodies (e.g. JSON) perform raw substitution without re-expanding secret contents.
+    let (json_port, json_worker) = echo_body_server();
+    let resp = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://127.0.0.1:{json_port}/api"),
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: Some(br#"{"token":"{{secret:raw_tok}}"}"#.to_vec()),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(String::from_utf8(json_worker.join().unwrap()).unwrap(), r#"{"token":"tok-123"}"#);
+
+    // 3. Binary bodies without placeholders pass through untouched.
+    let (bin_port, bin_worker) = echo_body_server();
+    let bin = vec![0x89, b'P', b'N', b'G', 0xff, 0x00, 0xfe];
+    let resp = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://127.0.0.1:{bin_port}/upload"),
+                headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+                body: Some(bin.clone()),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, bin);
+    let _ = bin_worker.join().unwrap();
+
+    // 4. Non-UTF-8 body containing a placeholder fails explicitly, and missing secrets return NotFound.
+    let bad_utf8 = api.fetch(
+        HttpRequest {
+            method: "POST".into(),
+            url: "http://127.0.0.1:9/".into(),
+            headers: Vec::new(),
+            body: Some(vec![0xff, b'{', b'{', b's', b'e', b'c', b'r', b'e', b't', b':', b'x', b'}', b'}']),
+            timeout: Duration::from_secs(1),
+            grants: vec![Capability::Net("127.0.0.1".into())],
+        },
+        &CancellationToken::new(),
+    );
+    assert!(matches!(bad_utf8, Err(HostError::Invalid(_))), "{bad_utf8:?}");
+
+    let missing = api.fetch(
+        HttpRequest {
+            method: "POST".into(),
+            url: "http://127.0.0.1:9/".into(),
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            body: Some(b"refresh_token={{secret:unset}}".to_vec()),
+            timeout: Duration::from_secs(1),
+            grants: vec![Capability::Net("127.0.0.1".into())],
+        },
+        &CancellationToken::new(),
+    );
+    assert!(matches!(missing, Err(HostError::NotFound(_))), "{missing:?}");
+}
+
+#[test]
 fn output_ring_keeps_utf8_and_is_withdrawn_on_stop() {
     let dir = tempfile::tempdir().unwrap();
     let api = api(dir.path(), Arc::default());
