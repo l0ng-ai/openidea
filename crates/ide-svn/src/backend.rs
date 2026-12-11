@@ -482,6 +482,7 @@ impl WorkingCopy {
     ) -> IdeResult<Vec<FileStatus>> {
         let mut ignores = HashMap::new();
         let mut versioned = HashMap::new();
+        let mut ignored = HashMap::new();
         let mut out = Vec::with_capacity(rows.len());
         for path in paths {
             if path.symlink_metadata().is_err() || entries.iter().any(|e| Path::new(&e.path) == path.as_path()) {
@@ -495,7 +496,11 @@ impl WorkingCopy {
             };
             // Not in an ignored folder, and not itself ignored by name.
             let below = path.strip_prefix(&top).unwrap_or(path);
-            if self.is_ignored(&top)? || below.iter().any(|name| ignores.matches(name)) {
+            let top_ignored = match ignored.entry(top.clone()) {
+                Entry::Occupied(found) => *found.get(),
+                Entry::Vacant(empty) => *empty.insert(self.is_ignored(&top)?),
+            };
+            if top_ignored || below.iter().any(|name| ignores.matches(name)) {
                 continue;
             }
             if path.is_dir()

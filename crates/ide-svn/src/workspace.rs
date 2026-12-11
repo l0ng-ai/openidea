@@ -489,16 +489,16 @@ impl WorkingCopy {
     }
 
     /// The outermost folder above `path`, inside the working copy, that is not under version
-    /// control: the folder `svn status` names in its place. `versioned` keeps the answers, so a
-    /// folder is asked about once however many files of it are looked up.
+    /// control: the folder `svn status` names in its place. The parent is asked first, since
+    /// under version control it has only versioned folders above it, and `versioned` keeps the
+    /// answers, so a folder is asked about once however many files of it are looked up.
     pub(crate) fn unversioned_top(
         &self,
         path: &Path,
         versioned: &mut HashMap<PathBuf, bool>,
     ) -> IdeResult<Option<PathBuf>> {
-        let mut above: Vec<&Path> =
-            path.ancestors().skip(1).take_while(|d| d.starts_with(&self.root) && *d != self.root).collect();
-        above.reverse();
+        let mut top = None;
+        let above = path.ancestors().skip(1).take_while(|d| d.starts_with(&self.root) && *d != self.root);
         for dir in above {
             let known = match versioned.get(dir) {
                 Some(known) => *known,
@@ -512,11 +512,12 @@ impl WorkingCopy {
                     known
                 }
             };
-            if !known {
-                return Ok(Some(dir.to_path_buf()));
+            if known {
+                break;
             }
+            top = Some(dir.to_path_buf());
         }
-        Ok(None)
+        Ok(top)
     }
 
     /// Whether svn ignores `path` (`svn:ignore`, `global-ignores`), itself or through a

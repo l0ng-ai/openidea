@@ -187,3 +187,45 @@ fn discarding_the_files_of_a_new_folder_removes_the_folders_left_empty() {
     assert!(object.is_file());
     assert_eq!(untracked(wc.status().unwrap()), rows(&[("keep", true)]));
 }
+
+/// A status of changed paths runs on every file watcher event: the svn processes it starts
+/// must not grow with a path's depth or with how many files a new folder got.
+#[cfg(unix)]
+#[test]
+fn a_status_of_changed_paths_starts_few_svn_processes() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(r) = common::repo() else { return };
+    let checkout = r.checkout("wc");
+    let deep = common::write(&checkout, "src/main/java/com/x/y/Z.java", "x");
+    r.svn(checkout.root(), &["add", "-q", "--parents", "src/main/java/com/x/y/Z.java"]);
+    r.svn(checkout.root(), &["commit", "-q", "-m", "deep"]);
+    r.svn(checkout.root(), &["propset", "-q", "svn:ignore", "target", "."]);
+    let built: Vec<PathBuf> =
+        (0..20).map(|n| common::write(&checkout, &format!("target/classes/c{n}.class"), "x")).collect();
+
+    // An svn that writes down its arguments before running.
+    let (log, script) = (r.base.join("svn.log"), r.base.join("counting-svn"));
+    let svn = common::which("svn").unwrap();
+    let text = format!("#!/bin/sh\necho \"$@\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), svn.display());
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let settings = Settings {
+        executable: Some(script),
+        config_dir: Some(common::config_dir().to_path_buf()),
+        ..Settings::default()
+    };
+    let wc = WorkingCopy::discover(checkout.root(), Arc::new(SvnContext::new(settings))).unwrap().expect("a copy");
+    let calls =
+        |word: &str| std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.split(' ').any(|a| a == word)).count();
+
+    // An unchanged file six folders down: only its parent is asked about.
+    std::fs::write(&log, "").unwrap();
+    assert!(wc.status_paths(std::slice::from_ref(&deep)).unwrap().is_empty());
+    assert_eq!(calls("info"), 1);
+
+    // Twenty files written into an ignored folder: `target/classes` and `target` are asked about
+    // once, and whether `target` is ignored once.
+    std::fs::write(&log, "").unwrap();
+    assert!(wc.status_paths(&built).unwrap().is_empty());
+    assert_eq!((calls("info"), calls("--no-ignore")), (2, 1));
+}
