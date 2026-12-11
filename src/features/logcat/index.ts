@@ -8,20 +8,13 @@ import { projectHasFiles } from "@/workbench/toolwindows/availability";
 import { lazyComponent } from "@/ui";
 import { resetLogcat, useLogcat } from "./store";
 
-/** `package:mine` as its own term of a query. */
-const MINE = /(^|\s)-?package:mine(\s|$)/;
-
 /**
- * Shows device `serial`'s log filtered to the project's app (`package:mine`): what an Android
- * App run offers after starting the app (`arg`: `{ serial }`).
+ * Shows device `serial`'s log: what an Android App run offers after starting the app
+ * (`arg`: `{ serial }`). The query stays as it is: Logcat has no `package:` filter yet.
  */
 export function showAppLog(arg: unknown) {
   const serial = (arg as { serial?: unknown } | null)?.serial;
-  const { query } = useLogcat.getState();
-  useLogcat.setState({
-    ...(typeof serial === "string" && serial ? { serial } : {}),
-    query: MINE.test(query) ? query : `package:mine ${query}`.trim(),
-  });
+  if (typeof serial === "string" && serial) useLogcat.setState({ serial });
   toolWindowService().show("logcat", true);
 }
 
