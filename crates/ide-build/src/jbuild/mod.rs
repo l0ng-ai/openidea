@@ -168,15 +168,13 @@ impl JavaBuildService {
         // Aggregating processors: any file they wrote without an origin (a generated source, a
         // class, or a resource such as `META-INF/services` or configuration metadata, which they
         // rewrite from the sources of the compilation alone) can't be followed class by class,
-        // unless the processor merges its previous output itself. A recorded file that is not
-        // there was only opened to read it (a processor's `Filer.getResource` on an output
-        // location), not written, so it is no output and can't make the set rebuild.
+        // unless the processor merges its previous output itself.
         let has_changes = !changed.is_empty() || !removed.is_empty() || !upstream_changed.is_empty();
         let unattributed = previous
             .generated
             .iter()
-            .any(|g| !previous.generated_origins.contains_key(g) && !merges_previous_output(g) && g.is_file())
-            || previous.unowned.iter().any(|path| !merges_previous_output(path) && path.is_file());
+            .any(|g| !previous.generated_origins.contains_key(g) && !merges_previous_output(g))
+            || previous.unowned.iter().any(|path| !merges_previous_output(path));
         let from_scratch = from_scratch || (unattributed && has_changes);
 
         let mut state = SetState {
@@ -351,10 +349,6 @@ impl JavaBuildService {
                     ..Default::default()
                 });
             }
-            // The file manager reports every `getFileForOutput`, and javac's `Filer.getResource`
-            // reads an output location through it: only files the compiler left behind are outputs.
-            written.retain(|(path, _)| path.is_file());
-            generated_now.retain(|(path, _)| path.is_file());
             written_classes.extend(
                 written
                     .iter()
@@ -450,7 +444,7 @@ impl JavaBuildService {
         // A class javac now attributes to a generated source is tracked in `classes`, not as an
         // unowned output, even when an earlier build recorded it as one.
         let class_files: BTreeSet<PathBuf> = state.classes.values().map(|r| r.file.clone()).collect();
-        state.unowned.retain(|path| !class_files.contains(path) && path.is_file());
+        state.unowned.retain(|path| !class_files.contains(path));
         state.success = true;
         if !compiled.is_empty() || !api_changed.is_empty() {
             let changed =
@@ -859,11 +853,9 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
 /// Outputs whose processor reads its previous version back and keeps the entries of sources the
 /// compilation doesn't include, so an incremental compilation updates them correctly. Spring
 /// Boot's configuration processor does this for its metadata (`MetadataStore` reads the file from
-/// the class output; `MetadataCollector` keeps the items of types that weren't recompiled), and
-/// reads the additional metadata the same way to merge it into that file.
+/// the class output; `MetadataCollector` keeps the items of types that weren't recompiled).
 fn merges_previous_output(path: &Path) -> bool {
     path.ends_with("META-INF/spring-configuration-metadata.json")
-        || path.ends_with("META-INF/additional-spring-configuration-metadata.json")
 }
 
 /// source javac named as the origin of a generated source, following chained processors.

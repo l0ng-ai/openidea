@@ -1474,67 +1474,57 @@ fn a_processor_that_merges_its_previous_metadata_keeps_the_build_incremental() {
     assert_eq!(fs::read_to_string(&metadata).unwrap(), "p.A\np.B\n");
 }
 
-#[test]
-fn a_processors_read_of_an_output_it_never_writes_keeps_the_build_incremental() {
+fn assert_read_only_processor_output_is_not_tracked(resource: &str, contents: Option<&str>) {
     let tmp = tempfile::tempdir().unwrap();
     if tools().is_none() {
         return;
     }
-    // `Filer.getResource` on the class output opens the file through the compiler's file manager,
-    // which reports it like a written output: the processor probes `META-INF/services/p.Api` and
-    // writes nothing.
+    let must_exist = contents.is_some();
     let dir = processor_dir(
         tmp.path(),
         &format!(
-            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    try {{ processingEnv.getFiler().getResource(StandardLocation.CLASS_OUTPUT, \"\", \"META-INF/services/p.Api\").getCharContent(false); }} catch (Exception ex) {{}}\n    return false;\n  }}\n}}\n"
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    try {{ processingEnv.getFiler().getResource(StandardLocation.CLASS_OUTPUT, \"\", \"{resource}\").getCharContent(false); }} catch (Exception ex) {{ if ({must_exist}) throw new IllegalStateException(ex); }}\n    return false;\n  }}\n}}\n"
         ),
     );
     let pom = app_pom_with_processor(&dir);
-    let Some(f) = Fixture::new(&[
-        ("app/pom.xml", &pom),
+    let mut files = vec![
+        ("app/pom.xml", pom.as_str()),
         ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
         ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
         ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
-    ]) else {
-        return;
-    };
-    let probe = f.out("t.app/classes/META-INF/services/p.Api");
+    ];
+    let resource_source = format!("app/src/main/resources/{resource}");
+    if let Some(contents) = contents {
+        files.push((&resource_source, contents));
+    }
+    let Some(f) = Fixture::new(&files) else { return };
+    let output = f.out(&format!("t.app/classes/{resource}"));
     f.steps_of_launch();
-    assert!(!probe.exists());
+    assert_eq!(fs::read_to_string(&output).ok().as_deref(), contents);
     f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
     assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"]);
+
+    if let Some(contents) = contents {
+        f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() { missing(); } }\n");
+        let output_of_failure = f.launch(false);
+        assert!(output_of_failure.failure.is_some(), "{:?}", output_of_failure.messages);
+        assert_eq!(fs::read_to_string(&output).unwrap(), contents);
+    }
+}
+
+#[test]
+fn a_processors_read_of_an_output_it_never_writes_keeps_the_build_incremental() {
+    let resource = "META-INF/services/p.Api";
+    assert_read_only_processor_output_is_not_tracked(resource, None);
+    assert_read_only_processor_output_is_not_tracked(resource, Some("p.A\n"));
 }
 
 #[test]
 fn the_additional_spring_configuration_metadata_keeps_the_build_incremental() {
-    let tmp = tempfile::tempdir().unwrap();
-    if tools().is_none() {
-        return;
-    }
-    // Like spring-boot-configuration-processor reading `additional-spring-configuration-metadata.json`
-    // from the class output: the file is a resource the processor merges in, not an output of the
-    // compilation, and reading it must not make the module rebuild from scratch.
-    let dir = processor_dir(
-        tmp.path(),
-        &format!(
-            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    try {{ processingEnv.getFiler().getResource(StandardLocation.CLASS_OUTPUT, \"\", \"META-INF/additional-spring-configuration-metadata.json\").getCharContent(false); }} catch (Exception ex) {{}}\n    return false;\n  }}\n}}\n"
-        ),
+    assert_read_only_processor_output_is_not_tracked(
+        "META-INF/additional-spring-configuration-metadata.json",
+        Some("{\"properties\": []}\n"),
     );
-    let pom = app_pom_with_processor(&dir);
-    let Some(f) = Fixture::new(&[
-        ("app/pom.xml", &pom),
-        ("app/src/main/resources/META-INF/additional-spring-configuration-metadata.json", "{\"properties\": []}\n"),
-        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
-        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
-        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
-    ]) else {
-        return;
-    };
-    let additional = f.out("t.app/classes/META-INF/additional-spring-configuration-metadata.json");
-    f.steps_of_launch();
-    assert!(additional.is_file());
-    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
-    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"]);
 }
 
 #[test]
