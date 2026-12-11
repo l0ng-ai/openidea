@@ -8,6 +8,7 @@ import {
   optsOutOfAttach,
   parseJavaArgs,
   resolveJavaCommand,
+  SERVER_LOG_VM_ARGS,
 } from "@/platform/javaLaunch";
 import { useBuildModel } from "@/platform/buildModel";
 import { usePlatform } from "@/platform/platformInfo";
@@ -474,11 +475,36 @@ describe("java command lines", () => {
     });
     expect(resolveJavaCommand(boot(["-Xmx1g", "a.Main"]), info).args[0]).toBe("-Dspring.output.ansi.enabled=always");
     expect(resolveJavaCommand(boot(["-Dspring.output.ansi.enabled=never", "a.Main"]), info).args).toEqual([
+      ...SERVER_LOG_VM_ARGS,
       "-Dspring.output.ansi.enabled=never",
       "a.Main",
     ]);
     const plain = applicationConfig({ className: "a.Main" }, "src/main/java/a/Main.java");
     expect(resolveJavaCommand(plain, info).args).not.toContain("-Dspring.output.ansi.enabled=always");
+  });
+
+  it("logs a Spring Boot web server's port when the application's logging config quiets Spring (#8963)", () => {
+    const boot = (args: string[]) => ({
+      ...applicationConfig({ className: "a.Main" }, "src/main/java/a/Main.java"),
+      kind: "spring-boot" as const,
+      args,
+    });
+    expect(resolveJavaCommand(boot(["a.Main"]), info).args).toEqual([
+      "-Dspring.output.ansi.enabled=always",
+      "-Dlogging.level.org.springframework.boot.web.embedded=INFO",
+      "-Dlogging.level.org.springframework.boot.tomcat.TomcatWebServer=INFO",
+      "-Dlogging.level.org.springframework.boot.jetty.JettyWebServer=INFO",
+      "-Dlogging.level.org.springframework.boot.reactor.netty.NettyWebServer=INFO",
+      "a.Main",
+    ]);
+    // The configuration's own level for these loggers wins.
+    const own = ["-Dlogging.level.org.springframework.boot.web.embedded=WARN", "a.Main"];
+    expect(resolveJavaCommand(boot(own), info).args).toEqual(["-Dspring.output.ansi.enabled=always", ...own]);
+    // Only VM options count: the same text among the program arguments doesn't opt out.
+    const program = ["a.Main", "-Dlogging.level.org.springframework.boot.web.embedded=WARN"];
+    expect(resolveJavaCommand(boot(program), info).args).toEqual(expect.arrayContaining(SERVER_LOG_VM_ARGS));
+    const plain = applicationConfig({ className: "a.Main" }, "src/main/java/a/Main.java");
+    expect(resolveJavaCommand(plain, info).args).not.toEqual(expect.arrayContaining(SERVER_LOG_VM_ARGS));
   });
 
   it("joins arguments for java-debug and reads JDWP's port", () => {
