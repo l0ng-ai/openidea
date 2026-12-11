@@ -56,7 +56,7 @@ import type { SpringAopMarker, SpringAopTarget } from "@/platform/ipc";
 import { foregroundStarted } from "@/editor/lsp/foreground";
 import { useI18n } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { aopTooltip, springAopGutter } from "./springAopGutter";
+import { aopTooltip, identifierIndex, springAopGutter } from "./springAopGutter";
 
 // An aspect with one advice, a service whose `place` has two advices (the toAdvice chooser) and
 // whose `cancel` has one (a direct jump).
@@ -233,6 +233,38 @@ describe("spring AOP gutter", () => {
       { id: "0", label: "place · Service.place()" },
       { id: "1", label: "cancel · Service.cancel()" },
     ]);
+  });
+
+  it("keeps the advised methods of the advices that answered when another fails", async () => {
+    const lines = SOURCE.split("\n");
+    lines[3] = "  void before() {} void after() {}";
+    const afterCol = lines[3].indexOf("after");
+    ipc.lspSpringAopMarkers.mockResolvedValue(
+      answer([marker(3, 7, "before", "toAdvised", [], 2), marker(3, afterCol, "after", "toAdvised", [], 1)]),
+    );
+    ipc.lspSpringAopAdvised.mockImplementation(async (_request: number, _doc: number, pos: { col: number }) =>
+      pos.col === 7
+        ? advisedAnswer([PLACE, CANCEL])
+        : { status: "error", error: { kind: "internal", message: "timed out" } },
+    );
+    open("java", 1, lines.join("\n"));
+    await vi.waitFor(() => expect(buttons()).toHaveLength(1), { timeout: 2000 });
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(nav.openPopup).toHaveBeenCalledOnce());
+    expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(2);
+    expect(nav.openPopup.mock.calls[0]![0].items).toEqual([
+      { id: "0", label: "place · Service.place()" },
+      { id: "1", label: "cancel · Service.cancel()" },
+    ]);
+    // One answer cancelled by an edit: the others are stale too, nothing opens.
+    ipc.lspSpringAopAdvised.mockImplementation(async (_request: number, _doc: number, pos: { col: number }) =>
+      pos.col === 7 ? advisedAnswer([PLACE]) : { status: "error", error: { kind: "cancelled", message: "cancelled" } },
+    );
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(4));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(nav.openPopup).toHaveBeenCalledOnce();
+    expect(nav.navigateTo).not.toHaveBeenCalled();
   });
 
   it("clicks the advice whose line the icon moved to, not its position before the edit", async () => {
@@ -460,6 +492,16 @@ describe("spring AOP gutter", () => {
     await new Promise((r) => setTimeout(r, 700));
     expect(ipc.lspSpringAopMarkers).not.toHaveBeenCalled();
     expect(buttons()).toHaveLength(0);
+  });
+});
+
+describe("identifierIndex", () => {
+  it("finds a name as a whole identifier, not inside a longer one", () => {
+    const line = "  void afterThrowing() {} void after() {}";
+    expect(identifierIndex(line, "after")).toBe(line.indexOf(" after(") + 1);
+    expect(identifierIndex(line, "afterThrowing")).toBe(7);
+    expect(identifierIndex("  void afterAll() {}", "after")).toBe(-1);
+    expect(identifierIndex("  void $after() {}", "after")).toBe(-1);
   });
 });
 

@@ -99,30 +99,40 @@ export async function openAopTargets(markers: AopMarkers, anchor: { x: number; y
 /**
  * An advice's advised methods are fetched when its marker is clicked, not with the markers: one
  * navigates directly, several open the chooser by label. Advices sharing the icon are asked
- * together. A failed or empty answer does nothing: the icon is cleared by the marker refresh when
- * the server itself went away.
+ * together, and one that fails leaves the others' methods; a cancelled one (the user moved on)
+ * opens nothing. A failed or empty answer does nothing: the icon is cleared by the marker refresh
+ * when the server itself went away.
  */
 async function openAdvisedTargets(
   advices: readonly { marker: SpringAopMarker; pos: Pos }[],
   doc: number,
   anchor: { x: number; y: number },
 ) {
-  let targets: SpringAopTarget[];
-  try {
-    const answers = await Promise.all(
-      advices.map(({ pos }) => {
-        const request = nextRequestId();
-        return lspRequest(() => commands.lspSpringAopAdvised(request, doc, pos));
-      }),
-    );
-    targets = answers.flatMap((answer) => answer ?? []);
-  } catch (e) {
-    if (!isCancelled(e)) console.debug("[springAop]", e);
-    return;
+  const answers = await Promise.allSettled(
+    advices.map(({ pos }) => {
+      const request = nextRequestId();
+      return lspRequest(() => commands.lspSpringAopAdvised(request, doc, pos));
+    }),
+  );
+  const targets: SpringAopTarget[] = [];
+  for (const answer of answers) {
+    if (answer.status === "fulfilled") targets.push(...(answer.value ?? []));
+    else if (isCancelled(answer.reason)) return;
+    else console.debug("[springAop]", answer.reason);
   }
   if (!targets.length) return;
   const locs = targets.map((t) => ({ ...t.location, name: t.label }));
   await openTargets(locs, anchor, tx("Navigate to Advised Methods"), advices.map((a) => a.marker.name).join(", "));
+}
+
+/** Where `name` stands as a whole identifier in `text` (`after`, not inside `afterThrowing`), or -1. */
+export function identifierIndex(text: string, name: string): number {
+  if (!name) return -1;
+  const part = /[\p{ID_Continue}$]/u;
+  for (let col = text.indexOf(name); col >= 0; col = text.indexOf(name, col + 1)) {
+    if (!part.test(text[col - 1] ?? "") && !part.test(text[col + name.length] ?? "")) return col;
+  }
+  return -1;
 }
 
 class AopMarker extends GutterMarker {
@@ -146,7 +156,7 @@ class AopMarker extends GutterMarker {
    */
   private advicePosition(marker: SpringAopMarker): Pos | null {
     const line = this.view.state.doc.lineAt(this.lineStart);
-    const col = line.text.indexOf(marker.name);
+    const col = identifierIndex(line.text, marker.name);
     return col < 0 ? null : { line: line.number - 1, col };
   }
 
