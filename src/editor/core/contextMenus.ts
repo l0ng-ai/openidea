@@ -110,6 +110,8 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
       label: "Copy / Paste Special",
       submenu: [
         { kind: "action", action: "editor.copyPathReference" },
+        { kind: "action", action: "editor.copyPathWithLineNumber" },
+        { kind: "action", action: "editor.copyAbsolutePathWithLineNumber" },
         { kind: "action", action: "editor.copyReference" },
         // A virtual document's `path` is not a file to point an agent at.
         ...(slot.model.virtual || isVirtualUri(slot.model.path)
@@ -271,6 +273,11 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
             label: "Copy Path/Reference…",
             submenu: [
               { kind: "action", action: "project.copyAbsolutePath", arg: path, label: "Absolute Path" },
+              {
+                kind: "action",
+                action: "editor.copyAbsolutePathWithLineNumber",
+                label: "Absolute Path with line number",
+              },
               { kind: "action", action: "project.copyFileName", arg: path, label: "File Name" },
               ...(inProject
                 ? ([
@@ -279,6 +286,11 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
                       action: "project.copyRelativePath",
                       arg: path,
                       label: "Path From Content Root",
+                    },
+                    {
+                      kind: "action",
+                      action: "editor.copyPathWithLineNumber",
+                      label: "Path with line number",
                     },
                   ] as MenuItem[])
                 : []),

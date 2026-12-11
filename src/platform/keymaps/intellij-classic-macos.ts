@@ -8,6 +8,8 @@
 import { intellijMacos } from "./intellij-macos";
 
 export const intellijClassicMacos: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "code.commentBlock": ["Ctrl+Shift+/", "Ctrl+Shift+NumpadDivide", "Shift+Meta+/", "Shift+Meta+NumpadDivide"],
   "code.cutLineEnd": [],
