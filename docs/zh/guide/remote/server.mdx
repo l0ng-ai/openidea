@@ -97,13 +97,17 @@ cargo build --release -p ide-host --bin openidea-server
 
 这些参数是给桌面端用的，不过 `--version` 可以用来检查已安装的构建。
 
-| 参数                            | 含义                                                                             |
-| ------------------------------- | -------------------------------------------------------------------------------- |
-| `--version`                     | 输出服务端版本和协议版本后退出。                                                 |
-| `--attach <project>`            | 启动或连接到主机的持久化后台守护进程，并将标准输入输出桥接到其 Unix 套接字。     |
-| `--stdio`                       | 直接通过标准输入输出服务单个桌面客户端并在断开时退出，日志写到 stderr。          |
-| `--mcp-stdio [--project <dir>]` | 将标准输入输出上的 MCP 消息转发给当前主机正在运行的 `openidea-server` MCP 服务。 |
-| `--connect <host> <port>`       | 通过标准输入输出中转一个到 `<host>:<port>` 的 TCP 连接，用于开发容器的端口转发。 |
+| 参数 / 子命令                          | 含义                                                                                       |
+| -------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `--version`                            | 输出服务端版本和协议版本后退出。                                                           |
+| `--serve [--replace]`                  | 以前台空闲待机模式运行共享主机守护进程，供 [P2P (iroh)](/zh/guide/remote/p2p) 客户端连接。 |
+| `pair [--timeout <sec>] [--no-qr]`     | 输出一次性 `openidea-pair:…` 配对码和终端二维码以配对桌面或移动设备，并等待配对完成。      |
+| `devices [list \| revoke <id>]`        | 列出已配对的 P2P 设备（角色与在线状态）或立即吊销指定设备授权。                            |
+| `service <install\|uninstall\|status>` | 安装、卸载或查看当前用户的开机待机服务（Linux `systemd --user` / macOS `launchd`）。       |
+| `--attach <project>`                   | 启动或连接到主机的持久化后台守护进程，并将标准输入输出桥接到其 Unix 套接字。               |
+| `--stdio`                              | 直接通过标准输入输出服务单个桌面客户端并在断开时退出，日志写到 stderr。                    |
+| `--mcp-stdio [--project <dir>]`        | 将标准输入输出上的 MCP 消息转发给当前主机正在运行的 `openidea-server` MCP 服务。           |
+| `--connect <host> <port>`              | 通过标准输入输出中转一个到 `<host>:<port>` 的 TCP 连接，用于开发容器的端口转发。           |
 
 ```bash
 ls ~/.openidea/server/*/*/openidea-server

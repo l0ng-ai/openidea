@@ -1,7 +1,8 @@
 import { useEffect, useId, useState } from "react";
+import { executeAction } from "@/platform/actions";
 import { tx, useTx } from "@/platform/i18n";
 import { call, commands, type IrohHostInfo, type ServerServiceStatus } from "@/platform/ipc";
-import { localGlobalSettings, useRemote } from "@/platform/remote";
+import { localGlobalSettings, targetName, useRemote } from "@/platform/remote";
 import { DEFAULT_REMOTE_IDLE_MINUTES, MAX_REMOTE_IDLE_MINUTES, formatIdleDuration } from "@/platform/remoteIdle";
 import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
 import { Button, Input, Select } from "@/ui";
@@ -142,42 +143,42 @@ function BootService() {
   const eligible =
     Boolean(session && !disconnected) && (session?.target.kind === "ssh" || session?.target.kind === "iroh");
   const host = session?.host;
-  const [status, setStatus] = useState<ServerServiceStatus | null>(null);
+  const targetKey = eligible && session ? `${session.target.kind}:${targetName(session.target)}:${session.host}` : null;
+  const [statusEntry, setStatusEntry] = useState<{ key: string; value: ServerServiceStatus } | null>(null);
+  const [errorEntry, setErrorEntry] = useState<{ key: string; value: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!eligible) return;
+    if (!targetKey) return;
     let live = true;
     void call(commands.remoteServiceStatus())
       .then((res) => {
         if (live) {
-          setStatus(res);
-          setError(null);
+          setStatusEntry({ key: targetKey, value: res });
+          setErrorEntry(null);
         }
       })
       .catch((e: unknown) => {
-        if (live) setError(e instanceof Error ? e.message : String(e));
+        if (live) setErrorEntry({ key: targetKey, value: e instanceof Error ? e.message : String(e) });
       });
     return () => {
       live = false;
     };
-  }, [eligible, host]);
+  }, [targetKey]);
 
-  const activeStatus = eligible ? status : null;
-  const activeError = eligible ? error : null;
+  const activeStatus = targetKey && statusEntry?.key === targetKey ? statusEntry.value : null;
+  const activeError = targetKey && errorEntry?.key === targetKey ? errorEntry.value : null;
 
   const toggle = async () => {
-    if (!eligible || !activeStatus) return;
+    if (!targetKey || !activeStatus) return;
     setBusy(true);
-    setError(null);
+    setErrorEntry(null);
     try {
-      const next = activeStatus.installed
-        ? await call(commands.remoteServiceUninstall())
-        : await call(commands.remoteServiceInstall());
-      setStatus(next);
+      await executeAction(activeStatus.installed ? "remote.uninstallBootService" : "remote.installBootService");
+      const next = await call(commands.remoteServiceStatus());
+      setStatusEntry({ key: targetKey, value: next });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setErrorEntry({ key: targetKey, value: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
@@ -192,7 +193,7 @@ function BootService() {
         : activeStatus.installed && activeStatus.running
           ? tr("Installed (running)")
           : activeStatus.installed
-            ? tr("Installed (stopped)")
+            ? tr("Installed (starts on boot)")
             : tr("Not installed");
 
   const hint = !session
@@ -262,7 +263,7 @@ function P2pPairing() {
     setBusy(true);
     setError(null);
     try {
-      await call(commands.irohPairCurrentSsh());
+      await executeAction("remote.pairP2p");
       setHosts(await commands.irohHosts());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -276,7 +277,7 @@ function P2pPairing() {
     setBusy(true);
     setError(null);
     try {
-      await call(commands.irohForgetHost(linkedIroh.id));
+      await executeAction("remote.unpairP2p", linkedIroh.id);
       setHosts(await commands.irohHosts());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

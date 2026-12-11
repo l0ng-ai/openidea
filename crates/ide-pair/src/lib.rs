@@ -628,7 +628,7 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
                             .await;
                         }
                         StreamRequest::Tcp { host, port } => {
-                            serve_tcp_stream(s_send, s_recv, &host, port).await;
+                            serve_tcp_stream(conn, s_send, s_recv, &host, port).await;
                         }
                     }
                 });
@@ -645,7 +645,7 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
     (shared.on_change)();
 }
 
-async fn serve_tcp_stream(mut send: SendStream, mut recv: RecvStream, host: &str, port: u16) {
+async fn serve_tcp_stream(connection: Connection, mut send: SendStream, mut recv: RecvStream, host: &str, port: u16) {
     let target = host.trim();
     if target.is_empty() || port == 0 {
         let _ = write_line(&mut send, &StreamReply { ok: false, error: Some("invalid tcp target".into()) }).await;
@@ -672,7 +672,10 @@ async fn serve_tcp_stream(mut send: SendStream, mut recv: RecvStream, host: &str
         let _ = tokio::io::copy(&mut tcp_r, &mut send).await;
         let _ = send.finish();
     };
-    let _ = tokio::join!(c2s, s2c);
+    tokio::select! {
+        _ = connection.closed() => {}
+        _ = async { tokio::join!(c2s, s2c); } => {}
+    }
 }
 
 /// The phone's side: connects to `addr`, pairing with `code` or as a paired device.

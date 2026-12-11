@@ -98,6 +98,33 @@ impl IrohHostStore {
         save_hosts(&self.file, &guard)
     }
 
+    /// Atomically updates only the display name on the current stored record without overwriting
+    /// concurrent edits to `ssh_config` or `addr`.
+    pub fn update_name(&self, id: &str, name: String) -> IdeResult<()> {
+        let mut guard = self.hosts.lock();
+        if let Some(existing) = guard.iter_mut().find(|h| h.id == id)
+            && existing.name != name
+        {
+            existing.name = name;
+            save_hosts(&self.file, &guard)?;
+        }
+        Ok(())
+    }
+
+    /// Atomically updates only `ssh_config` on the current stored record without overwriting
+    /// concurrent name refreshes or pairing updates.
+    pub fn set_ssh_config(&self, id: &str, ssh_config: Option<String>) -> IdeResult<IrohHostInfo> {
+        let mut guard = self.hosts.lock();
+        let existing = guard
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| IdeError::not_found(format!("P2P host '{id}' is not paired")))?;
+        existing.ssh_config = ssh_config.filter(|s| !s.trim().is_empty());
+        let info = IrohHostInfo::from(&*existing);
+        save_hosts(&self.file, &guard)?;
+        Ok(info)
+    }
+
     pub fn remove(&self, id: &str) -> IdeResult<bool> {
         let mut guard = self.hosts.lock();
         let before = guard.len();
@@ -212,28 +239,23 @@ impl RemoteIroh {
 
     /// Associates (or clears) a local SSH configuration ID on a paired P2P host for 1-click switching.
     pub fn link_ssh(&self, host_id: &str, ssh_config: Option<String>) -> IdeResult<IrohHostInfo> {
-        let mut stored = self
-            .store
-            .get(host_id)
-            .ok_or_else(|| IdeError::not_found(format!("P2P host '{host_id}' is not paired")))?;
-        stored.ssh_config = ssh_config.filter(|s| !s.trim().is_empty());
-        self.store.upsert(stored.clone())?;
-        Ok(IrohHostInfo::from(&stored))
+        self.store.set_ssh_config(host_id, ssh_config)
     }
 
-    /// Removes a paired P2P host and closes any active QUIC connection to it.
+    /// Removes a paired P2P host and closes any active QUIC connection to it immediately,
+    /// without blocking on in-flight stream opens.
     pub async fn forget(&self, host_id: &str) -> IdeResult<bool> {
-        let host_lock = self.host_lock(host_id);
-        let _guard = host_lock.lock().await;
         if let Some(conn) = self.pool.lock().await.remove(host_id) {
             conn.close(0u32.into(), b"forgotten");
         }
         self.store.remove(host_id)
     }
 
-    /// Returns a live pooled QUIC connection to `host_id`, dialing one if needed.
-    /// Caller must hold `self.host_lock(host_id)` so concurrent dials to the same host serialize.
-    async fn connection_locked(&self, host_id: &str) -> IdeResult<(Connection, StoredIrohHost)> {
+    /// Returns a live pooled QUIC connection to `host_id`, serializing only the dial / pool
+    /// update per host (never holding the per-host lock across `open_bi`).
+    async fn connection(&self, host_id: &str) -> IdeResult<(Connection, String)> {
+        let host_lock = self.host_lock(host_id);
+        let _guard = host_lock.lock().await;
         let stored = self
             .store
             .get(host_id)
@@ -243,7 +265,7 @@ impl RemoteIroh {
             if let Some(conn) = pool.get(host_id)
                 && conn.close_reason().is_none()
             {
-                return Ok((conn.clone(), stored));
+                return Ok((conn.clone(), stored.name));
             }
         }
         let endpoint = self.endpoint().await?;
@@ -256,67 +278,78 @@ impl RemoteIroh {
         .map_err(|_| IdeError::unavailable(format!("timed out connecting to {}", stored.name)))?
         .map_err(|e| IdeError::unavailable(format!("cannot connect to {}: {e}", stored.name)))?;
 
-        let mut updated = stored;
-        if !welcome.desktop.trim().is_empty() && welcome.desktop != updated.name {
-            updated.name = welcome.desktop;
-            let _ = self.store.upsert(updated.clone());
+        // Re-check store: `forget` may have removed the host while `connect_desktop` was dialing.
+        if self.store.get(host_id).is_none() {
+            conn.close(0u32.into(), b"forgotten");
+            return Err(IdeError::not_found(format!("P2P host '{host_id}' is no longer paired")));
         }
+        let host_name = if !welcome.desktop.trim().is_empty() && welcome.desktop != stored.name {
+            let _ = self.store.update_name(host_id, welcome.desktop.clone());
+            welcome.desktop
+        } else {
+            stored.name
+        };
         self.pool.lock().await.insert(host_id.to_owned(), conn.clone());
-        Ok((conn, updated))
+        Ok((conn, host_name))
     }
 
-    /// Opens a fresh independent JSON-RPC bi-stream to `host_id`, serializing per-host dial
-    /// and redialing once if a cached QUIC connection had gone stale.
+    /// Opens a fresh independent JSON-RPC bi-stream to `host_id`, holding the per-host lock
+    /// only during connection establishment/eviction (not while awaiting stream credit in `open_bi`).
     pub async fn open_rpc(&self, host_id: &str) -> IdeResult<(Connection, String, SendStream, RecvStream)> {
-        let host_lock = self.host_lock(host_id);
-        let _guard = host_lock.lock().await;
-        let (conn, stored) = self.connection_locked(host_id).await?;
+        let (conn, host_name) = self.connection(host_id).await?;
         match ide_pair::open_rpc_stream(&conn).await {
-            Ok((send, recv)) => Ok((conn, stored.name, send, recv)),
+            Ok((send, recv)) => Ok((conn, host_name, send, recv)),
             Err(_) => {
                 {
+                    let host_lock = self.host_lock(host_id);
+                    let _guard = host_lock.lock().await;
                     let mut pool = self.pool.lock().await;
                     if pool.get(host_id).is_some_and(|c| c.stable_id() == conn.stable_id()) {
                         pool.remove(host_id);
                     }
                 }
-                let (conn, stored) = self.connection_locked(host_id).await?;
+                let (conn, host_name) = self.connection(host_id).await?;
                 let (send, recv) = ide_pair::open_rpc_stream(&conn)
                     .await
-                    .map_err(|e| IdeError::unavailable(format!("cannot open RPC stream to {}: {e}", stored.name)))?;
-                Ok((conn, stored.name, send, recv))
+                    .map_err(|e| IdeError::unavailable(format!("cannot open RPC stream to {host_name}: {e}")))?;
+                Ok((conn, host_name, send, recv))
             }
         }
     }
 
     /// Lists a directory on a paired P2P host before opening a project window.
     pub async fn list_dir(&self, host_id: &str, path: &str) -> IdeResult<Vec<ide_ssh::RemoteEntry>> {
-        let (_conn, host_name, send, recv) = self.open_rpc(host_id).await?;
-        let peer = Peer::connect(recv, send, Arc::new(BrowseHandler));
+        let label = self.store.get(host_id).map(|h| h.name).unwrap_or_else(|| host_id.to_owned());
         let result = tokio::time::timeout(BROWSE_TIMEOUT, async {
-            let _: serde_json::Value = peer
-                .request(
-                    "initialize",
-                    serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": "desktop-browse" }),
-                    None,
-                )
-                .await
-                .map_err(ide_host::rpc::error_from_reply)?;
-            let call = Invoke {
-                window: "browse".into(),
-                cmd: "host_list_dir".into(),
-                args: serde_json::json!({ "path": path }),
-            };
-            peer.request::<_, Vec<ide_ssh::RemoteEntry>>("invoke", call, None)
-                .await
-                .map_err(ide_host::rpc::error_from_reply)
+            let (_conn, _host_name, send, recv) = self.open_rpc(host_id).await?;
+            let peer = Peer::connect(recv, send, Arc::new(BrowseHandler));
+            let res = async {
+                let _: serde_json::Value = peer
+                    .request(
+                        "initialize",
+                        serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": "desktop-browse" }),
+                        None,
+                    )
+                    .await
+                    .map_err(ide_host::rpc::error_from_reply)?;
+                let call = Invoke {
+                    window: "browse".into(),
+                    cmd: "host_list_dir".into(),
+                    args: serde_json::json!({ "path": path }),
+                };
+                peer.request::<_, Vec<ide_ssh::RemoteEntry>>("invoke", call, None)
+                    .await
+                    .map_err(ide_host::rpc::error_from_reply)
+            }
+            .await;
+            peer.kill();
+            res
         })
         .await;
-        peer.kill();
         match result {
             Ok(Ok(entries)) => Ok(entries),
             Ok(Err(e)) => Err(e),
-            Err(_) => Err(IdeError::unavailable(format!("timed out browsing files on {host_name}"))),
+            Err(_) => Err(IdeError::unavailable(format!("timed out browsing files on {label}"))),
         }
     }
 }

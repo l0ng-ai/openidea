@@ -412,17 +412,32 @@ export async function reconnectRemote(): Promise<void> {
   }
 }
 
+let transportSwitchSource: string | null = null;
+
+/** Consumes the previous project location when an SSH ↔ P2P transport switch is carrying editor layout across scopes. */
+export function takeTransportSwitchSource(): string | null {
+  const from = transportSwitchSource;
+  transportSwitchSource = null;
+  return from;
+}
+
 /**
  * Switches this remote window live between transports (SSH ↔ P2P iroh) on the same remote host
- * and project root, preserving the running host daemon, terminals, LSPs, and agent sessions.
+ * and project root, preserving the running host daemon, terminals, LSPs, agent sessions, and open editor layout.
  */
 export async function switchRemoteTransport(nextTarget: RemoteTarget): Promise<void> {
   const session = useRemote.getState().session;
   if (!session) return;
+  const previousLocation = remoteLocation(session.target, session.root);
   useRemote.setState({ reconnecting: true });
   try {
     const r = await connectOrReplace(nextTarget, session.root, new Channel<RemoteProgress>());
-    await attachRemote(r, session.root);
+    transportSwitchSource = previousLocation;
+    try {
+      await attachRemote(r, session.root);
+    } finally {
+      transportSwitchSource = null;
+    }
   } finally {
     useRemote.setState({ reconnecting: false });
   }

@@ -164,6 +164,28 @@ pub struct Connections {
     /// The connect attempt allowed to publish for each window. A later connect, or a
     /// disconnect, supersedes an attempt that is still starting the server.
     attempts: Mutex<HashMap<String, u64>>,
+    /// Number of currently in-flight connect/replacement attempts per window; suppresses
+    /// transient loss notifications while a replacement dials without disabling loss detection
+    /// if the replacement fails.
+    in_flight: Mutex<HashMap<String, usize>>,
+}
+
+/// RAII guard tracking an in-flight connect attempt on `Connections`.
+pub(crate) struct ConnectGuard<'a> {
+    connections: &'a Connections,
+    window: String,
+}
+
+impl Drop for ConnectGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.connections.in_flight.lock();
+        if let Some(count) = guard.get_mut(&self.window) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                guard.remove(&self.window);
+            }
+        }
+    }
 }
 
 impl Connection {
@@ -336,9 +358,15 @@ impl Connections {
         true
     }
 
-    /// True while no newer connect attempt or disconnect has superseded `attempt` for `window`.
-    pub fn is_latest(&self, window: &str, attempt: u64) -> bool {
-        self.attempts.lock().get(window).copied() == Some(attempt)
+    /// Tracks an in-flight connect attempt until dropped (whether it publishes or fails).
+    pub(crate) fn track_in_flight(&self, window: &str) -> ConnectGuard<'_> {
+        *self.in_flight.lock().entry(window.to_owned()).or_insert(0) += 1;
+        ConnectGuard { connections: self, window: window.to_owned() }
+    }
+
+    /// True while a connect or transport-replacement attempt is actively in flight for `window`.
+    pub fn has_in_flight(&self, window: &str) -> bool {
+        self.in_flight.lock().get(window).copied().unwrap_or(0) > 0
     }
 
     /// Invalidates an in-flight connect attempt without dropping an already-active connection.
@@ -895,6 +923,7 @@ pub async fn remote_connect(
     // A later connect or a disconnect supersedes this attempt, so it cannot replace
     // the connection that one published — or put one back after it was dropped.
     let attempt = state.remote_dev.begin(&label);
+    let _in_flight = state.remote_dev.track_in_flight(&label);
     let channels: Channels = Arc::default();
     let connection_slot: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>> = Arc::default();
     let taken_over = Arc::new(AtomicBool::new(false));
@@ -1069,10 +1098,10 @@ pub async fn remote_connect(
         }
         let Some(connection) = weak.upgrade() else { return };
         connection.forwards.lock().clear();
-        // Still the window's connection: not a disconnect or an in-flight transport switch, so
+        // Still the window's connection: not a disconnect or an active transport switch, so
         // the window learns its project is unreachable instead of failing every command.
         if current.is_some_and(|c| Arc::ptr_eq(&c, &connection))
-            && app.state::<AppState>().remote_dev.is_latest(&auth_window, attempt)
+            && !app.state::<AppState>().remote_dev.has_in_flight(&auth_window)
         {
             auth_plugins.forget_remote_loopbacks(&auth_window);
             if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
