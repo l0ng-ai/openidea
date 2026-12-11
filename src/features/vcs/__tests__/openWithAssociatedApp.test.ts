@@ -80,6 +80,20 @@ describe("Open in Associated Application in Local Changes menu", () => {
     expect(dirMenu.find((i) => i.kind === "item" && i.label === "Open in Associated Application")).toMatchObject({
       disabled: true,
     });
+
+    const child = file("docs/design.md", "modified");
+    const folder: ChangeNode = {
+      key: "/p/docs",
+      type: "dir",
+      label: "docs",
+      group: "changes",
+      files: child.files,
+      children: [child],
+    };
+    const folderMenu = resolveMenuItems(nodeMenu([folder], ["/p"]));
+    expect(folderMenu.find((i) => i.kind === "item" && i.label === "Open in Associated Application")).toMatchObject({
+      disabled: true,
+    });
   });
 
   it("omits the item when the window cannot launch local system apps", () => {
@@ -89,16 +103,20 @@ describe("Open in Associated Application in Local Changes menu", () => {
   });
 
   it("also offers the item below Jump to Source for ignored files on disk", () => {
+    const run = vi.fn();
     dispose = registerActions([
       {
         id: "project.openWithAssociatedApp",
         title: "Open in Associated Application",
         icon: "external-link",
-        run: vi.fn(),
+        run,
       },
     ]);
     const ignoredFile = { ...file("build/report.html", "ignored"), group: "ignored" as const };
-    const items = resolveMenuItems(nodeMenu([ignoredFile], ["/p"]));
+    const other = file("notes.md", "modified");
+    const deleted = file("gone.txt", "deleted");
+    const ignoredFolder = { ...file("build/assets/", "ignored"), group: "ignored" as const };
+    const items = resolveMenuItems(nodeMenu([ignoredFile, other, deleted, ignoredFolder], ["/p"]));
     const jumpIdx = items.findIndex((i) => i.kind === "item" && i.label === "Jump to Source");
     expect(jumpIdx).toBeGreaterThanOrEqual(0);
     expect(items[jumpIdx + 1]).toMatchObject({
@@ -106,5 +124,8 @@ describe("Open in Associated Application in Local Changes menu", () => {
       label: "Open in Associated Application",
       disabled: false,
     });
+    const open = items[jumpIdx + 1];
+    if (open?.kind === "item") open.run?.();
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ arg: ["/p/build/report.html", "/p/notes.md"] }));
   });
 });
