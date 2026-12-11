@@ -13465,10 +13465,5 @@
   "Set defaults with {host::localhost} or {port::5432}.": "使用 {host::localhost} 或 {port::5432} 设置默认值。",
   "Size project tabs to their names": "按项目名调整项目标签宽度",
   "Project tabs of a window group no longer share the row equally": "窗口组的项目标签不再平分整行宽度",
-  "Tests ({passed}/{total})": "测试 ({passed}/{total})",
-  "First option": "第一个选项",
-  "Last option": "最后一个选项",
-  "Prefill agent forms with default values": "用默认值预填代理表单",
-  "Fields start with the defaults the agent provides in the form.": "字段以代理在表单中提供的默认值开始。",
-  "Choice field without a default starts with": "无默认值的单选字段初始选中"
+  "Tests ({passed}/{total})": "测试 ({passed}/{total})"
 }

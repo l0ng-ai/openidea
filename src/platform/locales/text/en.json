@@ -6580,10 +6580,5 @@
   "Size project tabs to their names": "Size project tabs to their names",
   "Project tabs of a window group no longer share the row equally": "Project tabs of a window group no longer share the row equally",
   "Tests ({passed}/{total})": "Tests ({passed}/{total})",
-  "Passed": "Passed",
-  "First option": "First option",
-  "Last option": "Last option",
-  "Prefill agent forms with default values": "Prefill agent forms with default values",
-  "Fields start with the defaults the agent provides in the form.": "Fields start with the defaults the agent provides in the form.",
-  "Choice field without a default starts with": "Choice field without a default starts with"
+  "Passed": "Passed"
 }

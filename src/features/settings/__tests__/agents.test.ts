@@ -11,8 +11,6 @@ describe("agent chat settings", () => {
       smoothText: true,
       fitWindowWidth: false,
       dictationButton: true,
-      elicitationPrefillDefaults: true,
-      elicitationDefaultOption: "first",
       readAloudVoice: "",
       readAloudSpeed: "normal",
       readRepliesAloud: false,

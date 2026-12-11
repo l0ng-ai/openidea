@@ -162,12 +162,6 @@ pub struct AgentSettings {
     /// Warn before closing a local window whose project still has running agent tasks.
     /// User settings only.
     pub confirm_terminate_on_close: bool,
-    /// Whether the agent form (elicitation) starts with the agent-provided default values.
-    pub elicitation_prefill_defaults: bool,
-    /// Which option a single-choice field without a schema default preselects.
-    #[serde(deserialize_with = "or_default")]
-    #[specta(type = ElicitationDefaultOption)]
-    pub elicitation_default_option: ElicitationDefaultOption,
     /// Settings new tasks of an agent start with: agent id → option id → value.
     #[serde(deserialize_with = "agent_defaults")]
     #[specta(type = BTreeMap<String, BTreeMap<String, String>>)]
@@ -234,8 +228,6 @@ impl Default for AgentSettings {
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
             confirm_terminate_on_close: true,
-            elicitation_prefill_defaults: true,
-            elicitation_default_option: ElicitationDefaultOption::First,
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             mcp_registry_url: String::new(),
@@ -610,16 +602,6 @@ pub enum WhileRunning {
     #[default]
     Queue,
     Steer,
-}
-
-/// The option a single-choice agent form field preselects when the schema has no default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum ElicitationDefaultOption {
-    #[default]
-    First,
-    Last,
-    None,
 }
 
 /// The approvals new agent tasks start with.

@@ -1962,8 +1962,6 @@ describe("a pending AskUserQuestion", () => {
 });
 
 describe("a pending agent form", () => {
-  beforeEach(() => useProject.setState({ settings: { agents: { elicitationPrefillDefaults: false } } as never }));
-
   const form = {
     type: "permission" as const,
     id: 12,
@@ -2012,17 +2010,6 @@ describe("a pending agent form", () => {
       expect(backend.answers).toEqual([
         ["A", 12, JSON.stringify({ strategy: ["bold"], count: ["3"], tests: ["true"] })],
       ]),
-    );
-  });
-
-  it("prefills the first choice when the setting is on", async () => {
-    useProject.setState({ settings: { agents: { elicitationPrefillDefaults: true } } as never });
-    const card = await open();
-    const submit = within(card).getByRole("button", { name: "Submit" });
-    expect(submit).toHaveProperty("disabled", false);
-    fireEvent.click(submit);
-    await waitFor(() =>
-      expect(backend.answers).toEqual([["A", 12, JSON.stringify({ strategy: ["safe"], count: [], tests: ["false"] })]]),
     );
   });
 
