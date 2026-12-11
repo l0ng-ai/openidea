@@ -154,7 +154,7 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 - **显示 .NET 计数器**打开一个**计数器**标签页，显示 [dotnet-counters](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-counters) 读到的 System.Runtime 计数器：CPU 使用率、工作集、GC 堆大小、第 0/1/2 代回收次数、线程池队列长度和线程数、异常数。该工具按批写出数值，所以每一到两秒更新一次。程序退出、点击**停止监视**或关闭标签页时停止监视。
 - **捕获 .NET 堆快照**用 [dotnet-gcdump](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-gcdump) 写出 `.gcdump`（捕获时会在程序中执行一次完整的垃圾回收），并按类型列出存活对象的数量和大小。要查看到 GC 根的引用路径，请在 PerfView 或 Visual Studio 中打开该文件；工具栏可以在文件管理器中显示它。
 
-这两个工具都是 MIT 许可的 .NET 工具，在你确认通知后从工具注册表安装（需要 .NET 8 或更新的 SDK）。它们连接运行进程树中的程序，`dotnet run` 下也可以；不支持运行目标（SSH、容器）。
+这两个工具都是 MIT 许可的 .NET 工具，在你确认通知后从工具注册表安装（需要 .NET 8 或更新的 SDK）。它们连接本次运行启动的第一个 .NET 程序，`dotnet run` 下也可以（仍在构建时会等待程序启动）；该程序再启动的 .NET 进程不会被监视。不支持运行目标（SSH、容器）。
 
 ## 调试
 

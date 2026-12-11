@@ -4,7 +4,7 @@ import { commands, type DotnetCounters, type GcHeap, type IdeError, type RunConf
 import { closeStackTrace, useStackTraces } from "../stackTrace";
 import { useRun, type RunSession, type SessionStatus } from "../store";
 import { activateDotnetDiagnostics, stopCounters } from "./actions";
-import { formatBytes } from "./DotnetDiagnosticsPanels";
+import { counterRows, formatBytes } from "./DotnetDiagnosticsPanels";
 import { filterTypes, type DotnetCountersTab, type GcHeapTab } from "./store";
 
 const channels = vi.hoisted(() => [] as Array<{ onmessage: (v: unknown) => void }>);
@@ -230,6 +230,12 @@ describe(".NET heap snapshot view", () => {
     expect(filterTypes(heap, "").length).toBe(2);
     expect(filterTypes(heap, "order").map((t) => t.name)).toEqual(["Shop.Order"]);
     expect(filterTypes(heap, "CORELIB").map((t) => t.name)).toEqual(["System.String"]);
+  });
+
+  it("shows the counters' MB as dotnet-counters does (1 MB = 1,000,000 bytes)", () => {
+    const rows = Object.fromEntries(counterRows(values));
+    expect(rows["Working set"]).toBe("48.0 MB");
+    expect(rows["GC heap size"]).toBe("3.2 MB");
   });
 
   it("formats sizes in 1024-based units", () => {

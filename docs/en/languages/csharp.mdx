@@ -175,7 +175,7 @@ While a .NET Project configuration runs, two buttons on the Run tool window's to
 - **Show .NET Counters** opens a **Counters** tab with the System.Runtime counters of [dotnet-counters](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-counters): CPU usage, working set, GC heap size, gen 0/1/2 collections, thread pool queue length and threads, and exceptions. The tool writes its values in batches, so they update every second or two. Watching stops when the program exits, when you click **Stop Watching**, or when you close the tab.
 - **Capture .NET Heap Snapshot** writes a `.gcdump` with [dotnet-gcdump](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-gcdump) (taking one runs a full garbage collection in the program) and lists the live objects by type, with their count and size. For paths to roots, open the file in PerfView or Visual Studio; the toolbar reveals it.
 
-Both tools are MIT-licensed .NET tools, installed from the tool registry when you accept the notification (they need the .NET 8 SDK or newer). They attach to the program in the run's process tree, also under `dotnet run`; run targets (SSH, containers) are not supported.
+Both tools are MIT-licensed .NET tools, installed from the tool registry when you accept the notification (they need the .NET 8 SDK or newer). They attach to the first .NET program the run started, also under `dotnet run` (while it still builds, they wait for the program); a .NET process that program starts in turn is not watched. Run targets (SSH, containers) are not supported.
 
 ## Debugging
 

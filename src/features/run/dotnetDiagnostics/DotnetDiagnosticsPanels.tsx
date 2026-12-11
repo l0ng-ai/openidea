@@ -15,7 +15,7 @@ import styles from "./DotnetDiagnostics.module.css";
 const number = (n: number, digits = 0) =>
   n.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
-/** `bytes` in B, KB, MB or GB (1024-based, as the .NET tools count). */
+/** `bytes` of the heap report in B, KB, MB or GB, 1024-based. */
 export function formatBytes(bytes: number): string {
   const units = ["B", "KB", "MB", "GB"];
   let value = bytes;
@@ -28,10 +28,11 @@ export function formatBytes(bytes: number): string {
 }
 
 /** The rows of the Counters tab: label and how its value reads. */
-function counterRows(c: DotnetCounters | null): Array<[string, string]> {
+export function counterRows(c: DotnetCounters | null): Array<[string, string]> {
   const show = (v: number | null | undefined, text: (v: number) => string) => (v == null ? "—" : text(v));
   const perSecond = (v: number) => tx`${number(v)} / s`;
-  const mb = (v: number) => formatBytes(v * 1_000_000);
+  // The counters' own MB (1,000,000 bytes), as dotnet-counters prints them.
+  const mb = (v: number) => `${number(v, 1)} MB`;
   return [
     [tx("CPU usage"), show(c?.cpu, (v) => `${number(v, 1)} %`)],
     [tx("Working set"), show(c?.workingSetMb, mb)],
@@ -186,7 +187,7 @@ export function GcHeapPanel({ tab }: { tab: GcHeapTab }) {
               <List
                 className={styles.list}
                 items={rows}
-                getKey={(t, i) => `${i}:${t.module}:${t.name}`}
+                getKey={(t) => `${t.module}:${t.name}`}
                 rowHeight={rowHeight}
                 tableBody={{ headerRows: 1 }}
                 empty={<span className={styles.note}>{tx("No matches")}</span>}
