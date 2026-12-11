@@ -6,7 +6,7 @@
  */
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { openProject } from "@/platform/project";
+import { confirmLeaveProject, openProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { isWebMode } from "@/platform/webBridge";
 import { useWindowGroup } from "@/platform/windowGroups";
@@ -38,6 +38,8 @@ export async function focusProjectWindow(label: string): Promise<void> {
 async function switchToTaskProject(row: SwitcherTask): Promise<void> {
   const root = row.task.projectRoot ?? row.task.cwd;
   if (!root) return;
+  // Unsaved named-file edits get the same save/discard/cancel prompt as opening a folder.
+  if (!(await confirmLeaveProject())) return;
   try {
     await openProject(root);
   } catch (e) {
@@ -78,8 +80,13 @@ export function jumpToTask(row: SwitcherTask): void {
     void executeAction("agents.openTaskInWorktreeWindow", row.task.id);
     return;
   }
-  // Tauri mode: a task with no window to raise opens here; `openTask` routes it
-  // back to its window when another one shows the conversation.
+  // A remote task with no window to raise belongs to another project: switching this
+  // window to that project (with its leave guard) is the only way to open it.
+  if (!isWebMode() && row.remote) {
+    void switchToTaskProject(row).catch(console.warn);
+    return;
+  }
+  // Tauri mode: a task of this window with no window to raise opens here.
   if (!isWebMode()) void executeAction("agents.openTask", row.task.id);
   // Web mode: a task of another session has no window to raise; the row shows the hint.
 }
