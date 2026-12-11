@@ -161,7 +161,7 @@ pub(crate) fn add_speedscope(b: &mut TreeBuilder, json: &str) -> Result<(), Stri
                 && e.at > at
                 && stack.last().is_some_and(|&f| name(f) == "CPU_TIME")
                 && let Some(thread) = stack.iter().position(|&f| name(f).starts_with("Thread ("))
-                && let frames = &stack[thread + 1..stack.len() - 1]
+                && let Some(frames) = stack.get(thread + 1..stack.len() - 1)
                 && !frames.is_empty()
             {
                 b.add_stack(frames.iter().map(|&f| FrameKey::named(name(f))), e.at - at);
