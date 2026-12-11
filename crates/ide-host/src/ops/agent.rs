@@ -3497,10 +3497,10 @@ pub async fn agent_workspace_observability(
         let pruned = records.len() != before_len;
         let recomputed = !stale_snapshots.is_empty();
         let mut ack_revs = Vec::with_capacity(stale_snapshots.len());
-        for (snap, rev) in &stale_snapshots {
+        for (snap, instance_id, rev) in &stale_snapshots {
             let report = ide_agent::build_session_report(snap, &catalog, ObservabilityScope::Session);
             records.insert(snap.task.id.clone(), ide_agent::index_record_of(&snap.task, &report, &catalog_fp));
-            ack_revs.push((snap.task.id.clone(), *rev));
+            ack_revs.push((snap.task.id.clone(), *instance_id, *rev));
         }
         // Acknowledge revisions ONLY after the compacted index write succeeds durably on disk.
         if use_index && (recomputed || pruned) && ide_agent::save_compacted_index(&store_dir, &records) {
@@ -3536,7 +3536,7 @@ pub async fn agent_observability_export_otel(
                 let mut headers = agents.task_observability_headers();
                 headers.sort_by(|a, b| b.1.total_cmp(&a.1));
                 let ids: Vec<String> = headers.into_iter().take(50).map(|(id, _, _, _)| id).collect();
-                agents.task_observability_snapshots_for(&ids).into_iter().map(|(snap, _)| snap).collect()
+                agents.task_observability_snapshots_for(&ids).into_iter().map(|(snap, _, _)| snap).collect()
             }
         };
         let reports: Vec<SessionObservabilityReport> = snapshots

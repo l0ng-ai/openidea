@@ -1145,8 +1145,11 @@ struct Live {
     _swarm_session: Option<Arc<swarm_mcp::SwarmSession>>,
 }
 
+static NEXT_TASK_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
 struct Task {
     id: String,
+    instance_id: u64,
     shared: Arc<Shared>,
     state: Mutex<TaskState>,
     live: Mutex<Option<Live>>,
@@ -4165,6 +4168,7 @@ impl AgentManager {
             }
             s.task.updated_ms = now_ms();
         }
+        task.observability_rev.fetch_add(1, Ordering::Release);
         task.persist_soon_for_epoch(self.shared.shutdown_epoch());
         true
     }
@@ -4193,8 +4197,8 @@ impl AgentManager {
     }
 
     /// Builds observability snapshots only for the requested `ids` (skipping missing tasks),
-    /// returning each snapshot paired with the task's `observability_rev` captured before reading state.
-    pub fn task_observability_snapshots_for(&self, ids: &[String]) -> Vec<(TaskObservabilitySnapshot, u64)> {
+    /// returning each snapshot paired with `(instance_id, observability_rev)` captured before reading state.
+    pub fn task_observability_snapshots_for(&self, ids: &[String]) -> Vec<(TaskObservabilitySnapshot, u64, u64)> {
         let tasks: Vec<Arc<Task>> = {
             let map = self.tasks.read();
             ids.iter().filter_map(|id| map.get(id).cloned()).collect()
@@ -4202,12 +4206,15 @@ impl AgentManager {
         tasks.into_iter().map(|t| snapshot_of_task(&t)).collect()
     }
 
-    /// Acknowledges that `observability-index.jsonl` has durably persisted the given `(task_id, rev)`
-    /// snapshots, advancing `last_indexed_rev` monotonically without regressing.
-    pub fn ack_observability_revs(&self, revs: &[(String, u64)]) {
+    /// Acknowledges that `observability-index.jsonl` has durably persisted the given
+    /// `(task_id, instance_id, rev)` snapshots, advancing `last_indexed_rev` monotonically
+    /// only when the map still holds the exact `Task` instance that was snapshotted.
+    pub fn ack_observability_revs(&self, revs: &[(String, u64, u64)]) {
         let map = self.tasks.read();
-        for (id, rev) in revs {
-            if let Some(task) = map.get(id) {
+        for (id, instance_id, rev) in revs {
+            if let Some(task) = map.get(id)
+                && task.instance_id == *instance_id
+            {
                 task.last_indexed_rev.fetch_max(*rev, Ordering::AcqRel);
             }
         }
@@ -5459,6 +5466,7 @@ impl Task {
         task.applied = !applied_files.is_empty();
         Arc::new(Self {
             id: task.id.clone(),
+            instance_id: NEXT_TASK_INSTANCE.fetch_add(1, Ordering::Relaxed),
             shared,
             state: Mutex::new(TaskState {
                 task,
@@ -10225,8 +10233,8 @@ fn entry_event(
 }
 
 /// Captures a complete observability snapshot of `task` (entries, subagents, IDE MCP calls)
-/// together with the task's `observability_rev` observed before locking `state`.
-fn snapshot_of_task(task: &Arc<Task>) -> (TaskObservabilitySnapshot, u64) {
+/// together with `(instance_id, observability_rev)` observed before locking `state`.
+fn snapshot_of_task(task: &Arc<Task>) -> (TaskObservabilitySnapshot, u64, u64) {
     let rev = task.observability_rev.load(Ordering::Acquire);
     let s = task.state.lock();
     let subagents =
@@ -10238,7 +10246,7 @@ fn snapshot_of_task(task: &Arc<Task>) -> (TaskObservabilitySnapshot, u64) {
         ide_mcp_invocations: s.ide_mcp_invocations.clone(),
         startup_memory_ids: s.startup_memory_ids.clone(),
     };
-    (snap, rev)
+    (snap, task.instance_id, rev)
 }
 
 /// [`entry_event`] for a tool call: the output it grew by while the rest of it is unchanged.
