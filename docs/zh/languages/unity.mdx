@@ -117,7 +117,7 @@ Unity 写出这些文件后，IDE 会自动感知并加载，无需重新打开�
 
 ### C# 项目文件
 
-[OpenIDEA 包](#安装-openidea-包)会生成并更新解决方案和项目文件。Unity 只通过编辑器包写出这些文件，而且只针对**外部脚本编辑器**里选中的编辑器。不安装这个包时，可以改用 [Visual Studio Editor](https://docs.unity3d.com/Packages/com.unity.ide.visualstudio@2.0/manual/index.html) 包生成：选中 **Visual Studio Code**，点击 **Regenerate project files**，再切回 OpenIDEA。选中 OpenIDEA 期间，这些文件不会更新。
+[OpenIDEA 包](#安装-openidea-包)会生成并更新解决方案和项目文件。Unity 只通过编辑器包写出这些文件，而且只针对**外部脚本编辑器**里选中的编辑器。不安装这个包时，可以改用 [Visual Studio Editor](https://docs.unity3d.com/Packages/com.unity.ide.visualstudio@2.0/manual/index.html) 包（2.0.20 或更新版本）生成：选中 **Visual Studio Code**，点击 **Regenerate project files**，再切回 OpenIDEA。选中 OpenIDEA 期间，这些文件不会更新。
 
 这些文件下的表现：语言服务器加载整个解决方案，解析 `UnityEngine`、`UnityEditor` 类型和项目自己的程序集（程序集定义是项目引用），错误和警告与普通 C# 项目一致，**导航 › 声明或用法**可跳到反编译的 Unity 类型，或另一个程序集中的源码。`unity-app` 测试项目覆盖这些行为，OpenIDEA 包的测试也拿它核对生成结果，范围见[限制](#限制)。
 
