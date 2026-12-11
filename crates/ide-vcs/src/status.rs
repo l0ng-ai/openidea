@@ -173,9 +173,9 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 ///
 /// Answered in process like the full read: starting `git` for a handful of paths costs more
 /// than the status itself (a process is ~180 ms on Windows, where the walk of one path is
-/// under 20 ms). Restricted Mode keeps asking git, which neither runs the repository's
-/// clean/process filters nor rewrites its index; gitoxide answers when the in-process read
-/// cannot, as for the full read.
+/// under 20 ms). Scoped reads leave the index untouched. Restricted Mode keeps asking git
+/// with repository clean/process filters disabled. Git also answers when the in-process
+/// read fails, as for the full read.
 pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStatus>> {
     r.check_valid()?;
     // Pathspecs always take `/`, and a path that *is* the repository root names everything: both
@@ -336,7 +336,7 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
     // snapshot to overwrite it. A change between the stamp and the read only skips
     // one stat refresh, which is safe.
     let index_path = repo.index_path();
-    let opened = crate::index_writes::stamp(&index_path);
+    let writeback_stamp = patterns.is_empty().then(|| crate::index_writes::stamp(&index_path));
     let platform = repo
         .status(gix::progress::Discard)
         .map_err(gx)?
@@ -414,9 +414,12 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
             }
         }
     }
+    // A scoped scan cannot detect same-size edits outside its pathspec whose mtimes match the
+    // index's clock tick. Rewriting the index now would make those entries look clean.
     // Gitoxide's index writer omits resolve-undo data. Keep those saved conflicts.
     // Serialize write-back and identity capture with watcher queries.
-    if let Some(mut outcome) = iter.into_outcome()
+    if let Some(opened) = writeback_stamp
+        && let Some(mut outcome) = iter.into_outcome()
         && outcome.has_changes()
         && outcome.worktree_index.resolve_undo().is_none()
     {
