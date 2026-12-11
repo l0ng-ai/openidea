@@ -834,6 +834,16 @@ enum Change {
     Vcs,
 }
 
+impl crate::PathChanges {
+    fn push_change(&mut self, change: Change, path: PathBuf) {
+        match change {
+            Change::Created => self.created.push(path),
+            Change::Removed => self.removed.push(path),
+            _ => self.modified.push(path),
+        }
+    }
+}
+
 fn merge(prev: Option<Change>, next: Change) -> Change {
     use Change::*;
     match (prev, next) {
@@ -1090,21 +1100,24 @@ impl EventFilter {
                     if change != Change::Modified {
                         excluded_dirs.extend(path.parent().map(Path::to_path_buf));
                     }
-                    if !is_dir && crate::is_generated_source(rel) {
-                        let generated = &mut batch.generated;
-                        match change {
-                            Change::Created => generated.created.push(path.clone()),
-                            Change::Removed => generated.removed.push(path.clone()),
-                            _ => generated.modified.push(path.clone()),
-                        }
+                    let generated = !is_dir && crate::is_generated_source(rel);
+                    if generated {
+                        batch.generated.push_change(change, path.clone());
                     }
                     if ignored {
+                        // Generated files already have a transition. Deleted entries lack metadata.
+                        if !is_dir && !generated {
+                            batch.ignored_changes.push_change(change, path.clone());
+                        }
                         batch.ignored.push(path);
                     }
                     continue;
                 }
                 if ignored {
                     // Also report the directory itself for subtree arrivals/removals.
+                    if change == Change::Removed {
+                        batch.ignored_changes.push_change(change, path.clone());
+                    }
                     batch.ignored.push(path.clone());
                 }
             }
@@ -1623,6 +1636,7 @@ mod tests {
         let mut expected = vec![api.join("OwnersApi.java"), test.join("T.java"), gradle.join("G.java")];
         expected.sort();
         assert_eq!(batch.generated.created, expected);
+        assert_eq!(batch.ignored_changes.created, vec![root.join("build/classes/G.class")]);
         // The index still hears of ignored files.
         assert!(batch.ignored.contains(&gradle.join("G.java")));
 
