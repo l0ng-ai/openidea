@@ -848,6 +848,15 @@ async fn detach_ui_sinks_preserves_internal_host_subscribers() {
 }
 
 fn manager_at(dir: &Path, models_file: &Path, agent: Arc<FakeAgent>) -> AgentManager {
+    manager_at_with_live_tasks(dir, models_file, agent, &HashSet::new())
+}
+
+fn manager_at_with_live_tasks(
+    dir: &Path,
+    models_file: &Path,
+    agent: Arc<FakeAgent>,
+    externally_live: &HashSet<String>,
+) -> AgentManager {
     // These tests speak to FakeAgent, never an installed CLI, including after a provider reload.
     let agents = dir.join("agents");
     provider::set_builtin_command(&agents, None, "claude", Some(&dir.join("missing-claude").to_string_lossy()))
@@ -860,7 +869,7 @@ fn manager_at(dir: &Path, models_file: &Path, agent: Arc<FakeAgent>) -> AgentMan
         agent.servers.lock().push(server);
         Ok(Peer::connect_framed(ar, aw, client, Framing::Lines))
     });
-    AgentManager::with_connector(
+    AgentManager::with_connector_and_live(
         AgentPaths {
             project_root: dir.to_path_buf(),
             store_dir: dir.join("store"),
@@ -876,6 +885,7 @@ fn manager_at(dir: &Path, models_file: &Path, agent: Arc<FakeAgent>) -> AgentMan
         },
         tokio::runtime::Handle::current(),
         connector,
+        externally_live,
     )
 }
 
@@ -6805,6 +6815,68 @@ async fn reopening_prunes_inactive_checkpoints_and_preserves_fork_baselines() {
     one_turn(&reopened, &task.id, Some("Start over"), || repo.write("a.txt", "restarted edit\n")).await;
     reopened.rollback(&task.id, 0, true).await.unwrap();
     assert_eq!(repo.read("a.txt"), "agent edit\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopening_expires_interrupted_checkpoints_but_pins_live_workers() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("tracked.txt", "base\n");
+    repo.commit("init");
+    repo.write("tracked.txt", "user edits\n");
+    let store = repo.dir.join("store");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let mut tasks = Vec::new();
+    for _ in 0..3 {
+        let task = mgr
+            .create(NewAgentTask { prompt: text("Hello"), provider: "claude".into(), idle: true, ..Default::default() })
+            .await
+            .unwrap();
+        tasks.push(task.id);
+    }
+    drop(mgr);
+
+    let older = now_ms() - 31.0 * 24.0 * 60.0 * 60.0 * 1_000.0;
+    let saved_task = |id: &str| store.join(format!("{id}.json"));
+    let baseline = |id: &str| store.join(format!("{id}.before"));
+    let turn_dir = |id: &str| store.join(format!("{id}.turn"));
+    let background = json!([{ "id": "b1", "kind": "local_bash", "description": "Running task", "startedMs": older }]);
+    let saved_states = [(AgentStatus::Running, false), (AgentStatus::Ready, true), (AgentStatus::Running, true)];
+    for (id, (status, has_background)) in tasks.iter().zip(saved_states) {
+        let path = saved_task(id);
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["task"]["updatedMs"] = json!(older);
+        saved["task"]["status"] = json!(status);
+        if has_background {
+            saved["task"]["background"] = background.clone();
+        }
+        std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(baseline(id).is_dir());
+        std::fs::create_dir(turn_dir(id)).unwrap();
+        std::fs::write(turn_dir(id).join("copy"), b"checkpoint").unwrap();
+    }
+    let live = tasks.last().unwrap();
+    let live_bytes = std::fs::read(saved_task(live)).unwrap();
+    let reopened = manager_at_with_live_tasks(
+        &repo.dir,
+        &repo.dir.join("models.json"),
+        Arc::new(FakeAgent::default()),
+        &HashSet::from([live.clone()]),
+    );
+    for (index, id) in tasks[..2].iter().enumerate() {
+        let task = reopened.task(id).unwrap();
+        let state = task.state.lock();
+        assert_eq!(state.task.status, AgentStatus::Ready);
+        assert_eq!(state.task.interrupted.is_some(), index == 0);
+        assert!(state.task.background.is_empty());
+        assert!(!baseline(id).exists(), "inactive baseline for {id}");
+        assert!(!turn_dir(id).exists(), "inactive turn for {id}");
+    }
+    let task = reopened.task(live).unwrap();
+    assert_eq!(task.state.lock().task.status, AgentStatus::Running);
+    assert_eq!(task.state.lock().task.background.len(), 1);
+    assert!(baseline(live).is_dir());
+    assert!(turn_dir(live).join("copy").is_file());
+    assert_eq!(std::fs::read(saved_task(live)).unwrap(), live_bytes);
 }
 
 #[tokio::test(flavor = "multi_thread")]

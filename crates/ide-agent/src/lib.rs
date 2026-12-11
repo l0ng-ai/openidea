@@ -1289,7 +1289,10 @@ impl AgentManager {
             }
             // Only the task header: its conversation is read on first use.
             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| read_head(&bytes)) {
-                Ok((file, entries)) => saved.push(checkpoint_retention::SavedTask { path, file, entries }),
+                Ok((mut file, entries)) => {
+                    file.task.normalize_after_restart(externally_live.contains(&file.task.id));
+                    saved.push(checkpoint_retention::SavedTask { path, file, entries });
+                }
                 Err(error) => {
                     all_readable = false;
                     tracing::warn!("skipping agent task {}: {error}", path.display());
@@ -1356,35 +1359,8 @@ impl AgentManager {
         });
         shared.paths.catalogs.subscribe(&shared);
         let mut tasks = HashMap::new();
-        for checkpoint_retention::SavedTask { path, file: mut f, entries } in saved {
-            let is_remote_live = externally_live.contains(&f.task.id);
-            // The agent process did not survive the restart unless another live worker owns it.
-            if !is_remote_live
-                && matches!(f.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting)
-            {
-                let was_waiting_for_input = f.task.status == AgentStatus::NeedsInput;
-                let approval_mode = config::approval_fingerprint(&f.task.config);
-                f.task.status = AgentStatus::Ready;
-                f.task.error = None;
-                f.task.unread = true;
-                f.task.interrupted = Some(Box::new(AgentInterrupted {
-                    reason: InterruptionReason::UnexpectedExit,
-                    at_ms: f.task.updated_ms,
-                    was_waiting_for_input,
-                    approval_mode,
-                    auto_resume_once: false,
-                }));
-            }
-            if !is_remote_live {
-                f.task.retry = None;
-                f.task.background.clear();
-            }
-            // What an archived task's agent offered is only a cache, and a long list
-            // repeated in every archived task: its next session reports its own.
-            if f.task.status == AgentStatus::Archived {
-                f.task.commands = Vec::new();
-            }
-            let task = Task::restore_saved(f, entries, path, shared.clone());
+        for checkpoint_retention::SavedTask { path, file, entries } in saved {
+            let task = Task::restore_saved(file, entries, path, shared.clone());
             tasks.insert(task.id.clone(), task);
         }
         let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
@@ -5168,6 +5144,32 @@ impl AgentManager {
 }
 
 impl AgentTask {
+    fn normalize_after_restart(&mut self, externally_live: bool) {
+        // The agent process did not survive the restart unless another live worker owns it.
+        if !externally_live {
+            if matches!(self.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting) {
+                let was_waiting_for_input = self.status == AgentStatus::NeedsInput;
+                let approval_mode = config::approval_fingerprint(&self.config);
+                self.status = AgentStatus::Ready;
+                self.error = None;
+                self.unread = true;
+                self.interrupted = Some(Box::new(AgentInterrupted {
+                    reason: InterruptionReason::UnexpectedExit,
+                    at_ms: self.updated_ms,
+                    was_waiting_for_input,
+                    approval_mode,
+                    auto_resume_once: false,
+                }));
+            }
+            self.retry = None;
+            self.background.clear();
+        }
+        // Archived tasks' next sessions report their own commands.
+        if self.status == AgentStatus::Archived {
+            self.commands = Vec::new();
+        }
+    }
+
     fn turn_checkpoint_expired(&self, turn: usize) -> bool {
         self.expired_checkpoints.as_ref().is_some_and(|expired| turn < expired.turns as usize)
     }

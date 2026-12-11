@@ -75,15 +75,11 @@ pub(super) fn sweep(
     for task in tasks {
         let id = &task.file.task.id;
         let snapshot = &task.file.task;
+        // Restart has cleared the stale runtime state of tasks that have no live worker.
         if !valid_id(id)
             || task.path != store.join(format!("{id}.json"))
             || externally_live.contains(id)
             || !snapshot.queue.is_empty()
-            || !snapshot.background.is_empty()
-            || matches!(
-                snapshot.status,
-                crate::AgentStatus::Running | crate::AgentStatus::Starting | crate::AgentStatus::NeedsInput
-            )
             || now - snapshot.updated_ms <= INACTIVE_MS
         {
             continue;
