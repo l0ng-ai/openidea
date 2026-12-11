@@ -408,6 +408,12 @@ pub struct LspManager {
     /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
     /// root, so navigation between them reaches workspace sources, not library copies.
     linked_build_roots: RwLock<Vec<PathBuf>>,
+    /// The projects of a workspace window, as a container or attached to the opened one.
+    java_workspace_projects: RwLock<Vec<PathBuf>>,
+    /// Those of [`Self::java_workspace_projects`] with a `pom.xml` at their top, when there are two
+    /// or more: they share one java-analyzer at the window's root, which imports each of them as a
+    /// workspace folder. Empty otherwise.
+    java_workspace_members: RwLock<Vec<PathBuf>>,
     languages: Arc<LanguageRegistry>,
     sink: SharedSink,
     launcher: Arc<dyn Launcher>,
@@ -743,6 +749,8 @@ impl LspManager {
             content_roots: RwLock::new(Vec::new()),
             jdtls_import_roots: RwLock::new(Vec::new()),
             linked_build_roots: RwLock::new(Vec::new()),
+            java_workspace_projects: RwLock::new(Vec::new()),
+            java_workspace_members: RwLock::new(Vec::new()),
             languages,
             sink: {
                 let me = me.clone();
@@ -847,19 +855,130 @@ impl LspManager {
         }
     }
 
-    /// java-analyzer imports one workspace from its root: with several Maven projects linked
-    /// side by side in the opened folder, a file of one of them is served from the opened root
-    /// (which the server scans for every project) instead of that project's own folder.
-    fn joins_linked_java_workspace(&self, cfg: &LanguageServerConfig, marked: &Path) -> bool {
+    /// The projects of the workspace window ([`Self::java_workspace_projects`]). Their folders are
+    /// resolved when the members are picked, so a folder created later still joins.
+    pub fn set_java_workspace_projects(&self, mut projects: Vec<PathBuf>) {
+        projects.sort();
+        projects.dedup();
+        *self.java_workspace_projects.write() = projects;
+        self.recheck_java_workspace_members();
+    }
+
+    /// Creations and removals can change which workspace projects have a `pom.xml`.
+    pub fn java_build_files_changed<'a>(&self, paths: impl IntoIterator<Item = &'a PathBuf>) {
+        let relevant = {
+            let projects = self.java_workspace_projects.read();
+            let members = self.java_workspace_members.read();
+            !projects.is_empty()
+                && paths.into_iter().any(|path| {
+                    if projects.contains(path) || members.contains(path) {
+                        return true;
+                    }
+                    let Some(parent) =
+                        path.parent().filter(|_| path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("pom.xml")))
+                    else {
+                        return false;
+                    };
+                    // A removed directory can only match its declared or previously resolved path.
+                    projects.iter().chain(members.iter()).any(|dir| dir == parent)
+                        || dunce::canonicalize(parent).is_ok_and(|parent| {
+                            projects.iter().any(|dir| dunce::canonicalize(dir).is_ok_and(|dir| dir == parent))
+                        })
+                })
+        };
+        if relevant {
+            self.recheck_java_workspace_members();
+        }
+    }
+
+    /// Updates [`Self::java_workspace_members`]. java-analyzer gets its workspace folders only when
+    /// it starts, so a changed set restarts it: open files attach to the servers the new set picks.
+    fn recheck_java_workspace_members(&self) {
+        let changed = {
+            let projects = self.java_workspace_projects.read();
+            let mut current = self.java_workspace_members.write();
+            let mut members: Vec<_> = projects
+                .iter()
+                .filter_map(|p| dunce::canonicalize(p).ok())
+                .filter(|p| p.join("pom.xml").is_file())
+                .collect();
+            members.sort();
+            members.dedup();
+            if members.len() < 2 {
+                members.clear();
+            }
+            let changed = *current != members;
+            *current = members;
+            changed
+        };
+        if changed
+            && self.servers.lock().iter().any(|s| s.name == "java-analyzer")
+            && let Some(me) = self.me.upgrade()
+        {
+            self.runtime.spawn(async move { me.restart_java_analyzer().await });
+        }
+    }
+
+    /// Stops every java-analyzer and attaches the open files to the servers they get now.
+    async fn restart_java_analyzer(&self) {
+        // Like `reconfigure`: no start races a reconfiguration, and none follows a shutdown.
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) || !self.execution_allowed.load(Ordering::Acquire) {
+            return;
+        }
+        let retired = {
+            let _gate = self.injections.gate.lock();
+            let mut servers = self.servers.lock();
+            let retired: Vec<_> = servers.iter().filter(|s| s.name == "java-analyzer").cloned().collect();
+            servers.retain(|s| s.name != "java-analyzer");
+            for doc in self.docs.lock().values_mut() {
+                doc.servers.retain(|a| a.server.name != "java-analyzer");
+            }
+            retired
+        };
+        if retired.is_empty() {
+            return;
+        }
+        for server in &retired {
+            self.stop_instance(server, true).await;
+        }
+        self.forget(&retired);
+        self.attach_fallbacks();
+        let pending: Vec<_> = self.servers.lock().iter().filter(|s| s.name == "java-analyzer").cloned().collect();
+        for server in pending {
+            self.ensure_started(&server);
+        }
+    }
+
+    /// The root of the java-analyzer serving a file whose build is at `marked`, when it is one
+    /// shared by several Maven projects; `project` is the root holding the file. java-analyzer
+    /// imports one workspace: with several Maven projects linked side by side in the opened
+    /// folder, their files are served from the opened root (which the server scans for every
+    /// project), and in a workspace window the members' files are served from the window's
+    /// root, which imports every member (#8224).
+    fn java_analyzer_route(
+        &self,
+        cfg: &LanguageServerConfig,
+        root: PathBuf,
+        project: &Path,
+    ) -> (PathBuf, Option<Vec<PathBuf>>) {
         if cfg.name != "java-analyzer" {
-            return false;
+            return (root, None);
+        }
+        let Ok(marked) = dunce::canonicalize(&root) else { return (root, None) };
+        {
+            let members = self.java_workspace_members.read();
+            if !members.is_empty()
+                && dunce::canonicalize(project).is_ok_and(|project| {
+                    members.contains(&project)
+                        && (marked == project || (marked.starts_with(&project) && marked.join("pom.xml").is_file()))
+                })
+            {
+                return (self.project_root.clone(), Some(members.clone()));
+            }
         }
         let linked = self.linked_build_roots.read();
-        if linked.len() < 2 {
-            return false;
-        }
-        let marked = dunce::canonicalize(marked).unwrap_or_else(|_| marked.to_path_buf());
-        linked.contains(&marked)
+        (if linked.len() >= 2 && linked.contains(&marked) { project.to_path_buf() } else { root }, None)
     }
 
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {
@@ -921,7 +1040,9 @@ impl LspManager {
                 return self.project_and_import_roots();
             }
         }
-        vec![server.root.clone()]
+        // The members only: a container window's own folder holds no sources, and an attached
+        // workspace's opened project is one of the members.
+        server.java_workspace_folders.clone().unwrap_or_else(|| vec![server.root.clone()])
     }
 
     fn project_and_import_roots(&self) -> Vec<PathBuf> {
@@ -959,25 +1080,29 @@ impl LspManager {
         let mut servers = self.servers.lock();
         let project = self.project_root_for(path);
         let sketch = (cfg.name == arduino::SERVER).then(|| arduino::sketch_root(&project, path)).flatten();
-        let root = if shared.as_ref().is_some_and(|state| state.shared) || self.imports_external_java(cfg, path) {
-            // One server for the opened root and a linked external Maven project, so
-            // Java completion and navigation see the import jdtls made of both.
-            self.project_root.clone()
-        } else {
-            sketch
-                .or_else(|| launch::find_root(&project, path, &cfg.root_markers))
-                .map(|root| if self.joins_linked_java_workspace(cfg, &root) { project.clone() } else { root })
-                .unwrap_or_else(|| {
-                    // Outside the project (library sources, …): reuse a running instance.
-                    servers
-                        .iter()
-                        .filter(|s| s.name == cfg.name)
-                        .min_by_key(|s| s.root != self.project_root)
-                        .map(|s| s.root.clone())
-                        .unwrap_or_else(|| self.project_root.clone())
-                })
-        };
-        if let Some(s) = servers.iter().find(|s| s.name == cfg.name && s.root == root) {
+        let (root, java_workspace_folders) =
+            if shared.as_ref().is_some_and(|state| state.shared) || self.imports_external_java(cfg, path) {
+                // One server for the opened root and a linked external Maven project, so
+                // Java completion and navigation see the import jdtls made of both.
+                (self.project_root.clone(), None)
+            } else {
+                sketch
+                    .or_else(|| launch::find_root(&project, path, &cfg.root_markers))
+                    .map(|root| self.java_analyzer_route(cfg, root, &project))
+                    .unwrap_or_else(|| {
+                        // Outside the project (library sources, …): reuse a running instance.
+                        servers
+                            .iter()
+                            .filter(|s| s.name == cfg.name)
+                            .min_by_key(|s| s.root != self.project_root)
+                            .map(|s| (s.root.clone(), s.java_workspace_folders.clone()))
+                            .unwrap_or_else(|| (self.project_root.clone(), None))
+                    })
+            };
+        if let Some(s) = servers
+            .iter()
+            .find(|s| s.name == cfg.name && s.root == root && s.java_workspace_folders == java_workspace_folders)
+        {
             if !path.starts_with(&project) {
                 tracing::debug!(
                     server = ?s.id,
@@ -993,7 +1118,9 @@ impl LspManager {
             }
             return s;
         }
-        let server = Arc::new(Server::new(cfg.clone(), root, language.clone()));
+        let mut server = Server::new(cfg.clone(), root, language.clone());
+        server.java_workspace_folders = java_workspace_folders;
+        let server = Arc::new(server);
         tracing::debug!(
             server = ?server.id,
             name = %server.name,

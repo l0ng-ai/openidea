@@ -25,6 +25,7 @@ import {
   useState,
   type ReactNode,
   type RefObject,
+  type WheelEvent as ReactWheelEvent,
 } from "react";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
@@ -347,8 +348,10 @@ const WHEEL_GESTURE_MS = 150;
 
 /** Keeps a double- or triple-click selection within the message it was made in. */
 function clampMultiClick(target: EventTarget) {
-  const row = target instanceof Element ? target.closest(`.${styles.conversationRow}`) : null;
-  if (row) clampSelectionToRow(document.getSelection(), row);
+  if (!(target instanceof Element)) return;
+  // A reply shares its row with the timestamp, actions and optional Swarm button.
+  const boundary = target.closest(`.${styles.agentCard}, .${styles.conversationRow}`);
+  if (boundary) clampSelectionToRow(document.getSelection(), boundary);
 }
 
 /** Interactive controls inside a row handle clicks of their own, not a scrollbar or selection drag. */
@@ -1379,7 +1382,31 @@ interface TurnMarker {
   preview: string;
 }
 
-/** Minimal right-edge turn navigation ticks for long multi-turn conversations. */
+/** Most ticks the turn rail shows at once; longer conversations scroll a window over them. */
+const RAIL_WINDOW = 24;
+/** Ticks kept between the active turn and a window edge while the window follows it. */
+const RAIL_MARGIN = 2;
+/** Wheel distance that moves the rail window by one tick. */
+const RAIL_WHEEL_STEP = 24;
+
+function clampRailStart(start: number, count: number) {
+  return Math.max(0, Math.min(start, count - RAIL_WINDOW));
+}
+
+/** The window start that keeps `active` at least {@link RAIL_MARGIN} ticks inside it. */
+function railStartShowing(start: number, active: number, count: number) {
+  if (active < 0) return clampRailStart(start, count);
+  if (active < start + RAIL_MARGIN) return clampRailStart(active - RAIL_MARGIN, count);
+  if (active > start + RAIL_WINDOW - 1 - RAIL_MARGIN)
+    return clampRailStart(active - RAIL_WINDOW + 1 + RAIL_MARGIN, count);
+  return clampRailStart(start, count);
+}
+
+/**
+ * Minimal right-edge turn navigation ticks for long multi-turn conversations. Past
+ * {@link RAIL_WINDOW} turns it shows a window that follows the active turn, scrolls
+ * with the wheel, and counts the turns hidden above and below.
+ */
 function TurnRail({
   turns,
   activeRow,
@@ -1391,17 +1418,59 @@ function TurnRail({
 }) {
   const tx = useTx();
   const [previewRow, setPreviewRow] = useState<number | null>(null);
+  const count = turns.length;
+  const activeIndex = turns.findIndex((t) => t.rowIndex === activeRow);
+  const [start, setStart] = useState(() => railStartShowing(count, activeIndex, count));
+  const [followed, setFollowed] = useState({ activeIndex, count });
+  const wheel = useRef(0);
+  // The window follows the conversation: scrolling the stream to another turn, or a new
+  // turn arriving, brings the active tick back into view after the rail was scrolled away.
+  if (followed.activeIndex !== activeIndex || followed.count !== count) {
+    setFollowed({ activeIndex, count });
+    setStart(railStartShowing(start, activeIndex, count));
+  }
+  const first = clampRailStart(start, count);
+  const visible = turns.slice(first, first + RAIL_WINDOW);
+  const above = first;
+  const below = count - first - visible.length;
+  const shift = (by: number) => setStart((s) => clampRailStart(clampRailStart(s, count) + by, count));
+  const onWheel = (event: ReactWheelEvent) => {
+    if (count <= RAIL_WINDOW) return;
+    wheel.current += event.deltaY;
+    const steps = Math.trunc(wheel.current / RAIL_WHEEL_STEP);
+    if (!steps) return;
+    wheel.current -= steps * RAIL_WHEEL_STEP;
+    shift(steps);
+  };
+  const page = RAIL_WINDOW - RAIL_MARGIN;
   return (
-    <nav className={styles.turnRail} aria-label={tx("Conversation turns")}>
-      {turns.map((turn) => {
+    <nav className={styles.turnRail} aria-label={tx("Conversation turns")} onWheel={onWheel}>
+      {above > 0 && (
+        <button
+          type="button"
+          className={styles.turnRailMore}
+          aria-label={tx`${above} more above`}
+          title={tx`${above} more above`}
+          onClick={() => shift(-page)}
+        >
+          +{above}
+        </button>
+      )}
+      {visible.map((turn, i) => {
         const active = turn.rowIndex === activeRow;
         const showingPreview = turn.rowIndex === previewRow;
         const label = turn.preview ? `#${turn.turnNumber} ${turn.preview}` : tx`Turn ${turn.turnNumber}`;
+        // The ticks next to a hidden stretch fade out so the window reads as continuing.
+        const edge =
+          (above > 0 && i < RAIL_MARGIN) || (below > 0 && i >= visible.length - RAIL_MARGIN)
+            ? Math.min(i, visible.length - 1 - i) + 1
+            : undefined;
         return (
           <button
             key={turn.rowIndex}
             type="button"
             className={clsx(styles.turnRailTick, active && styles.turnRailTickActive)}
+            data-edge={edge}
             aria-label={label}
             aria-current={active ? "location" : undefined}
             onClick={() => onJump(turn.rowIndex)}
@@ -1420,6 +1489,17 @@ function TurnRail({
           </button>
         );
       })}
+      {below > 0 && (
+        <button
+          type="button"
+          className={styles.turnRailMore}
+          aria-label={tx`${below} more below`}
+          title={tx`${below} more below`}
+          onClick={() => shift(page)}
+        >
+          +{below}
+        </button>
+      )}
     </nav>
   );
 }

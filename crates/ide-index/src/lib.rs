@@ -86,6 +86,8 @@ pub enum SymbolFilter {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<ide_core::event::IndexScan>,
     pub indexing: bool,
     pub files: u32,
     pub symbols: u32,
@@ -205,9 +207,15 @@ impl ProjectIndex {
         self.shared.enqueue(Job::Reparse(before));
     }
 
+    /// Applies only to the named pass, so a delayed resume cannot affect a later scan.
+    pub fn set_scan_paused(&self, id: ide_core::TaskId, paused: bool) {
+        self.shared.set_scan_paused(id, paused);
+    }
+
     pub fn status(&self) -> IndexStatus {
         let d = self.shared.data.read();
         IndexStatus {
+            scan: self.shared.scan_state(),
             indexing: self.shared.indexing.load(Ordering::SeqCst),
             files: d.file_count,
             symbols: d.symbol_count,
