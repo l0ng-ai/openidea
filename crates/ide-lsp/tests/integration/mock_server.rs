@@ -12333,6 +12333,39 @@ async fn a_nested_non_maven_workspace_member_keeps_its_own_java_analyzer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_gradle_primary_keeps_its_analyzer_when_attached_maven_members_share_one() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into(), "build.gradle".into()];
+    });
+    let outside = tempfile::tempdir().unwrap();
+    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let members = vec![outside.join("maven-a"), outside.join("maven-b"), h.root.clone()];
+    let files = java_projects(&members, 2);
+    std::fs::write(h.root.join("build.gradle"), "plugins { id 'java' }").unwrap();
+    h.mgr.set_content_roots(members[..2].to_vec());
+    h.mgr.set_java_workspace_projects(members.clone());
+    let docs: Vec<_> = files
+        .iter()
+        .map(|file| {
+            let doc = DocId::next();
+            h.mgr.did_open(doc, file, &h.lang, 1, "class Main {}");
+            doc
+        })
+        .collect();
+    assert_eq!(h.mgr.document_servers(docs[0]).len(), 1);
+    assert_eq!(h.mgr.document_servers(docs[0]), h.mgr.document_servers(docs[1]));
+    assert_eq!(h.mgr.document_servers(docs[2]).len(), 1);
+    assert_ne!(h.mgr.document_servers(docs[0]), h.mgr.document_servers(docs[2]));
+
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 2).await;
+    let folders: Vec<_> = state.requested("initialize").iter().map(folder_uris).collect();
+    assert!(folders.contains(&vec![json!(uri_of(&members[0])), json!(uri_of(&members[1]))]));
+    assert!(folders.contains(&vec![json!(uri_of(&h.root))]));
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn removing_a_member_folder_stops_sharing_its_java_analyzer() {
     let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
         cfg.root_markers = vec!["pom.xml".into()];
