@@ -558,40 +558,54 @@ pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()>
 
 /// A file or folder the IDE moved keeps its index entries under the new name, as `git mv` would
 /// have: an added file stays added (also intent-to-add), a committed one shows as renamed, and
-/// staged content stays staged. Left as they were: paths Git does not track, a move onto a path the
-/// index already has, conflicted entries (`git mv` refuses those), entries whose file was already
-/// gone from disk, and submodules (their `.gitmodules` mapping would need moving too).
+/// staged content stays staged. Left as they were: paths Git does not track, entries whose new
+/// path the index already has (or has a file above), conflicted entries (`git mv` refuses those),
+/// entries whose file was already gone from disk, what lies behind a moved symlink, and
+/// submodules (their `.gitmodules` mapping would need moving too).
 pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<()> {
     use gix::index::entry::{Flags, Mode, Stage};
+    fn under<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
+        path.strip_prefix(dir).filter(|rest| rest.is_empty() || rest.starts_with(b"/"))
+    }
     let from = r.rel_path(from)?;
     // As given: the index's spelling would be the old name in a case-only rename.
     let to = r.given_rel_path(to)?;
     if from.is_empty() || to.is_empty() || from == to {
         return Ok(());
     }
+    let moved_link = std::fs::symlink_metadata(r.abs_path(&to)).is_ok_and(|m| m.file_type().is_symlink());
     let repo = r.gix()?;
+    let fold = crate::repo::ignores_case(&repo);
+    let key = |path: &[u8]| if fold { path.to_ascii_lowercase() } else { path.to_vec() };
     let index = repo.index_or_empty().map_err(gx)?;
-    fn under<'a>(path: &'a [u8], dir: &str) -> Option<&'a [u8]> {
-        path.strip_prefix(dir.as_bytes()).filter(|rest| rest.is_empty() || rest.starts_with(b"/"))
-    }
-    // The destination, a folder below it or one above it (a tracked symlink) is in the index.
-    if index.entries().iter().any(|e| {
-        let path: &[u8] = e.path(&index);
-        under(path, &to).is_some() || under(to.as_bytes(), &String::from_utf8_lossy(path)).is_some()
-    }) {
-        return Ok(());
-    }
+    // What stays in the index: the entries that are not moving.
+    let staying: std::collections::HashSet<Vec<u8>> = index
+        .entries()
+        .iter()
+        .map(|e| e.path(&index))
+        .filter(|path| under(path, from.as_bytes()).is_none())
+        .map(|path| key(path))
+        .collect();
     let mut info = Vec::new();
     let mut intent = Vec::new();
+    let mut intent_after = Vec::new();
     for entry in index.entries() {
         let path: &[u8] = entry.path(&index);
-        let Some(rest) = under(path, &from) else { continue };
+        let Some(rest) = under(path, from.as_bytes()) else { continue };
         if entry.stage() != Stage::Unconflicted {
             return Ok(());
         }
         let new = [to.as_bytes(), rest].concat();
         let new_rel = String::from_utf8_lossy(&new).into_owned();
-        if entry.mode == Mode::COMMIT || std::fs::symlink_metadata(r.abs_path(&new_rel)).is_err() {
+        let taken = Path::new(&new_rel)
+            .ancestors()
+            .filter(|p| !p.as_os_str().is_empty())
+            .any(|p| staying.contains(&key(p.to_string_lossy().as_bytes())));
+        if taken
+            || entry.mode == Mode::COMMIT
+            || (moved_link && !rest.is_empty())
+            || std::fs::symlink_metadata(r.abs_path(&new_rel)).is_err()
+        {
             continue;
         }
         let id = entry.id.to_hex().to_string();
@@ -599,7 +613,9 @@ pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<
         info.extend_from_slice(path);
         info.push(0);
         if entry.flags.contains(Flags::INTENT_TO_ADD) {
-            intent.push(new_rel);
+            // A case-only rename on a worktree that ignores case: Git takes the new name for the old
+            // entry until that one is gone, so this one is added after it.
+            if key(path) == key(&new) { intent_after.push(new_rel) } else { intent.push(new_rel) }
         } else {
             info.extend_from_slice(format!("{:o} {id}\t", entry.mode.bits()).as_bytes());
             info.extend_from_slice(&new);
@@ -609,8 +625,10 @@ pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<
     if info.is_empty() {
         return Ok(());
     }
+    // The new intent-to-add entries first: should that fail, the old ones are still there.
+    run_paths(r, &["add", "--intent-to-add", "--force"], &intent)?;
     run(r.root(), &["update-index", "-z", "--index-info"], Some(&info))?;
-    run_paths(r, &["add", "--intent-to-add", "--force"], &intent)
+    run_paths(r, &["add", "--intent-to-add", "--force"], &intent_after)
 }
 
 pub(crate) fn stage_patch(r: &Repo, patch: &str, encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>) -> IdeResult<()> {

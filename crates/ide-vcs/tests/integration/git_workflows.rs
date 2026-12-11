@@ -4161,7 +4161,51 @@ fn moving_a_folder_in_the_ide_moves_the_index_entries_below_it() {
     assert_eq!(
         status_all(&fx),
         "R  src/a.txt -> lib/src/a.txt\nA  lib/src/new.txt\n D src/deleted.txt\n?? lib/src/untracked.txt"
+    ); // Undo: moving back restores the index, the deletion left where it was.
+    move_in_ide(&fx, "lib/src", "src");
+    // (The output's leading space is trimmed.)
+    assert_eq!(status_all(&fx), "D src/deleted.txt\nA  src/new.txt\n?? src/untracked.txt");
+}
+
+/// On a worktree that ignores case, a name the index has in another case is taken.
+#[test]
+fn moving_onto_an_indexed_name_in_another_case_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write(
+        "a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
     );
+    fx.write(
+        "Target.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\ntarget\n",
+    );
+    fx.commit_all("base");
+    fx.git(&["config", "core.ignorecase", "true"]);
+    std::fs::remove_file(fx.path("Target.txt")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "a.txt", "target.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
+}
+
+/// A folder replaced by a symlink and then renamed: only the symlink moved, not the files the
+/// index has below the old folder.
+#[cfg(unix)]
+#[test]
+fn renaming_a_symlink_in_the_ide_moves_no_entry_behind_it() {
+    let fx = Fixture::new();
+    fx.write(
+        "dir/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "other/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.commit_all("base");
+    std::fs::remove_dir_all(fx.path("dir")).unwrap();
+    std::os::unix::fs::symlink("other", fx.path("dir")).unwrap();
+    move_in_ide(&fx, "dir", "newdir");
+    assert_eq!(fx.git(&["ls-files"]), "dir/a.txt\nother/a.txt");
 }
 
 /// The index already has the destination (staged, then deleted from disk) or a submodule is

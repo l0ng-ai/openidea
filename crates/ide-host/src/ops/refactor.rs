@@ -20,10 +20,18 @@ fn pairs(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
 }
 
 /// Tells the version control backend of each destination about the moves: a checkout
-/// (Subversion) records them so history follows the files, Git moves their index entries.
+/// (Subversion) records them so history follows the files, Git moves their index entries when
+/// both ends are in the same repository (a nested one owns its files, not the enclosing one).
 pub(crate) fn record_moves(project: &crate::Project, moves: &[(PathBuf, PathBuf)]) {
     for (from, to) in moves {
-        if let Err(e) = project.with_backend_of(to, |r| r.file_moved(from, to)) {
+        let source = project.with_backend_of(from, |r| Ok(r.root().to_path_buf())).ok();
+        let recorded = project.with_backend_of(to, |r| {
+            if r.as_git().is_some() && source.as_deref() != Some(r.root()) {
+                return Ok(());
+            }
+            r.file_moved(from, to)
+        });
+        if let Err(e) = recorded {
             tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
         }
     }

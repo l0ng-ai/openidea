@@ -98,3 +98,25 @@ async fn renaming_a_unity_asset_moves_its_meta_in_the_index_too() {
         "R  Assets/Player.cs -> Assets/Hero.cs\nR  Assets/Player.cs.meta -> Assets/Hero.cs.meta"
     );
 }
+
+/// A nested repository owns its files even where the enclosing one still tracks the same path:
+/// moving one out does not stage the enclosing repository's old copy under the new name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moving_a_file_out_of_a_nested_repository_stages_nothing_in_the_enclosing_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    init(&root);
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    std::fs::write(root.join("web/page.html"), "outer\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "base"]);
+    let nested = root.join("web");
+    init(&nested);
+    std::fs::write(nested.join("page.html"), "inner\n").unwrap();
+    git(&nested, &["add", "."]);
+    git(&nested, &["commit", "-qm", "base"]);
+    let (host, _project) = open(&base, &root, 2).await;
+    ide_host::ops::fs::fs_rename(&host, "main", nested.join("page.html"), root.join("page.html")).await.unwrap();
+    assert_eq!(git(&root, &["diff", "--cached", "--name-status"]), "");
+}
