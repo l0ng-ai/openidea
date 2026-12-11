@@ -234,6 +234,14 @@ async function prepareAndCommit(
     });
     return undefined;
   }
+  if (amend && plan.repositories.length && !plan.repositories.some((repo) => vcsKindOf(repo) === "git")) {
+    notifications().notify({
+      group: "vcs",
+      level: "warning",
+      title: "The repository for the amend target has changed.",
+    });
+    return undefined;
+  }
   const apply = onlyChecks ? [] : selectedApplyOperations(plan.repositories);
   if (apply.length) {
     if (plan.repositories.length > 1) {
