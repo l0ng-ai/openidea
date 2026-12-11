@@ -449,6 +449,8 @@ const ICONS = {
   memory: "openidea/agents/memory",
   queue: "openidea/agents/queue",
   swarm: "openidea/agents/swarm",
+  "step-pending": "openidea/agents/stepPending",
+  "step-active": "openidea/agents/stepActive",
   package: "nodes/package",
   plugin: "nodes/plugin",
   "soft-wrap": "general/softWrap",

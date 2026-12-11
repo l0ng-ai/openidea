@@ -1,4 +1,4 @@
-import type { AgentEntry } from "@/bindings";
+import type { AgentEntry, AgentPlanItem } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
@@ -693,6 +693,84 @@ export function SubagentCard({
     </div>
   );
 }
+
+/** Steps of an agent plan, shared between the inline fold and the composer activity drawer. */
+export function PlanList({ items }: { items: readonly AgentPlanItem[] }) {
+  return (
+    <div className={styles.planList}>
+      {items.map((item, i) => (
+        <div
+          // oxlint-disable-next-line react/no-array-index-key -- plan items can repeat; position is the identity
+          key={i}
+          className={clsx(
+            styles.planItem,
+            item.status === "completed" && styles.planDone,
+            item.status === "in_progress" && styles.planCurrent,
+          )}
+        >
+          <Icon
+            name={
+              item.status === "completed" ? "check" : item.status === "in_progress" ? "step-active" : "step-pending"
+            }
+            size={12}
+            className={clsx(
+              styles.planStepIcon,
+              item.status === "in_progress" && styles.planStepActive,
+              item.status === "completed" && styles.planStepDone,
+            )}
+          />
+          <span className={styles.planStepText}>{item.content}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A quiet collapsible row for an agent's plan update, expandable to inspect every step. */
+export const PlanEntry = memo(function PlanEntry({
+  items,
+  foldId,
+}: {
+  items: readonly AgentPlanItem[];
+  foldId?: string;
+}) {
+  const tx = useTx();
+  if (!items.length) return null;
+  const done = items.filter((item) => item.status === "completed").length;
+  const current =
+    items.find((item) => item.status === "in_progress") ?? items.find((item) => item.status !== "completed") ?? null;
+  const label = tx`Plan ${done}/${items.length}`;
+  const fullSummary = current ? `${label} · ${current.content}` : label;
+  return (
+    <div className={styles.toolEntry}>
+      <Fold
+        id={foldId}
+        className={styles.toolDetails}
+        summary={
+          <summary className={styles.tool}>
+            <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+            <Icon name="todo" size={13} className={styles.toolKindIcon} />
+            <span className={styles.planSummaryLabel}>{label}</span>
+            {current && (
+              <>
+                <span className={styles.planSummarySep} aria-hidden="true">
+                  ·
+                </span>
+                <span className={styles.planSummaryCurrent} title={fullSummary}>
+                  {current.content}
+                </span>
+              </>
+            )}
+          </summary>
+        }
+      >
+        <div className={styles.planBody}>
+          <PlanList items={items} />
+        </div>
+      </Fold>
+    </div>
+  );
+});
 
 /** The subagents of the conversation still at work, to look in on. */
 export function WorkingSubagents({ entries, onOpen }: { entries: AgentEntry[] | null; onOpen: (id: string) => void }) {
