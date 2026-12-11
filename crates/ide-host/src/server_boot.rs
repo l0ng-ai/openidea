@@ -256,7 +256,7 @@ pub fn install(exe: &Path, base_dir: &Path, home: &Path, start_now: bool) -> Ide
     Ok(st)
 }
 
-pub fn uninstall(exe: &Path, home: &Path) -> IdeResult<ServerServiceStatus> {
+pub fn uninstall(exe: &Path, home: &Path, stop_now: bool) -> IdeResult<ServerServiceStatus> {
     let platform = ServerPlatform::host();
     let Some(unit_path) = service_file_path(platform, home) else {
         return Ok(ServerServiceStatus {
@@ -273,11 +273,16 @@ pub fn uninstall(exe: &Path, home: &Path) -> IdeResult<ServerServiceStatus> {
     match platform {
         ServerPlatform::Linux if linux_has_systemd() => {
             if unit_path.exists() {
-                let (code, _, err) = run_cmd("systemctl", &["--user", "disable", "--now", SERVER_SYSTEMD_UNIT])?;
+                let args: &[&str] = if stop_now {
+                    &["--user", "disable", "--now", SERVER_SYSTEMD_UNIT]
+                } else {
+                    &["--user", "disable", SERVER_SYSTEMD_UNIT]
+                };
+                let (code, _, err) = run_cmd("systemctl", args)?;
                 let lower = err.to_ascii_lowercase();
                 let missing = lower.contains("does not exist") || lower.contains("not loaded");
                 if code != 0 && !missing {
-                    return Err(IdeError::unavailable(format!("systemctl disable --now failed: {}", err.trim())));
+                    return Err(IdeError::unavailable(format!("systemctl disable failed: {}", err.trim())));
                 }
                 std::fs::remove_file(&unit_path).map_err(|e| {
                     IdeError::new(ide_core::error::ErrorKind::Io, format!("cannot remove {}: {e}", unit_path.display()))
@@ -288,12 +293,14 @@ pub fn uninstall(exe: &Path, home: &Path) -> IdeResult<ServerServiceStatus> {
         #[cfg(target_os = "macos")]
         ServerPlatform::Macos => {
             if unit_path.exists() {
-                let target = format!("{}/{SERVER_SERVICE_LABEL}", launchd_domain());
-                let (code, _, err) = run_cmd("launchctl", &["bootout", &target])?;
-                let lower = err.to_ascii_lowercase();
-                let missing = lower.contains("could not find service") || lower.contains("no such process");
-                if code != 0 && !missing {
-                    return Err(IdeError::unavailable(format!("launchctl bootout failed: {}", err.trim())));
+                if stop_now {
+                    let target = format!("{}/{SERVER_SERVICE_LABEL}", launchd_domain());
+                    let (code, _, err) = run_cmd("launchctl", &["bootout", &target])?;
+                    let lower = err.to_ascii_lowercase();
+                    let missing = lower.contains("could not find service") || lower.contains("no such process");
+                    if code != 0 && !missing {
+                        return Err(IdeError::unavailable(format!("launchctl bootout failed: {}", err.trim())));
+                    }
                 }
                 std::fs::remove_file(&unit_path).map_err(|e| {
                     IdeError::new(ide_core::error::ErrorKind::Io, format!("cannot remove {}: {e}", unit_path.display()))

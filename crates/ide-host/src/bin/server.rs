@@ -583,15 +583,25 @@ fn add_daemon_commands(
             Ok(status)
         }
     });
-    dispatcher.add("server_service_uninstall", TrustClass::Always, move |c| async move {
-        if ide_pair::scope_of(&c.window).is_some() {
-            return Err(denied());
+    let uninstall_phones = phones.clone();
+    dispatcher.add("server_service_uninstall", TrustClass::Always, move |c| {
+        let phones = uninstall_phones.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
+            let home = dirs::home_dir().unwrap_or_default();
+            // Do not pass `--now` / `bootout` while running inside the managed daemon itself,
+            // which would terminate the daemon mid-RPC before removing the unit file or replying.
+            let status = tokio::task::spawn_blocking(move || ide_host::server_boot::uninstall(&exe, &home, false))
+                .await
+                .map_err(|e| IdeError::internal(e.to_string()))??;
+            if !status.installed {
+                phones.disable_serve_mode();
+            }
+            Ok(status)
         }
-        let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
-        let home = dirs::home_dir().unwrap_or_default();
-        tokio::task::spawn_blocking(move || ide_host::server_boot::uninstall(&exe, &home))
-            .await
-            .map_err(|e| IdeError::internal(e.to_string()))?
     });
     let listing = recent.clone();
     dispatcher.add("recent_projects", TrustClass::Always, move |_| {
@@ -627,7 +637,7 @@ fn run_service_cli(base: &std::path::Path, args: &[String]) -> i32 {
     let home = dirs::home_dir().unwrap_or_default();
     let res = match args.first().map(String::as_str) {
         Some("install") => ide_host::server_boot::install(&exe, base, &home, true),
-        Some("uninstall") => ide_host::server_boot::uninstall(&exe, &home),
+        Some("uninstall") => ide_host::server_boot::uninstall(&exe, &home, true),
         Some("status") | None => ide_host::server_boot::status(&exe, &home),
         _ => {
             eprintln!("usage: openidea-server service <install | uninstall | status>");

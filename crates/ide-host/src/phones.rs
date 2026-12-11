@@ -87,6 +87,12 @@ impl HostPhones {
         self.always_serve.store(true, Ordering::Relaxed);
     }
 
+    /// Disables the always-on `--serve` keep-alive override so normal idle shutdown resumes
+    /// once active windows disconnect.
+    pub fn disable_serve_mode(&self) {
+        self.always_serve.store(false, Ordering::Relaxed);
+    }
+
     /// Serves peers with `dispatcher` from now on, and starts accepting them immediately
     /// when `--serve` is active or when any device is already paired.
     pub fn serve(
