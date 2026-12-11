@@ -885,6 +885,40 @@ fn javac_options_always_keep_debug_info() {
 }
 
 #[test]
+fn javac_options_drop_launcher_only_options() {
+    // `-J...` is a launcher option: `javac`'s executable consumes it before the compiler sees
+    // the option, and in process it is an invalid flag that fails the build (#9560). Maven
+    // drops it too when it doesn't fork, which is why `mvn compile` accepts such a POM.
+    let set = |compiler: CompilerConfig| SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(compiler),
+        ..Default::default()
+    };
+    let plain = CompilerConfig {
+        release: Some("17".into()),
+        parameters: Some(true),
+        compiler_args: vec!["-Xlint:unchecked".into(), "-Xlint:processing".into(), "-parameters".into()],
+        compiler_argument: Some("-Xlint:none -Xlint:deprecation".into()),
+        compiler_arguments: [("Xlint:all".to_owned(), Some("v".to_owned()))].into(),
+        ..Default::default()
+    };
+    let mut launcher = plain.clone();
+    launcher.compiler_args.insert(2, "-J-Duser.language=en_us".into());
+    launcher.compiler_args.push("-J-Xmx2g".into());
+    launcher.compiler_argument = Some("-J-Duser.language=en_us -Xlint:none -J-Xmx2g -Xlint:deprecation".into());
+    launcher.compiler_arguments.insert("J-Duser.language=en_us".to_owned(), None);
+
+    let options = javac_options(&set(launcher), &[], Path::new("/gen"), Some(21));
+    let plain_options = javac_options(&set(plain), &[], Path::new("/gen"), Some(21));
+    assert!(!options.iter().any(|a| a.starts_with("-J")), "{options:?}");
+    // Only the launcher options go: the other arguments, and their order, stay as Maven passes them.
+    for kept in ["-Xlint:unchecked", "-Xlint:processing", "-parameters", "-Xlint:all", "v", "-Xlint:none"] {
+        assert!(plain_options.iter().any(|a| a == kept), "{kept} in {plain_options:?}");
+    }
+    assert_eq!(options, plain_options);
+}
+
+#[test]
 fn builds_gradle_projects_with_javac_and_only_what_changed() {
     let Some(f) = Fixture::gradle(&[
         (
