@@ -3236,21 +3236,30 @@ fn agent_worktree_globs() -> impl Iterator<Item = String> {
     AGENT_WORKTREE_DIRS.iter().map(|dir| format!("/{dir}"))
 }
 
-/// Tells the language servers of `batch`, generated sources in excluded build output included
-/// (`target/generated-sources/…`): a server that watches `**/*.java` picks up what a code
-/// generator wrote without a restart.
+/// Tells the language servers of `batch`, generated sources in excluded build output and
+/// git-ignored files included (`target/generated-sources/…`, `.svelte-kit/**`): a server
+/// that watches those globs picks up what a generator wrote without a restart.
 fn watched_files_changed(lsp: &ide_lsp::LspManager, batch: &ide_vfs::FsBatch) {
     lsp.java_build_files_changed(batch.created.iter().chain(&batch.removed));
     let generated = &batch.generated;
+    let ignored = &batch.ignored_changes;
+    let ignored = [&ignored.created[..], &ignored.modified, &ignored.removed];
     if generated.is_empty() {
-        lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
+        lsp.watched_files_changed_with_ignored(
+            &batch.created,
+            &batch.modified,
+            &batch.removed,
+            &batch.excluded_dirs,
+            ignored,
+        );
         return;
     }
-    lsp.watched_files_changed(
+    lsp.watched_files_changed_with_ignored(
         &[&batch.created[..], &generated.created].concat(),
         &[&batch.modified[..], &generated.modified].concat(),
         &[&batch.removed[..], &generated.removed].concat(),
         &batch.excluded_dirs,
+        ignored,
     );
 }
 

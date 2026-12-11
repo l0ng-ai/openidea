@@ -1,0 +1,11 @@
+id = "progress-bar"
+name = "Progress Bar Probe"
+version = "0.1.0"
+description = "Test fixture for [[contributes.progressBar]]: a status bar progress skin fed by the injected openidea.progress bridge, no code."
+engines.openidea = "^1.23"
+
+[[contributes.progressBar]]
+id = "probe"
+web = "web/index.html"
+width = 120
+height = 20

@@ -4206,6 +4206,18 @@ impl LspManager {
         self.watched_files_changed_for(None, created, modified, removed, excluded_dirs);
     }
 
+    /// As `watched_files_changed`, with ignored paths that require a matching registered watcher.
+    pub fn watched_files_changed_with_ignored(
+        &self,
+        created: &[PathBuf],
+        modified: &[PathBuf],
+        removed: &[PathBuf],
+        excluded_dirs: &[PathBuf],
+        ignored: [&[PathBuf]; 3],
+    ) {
+        self.dispatch_watched_files(None, created, modified, removed, excluded_dirs, ignored);
+    }
+
     /// [`Self::watched_files_changed`] for the servers in `only` (all when `None`).
     pub(crate) fn watched_files_changed_for(
         &self,
@@ -4215,8 +4227,25 @@ impl LspManager {
         removed: &[PathBuf],
         excluded_dirs: &[PathBuf],
     ) {
+        self.dispatch_watched_files(only, created, modified, removed, excluded_dirs, [&[]; 3]);
+    }
+
+    fn dispatch_watched_files(
+        &self,
+        only: Option<&HashSet<ide_core::ServerId>>,
+        created: &[PathBuf],
+        modified: &[PathBuf],
+        removed: &[PathBuf],
+        excluded_dirs: &[PathBuf],
+        [ignored_created, ignored_modified, ignored_removed]: [&[PathBuf]; 3],
+    ) {
         use file_watch::Change;
-        if !created.is_empty() || !removed.is_empty() || !excluded_dirs.is_empty() {
+        if !created.is_empty()
+            || !removed.is_empty()
+            || !excluded_dirs.is_empty()
+            || !ignored_created.is_empty()
+            || !ignored_removed.is_empty()
+        {
             self.configuration_cache.lock().invalidate_paths();
         }
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
@@ -4239,8 +4268,15 @@ impl LspManager {
             }
             open
         };
-        let canonical: HashMap<_, _> =
-            created.iter().chain(modified).filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c))).collect();
+        let canonical: HashMap<_, _> = created
+            .iter()
+            .chain(modified)
+            .chain(ignored_created)
+            .chain(ignored_modified)
+            .filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c)))
+            .collect();
+        // The tree also reports an ignored removal when it cannot tell whether a directory vanished.
+        let ignored_deletions: HashSet<_> = ignored_removed.iter().collect();
         for s in servers {
             if only.is_some_and(|only| !only.contains(&s.id)) {
                 continue;
@@ -4259,7 +4295,8 @@ impl LspManager {
             };
             let all = [(created, Change::Created), (modified, Change::Changed), (removed, Change::Deleted)]
                 .into_iter()
-                .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
+                .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)))
+                .filter(|(p, change)| *change != Change::Deleted || !ignored_deletions.contains(p));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
             let mut projects: Vec<PathBuf>;
@@ -4276,7 +4313,15 @@ impl LspManager {
                 })
                 .collect()
             } else {
+                let ignored = [
+                    (ignored_created, Change::Created),
+                    (ignored_modified, Change::Changed),
+                    (ignored_removed, Change::Deleted),
+                ]
+                .into_iter()
+                .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
                 all.chain(excluded_dirs.iter().map(|p| (p, Change::Created)))
+                    .chain(ignored)
                     .filter(|(p, change)| roots.iter().any(|root| watchers.wants(root, p, *change)) && send(p, *change))
                     .collect()
             };
