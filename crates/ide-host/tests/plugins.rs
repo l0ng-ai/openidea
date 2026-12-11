@@ -616,7 +616,7 @@ fn fs_read_reaches_only_the_granted_paths() {
     assert!(err.contains("not a file"), "{err}");
     let missing = shared.join("gone.txt");
     let err = f.run("misbehave", "fsread", Some(missing.to_str().unwrap())).unwrap_err();
-    assert!(err.contains("no such file"), "{err}");
+    assert!(err.starts_with("not found:"), "{err}");
     // A refusal is the plugin's to handle, like any other error it gets.
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.status, info.stats.crashes, info.stats.errors), (PluginStatus::Active, 0, 0), "{info:?}");
@@ -4264,6 +4264,25 @@ path = "templates/new.draw"
     f.host.set_enabled("web-demo", false).unwrap();
     assert!(file(&format!("{rev}/web/index.html")).is_err());
     assert!(f.host.web_page("web-demo", "draw").is_err());
+}
+
+#[test]
+fn a_progress_skin_is_projected_and_served_without_a_capability() {
+    let f = fixture(Limits::default());
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/progress-bar");
+    let info = f.install(&package);
+    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
+    assert!(info.capabilities.is_empty());
+    let items = f.host.ui_items("progressBar");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "probe");
+    let page = f.host.web_page("progress-bar", "probe").unwrap();
+    let path = page.path.strip_prefix("progress-bar/").unwrap();
+    let file = f.host.web_file("progress-bar", path).unwrap();
+    assert!(file.mime.starts_with("text/html"));
+    assert!(std::str::from_utf8(&file.bytes).unwrap().contains("openidea.progress"));
+    f.host.set_enabled("progress-bar", false).unwrap();
+    assert!(f.host.web_page("progress-bar", "probe").is_err());
 }
 
 #[test]

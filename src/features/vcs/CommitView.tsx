@@ -838,7 +838,7 @@ function ChangesPanel() {
     >
       <SplitPanel id="commit" defaultSize="62%" minSize="20%">
         <SplitGroup orientation="vertical" className={styles.split} storageKey="openidea.vcs.commitMessageSplit">
-          <SplitPanel id="changes" defaultSize="62%" minSize="20%">
+          <SplitPanel id="changes" defaultSize="62%" minSize="20%" className={styles.changesPanel}>
             <ChangesTree mode="commit" amended={amended} />
           </SplitPanel>
           <SplitHandle />
@@ -895,7 +895,7 @@ export function LocalChangesView() {
         preview ? `openidea.vcs.localChangesSplit.${anchor === "bottom" ? "horizontal" : "vertical"}` : undefined
       }
     >
-      <SplitPanel id="changes" defaultSize="50%" minSize="20%">
+      <SplitPanel id="changes" defaultSize="50%" minSize="20%" className={styles.changesPanel}>
         <ChangesTree mode="local" />
       </SplitPanel>
       {preview && (

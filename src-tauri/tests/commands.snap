@@ -442,6 +442,7 @@ http_history_get                             trusted            project_host bin
 http_requests                                trusted            desktop      bindings sync
 http_variable_definitions                    trusted            project_host bindings async
 index_file_extensions                        always             project_host bindings sync
+index_set_paused                             always             project_host bindings sync
 index_status                                 always             project_host bindings sync
 inspect_code                                 trusted            project_host bindings async
 ios_booted_simulators                        trusted            desktop      bindings async

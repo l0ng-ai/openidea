@@ -325,6 +325,30 @@
   background: var(--accent);
   opacity: 1;
 }
+.turnRailTick[data-edge="1"] .turnRailBar {
+  opacity: 0.2;
+}
+.turnRailTick[data-edge="2"] .turnRailBar {
+  opacity: 0.35;
+}
+.turnRailMore {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.turnRailMore:hover {
+  color: var(--fg-strong);
+}
+.turnRailMore:focus-visible {
+  outline: 1px solid var(--focus-ring);
+}
 .turnRailLabel {
   position: absolute;
   right: calc(100% + 6px);

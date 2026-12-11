@@ -1,0 +1,75 @@
+/**
+ * #7433: the scrollbars beside the Commit tree flickered without end (macOS, WKWebView). The
+ * split panel around the toolbar and the tree scrolled by itself: when WebKit laid its content out
+ * a few pixels taller than the panel, the panel grew a scrollbar, which narrowed the tree, which
+ * grew a horizontal scrollbar, and the two states alternated. That panel must never scroll; the
+ * tree does.
+ */
+import type { Page } from "@playwright/test";
+import { expect, stubDesktop, test } from "./fixtures";
+
+// Native scrollbars take layout space only when they are not hidden.
+test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
+
+const ROOT = "/dev/acme-api";
+const NAMES = [
+  "src/main/java/com/example/business/AccountSettlementInterfaceImplementation.java",
+  ...Array.from({ length: 8 }, (_, i) => `src/f${i}.ts`),
+];
+
+async function stubChanges(page: Page) {
+  await stubDesktop(page);
+  await page.evaluate(
+    async ({ root, names }) => {
+      const files = names.map((rel) => ({
+        path: `${root}/${rel}`,
+        relPath: rel,
+        staged: null,
+        unstaged: "modified",
+        renamedFrom: null,
+      }));
+      const h = window.__ipc.handlers;
+      h.vcs_roots = () => [{ root, operation: null, head: "main", headCommit: "1111111" }];
+      h.vcs_branch_info = () => ({
+        head: "main",
+        headCommit: "1111111",
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        operation: null,
+      });
+      h.vcs_status = () => files;
+      h.vcs_config_get = () => "configured";
+      const vcsModule = "/src/features/vcs/store.ts";
+      const { useVcs, refreshNow } = await import(/* @vite-ignore */ vcsModule);
+      useVcs.setState({ available: true, root, repo: root, branchesLoaded: false, stashesLoaded: false });
+      await refreshNow();
+    },
+    { root: ROOT, names: NAMES },
+  );
+}
+
+test("content taller than the changes panel never narrows the commit tree (#7433)", async ({ workbench: page }) => {
+  await stubChanges(page);
+  await page.keyboard.press("Meta+k");
+  const tree = page.getByRole("region", { name: "Commit", exact: true }).getByRole("tree", { name: "Changes" });
+  await expect(tree.getByRole("treeitem", { name: /AccountSettlement/ })).toBeVisible();
+
+  const result = await tree.evaluate((el) => {
+    const panel = el.closest<HTMLElement>("[data-panel]")!.firstElementChild as HTMLElement;
+    const width = el.clientWidth;
+    // What WebKit did: the panel's content a few pixels taller than the panel.
+    (panel.firstElementChild as HTMLElement).style.minHeight = `${panel.clientHeight + 3}px`;
+    return {
+      overflow: panel.scrollHeight - panel.clientHeight,
+      overflowY: getComputedStyle(panel).overflowY,
+      scrollbar: panel.offsetWidth - panel.clientWidth,
+      narrowed: width - el.clientWidth,
+    };
+  });
+
+  expect(result.overflow).toBeGreaterThan(0);
+  expect(result.overflowY).toBe("hidden");
+  expect(result.scrollbar).toBe(0);
+  expect(result.narrowed).toBe(0);
+});

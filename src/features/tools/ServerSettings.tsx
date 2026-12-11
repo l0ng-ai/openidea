@@ -297,7 +297,7 @@ function executableHint(tool: ToolInfo, pending: boolean): ReactNode {
       </>
     );
   }
-  return tool.installHint ?? <T>Not found on PATH.</T>;
+  return <T>{tool.installHint ?? "Not found on PATH."}</T>;
 }
 
 function ExecutableRow({ tool, pending }: { tool: ToolInfo; pending: boolean }) {
