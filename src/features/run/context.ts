@@ -425,9 +425,11 @@ export function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig 
       // Only the binary's own configuration in its own package: another one would run a different program.
       const own = (c: RunConfig) => {
         const cargoArgs = c.args.includes("--") ? c.args.slice(0, c.args.indexOf("--")) : c.args;
+        // The id counts only while the arguments name no target: an edited configuration keeps its id.
+        const targeted = cargoArgs.some((a) => /^--(?:bin|example)(?:=|$)/.test(a));
         return (
           cargoDirTarget(relPath, [configScope(c)])?.name === dir.name &&
-          (c.id === `cargo:run:${dir.name}` ||
+          ((c.id === `cargo:run:${dir.name}` && !targeted) ||
             cargoArgs.some((a, i) => a === `--bin=${dir.name}` || (a === dir.name && cargoArgs[i - 1] === "--bin")))
         );
       };

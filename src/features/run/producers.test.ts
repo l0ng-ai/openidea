@@ -660,6 +660,16 @@ describe("single-file producers (scratches)", () => {
     ];
     expect(with_(passing, "src/bin/tool/main.rs")).toBeNull();
     expect(mains(passing, "src/bin/tool/main.rs")).toEqual([]);
+    // An id left over on a configuration edited to run another target doesn't select the binary either.
+    const run = (...args: string[]) => [
+      cfg({ id: "cargo:run:tool", kind: "cargo", command: "cargo", args: ["run", ...args] }),
+    ];
+    for (const args of [["--bin", "other"], ["--bin=other"], ["--example", "demo"], ["--example=demo"]]) {
+      expect(with_(run(...args), "src/bin/tool/main.rs")).toBeNull();
+      expect(mains(run(...args), "src/bin/tool/main.rs")).toEqual([]);
+    }
+    expect(with_(run(), "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool");
+    expect(with_(run("--", "--bin", "other"), "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool");
     // A package without that binary doesn't take an outer package's binary of the same name.
     const outer = [
       cfg({ id: "cargo:run:tool", kind: "cargo", command: "cargo", args: ["run", "-p", "app", "--bin", "tool"] }),
