@@ -178,6 +178,10 @@ impl Stops {
         self.threads.last().map(|&(_, ticket)| ticket).max(self.all)
     }
 
+    fn thread_ticket(&self, thread: i64) -> Option<u64> {
+        self.threads.iter().find(|&&(id, _)| id == thread).map(|&(_, ticket)| ticket).max(self.all)
+    }
+
     /// Ends the stops taken by ticket `upto` of `thread`, or of every thread.
     /// Returns whether any stop was removed.
     fn release(&mut self, thread: Option<i64>, every: bool, upto: u64) -> bool {
@@ -266,16 +270,16 @@ impl Suspension {
         self.0.lock().ticket
     }
 
-    pub fn is_current(&self, ticket: u64) -> bool {
+    /// The suspension that owns this thread's stack and variable references.
+    pub fn thread_ticket(&self, thread: i64) -> Option<u64> {
         let stops = self.0.lock();
-        stops.ticket == ticket && stops.latest().is_some()
+        stops.thread_ticket(thread)
     }
 
     /// The ticket of a stop of `thread` (its own or every thread's) taken after ticket `after`.
     pub fn stopped_since(&self, thread: i64, after: u64) -> Option<u64> {
         let stops = self.0.lock();
-        let own = stops.threads.iter().find(|&&(id, _)| id == thread).map(|&(_, ticket)| ticket);
-        own.max(stops.all).filter(|&ticket| ticket > after)
+        stops.thread_ticket(thread).filter(|&ticket| ticket > after)
     }
 
     /// After a successful resume-like request for `thread`; `all`: every thread ran.
@@ -921,10 +925,6 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
             }
         }
         "continued" => {
-            if s.adapter == crate::adapter::JAVA_ANALYZER {
-                let stop = s.suspended.ticket();
-                s.java_evaluate_frames.lock().stopped(None, stop);
-            }
             let all = body.get("allThreadsContinued").and_then(Value::as_bool);
             // DAP: an event without the flag continues its thread alone. The UI keeps treating
             // it as all threads; the suspension, which holds only threads that stopped, need not.

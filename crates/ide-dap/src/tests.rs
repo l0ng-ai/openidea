@@ -123,6 +123,8 @@ struct Script {
     run_in_terminal: Option<Vec<String>>,
     /// Make Evaluate return array references so Java statement assignment can address them.
     java_assignment_values: bool,
+    /// Continue thread 1 while the request is in flight and wait for the test to release the reply.
+    java_resume_during_request: Option<(&'static str, Arc<tokio::sync::Notify>)>,
     /// Send a `startDebugging` reverse request (child session) when a non-child `launch` arrives.
     start_debugging: bool,
     /// The child's `startDebugging` arguments instead of a js-debug style `launch`.
@@ -225,6 +227,7 @@ impl Default for Script {
         Self {
             run_in_terminal: None,
             java_assignment_values: false,
+            java_resume_during_request: None,
             unbound_breakpoints: false,
             start_debugging: false,
             child_request: None,
@@ -313,6 +316,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
     let mut thread_requests = 0;
     let mut unity = false;
     let mut breakpoints_left = script.breakpoints_after_continue;
+    let mut java_resumed = false;
     macro_rules! send {
         ($v:expr) => {{
             let mut v: Value = $v;
@@ -331,6 +335,16 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
         log.lock().push(msg.clone());
         if msg["type"] == "response" {
             continue;
+        }
+        if !java_resumed
+            && let Some((request, release)) = &script.java_resume_during_request
+            && msg["command"] == *request
+        {
+            java_resumed = true;
+            send!(
+                json!({"type": "event", "event": "continued", "body": {"threadId": 1, "allThreadsContinued": false}})
+            );
+            release.notified().await;
         }
         if script.hang_up_after_stop && stopped {
             break;
@@ -518,9 +532,16 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     send!(event);
                 }
                 send!(json!({"type": "event", "event": "output", "body": {"category": "stdout", "output": "hello\n"}}));
+                let two_threads =
+                    script.java_resume_during_request.as_ref().is_some_and(|(command, _)| *command == "variables");
                 send!(
-                    json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": true}})
+                    json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": !two_threads}})
                 );
+                if two_threads {
+                    send!(
+                        json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 2, "allThreadsStopped": false}})
+                    );
+                }
                 stopped = true;
                 if script.invalidated_after_stop {
                     send!(
@@ -2164,6 +2185,50 @@ async fn java_repl_executes_assignment_statements_through_set_variable() {
     let result =
         h.manager.evaluate_in(id, Some(10), "{ service.refresh(); }".into(), Some("repl".into())).await.unwrap();
     assert_eq!(result.evaluate_name, None);
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn java_repl_aborts_before_index_evaluation_when_the_receiver_outlives_the_stop() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = harness(Script {
+        java_assignment_values: true,
+        java_resume_during_request: Some(("evaluate", release.clone())),
+        ..Script::default()
+    });
+    let id = h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { thread_id: 1, .. })).await;
+    h.manager.stack_trace(id, 1).await.unwrap();
+
+    let mgr = h.manager.clone();
+    let pending =
+        tokio::spawn(async move { mgr.evaluate(id, Some(10), "args[nextIndex()] = replacement()".into()).await });
+    h.wait_event(|e| matches!(e, DebugEvent::Continued { thread_id: 1, .. })).await;
+    release.notify_one();
+    let result = pending.await.unwrap();
+    assert!(result.unwrap_err().message.contains("evaluation frame"));
+    let evals = requests(&h, "evaluate");
+    assert_eq!(evals.len(), 1);
+    assert_eq!(evals[0]["expression"], "args");
+    assert!(requests(&h, "setVariable").is_empty());
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn java_repl_does_not_write_a_resumed_locals_frame_while_another_thread_is_paused() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = harness(Script { java_resume_during_request: Some(("variables", release.clone())), ..Script::default() });
+    let id = h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { thread_id: 2, .. })).await;
+    h.manager.stack_trace(id, 1).await.unwrap();
+
+    let mgr = h.manager.clone();
+    let pending = tokio::spawn(async move { mgr.evaluate(id, Some(10), "x = 4;".into()).await });
+    h.wait_event(|e| matches!(e, DebugEvent::Continued { thread_id: 1, .. })).await;
+    assert_eq!(h.manager.session(id).unwrap().suspended.stopped_thread(), Some(2));
+    release.notify_one();
+    assert!(pending.await.unwrap().unwrap_err().message.contains("evaluation frame"));
+    assert!(requests(&h, "setVariable").is_empty());
     h.manager.stop(id).await.unwrap();
 }
 

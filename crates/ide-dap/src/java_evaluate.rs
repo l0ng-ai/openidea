@@ -1,29 +1,68 @@
 //! Expression statements for java-analyzer, whose evaluator deliberately rejects assignments.
 
+use crate::session::Session;
+use ide_core::{IdeError, IdeResult};
+use std::collections::HashMap;
 use tree_sitter::{Node, Parser};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    thread: i64,
+    stop: u64,
+    top: bool,
+}
+
+pub(crate) fn stale_frame() -> IdeError {
+    IdeError::unavailable("The program is no longer paused at the evaluation frame")
+}
+
+impl Frame {
+    pub(crate) fn check(self, session: &Session, require_top: bool) -> IdeResult<()> {
+        if session.suspended.thread_ticket(self.thread) != Some(self.stop) {
+            return Err(stale_frame());
+        }
+        // The adapter evaluates field and array RHS expressions in its last stopped thread's
+        // top frame, regardless of the frame that supplied the receiver.
+        if require_top
+            && (session.suspended.ticket() != self.stop || !session.java_evaluate_frames.lock().is_evaluator_top(self))
+        {
+            return Err(IdeError::unavailable(
+                "java-analyzer can assign fields and array elements only in the stopped thread's top frame",
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Frames {
-    thread: Option<i64>,
-    stop: u64,
-    top: Option<i64>,
+    latest_stop: Option<(i64, u64)>,
+    by_id: HashMap<i64, Frame>,
 }
 
 impl Frames {
     pub(crate) fn stopped(&mut self, thread: Option<i64>, stop: u64) {
-        self.thread = thread;
-        self.stop = stop;
-        self.top = None;
+        self.latest_stop = thread.map(|id| (id, stop));
     }
 
-    pub(crate) fn stack(&mut self, thread: i64, stop: u64, top: Option<i64>) {
-        if self.stop == stop && self.thread == Some(thread) {
-            self.top = top;
+    pub(crate) fn stack(&mut self, session: &Session, thread: i64, stop: u64, ids: impl Iterator<Item = i64>) {
+        if session.suspended.thread_ticket(thread) != Some(stop) {
+            return;
+        }
+        self.by_id.retain(|_, frame| {
+            frame.thread != thread && session.suspended.thread_ticket(frame.thread) == Some(frame.stop)
+        });
+        for (index, id) in ids.enumerate() {
+            self.by_id.insert(id, Frame { thread, stop, top: index == 0 });
         }
     }
 
-    pub(crate) fn is_top(&self, frame: i64, stop: u64) -> bool {
-        self.stop == stop && self.top == Some(frame)
+    pub(crate) fn get(&self, id: i64) -> Option<Frame> {
+        self.by_id.get(&id).copied()
+    }
+
+    fn is_evaluator_top(&self, frame: Frame) -> bool {
+        frame.top && self.latest_stop == Some((frame.thread, frame.stop))
     }
 }
 
@@ -177,15 +216,12 @@ mod tests {
     fn field_assignment_context_is_only_the_last_stopped_threads_top_frame() {
         let mut frames = Frames::default();
         frames.stopped(Some(1), 1);
-        frames.stack(1, 1, Some(10));
-        frames.stack(2, 1, Some(20));
-        assert!(frames.is_top(10, 1));
-        assert!(!frames.is_top(20, 1));
+        let primary = Frame { thread: 1, stop: 1, top: true };
+        assert!(frames.is_evaluator_top(primary));
+        assert!(!frames.is_evaluator_top(Frame { top: false, ..primary }));
+        assert!(!frames.is_evaluator_top(Frame { thread: 2, ..primary }));
         frames.stopped(Some(1), 2);
-        frames.stack(1, 2, Some(11));
-        frames.stack(1, 1, Some(10));
-        assert!(frames.is_top(11, 2));
-        assert!(!frames.is_top(10, 2));
-        assert!(!frames.is_top(11, 1));
+        assert!(frames.is_evaluator_top(Frame { stop: 2, ..primary }));
+        assert!(!frames.is_evaluator_top(primary));
     }
 }

@@ -2080,7 +2080,8 @@ impl DebugManager {
         const MAX_FRAMES: u64 = 400;
         let session = self.session(s)?;
         session.check_thread(thread_id)?;
-        let stop = session.suspended.ticket();
+        let java_stop =
+            (session.adapter == adapter::JAVA_ANALYZER).then(|| session.suspended.thread_ticket(thread_id)).flatten();
         let request = |start: u64, levels: u64| {
             session.conn.request_timeout(
                 "stackTrace",
@@ -2123,8 +2124,8 @@ impl DebugManager {
             frame
         };
         let mut frames: Vec<StackFrame> = raw.iter().map(frame).collect();
-        if session.adapter == adapter::JAVA_ANALYZER {
-            session.java_evaluate_frames.lock().stack(thread_id, stop, frames.first().map(|f| f.id));
+        if let Some(stop) = java_stop {
+            session.java_evaluate_frames.lock().stack(&session, thread_id, stop, frames.iter().map(|f| f.id));
         }
         if session.adapter == dotnet_symbols::ADAPTER {
             // Reads PDBs from disk the first time a module shows up.
@@ -2195,23 +2196,24 @@ impl DebugManager {
             && session.supports("supportsSetVariable")
             && let Some(frame) = frame_id
         {
-            let stop = session.suspended.ticket();
+            let origin = session.java_evaluate_frames.lock().get(frame);
             let input = expression.clone();
             let statements = tokio::task::spawn_blocking(move || java_evaluate::statements(&input))
                 .await
                 .map_err(|e| IdeError::internal(e.to_string()))?;
             if let Some(statements) = statements {
+                let origin = origin.ok_or_else(java_evaluate::stale_frame)?;
                 let mut result = None;
                 for statement in statements {
-                    let evaluated = if !session.suspended.is_current(stop) {
-                        Err(IdeError::unavailable("The program is no longer paused at the evaluation frame"))
+                    let evaluated = if let Err(error) = origin.check(&session, false) {
+                        Err(error)
                     } else {
                         match statement {
                             java_evaluate::Statement::Evaluate(expr) => {
                                 evaluate_request(&session, Some(frame), &expr, "repl").await
                             }
                             java_evaluate::Statement::Assign { expression, target, value } => {
-                                self.java_assign(&session, frame, stop, &expression, target, &value).await
+                                self.java_assign(&session, frame, origin, &expression, target, &value).await
                             }
                         }
                     };
@@ -2239,27 +2241,12 @@ impl DebugManager {
         &self,
         session: &Arc<Session>,
         frame_id: i64,
-        stop: u64,
+        origin: java_evaluate::Frame,
         expression: &str,
         target: java_evaluate::Target,
         value: &str,
     ) -> IdeResult<Variable> {
         use java_evaluate::Target;
-
-        // The adapter evaluates field and array RHS expressions in its last stopped thread's
-        // top frame. Check before evaluating a receiver or index, which can call target methods.
-        let require_top_frame = || {
-            if session.java_evaluate_frames.lock().is_top(frame_id, stop) {
-                Ok(())
-            } else {
-                Err(IdeError::unavailable(
-                    "java-analyzer can assign fields and array elements only in the stopped thread's top frame",
-                ))
-            }
-        };
-        if !matches!(&target, Target::Local(_)) {
-            require_top_frame()?;
-        }
 
         let (container, name, frame_local) = match target {
             Target::Local(name) => {
@@ -2268,6 +2255,7 @@ impl DebugManager {
                 // java-analyzer returns locals first, then static fields. Only the locals
                 // reference carries its frame into setVariable's RHS evaluator.
                 for (index, scope) in self.scopes(session.id, frame_id).await?.into_iter().enumerate() {
+                    origin.check(session, false)?;
                     let variables = self.variables(session.id, scope.variables_reference).await?;
                     if variables.iter().any(|v| v.name == name) {
                         reference = Some((scope.variables_reference, index == 0));
@@ -2275,6 +2263,7 @@ impl DebugManager {
                     }
                     this = this.or_else(|| variables.iter().find(|v| v.name == "this").map(|v| v.variables_reference));
                 }
+                origin.check(session, false)?;
                 if reference.is_none()
                     && let Some(this) = this
                     && self.variables(session.id, this).await?.iter().any(|v| v.name == name)
@@ -2287,6 +2276,7 @@ impl DebugManager {
                 (reference, name, local)
             }
             Target::Field { container, name } => {
+                origin.check(session, true)?;
                 let variable = evaluate_request(session, Some(frame_id), &container, "repl").await?;
                 if variable.variables_reference == 0 {
                     return Err(IdeError::unavailable(format!("`{container}` is not a writable object")));
@@ -2294,6 +2284,7 @@ impl DebugManager {
                 (variable.variables_reference, name, false)
             }
             Target::Element { container, index } => {
+                origin.check(session, true)?;
                 let variable = evaluate_request(session, Some(frame_id), &container, "repl").await?;
                 if variable.variables_reference == 0 {
                     return Err(IdeError::unavailable(format!("`{container}` is not a writable array")));
@@ -2301,17 +2292,13 @@ impl DebugManager {
                 let index = if index.parse::<usize>().is_ok() {
                     index
                 } else {
+                    origin.check(session, true)?;
                     evaluate_request(session, Some(frame_id), &index, "repl").await?.value
                 };
                 (variable.variables_reference, index, false)
             }
         };
-        if !session.suspended.is_current(stop) {
-            return Err(IdeError::unavailable("The program is no longer paused at the evaluation frame"));
-        }
-        if !frame_local {
-            require_top_frame()?;
-        }
+        origin.check(session, !frame_local)?;
         let mut result = self.set_variable(session.id, container, name, None, Some(frame_id), value.to_owned()).await?;
         result.name = expression.to_owned();
         result.evaluate_name = None;
