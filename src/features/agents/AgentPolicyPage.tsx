@@ -7,9 +7,9 @@
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
-import { commands, isTauri } from "@/platform/ipc";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { validateAgentSecurity } from "@/platform/workflowSettings";
+import { DEFAULT_WORKFLOW, validateAgentSecurity } from "@/platform/workflowSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select } from "@/features/settings/components/Form";
 import { Icon, T, type SelectOption } from "@/ui";
 import { useSettingsForm } from "@/workbench/contributions";
@@ -22,6 +22,14 @@ function DefaultAgentRow({ form }: { form: ReturnType<typeof useSettingsForm> })
   const providers = useAgents((s) => s.providers);
   const value = form.useValue("agents.defaultAgent");
   const pinned = typeof value === "string" ? value : "";
+  // The separate Settings window never activates the Agents feature, so its store stays
+  // empty: this row discovers the installed providers itself (a real empty list stays empty).
+  useEffect(() => {
+    if (providers.length > 0 || !isTauri()) return;
+    void call(commands.agentProviders())
+      .then((found) => useAgents.setState((s) => (s.providers.length > 0 ? s : { providers: found })))
+      .catch(() => undefined);
+  }, [providers.length]);
   const options: ReadonlyArray<SelectOption<string>> = [
     { value: "", label: "Last used" },
     ...providers.filter((p) => p.installed).map((p) => ({ value: p.id, label: p.name })),
@@ -151,30 +159,51 @@ export function AgentPolicyPage() {
 }
 
 /**
- * This project's blocked commands: the project layer's own list, not the merged one (a
+ * This project's blocked commands: the project layer's own entries, not the merged one (a
  * project only ever adds to the user's rules, and its file can't hold the rest of the page).
+ * The staged form value drives the list, so pending edits survive the keyed page host's
+ * remounts and Reset lands here too; disk is only read once, and a failed read keeps the
+ * editor unavailable instead of turning an unknown list into an editable empty one.
  */
 function ProjectBlockedCommands({ form }: { form: ReturnType<typeof useSettingsForm> }) {
-  const [blocked, setBlocked] = useState<string[] | null>(null);
   const canReadLayers = isTauri();
+  const staged = form.useValue("agentSecurity.blockedCommands");
+  const [disk, setDisk] = useState<string[] | null | "error">(null);
   useEffect(() => {
     let live = true;
-    Promise.all([commands.settingsGetLayer("project"), commands.settingsGetLayer("global")])
-      .then(([project, global]) => {
+    // The project layer folds in the built-in defaults; subtracting only those leaves the
+    // project's own stored entries (duplicates the user also blocks stay project-owned —
+    // removing the user's block later must not uncover this project).
+    commands
+      .settingsGetLayer("project")
+      .then((project) => {
         if (!live) return;
-        // Both layers carry the built-in defaults; a pattern blocked at user level too
-        // stays hidden here — dropping the project duplicate is harmless, the user block remains.
-        const globalBlocked = new Set(validateAgentSecurity(global.agentSecurity).blockedCommands);
-        setBlocked(validateAgentSecurity(project.agentSecurity).blockedCommands.filter((p) => !globalBlocked.has(p)));
+        const builtin = new Set(DEFAULT_WORKFLOW.agentSecurity.blockedCommands);
+        const stored = validateAgentSecurity(project.agentSecurity).blockedCommands;
+        setDisk(stored.filter((p) => !builtin.has(p)));
       })
       .catch(() => {
-        if (live) setBlocked([]);
+        if (live) setDisk("error");
       });
     return () => {
       live = false;
     };
   }, []);
   if (!canReadLayers) return null;
+  if (disk === "error") {
+    return (
+      <FormGroup className={styles.alignedForm}>
+        <Section title="Blocked Commands" stackFields>
+          <div className={styles.notice} role="alert">
+            <Icon name="warning" size={14} />
+            <T>Could not read this project's blocked commands. Editing stays off until it loads.</T>
+          </div>
+        </Section>
+      </FormGroup>
+    );
+  }
+  // The staged value wins: pending edits and Reset flow through the form, disk only seeds it.
+  const blocked = staged == null ? disk : validateAgentSecurity({ blockedCommands: staged }).blockedCommands;
   if (blocked == null) return null;
   return (
     <FormGroup className={styles.alignedForm}>
@@ -200,7 +229,6 @@ function ProjectBlockedCommands({ form }: { form: ReturnType<typeof useSettingsF
               fullWidth
               value={blocked}
               onChange={(blockedCommands) => {
-                setBlocked(blockedCommands);
                 form.set("agentSecurity.blockedCommands", blockedCommands);
               }}
               placeholder="rm -rf *"

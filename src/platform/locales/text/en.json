@@ -6004,6 +6004,7 @@
   "Applies to projects where you have not moved the panel yourself.": "Applies to projects where you have not moved the panel yourself.",
   "This Project": "This Project",
   "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.": "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.",
+  "Could not read this project's blocked commands. Editing stays off until it loads.": "Could not read this project's blocked commands. Editing stays off until it loads.",
   "Always rejected here, even when allowed. Supports * and ? wildcards.": "Always rejected here, even when allowed. Supports * and ? wildcards.",
   "Default agent": "Default agent",
   "Last used": "Last used",
