@@ -12116,35 +12116,39 @@ async fn linked_maven_projects_side_by_side_share_one_java_analyzer() {
     }
 }
 
+/// Two workspace projects with a `Main.java`; those in `poms` have a `pom.xml`, the others a `build.xml`.
+fn java_projects(dirs: &[PathBuf], poms: usize) -> Vec<PathBuf> {
+    let mut files = vec![];
+    for (i, dir) in dirs.iter().enumerate() {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let marker = if i < poms { "pom.xml" } else { "build.xml" };
+        std::fs::write(dir.join(marker), "<project/>").unwrap();
+        let file = dir.join("src/Main.java");
+        std::fs::write(&file, "class Main {}").unwrap();
+        files.push(file);
+    }
+    files
+}
+
+fn folder_uris(init: &Value) -> Vec<Value> {
+    init["workspaceFolders"].as_array().unwrap().iter().map(|f| f["uri"].clone()).collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn workspace_members_with_maven_projects_share_one_java_analyzer() {
     // #8224: a workspace window whose members are Maven projects, here outside the window's
     // folder. Each member would otherwise get its own server, and classes from another member
     // would resolve to library copies instead of workspace sources.
-    for (members_with_pom, shared) in [(2, true), (1, false), (0, false)] {
+    for (poms, shared) in [(2, true), (1, false), (0, false)] {
         let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
-            cfg.root_markers = vec!["pom.xml".into()];
+            cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
         });
         let outside = tempfile::tempdir().unwrap();
         let outside = dunce::canonicalize(outside.path()).unwrap();
-        let mut members = vec![];
-        let mut files = vec![];
-        for (i, name) in ["framework", "app"].into_iter().enumerate() {
-            let dir = outside.join(name);
-            std::fs::create_dir_all(dir.join("src")).unwrap();
-            if i < members_with_pom {
-                std::fs::write(dir.join("pom.xml"), "<project/>").unwrap();
-            } else {
-                std::fs::write(dir.join("build.xml"), "<project/>").unwrap();
-            }
-            let file = dir.join("src/Main.java");
-            std::fs::write(&file, "class Main {}").unwrap();
-            members.push(dir);
-            files.push(file);
-        }
+        let members = vec![outside.join("app"), outside.join("framework")];
+        let files = java_projects(&members, poms);
         h.mgr.set_content_roots(members.clone());
-        let with_pom: Vec<_> = members.iter().filter(|m| m.join("pom.xml").is_file()).cloned().collect();
-        h.mgr.set_java_workspace_members(with_pom);
+        h.mgr.set_java_workspace_projects(members.clone());
         for file in &files {
             h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
         }
@@ -12154,11 +12158,7 @@ async fn workspace_members_with_maven_projects_share_one_java_analyzer() {
         let inits = state.requested("initialize");
         if shared {
             assert_eq!(inits[0]["rootUri"], json!(uri_of(&h.root)));
-            let folders: Vec<_> =
-                inits[0]["workspaceFolders"].as_array().unwrap().iter().map(|f| f["uri"].clone()).collect();
-            let mut expected: Vec<_> = members.iter().map(|m| json!(uri_of(m))).collect();
-            expected.sort_by_key(|uri| uri.to_string());
-            assert_eq!(folders, expected);
+            assert_eq!(folder_uris(&inits[0]), members.iter().map(|m| json!(uri_of(m))).collect::<Vec<_>>());
         } else {
             let roots: Vec<_> = inits.iter().map(|init| init["rootUri"].clone()).collect();
             assert!(!roots.contains(&json!(uri_of(&h.root))), "{roots:?}");
@@ -12166,4 +12166,75 @@ async fn workspace_members_with_maven_projects_share_one_java_analyzer() {
         assert_eq!(h.mgr.servers().len(), expected);
         h.mgr.shutdown_all().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attached_workspace_shares_one_java_analyzer_with_the_opened_project() {
+    // The opened project is the first member, another project is attached beside it.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let outside = tempfile::tempdir().unwrap();
+    let other = dunce::canonicalize(outside.path()).unwrap().join("lib");
+    let root = dunce::canonicalize(&h.root).unwrap();
+    let files = java_projects(&[root.clone(), other.clone()], 2);
+    h.mgr.set_content_roots(vec![other.clone()]);
+    h.mgr.set_java_workspace_projects(vec![root.clone(), other.clone()]);
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let inits = state.requested("initialize");
+    assert_eq!(inits.len(), 1);
+    assert_eq!(inits[0]["rootUri"], json!(uri_of(&h.root)));
+    let mut expected = vec![json!(uri_of(&root)), json!(uri_of(&other))];
+    expected.sort_by_key(|uri| uri.to_string());
+    assert_eq!(folder_uris(&inits[0]), expected);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_gaining_a_pom_moves_open_files_to_the_shared_java_analyzer() {
+    // The running servers get their workspace folders only at start: a member that becomes a
+    // Maven project restarts them, and the open files reattach to the shared one.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
+    });
+    let outside = tempfile::tempdir().unwrap();
+    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let members = vec![outside.join("app"), outside.join("framework")];
+    let files = java_projects(&members, 1);
+    h.mgr.set_content_roots(members.clone());
+    h.mgr.set_java_workspace_projects(members.clone());
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 2).await;
+
+    // A change elsewhere keeps the servers.
+    h.mgr.java_build_files_changed(&[outside.join("framework/src/Main.java")]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(h.mgr.servers().len(), 2);
+
+    let pom = outside.join("framework/pom.xml");
+    std::fs::write(&pom, "<project/>").unwrap();
+    h.mgr.java_build_files_changed(std::slice::from_ref(&pom));
+    eventually(|| state.requested("initialize").len() == 3).await;
+    eventually(|| h.mgr.servers().len() == 1).await;
+    let init = state.requested("initialize").pop().unwrap();
+    assert_eq!(init["rootUri"], json!(uri_of(&h.root)));
+    assert_eq!(folder_uris(&init), members.iter().map(|m| json!(uri_of(m))).collect::<Vec<_>>());
+    // Each open file is opened again, on the shared server.
+    for file in &files {
+        eventually(|| notified_for(&state, file, "textDocument/didOpen") == 2).await;
+    }
+
+    // Removing it splits them again.
+    std::fs::remove_file(&pom).unwrap();
+    h.mgr.java_build_files_changed(&[pom]);
+    eventually(|| h.mgr.servers().len() == 2).await;
+    h.mgr.shutdown_all().await;
 }

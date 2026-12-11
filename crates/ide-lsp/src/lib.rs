@@ -342,8 +342,11 @@ pub struct LspManager {
     /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
     /// root, so navigation between them reaches workspace sources, not library copies.
     linked_build_roots: RwLock<Vec<PathBuf>>,
-    /// Members of a workspace window that hold a Maven project (canonical). Two or more share
-    /// one java-analyzer at the window's root, which imports each of them as a workspace folder.
+    /// The projects of a workspace window (canonical), as a container or attached to the opened one.
+    java_workspace_projects: RwLock<Vec<PathBuf>>,
+    /// Those of [`Self::java_workspace_projects`] with a `pom.xml` at their top, when there are two
+    /// or more: they share one java-analyzer at the window's root, which imports each of them as a
+    /// workspace folder. Empty otherwise.
     java_workspace_members: RwLock<Vec<PathBuf>>,
     languages: Arc<LanguageRegistry>,
     sink: SharedSink,
@@ -667,6 +670,7 @@ impl LspManager {
             content_roots: RwLock::new(Vec::new()),
             jdtls_import_roots: RwLock::new(Vec::new()),
             linked_build_roots: RwLock::new(Vec::new()),
+            java_workspace_projects: RwLock::new(Vec::new()),
             java_workspace_members: RwLock::new(Vec::new()),
             languages,
             sink: {
@@ -768,11 +772,37 @@ impl LspManager {
         }
     }
 
-    /// The workspace window's members holding a Maven project ([`Self::java_workspace_members`]).
-    pub fn set_java_workspace_members(&self, members: Vec<PathBuf>) {
-        let mut members: Vec<PathBuf> = members.into_iter().map(|m| dunce::canonicalize(&m).unwrap_or(m)).collect();
-        members.sort();
-        members.dedup();
+    /// The projects of the workspace window ([`Self::java_workspace_projects`]). A project whose
+    /// folder can't be resolved isn't shared: files are matched by their resolved folder.
+    pub fn set_java_workspace_projects(&self, projects: Vec<PathBuf>) {
+        let mut projects: Vec<PathBuf> = projects.iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
+        projects.sort();
+        projects.dedup();
+        *self.java_workspace_projects.write() = projects;
+        self.recheck_java_workspace_members();
+    }
+
+    /// Files created or removed: a workspace project's `pom.xml` may have appeared or gone.
+    pub fn java_build_files_changed<'a>(&self, paths: impl IntoIterator<Item = &'a PathBuf>) {
+        let relevant = {
+            let projects = self.java_workspace_projects.read();
+            !projects.is_empty()
+                && paths.into_iter().any(|p| {
+                    p.file_name().is_some_and(|n| n == "pom.xml")
+                        && p.parent().and_then(|d| dunce::canonicalize(d).ok()).is_some_and(|d| projects.contains(&d))
+                })
+        };
+        if relevant {
+            self.recheck_java_workspace_members();
+        }
+    }
+
+    /// Updates [`Self::java_workspace_members`]. java-analyzer gets its workspace folders only when
+    /// it starts, so a changed set restarts it: open files attach to the servers the new set picks.
+    fn recheck_java_workspace_members(&self) {
+        let members: Vec<PathBuf> =
+            self.java_workspace_projects.read().iter().filter(|p| p.join("pom.xml").is_file()).cloned().collect();
+        let members = if members.len() >= 2 { members } else { Vec::new() };
         let changed = {
             let mut current = self.java_workspace_members.write();
             let changed = *current != members;
@@ -780,7 +810,33 @@ impl LspManager {
             changed
         };
         if changed && let Some(me) = self.me.upgrade() {
-            me.reconfigure_soon();
+            self.runtime.spawn(async move { me.restart_java_analyzer().await });
+        }
+    }
+
+    /// Stops every java-analyzer and attaches the open files to the servers they get now.
+    async fn restart_java_analyzer(&self) {
+        let retired = {
+            let _gate = self.injections.gate.lock();
+            let mut servers = self.servers.lock();
+            let retired: Vec<_> = servers.iter().filter(|s| s.name == "java-analyzer").cloned().collect();
+            servers.retain(|s| s.name != "java-analyzer");
+            for doc in self.docs.lock().values_mut() {
+                doc.servers.retain(|a| a.server.name != "java-analyzer");
+            }
+            retired
+        };
+        if retired.is_empty() {
+            return;
+        }
+        for server in &retired {
+            self.stop_instance(server, true).await;
+        }
+        self.forget(&retired);
+        self.attach_fallbacks();
+        let pending: Vec<_> = self.servers.lock().iter().filter(|s| s.name == "java-analyzer").cloned().collect();
+        for server in pending {
+            self.ensure_started(&server);
         }
     }
 
@@ -794,13 +850,13 @@ impl LspManager {
         if cfg.name != "java-analyzer" {
             return None;
         }
-        let marked = dunce::canonicalize(marked).unwrap_or_else(|_| marked.to_path_buf());
+        let marked = dunce::canonicalize(marked).ok()?;
         let linked = self.linked_build_roots.read();
         if linked.len() >= 2 && linked.contains(&marked) {
             return Some(project.to_path_buf());
         }
         let members = self.java_workspace_members.read();
-        (members.len() >= 2 && members.iter().any(|m| marked.starts_with(m))).then(|| self.project_root.clone())
+        members.iter().any(|m| marked.starts_with(m)).then(|| self.project_root.clone())
     }
 
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {
@@ -862,9 +918,11 @@ impl LspManager {
                 return self.project_and_import_roots();
             }
         }
+        // The members only: a container window's own folder holds no sources, and an attached
+        // workspace's opened project is one of the members.
         if server.name == "java-analyzer" && server.root == self.project_root {
             let members = self.java_workspace_members.read();
-            if members.len() >= 2 {
+            if !members.is_empty() {
                 return members.clone();
             }
         }
