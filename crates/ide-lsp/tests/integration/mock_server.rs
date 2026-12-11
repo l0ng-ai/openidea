@@ -6530,8 +6530,8 @@ async fn archive_class_opening_asks_the_module_jdtls_below_a_root_without_a_buil
     let archive = || Some((PathBuf::from("/m2/lib.jar"), "p/Outer.class".to_owned()));
     let path = Path::new("/m2/lib.jar!/p/Outer.class");
     let unused_name = || async { panic!("archive entries do not need the internal class name") };
-    // The module's jdtls knows the jar; only the root's does (the jar of another module); or the
-    // module knows only another jar's class of that name, which doesn't count.
+    // The module's jdtls knows the jar; it doesn't (its first answer is empty), so the root's starts;
+    // or the module knows only another jar's class of that name, which doesn't count.
     for case in ["module", "root", "other jar"] {
         let mut caps = incremental_caps();
         caps["workspaceSymbolProvider"] = json!(true);
@@ -6572,7 +6572,7 @@ async fn archive_class_opening_asks_the_module_jdtls_below_a_root_without_a_buil
             assert!(opened.unwrap_err().message.contains("could not resolve"), "{case}");
         } else {
             assert_eq!(opened.unwrap(), jdt, "{case}");
-            // Its attached source is looked up on the jdtls that served the class.
+            // The opened class reads its text.
             let doc = h.mgr.virtual_document(jdt).await.unwrap();
             assert_eq!(doc.text, "package p;\n\nclass Outer {}\n", "{case}");
         }
@@ -6631,6 +6631,8 @@ async fn jdt_class_commands_go_to_the_jdtls_that_served_the_class() {
     // The root's own jdtls starts for a source at the root.
     h.open("Root.java", "class Root {}\n");
     eventually(|| h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Ready).count() == 2).await;
+    // The root's jdtls naming the shown class in a symbol answer doesn't take it over.
+    h.mgr.workspace_symbols("p.Outer", CancellationToken::new()).await.unwrap();
     h.mgr.reload_virtual(jdt, "gbk").await.unwrap();
     // Attach Sources.
     let tmp = tempfile::tempdir().unwrap();
@@ -6645,14 +6647,16 @@ async fn jdt_class_commands_go_to_the_jdtls_that_served_the_class() {
     let updates = commands.iter().filter(|(_, c)| c == "java.project.updateSourceAttachment").count();
     assert!(updates >= 2, "{commands:?}");
     assert!(commands.iter().all(|(launch, _)| *launch == 1), "{commands:?}");
-    // Once that instance stopped, it starts again rather than another one being asked.
+    // Once that instance stopped, the running root's jdtls answers, as on `main`, rather than that one
+    // being started again.
     let module =
         || h.mgr.servers().into_iter().find(|s| s.name == "jdtls" && s.root.as_ref() == h.root.join("app")).unwrap().id;
     h.mgr.stop(module()).await.unwrap();
     let before = s.commands_by_launch.lock().len();
     h.mgr.reload_virtual(jdt, "utf-8").await.unwrap();
     let reload = s.commands_by_launch.lock()[before..].to_vec();
-    assert!(!reload.is_empty() && reload.iter().all(|(launch, _)| *launch == 3), "{reload:?}");
+    assert!(!reload.is_empty() && reload.iter().all(|(launch, _)| *launch == 2), "{reload:?}");
+    assert_eq!(s.launches.load(Ordering::SeqCst), 2);
     // Stopped again and read meanwhile, the text comes from the root's jdtls, which is also asked
     // about the attachment, and then answers its commands: the stopped one stays down.
     h.mgr.stop(module()).await.unwrap();
@@ -6662,7 +6666,140 @@ async fn jdt_class_commands_go_to_the_jdtls_that_served_the_class() {
     h.mgr.reload_virtual(jdt, "gbk").await.unwrap();
     let read = s.commands_by_launch.lock()[before..].to_vec();
     assert!(!read.is_empty() && read.iter().all(|(launch, _)| *launch == 2), "{read:?}");
-    assert_eq!(s.launches.load(Ordering::SeqCst), 3);
+    assert_eq!(s.launches.load(Ordering::SeqCst), 2);
+}
+
+const SERVED_JDT: &str = "jdt://contents/lib.jar/p/Outer.java?=demo/%5C/m2%5C/lib.jar%3Cp%28Outer.class";
+
+/// A module's jdtls served `SERVED_JDT`'s text, and the root's own jdtls runs as well; with the
+/// module's instance.
+async fn jdt_class_served_by_a_module() -> (Harness, Arc<MockState>, ServerId) {
+    let mut caps = incremental_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", caps)],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("app/src")).unwrap();
+    std::fs::write(h.root.join("app/mock.toml"), "").unwrap();
+    h.open("app/src/App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let sources = h.root.join("lib-sources.jar");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&sources).unwrap());
+    zip.start_file("p/Outer.java", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut zip, b"package p;\n\nclass Outer {}\n").unwrap();
+    zip.finish().unwrap();
+    let encoding: Arc<Mutex<Option<String>>> = Arc::default();
+    *s.responder.lock() = Some(Arc::new({
+        let encoding = encoding.clone();
+        move |_: &MockState, method: &str, params: &Value| match method {
+            "java/classFileContents" => Some(json!("package p;\n\nclass Outer {}\n")),
+            "workspace/symbol" => Some(
+                json!([{"name":"Outer", "kind":5, "location":{"uri":SERVED_JDT,"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}}}}]),
+            ),
+            "workspace/executeCommand" => match params["command"].as_str()? {
+                "java.project.resolveSourceAttachment" => Some(json!({"attributes": {
+                    "sourceAttachmentPath": sources,
+                    "sourceAttachmentEncoding": encoding.lock().clone(),
+                    "canEditEncoding": true,
+                }})),
+                "java.project.updateSourceAttachment" => {
+                    *encoding.lock() =
+                        params["arguments"][0]["attributes"]["sourceAttachmentEncoding"].as_str().map(str::to_owned);
+                    Some(json!({ "errorMessage": null }))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }));
+    h.mgr.virtual_document(SERVED_JDT).await.unwrap();
+    h.open("Root.java", "class Root {}\n");
+    eventually(|| h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Ready).count() == 2).await;
+    let module =
+        h.mgr.servers().into_iter().find(|s| s.name == "jdtls" && s.root.as_ref() == h.root.join("app")).unwrap().id;
+    (h, s, module)
+}
+
+/// When the jdtls that served a `jdt:` class cannot start again, its commands take the root's route,
+/// and the class opens on the instance that last returned it.
+#[tokio::test(flavor = "multi_thread")]
+async fn jdt_class_commands_take_the_root_route_when_the_classs_jdtls_cannot_start() {
+    let (h, s, module) = jdt_class_served_by_a_module().await;
+    h.mgr.stop(module).await.unwrap();
+    s.missing.store(true, Ordering::SeqCst);
+    // A module source opened meanwhile tries to start it again.
+    h.open("app/src/Other.java", "class Other {}\n");
+    eventually(|| h.statuses("jdtls").contains(&ServerStatus::Missing)).await;
+    // It still last returned the class: its commands take the root's route.
+    let before = s.commands_by_launch.lock().len();
+    h.mgr.reload_virtual(SERVED_JDT, "gbk").await.unwrap();
+    let commands = s.commands_by_launch.lock()[before..].to_vec();
+    assert!(!commands.is_empty() && commands.iter().all(|(launch, _)| *launch == 2), "{commands:?}");
+    // Only the root's jdtls answers now, so it last returned the class.
+    h.mgr.workspace_symbols("p.Outer", CancellationToken::new()).await.unwrap();
+    // The class opens there (the module's instance cannot receive it), also once the instance that
+    // gave up is stopped again.
+    for stopped in [false, true] {
+        if stopped {
+            h.mgr.stop(module).await.unwrap();
+        }
+        s.docs.lock().clear();
+        h.mgr.did_open_virtual(DocId::next(), SERVED_JDT, &h.lang, 0, "package p;\n\nclass Outer {}\n");
+        eventually(|| s.docs.lock().contains_key(SERVED_JDT)).await;
+    }
+}
+
+/// When the jdtls that served a `jdt:` class does not start in time while the root's jdtls was down
+/// and has started again meanwhile, its commands take the root's route: Reload with Encoding waits
+/// for it once, not once per command.
+#[tokio::test]
+async fn jdt_class_commands_take_the_root_route_when_the_classs_jdtls_is_not_ready_in_time() {
+    let (h, s, module) = jdt_class_served_by_a_module().await;
+    let root =
+        h.mgr.servers().into_iter().find(|s| s.name == "jdtls" && s.root.as_ref() == h.root.as_path()).unwrap().id;
+    h.mgr.stop(module).await.unwrap();
+    h.mgr.stop(root).await.unwrap();
+    tokio::time::pause();
+    let gate = Arc::new(Gate::default());
+    *s.initialize_gate.lock() = Some(gate.clone());
+    let reload = tokio::spawn({
+        let manager = h.mgr.clone();
+        async move { manager.reload_virtual(SERVED_JDT, "gbk").await }
+    });
+    // The module's restart hangs in `initialize` (on a blocking thread: the paused clock stays).
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !gate.entered() && std::time::Instant::now() < deadline {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(gate.entered(), "the module's jdtls was not started again");
+    // Meanwhile the root's jdtls starts again for a source at the root.
+    h.open("Root.java", "class Root {}\n");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while s.launches.load(Ordering::SeqCst) < 4 || h.statuses("jdtls").last() != Some(&ServerStatus::Ready) {
+        assert!(std::time::Instant::now() < deadline, "the root's jdtls did not start again");
+        tokio::time::advance(Duration::from_millis(1)).await;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let before = s.commands_by_launch.lock().len();
+    tokio::time::advance(Duration::from_secs(241)).await;
+    // Time moves on as it would (timers fire on the next millisecond), but nowhere near another wait.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !reload.is_finished() && std::time::Instant::now() < deadline {
+        tokio::time::advance(Duration::from_millis(1)).await;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let finished = reload.is_finished();
+    gate.open();
+    assert!(finished, "Reload with Encoding waited again after the jdtls's startup time ran out");
+    reload.await.unwrap().unwrap();
+    let commands = s.commands_by_launch.lock()[before..].to_vec();
+    assert!(!commands.is_empty() && commands.iter().all(|(launch, _)| *launch == 4), "{commands:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -39,6 +39,11 @@ pub(crate) mod stream_trace;
 pub use formatter::configure_formatter;
 /// First start imports the Maven / Gradle model, which can take minutes.
 const READY_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// When a jdtls asked for now must be ready.
+pub(crate) fn ready_by() -> tokio::time::Instant {
+    tokio::time::Instant::now() + READY_TIMEOUT
+}
 /// A workspace build of a large multi-module project can take far longer than
 /// an editor request; the user can always cancel the launch waiting on it.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -894,19 +899,19 @@ impl LspManager {
     async fn jdtls(&self, path: &Path, cancel: &CancellationToken) -> IdeResult<(Arc<Server>, Running)> {
         let java = LanguageId::new("java");
         let pick = || self.servers_for(&java, path).into_iter().find(|s| s.name == SERVER);
-        self.ready_jdtls(pick, cancel)
+        self.ready_jdtls(pick, ready_by(), cancel)
             .await?
             .ok_or_else(|| IdeError::unavailable("no Java language server (jdtls) is configured"))
     }
 
-    /// Starts the jdtls `pick` returns and waits until it is ready, following a restart or a
-    /// successor `pick` returns instead. `None` when `pick` returns none.
+    /// Starts the jdtls `pick` returns and waits until it is ready by `deadline`, following a
+    /// restart or a successor `pick` returns instead. `None` when `pick` returns none.
     async fn ready_jdtls(
         &self,
         pick: impl Fn() -> Option<Arc<Server>>,
+        deadline: tokio::time::Instant,
         cancel: &CancellationToken,
     ) -> IdeResult<Option<(Arc<Server>, Running)>> {
-        let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
         loop {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -1034,8 +1039,9 @@ impl LspManager {
     }
 
     /// A command about `jdt:` class `uri`, sent to the jdtls that served the class (started again
-    /// when it is down) so the text and the commands about it come from one instance: another
-    /// one's attachment may differ. The root's jdtls when no such instance exists.
+    /// when it is down and the root's jdtls isn't running or starting) so the text and the commands
+    /// about it come from one instance: another one's attachment may differ. The root's jdtls when
+    /// no such instance exists, or when that one is not ready in time.
     pub(crate) async fn jdt_class_command(
         &self,
         uri: &str,
@@ -1043,26 +1049,42 @@ impl LspManager {
         arguments: Vec<Value>,
         cancel: &CancellationToken,
     ) -> IdeResult<Value> {
-        let origin = || self.origin_server(uri).filter(|s| s.name == SERVER);
-        let ready = match self.ready_jdtls(origin, cancel).await {
-            // Removed while it was awaited (e.g. a shared JDT LS workspace switch): the root's route.
-            Err(_) if origin().is_none() && !cancel.is_cancelled() => None,
+        let ready_by = ready_by();
+        let root = || self.jdtls_server(&self.project_root);
+        let tried = parking_lot::Mutex::new(None);
+        let pick = || {
+            // Down while the root's jdtls runs or starts: that one answers, as on `main`, rather
+            // than this one being started again too.
+            let server = self.jdt_text_server(uri).filter(|s| {
+                s.name == SERVER
+                    && (s.running().is_some()
+                        || root().is_none_or(|r| r.id == s.id || (r.running().is_none() && !r.is_starting())))
+            });
+            tried.lock().clone_from(&server);
+            server
+        };
+        let ready = match self.ready_jdtls(pick, ready_by, cancel).await {
+            // Removed while it was awaited (e.g. a shared JDT LS workspace switch), it cannot
+            // start, or not ready in time: the root's route, within what is left of that time.
+            // Not when that route is this very instance, which would only be awaited again.
+            Err(_)
+                if !cancel.is_cancelled()
+                    && tried.lock().as_ref().is_none_or(|s| root().is_none_or(|r| r.id != s.id)) =>
+            {
+                None
+            }
             ready => ready?,
         };
-        if let Some((server, run)) = ready {
-            let params = json!({ "command": command, "arguments": arguments });
-            return Self::jdtls_instance_request(
-                &server,
-                &run,
-                "workspace/executeCommand",
-                params,
-                COMMAND_TIMEOUT,
-                cancel,
-                0,
-            )
-            .await;
-        }
-        self.jdtls_command_cancellable(&self.project_root, command, arguments, cancel).await
+        let (server, run) = match ready {
+            Some(ready) => ready,
+            None => self
+                .ready_jdtls(root, ready_by, cancel)
+                .await?
+                .ok_or_else(|| IdeError::unavailable("no Java language server (jdtls) is configured"))?,
+        };
+        let params = json!({ "command": command, "arguments": arguments });
+        Self::jdtls_instance_request(&server, &run, "workspace/executeCommand", params, COMMAND_TIMEOUT, cancel, 0)
+            .await
     }
 
     fn jdtls_server(&self, path: &Path) -> Option<Arc<Server>> {

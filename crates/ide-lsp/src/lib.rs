@@ -462,6 +462,8 @@ pub struct LspManager {
     go_mod_queries: Mutex<go_mod::Queries>,
     /// Virtual (non-`file:`) URIs a server returned, by the server that owns them.
     virtual_origins: Mutex<HashMap<String, ide_core::ServerId>>,
+    /// `jdt:` classes, by the server whose text of them is shown: commands about one go to it.
+    jdt_text_servers: Mutex<HashMap<String, ide_core::ServerId>>,
     /// Contents fetched for virtual URIs.
     virtual_docs: Mutex<HashMap<String, VirtualDocument>>,
     /// Modification time of the archive behind a cached library class, so a jar
@@ -795,6 +797,7 @@ impl LspManager {
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
             virtual_origins: Mutex::new(HashMap::new()),
+            jdt_text_servers: Mutex::new(HashMap::new()),
             virtual_docs: Mutex::new(HashMap::new()),
             virtual_stamps: Mutex::new(HashMap::new()),
             injections: injections::State::default(),
@@ -1801,7 +1804,7 @@ impl LspManager {
             tracing::debug!("not a valid URI: {uri}");
             return;
         };
-        let servers = match self.origin_server(uri) {
+        let servers = match self.jdt_text_server(uri) {
             Some(s) => vec![s],
             None => self.servers_for(language, &self.project_root),
         };
@@ -4937,9 +4940,10 @@ impl LspManager {
     /// read the old attachment while the binary already had its new timestamp.
     pub fn invalidate_library_archives(&self, archives: &std::collections::HashSet<PathBuf>) {
         if !archives.is_empty() {
-            self.virtual_docs
-                .lock()
-                .retain(|uri, _| !virtual_doc::archive(uri).is_some_and(|archive| archives.contains(&archive)));
+            let changed = |uri: &String| virtual_doc::archive(uri).is_some_and(|archive| archives.contains(&archive));
+            self.virtual_docs.lock().retain(|uri, _| !changed(uri));
+            // The server that last returned the class is asked first for the new archive's text.
+            self.jdt_text_servers.lock().retain(|uri, _| !changed(uri));
         }
     }
 
@@ -4960,6 +4964,7 @@ impl LspManager {
                 return Ok(d);
             }
             self.virtual_docs.lock().remove(uri);
+            self.jdt_text_servers.lock().remove(uri);
         }
         let scheme = virtual_doc::scheme(uri).to_owned();
         let jar_class = scheme == "jar" && library_source::parse(uri).is_some_and(|e| e.entry.ends_with(".class"));
@@ -4973,7 +4978,7 @@ impl LspManager {
             }
         }
         let class_file = scheme == "jdt" || (scheme == "file" && uri.ends_with(".class"));
-        let origin = self.origin_server(uri);
+        let origin = self.jdt_text_server(uri);
         let mut servers: Vec<Arc<Server>> = origin.iter().cloned().collect();
         servers.extend(self.servers.lock().iter().filter(|s| Some(s.id) != origin.as_ref().map(|o| o.id)).cloned());
         let targets = self.ready_targets(&servers, |_| true).await;
@@ -5040,10 +5045,12 @@ impl LspManager {
                     continue;
                 }
             };
+            if scheme == "jdt" {
+                self.note_jdt_text(uri, t.server.id);
+            }
             // jdtls decodes attached sources itself: its attachment encoding is
             // the document's real charset, and editable ones can be re-decoded.
             let decoding = if scheme == "jdt" && t.server.name == jdtls::SERVER && !virtual_doc::is_decompiled(&text) {
-                self.bind_jdt_origin(uri, t.server.id);
                 match self.jdt_source_attachment(uri).await {
                     Some(att) if att.path.is_some() => Decoding {
                         encoding: att.encoding.unwrap_or_else(|| "utf-8".into()),
@@ -5055,6 +5062,10 @@ impl LspManager {
             } else {
                 Decoding::server_text()
             };
+            if scheme == "jdt" {
+                // Again: a concurrent read that another server answered may have finished meanwhile.
+                self.note_jdt_text(uri, t.server.id);
+            }
             return Ok(self.store_virtual(uri, text, None, description, &languages, Some(t.server.id), decoding));
         }
         if jar_class && error.is_none() {
@@ -5104,9 +5115,7 @@ impl LspManager {
             has_bom: decoding.has_bom,
             can_reload_encoding: decoding.can_reload,
         };
-        if let Some(server) = server
-            && !self.bind_jdt_origin(uri, server)
-        {
+        if let Some(server) = server {
             self.virtual_origins.lock().entry(uri.to_owned()).or_insert(server);
         }
         let stamp = virtual_doc::archive_modified(uri);
@@ -5139,19 +5148,25 @@ impl LspManager {
         )
     }
 
-    /// Makes `server`, whose text of `jdt:` class `uri` is shown, the one its commands go to,
-    /// unless it was removed meanwhile (a late answer must not replace its successor). False for
-    /// other schemes.
-    fn bind_jdt_origin(&self, uri: &str, server: ide_core::ServerId) -> bool {
-        if virtual_doc::scheme(uri) != "jdt" {
-            return false;
-        }
+    /// Makes `server`, whose text of `jdt:` class `uri` is shown, the one the class belongs to,
+    /// unless it was removed meanwhile (a late answer must not replace its successor).
+    fn note_jdt_text(&self, uri: &str, server: ide_core::ServerId) {
         // Held across the insert so a removal cannot slip in between.
         let servers = self.servers.lock();
         if servers.iter().any(|s| s.id == server) {
-            self.virtual_origins.lock().insert(uri.to_owned(), server);
+            self.jdt_text_servers.lock().insert(uri.to_owned(), server);
         }
-        true
+    }
+
+    /// The server virtual document `uri` belongs to: the one whose text of a `jdt:` class is
+    /// shown, so that a later answer naming the class (`note_virtual`) doesn't move its requests
+    /// and commands to an instance with other text; else, also when that one cannot start, the
+    /// one that last returned the URI.
+    pub(crate) fn jdt_text_server(&self, uri: &str) -> Option<Arc<Server>> {
+        let id = self.jdt_text_servers.lock().get(uri).copied();
+        id.and_then(|id| self.servers.lock().iter().find(|s| s.id == id).cloned())
+            .filter(|s| !s.cannot_start())
+            .or_else(|| self.origin_server(uri))
     }
 
     /// The source attachment the jdtls serving `jdt:` class `uri` resolves; `None` when the
@@ -5235,7 +5250,7 @@ impl LspManager {
                 };
                 Ok(self.store_jar_entry(uri, entry, loaded))
             }
-            "jdt" if self.origin_server(uri).is_none_or(|s| s.name == jdtls::SERVER) => {
+            "jdt" if self.jdt_text_server(uri).is_none_or(|s| s.name == jdtls::SERVER) => {
                 let Some(att) = self.jdt_source_attachment(uri).await else {
                     return Err(IdeError::unavailable("jdtls cannot resolve the source attachment of this class"));
                 };
@@ -6044,13 +6059,14 @@ mod jdt_origin_tests {
         let removed = route("java", "A.java");
         let successor = route("fsharp", "Library.fs");
         manager.servers.lock().retain(|s| s.id != removed.id);
-        let uri = "jdt://contents/lib.jar/p/A.class";
+        let uri = "jdt://contents/lib.jar/p/A.java?=demo/%5C/m2%5C/lib.jar%3Cp%28A.class";
 
-        assert!(manager.bind_jdt_origin(uri, successor.id));
-        assert!(manager.bind_jdt_origin(uri, removed.id));
-        assert_eq!(manager.virtual_origins.lock().get(uri), Some(&successor.id));
-        // Other schemes keep the first origin through `store_virtual`'s own path.
-        assert!(!manager.bind_jdt_origin("jar:file:///lib.jar!/p/A.class", successor.id));
+        manager.note_jdt_text(uri, successor.id);
+        manager.note_jdt_text(uri, removed.id);
+        assert_eq!(manager.jdt_text_server(uri).map(|s| s.id), Some(successor.id));
+        // A changed jar's class is no longer bound: the server that last returned it is asked.
+        manager.invalidate_library_archives(&HashSet::from([PathBuf::from("/m2/lib.jar")]));
+        assert_eq!(manager.jdt_text_server(uri).map(|s| s.id), None);
     }
 }
 
