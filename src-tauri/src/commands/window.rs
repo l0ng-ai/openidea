@@ -8,7 +8,7 @@ use ide_core::{IdeError, IdeResult, RequestId};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State, WebviewWindow, Window};
@@ -860,6 +860,15 @@ impl Drop for InstallingGuard {
     }
 }
 
+/// Runs the platform installer on a verified package, dropping its download checkpoint
+/// first. On Windows the NSIS installer replaces this process and ends it, so the code
+/// after `install` — including a later `remove_file` — never runs there, and the package
+/// (about 64 MB) would stay in the update cache for good.
+fn install_verified(path: &Path, bytes: Vec<u8>, install: impl FnOnce(Vec<u8>) -> IdeResult<()>) -> IdeResult<()> {
+    let _ = std::fs::remove_file(path);
+    install(bytes)
+}
+
 /// Downloads and installs the available update, streaming progress to `on_progress`.
 /// Cancellable through `request` until the download completes; the UI then restarts
 /// with `app_restart`. One install runs at a time.
@@ -892,26 +901,24 @@ pub async fn app_install_update(
             return Err(IdeError::cancelled());
         }
         let _ = on_progress.send(UpdateProgress::Installing);
-        let installed = tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(windows)]
-            if update.target.ends_with("-portable") {
-                let exe = tauri::utils::platform::current_exe()?;
-                return ide_tools::portable_update::install(&exe, &bytes);
-            }
-            if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
-                return crate::updates::install_rpm(&bytes);
-            }
-            update.install(bytes).map_err(|e| {
-                tracing::error!(target = %update.target, error = %e, "update install failed");
-                IdeError::internal(e.to_string())
+        tauri::async_runtime::spawn_blocking(move || {
+            install_verified(&path, bytes, |bytes| {
+                #[cfg(windows)]
+                if update.target.ends_with("-portable") {
+                    let exe = tauri::utils::platform::current_exe()?;
+                    return ide_tools::portable_update::install(&exe, &bytes);
+                }
+                if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
+                    return crate::updates::install_rpm(&bytes);
+                }
+                update.install(bytes).map_err(|e| {
+                    tracing::error!(target = %update.target, error = %e, "update install failed");
+                    IdeError::internal(e.to_string())
+                })
             })
         })
         .await
-        .map_err(|e| IdeError::internal(e.to_string()))?;
-        if installed.is_ok() {
-            let _ = tokio::fs::remove_file(path).await;
-        }
-        installed
+        .map_err(|e| IdeError::internal(e.to_string()))?
     }
     .await;
     state.host.end_request(request);
@@ -1044,6 +1051,27 @@ mod tests {
         assert_eq!(downloading(t.report(10, Some(1000))), Some((10.0, Some(1000.0))));
         let reported = (11..=100).filter(|percent| t.report(percent * 10, Some(1000)).is_some()).count();
         assert_eq!(reported, 90);
+    }
+
+    #[test]
+    fn the_update_package_is_dropped_before_the_installer_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0.1.59-windows.part");
+        std::fs::write(&path, b"MZ").unwrap();
+        let installed = install_verified(&path, b"MZ".to_vec(), |bytes| {
+            // The NSIS installer ends this process, so the checkpoint cannot wait for it.
+            assert!(!path.exists(), "the package must be gone before the installer starts");
+            assert_eq!(bytes, b"MZ");
+            Ok(())
+        });
+        assert!(installed.is_ok());
+        assert!(!path.exists());
+
+        // A failed install leaves no package either: the next attempt downloads it again.
+        std::fs::write(&path, b"MZ").unwrap();
+        let failed = install_verified(&path, b"MZ".to_vec(), |_| Err(IdeError::internal("installer failed")));
+        assert!(failed.is_err());
+        assert!(!path.exists());
     }
 
     #[test]
