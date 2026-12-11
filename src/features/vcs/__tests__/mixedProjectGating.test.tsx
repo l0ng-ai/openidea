@@ -113,18 +113,18 @@ describe("a project with Git and Subversion roots", () => {
     useCommit.setState({ amend: true });
     try {
       render(<CommitToolWindow />);
-      expect(screen.getByRole("button", { name: "Amend Commit", exact: true })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Amend Commit" })).toBeEnabled();
       act(() => useProject.setState({ settings: settings(true) }));
-      expect(screen.getByRole("checkbox", { name: "Amend", exact: true })).toBeChecked();
-      expect(screen.getByRole("button", { name: "Amend Commit", exact: true })).toBeDisabled();
+      expect(screen.getByRole("checkbox", { name: "Amend" })).toBeChecked();
+      expect(screen.getByRole("button", { name: "Amend Commit" })).toBeDisabled();
       expect(screen.queryByRole("button", { name: "Amend and Push…" })).toBeNull();
 
       act(() => useProject.setState({ settings: settings(false) }));
-      expect(screen.getByRole("button", { name: "Amend Commit", exact: true })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Amend Commit" })).toBeEnabled();
       act(() => useProject.setState({ settings: settings(true) }));
-      fireEvent.click(screen.getByRole("checkbox", { name: "Amend", exact: true }));
-      expect(screen.queryByRole("checkbox", { name: "Amend", exact: true })).toBeNull();
-      expect(screen.getByRole("button", { name: "Commit", exact: true })).toBeEnabled();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Amend" }));
+      expect(screen.queryByRole("checkbox", { name: "Amend" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Commit" })).toBeEnabled();
     } finally {
       useProject.setState({ settings: null });
     }
