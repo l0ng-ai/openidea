@@ -138,7 +138,7 @@ const ICONS = {
   "file-jsx": "openidea/fileTypes/jsx",
   "file-ts": "fileTypes/typeScript",
   "file-tsx": "openidea/fileTypes/tsx",
-  "file-arkts": "fileTypes/arkts",
+  "file-arkts": "openidea/fileTypes/arkts",
   "file-npm": "openidea/fileTypes/npm",
   "file-bun": "openidea/fileTypes/bun",
   "file-vue": "fileTypes/vue",
