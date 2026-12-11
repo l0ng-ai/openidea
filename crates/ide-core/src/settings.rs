@@ -253,6 +253,9 @@ pub struct AgentSwarmSettings {
     /// The model members of an agent start with, by agent id; unset follows the coordinator
     /// when it is the same agent, else the agent's own default.
     pub member_models: BTreeMap<String, String>,
+    /// The thinking effort members of an agent start with, by agent id; unset leaves the
+    /// agent's own default.
+    pub member_efforts: BTreeMap<String, String>,
 }
 
 /// This computer's key in [`AgentSwarmSettings::machines`].
@@ -777,13 +780,31 @@ pub struct ToolDownloadSettings {
     pub vue_language_server_version: String,
 }
 
-/// Settings › Settings Sync: the Git repository the IDE settings sync through, and what syncs.
+/// The store Settings Sync keeps the settings repository in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsSyncBackend {
+    #[default]
+    Git,
+    Webdav,
+}
+
+/// Settings › Settings Sync: where the IDE settings sync through, and what syncs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SettingsSyncSettings {
+    /// Which store holds the settings repository.
+    pub backend: SettingsSyncBackend,
     /// Clone URL (a secret GitHub Gist's works too, though anyone with its link can read it);
     /// empty = sync off.
     pub repository: String,
+    /// WebDAV collection URL (Jianguoyun, Nextcloud, Alist…); empty = sync off.
+    pub webdav_url: String,
+    /// WebDAV user; the password lives in the OS credential store, never here.
+    pub webdav_username: String,
+    /// Filled from the credential store for the Settings dialog; a settings write takes it
+    /// out and saves it there, so it never reaches the settings file.
+    pub webdav_password: String,
     /// Sync on startup and after the settings change, besides Sync Now.
     pub auto: bool,
     pub appearance: bool,
@@ -804,7 +825,11 @@ pub struct SettingsSyncSettings {
 impl Default for SettingsSyncSettings {
     fn default() -> Self {
         Self {
+            backend: SettingsSyncBackend::Git,
             repository: String::new(),
+            webdav_url: String::new(),
+            webdav_username: String::new(),
+            webdav_password: String::new(),
             auto: true,
             appearance: true,
             editor: true,
@@ -2587,6 +2612,23 @@ mod tests {
         );
         let s: Settings = serde_json::from_str(r#"{"languages":{"swift":{"xcode":"/X.app"}}}"#).unwrap();
         assert_eq!(s.languages.swift.xcode, "/X.app");
+    }
+
+    #[test]
+    fn settings_sync_defaults_to_git_and_reads_webdav_fields() {
+        let old: Settings = serde_json::from_str(r#"{"settingsSync":{"repository":"https://x.git"}}"#).unwrap();
+        assert_eq!(old.settings_sync.backend, SettingsSyncBackend::Git);
+        assert_eq!(old.settings_sync.webdav_url, "");
+        let webdav: Settings = serde_json::from_str(
+            r#"{"settingsSync":{"backend":"webdav","webdavUrl":"https://dav.example.com/settings","webdavUsername":"user@example.com"}}"#,
+        )
+        .unwrap();
+        assert_eq!(webdav.settings_sync.backend, SettingsSyncBackend::Webdav);
+        assert_eq!(webdav.settings_sync.webdav_url, "https://dav.example.com/settings");
+        assert_eq!(webdav.settings_sync.webdav_username, "user@example.com");
+        assert_eq!(serde_json::to_value(SettingsSyncBackend::Webdav).unwrap(), "webdav");
+        let password: Settings = serde_json::from_str(r#"{"settingsSync":{"webdavPassword":"s3cret"}}"#).unwrap();
+        assert_eq!(password.settings_sync.webdav_password, "s3cret");
     }
 
     #[test]

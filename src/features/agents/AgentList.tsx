@@ -250,6 +250,11 @@ export function AgentList({
     if (backend === tauriCommands) cachedProviders = list;
     setProviders(list);
   }, [backend]);
+  const retryProviders = useCallback(() => {
+    setError(null);
+    setProviders(null);
+    void refresh().catch((e: unknown) => setError(errorText(e)));
+  }, [refresh]);
   const changed = useCallback(() => {
     void refresh().catch((e: unknown) => setError(errorText(e)));
     onChanged?.();
@@ -307,6 +312,11 @@ export function AgentList({
         <p className={styles.error} role="alert">
           {error}
         </p>
+        <div className={styles.pageErrorActions}>
+          <Button size="small" variant="secondary" onClick={retryProviders}>
+            <T>Retry</T>
+          </Button>
+        </div>
       </div>
     );
 

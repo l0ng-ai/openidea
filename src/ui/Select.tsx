@@ -74,7 +74,7 @@ export interface SelectProps<V extends string = string> {
 
 const TYPE_AHEAD_MS = 800;
 
-/** Substring or subsequence (fuzzy) match. */
+/** Substring, else a subsequence, within the name a row shows. */
 function containsOrFuzzy(haystack: string, needle: string): boolean {
   if (haystack.includes(needle)) return true;
   let i = 0;
@@ -181,8 +181,11 @@ export function SelectListbox<V extends string = string>({
           const q = query.trim().toLowerCase();
           const tokens = q.split(/\s+/).filter(Boolean);
           const matches = (o: SelectOption<V>) => {
-            const haystack = `${labelOf(o)} ${detailOf(o) ?? ""} ${o.keywords ?? ""}`.toLowerCase();
-            return tokens.every((tok) => containsOrFuzzy(haystack, tok));
+            const label = labelOf(o).toLowerCase();
+            // The loose subsequence is for the name alone: over a long description or the
+            // provider name it matches almost anything (#9327).
+            const rest = `${detailOf(o) ?? ""} ${o.keywords ?? ""}`.toLowerCase();
+            return tokens.every((tok) => rest.includes(tok) || containsOrFuzzy(label, tok));
           };
           // Keep section headers visible as long as at least one of their
           // items matches, so the provider grouping survives filtering.

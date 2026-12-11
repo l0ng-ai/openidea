@@ -16,6 +16,7 @@
 //! projects) and folders linked with `openidea-plugin link` (`links.json`).
 
 mod api;
+pub(crate) use api::net_runtime;
 mod auth;
 mod build_graph;
 pub mod commands;

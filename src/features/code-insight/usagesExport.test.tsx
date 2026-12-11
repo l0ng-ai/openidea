@@ -25,6 +25,8 @@ const { UsagesView, canExportUsages, exportUsagesToTextFile, usagesReportText } 
 const { useUsages } = await import("./usages");
 const { useUsageAccessOptions } = await import("./UsageAccessFilter");
 const { useProject } = await import("@/platform/project");
+const { useProjectRoots } = await import("@/platform/projectRoots");
+const { useUsageFileSets } = await import("./UsageAccessFilter");
 
 const ALL = { read: true, write: true, imports: true };
 const usage = (path: string, line: number, text: string, access?: Usage["access"]): Usage => ({
@@ -67,6 +69,9 @@ afterEach(() => {
   show(null);
   useProject.setState({ project: null });
   useUsageAccessOptions.setState(ALL);
+  useUsageFileSets.setState({}, true);
+  useProjectRoots.setState({ root: null, detected: [], attached: [] });
+  localStorage.clear();
   save.mockClear();
   writeDesktopText.mockReset();
   notify.mockClear();
@@ -226,6 +231,90 @@ describe("toolbar", () => {
     expect(screen.getByRole("button", { name: "Export to Text File…" })).toBeDisabled();
     act(() => show(search()));
     expect(screen.getByRole("button", { name: "Export to Text File…" })).toBeEnabled();
+    view.unmount();
+  });
+});
+
+describe("scope row", () => {
+  const roots = [
+    { path: "src/main/java", kind: "source", detectedFrom: "pom.xml" },
+    { path: "src/test/java", kind: "test", detectedFrom: "pom.xml" },
+  ] as const;
+  const scoped = (over: Partial<UsageSearch> = {}) =>
+    search({
+      groups: [
+        { path: "/p/src/main/java/A.java", usages: [usage("/p/src/main/java/A.java", 1, "total()")] },
+        { path: "/p/src/test/java/ATest.java", usages: [usage("/p/src/test/java/ATest.java", 2, "total()")] },
+      ],
+      rerun: () => {},
+      ...over,
+    });
+  const choose = (name: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "Scope" }));
+    fireEvent.click(screen.getByRole("option", { name }));
+  };
+  const files = () => screen.getAllByRole("treeitem", { name: /\.java/ }).map((e) => e.textContent);
+
+  it("limits the tree, the counts and the export to the chosen file set, and asks the search for libraries", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({ root: "/p", detected: [...roots] });
+    const searchLibraries = vi.fn();
+    const searchProject = vi.fn();
+    show(scoped({ searchLibraries, searchProject }));
+    const view = render(<UsagesView />);
+    expect(screen.getByRole("button", { name: "Scope" })).toHaveTextContent("Project Files");
+    expect(files()).toHaveLength(2);
+    expect(screen.getByText("2 results")).toBeInTheDocument();
+    choose("Project Test Files");
+    expect(files()).toEqual([expect.stringContaining("ATest.java")]);
+    expect(screen.getByText("1 / 2 results")).toBeInTheDocument();
+    expect(usagesReportText(scoped(), "/p", ALL, new Set())).not.toContain("A.java  ");
+    expect(canExportUsages()).toBe(true);
+    choose("Project Production Files");
+    expect(files()).toEqual([expect.stringMatching(/^A\.java/)]);
+    expect(searchLibraries).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Scope")).toBe(screen.getByRole("button", { name: "Scope" }));
+    choose("Project and Libraries");
+    expect(searchLibraries).toHaveBeenCalledTimes(1);
+    expect(useUsageFileSets.getState()).toEqual({ "/p": "all" });
+    act(() => show(scoped({ scope: "libraries", searchLibraries, searchProject })));
+    expect(screen.getByRole("button", { name: "Scope" })).toHaveTextContent("Project and Libraries");
+    choose("Project Test Files");
+    expect(searchProject).toHaveBeenCalledTimes(1);
+    expect(useUsageFileSets.getState()).toEqual({ "/p": "test" });
+    view.unmount();
+  });
+
+  it("does not limit or label result-only searches such as Safe Delete's usages", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({ root: "/p", detected: [...roots] });
+    useUsageFileSets.setState({ "/p": "production" });
+    show(scoped({ rerun: null, scope: undefined }));
+    const view = render(<UsagesView />);
+    expect(screen.queryByRole("button", { name: "Scope" })).toBeNull();
+    expect(files()).toHaveLength(2);
+    expect(canExportUsages()).toBe(true);
+    expect(usagesReportText(scoped({ rerun: null }), "/p", ALL, new Set())).toContain("ATest.java");
+    view.unmount();
+  });
+
+  it("keeps the libraries option and the chosen scope while a search runs", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    show(scoped({ loading: true, groups: [], scope: "libraries" }));
+    const view = render(<UsagesView />);
+    expect(screen.getByRole("button", { name: "Scope" })).toHaveTextContent("Project and Libraries");
+    view.unmount();
+  });
+
+  it("says the usages are filtered, not missing, when the file set hides them all", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({ root: "/p", detected: [...roots] });
+    useUsageFileSets.setState({ "/p": "test" });
+    show(scoped({ scope: null, groups: [scoped().groups[0]!] }));
+    const view = render(<UsagesView />);
+    expect(screen.getByText("No usages match the filters")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Scope" }));
+    expect(screen.queryByRole("option", { name: "Project and Libraries" })).toBeNull();
     view.unmount();
   });
 });

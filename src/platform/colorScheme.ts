@@ -318,9 +318,9 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   },
 
   // Color Scheme › Diff & Merge: IDEA's DiffColors attributes (the four change types) and
-  // the DIFF_SEPARATOR_WAVE color key. The change types paint the diff line strips (`--diff-*`)
-  // and their overview-lane markers (`--diff-*-stripe`); the wave is the separator drawn where
-  // IDEA folds an unchanged fragment. Names/keys mirror DiffColorsPageFactory + DiffBundle.
+  // the DIFF_SEPARATOR_WAVE color key. The change types paint the diff and merge line strips
+  // (`--diff-*`) and their overview-lane markers (`--diff-*-stripe`); the wave is the separator
+  // drawn where IDEA folds an unchanged fragment. Names/keys mirror DiffColorsPageFactory + DiffBundle.
   {
     id: "diffChanged",
     name: "Changed lines › Changed",
@@ -329,10 +329,10 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
     stripe: "--diff-modified-stripe",
   },
   {
-    // IDEA's DIFF_CONFLICT carries only ERROR_STRIPE_COLOR (no line strip of its own).
     id: "diffConflict",
     name: "Changed lines › Conflict",
     path: ["Diff & Merge"],
+    bg: "--diff-conflict",
     stripe: "--diff-conflict-stripe",
   },
   {

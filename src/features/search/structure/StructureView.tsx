@@ -116,12 +116,16 @@ function SymbolRow({
   selected: boolean;
   dim?: boolean;
 }) {
+  const path = useOutline((s) => s.path);
   return (
     <span className={clsx(styles.node, dim && styles.ancestor, node.inherited && styles.inherited)}>
       {node.item.kind === "widget" ? (
         <WidgetBadge name={node.item.name} />
       ) : (
-        <SymbolBadge kind={badgeKind(node.item.kind)} className={styles.badge} />
+        <SymbolBadge
+          kind={badgeKind(node.item.kind, node.inherited?.path ?? path, node.item.flavor)}
+          className={styles.badge}
+        />
       )}
       <HighlightedText
         className={clsx(styles.name, isWidgetBuild(node.item) && styles.widgetBuild)}

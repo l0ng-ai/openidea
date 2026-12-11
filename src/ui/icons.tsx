@@ -100,6 +100,11 @@ const ICONS = {
   "runnable-mark": "nodes/runnableMark",
   "symlink-mark": "nodes/symlink",
   "kotlin-object": "kotlin/objectKotlin",
+  "kotlin-class": "kotlin/classKotlin",
+  "kotlin-class-abstract": "kotlin/abstractClassKotlin",
+  "kotlin-interface": "kotlin/interfaceKotlin",
+  "kotlin-enum": "kotlin/enumKotlin",
+  "kotlin-annotation": "kotlin/annotationKotlin",
   "spring-config": "openidea/runConfigurations/springBoot",
   "spring-config-yaml": "openidea/runConfigurations/springBoot",
   "spring-config-properties": "openidea/runConfigurations/springBoot",
@@ -119,6 +124,7 @@ const ICONS = {
   "file-pdf": "openidea/fileTypes/pdf",
   "file-image": "fileTypes/image",
   paperclip: "openidea/general/paperclip",
+  scale: "openidea/general/scale",
   image: "openidea/general/image",
   speaker: "openidea/general/speaker",
   microphone: "openidea/general/microphone",
@@ -196,6 +202,8 @@ const ICONS = {
   "file-gdscript": "openidea/fileTypes/gdscript",
   "file-godot": "openidea/fileTypes/godot",
   "file-gdshader": "openidea/fileTypes/gdshader",
+  "file-asm": "openidea/fileTypes/asm",
+  "file-wgsl": "openidea/fileTypes/wgsl",
   "file-asciidoc": "openidea/fileTypes/asciidoc",
   "file-typst": "openidea/fileTypes/typst",
   "file-d": "openidea/fileTypes/d",
@@ -345,6 +353,7 @@ const ICONS = {
   "chevron-up": "general/chevronUp",
   "chevron-left": "general/chevronLeft",
   close: "general/close",
+  "message-close": "windows/closeActive",
   "project-tab-close": "general/windowClose",
   "project-tab-close-hovered": "general/windowCloseHovered",
   plus: "general/add",
@@ -436,6 +445,7 @@ const ICONS = {
   "bulb-fix": "codeInsight/quickfixBulb",
   skills: "openidea/agents/skills",
   memory: "openidea/agents/memory",
+  queue: "openidea/agents/queue",
   swarm: "openidea/agents/swarm",
   package: "nodes/package",
   plugin: "nodes/plugin",
@@ -724,6 +734,12 @@ export type SymbolKind =
   | "package"
   | "type"
   | "annotation"
+  | "kotlin-class"
+  | "kotlin-class-abstract"
+  | "kotlin-interface"
+  | "kotlin-enum"
+  | "kotlin-annotation"
+  | "kotlin-object"
   | "keyword"
   | "snippet"
   | "file"
@@ -748,6 +764,12 @@ const SYMBOL_ICONS: Partial<Record<SymbolKind, string>> = {
   package: "nodes/package",
   type: "nodes/type",
   annotation: "nodes/annotation",
+  "kotlin-class": "kotlin/classKotlin",
+  "kotlin-class-abstract": "kotlin/abstractClassKotlin",
+  "kotlin-interface": "kotlin/interfaceKotlin",
+  "kotlin-enum": "kotlin/enumKotlin",
+  "kotlin-annotation": "kotlin/annotationKotlin",
+  "kotlin-object": "kotlin/objectKotlin",
   snippet: "nodes/template",
   file: "fileTypes/text",
   text: "fileTypes/text",
@@ -1165,6 +1187,12 @@ const SYMBOL_LETTERS: Record<SymbolKind, string> = {
   package: "P",
   type: "T",
   annotation: "@",
+  "kotlin-class": "C",
+  "kotlin-class-abstract": "C",
+  "kotlin-interface": "I",
+  "kotlin-enum": "E",
+  "kotlin-annotation": "@",
+  "kotlin-object": "O",
   keyword: "k",
   snippet: "~",
   file: "F",
@@ -1309,7 +1337,7 @@ const EXT_ICONS = table({
   "file-windows": "bat cmd exe",
   "file-sql": "sql ddl dml psql pgsql mysql",
   "file-graphql": "graphql graphqls gql",
-  "file-proto": "proto",
+  "file-proto": "proto txtpb textproto pbtxt textpb",
   "file-image": "png jpg jpeg gif svg webp ico icns bmp tif tiff avif",
   "file-archive": "zip tar gz tgz bz2 xz zst 7z rar jar war whl egg",
   "file-config": "ini cfg conf cnf inf reg url desktop service socket timer config xcconfig",
@@ -1345,6 +1373,8 @@ const EXT_ICONS = table({
   "file-gdscript": "gd",
   "file-godot": "tscn tres godot import",
   "file-gdshader": "gdshader gdshaderinc",
+  "file-asm": "asm s",
+  "file-wgsl": "wgsl wesl",
   "file-asciidoc": "adoc asciidoc",
   "file-typst": "typ",
   "file-d": "d di",

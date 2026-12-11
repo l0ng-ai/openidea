@@ -274,4 +274,9 @@ interface auth {
     }
     /// Binds 127.0.0.1 only. `path` has no query or fragment.
     begin-loopback: func(path: string) -> result<loopback, error>;
+    /// Like `begin-loopback`, binding an explicit unprivileged loopback port (`1024..=65535`)
+    /// for OAuth providers that require a fixed pre-registered `http://localhost:<port>/<path>`
+    /// redirect URI (API 1.23). Binds `127.0.0.1` and (when available) `[::1]`; passing `port = 0`
+    /// chooses an ephemeral port on `127.0.0.1` like `begin-loopback`.
+    begin-loopback-port: func(path: string, port: u16) -> result<loopback, error>;
 }

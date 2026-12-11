@@ -10,6 +10,7 @@ import type {
 import { isIconName, type IconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
+export const COMPARE_KIND = "agent-compare";
 export const HOME_KIND = "agent-home";
 export const HOME_KEY = "agent:new";
 export const AUTOMATIONS_KIND = "agent-automations";
@@ -43,6 +44,7 @@ export const SWARM_PAGE = "agents.swarm";
 export const POLICY_PAGE = "agents.policy";
 
 export const sessionKey = (task: string) => `agent:${task}`;
+export const compareKey = (batchId: string) => `agent-compare:${batchId}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
 export const CHANGES_KIND = "agent-changes";
 export const changesKey = (task: string) => `agent-changes:${task}`;

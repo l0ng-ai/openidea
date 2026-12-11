@@ -628,7 +628,7 @@ test("keeps diagrams and their math labels when editing or switching Markdown ta
   const preview = page.getByRole("document", { name: "Markdown preview" });
   // Mermaid rendering is deferred while editing the source.
   await preview.focus();
-  const diagram = preview.locator(".mermaid-output .pan-zoom-content > svg");
+  const diagram = preview.locator(".mermaid-output .pan-zoom-content svg");
   await expect(diagram.locator("foreignObject math")).toHaveCount(1);
   const original = await diagram.elementHandle();
   const formula = preview.locator("[data-math-svg] > svg").first();
@@ -699,7 +699,7 @@ test("Markdown preview aligns Mermaid diagrams to their container align attribut
   const offsets = await outputs.evaluateAll((els) =>
     els.map((out) => {
       const outRect = out.getBoundingClientRect();
-      const svgRect = out.querySelector("svg")!.getBoundingClientRect();
+      const svgRect = out.querySelector(".mermaid-drawing")!.shadowRoot!.querySelector("svg")!.getBoundingClientRect();
       return {
         leftGap: svgRect.left - outRect.left,
         rightGap: outRect.right - svgRect.right,

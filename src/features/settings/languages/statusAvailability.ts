@@ -1,5 +1,6 @@
 /** Keeps a language's status bar widget out of projects that don't use the language. */
 import { isTauri, onIdeEvent } from "@/platform/ipc";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { setStatusWidgetAvailable } from "@/workbench/statusBarWidgets";
 
@@ -13,7 +14,7 @@ export function trackStatusWidgetAvailability(id: string, applies: () => Promise
   let timer: ReturnType<typeof setTimeout> | undefined;
   const refresh = async () => {
     const request = ++sequence;
-    if (!useProject.getState().project || !isTauri()) {
+    if (!useProject.getState().project || !isTauri() || useFormFactor.getState().formFactor === "phone") {
       setStatusWidgetAvailable(id, true);
       return;
     }
@@ -33,6 +34,9 @@ export function trackStatusWidgetAvailability(id: string, applies: () => Promise
       if (e.created.length || e.removed.length) schedule();
     }),
     onIdeEvent("settingsChanged", schedule),
+    useFormFactor.subscribe((s, prev) => {
+      if (s.formFactor !== prev.formFactor) void refresh();
+    }),
     useProject.subscribe((s, prev) => {
       if (s.project?.root !== prev.project?.root) void refresh();
     }),
