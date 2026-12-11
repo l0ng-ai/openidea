@@ -16,7 +16,7 @@ use gix::bstr::{BStr, ByteSlice};
 use ide_core::error::{ErrorData, ErrorKind, PushDivergence};
 use ide_core::workflow_settings::{FetchTagsMode, GitAnnotateMovement, GitAnnotateSettings};
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 const UNCOMMITTED_AUTHOR: &str = "Not Committed Yet";
@@ -562,7 +562,13 @@ pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()>
 /// path the index already has (or has a file above or below), conflicted entries (`git mv` refuses
 /// those), entries whose file was already gone from disk or is now a folder, what lies behind a
 /// symlink or inside another repository, and submodules (their `.gitmodules` would need moving).
-pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<()> {
+/// With `only`, just the entries at those paths move. Returns where the moved entries went.
+pub(crate) fn move_index_entries(
+    r: &Repo,
+    from: &Path,
+    to: &Path,
+    only: Option<&HashSet<PathBuf>>,
+) -> IdeResult<Vec<PathBuf>> {
     use gix::index::entry::{Flags, Mode, Stage};
     fn under<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
         path.strip_prefix(dir).filter(|rest| rest.is_empty() || rest.starts_with(b"/"))
@@ -571,7 +577,7 @@ pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<
     // As given: the index's spelling would be the old name in a case-only rename.
     let to = r.given_rel_path(to)?;
     if from.is_empty() || to.is_empty() || from == to {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let moved_link = std::fs::symlink_metadata(r.abs_path(&to)).is_ok_and(|m| m.file_type().is_symlink());
     let repo = r.gix()?;
@@ -596,13 +602,17 @@ pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<
         })
     };
     let mut info = Vec::new();
+    let mut moved = Vec::new();
     let mut intent = Vec::new();
     let mut intent_after = Vec::new();
     for entry in index.entries() {
         let path: &[u8] = entry.path(&index);
         let Some(rest) = under(path, from.as_bytes()) else { continue };
         if entry.stage() != Stage::Unconflicted {
-            return Ok(());
+            return Ok(Vec::new());
+        }
+        if only.is_some_and(|only| !only.contains(&r.abs_path(&String::from_utf8_lossy(path)))) {
+            continue;
         }
         let new = [to.as_bytes(), rest].concat();
         let new_rel = String::from_utf8_lossy(&new).into_owned();
@@ -616,6 +626,7 @@ pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<
         {
             continue;
         }
+        moved.push(r.abs_path(&new_rel));
         let id = entry.id.to_hex().to_string();
         info.extend_from_slice(format!("0 {id}\t").as_bytes());
         info.extend_from_slice(path);
@@ -631,12 +642,28 @@ pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<
         }
     }
     if info.is_empty() {
-        return Ok(());
+        return Ok(moved);
     }
     // The new intent-to-add entries first: should that fail, the old ones are still there.
     run_paths(r, &["add", "--intent-to-add", "--force"], &intent)?;
     run(r.root(), &["update-index", "-z", "--index-info"], Some(&info))?;
-    run_paths(r, &["add", "--intent-to-add", "--force"], &intent_after)
+    run_paths(r, &["add", "--intent-to-add", "--force"], &intent_after)?;
+    Ok(moved)
+}
+
+impl Repo {
+    /// [`Backend::file_moved`](crate::Backend::file_moved) for Git, limited to the entries at
+    /// `only` when given (an undo takes back just what the move carried). Returns where the
+    /// moved entries went.
+    pub fn move_index_entries(
+        &self,
+        from: &Path,
+        to: &Path,
+        only: Option<&HashSet<PathBuf>>,
+    ) -> IdeResult<Vec<PathBuf>> {
+        let _scope = self.execution_scope();
+        move_index_entries(self, from, to, only)
+    }
 }
 
 pub(crate) fn stage_patch(r: &Repo, patch: &str, encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>) -> IdeResult<()> {

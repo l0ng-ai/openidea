@@ -434,7 +434,7 @@ pub async fn fs_rename(host: &Host, window: &str, from: PathBuf, to: PathBuf) ->
         }]);
         ide_workspace::file_ops::rename(&from, &to)?;
         if let Some(p) = project {
-            super::refactor::record_moves(&p, &moves);
+            super::refactor::record_moves(&p, &moves, None);
         }
         Ok(())
     })

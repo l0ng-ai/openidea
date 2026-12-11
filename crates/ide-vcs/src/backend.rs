@@ -517,8 +517,7 @@ impl Backend for Repo {
     }
 
     fn file_moved(&self, from: &Path, to: &Path) -> IdeResult<()> {
-        let _scope = self.execution_scope();
-        crate::write::move_index_entries(self, from, to)
+        Repo::move_index_entries(self, from, to, None).map(drop)
     }
 
     fn discard(&self, paths: &[PathBuf]) -> IdeResult<()> {

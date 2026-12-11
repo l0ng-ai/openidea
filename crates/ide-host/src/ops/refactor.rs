@@ -11,6 +11,7 @@ use ide_workspace::file_moves::{moved_path, read_text};
 use ide_workspace::roots::{PYTHON_FILES, ProjectRoots, RootKind, SourceFolder};
 use ide_workspace::{FileMove, UndoOutcome};
 use parking_lot::Mutex;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::blocking;
@@ -22,19 +23,26 @@ fn pairs(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
 /// Tells the version control backend of each destination about the moves: a checkout
 /// (Subversion) records them so history follows the files, Git moves their index entries when
 /// both ends are in the same repository (a nested one owns its files, not the enclosing one).
-pub(crate) fn record_moves(project: &crate::Project, moves: &[(PathBuf, PathBuf)]) {
+/// With `only`, Git moves just the entries at those paths. Returns where Git's entries went.
+pub(crate) fn record_moves(
+    project: &crate::Project,
+    moves: &[(PathBuf, PathBuf)],
+    only: Option<&HashSet<PathBuf>>,
+) -> HashSet<PathBuf> {
+    let mut moved = HashSet::new();
     for (from, to) in moves {
         let source = project.with_backend_of(from, |r| Ok(r.root().to_path_buf())).ok();
-        let recorded = project.with_backend_of(to, |r| {
-            if r.as_git().is_some() && source.as_deref() != Some(r.root()) {
-                return Ok(());
-            }
-            r.file_moved(from, to)
+        let recorded = project.with_backend_of(to, |r| match r.as_git() {
+            Some(git) if source.as_deref() == Some(r.root()) => git.move_index_entries(from, to, only),
+            Some(_) => Ok(Vec::new()),
+            None => r.file_moved(from, to).map(|()| Vec::new()),
         });
-        if let Err(e) = recorded {
-            tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
+        match recorded {
+            Ok(paths) => moved.extend(paths),
+            Err(e) => tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display()),
         }
     }
+    moved
 }
 
 /// `moves` with the files that go along with them (a Unity asset's `.meta`), read before the move.
@@ -243,7 +251,8 @@ pub async fn refactor_move_files(
     .await?;
     let p = project.clone();
     blocking(move || {
-        record_moves(&p, &done);
+        let moved = record_moves(&p, &done, None);
+        p.index_moves.lock().insert(id, moved);
         Ok(())
     })
     .await?;
@@ -258,8 +267,10 @@ pub async fn refactor_undo_file_move(host: &Host, window: &str, id: u32) -> IdeR
     let p = project.clone();
     let outcome = blocking(move || {
         let outcome = p.moves.undo(&p.documents, id)?;
-        // The moves made to take them back (`from` is where the refactoring put the file).
-        record_moves(&p, &pairs(&outcome.moves));
+        // The moves made to take them back (`from` is where the refactoring put the file). Only
+        // the index entries the refactoring carried go back: one already at `from` stays.
+        let carried = p.index_moves.lock().remove(&id).unwrap_or_default();
+        record_moves(&p, &pairs(&outcome.moves), Some(&carried));
         Ok(outcome)
     })
     .await?;
