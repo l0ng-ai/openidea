@@ -5,6 +5,8 @@ import { clearContext, setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { getAction, registerActions } from "@/platform/actions";
 import { usePlatform } from "@/platform/platformInfo";
+import { installKeyboardDispatcher, suspendKeyboardDispatch, useKeymap } from "@/platform/keymap";
+import { setLocale } from "@/platform/i18n";
 import { MainMenu } from "./MainMenu";
 
 let available = 500;
@@ -60,6 +62,171 @@ afterEach(() => {
 });
 
 const titles = () => within(screen.getByRole("menubar"));
+
+describe("main menu mnemonics", () => {
+  const savedPlatform = usePlatform.getState();
+  const savedKeymap = useKeymap.getState();
+  let stopDispatch: () => void;
+  beforeEach(() => {
+    usePlatform.setState({ os: "linux" });
+    stopDispatch = installKeyboardDispatcher();
+  });
+  afterEach(() => {
+    stopDispatch();
+    usePlatform.setState(savedPlatform);
+    useKeymap.setState(savedKeymap);
+    clearContext("popupOpen");
+  });
+  const press = (key: string, extra: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(document.activeElement!, { key, code: `Key${key.toUpperCase()}`, altKey: true, ...extra });
+  const mount = async (style = "merged", row = false, mainMenuAlt = false) => {
+    useProject.setState({ settings: { appearance: { mainMenuStyle: style, mainMenuAlt } } as Settings });
+    render(
+      <>
+        <input aria-label="Editor field" />
+        <MainMenu row={row} />
+      </>,
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve)));
+    const editor = screen.getByRole("textbox", { name: "Editor field" });
+    editor.focus();
+    return editor;
+  };
+
+  it.each([
+    { style: "hamburger", narrow: false, row: false },
+    { style: "merged", narrow: false, row: false },
+    { style: "merged", narrow: true, row: false },
+    { style: "toolbar", narrow: false, row: true },
+  ])("opens File and Edit with lone Alt disabled ($style, narrow=$narrow)", async ({ style, narrow, row }) => {
+    if (narrow) available = 100;
+    const editor = await mount(style, row);
+    alt();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(editor).toHaveFocus();
+    fireEvent.keyDown(editor, { key: "Alt", altKey: true });
+    press("f");
+    expect(await screen.findByRole("menu", { name: "File" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Open" })).toHaveFocus();
+    press("e");
+    expect(await screen.findByRole("menu", { name: "Edit" })).toBeInTheDocument();
+    fireEvent.keyUp(document.activeElement!, { key: "Alt" });
+    expect(screen.getByRole("menu", { name: "Edit" })).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(getAction("test.undo")!.run).toHaveBeenCalledOnce();
+    expect(editor).toHaveFocus();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("does not close the mnemonic menu on Alt release when lone Alt is enabled", async () => {
+    await mount("hamburger", false, true);
+    fireEvent.keyDown(document.activeElement!, { key: "Alt", altKey: true });
+    press("e");
+    fireEvent.keyUp(document.activeElement!, { key: "Alt" });
+    expect(await screen.findByRole("menu", { name: "Edit" })).toBeInTheDocument();
+  });
+
+  it.each(["Alt+F", "Alt+F E"])("lets the keymap consume %s before the mnemonic", async (binding) => {
+    useKeymap.setState({ overrides: { "test.undo": [binding] } });
+    await mount();
+    press("f");
+    expect(screen.queryByRole("menu")).toBeNull();
+    if (binding.includes(" ")) press("e", { altKey: false });
+    expect(getAction("test.undo")!.run).toHaveBeenCalledOnce();
+  });
+
+  it("leaves consumed keys, shortcut recording, dialogs, IME and other modifiers alone", async () => {
+    await mount();
+    for (const extra of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { shiftKey: true },
+      { isComposing: true },
+      { keyCode: 229 },
+    ])
+      press("f", extra);
+    const resume = suspendKeyboardDispatch();
+    try {
+      press("f");
+    } finally {
+      resume();
+    }
+    setContext("popupOpen", true);
+    press("f");
+    setContext("popupOpen", false);
+    const consume = (event: Event) => event.preventDefault();
+    document.addEventListener("keydown", consume);
+    press("f");
+    document.removeEventListener("keydown", consume);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("keeps Option combinations available on macOS", async () => {
+    usePlatform.setState({ os: "macos" });
+    await mount();
+    press("f");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("closes the collapsed mnemonic menu when the full menu bar fits again", async () => {
+    available = 100;
+    await mount();
+    press("e");
+    expect(await screen.findByRole("menu", { name: "Edit" })).toBeInTheDocument();
+    available = 500;
+    act(() => resize());
+    expect(screen.getByRole("menubar")).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("provides distinct mnemonics for every top-level menu", async () => {
+    const entries = [
+      ["file", "File", "F"],
+      ["edit", "Edit", "E"],
+      ["view", "View", "V"],
+      ["navigate", "Navigate", "N"],
+      ["code", "Code", "C"],
+      ["refactor", "Refactor", "R"],
+      ["build", "Build", "B"],
+      ["run", "Run", "U"],
+      ["git", "Git", "G"],
+      ["tools", "Tools", "T"],
+      ["window", "Window", "W"],
+      ["help", "Help", "H"],
+    ];
+    vi.mocked(commands.menuModel).mockResolvedValue(
+      entries.map(([id, label]) => ({
+        kind: "submenu",
+        id: id!,
+        label: label!,
+        children: [{ kind: "action", id: "test.open", label: "Open", hint: null, arg: null, checked: null }],
+      })),
+    );
+    await mount("toolbar", true);
+    for (const [, name, key] of entries) {
+      press(key!);
+      expect(screen.getByRole("menu", { name: name! })).toBeInTheDocument();
+      expect(titles().getByRole("menuitem", { name: name! })).toHaveAttribute("aria-keyshortcuts", `Alt+${key}`);
+    }
+  });
+
+  it("keeps the mnemonic visible in Chinese labels and clears the Alt state on blur", async () => {
+    await setLocale("zh");
+    try {
+      await mount();
+      const file = titles().getByRole("menuitem", { name: "文件" });
+      expect(file).toHaveTextContent("文件 (F)");
+      fireEvent.keyDown(document.activeElement!, { key: "Alt", altKey: true });
+      expect(screen.getByRole("menubar")).toHaveAttribute("data-mnemonics");
+      fireEvent.blur(window);
+      expect(screen.getByRole("menubar")).not.toHaveAttribute("data-mnemonics");
+      press("f");
+      expect(await screen.findByRole("menu", { name: "文件" })).toBeInTheDocument();
+    } finally {
+      await act(() => setLocale("en"));
+    }
+  });
+});
 
 describe("main menu action focus", () => {
   it.each([

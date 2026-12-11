@@ -6,9 +6,11 @@ import { useProject } from "@/platform/project";
 import { lookup, t, useI18n } from "@/platform/i18n";
 import { commands, type MenuNode } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
+import { keyboardDispatchSuspended, letterOf } from "@/platform/keymap";
+import { isImeKey } from "@/platform/ime";
 import { hiddenMenuEntries, useWorkflowSettings } from "@/platform/workflowSettings";
 import { useOtherVcsRoots } from "@/platform/gitEnabled";
-import { Icon, MenuList, Popup, type MenuItem } from "@/ui";
+import { Icon, MenuList, Mnemonic, Popup, type MenuItem } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import menuStyles from "@/ui/Menu.module.css";
 import { javaFileNameOf, menuLabelParams } from "./menuLabels";
@@ -22,6 +24,21 @@ function label(id: string, fallback: string): string {
 
 type Submenu = Extract<MenuNode, { kind: "submenu" }>;
 const isSubmenu = (n: MenuNode): n is Submenu => n.kind === "submenu";
+
+const MNEMONICS: Record<string, string> = {
+  file: "F",
+  edit: "E",
+  view: "V",
+  navigate: "N",
+  code: "C",
+  refactor: "R",
+  build: "B",
+  run: "U",
+  git: "G",
+  tools: "T",
+  window: "W",
+  help: "H",
+};
 
 export function menuItems(nodes: MenuNode[]): MenuItem[] {
   return nodes.map((n): MenuItem => {
@@ -116,6 +133,8 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
   const gitEnabled = useWorkflowSettings((w) => w.vcs.git.enabled);
   const otherVcs = useOtherVcsRoots((s) => s.present);
   const iconSize = useChromeIconSize();
+  const mac = usePlatform((s) => s.os === "macos");
+  const [altHeld, setAltHeld] = useState(false);
   const [menus, setMenus] = useState<Submenu[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
@@ -143,16 +162,15 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
 
   useEffect(() => {
     let disposed = false;
-    if (merged || row)
-      void loadMenus().then((top) => {
-        if (!disposed) setMenus(top);
-      });
+    void loadMenus().then((top) => {
+      if (!disposed) setMenus(top);
+    });
     return () => {
       disposed = true;
     };
   }, [merged, row, gitEnabled, otherVcs]);
   useEffect(() => {
-    if (!(merged || row) || open === null) return;
+    if (open === null) return;
     let disposed = false;
     void loadMenus().then((top) => {
       if (!disposed && top.length) setMenus(top);
@@ -178,8 +196,10 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
       const next = menus.length > 0 && slot.current!.clientWidth + free >= measure.current!.scrollWidth;
       setFits(next);
       // Each presentation's menu closes with it, and must not reopen when it returns.
-      if (next) setExpanded(false);
-      else setOpen(null);
+      if (next !== fits) {
+        setExpanded(false);
+        setOpen(null);
+      }
     };
     const observer = new ResizeObserver(update);
     observer.observe(slot.current);
@@ -187,7 +207,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     if (slot.current.parentElement) observer.observe(slot.current.parentElement);
     update();
     return () => observer.disconnect();
-  }, [merged, menus]);
+  }, [merged, menus, fits]);
 
   const close = () => {
     setOpen(null);
@@ -205,7 +225,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     if (!top.length) return;
     setMenus(top);
     setExpanded(true);
-    setOpen(0);
+    setOpen(merged && !persistent ? null : 0);
   };
   const focusTitle = (i: number) => {
     setFocused(i);
@@ -243,6 +263,46 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     if (!altMenu) return;
     return onLoneAlt(window, () => onLoneAltPress());
   }, [altMenu]);
+  const onMnemonic = useEffectEvent((e: globalThis.KeyboardEvent) => {
+    if (
+      e.defaultPrevented ||
+      keyboardDispatchSuspended() ||
+      isImeKey(e) ||
+      !e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.shiftKey ||
+      e.getModifierState("AltGraph") ||
+      (useContextKeys.getState().popupOpen && open === null && !expanded)
+    )
+      return;
+    const char = letterOf(e);
+    const index = menus.findIndex((m) => MNEMONICS[m.id] === char);
+    if (index < 0) return;
+    e.preventDefault();
+    rememberFocus(document.activeElement);
+    setFocused(index);
+    setExpanded(!persistent);
+    setOpen(index);
+  });
+  useEffect(() => {
+    if (mac) return;
+    const held = (e: globalThis.KeyboardEvent) =>
+      setAltHeld(e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.getModifierState("AltGraph"));
+    const clear = () => setAltHeld(false);
+    const down = (e: globalThis.KeyboardEvent) => onMnemonic(e);
+    // The keymap and focused control get first refusal, including chord prefixes.
+    window.addEventListener("keydown", down);
+    window.addEventListener("keydown", held, true);
+    window.addEventListener("keyup", held, true);
+    window.addEventListener("blur", clear);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keydown", held, true);
+      window.removeEventListener("keyup", held, true);
+      window.removeEventListener("blur", clear);
+    };
+  }, [mac]);
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       if (!menus.length) return;
@@ -280,8 +340,15 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
       <Icon name="main-menu" size={iconSize} />
     </button>
   );
+  const openMenu = open === null ? undefined : menus[open];
   const titles = (
-    <div ref={setBar} role="menubar" className={styles.menuBar} onKeyDown={onKeyDown}>
+    <div
+      ref={setBar}
+      role="menubar"
+      className={styles.menuBar}
+      data-mnemonics={altHeld || undefined}
+      onKeyDown={onKeyDown}
+    >
       {menus.map((m, i) => (
         <button
           key={m.id}
@@ -290,6 +357,8 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
           tabIndex={focused === i ? 0 : -1}
           aria-haspopup="menu"
           aria-expanded={open === i}
+          aria-label={label(m.id, m.label)}
+          aria-keyshortcuts={!mac && MNEMONICS[m.id] ? `Alt+${MNEMONICS[m.id]}` : undefined}
           className={clsx(styles.menuTitle, open === i && styles.menuTitleOpen)}
           onFocus={(event) => {
             rememberFocus(event.relatedTarget);
@@ -313,7 +382,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
             else setOpen(i);
           }}
         >
-          {label(m.id, m.label)}
+          {MNEMONICS[m.id] ? <Mnemonic text={label(m.id, m.label)} char={MNEMONICS[m.id]!} /> : label(m.id, m.label)}
         </button>
       ))}
       {open !== null && menus[open] && bar?.children[open] && (
@@ -344,7 +413,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
       <div ref={measure} className={clsx(styles.menuBar, styles.menuMeasure)} aria-hidden="true" inert>
         {menus.map((m) => (
           <span key={m.id} className={styles.menuTitle}>
-            {label(m.id, m.label)}
+            {MNEMONICS[m.id] ? <Mnemonic text={label(m.id, m.label)} char={MNEMONICS[m.id]!} /> : label(m.id, m.label)}
           </span>
         ))}
       </div>
@@ -359,7 +428,14 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
           autoFocus={false}
           className={menuStyles.popup}
         >
-          <MenuList items={menuItems(menus)} onDone={closeForAction} aria-label={t("menu.mainMenu")} />
+          <div onKeyDown={open === null ? undefined : onKeyDown}>
+            <MenuList
+              key={openMenu?.id ?? "root"}
+              items={menuItems(openMenu?.children ?? menus)}
+              onDone={closeForAction}
+              aria-label={openMenu ? label(openMenu.id, openMenu.label) : t("menu.mainMenu")}
+            />
+          </div>
         </Popup>
       )}
     </div>
