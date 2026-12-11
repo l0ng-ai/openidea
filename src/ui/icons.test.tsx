@@ -246,6 +246,7 @@ describe("fileIconName", () => {
     ["index.js", "file-js"],
     ["App.jsx", "file-jsx"],
     ["api.ts", "file-ts"],
+    ["Index.ets", "file-arkts"],
     ["types.d.ts", "file-ts"],
     ["App.TSX", "file-tsx"],
     // Jinja2 templates: the icon of what they render, HTML when the name doesn't tell.

@@ -324,6 +324,17 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "arkts",
+        display: "ArkTS Language Server",
+        kind: LanguageServer,
+        commands: &["arkts-lsp"],
+        method: Method::Npm { packages: &["arkts-harmony-lsp"] },
+        fallback: None,
+        version: V,
+        homepage: "https://www.npmjs.com/package/arkts-harmony-lsp",
+        needs: &[],
+    },
+    ToolSpec {
         name: "vtsls",
         display: "vtsls (TypeScript)",
         kind: LanguageServer,
