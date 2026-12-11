@@ -1156,6 +1156,12 @@ const observeVisibleViewport: typeof observeElementRect = (instance, notify) =>
 const observeVisibleOffset: typeof observeElementOffset = (instance, notify) => {
   const element = instance.scrollElement;
   const hidden = () => !!element?.closest("[hidden]");
+  const resync = () => {
+    if (element && !hidden() && element.scrollTop !== instance.scrollOffset) notify(element.scrollTop, false);
+  };
+  // virtual-core writes its cached offset immediately after subscribing. A replacement
+  // element (after the empty state) starts at its own offset, before it has been scrolled.
+  resync();
   const stop = observeElementOffset(instance, (offset, scrolling) => {
     if (offset === 0 && hidden()) {
       notify(instance.scrollOffset ?? 0, false);
@@ -1165,9 +1171,7 @@ const observeVisibleOffset: typeof observeElementOffset = (instance, notify) => 
   });
   const Observer = instance.targetWindow?.ResizeObserver;
   if (!element || !Observer) return stop;
-  const shown = new Observer(() => {
-    if (!hidden() && element.scrollTop !== instance.scrollOffset) notify(element.scrollTop, false);
-  });
+  const shown = new Observer(resync);
   shown.observe(element);
   return () => {
     stop?.();

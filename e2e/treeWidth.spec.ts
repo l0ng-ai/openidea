@@ -218,6 +218,20 @@ test("a tree emptied while scrolled down draws from the top when it is filled ag
   await expect(tree.getByRole("treeitem", { name: "g0.ts", exact: true })).toBeVisible();
 });
 
+test("a replacement tree starts at the top when its first refill can scroll", async ({ page }) => {
+  await page.goto("/e2e/treeWidth.html?empty&short");
+  const tree = page.getByRole("tree", { name: "Width fixture" });
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeInViewport();
+  await wheel(page, tree, 0, 10000);
+  await expect(tree.getByRole("treeitem", { name: /^z_long/ })).toBeInViewport();
+  await page.getByRole("button", { name: "Empty list" }).click();
+  await expect(page.getByText("Nothing")).toBeVisible();
+  await page.getByRole("button", { name: "Refill list" }).click();
+  expect(await tree.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+  await expect(tree.getByRole("treeitem", { name: "g0.ts", exact: true })).toBeInViewport();
+  await expect.poll(() => tree.evaluate((element) => element.scrollTop)).toBe(0);
+});
+
 test("large wheel and thumb jumps keep the viewport covered", async ({ page }) => {
   await page.goto("/e2e/treeWidth.html?large");
   const tree = page.getByRole("tree", { name: "Width fixture" });
