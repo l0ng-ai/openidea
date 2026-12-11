@@ -658,3 +658,48 @@ async fn a_fork_keeps_the_files_it_changes_first_beside_the_ones_it_was_given() 
     assert_as_before(&wc, "fork");
     mgr.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copied_folder_stays_in_the_whole_task_after_it_is_committed() {
+    use ChangeKind::Added;
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let (mgr, id, wc) = after_a_turn(&base, |wc| run(wc, "svn", &["cp", "-q", "lib", "copy"])).await;
+    run(&wc, "svn", &["commit", "-q", "-m", "copy lib", "copy"]);
+
+    let listed = rows(mgr.changes(&id).await.unwrap());
+    assert_eq!(listed, [("copy/x.txt".to_owned(), Added, 2, 0), ("copy/y.txt".to_owned(), Added, 1, 0)]);
+    mgr.rollback_changes(&id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert!(!wc.join("copy/x.txt").exists() && !wc.join("copy/y.txt").exists());
+    assert!(mgr.changes(&id).await.unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(wc.join("lib/x.txt")).unwrap(), "x\nuser\n");
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_that_cannot_copy_its_baseline_does_not_roll_back_to_a_later_base() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let (mgr, id, wc) =
+        after_a_turn(&base, |wc| std::fs::write(wc.join("a.txt"), "base\nuser\nagent\n").unwrap()).await;
+    let fork = mgr.fork(&id, None).await.unwrap();
+    for copy in std::fs::read_dir(base.join("data/store").join(format!("{id}.before"))).unwrap() {
+        std::fs::set_permissions(copy.unwrap().path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    one_turn(&mgr, &fork.id, Some("more"), || std::fs::write(wc.join("lib/y.txt"), "fork\n").unwrap()).await;
+    run(&wc, "svn", &["commit", "-q", "-m", "fork's line", "lib/y.txt"]);
+
+    let own = Some(vec!["lib/y.txt".to_owned()]);
+    let refused = mgr.rollback_changes(&fork.id, own, AgentChangesView::SinceStart).await.unwrap_err();
+    assert!(refused.message.contains("couldn't be read"), "{}", refused.message);
+    assert_eq!(std::fs::read_to_string(wc.join("lib/y.txt")).unwrap(), "fork\n");
+    mgr.shutdown();
+}

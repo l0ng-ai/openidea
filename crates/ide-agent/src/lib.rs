@@ -5517,9 +5517,10 @@ impl Task {
                 None => Ok(()),
             }
             .and_then(|()| backend_changes::keep_task_start(wc, &start, &dir, &all, &before, &into));
+            // Without them a later `BASE` would pass for the start: there is no baseline then.
             let kept = kept.unwrap_or_else(|e| {
                 tracing::warn!("keeping the files as an agent task found them: {e}");
-                Vec::new()
+                backend_changes::unread().into_iter().collect()
             });
             Ok((in_worktree, all, kept))
         });

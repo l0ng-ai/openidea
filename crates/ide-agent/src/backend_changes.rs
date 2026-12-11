@@ -250,6 +250,48 @@ fn new_here(statuses: &BTreeMap<String, FileStatus>, since: &BTreeMap<String, St
         .collect()
 }
 
+/// A folder above `rel` wasn't there when the task started, by its baseline: nothing in it was.
+fn below_absent(rel: &str, before: &BTreeMap<String, Stamp>) -> bool {
+    rel.match_indices('/').any(|(end, _)| before.get(&rel[..end]) == Some(&None))
+}
+
+/// Every file below `dir`.
+fn files_below(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !is_folder(&path) {
+            out.push(path);
+        } else if entry.file_name() != ".svn" {
+            files_below(&path, out);
+        }
+    }
+}
+
+/// The committed files of the folders the task made that `status` has no row for any more: a
+/// commit since leaves nothing else to say they are the task's.
+fn committed_since(
+    wc: &dyn Backend,
+    statuses: &BTreeMap<String, FileStatus>,
+    before: &BTreeMap<String, Stamp>,
+    rels: &BTreeSet<&String>,
+) -> IdeResult<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for rel in rels.iter().filter(|rel| before.get(**rel) == Some(&None) && !statuses.contains_key(**rel)) {
+        let path = wc.root().join(rel);
+        if !is_folder(&path) {
+            continue;
+        }
+        let mut files = Vec::new();
+        files_below(&path, &mut files);
+        for file in files {
+            if base_bytes(wc, &file)?.is_some() {
+                out.insert(worktree::rel_in(wc.root(), &file)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The content of `rel` as the task found it: its copy in the baseline, else the committed one.
 /// `new` is what is [`new_here`].
 fn at_task_start(
@@ -266,7 +308,7 @@ fn at_task_start(
                 "{rel} as the task found it wasn't saved; roll it back in the Commit view instead"
             ))
         }),
-        None if new.contains(rel) => Ok(None),
+        None if new.contains(rel) || below_absent(rel, before) => Ok(None),
         None => base_bytes(wc, &wc.root().join(rel)),
     }
 }
@@ -284,12 +326,14 @@ pub(crate) fn changes(
     }
     let statuses = statuses_by_file(wc)?;
     let new = new_here(&statuses, before);
-    let rels: BTreeSet<&String> = match touched {
+    let mut rels: BTreeSet<&String> = match touched {
         Some(touched) => touched.iter().collect(),
         None => {
             statuses.keys().chain(before.keys().filter(|rel| *rel != UNREAD && !rel.starts_with(MISSING))).collect()
         }
     };
+    let committed = committed_since(wc, &statuses, before, &rels)?;
+    rels.extend(&committed);
     let mut out = Vec::new();
     for rel in rels {
         let status = statuses.get(rel);
@@ -323,7 +367,7 @@ pub(crate) fn changes(
             out.push(change(ChangeKind::Modified, (0, 0), moved_from));
             continue;
         };
-        if then == now && (status.is_none() || before.contains_key(rel)) {
+        if then == now && (status.is_none() || before.contains_key(rel) || below_absent(rel, before)) {
             continue;
         }
         let kind = match (&then, &now) {
@@ -383,10 +427,20 @@ pub(crate) fn keep_task_start(
     let (new_in_turn, new_in_task) = (new_here(&statuses, &start.before), new_here(&statuses, before));
     for rel in changed.iter().filter(|rel| !before.contains_key(*rel)) {
         let path = wc.root().join(rel);
+        // A folder made here has no content to copy: that it wasn't there is what is kept.
+        if is_folder(&path) {
+            if new_in_task.contains(rel) {
+                out.push((rel.clone(), None));
+            }
+            continue;
+        }
         // Below a folder the task made there was nothing at its start, whatever a later turn found.
-        let then =
-            if new_in_task.contains(rel) { Ok(None) } else { at_turn_start(wc, rel, start, turn_dir, &new_in_turn) };
-        let (false, Some(now), Ok(then)) = (is_folder(&path), on_disk(&path), then) else { continue };
+        let then = if new_in_task.contains(rel) || below_absent(rel, before) {
+            Ok(None)
+        } else {
+            at_turn_start(wc, rel, start, turn_dir, &new_in_turn)
+        };
+        let (Some(now), Ok(then)) = (on_disk(&path), then) else { continue };
         if then == now {
             continue;
         }
@@ -561,7 +615,7 @@ pub(crate) fn plan_restore(
         for rel in std::iter::once(&change.rel_path).chain(&change.old_path) {
             let path = wc.root().join(rel);
             let content = match is_folder(&path) {
-                true if before.contains_key(rel) => continue,
+                true if matches!(before.get(rel), Some(Some(_))) => continue,
                 true => None,
                 false => then(rel)?,
             };
