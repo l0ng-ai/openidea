@@ -1027,11 +1027,9 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
     {
         return groups;
     }
-    // A sync downloads a jar without changing a manifest, so the listing is also stamped with the
-    // version folders of the dependencies it misses: the download adds to them (or creates them).
-    // Each folder is stamped before its lookup, so a jar that lands meanwhile shows on the next
-    // refresh. A jar removed after it was listed keeps showing until a manifest or a stamped
-    // folder changes: deliberately, as an extra stale entry costs less than a missing one.
+    // A sync can download a jar without changing a manifest. A miss tracks the version folders
+    // and any existing Gradle hash folders where the jar could land. A removed jar can keep
+    // showing until a manifest or a tracked folder changes.
     let mut now = stamp(&files);
     let mut deps: Vec<&BuildDependency> = deps.iter().collect();
     deps.sort();
@@ -1039,8 +1037,8 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
     let groups: Vec<LibraryGroup> = deps
         .into_iter()
         .filter_map(|d| {
-            let folders = stamp(&version_folders(d, maven_repo.as_deref(), gradle_home.as_deref()));
-            let library = dependency_library(d, maven_repo.as_deref(), gradle_home.as_deref());
+            let mut folders = stamp(&version_folders(d, maven_repo.as_deref(), gradle_home.as_deref()));
+            let library = dependency_library(d, maven_repo.as_deref(), gradle_home.as_deref(), &mut folders);
             if library.is_none() {
                 now.extend(folders);
             }
@@ -1079,7 +1077,7 @@ pub(crate) fn dependency_libraries(
     let mut deps: Vec<&BuildDependency> = deps.iter().collect();
     deps.sort();
     deps.dedup();
-    deps.into_iter().filter_map(|d| dependency_library(d, maven_repo, gradle_home)).collect()
+    deps.into_iter().filter_map(|d| dependency_library(d, maven_repo, gradle_home, &mut Vec::new())).collect()
 }
 
 /// `d`'s group, when its jar is in a local repository.
@@ -1087,9 +1085,10 @@ fn dependency_library(
     d: &BuildDependency,
     maven_repo: Option<&Path>,
     gradle_home: Option<&Path>,
+    folders: &mut Stamp,
 ) -> Option<LibraryGroup> {
     let maven = || maven_repo.and_then(|r| maven_jar(r, d));
-    let gradle = || gradle_home.and_then(|h| gradle_jar(h, d));
+    let mut gradle = || gradle_home.and_then(|h| gradle_jar(h, d, folders));
     let jar = if d.gradle { gradle().or_else(maven) } else { maven().or_else(gradle) }?;
     let tool = if d.gradle { "Gradle" } else { "Maven" };
     let name = jar.file_name()?.to_string_lossy().into_owned();
@@ -1150,16 +1149,23 @@ pub(crate) fn maven_jar(repo: &Path, d: &BuildDependency) -> Option<PathBuf> {
 }
 
 /// `<gradle home>/caches/modules-2/files-2.1/<group>/<artifact>/<version>/<hash>/<artifact>-<version>(-sources).jar`.
-pub(crate) fn gradle_jar(home: &Path, d: &BuildDependency) -> Option<PathBuf> {
+fn gradle_jar(home: &Path, d: &BuildDependency, folders: &mut Stamp) -> Option<PathBuf> {
     if !valid_coordinate(d) {
         return None;
     }
     let dir = home.join("caches/modules-2/files-2.1").join(&d.group).join(&d.artifact).join(&d.version);
     let mut hashes: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
     hashes.sort();
-    [".jar", "-sources.jar"].iter().find_map(|suffix| {
-        let file = format!("{}-{}{suffix}", d.artifact, d.version);
-        hashes.iter().map(|h| h.join(&file)).find(|p| p.is_file())
+    let find = || {
+        [".jar", "-sources.jar"].iter().find_map(|suffix| {
+            let file = format!("{}-{}{suffix}", d.artifact, d.version);
+            hashes.iter().map(|h| h.join(&file)).find(|p| p.is_file())
+        })
+    };
+    find().or_else(|| {
+        folders.extend(stamp(&hashes));
+        // The jar can be published between the lookup and the metadata read.
+        find()
     })
 }
 
@@ -1999,6 +2005,8 @@ mod go_cache_tests {
         let lib = gradle_jar("lib", "a1");
         // Gradle has the pom of `added`, not its jar yet; Maven only the pom of `pomonly`.
         write(root.join("gradle/caches/modules-2/files-2.1/com.acme/added/1.0/b2/added-1.0.pom"));
+        // Gradle can create the jar's hash directory before publishing the jar into it.
+        std::fs::create_dir_all(root.join("gradle/caches/modules-2/files-2.1/com.acme/added/1.0/c3")).unwrap();
         write(root.join("m2/com/acme/pomonly/1.0/pomonly-1.0.pom"));
         let names = || dependency_groups(root, &s, &deps).into_iter().map(|g| g.name).collect::<Vec<_>>();
         assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
@@ -2007,7 +2015,7 @@ mod go_cache_tests {
         assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
         assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
         // A sync downloads the jar of a dependency just added to a subproject's build script:
-        // no manifest at the root changes, the dependency's version folder does.
+        // Neither the build manifest nor the version folder changes when the jar appears.
         gradle_jar("added", "c3");
         assert_eq!(names(), ["Gradle: com.acme:added:1.0"]);
         write(root.join("m2/com/acme/pomonly/1.0/pomonly-1.0.jar"));
