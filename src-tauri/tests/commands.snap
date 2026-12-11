@@ -458,6 +458,7 @@ iroh_link_ssh                                always             desktop      bin
 iroh_link_status                             always             desktop      bindings sync
 iroh_pair_current_ssh                        trusted            desktop      bindings async
 iroh_pair_host                               always             desktop      bindings async
+iroh_probe_host                              always             desktop      bindings async
 java_build_workspace                         trusted            project_host bindings async
 java_debug_adapter                           trusted            project_host bindings sync
 java_debug_server                            trusted            project_host bindings async

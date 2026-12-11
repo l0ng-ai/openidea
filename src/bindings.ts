@@ -1193,11 +1193,15 @@ export const commands = {
 	hostId: string,
 	direct: boolean,
 	rttMs: number | null,
+	/**  True when `OPENIDEA_IROH_RELAY_URL` is configured instead of n0's rate-limited public relay. */
+	customRelay: boolean,
 } | null>("iroh_link_status"),
 	/**  Pairs the remote host of the currently active SSH window for iroh P2P in one click (no manual ticket copy). */
 	irohPairCurrentSsh: () => typedError<IrohHostInfo_Serialize, IdeError>(__TAURI_INVOKE("iroh_pair_current_ssh")),
 	/**  Pairs this desktop with a remote `openidea-server` host using a one-time `openidea-pair:…` ticket. */
 	irohPairHost: (ticket: string) => typedError<IrohHostInfo_Serialize, IdeError>(__TAURI_INVOKE("iroh_pair_host", { ticket })),
+	/**  Probes whether `host_id` can reach direct UDP P2P or falls back to a relay before switching from SSH. */
+	irohProbeHost: (hostId: string) => typedError<IrohLinkInfo, IdeError>(__TAURI_INVOKE("iroh_probe_host", { hostId })),
 	/**  Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap). */
 	javaBuildWorkspace: (module: string, request: number | null) => typedError<JavaBuildStatus, IdeError>(__TAURI_INVOKE("java_build_workspace", { module, request })),
 	/**
@@ -12854,11 +12858,13 @@ export type IrohHostInfo_Serialize = {
 	sshConfig?: string | null,
 };
 
-/**  Live transport diagnostics for an active `iroh://` remote window. */
+/**  Live transport diagnostics for an active or probed `iroh://` remote host. */
 export type IrohLinkInfo = {
 	hostId: string,
 	direct: boolean,
 	rttMs: number | null,
+	/**  True when `OPENIDEA_IROH_RELAY_URL` is configured instead of n0's rate-limited public relay. */
+	customRelay: boolean,
 };
 
 export type Isolation = 

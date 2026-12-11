@@ -56,13 +56,29 @@ impl From<&StoredIrohHost> for IrohHostInfo {
     }
 }
 
-/// Live transport diagnostics for an active `iroh://` remote window.
+/// Live transport diagnostics for an active or probed `iroh://` remote host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct IrohLinkInfo {
     pub host_id: String,
     pub direct: bool,
     pub rtt_ms: Option<u32>,
+    /// True when `OPENIDEA_IROH_RELAY_URL` is configured instead of n0's rate-limited public relay.
+    pub custom_relay: bool,
+}
+
+fn has_custom_relay() -> bool {
+    std::env::var("OPENIDEA_IROH_RELAY_URL").ok().is_some_and(|v| !v.trim().is_empty())
+}
+
+fn link_info_from(host_id: &str, quic: &Connection) -> IrohLinkInfo {
+    let summary = ide_pair::link_summary(quic);
+    IrohLinkInfo {
+        host_id: host_id.to_owned(),
+        direct: !summary.relayed,
+        rtt_ms: (summary.rtt_ms > 0).then_some(summary.rtt_ms),
+        custom_relay: has_custom_relay(),
+    }
 }
 
 /// Thread-safe JSON store of paired remote `openidea-server` hosts.
@@ -320,6 +336,20 @@ impl RemoteIroh {
         }
     }
 
+    /// Dials (or reuses) a pooled QUIC connection to `host_id` and waits briefly for UDP
+    /// hole-punching to upgrade from initial relay to direct P2P before reporting link status.
+    pub async fn probe_host(&self, host_id: &str) -> IdeResult<IrohLinkInfo> {
+        let (conn, _host_name) = self.connection(host_id).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
+        loop {
+            let info = link_info_from(host_id, &conn);
+            if info.direct || tokio::time::Instant::now() >= deadline {
+                return Ok(info);
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
+
     /// Lists a directory on a paired P2P host before opening a project window.
     pub async fn list_dir(&self, host_id: &str, path: &str) -> IdeResult<Vec<ide_ssh::RemoteEntry>> {
         let label = self.store.get(host_id).map(|h| h.name).unwrap_or_else(|| host_id.to_owned());
@@ -476,12 +506,15 @@ pub fn iroh_link_status(window: Window, state: State<'_, AppState>) -> Option<Ir
     let conn = state.remote_dev.get(AppState::owner_window(window.label()))?;
     let crate::remote_dev::RemoteTarget::Iroh { host } = &conn.target else { return None };
     let quic = conn.iroh_connection()?;
-    let summary = ide_pair::link_summary(&quic);
-    Some(IrohLinkInfo {
-        host_id: host.clone(),
-        direct: !summary.relayed,
-        rtt_ms: (summary.rtt_ms > 0).then_some(summary.rtt_ms),
-    })
+    Some(link_info_from(host, &quic))
+}
+
+/// Probes whether `host_id` can reach direct UDP P2P or falls back to a relay before switching from SSH.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn iroh_probe_host(state: State<'_, AppState>, host_id: String) -> IdeResult<IrohLinkInfo> {
+    state.iroh.probe_host(&host_id).await
 }
 
 /// Pairs the remote host of the currently active SSH window for iroh P2P in one click (no manual ticket copy).
@@ -578,6 +611,7 @@ ide_command::desktop_domain!(
     iroh_link_status,
     iroh_pair_current_ssh,
     iroh_pair_host,
+    iroh_probe_host,
     remote_service_install,
     remote_service_status,
     remote_service_uninstall

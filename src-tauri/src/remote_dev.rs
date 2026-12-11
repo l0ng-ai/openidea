@@ -127,6 +127,15 @@ pub struct Connection {
     forwards: Mutex<Vec<(ForwardKey, Forward)>>,
     /// Ports of the remote built-in web server forwarded here, by remote port.
     web_forwards: Mutex<Vec<(u16, Forward)>>,
+    /// Client name sent in `initialize` (`<desktop-id>.<window>`), used to derive isolated utility
+    /// stream names (`<client>-plugin-sync`) over multiplexed iroh QUIC.
+    client_id: String,
+    /// Serializes `sync_plugin_packages` per connection so connect, trust, and command-change
+    /// hooks never stack concurrent multi-MB uploads on the transport.
+    plugin_sync_lock: tokio::sync::Mutex<()>,
+    /// Plugin `(id -> digest)` pairs that already failed (or were skipped on a rate-limited public
+    /// relay) on this connection, avoiding repeated upload storms until the plugin's digest changes.
+    failed_plugin_digests: Mutex<HashMap<String, String>>,
 }
 
 /// A forwarded port's host (`None`: the remote host itself) and remote port.
@@ -1107,6 +1116,9 @@ pub async fn remote_connect(
         iroh: iroh_conn,
         forwards: Mutex::new(Vec::new()),
         web_forwards: Mutex::new(Vec::new()),
+        client_id: client,
+        plugin_sync_lock: tokio::sync::Mutex::new(()),
+        failed_plugin_digests: Mutex::new(HashMap::new()),
         exec,
         _attached: attached,
     });
@@ -1237,13 +1249,58 @@ pub async fn sync_plugin_languages(plugins: &ide_host::plugins::PluginHost, c: &
     }
 }
 
+/// Largest base64-encoded plugin package uploaded automatically over n0's rate-limited public
+/// iroh relay (~384 KB raw). Direct P2P, SSH, and custom `OPENIDEA_IROH_RELAY_URL` relays have
+/// no such cap.
+const PUBLIC_RELAY_PLUGIN_MAX_BYTES: usize = 512 * 1024;
+
+/// Opens a short-lived dedicated QUIC bi-stream for bulk background plugin uploads so multi-MB
+/// JSON-RPC payloads never head-of-line block interactive file/terminal RPCs on `c.peer`.
+async fn open_iroh_plugin_sync_peer(c: &Connection) -> Option<Peer> {
+    let quic = c.iroh.as_ref()?;
+    let (send, recv) = ide_pair::open_rpc_stream(quic).await.ok()?;
+    let peer = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+    let sync_client = format!("{}-plugin-sync", c.client_id);
+    let init = peer
+        .request::<_, ServerInfo>(
+            "initialize",
+            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": sync_client }),
+            None,
+        )
+        .await;
+    if init.is_err() {
+        peer.kill();
+        return None;
+    }
+    let attach = Invoke {
+        window: SERVER_WINDOW.into(),
+        cmd: "open_project".into(),
+        args: serde_json::json!({ "path": c.root }),
+    };
+    if peer.request::<_, Value>("invoke", attach, None).await.is_err() {
+        peer.kill();
+        return None;
+    }
+    Some(peer)
+}
+
 /// Sends the desktop's live code plugins to the window's server, which runs
 /// them next to the project: digests and grants first,
 /// then the files of the packages the server lacks, one per request.
+///
+/// Serialized per connection, skips unchanged digests that already failed on this connection,
+/// avoids saturating n0's rate-limited public iroh relay with bulk uploads, and isolates
+/// iroh uploads onto a dedicated background QUIC bi-stream to prevent head-of-line blocking
+/// interactive file and terminal traffic.
 pub async fn sync_plugin_packages(plugins: &Arc<ide_host::plugins::PluginHost>, c: &Connection, _window: &str) {
     use ide_host::plugins::remote_host::{PackageSyncReport, SYNC_PACKAGES};
+    let _sync_guard = c.plugin_sync_lock.lock().await;
+    if c.peer.is_closed() {
+        return;
+    }
     let host = plugins.clone();
     let Ok(packages) = tauri::async_runtime::spawn_blocking(move || host.remote_packages()).await else { return };
+    let digests: HashMap<String, String> = packages.iter().map(|p| (p.id.clone(), p.digest.clone())).collect();
     let sync = |files: serde_json::Value| Invoke {
         window: SERVER_WINDOW.to_owned(),
         cmd: SYNC_PACKAGES.into(),
@@ -1254,12 +1311,33 @@ pub async fn sync_plugin_packages(plugins: &Arc<ide_host::plugins::PluginHost>, 
         Err(e) => return tracing::warn!("{}: syncing plugins: {e}", c.host),
     };
     let mut failed = report.failed;
-    for id in report.missing {
+    let missing: Vec<String> = report
+        .missing
+        .into_iter()
+        .filter(|id| {
+            let digest = digests.get(id).map(String::as_str);
+            !digest.is_some_and(|d| c.failed_plugin_digests.lock().get(id).is_some_and(|prev| prev == d))
+        })
+        .collect();
+    if missing.is_empty() {
+        for f in failed {
+            tracing::warn!("{}: plugin not available remotely: {f}", c.host);
+        }
+        return;
+    }
+
+    let on_public_relay = c.iroh.as_ref().is_some_and(|q| ide_pair::link_summary(q).relayed)
+        && !std::env::var("OPENIDEA_IROH_RELAY_URL").ok().is_some_and(|v| !v.trim().is_empty());
+    let mut to_upload = Vec::new();
+    for id in missing {
         let host = plugins.clone();
         let pid = id.clone();
         let files = match tauri::async_runtime::spawn_blocking(move || host.remote_package_files(&pid)).await {
             Ok(Ok(files)) => files,
             Ok(Err(e)) => {
+                if let Some(d) = digests.get(&id) {
+                    c.failed_plugin_digests.lock().insert(id.clone(), d.clone());
+                }
                 failed.push(format!("{id}: {e}"));
                 continue;
             }
@@ -1268,13 +1346,51 @@ pub async fn sync_plugin_packages(plugins: &Arc<ide_host::plugins::PluginHost>, 
                 continue;
             }
         };
-        match c
-            .peer
-            .request::<_, PackageSyncReport>("invoke", sync(serde_json::json!({ (id.clone()): files })), None)
-            .await
-        {
-            Ok(r) => failed.extend(r.failed),
-            Err(e) => failed.push(format!("{id}: {e}")),
+        let encoded_bytes: usize = files.iter().map(|f| f.data.len()).sum();
+        if on_public_relay && encoded_bytes > PUBLIC_RELAY_PLUGIN_MAX_BYTES {
+            if let Some(d) = digests.get(&id) {
+                c.failed_plugin_digests.lock().insert(id.clone(), d.clone());
+            }
+            tracing::warn!(
+                "{}: skipping automatic upload of plugin {id} (~{} KB) over public iroh relay to avoid rate-limit \
+                 throttling; install it via SSH, direct P2P, or a custom OPENIDEA_IROH_RELAY_URL",
+                c.host,
+                encoded_bytes / 1024
+            );
+            continue;
+        }
+        to_upload.push((id, files));
+    }
+
+    if !to_upload.is_empty() {
+        let bg_peer = open_iroh_plugin_sync_peer(c).await;
+        let upload_peer = bg_peer.as_ref().unwrap_or(&c.peer);
+        for (id, files) in to_upload {
+            let prefix = format!("{id}:");
+            match upload_peer
+                .request::<_, PackageSyncReport>("invoke", sync(serde_json::json!({ (id.clone()): files })), None)
+                .await
+            {
+                Ok(r) => {
+                    if r.failed.iter().any(|entry| entry.starts_with(&prefix)) {
+                        if let Some(d) = digests.get(&id) {
+                            c.failed_plugin_digests.lock().insert(id.clone(), d.clone());
+                        }
+                    } else {
+                        c.failed_plugin_digests.lock().remove(&id);
+                    }
+                    failed.extend(r.failed);
+                }
+                Err(e) => {
+                    if let Some(d) = digests.get(&id) {
+                        c.failed_plugin_digests.lock().insert(id.clone(), d.clone());
+                    }
+                    failed.push(format!("{id}: {e}"));
+                }
+            }
+        }
+        if let Some(peer) = bg_peer {
+            peer.kill();
         }
     }
     for f in failed {
@@ -2081,6 +2197,9 @@ mod tests {
             _attached: None,
             forwards: Mutex::new(Vec::new()),
             web_forwards: Mutex::new(Vec::new()),
+            client_id: "test-desktop.main".into(),
+            plugin_sync_lock: tokio::sync::Mutex::new(()),
+            failed_plugin_digests: Mutex::new(HashMap::new()),
         }
     }
 

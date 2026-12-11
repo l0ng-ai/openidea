@@ -21,7 +21,7 @@ import {
   registerToolWindow,
 } from "@/workbench/contributions";
 import { isStatusItemVisible, setStatusWidgetAvailable, setStatusWidgetVisible } from "@/workbench/statusBarWidgets";
-import { confirm } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { ConnectHost } from "./ConnectDialog";
@@ -196,14 +196,12 @@ export function activate(): () => void {
         keywords: ["remote", "p2p", "iroh", "switch", "transport"],
         when: "projectRemote && !remoteConnectionLost",
         run: async ({ arg }) => {
+          const session = useRemote.getState().session;
           let hostId = typeof arg === "string" && arg ? arg : null;
-          if (!hostId) {
-            const session = useRemote.getState().session;
-            if (session?.target.kind === "ssh") {
-              const sshConfig = session.target.config;
-              const hosts = await commands.irohHosts();
-              hostId = hosts.find((h) => h.sshConfig === sshConfig)?.id ?? null;
-            }
+          if (!hostId && session?.target.kind === "ssh") {
+            const sshConfig = session.target.config;
+            const hosts = await commands.irohHosts();
+            hostId = hosts.find((h) => h.sshConfig === sshConfig)?.id ?? null;
           }
           if (!hostId) {
             notifications().notify({
@@ -212,6 +210,34 @@ export function activate(): () => void {
               body: tx("Pair this SSH host for P2P first before switching transports."),
             });
             return;
+          }
+          if (session?.target.kind === "ssh") {
+            useRemote.setState({ reconnecting: true });
+            let probe;
+            try {
+              probe = await call(commands.irohProbeHost(hostId));
+            } finally {
+              useRemote.setState({ reconnecting: false });
+            }
+            if (!probe.direct) {
+              const choice = await ask({
+                title: tx("Switch to Relayed P2P?"),
+                body: probe.customRelay
+                  ? tx(
+                      "Direct UDP P2P could not be established. Traffic will route through your configured custom iroh relay. Keep SSH or continue over the relay?",
+                    )
+                  : tx(
+                      "Direct UDP P2P could not be established (NAT or firewall blocked hole-punching). Switching will route traffic through the public iroh relay, which may throttle bulk transfers and increase latency. Keep SSH or continue over the relay?",
+                    ),
+                icon: "warning",
+                cancel: false,
+                buttons: [
+                  { id: "ssh", label: tx("Keep SSH"), primary: true },
+                  { id: "relay", label: tx("Continue over Relay") },
+                ],
+              });
+              if (choice.button !== "relay") return;
+            }
           }
           await switchRemoteTransport({ kind: "iroh", host: hostId });
         },

@@ -15,8 +15,14 @@ const BADGE: Record<RemoteSession["target"]["kind"], string> = {
   iroh: "P2P",
 };
 
-/** Status bar label of a remote window: where its project runs. */
-export function remoteBadge(session: Pick<RemoteSession, "target" | "host">): string {
+/** Status bar label of a remote window: where its project runs (explicitly marks relayed iroh P2P). */
+export function remoteBadge(
+  session: Pick<RemoteSession, "target" | "host">,
+  irohLink?: Pick<IrohLinkInfo, "direct"> | null,
+): string {
+  if (session.target.kind === "iroh" && irohLink && !irohLink.direct) {
+    return `P2P (Relay): ${session.host}`;
+  }
   return `${BADGE[session.target.kind]}: ${session.host}`;
 }
 
@@ -40,17 +46,21 @@ export function RemoteStatus() {
         .catch(() => {});
     };
     poll();
+    // Poll quickly right after connect to catch asynchronous UDP hole-punching upgrades (Relay -> Direct).
+    const earlyTimers = [1_000, 3_000, 6_000].map((ms) => setTimeout(poll, ms));
     const timer = setInterval(poll, 15_000);
     return () => {
       live = false;
+      for (const t of earlyTimers) clearTimeout(t);
       clearInterval(timer);
     };
   }, [isIroh, session?.host]);
 
   if (!session) return null;
-  const label = remoteBadge(session);
   const activeIrohLink =
     isIroh && session.target.kind === "iroh" && irohLink?.hostId === session.target.host ? irohLink : null;
+  const relayed = Boolean(activeIrohLink && !activeIrohLink.direct);
+  const label = remoteBadge(session, activeIrohLink);
 
   const openRemoteMenu = (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
@@ -160,9 +170,13 @@ export function RemoteStatus() {
       ? activeIrohLink.rttMs != null
         ? tx`Project runs on ${label} (Direct P2P, ${activeIrohLink.rttMs} ms)`
         : tx`Project runs on ${label} (Direct P2P)`
-      : activeIrohLink.rttMs != null
-        ? tx`Project runs on ${label} (Relayed P2P, ${activeIrohLink.rttMs} ms)`
-        : tx`Project runs on ${label} (Relayed P2P)`
+      : activeIrohLink.customRelay
+        ? activeIrohLink.rttMs != null
+          ? tx`Project runs on ${label} (Custom iroh relay, ${activeIrohLink.rttMs} ms)`
+          : tx`Project runs on ${label} (Custom iroh relay)`
+        : activeIrohLink.rttMs != null
+          ? tx`Project runs on ${label} (Public iroh relay, ${activeIrohLink.rttMs} ms — bandwidth may be throttled; click to switch to SSH)`
+          : tx`Project runs on ${label} (Public iroh relay — bandwidth may be throttled; click to switch to SSH)`
     : tx`Project runs on ${label}`;
   return (
     <BarButton
@@ -173,8 +187,10 @@ export function RemoteStatus() {
       onClick={openRemoteMenu}
       onContextMenu={openRemoteMenu}
     >
-      {reconnecting ? <Spinner size={10} /> : <Icon name="remote" size={13} />}
-      <span className={styles.statusLabel}>{label}</span>
+      <span className={relayed ? styles.relayed : styles.statusContent}>
+        {reconnecting ? <Spinner size={10} /> : <Icon name="remote" size={13} />}
+        <span className={styles.statusLabel}>{label}</span>
+      </span>
     </BarButton>
   );
 }
