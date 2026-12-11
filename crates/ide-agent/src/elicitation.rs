@@ -154,30 +154,49 @@ fn scalar(value: &Value) -> Option<String> {
     }
 }
 
-/// The questions a form asks when it is an agent's question tool in form shape: every field
-/// a choice, each followed by its own text field for a typed answer, named after it
-/// (`question_0` + `question_0_custom` from claude-agent-acp's `AskUserQuestion`, `q0` +
-/// `q0__other` from OMP's `ask`). They are shown and answered as the agent's questions, one
-/// at a time like a native `AskUserQuestion` (#7359); [`answer_questions`] turns the answers
-/// back into the form's values. `None` for any other form.
-pub(crate) fn questions_of(form: &AgentForm, params: &Value, message: &str) -> Option<Vec<AgentQuestion>> {
-    let choices = form.fields.len() / 2;
-    if choices == 0 || form.fields.len() % 2 == 1 {
+/// The fields of an agent's question tool in form shape, one entry per question: its choice,
+/// and the text field beside it for a typed answer. Either every choice is followed by its own
+/// text field, named after it (`question_0` + `question_0_custom` from claude-agent-acp's
+/// `AskUserQuestion`, `q0` + `q0__other` from OMP's `ask`), or the request names the tool
+/// (`_meta.toolName` is `AskUserQuestion`) and every field is a choice, which then takes a
+/// typed answer as its own value (`q0`, `q1` from Qoder). `None` for any other form.
+fn question_fields<'a>(
+    form: &'a AgentForm,
+    params: &Value,
+) -> Option<Vec<(&'a AgentFormField, Option<&'a AgentFormField>)>> {
+    let is_choice = |field: &AgentFormField| {
+        matches!(field.kind, AgentFormFieldKind::Choice | AgentFormFieldKind::Choices) && !field.options.is_empty()
+    };
+    if form.fields.is_empty() {
         return None;
     }
-    let properties = params.pointer("/requestedSchema/properties");
-    form.fields
-        .chunks(2)
-        .map(|pair| {
-            let [choice, text] = pair else { return None };
-            let asks = matches!(choice.kind, AgentFormFieldKind::Choice | AgentFormFieldKind::Choices)
-                && !choice.options.is_empty()
+    let paired = form.fields.len().is_multiple_of(2)
+        && form.fields.chunks(2).all(|pair| {
+            let [choice, text] = pair else { return false };
+            is_choice(choice)
                 && text.kind == AgentFormFieldKind::Text
                 && text.name.len() > choice.name.len()
-                && text.name.starts_with(&choice.name);
-            if !asks {
-                return None;
-            }
+                && text.name.starts_with(&choice.name)
+        });
+    if paired {
+        return Some(form.fields.chunks(2).map(|pair| (&pair[0], Some(&pair[1]))).collect());
+    }
+    let tool = params.pointer("/_meta/toolName").and_then(Value::as_str);
+    (tool == Some("AskUserQuestion") && form.fields.iter().all(is_choice))
+        .then(|| form.fields.iter().map(|field| (field, None)).collect())
+}
+
+/// The questions a form asks when it is an agent's question tool in form shape (see
+/// [`question_fields`]). They are shown and answered as the agent's questions, one at a time
+/// like a native `AskUserQuestion` (#7359); [`answer_questions`] turns the answers back into
+/// the form's values.
+pub(crate) fn questions_of(form: &AgentForm, params: &Value, message: &str) -> Option<Vec<AgentQuestion>> {
+    let fields = question_fields(form, params)?;
+    let choices = fields.len();
+    let properties = params.pointer("/requestedSchema/properties");
+    let questions = fields
+        .into_iter()
+        .map(|(choice, _)| {
             let (title, description) = (choice.title.trim(), choice.description.trim());
             let (header, question) = if choices == 1 && !message.is_empty() {
                 (if title == message || title == choice.name { "" } else { title }, message)
@@ -196,15 +215,16 @@ pub(crate) fn questions_of(form: &AgentForm, params: &Value, message: &str) -> O
                     preview: schema.and_then(|s| option_preview(s, &option.value)),
                 })
                 .collect();
-            Some(AgentQuestion {
+            AgentQuestion {
                 answer_key: Some(choice.name.clone()),
                 header: header.to_owned(),
                 question: question.to_owned(),
                 multi_select: choice.kind == AgentFormFieldKind::Choices,
                 options,
-            })
+            }
         })
-        .collect()
+        .collect();
+    Some(questions)
 }
 
 /// The preview claude-agent-acp forwards beside an option (`_meta["_claude/askUserQuestionOption"]`).
@@ -221,16 +241,17 @@ fn option_preview(schema: &Value, value: &str) -> Option<String> {
 
 /// The form reply to the answers of [`questions_of`]'s questions (question key to the picked
 /// labels and the typed text): picked options as the choice's values, the text in the field
-/// beside it. The question card's Skip declines the form; nothing passes through.
-pub(crate) fn answer_questions(form: &AgentForm, reply: Option<&str>) -> Option<String> {
+/// beside it, or without one as the choice's own value (in place of the pick for a single
+/// choice, after the picks for several). The question card's Skip declines the form; nothing
+/// passes through.
+pub(crate) fn answer_questions(form: &AgentForm, params: &Value, reply: Option<&str>) -> Option<String> {
     let reply = reply?;
     if reply == SKIP {
         return Some(DECLINE.to_owned());
     }
     let Ok(answers) = serde_json::from_str::<Map<String, Value>>(reply) else { return Some(reply.to_owned()) };
     let mut values = Map::new();
-    for pair in form.fields.chunks(2) {
-        let [choice, text] = pair else { continue };
+    for (choice, text) in question_fields(form, params).unwrap_or_default() {
         let items = answers.get(&choice.name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
         let (mut picked, mut typed) = (Vec::new(), Vec::new());
         for item in items {
@@ -239,8 +260,20 @@ pub(crate) fn answer_questions(form: &AgentForm, reply: Option<&str>) -> Option<
                 None => typed.push(item),
             }
         }
+        let typed = typed.join("\n");
+        match text {
+            Some(text) => {
+                values.insert(text.name.clone(), json!([typed]));
+            }
+            None if !typed.trim().is_empty() => {
+                if choice.kind == AgentFormFieldKind::Choice {
+                    picked.clear();
+                }
+                picked.push(json!(typed));
+            }
+            None => {}
+        }
         values.insert(choice.name.clone(), Value::Array(picked));
-        values.insert(text.name.clone(), json!([typed.join("\n")]));
     }
     Some(Value::Object(values).to_string())
 }
@@ -438,7 +471,7 @@ mod tests {
         assert_eq!((targets.question.as_str(), targets.multi_select), ("Who receives it?", true));
 
         let reply = json!({ "question_0": ["Util only", "keep it small"], "question_1": ["Members", "Tags"] });
-        let reply = answer_questions(&form, Some(&reply.to_string()));
+        let reply = answer_questions(&form, &params, Some(&reply.to_string()));
         let (response, chosen) = answer(&form, reply.as_deref());
         assert_eq!(
             response,
@@ -447,8 +480,8 @@ mod tests {
             } })
         );
         assert_eq!(chosen, "Delivery: Util only; Other: keep it small; Targets: Members, Tags");
-        assert_eq!(answer_questions(&form, Some(SKIP)).as_deref(), Some(DECLINE));
-        assert_eq!(answer_questions(&form, None), None);
+        assert_eq!(answer_questions(&form, &params, Some(SKIP)).as_deref(), Some(DECLINE));
+        assert_eq!(answer_questions(&form, &params, None), None);
     }
 
     #[test]
@@ -458,8 +491,49 @@ mod tests {
         let questions = questions_of(&form, &params, "Which database?").unwrap();
         assert_eq!((questions[0].header.as_str(), questions[0].question.as_str()), ("", "Which database?"));
         assert_eq!(questions[0].options[0].label, "Postgres");
-        let reply = answer_questions(&form, Some(&json!({ "q0": ["SQLite"] }).to_string()));
+        let reply = answer_questions(&form, &params, Some(&json!({ "q0": ["SQLite"] }).to_string()));
         assert_eq!(answer(&form, reply.as_deref()).0, json!({ "action": "accept", "content": { "q0": "sqlite" } }));
+    }
+
+    /// What Qoder sends for `AskUserQuestion` (#9338): one choice field per question, no text
+    /// field, the tool named in `_meta`.
+    fn qoder_questions() -> Value {
+        json!({
+            "sessionId": "s", "mode": "form", "message": "Answer the questions",
+            "_meta": { "toolName": "AskUserQuestion" },
+            "requestedSchema": { "type": "object", "properties": {
+                "q0": { "type": "string", "title": "Layout", "description": "Which layout?",
+                        "oneOf": [{ "const": "List", "title": "List" }, { "const": "Grid", "title": "Grid" }] },
+                "q1": { "type": "array", "title": "Panels", "description": "Which panels?",
+                        "items": { "anyOf": [{ "const": "Files", "title": "Files" }, { "const": "Git", "title": "Git" }] } }
+            } }
+        })
+    }
+
+    #[test]
+    fn a_question_tool_without_text_fields_takes_typed_answers_as_values() {
+        let params = qoder_questions();
+        let form = in_order(&params, &["q0", "q1"]);
+        let questions = questions_of(&form, &params, "Answer the questions").unwrap();
+        assert_eq!(
+            questions.iter().map(|q| (q.question.as_str(), q.multi_select)).collect::<Vec<_>>(),
+            [("Which layout?", false), ("Which panels?", true)]
+        );
+        let reply = json!({ "q0": ["Cards"], "q1": ["Files", "Terminal"] });
+        let reply = answer_questions(&form, &params, Some(&reply.to_string()));
+        assert_eq!(
+            answer(&form, reply.as_deref()).0,
+            json!({ "action": "accept", "content": { "q0": "Cards", "q1": ["Files", "Terminal"] } })
+        );
+        let reply = answer_questions(&form, &params, Some(&json!({ "q0": ["Grid"], "q1": ["Git"] }).to_string()));
+        assert_eq!(
+            answer(&form, reply.as_deref()).0,
+            json!({ "action": "accept", "content": { "q0": "Grid", "q1": ["Git"] } })
+        );
+        // Without the tool's name, choice fields alone are an ordinary form.
+        let mut unnamed = params.clone();
+        unnamed.as_object_mut().unwrap().remove("_meta");
+        assert_eq!(questions_of(&form, &unnamed, "Answer the questions"), None);
     }
 
     #[test]

@@ -3,7 +3,7 @@
  * and the flat row list (section headers + "more" rows) the dialog renders.
  */
 import type { Action } from "@/platform/actions";
-import type { FileMatch, LineMatch, SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
+import type { FileMatch, LineMatch, SymbolMatch, TypeFlavor, WorkspaceSymbol } from "@/platform/ipc";
 import { searchCategories, type SearchCategoryId, type SettingsSearchEntry } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
@@ -107,6 +107,8 @@ export interface SymbolItem {
   name: string;
   display: string;
   symbolKind: string;
+  /** Kotlin `object`, `annotation class` or `abstract class` (the kind is `class`). */
+  symbolFlavor?: TypeFlavor | null;
   container: string | null;
   path: string;
   rel: string;
@@ -256,6 +258,7 @@ export function symbolItem(m: SymbolMatch): SymbolItem {
     name: m.name,
     display: symbolDisplayName(m.name, m.kind),
     symbolKind: m.kind,
+    symbolFlavor: m.flavor,
     container: m.container,
     path: m.path,
     rel: m.relPath,

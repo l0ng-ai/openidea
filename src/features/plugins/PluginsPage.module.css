@@ -677,20 +677,6 @@
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
 }
-.exampleTag {
-  flex: none;
-  padding: 0 4px;
-  border-radius: var(--radius-small);
-  background: var(--bg-control);
-  color: var(--fg-muted);
-  font-size: var(--fs-tiny);
-  line-height: 14px;
-}
-.groupNote {
-  padding: 0 12px 4px;
-  color: var(--fg-muted);
-  font-size: var(--fs-small);
-}
 .suggestNotice {
   background: color-mix(in srgb, var(--success) 12%, transparent);
 }

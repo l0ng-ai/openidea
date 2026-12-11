@@ -33,7 +33,7 @@ mod tests {
 - 记录插件做过的事：`notifications()`、`status_items()`、`storage()`、`subscriptions()`、`tasks()`、`fetches()`、`logs()`、`diagnostics()`、打开的位置、终端、运行目标；
 - 可以预设应答：选择器和输入框用 `answer_next_prompt`，HTTP 响应用 `on_fetch`，程序输出用 `on_process`。
 
-完整列表见 SDK 的 `cargo doc`（[`src/mock.rs`](https://github.com/l0ng-ai/openidea/blob/main/sdk/rust/openidea-plugin/src/mock.rs)）。[官方插件](/zh/plugins/examples) 都有原生测试可以参考。
+完整列表见 SDK 的 `cargo doc`（[`src/mock.rs`](https://github.com/l0ng-ai/openidea/blob/main/sdk/rust/openidea-plugin/src/mock.rs)）。`crates/ide-plugin/tests/fixtures/` 中的一些测试 fixture（`hello`、`checkstyle`、`csv-editor`）带有原生测试，可以参考。
 
 ## 校验插件包
 
@@ -80,13 +80,13 @@ openidea-plugin check acme.tools-1.0.0.oiplugin
 
 ## 测试宿主（贡献者）
 
-在本仓库中修改 SDK、WIT 文件或某个插件后，需要重新构建已提交的组件，并运行宿主的集成测试：
+修改 SDK、WIT 文件或某个测试 fixture 后，需要重新构建已提交的组件，并运行宿主的集成测试：
 
 ```sh
-plugins/build.sh                         # 所有插件和测试 fixture
-plugins/build.sh official/solidity       # 单个插件
-plugins/build.sh --check                 # CI 跑的检查：没有过期组件，全部能构建
+plugins/build.sh                                        # 所有测试 fixture
+plugins/build.sh crates/ide-plugin/tests/fixtures/hello # 单个 fixture
+plugins/build.sh --check                                # CI 跑的检查：没有过期组件，全部能构建
 cargo test -p ide-host --test plugins
 ```
 
-`crates/ide-host/tests/plugins.rs` 会加载官方插件和 `crates/ide-plugin/tests/fixtures/` 中 fixture 的已提交组件。更多内容见 [插件宿主](/zh/contribute/architecture/plugin-host)。
+`crates/ide-host/tests/plugins.rs` 会加载 `crates/ide-plugin/tests/fixtures/` 中 fixture 的已提交组件。更多内容见 [插件宿主](/zh/contribute/architecture/plugin-host)。

@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   tauri: false,
   xcodeIcon: vi.fn(),
   requirements: vi.fn(),
+  options: vi.fn(),
 }));
 const empty: GeneratorInfo = {
   id: "empty",
@@ -44,6 +45,25 @@ const dotnet: GeneratorInfo = {
       remember: false,
     },
   ],
+};
+const choiceField = (id: string, label: string, values: [string, string][], def: string, extra: Partial<Field> = {}) =>
+  ({
+    id,
+    label,
+    kind: { type: "choice", options: values.map(([value, label]) => ({ value, label })), segmented: false },
+    default: def,
+    visible: {},
+    hint: "",
+    remember: false,
+    ...extra,
+  }) as Field;
+// .NET with its fixed template list, which the installed templates replace.
+const dotnetNew: GeneratorInfo = {
+  ...dotnet,
+  id: "dotnet-new",
+  name: ".NET Templates",
+  dynamic: true,
+  fields: [choiceField("template", "Template:", [["console", "Console App"]], "console"), ...dotnet.fields],
 };
 const text = (id: string, label: string, def: string, extra: Partial<Field> = {}, readonly = false): Field => ({
   id,
@@ -92,7 +112,8 @@ vi.mock("@/platform/ipc", async (original) => {
     isTauri: () => mocks.tauri,
     commands: {
       ...actual.commands,
-      scaffoldCatalog: () => Promise.resolve([empty, dotnet, appleApp, appleFramework]),
+      scaffoldCatalog: () => Promise.resolve([empty, dotnet, dotnetNew, appleApp, appleFramework]),
+      scaffoldOptions: mocks.options,
       sdkDetect: mocks.detect,
       scaffoldRequirements: mocks.requirements,
       scaffoldFreeName: mocks.freeName,
@@ -126,6 +147,35 @@ describe("File › New Project… name and location", () => {
   afterEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+  });
+
+  it("creates a module inside the current project without opening another project or initializing Git", async () => {
+    mocks.create.mockImplementation(() => ok("/work/project/api"));
+    const created = vi.fn(async () => {});
+    render(
+      <NewProjectDialog moduleRoot="/work/project" location="/work/project" onClose={() => {}} onCreated={created} />,
+    );
+    expect(screen.getByRole("dialog", { name: "New Module" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Create Git repository")).not.toBeInTheDocument();
+    fireEvent.change(nameInput(), { target: { value: "api" } });
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    fireEvent.click(createButton());
+    await waitFor(() => expect(created).toHaveBeenCalledWith("/work/project/api", {}));
+    expect(mocks.create).toHaveBeenCalledWith(
+      expect.objectContaining({ location: "/work/project", name: "api", git: false }),
+      expect.any(Number),
+      expect.any(Object),
+    );
+    expect(mocks.open).not.toHaveBeenCalled();
+    expect(localStorage.getItem("openidea.newProject.location")).toBe("/work/projects");
+  });
+
+  it("blocks creating a module outside the current project", async () => {
+    render(<NewProjectDialog moduleRoot="/work/project" location="/work/project" onClose={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "/work/project/../other" } });
+    expect(await screen.findByText("Create the module inside the opened project")).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it("drops the previous generator's missing-tool warning as soon as another generator is chosen", async () => {
@@ -243,6 +293,75 @@ describe("File › New Project… SDK fields", () => {
     fireEvent.click(createButton());
     await waitFor(() => expect(mocks.create).toHaveBeenCalled());
     expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ generator: "dotnet", values: { sdk: "8.0.404" } });
+  });
+});
+
+describe("File › New Project… installed .NET templates", () => {
+  const checkbox = (id: string, label: string, template: string): Field => ({
+    id,
+    label,
+    kind: { type: "checkbox" },
+    default: "false",
+    visible: { template: [template] },
+    hint: "",
+    remember: false,
+  });
+  beforeEach(() => {
+    localStorage.setItem("openidea.newProject.location", "/work/projects");
+    mocks.freeName.mockImplementation(() => ok("untitled"));
+    mocks.taken.mockImplementation(() => ok(false));
+    mocks.create.mockImplementation(() => ok("/work/projects/untitled"));
+    mocks.open.mockResolvedValue(undefined);
+    mocks.detect.mockImplementation(() => ok([]));
+    mocks.options.mockImplementation(() =>
+      ok([
+        choiceField(
+          "template",
+          "Template:",
+          [
+            ["console", "Console App"],
+            ["worker", "Worker Service"],
+          ],
+          "console",
+        ),
+        checkbox("opt:console:no-restore", "No restore", "console"),
+        checkbox("opt:worker:aot", "Aot", "worker"),
+      ]),
+    );
+  });
+  afterEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it("replaces the fixed template list, shows the chosen template's options and submits only those", async () => {
+    render(<NewProjectOverlay />);
+    act(() => showNewProject());
+    fireEvent.click(await screen.findByRole("option", { name: ".NET Templates" }));
+    // The fixed list stays until the installed templates arrive; Create waits for them.
+    await waitFor(() =>
+      expect(mocks.options).toHaveBeenCalledWith("dotnet-new", { server: "", sdk: "" }, expect.anything()),
+    );
+    await waitFor(() => expect(screen.getByLabelText("No restore")).toBeInTheDocument());
+    expect(screen.queryByLabelText("Aot")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Template:" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Worker Service" }));
+    expect(screen.queryByLabelText("No restore")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Aot"));
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    fireEvent.click(createButton());
+    await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+    expect(mocks.create.mock.calls[0]?.[0].values).toEqual({ template: "worker", "opt:worker:aot": "true", sdk: "" });
+  });
+
+  it("keeps the fixed fields when there is nothing to add", async () => {
+    mocks.options.mockImplementation(() => ok([]));
+    render(<NewProjectOverlay />);
+    act(() => showNewProject());
+    fireEvent.click(await screen.findByRole("option", { name: ".NET Templates" }));
+    await waitFor(() => expect(mocks.options).toHaveBeenCalled());
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Template:" })).toHaveTextContent("Console App");
   });
 });
 

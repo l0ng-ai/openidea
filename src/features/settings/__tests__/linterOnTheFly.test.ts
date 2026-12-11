@@ -14,11 +14,14 @@ const edit = (path: string) =>
 
 let enabled = true;
 let dispose: () => void;
-beforeEach(() => {
-  vi.useFakeTimers();
+beforeEach(async () => {
   executeAction.mockClear();
   enabled = true;
   dispose = installLinterOnTheFly(() => enabled);
+  // The editor API is imported on demand.
+  await import("@/editor/api");
+  await new Promise((r) => setTimeout(r, 0));
+  vi.useFakeTimers();
 });
 afterEach(() => {
   dispose();

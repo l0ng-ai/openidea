@@ -434,6 +434,14 @@
   color: var(--fg-subtle);
   padding: 0 0 4px 22px;
 }
+.exceptionCondition {
+  display: flex;
+  padding: 0 var(--space-2) var(--space-1) 22px;
+}
+.exceptionCondition input {
+  flex: 1;
+  min-width: 0;
+}
 
 .attachDialog {
   height: 520px;

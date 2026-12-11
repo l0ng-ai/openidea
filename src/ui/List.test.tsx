@@ -67,6 +67,21 @@ describe("List", () => {
     expect(rows.map((r) => r.getAttribute("aria-rowindex"))).toEqual(["2", "3"]);
   });
 
+  it("tints rows with their file colour (#9376)", () => {
+    render(
+      <List
+        aria-label="Targets"
+        items={["src/test/FakeGreeter.java", "src/main/FriendlyGreeter.java"]}
+        getKey={(r) => r}
+        renderItem={(r) => <span>{r}</span>}
+        rowTint={(r) => (r.includes("/test/") ? "var(--file-color-green)" : undefined)}
+      />,
+    );
+    const [test, main] = screen.getAllByRole("option");
+    expect(test!.style.getPropertyValue("--row-tint")).toBe("var(--file-color-green)");
+    expect(main!.style.getPropertyValue("--row-tint")).toBe("");
+  });
+
   it("tells assistive tech which row of a table body is selected", () => {
     render(
       <List
@@ -120,6 +135,24 @@ describe("List", () => {
     expect(scroll).not.toHaveBeenCalled();
     fireEvent.keyDown(list, { key: "End" });
     expect(scroll).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the viewport where the user scrolled it while rows stream in (#9124)", () => {
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => `Item ${i}`);
+    const { rerender } = render(<List items={rows(40)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    const list = screen.getByRole("listbox");
+    Object.defineProperty(list, "clientHeight", { value: 200 });
+    Object.defineProperty(list, "scrollHeight", { value: 800 });
+    rerender(<List items={rows(41)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    list.scrollTop = 300;
+    fireEvent.scroll(list);
+    const scroll = vi.spyOn(list, "scrollTo");
+    rerender(<List items={rows(60)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    rerender(<List items={rows(80)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    expect(scroll).not.toHaveBeenCalled();
+    // Moving the selection still reveals it.
+    fireEvent.keyDown(list, { key: "End" });
+    expect(scroll).toHaveBeenCalled();
   });
 
   it("highlights matched characters in rows", () => {

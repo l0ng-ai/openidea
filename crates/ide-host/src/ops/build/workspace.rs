@@ -129,11 +129,18 @@ pub(super) fn selected(scope: &Scope, window_root: &Path, tool: BuildTool, dir: 
 }
 
 /// Build files select their member's language server, including independent nested builds.
-pub(super) fn update_files(root: &Path, scopes: &[Scope], model: &BuildModel, tool: BuildTool) -> Vec<PathBuf> {
+/// `dir` keeps those of the build a reload selected, as [`selected`] does (all when `None`).
+pub(super) fn update_files(
+    root: &Path,
+    scopes: &[Scope],
+    model: &BuildModel,
+    tool: BuildTool,
+    dir: Option<&str>,
+) -> Vec<PathBuf> {
     let mut files = Vec::new();
     match tool {
         BuildTool::Maven => {
-            for scope in scopes {
+            for scope in scopes.iter().filter(|scope| selected(scope, root, tool, dir)) {
                 // A reactor with unlinked modules must not be imported as a whole again.
                 let imported = crate::project::jdtls_maven_import(&scope.root, &scope.settings).1;
                 let paths: Vec<_> = match imported {
@@ -146,7 +153,11 @@ pub(super) fn update_files(root: &Path, scopes: &[Scope], model: &BuildModel, to
                         .maven
                         .iter()
                         .flat_map(|m| &m.projects)
-                        .filter(|p| p.project_root.as_ref().is_none_or(|owner| Path::new(owner) == scope.root))
+                        .filter(|p| match &p.project_root {
+                            Some(owner) => Path::new(owner) == scope.root,
+                            // The window's own projects: for a reload of one member, only that one's.
+                            None => dir.is_none() || scope.root == root,
+                        })
                         .map(|p| root.join(&p.pom))
                         .collect(),
                 };
@@ -158,7 +169,13 @@ pub(super) fn update_files(root: &Path, scopes: &[Scope], model: &BuildModel, to
             }
         }
         BuildTool::Gradle => {
-            for file in model.gradle.iter().flat_map(|g| &g.projects).filter_map(|p| p.build_file.as_ref()) {
+            for file in model
+                .gradle
+                .iter()
+                .filter(|g| dir.is_none_or(|dir| root.join(dir) == root.join(&g.dir)))
+                .flat_map(|g| &g.projects)
+                .filter_map(|p| p.build_file.as_ref())
+            {
                 let path = root.join(file);
                 if !files.contains(&path) {
                     files.push(path);
@@ -195,6 +212,12 @@ mod tests {
         assert_eq!(projects.len(), 2);
         assert_eq!(projects[0].pom, "pom.xml");
         assert_eq!(projects[1].pom, absolute(&other, "pom.xml"));
+        let model = load_scopes(&root, &scopes);
+        let (primary, attached) = (root.join("pom.xml"), other.join("pom.xml"));
+        assert_eq!(update_files(&root, &scopes, &model, BuildTool::Maven, None), [primary.clone(), attached.clone()]);
+        let reload = |dir: &Path| update_files(&root, &scopes, &model, BuildTool::Maven, Some(&absolute(dir, "")));
+        assert_eq!(reload(&other), [attached]);
+        assert_eq!(reload(&root), [primary]);
     }
 
     #[test]
@@ -238,10 +261,17 @@ mod tests {
         assert!(maven.projects.iter().all(|p| Path::new(&p.pom).is_absolute() && Path::new(&p.dir).is_absolute()));
         assert_eq!(maven.profiles.len(), 2);
         assert_ne!(maven.profiles[0].project_root, maven.profiles[1].project_root);
-        let updates = update_files(&workspace, &scopes, &model, BuildTool::Maven);
+        let updates = update_files(&workspace, &scopes, &model, BuildTool::Maven, None);
         assert_eq!(updates.len(), 3);
         assert!(updates.iter().all(|p| members.iter().any(|root| p.starts_with(root))));
-        assert_eq!(update_files(&workspace, &scopes, &model, BuildTool::Gradle), [members[0].join("build.gradle")]);
+        let first = absolute(&members[0], "");
+        let reloaded = update_files(&workspace, &scopes, &model, BuildTool::Maven, Some(&first));
+        assert_eq!(reloaded, [members[0].join("pom.xml"), members[0].join("extra/pom.xml")]);
+        let gradle = [members[0].join("build.gradle")];
+        assert_eq!(update_files(&workspace, &scopes, &model, BuildTool::Gradle, None), gradle);
+        assert_eq!(update_files(&workspace, &scopes, &model, BuildTool::Gradle, Some(&model.gradle[0].dir)), gradle);
+        let second = absolute(&members[1], "");
+        assert!(update_files(&workspace, &scopes, &model, BuildTool::Gradle, Some(&second)).is_empty());
         assert_eq!(model.gradle.len(), 1);
         assert_eq!(model.gradle[0].dir, absolute(&members[0], ""));
         assert!(selected(&scopes[0], &workspace, BuildTool::Maven, Some(&absolute(&members[0], ""))));
@@ -278,6 +308,6 @@ mod tests {
         settings.languages.java.maven.unlinked_projects = vec!["hidden/pom.xml".into()];
         let scope = Scope { root: root.clone(), cache: root.join("cache"), settings };
         let model = load(&scope.root, &scope.cache, &scope.settings);
-        assert_eq!(update_files(&root, &[scope], &model, BuildTool::Maven), [root.join("enabled/pom.xml")]);
+        assert_eq!(update_files(&root, &[scope], &model, BuildTool::Maven, None), [root.join("enabled/pom.xml")]);
     }
 }

@@ -115,7 +115,7 @@ The debugger adds attach-only types such as **Remote JVM Debug**, **Go Remote**,
 
 ### Common fields
 
-- **Run on**: the local machine, or an SSH host defined in **Settings › Build, Execution, Deployment › Run Targets**. Python and Node.js configurations can be debugged on a run target (Node.js run with tsx not yet), and PHP ones in a Docker or Compose target; see [Python debugging](/en/languages/python#debugging), [JavaScript debugging](/en/languages/javascript#debugging) and [PHP debugging](/en/languages/php#debugging). See [SSH](/en/guide/remote/ssh).
+- **Run on**: the local machine, or an SSH host defined in **Settings › Build, Execution, Deployment › Run Targets**. Python, Node.js and Go configurations can be debugged on a run target (Node.js run with tsx not yet), and PHP ones in a Docker or Compose target; see [Python debugging](/en/languages/python#debugging), [JavaScript debugging](/en/languages/javascript#debugging), [Go debugging](/en/languages/go#debugging) and [PHP debugging](/en/languages/php#debugging). See [SSH](/en/guide/remote/ssh).
 - **Working directory**: relative to the project root; empty means the project root. It may use the path macros `$PROJECT_DIR$`, `$ContentRoot$`, `$MODULE_DIR$`, `$MODULE_WORKING_DIR$` and `$USER_HOME$`, expanded when the configuration starts, so a shared configuration works on every machine.
 - **Environment variables**: `VAR=value` pairs separated by `;`. The list button opens the **Environment Variables** dialog, where **Include system environment variables** can be turned off.
 - **Debug adapter**: which debugger **Debug** uses for this configuration (for example `debugpy`, `js-debug`, `codelldb`, `delve`).
@@ -157,7 +157,7 @@ Maven modules are built by jdtls (ECJ) for **Automatic** and **Build (Make)**, a
 
 ### Compound configurations
 
-A **Compound** configuration starts several configurations at once. Run it to start all of them, or Debug it to debug each of them. Stop from the run widget stops them all.
+A **Compound** configuration starts several configurations at once. Run it to start all of them, or Debug it to debug each of them. Stop from the run widget stops them all. Their **Before launch** builds run one after another; cancelling one of them also cancels the builds still waiting, and those configurations don't start.
 
 ## The Run tool window
 
@@ -176,7 +176,7 @@ Each launch opens a tab in the **Run** tool window (bottom). The toolbar has **R
 Two actions in Find Action (also linked from the dialog) import existing configurations:
 
 - **Import Run Configurations from .vscode/launch.json**: Python and Node.js launches and attaches, Dart launches (Flutter apps as Flutter configurations), plus compounds. Fixed variables such as `${workspaceFolder}` and `${env:NAME}` are replaced; entries that use `${file}`, `${input:…}` or `${command:…}` are skipped.
-- **Import Run Configurations from JetBrains (.run, .idea)**: reads `.run/*.run.xml`, `.idea/runConfigurations/*.xml` and `.idea/workspace.xml`. Python, Django, pytest, npm, Jest, Vitest, Node.js, Shell Script, Application, JAR Application, Spring Boot, Go, Flutter and compound configurations are converted; other types are skipped. An entry that runs the same command as an existing configuration, such as the detected `flutter run`, is skipped.
+- **Import Run Configurations from JetBrains (.run, .idea)**: reads `.run/*.run.xml`, `.idea/runConfigurations/*.xml` and `.idea/workspace.xml`, in the project and in the IDEA projects up to two folders below it (a folder of repositories, each with its own `.run`), where `$PROJECT_DIR$` is that project's folder. Python, Django, pytest, npm, Jest, Vitest, Node.js, Shell Script, Application, JAR Application, Spring Boot, Go, Flutter and compound configurations are converted; other types are skipped. An entry that runs the same command as an existing configuration, such as the detected `flutter run`, is skipped.
 
 A notification says how many were imported and why others were left out.
 

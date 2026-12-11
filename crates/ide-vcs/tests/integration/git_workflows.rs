@@ -2031,6 +2031,50 @@ fn outgoing_commits_need_an_upstream_or_a_push_refspec() {
 }
 
 #[test]
+fn push_after_a_rename_does_not_follow_a_gone_remote_branch() {
+    // Issue #9486: rename a branch whose remote branch was deleted, and Push must propose
+    // the new name again instead of recreating the branch under the old one. Git keeps
+    // `branch.<new>.merge` pointing at the old name across the rename, and deleting the
+    // remote branch also prunes the remote-tracking ref, so the stale config is all that
+    // is left of it.
+    let (fx, bare) = Fixture::with_origin();
+    fx.git(&["switch", "-q", "-c", "topic"]);
+    fx.write("b.txt", "topic\n");
+    fx.commit_all("Topic");
+    fx.git(&["push", "-q", "-u", "origin", "topic"]);
+    fx.git(&["push", "-q", "origin", "--delete", "topic"]);
+    fx.git(&["branch", "-q", "-m", "topic", "feature"]);
+    let repo = fx.repo();
+
+    // The stale upstream is not a destination while the remote branch is gone.
+    let selection = repo.default_push_target(None).unwrap().unwrap();
+    assert_eq!((&*selection.selection.remote, &*selection.selection.target), ("origin", "feature"));
+    // The push recreates the remote branch under the new name and tracks it again.
+    let (cancel, out) = quiet();
+    repo.push(false, true, &cancel, &out).unwrap();
+    assert_eq!(git_in(&bare, &["rev-parse", "refs/heads/feature"]), fx.head());
+    let info = repo.branch_info().unwrap();
+    assert_eq!(info.upstream.as_deref(), Some("origin/feature"));
+}
+
+#[test]
+fn push_after_a_rename_still_follows_a_live_remote_branch() {
+    // The rename keeps the old upstream on purpose: with the remote branch still there,
+    // Push must keep proposing it, and the push must not overwrite it implicitly.
+    let (fx, _) = Fixture::with_origin();
+    fx.git(&["switch", "-q", "-c", "topic"]);
+    fx.write("b.txt", "topic\n");
+    fx.commit_all("Topic");
+    fx.git(&["push", "-q", "-u", "origin", "topic"]);
+    fx.git(&["branch", "-q", "-m", "topic", "feature"]);
+    let repo = fx.repo();
+
+    let selection = repo.default_push_target(None).unwrap().unwrap();
+    assert_eq!((&*selection.selection.remote, &*selection.selection.target), ("origin", "topic"));
+    assert!(!selection.set_upstream);
+}
+
+#[test]
 fn push_up_to_commit_prefers_a_containing_local_branch_and_only_publishes_the_selection() {
     let (fx, bare) = Fixture::with_origin();
     let base = fx.head();

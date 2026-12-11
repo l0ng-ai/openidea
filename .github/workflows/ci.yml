@@ -63,13 +63,11 @@ jobs:
           # Frontend-only paths. The Rust code embeds a few files under src/; those stay out.
           web='^(src/|e2e/|perf/|public/|scripts/|smoke/|evals/|index\.html$|vite\.config\.ts$|tsconfig[^/]*\.json$|knip\.ts$|playwright\.config\.ts$|\.oxlintrc\.json$|\.oxfmtrc\.json$)'
           embedded='^src/(bindings\.ts|styles/tokens\.css|features/plugins/views/frame-bridge\.js|platform/keymaps/)'
-          # Plugin web pages are their own pnpm projects, checked by the Plugins job only.
-          plugin_web='^plugins/official/[^/]+/web-src/'
           # Paths the frontend checks never read...
           backend='^(crates/|src-tauri/|sdk/|wit/|java/|fixtures/|Cargo\.(toml|lock)$|deny\.toml$|rustfmt\.toml$|rust-toolchain(\.toml)?$|\.cargo/)'
           # ...except these, which frontend tests and e2e fixtures load (the crate manifests:
           # scripts/smoke-paths.test.ts, through cargo metadata).
-          read_by_web='^(fixtures/(folding|django-app)/|(crates/[^/]+/)?Cargo\.toml$|crates/ide-plugin/tests/fixtures/|crates/ide-db/(src|tests/fixtures)/snowflake/|src-tauri/(icons|capabilities)/|src-tauri/tauri\.conf\.json$)'
+          read_by_web='^(fixtures/(folding|django-app)/|crates/ide-host/src/bin/openidea-plugin/theme-template/|(crates/[^/]+/)?Cargo\.toml$|crates/ide-plugin/tests/fixtures/|crates/ide-db/(src|tests/fixtures)/snowflake/|src-tauri/(icons|capabilities)/|src-tauri/tauri\.conf\.json$)'
           # What the browser app and its e2e tests are built from.
           app='^(src/|e2e/|public/|index\.html$|vite\.config\.ts$|tsconfig\.json$|playwright\.config\.ts$|package\.json$|pnpm-(lock|workspace)\.yaml$|crates/ide-plugin/tests/fixtures/|src-tauri/(icons|capabilities)/|src-tauri/tauri\.conf\.json$)'
           # The plugin workspaces: the SDK, the plugins, their interface and the host's fixture plugins.
@@ -90,10 +88,10 @@ jobs:
           fi
           on() { if "${@:2}"; then set_job "$1" true; else set_job "$1" false; fi; }
           rust_build() { outside "$1" || any "$embedded"; }
-          web_checks() { outside "$docs|$plugin_web|$backend" || any "$read_by_web"; }
+          web_checks() { outside "$docs|$backend" || any "$read_by_web"; }
           catalog_only() { ! web_checks && any "$rust_source"; }
-          on rust rust_build "$docs|$web|$plugin_web"
-          on server rust_build "$docs|$web|$plugin_web|$not_server"
+          on rust rust_build "$docs|$web"
+          on server rust_build "$docs|$web|$not_server"
           on plugins any "$plugin_ws"
           on deny any "$deps"
           on frontend web_checks
@@ -309,10 +307,10 @@ jobs:
       - run: cargo build --locked -p ide-host --bin openidea-server --target x86_64-unknown-linux-musl
       - run: '"${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/debug/openidea-server" --version'
 
-  # The plugin SDK, the official plugins and the test fixtures build in their
-  # own workspaces (the root excludes them), so the jobs above don't see them.
+  # The plugin SDK and the test fixtures build in their own workspaces (the
+  # root excludes them), so the jobs above don't see them.
   plugins:
-    name: Plugins (SDK, official, fixtures)
+    name: Plugins (SDK, fixtures)
     needs: changes
     if: needs.changes.outputs.plugins == 'true'
     timeout-minutes: 30
@@ -345,7 +343,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for dir in sdk/rust/openidea-plugin plugins/official/*/ crates/ide-plugin/tests/fixtures/*/; do
+          for dir in sdk/rust/openidea-plugin crates/ide-plugin/tests/fixtures/*/; do
             [ -f "$dir/Cargo.toml" ] || continue
             echo "::group::$dir"
             cargo fmt --check --manifest-path "$dir/Cargo.toml"
@@ -354,26 +352,8 @@ jobs:
             cargo test --locked --manifest-path "$dir/Cargo.toml"
             echo "::endgroup::"
           done
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with: { version: 11 }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22, package-manager-cache: false }
-      # Plugin web pages (`web-src/`, their own pnpm projects): typecheck and test.
-      - name: Web pages typecheck and test
-        shell: bash
-        run: |
-          set -euo pipefail
-          for dir in plugins/official/*/web-src/; do
-            [ -f "$dir/package.json" ] || continue
-            echo "::group::$dir"
-            pnpm --dir "$dir" install --frozen-lockfile --ignore-workspace
-            pnpm --dir "$dir" exec tsc --noEmit
-            pnpm --dir "$dir" test
-            echo "::endgroup::"
-          done
       # The host's tests run the checked-in components: they must be built from these sources.
-      # Web pages aren't checked in: this builds them and checks the result.
-      - name: Checked-in components are up to date, web pages build
+      - name: Checked-in components are up to date
         run: plugins/build.sh --check
 
   deny:

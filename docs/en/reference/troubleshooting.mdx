@@ -47,7 +47,7 @@ The Windows packages aren't code-signed yet, so Microsoft Defender SmartScreen m
 
 ## The window stays blank or stops responding on Linux
 
-WebKitGTK's DMA-BUF renderer fails on some Wayland setups. With the NVIDIA driver on Wayland, OpenIDEA turns the driver's explicit sync off for itself (`__NV_DISABLE_EXPLICIT_SYNC=1`), which avoids the failure and keeps the renderer. If the window stays blank, draws incorrectly, or stops reacting to the keyboard and mouse a few seconds after launch in another setup, quit OpenIDEA and start it from a terminal through XWayland first:
+WebKitGTK's DMA-BUF renderer fails on some Wayland setups. With the NVIDIA driver on Wayland, OpenIDEA turns the driver's explicit sync off for itself (`__NV_DISABLE_EXPLICIT_SYNC=1`), which avoids the failure and keeps the renderer. On X11 with the NVIDIA driver, where the renderer can freeze the window, it turns the DMA-BUF renderer off for itself (`WEBKIT_DISABLE_DMABUF_RENDERER=1`). If the window stays blank, draws incorrectly, or stops reacting to the keyboard and mouse a few seconds after launch in another setup, quit OpenIDEA and start it from a terminal through XWayland first:
 
 ```sh
 GDK_BACKEND=x11 ./OpenIDEA_<version>_amd64.AppImage

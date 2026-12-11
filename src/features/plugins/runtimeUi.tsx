@@ -7,6 +7,8 @@
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
+  onBuildSynced,
+  onJavaClassesRedefined,
   onProjectViewExpanded,
   projectViewExpanded,
   providePluginTestParser,
@@ -65,7 +67,7 @@ import {
 } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { openRevisionComparison } from "@/workbench/gitActions";
-import { confirm } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
@@ -75,6 +77,16 @@ import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
 import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
 import type { PluginLogEditorData } from "./views/logTab";
+import {
+  PLUGIN_WEB_TAB_EDITOR_KIND,
+  clearPendingWebTabMessages,
+  clearWebTabs,
+  deliverWebTabMessage,
+  patchWebTab,
+  upsertWebTab,
+  webTabInputData,
+  webTabInputKey,
+} from "./views/webTab";
 import {
   bumpView,
   clearPendingViewMessages,
@@ -653,6 +665,19 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
       return (await confirm({ title: prompt.title, message: prompt.message, ok: tx("OK"), signal, verbatim: true }))
         ? []
         : null;
+    case "message": {
+      const result = await ask({
+        title: prompt.title,
+        body: prompt.message,
+        presentation: "message",
+        icon: prompt.level,
+        cancel: false,
+        buttons: [{ id: "ok", label: tx("OK"), primary: true }],
+        signal,
+        verbatim: true,
+      });
+      return result.button === "ok" ? [] : null;
+    }
     case "netPermission":
       // The host's own question: answered before this (`answerPrompt`).
       return null;
@@ -977,6 +1002,29 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         } satisfies PluginLogEditorData,
       });
       return true;
+    case "openWebTab": {
+      upsertWebTab(e.pluginId, e.tab);
+      const edge =
+        e.tab.placement === "splitRight" ? "right" : e.tab.placement === "splitBottom" ? "bottom" : undefined;
+      void maybeEditorService()?.openInput(
+        {
+          kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+          key: webTabInputKey(e.pluginId, e.tab.tabId, e.tab.key),
+          data: webTabInputData(e.pluginId, e.tab),
+        },
+        { focus: e.tab.focus, edge },
+      );
+      return true;
+    }
+    case "updateWebTab":
+      patchWebTab(e.pluginId, e.tabId, e.key, e.patch);
+      return true;
+    case "closeWebTab":
+      void maybeEditorService()?.closeInput?.(webTabInputKey(e.pluginId, e.tabId, e.key));
+      return true;
+    case "webTabMessage":
+      deliverWebTabMessage(e.pluginId, e.tabId, e.key, e.message);
+      return true;
     case "openLocation":
       void maybeEditorService()?.openFile(e.path, { selection: { line: e.line, col: e.column }, focus: true });
       return true;
@@ -1008,7 +1056,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       void answerClipboard(e.requestId, e.pluginId);
       return true;
     case "revealView":
-      if (!openPluginDialog(e.pluginId, e.view)) revealWindowView(e.pluginId, e.view);
+      if (!openPluginDialog(e.pluginId, e.view)) {
+        revealWindowView(e.pluginId, e.view);
+      }
       return true;
     case "viewBadgeChanged":
       viewBadgesRevision++;
@@ -1060,6 +1110,8 @@ function refreshOnProjectChange(): () => void {
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
     clearPendingViewMessages();
+    clearWebTabs();
+    clearPendingWebTabMessages();
     refreshEventKinds();
     refreshStatusItems();
     refreshViewBadges();
@@ -1077,6 +1129,12 @@ export function startRuntimeUi(): () => void {
     trackWorkbenchEvents(),
     refreshOnProjectChange(),
     onProjectViewExpanded(postProjectTreeExpanded),
+    onBuildSynced((tool, ok) => {
+      if (wanted.has("build-synced")) post({ kind: "buildSynced", value: { tool, ok } });
+    }),
+    onJavaClassesRedefined((value) => {
+      if (wanted.has("java-classes-redefined")) post({ kind: "javaClassesRedefined", value });
+    }),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }
@@ -1140,6 +1198,24 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
     if (r.kind === "openEditConfigurations") {
       if (!getAction("run.editConfigs")) throw new Error("Run service unavailable");
       await executeActionOrThrow("run.editConfigs", r.configId ?? undefined);
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
+    if (r.kind === "mavenReload") {
+      if (!getAction("maven.reload")) throw new Error("Maven service unavailable");
+      await executeActionOrThrow("maven.reload");
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
+    if (r.kind === "mavenRun") {
+      if (!getAction("maven.pluginRun")) throw new Error("Maven service unavailable");
+      await executeActionOrThrow("maven.pluginRun", {
+        pom: r.pom,
+        goals: r.goals,
+        debug: r.debug,
+        name: r.name ?? undefined,
+        saveConfiguration: r.saveConfiguration,
+      });
       if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
       return;
     }

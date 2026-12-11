@@ -1,7 +1,18 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
+import { useFormFactor } from "@/platform/formFactor";
 import clsx from "clsx";
 import { usePlatform } from "@/platform/platformInfo";
+import { Icon } from "./icons";
 import { Button, IconButton } from "./Button";
 import { FOCUSABLE, dismissPopups, onWindowDeactivate, openLayer, trapTab, type LayerHandle } from "./popupState";
 import { PopupAncestry } from "./Popup";
@@ -11,7 +22,8 @@ import logo from "@/assets/openidea-logo.svg";
 import styles from "./Dialog.module.css";
 import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
-import { suspendKeyboardDispatch } from "@/platform/keymap";
+import { installSwipe, scrolledFromTop } from "./swipe";
+import { hasPrimaryModifier, registerKeyClaim, suspendKeyboardDispatch } from "@/platform/keymap";
 
 /**
  * `default`: filled accent button, triggered by Enter. `cancel`: Esc / close
@@ -98,16 +110,90 @@ export function DialogButtons({
   );
 }
 
+/** What a phone dialog's content shows in its header instead: a way back and a title (a sub-page). */
+export interface SheetNav {
+  back: () => void;
+  backLabel: string;
+  title?: ReactNode;
+}
+
+const SheetNavContext = createContext<(nav: SheetNav | null) => void>(() => {});
+
+/** A dialog's content at a sub-page: on a phone the header's Cancel becomes `‹ backLabel`. */
+export function useSheetNav(nav: SheetNav | null) {
+  const set = useContext(SheetNavContext);
+  useEffect(() => {
+    set(nav);
+    return () => set(null);
+  }, [set, nav]);
+}
+
+/** A phone dialog's header: Cancel (or Close) or a way back, the title, and the default button. */
+function SheetHeader({
+  title,
+  buttons,
+  nav,
+  onClose,
+}: {
+  title?: ReactNode;
+  buttons?: readonly DialogButton[];
+  nav: SheetNav | null;
+  onClose: () => void;
+}) {
+  const given = useGivenTx();
+  const cancel = buttons?.find((b) => b.role === "cancel");
+  const done = buttons?.find((b) => b.role === "default");
+  return (
+    <div className={styles.sheetHeader} data-dialog-titlebar="">
+      {nav ? (
+        <button type="button" className={styles.sheetRound} aria-label={given(nav.backLabel)} onClick={nav.back}>
+          <Icon name="chevron-left" size={18} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={styles.sheetRound}
+          aria-label={given(cancel?.label ?? "Cancel")}
+          onClick={cancel?.onClick ?? onClose}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      )}
+      <span className={styles.sheetTitle}>{nav?.title ?? title}</span>
+      {done ? (
+        <button
+          type="button"
+          className={clsx(styles.sheetRound, styles.sheetDone)}
+          aria-label={given(done.label)}
+          disabled={done.disabled}
+          data-dialog-default=""
+          onClick={done.onClick}
+        >
+          <Icon name="check" size={18} />
+        </button>
+      ) : (
+        <span className={styles.sheetSpacer} aria-hidden="true" />
+      )}
+    </div>
+  );
+}
+
 export interface DialogProps {
   open: boolean;
   /** Cancel: Escape, the close button / light, and `cancel` buttons without a handler. */
   onClose: () => void;
   /** Keep workbench shortcuts out of blocking prompts; dialog-local keys still work. */
   blockWorkbenchShortcuts?: boolean;
+  /** Present compact phone controls in a content-sized bottom sheet. */
+  phoneBottomSheet?: boolean;
+  /** Opt into the compact single-action message layout. */
+  variant?: "message";
   title?: ReactNode;
   children: ReactNode;
   /** Footer buttons; ordered per platform (see `orderDialogButtons`). */
   buttons?: readonly DialogButton[];
+  /** Run the default button on Command/Ctrl+Enter before a focused control handles Enter. */
+  primaryEnter?: boolean;
   /** Left side of the footer: checkboxes ("Don't ask again"), status, left-side actions. */
   footerStart?: ReactNode;
   /** Shows the round "?" help button at the bottom left. */
@@ -186,12 +272,12 @@ const MESSAGE_GLYPH: Record<MessageIconKind, ReactNode> = {
   error: <path d="M12 12l8 8M20 12l-8 8" fill="none" strokeWidth="2.6" strokeLinecap="round" />,
 };
 
-function MessageIcon({ kind }: { kind: MessageIconKind }) {
+function MessageIcon({ kind, size = 32 }: { kind: MessageIconKind; size?: number }) {
   return (
     <svg
       className={clsx(styles.messageIcon, styles[kind])}
-      width={32}
-      height={32}
+      width={size}
+      height={size}
       viewBox="0 0 32 32"
       aria-hidden="true"
     >
@@ -224,13 +310,16 @@ const ENTER_OWNERS =
 function DialogInner({
   onClose,
   blockWorkbenchShortcuts = false,
+  phoneBottomSheet = false,
+  variant,
   title,
   children,
   buttons: givenButtons,
+  primaryEnter = false,
   footerStart,
   onHelp,
   footer,
-  width = 480,
+  width,
   resizable,
   minWidth,
   minHeight,
@@ -250,20 +339,43 @@ function DialogInner({
 }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   const platform = useDialogPlatform(platformOverride);
+  const message = variant === "message" && !!icon && icon !== "app";
   const overlayTitleBar = usePlatform((s) => s.overlayTitleBar);
   const given = useGivenTx();
   if (typeof title === "string") title = given(title);
   const popup = asPopup || position === "top" || (title == null && !icon);
+  // A phone shows a dialog as a full-screen page: Cancel and the default button in its header.
+  const sheet = useFormFactor((s) => s.formFactor === "phone") && !icon;
+  const [sheetNav, setSheetNav] = useState<SheetNav | null>(null);
   // A macOS sheet has no close button of its own: one without footer buttons gets a Close button
   // so it can still be closed with the mouse.
   const buttons =
     platform === "mac" && !popup && !icon && !givenButtons?.length && !footer ? MAC_CLOSE_BUTTONS : givenButtons;
+  const [messageWidth, setMessageWidth] = useState(370);
+  useLayoutEffect(() => {
+    if (!message || width != null || !ref.current) return;
+    const el = ref.current;
+    const actions = [...el.querySelectorAll<HTMLElement>("[data-dialog-footer] button")];
+    // Swing's button bounds include 3px on either side of the visible control.
+    const buttonsWidth =
+      actions.reduce((sum, button) => sum + button.getBoundingClientRect().width + 6, 0) +
+      Math.max(0, actions.length - 1) * 12;
+    const length = el.querySelector(`.${styles.messageBody}`)?.textContent?.length ?? 0;
+    setMessageWidth(
+      buttonsWidth <= 278 && length <= 130 ? 370 : buttonsWidth <= 348 ? 440 : Math.min(buttonsWidth, 450) + 77,
+    );
+  }, [message, width, children, title, buttons]);
+  const initialWidth = width ?? (message ? messageWidth : 480);
   const onCloseRef = useRef(onClose);
+  const sheetNavRef = useRef(sheetNav);
   const buttonsRef = useRef(buttons);
+  const primaryEnterRef = useRef(primaryEnter);
   const restoreFocusRef = useRef(restoreFocus);
   useLayoutEffect(() => {
     onCloseRef.current = onClose;
+    sheetNavRef.current = sheetNav;
     buttonsRef.current = buttons;
+    primaryEnterRef.current = primaryEnter;
     restoreFocusRef.current = restoreFocus;
   });
 
@@ -327,25 +439,52 @@ function DialogInner({
   useEffect(() => (blockWorkbenchShortcuts ? suspendKeyboardDispatch() : undefined), [blockWorkbenchShortcuts]);
 
   const ancestry = useRef(useContext(PopupAncestry));
+  // A phone sheet closes when swiped down: a bottom sheet from anywhere while its content is at
+  // the top, a full-screen one from its header (its content scrolls).
+  useEffect(() => {
+    const el = ref.current;
+    if (!sheet || !el) return;
+    return installSwipe(el, {
+      axis: "y",
+      accept: (_touch, event) => {
+        const target = event.target as Element;
+        if (target.closest("[data-dialog-titlebar]")) return true;
+        return phoneBottomSheet && !scrolledFromTop(target, el);
+      },
+      target: () => (phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]")),
+      complete: () => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)(),
+    });
+  }, [sheet, phoneBottomSheet]);
   const takesFocusRef = useRef(takesFocus);
   useEffect(() => {
     // Opened by `engage`: on mount, or for a dialog that takes no focus, once focus enters it.
     let layer: LayerHandle | null = null;
     const engage = () => {
       dismissPopups(new Set(ancestry.current.flatMap((r) => (r.current === null ? [] : [r.current]))));
-      layer = openLayer(() => ref.current);
+      layer = openLayer(
+        () => ref.current,
+        undefined,
+        () => {
+          const back = sheetNavRef.current?.back;
+          if (back) back();
+          else (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)();
+        },
+      );
     };
     let previous = document.activeElement as HTMLElement | null;
     const el = ref.current;
     // Content first (an alert's checkbox is not content), then the default button; never the title bar's close button.
+    // On a phone focusing a field would open the keyboard over the page: the dialog itself takes focus.
     const target =
-      el?.querySelector<HTMLElement>("[data-autofocus]") ??
-      (el?.hasAttribute("data-alert")
-        ? null
-        : el?.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE})`)) ??
-      el?.querySelector<HTMLElement>("[data-dialog-footer] [data-dialog-default]:not([disabled])") ??
-      el?.querySelector<HTMLElement>(`[data-dialog-footer] :is(${FOCUSABLE})`) ??
-      el;
+      useFormFactor.getState().formFactor === "phone" && !el?.hasAttribute("data-alert")
+        ? el
+        : (el?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ??
+          (el?.hasAttribute("data-alert")
+            ? null
+            : el?.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE})`)) ??
+          el?.querySelector<HTMLElement>("[data-dialog-footer] [data-dialog-default]:not([disabled])") ??
+          el?.querySelector<HTMLElement>(`[data-dialog-footer] :is(${FOCUSABLE})`) ??
+          el);
     let lastFocused = target;
     const onFocusIn = (e: FocusEvent) => {
       const focused = e.target;
@@ -369,6 +508,26 @@ function DialogInner({
       engage();
       target?.focus({ preventScroll: true });
     }
+    const ownsPrimaryEnter = (e: KeyboardEvent) =>
+      primaryEnterRef.current &&
+      e.key === "Enter" &&
+      hasPrimaryModifier(e) &&
+      !(e.metaKey && e.ctrlKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !isImeKey(e) &&
+      layer?.isTop() === true &&
+      !!ref.current &&
+      !ref.current.closest("[inert]") &&
+      (e.target === document.body ? takesFocusRef.current : e.target instanceof Node && ref.current.contains(e.target));
+    const onPrimaryEnter = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !ownsPrimaryEnter(e)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) ref.current?.querySelector<HTMLButtonElement>("button[data-dialog-default]")?.click();
+    };
+    const unclaim = registerKeyClaim(ownsPrimaryEnter);
+    document.addEventListener("keydown", onPrimaryEnter, true);
     const onKey = (e: KeyboardEvent) => {
       if (!layer?.isTop() || !ref.current) return;
       // A page frozen with `inert` (a window waiting to close) still sends keys aimed at the body here.
@@ -389,11 +548,14 @@ function DialogInner({
         if (!def || def.disabled || !def.onClick) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        def.onClick();
+        // A held shortcut must not accept a second confirmation opened by the default action.
+        if (!mod || !e.repeat) def.onClick();
       }
     };
     document.addEventListener("keydown", onKey);
     return () => {
+      unclaim();
+      document.removeEventListener("keydown", onPrimaryEnter, true);
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("focusin", onFocusIn);
       if (!layer) return;
@@ -436,7 +598,9 @@ function DialogInner({
 
   const label = aria["aria-label"] ?? (typeof title === "string" ? title : undefined);
   const hasFooter = !!(buttons?.length || footerStart || onHelp || footer);
-  const canResize = resizable === "both";
+  const canResize = resizable === "both" && !sheet;
+  const sheetExtras = buttons?.filter((b) => b.role !== "default" && b.role !== "cancel") ?? [];
+  const hasSheetFooter = !!(sheetExtras.length || footerStart || footer);
 
   const startResize =
     (dxSign: -1 | 0 | 1, dySign: -1 | 0 | 1, cursor: DragCursor) => (e: PointerEvent<HTMLDivElement>) => {
@@ -448,7 +612,7 @@ function DialogInner({
       const releaseCursor = lockDragCursor(cursor);
       const start = { x: e.clientX, y: e.clientY };
       const rect = el.getBoundingClientRect();
-      const minW = minWidth ?? (typeof width === "number" ? width : 320);
+      const minW = minWidth ?? (typeof initialWidth === "number" ? initialWidth : 320);
       const chrome = el.querySelector<HTMLElement>("[data-dialog-titlebar]")?.offsetHeight ?? 0;
       const minH = minHeight ?? chrome + 120;
       const minTop = Math.max(
@@ -472,7 +636,7 @@ function DialogInner({
           w = Math.min(Math.max(rect.width + dxSign * (ev.clientX - start.x), minW), maxW);
           nextX = origin.x + (dxSign * (w - rect.width)) / 2;
         } else {
-          w = size?.w ?? (rect.width > 0 ? Math.max(rect.width, minW) : typeof width === "number" ? width : minW);
+          w = size?.w ?? (rect.width > 0 ? Math.max(rect.width, minW) : minW);
           nextX = origin.x;
         }
         let h: number;
@@ -529,7 +693,14 @@ function DialogInner({
 
   return createPortal(
     <div
-      className={clsx(styles.backdrop, position === "top" && styles.top, overlayTitleBar && styles.belowTitleBar)}
+      className={clsx(
+        styles.backdrop,
+        position === "top" && styles.top,
+        overlayTitleBar && styles.belowTitleBar,
+        sheet && styles.sheetBackdrop,
+        sheet && phoneBottomSheet && styles.bottomBackdrop,
+      )}
+      data-dialog-backdrop=""
       onPointerDown={(e) => {
         if ((dismissOnBackdrop ?? popup) && e.target === e.currentTarget) onClose();
       }}
@@ -541,19 +712,32 @@ function DialogInner({
         aria-label={label}
         tabIndex={-1}
         data-platform={platform}
+        data-phone-bar-surface={sheet ? "" : undefined}
+        data-phone-sheet={sheet ? (phoneBottomSheet ? "bottom" : "page") : undefined}
         data-alert={icon ? "" : undefined}
         data-inactive={active ? undefined : ""}
         data-resized={size ? "" : undefined}
-        className={clsx(styles.dialog, popup ? styles.popup : styles.window, className)}
-        onPointerDown={drag}
-        style={{
-          width: size ? size.w : width,
-          height: size?.h,
-          maxHeight: !size && maxHeight ? `min(${maxHeight}px, 100%)` : undefined,
-          translate: offset.x || offset.y ? `${offset.x}px ${offset.y}px` : undefined,
-        }}
+        className={clsx(
+          styles.dialog,
+          sheet ? styles.sheet : popup ? styles.popup : styles.window,
+          message && styles.alert,
+          className,
+        )}
+        onPointerDown={sheet ? undefined : drag}
+        style={
+          sheet
+            ? undefined
+            : {
+                width: size ? size.w : initialWidth,
+                height: size?.h,
+                maxHeight: !size && maxHeight ? `min(${maxHeight}px, 100%)` : undefined,
+                translate: offset.x || offset.y ? `${offset.x}px ${offset.y}px` : undefined,
+              }
+        }
       >
-        {icon ? null : popup ? (
+        {sheet ? (
+          <SheetHeader title={title ?? label} buttons={buttons} nav={sheetNav} onClose={onClose} />
+        ) : icon ? null : popup ? (
           title != null && (
             <div className={styles.popupHeader} data-dialog-drag="">
               <span className={styles.title}>{title}</span>
@@ -576,7 +760,7 @@ function DialogInner({
             {icon === "app" ? (
               <img className={styles.messageAppIcon} src={logo} alt="" draggable={false} />
             ) : (
-              <MessageIcon kind={icon} />
+              <MessageIcon kind={icon} size={message ? 28 : 32} />
             )}
             <div className={styles.messageText}>
               {title != null && <div className={clsx(styles.messageTitle, selectableText)}>{title}</div>}
@@ -588,7 +772,7 @@ function DialogInner({
           </div>
         ) : (
           <div className={styles.body} data-dialog-body="">
-            {children}
+            <SheetNavContext.Provider value={setSheetNav}>{children}</SheetNavContext.Provider>
           </div>
         )}
         {icon
@@ -597,7 +781,7 @@ function DialogInner({
                 <DialogButtons buttons={buttons} onCancel={onClose} platform={platform} />
               </div>
             )
-          : hasFooter && (
+          : (sheet ? hasSheetFooter : hasFooter) && (
               <div className={styles.footer} data-dialog-footer="">
                 {onHelp && (
                   <button type="button" className={styles.help} aria-label={tx("Help")} onClick={onHelp}>
@@ -606,9 +790,16 @@ function DialogInner({
                 )}
                 {footerStart && <div className={styles.footerStart}>{footerStart}</div>}
                 {footer}
-                {!!buttons?.length && <DialogButtons buttons={buttons} onCancel={onClose} platform={platform} />}
+                {sheet
+                  ? !!sheetExtras.length && (
+                      <DialogButtons buttons={sheetExtras} onCancel={onClose} platform={platform} />
+                    )
+                  : !!buttons?.length && <DialogButtons buttons={buttons} onCancel={onClose} platform={platform} />}
               </div>
             )}
+        {message && platform === "other" && (
+          <IconButton icon="message-close" title={tx("Close")} className={styles.messageClose} onClick={onClose} />
+        )}
         {canResize && (
           <>
             {resizeHandles.map((h) => (
