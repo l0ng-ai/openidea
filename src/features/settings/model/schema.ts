@@ -680,9 +680,12 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     },
     webServer: (() => {
       const ws = obj(root.webServer);
+      // Credentials are compared verbatim by the backend (`password_or_default` keeps any
+      // non-empty string), so validation preserves non-empty values exactly too.
+      const credential = (v: unknown, d: string) => (typeof v === "string" && v ? v : d);
       return {
-        username: str(ws.username, d.webServer.username),
-        password: str(ws.password, d.webServer.password),
+        username: credential(ws.username, d.webServer.username),
+        password: credential(ws.password, d.webServer.password),
         token: typeof ws.token === "string" ? ws.token : "",
         port: num(ws.port, d.webServer.port, { min: 1, max: 65535 }, true),
         host: str(ws.host, d.webServer.host),
