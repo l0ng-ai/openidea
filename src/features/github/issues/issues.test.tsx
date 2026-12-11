@@ -8,6 +8,8 @@ import * as client from "../api/client";
 import type { GHRepository, GHUser } from "../api/types";
 import { useGhProjectAccount } from "../data/account";
 import { resetConnection, useGhRepository } from "../data/repository";
+import * as local from "../data/local";
+import { openIssue } from "./actions";
 import * as api from "./api";
 import { IssueEditor } from "./IssueEditor";
 import { IssuesHeaderActions, IssuesHeaderTabs, IssuesToolWindow } from "./IssuesToolWindow";
@@ -21,6 +23,7 @@ import {
   issueSearchQuery,
 } from "./model";
 import { loadIssueSearchHistory, loadLastIssueSearch } from "./searchHistory";
+import { fieldValue, setFieldText } from "@/test/editorField";
 
 const repo = { owner: "acme", name: "app", host: "code.example" };
 const user = (login: string, name: string | null = null): GHUser => ({
@@ -207,13 +210,13 @@ it("keeps a failed comment draft and shows the confirmed comment after retry", a
     .mockResolvedValueOnce({ id: "comment", body: "Confirmed locally", author: null, createdAt: issue.createdAt });
   const { container } = render(<IssueEditor input={input} />);
   const submit = await screen.findByRole("button", { name: "Comment" });
-  const field = container.querySelector("textarea")!;
-  fireEvent.change(field, { target: { value: "Confirmed locally" } });
+  const field = container.querySelector<HTMLElement>(".cm-content")!;
+  setFieldText(field, "Confirmed locally");
   fireEvent.click(submit);
   await screen.findByText("Network unavailable");
-  expect(field.value).toBe("Confirmed locally");
+  expect(fieldValue(field)).toBe("Confirmed locally");
   fireEvent.click(submit);
-  await waitFor(() => expect(field.value).toBe(""));
+  await waitFor(() => expect(fieldValue(field)).toBe(""));
   expect(await screen.findByText("Confirmed locally")).toBeTruthy();
   expect(post.mock.calls).toEqual([
     ["issue-id", "Confirmed locally"],
@@ -492,4 +495,25 @@ it("hints #number lookup via placeholder and disables ignored filter chips while
   });
   expect(screen.getByRole("button", { name: "Author" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "Reset State" })).toBeEnabled();
+});
+
+it("falls back to the original URL when openIssue cannot resolve an issue in the loaded list", async () => {
+  connectRepo();
+  useGhIssueList.setState({ items: [row], selectedNumber: row.number });
+  const openInput = vi.fn().mockResolvedValue(undefined);
+  const openInBrowser = vi.spyOn(local, "openInBrowser").mockResolvedValue(undefined);
+  const previousEditor = maybeEditorService();
+  provideEditorService({ openInput } as unknown as EditorService);
+  try {
+    await openIssue({ number: 99, fallbackUrl: "https://github.com/acme/app/issues/99" });
+    expect(openInput).not.toHaveBeenCalled();
+    expect(openInBrowser).toHaveBeenCalledExactlyOnceWith("https://github.com/acme/app/issues/99");
+
+    openInBrowser.mockClear();
+    await openIssue({ number: row.number, fallbackUrl: "https://github.com/acme/app/issues/7" });
+    expect(openInput).toHaveBeenCalledTimes(1);
+    expect(openInBrowser).not.toHaveBeenCalled();
+  } finally {
+    provideEditorService(previousEditor);
+  }
 });

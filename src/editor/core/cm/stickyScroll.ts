@@ -22,6 +22,144 @@ export const stickyMaxLines = Facet.define<number, number>({
   combine: (v) => (v.length ? Math.max(1, Math.min(20, v[0]!)) : 5),
 });
 
+type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]>;
+
+const BODY_NODE_RE = /Body|Block|ClassBody|Object|Array/;
+const HEADER_OWNER_RE =
+  /Declaration|Definition|Method|Function|Arrow|Lambda|Initializer|Clause|Statement|Expression|Impl|Struct|Trait|Enum|Interface|Class|Record|Module|Namespace/;
+const CONTAINER_NODE_RE =
+  /(?:Program|CompilationUnit|SourceFile|Script|ClassBody|Block|ObjectExpression|ArrayExpression|ArgumentList|SwitchBody)$/;
+const CONTINUATION_CLAUSE_RE =
+  /\b(?:class|interface|enum|record|struct|trait|impl|implements|extends|permits|throws|where|fn|func|function|fun|def)\b/;
+const LEADING_CLAUSE_RE = /^(?:implements|extends|permits|throws|where)\b/;
+const MAX_HEADER_SCAN_LINES = 20;
+
+function stripTrailingComment(text: string): string {
+  return text
+    .replace(/\/\/.*$/, "")
+    .replace(/\/\*[\s\S]*?\*\/\s*$/, "")
+    .trim();
+}
+
+function declarationHeaderPos(node: SyntaxNode): number {
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (/Annotation|Decorator|Comment/.test(child.type.name)) continue;
+    if (child.type.name === "Modifiers") {
+      const inner = declarationHeaderPos(child);
+      if (inner !== -1) return inner;
+      continue;
+    }
+    return child.from;
+  }
+  return node.type.name === "Modifiers" ? -1 : node.from;
+}
+
+function astHeaderLine(state: EditorState, pos: number): number | null {
+  const tree = syntaxTree(state);
+  if (tree.length < pos) return null;
+  const doc = state.doc;
+  const baseLine = doc.lineAt(pos).number;
+  const side = doc.sliceString(pos, pos + 1) === "{" ? 1 : -1;
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, side); node; node = node.parent) {
+    const isBody = Boolean(node.type.prop(foldNodeProp)) || BODY_NODE_RE.test(node.type.name);
+    if (!isBody) continue;
+    if (doc.lineAt(node.from).number !== baseLine) break;
+    const prev = node.prevSibling;
+    if (prev && (prev.type.name === "else" || prev.type.name === "finally")) {
+      return doc.lineAt(prev.from).number;
+    }
+    const parent = node.parent;
+    if (parent && HEADER_OWNER_RE.test(parent.type.name) && !CONTAINER_NODE_RE.test(parent.type.name)) {
+      return doc.lineAt(declarationHeaderPos(parent)).number;
+    }
+    return baseLine;
+  }
+  // If `pos` was already moved onto the line before `{` (Allman folds), walk up from the signature end.
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, side); node; node = node.parent) {
+    if (Boolean(node.type.prop(foldNodeProp)) || BODY_NODE_RE.test(node.type.name)) break;
+    if (HEADER_OWNER_RE.test(node.type.name) && !CONTAINER_NODE_RE.test(node.type.name)) {
+      return doc.lineAt(declarationHeaderPos(node)).number;
+    }
+  }
+  return null;
+}
+
+function parenDelta(text: string): number {
+  let delta = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") quote = ch;
+    else if (ch === "(") delta++;
+    else if (ch === ")") delta--;
+  }
+  return delta;
+}
+
+function isHeaderCommaChain(state: EditorState, startLine: number, limitLine: number): boolean {
+  for (let n = startLine; n >= limitLine; n--) {
+    const code = stripTrailingComment(state.doc.line(n).text);
+    if (!code || /[;{}]$/.test(code) || /\*\/$/.test(code) || /^(\/\/|\/\*|\*|#|--|@)/.test(code)) return false;
+    if (CONTINUATION_CLAUSE_RE.test(code)) return true;
+    if (!code.endsWith(",")) return false;
+  }
+  return false;
+}
+
+function textHeaderLine(state: EditorState, baseLine: number): number {
+  const doc = state.doc;
+  const limit = Math.max(1, baseLine - MAX_HEADER_SCAN_LINES);
+  let cur = baseLine;
+  let code = stripTrailingComment(doc.line(cur).text);
+  let balance = parenDelta(code);
+  while (cur > limit) {
+    const prevCode = stripTrailingComment(doc.line(cur - 1).text);
+    if (balance < 0) {
+      if (/[;{}]$/.test(prevCode)) break;
+      cur--;
+      code = prevCode;
+      balance += parenDelta(code);
+      continue;
+    }
+    if (!prevCode || /[;{}]$/.test(prevCode) || /\*\/$/.test(prevCode) || /^(\/\/|\/\*|\*|#|--|@)/.test(prevCode)) {
+      break;
+    }
+    if (code === "{" && !/[;{},:]$/.test(prevCode)) {
+      cur--;
+      code = prevCode;
+      balance += parenDelta(code);
+      continue;
+    }
+    if (
+      parenDelta(prevCode) > 0 ||
+      /\b(?:implements|extends|permits|throws|where)$/.test(prevCode) ||
+      /->$/.test(prevCode) ||
+      (LEADING_CLAUSE_RE.test(code) && !/[;{},:]$/.test(prevCode)) ||
+      (prevCode.endsWith(",") && (LEADING_CLAUSE_RE.test(code) || isHeaderCommaChain(state, cur - 1, limit)))
+    ) {
+      cur--;
+      code = prevCode;
+      balance += parenDelta(code);
+      continue;
+    }
+    break;
+  }
+  return cur;
+}
+
+export function stickyHeaderLine(state: EditorState, pos: number, custom = false): number {
+  const baseLine = state.doc.lineAt(pos).number;
+  if (custom) return baseLine;
+  const fromAst = astHeaderLine(state, pos);
+  if (fromAst !== null) return fromAst;
+  return textHeaderLine(state, baseLine);
+}
+
 /** 1-based header line numbers of scopes that contain `lineNo` and start above it. */
 export function enclosingHeaders(state: EditorState, lineNo: number): number[] {
   const doc = state.doc;
@@ -33,17 +171,13 @@ export function enclosingHeaders(state: EditorState, lineNo: number): number[] {
     for (const f of folds) {
       if (f.from >= linePos) break;
       if (f.kind !== "region") continue;
-      if (f.to >= linePos) headers.add(doc.lineAt(f.from).number);
+      if (f.to >= linePos) headers.add(stickyHeaderLine(state, f.from, Boolean(f.custom)));
     }
   } else {
     const tree = syntaxTree(state);
-    for (
-      let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(linePos, 1);
-      node;
-      node = node.parent
-    ) {
-      if (!node.type.prop(foldNodeProp) && !/Body|Block|ClassBody|Object|Array/.test(node.type.name)) continue;
-      const start = doc.lineAt(node.from).number;
+    for (let node: SyntaxNode | null = tree.resolveInner(linePos, 1); node; node = node.parent) {
+      if (!node.type.prop(foldNodeProp) && !BODY_NODE_RE.test(node.type.name)) continue;
+      const start = stickyHeaderLine(state, node.from);
       const end = doc.lineAt(node.to).number;
       if (start < lineNo && end > lineNo) headers.add(start);
     }

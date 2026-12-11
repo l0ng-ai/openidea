@@ -23,7 +23,10 @@ fn changes_view_diff_annotate_and_log() {
 
     let a = write(&wc, "a.txt", "one\ntwo\nthree\n");
     let b = write(&wc, "sub/b.txt", "b\n");
-    assert_eq!(kinds(&wc), [("a.txt".to_owned(), ChangeKind::Untracked), ("sub".to_owned(), ChangeKind::Untracked)]);
+    assert_eq!(
+        kinds(&wc),
+        [("a.txt".to_owned(), ChangeKind::Untracked), ("sub/b.txt".to_owned(), ChangeKind::Untracked)]
+    );
     wc.files_added(&[a.clone(), wc.root().join("sub")]).unwrap();
     assert_eq!(kinds(&wc), [("a.txt".to_owned(), ChangeKind::Added), ("sub/b.txt".to_owned(), ChangeKind::Added)]);
     assert!(wc.line_hunks(&a, "one\n", false, utf8()).unwrap().is_empty(), "a new file has no base");
@@ -703,6 +706,10 @@ fn a_folder_row_is_its_own_change_not_everything_below_it() {
     let by_name = |name: &str| kinds(&wc).into_iter().find(|(p, _)| p == name).map(|(_, k)| k);
     assert_eq!(by_name("dir/notes.txt"), Some(ChangeKind::Untracked));
     assert_eq!(by_name("dir/g.txt"), Some(ChangeKind::Conflicted));
+
+    let statuses = wc.status().unwrap();
+    assert!(statuses.iter().find(|s| s.rel_path == "dir").is_some_and(|s| s.dir));
+    assert!(statuses.iter().find(|s| s.rel_path == "dir/f.txt").is_some_and(|s| !s.dir));
 
     // Discarding it reverts the property and nothing else.
     wc.discard(std::slice::from_ref(&dir)).unwrap();

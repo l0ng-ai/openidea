@@ -137,6 +137,7 @@ fn java_result_of(
                 JavaSeverity::Warning => ProblemSeverity::Warning,
             },
             message: p.message,
+            location: None,
         })
         .collect();
     // java-analyzer is stateless: no confirmation token, the client applies what it got.
@@ -271,6 +272,7 @@ impl LspManager {
                         problems: vec![RefactoringProblem {
                             severity: ProblemSeverity::Fatal,
                             message: "The interface could not be extracted".to_owned(),
+                            location: None,
                         }],
                         edit: None,
                         confirmation: None,

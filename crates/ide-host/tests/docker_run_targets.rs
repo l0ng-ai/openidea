@@ -86,10 +86,16 @@ async fn docker_targets_run_through_the_docker_cli() {
         r#"{"connections": [{"id": "far", "name": "Build box", "endpoint": {"kind": "tcp", "host": "build:2376"}}]}"#,
     )
     .unwrap();
-    host.trust.decide(&root, true, false).unwrap();
     host.open_project("main", &root).unwrap();
+    let mut restricted = config("stack", &root);
+    restricted.extras.compose_override =
+        Some(ide_run::ComposeOverride { ports: vec!["8100:80".into()], run_options: "--no-deps".into() });
+    let denied = ops::run::run_start(&host, "main", restricted, ops::Channel::new(|_| {}), None).await.unwrap_err();
+    assert!(denied.message.contains("Restricted Mode"), "{denied:?}");
+    host.set_project_trust(&root, true, false).await.unwrap();
     let targets = serde_json::json!([
         { "kind": "docker", "id": "py", "name": "Python", "image": "python:3.12" },
+        { "kind": "compose", "id": "stack", "name": "Compose", "service": "web", "containerRoot": "/app", "ports": ["8000:80"], "runOptions": "--no-deps" },
         { "kind": "docker", "id": "far", "name": "Far", "image": "python:3.12", "dockerConnection": "far" },
     ]);
     ops::project::set_settings(
@@ -140,7 +146,27 @@ async fn docker_targets_run_through_the_docker_cli() {
         ]),
         "{out}"
     );
-    debug.debug_adapter = Some("delve".into());
+    ops::project::set_settings(
+        &host,
+        "main",
+        ide_workspace::settings::SettingsScope::Project,
+        "run.defaultTarget",
+        r#""stack""#,
+    )
+    .unwrap();
+    let mut compose = debug.clone();
+    compose.extras.target = None;
+    compose.extras.compose_override =
+        Some(ide_run::ComposeOverride { ports: vec!["8100:80".into()], run_options: "--label test=green".into() });
+    let out = output_of(&host, compose).await;
+    let args: Vec<_> = out.lines().filter_map(|line| line.strip_prefix("arg:")).collect();
+    assert!(args.windows(2).any(|w| w == ["--publish", "8100:80"]) && !args.contains(&"8000:80"), "{out}");
+    assert!(args.windows(3).any(|w| w == ["--label", "test=green", "web"]) && !args.contains(&"--no-deps"), "{out}");
+    assert!(
+        args.iter().any(|a| a.starts_with("127.0.0.1:")) && args.contains(&"/opt/openidea/debug/openidea_debug.py")
+    );
+
+    debug.debug_adapter = Some("codelldb".into());
     let err = ops::run::run_start(&host, "main", debug, ops::Channel::new(|_| {}), None).await.unwrap_err();
     assert!(err.message.contains("only Python"), "{}", err.message);
 

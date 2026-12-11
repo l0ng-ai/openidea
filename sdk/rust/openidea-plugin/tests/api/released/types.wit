@@ -1,4 +1,4 @@
-package openidea:plugin@1.20.0;
+package openidea:plugin@1.22.0;
 
 /// Shared types. Positions are 0-based lines and UTF-16 code unit columns,
 /// as in the editor and LSP.
@@ -50,6 +50,24 @@ interface types {
     record location {
         path: string,
         range: range,
+    }
+
+    /// An action button on a plugin's hover card (API 1.21). It runs one of the
+    /// plugin's declared commands exactly as if the user ran it from Find Action:
+    /// the same budget and already-granted capabilities, no new capability. The
+    /// card closes when the action runs; an action whose document, project or
+    /// plugin snapshot changed since the card was placed (or last republished)
+    /// does not run.
+    record card-action {
+        /// Optional icon: a registered icon name or a declared manifest SVG path.
+        icon: option<string>,
+        /// Text shown when no icon resolves; an icon makes the button icon-only,
+        /// with this as its accessible name and fallback tooltip.
+        label: string,
+        tooltip: option<string>,
+        /// This plugin's declared command.
+        command: string,
+        argument: option<string>,
     }
 
     /// A case added after 1.0, carried by the `other` case of a variant that

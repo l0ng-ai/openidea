@@ -25,6 +25,7 @@ impl Drop for Clear {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn completion_resolve_preserves_data_and_resolves_with_capabilities() {
+    let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();

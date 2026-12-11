@@ -1637,10 +1637,46 @@ async fn unknown_adapter_is_unavailable() {
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
 }
 
+#[test]
+fn netcoredbg_exception_filters_take_a_list_of_types() {
+    // netcoredbg 3.2.0-1092's `initialize` response.
+    let caps = json!({
+        "supportsExceptionFilterOptions": true,
+        "exceptionBreakpointFilters": [
+            { "filter": "user-unhandled", "label": "user-unhandled" },
+            { "filter": "all", "label": "all" },
+        ],
+    });
+    let filters = exception_filters_from(&caps, "netcoredbg");
+    let shown: Vec<_> = filters.iter().map(|f| (f.label.as_str(), f.supports_condition)).collect();
+    assert_eq!(shown, [("User-Unhandled Exceptions", true), ("All Exceptions", true)]);
+    // Another adapter's filters stay as it describes them.
+    assert_eq!(exception_filters_from(&caps, "debugpy")[1].label, "all");
+
+    let both = || vec!["user-unhandled".to_owned(), "all".to_owned()];
+    let conditions = |c: &str| BTreeMap::from([("netcoredbg:all".to_owned(), c.to_owned())]);
+    assert_eq!(
+        exception_arguments(&filters, both(), &conditions(" System.ArgumentException "), "netcoredbg"),
+        json!({
+            "filters": ["user-unhandled"],
+            "filterOptions": [{ "filterId": "all", "condition": "System.ArgumentException" }],
+        })
+    );
+    // A blank condition is none, and a disabled filter's condition is not sent.
+    assert_eq!(
+        exception_arguments(&filters, both(), &conditions("   "), "netcoredbg"),
+        json!({ "filters": ["user-unhandled", "all"] })
+    );
+    assert_eq!(
+        exception_arguments(&filters, vec![], &conditions("System.ArgumentException"), "netcoredbg"),
+        json!({ "filters": [] })
+    );
+}
+
 #[tokio::test]
 async fn exception_filters_and_set_variable() {
     let h = harness(Script::default());
-    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)])).await.unwrap();
+    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)]), BTreeMap::new()).await.unwrap();
     let id = h.start(config()).await.unwrap();
     let sets = || -> Vec<Value> {
         h.log
@@ -1660,16 +1696,22 @@ async fn exception_filters_and_set_variable() {
     assert_eq!(all[0].filters[1].description.as_deref(), Some("Uncaught exceptions"));
 
     h.manager
-        .set_exception_breakpoints(BTreeMap::from([("raised".into(), false), ("uncaught".into(), false)]))
+        .set_exception_breakpoints(
+            BTreeMap::from([("raised".into(), false), ("uncaught".into(), false)]),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     assert_eq!(sets().last().unwrap(), &json!([]), "live update");
     h.manager
-        .set_exception_breakpoints(BTreeMap::from([
-            ("debugpy:raised".into(), true),
-            ("raised".into(), false),
-            ("js-debug:uncaught".into(), true),
-        ]))
+        .set_exception_breakpoints(
+            BTreeMap::from([
+                ("debugpy:raised".into(), true),
+                ("raised".into(), false),
+                ("js-debug:uncaught".into(), true),
+            ]),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2329,17 +2371,17 @@ async fn flutter_events_need_a_flutter_app() {
 }
 
 #[tokio::test]
-async fn hot_swap_only_for_java_debug() {
+async fn hot_swap_needs_an_adapter_that_can_redefine_classes() {
     let h = harness(Script::default());
     let id = h.start(config()).await.unwrap();
     assert!(!h.manager.capabilities(id).unwrap().hot_code_replace);
-    let err = h.manager.redefine_classes(id).await.unwrap_err();
+    let err = h.manager.redefine_classes(id, None, None).await.unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
 
     let java = LaunchConfig { adapter: "java-debug".into(), extra_json: None, ..config() };
     let id = h.start(java).await.unwrap();
     assert!(h.manager.capabilities(id).unwrap().hot_code_replace);
-    let result = h.manager.redefine_classes(id).await.unwrap();
+    let result = h.manager.redefine_classes(id, None, None).await.unwrap();
     assert_eq!(result, HotSwapResult { changed_classes: vec!["com.x.App".into()], error_message: None });
     match h
         .wait_event(|e| matches!(e, DebugEvent::HotCodeReplace { change_type, .. } if change_type == "BUILD_COMPLETE"))
@@ -2350,6 +2392,39 @@ async fn hot_swap_only_for_java_debug() {
     }
     let failed = hot_swap_result(&json!({"changedClasses": [], "errorMessage": "boom"}));
     assert_eq!(failed.error_message.as_deref(), Some("boom"));
+}
+
+#[tokio::test]
+async fn java_analyzer_hot_swap_passes_the_output_directories() {
+    let h = harness(Script::default());
+    let analyzer = LaunchConfig { adapter: "java-analyzer".into(), extra_json: None, ..config() };
+    let id = h.start(analyzer).await.unwrap();
+    assert!(h.manager.capabilities(id).unwrap().hot_code_replace);
+
+    // The adapter finds what changed in these directories itself.
+    h.manager.redefine_classes(id, Some(vec!["/p/app/target/classes".into()]), None).await.unwrap();
+    assert_eq!(requests(&h, "redefineClasses").last(), Some(&json!({"outputDirs": ["/p/app/target/classes"]})));
+
+    // Without directories it falls back to the ones it recorded when the session started.
+    h.manager.redefine_classes(id, None, None).await.unwrap();
+    assert_eq!(requests(&h, "redefineClasses").last(), Some(&json!({})));
+
+    // The class files the build wrote are reloaded as they are.
+    h.manager.redefine_classes(id, None, Some(vec!["/p/app/out/A.class".into()])).await.unwrap();
+    assert_eq!(requests(&h, "redefineClasses").last(), Some(&json!({"classFiles": ["/p/app/out/A.class"]})));
+}
+
+#[test]
+fn java_analyzer_hot_swap_reports_redefined_and_failed_classes() {
+    let result = java_analyzer_hot_swap_result(&json!({
+        "classes": [
+            {"name": "com.x.A", "status": "redefined"},
+            {"name": "com.x.B", "status": "failed", "message": "ADD_METHOD_NOT_IMPLEMENTED"},
+        ],
+        "notLoaded": 1,
+    }));
+    assert_eq!(result.changed_classes, ["com.x.A"]);
+    assert_eq!(result.error_message.as_deref(), Some("com.x.B: ADD_METHOD_NOT_IMPLEMENTED"));
 }
 
 /// A loopback port nothing listens on until `listen` is called on the socket, and that no parallel
@@ -2398,6 +2473,7 @@ fn godot_registry(port: u16, command: &str, args: &[&str]) -> Arc<LanguageRegist
         formatter: None,
         scratch_template: None,
         rainbow_brackets: Default::default(),
+        editing: Default::default(),
         tree_sitter: None,
         language_servers: vec![],
         debugger: Some(ide_language::DebuggerConfig {

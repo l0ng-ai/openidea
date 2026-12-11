@@ -447,6 +447,49 @@ pub fn find_devcontainer(
     Ok(find_devcontainer_in(&containers, folder, config_path))
 }
 
+fn format_update_cpus(cpus: f64) -> String {
+    let s = format!("{cpus:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Builds the CLI arguments for `docker update` for container `id`.
+///
+/// Only positive CPU and memory limits are emitted because Docker cannot clear an existing
+/// limit on a running container (passing `0` succeeds without removing the limit).
+pub fn update_args(id: &str, update: &DockerContainerUpdate) -> Vec<String> {
+    let mut args = vec!["update".to_owned()];
+    if let Some(cpus) = update.cpus.filter(|c| c.is_finite() && *c > 0.0) {
+        args.push("--cpus".to_owned());
+        args.push(format_update_cpus(cpus));
+    }
+    if let Some(mem) = update.memory_bytes.filter(|&m| m > 0) {
+        args.push("--memory".to_owned());
+        args.push(mem.to_string());
+        if let Some(swap) = update.memory_swap_bytes.filter(|&s| s == -1 || s > 0) {
+            args.push("--memory-swap".to_owned());
+            args.push(swap.to_string());
+        }
+    }
+    args.push(id.to_owned());
+    args
+}
+
+/// Applies live positive CPU / memory limits to a container via `docker update` (or Engine API).
+pub fn update_container_resources(ep: &DockerEndpoint, id: &str, update: &DockerContainerUpdate) -> IdeResult<()> {
+    let id = check_id(id)?;
+    if update.is_empty() {
+        return Ok(());
+    }
+    if docker_executable().is_none()
+        && let Some(ran) = engine::update_container_resources(ep, id, update, QUICK)
+    {
+        return ran;
+    }
+    let owned = update_args(id, update);
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    run(ep, &refs, QUICK).map(drop)
+}
+
 /// Per-volume disk usage (`docker system df -v --format '{{json .Volumes}}'`).
 pub fn volume_sizes(ep: &DockerEndpoint) -> IdeResult<std::collections::BTreeMap<String, String>> {
     if docker_executable().is_none()
@@ -588,6 +631,31 @@ pub fn pull(
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
     login_in(ep, &config.dir, auth, Some(cancel))?;
     run_streaming(ep, Some(&config.dir), &["pull", reference], cancel, on_output)
+}
+
+/// `docker push <target>`, tagging `source` as `target` first when they differ (IDEA's Push
+/// Image with another repository or tag); with `auth` it logs in to the registry first, in a
+/// throwaway config directory.
+pub fn push(
+    ep: &DockerEndpoint,
+    source: &str,
+    target: &str,
+    auth: Option<&RegistryAuth>,
+    cancel: &CancellationToken,
+    on_output: &dyn Fn(String),
+) -> IdeResult<()> {
+    let (source, target) = (source.trim(), target.trim());
+    if target.is_empty() || target.starts_with('-') || source.starts_with('-') {
+        return Err(IdeError::invalid("enter the image to push, e.g. registry.example.com/team/app:1.0"));
+    }
+    if !source.is_empty() && source != target {
+        run_streaming(ep, None, &["tag", source, target], cancel, on_output)?;
+    }
+    let Some(auth) = auth else { return run_streaming(ep, None, &["push", target], cancel, on_output) };
+    let config = TempConfig::new()?;
+    on_output(format!("Logging in to {} as {}", auth.address, auth.username));
+    login_in(ep, &config.dir, auth, Some(cancel))?;
+    run_streaming(ep, Some(&config.dir), &["push", target], cancel, on_output)
 }
 
 /// `docker login` with `auth`; returns docker's answer (`Login Succeeded`). Nothing is
@@ -796,6 +864,35 @@ pub fn cli(
 mod local_tests {
     use super::*;
 
+    /// #9060: Push Image tags the image as the target first when the names differ.
+    #[cfg(unix)]
+    #[test]
+    fn push_tags_the_image_as_the_target_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("calls");
+        let fake = tmp.path().join("docker");
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: this test runs in its own process under nextest.
+        unsafe { std::env::set_var("OPENIDEA_DOCKER", &fake) };
+        let ep = DockerEndpoint::default();
+        let cancel = CancellationToken::new();
+        push(&ep, "app:latest", "registry.example.com/team/app:1.0", None, &cancel, &|_| {}).unwrap();
+        push(&ep, "app:latest", "app:latest", None, &cancel, &|_| {}).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                "tag app:latest registry.example.com/team/app:1.0",
+                "push registry.example.com/team/app:1.0",
+                "push app:latest"
+            ]
+        );
+        assert!(push(&ep, "app:latest", " ", None, &cancel, &|_| {}).is_err());
+        assert!(push(&ep, "app:latest", "--all-tags", None, &cancel, &|_| {}).is_err());
+    }
+
     #[test]
     fn log_lines_arrive_in_order_as_few_batches() {
         let batches = Mutex::new(Vec::<Vec<u32>>::new());
@@ -863,5 +960,50 @@ mod local_tests {
         }
         assert!(endpoint_is_local(&DockerEndpoint::Socket { path: "/run/user/1000/docker.sock".into() }).unwrap());
         assert!(!endpoint_is_local(&DockerEndpoint::Tcp { host: "build:2376".into(), tls_cert_dir: None }).unwrap());
+    }
+
+    #[test]
+    fn builds_docker_update_args_and_engine_payload_without_sending_zero() {
+        let with_swap = DockerContainerUpdate {
+            cpus: Some(2.5),
+            memory_bytes: Some(4 * 1024 * 1024 * 1024),
+            memory_swap_bytes: Some(6 * 1024 * 1024 * 1024),
+        };
+        assert_eq!(
+            update_args("abc123", &with_swap),
+            ["update", "--cpus", "2.5", "--memory", "4294967296", "--memory-swap", "6442450944", "abc123"]
+        );
+        let payload: serde_json::Value = serde_json::from_str(&engine::update_payload(&with_swap).unwrap()).unwrap();
+        assert_eq!(payload["NanoCpus"], 2_500_000_000i64);
+        assert_eq!(payload["Memory"], 4_294_967_296u64);
+        assert_eq!(payload["MemorySwap"], 6_442_450_944i64);
+
+        let unlimited_swap = DockerContainerUpdate {
+            cpus: None,
+            memory_bytes: Some(2 * 1024 * 1024 * 1024),
+            memory_swap_bytes: Some(-1),
+        };
+        assert_eq!(
+            update_args("abc123", &unlimited_swap),
+            ["update", "--memory", "2147483648", "--memory-swap", "-1", "abc123"]
+        );
+        let payload: serde_json::Value =
+            serde_json::from_str(&engine::update_payload(&unlimited_swap).unwrap()).unwrap();
+        assert_eq!(payload.get("NanoCpus"), None);
+        assert_eq!(payload["Memory"], 2_147_483_648u64);
+        assert_eq!(payload["MemorySwap"], -1);
+
+        let unset_swap =
+            DockerContainerUpdate { cpus: None, memory_bytes: Some(2 * 1024 * 1024 * 1024), memory_swap_bytes: None };
+        assert_eq!(update_args("abc123", &unset_swap), ["update", "--memory", "2147483648", "abc123"]);
+        let payload: serde_json::Value = serde_json::from_str(&engine::update_payload(&unset_swap).unwrap()).unwrap();
+        assert_eq!(payload["Memory"], 2_147_483_648u64);
+        assert_eq!(payload.get("MemorySwap"), None);
+
+        // Zero values are ignored (Docker cannot clear limits via update).
+        let zero = DockerContainerUpdate { cpus: Some(0.0), memory_bytes: Some(0), memory_swap_bytes: Some(0) };
+        assert!(zero.is_empty());
+        assert_eq!(update_args("abc123", &zero), ["update", "abc123"]);
+        assert_eq!(engine::update_payload(&zero), None);
     }
 }

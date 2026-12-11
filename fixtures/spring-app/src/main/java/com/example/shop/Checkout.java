@@ -10,7 +10,10 @@ import org.springframework.stereotype.Component;
  * Bean navigation: each injection point has a gutter icon to its bean, and each bean one back to
  * where it is injected. Remove {@code @Qualifier("sms")} and both notifiers become candidates for
  * {@code channel}; remove {@code @Component} from SmsNotifier and its icons go away.
+ * AOP navigation: the class-level {@code @Audited} makes {@code checkout} an {@code @within}
+ * target of AuditAspect.trace.
  */
+@Audited
 @Component
 public class Checkout {
     @Autowired

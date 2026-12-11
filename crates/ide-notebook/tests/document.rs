@@ -546,3 +546,59 @@ fn malformed_stored_outputs_and_failed_output_edits_never_modify_the_document() 
     assert_eq!(doc.to_text(), before);
     assert_eq!(doc.version(), version);
 }
+
+fn timing(doc: &mut NotebookDocument, cell: &str, key: &str, date: &str) {
+    assert_eq!(emit(doc, cell, "execution_timing", json!({"key": key, "date": date})), [cell]);
+}
+
+#[test]
+fn run_times_are_saved_as_nbformat_execution_metadata_and_replaced_by_the_next_run() {
+    let mut doc = document(
+        r#"{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"id":"a","cell_type":"code","metadata":{"tags": ["keep"], "execution": {"shell.execute_reply": "old"}},"source":"a()","outputs":[],"execution_count":null}]}"#,
+    );
+    let version = doc.version();
+    doc.begin_execution("a").unwrap();
+    assert!(doc.version() > version, "dropping the old times is a change");
+    assert_eq!(doc.snapshot().cells[0].metadata, json!({"tags": ["keep"]}));
+    assert!(doc.to_text().contains(r#""tags": ["keep"]"#), "other metadata keeps its bytes");
+
+    timing(&mut doc, "a", "iopub.status.busy", "2026-01-01T00:00:00.000001Z");
+    timing(&mut doc, "a", "shell.execute_reply", "2026-01-01T00:00:02.350001Z");
+    let saved: Value = serde_json::from_str(&doc.to_text()).unwrap();
+    assert_eq!(
+        saved["cells"][0]["metadata"],
+        json!({"tags": ["keep"], "execution": {
+            "iopub.status.busy": "2026-01-01T00:00:00.000001Z",
+            "shell.execute_reply": "2026-01-01T00:00:02.350001Z"
+        }})
+    );
+    assert!(NotebookDocument::from_text(PathBuf::from("saved.ipynb"), doc.to_text()).is_ok());
+
+    doc.begin_execution("a").unwrap();
+    assert_eq!(doc.snapshot().cells[0].metadata, json!({"tags": ["keep"]}));
+}
+
+#[test]
+fn run_times_leave_with_the_code_cell_type_and_return_with_undo() {
+    let mut doc = two_code_cells();
+    timing(&mut doc, "a", "shell.execute_reply", "2026-01-01T00:00:00Z");
+    let timed = doc.snapshot().cells[0].metadata.clone();
+    apply(&mut doc, NotebookEdit::SetCellType { cell: "a".into(), cell_type: "markdown".into() });
+    assert_eq!(doc.snapshot().cells[0].metadata, json!({}));
+    doc.undo().unwrap();
+    assert_eq!(doc.snapshot().cells[0].metadata, timed);
+}
+
+#[test]
+fn a_non_object_execution_entry_is_replaced_and_a_malformed_time_changes_nothing() {
+    let mut doc = document(
+        r#"{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"id":"a","cell_type":"code","metadata":{"execution":7},"source":"","outputs":[],"execution_count":null}]}"#,
+    );
+    let before = doc.to_text();
+    for content in [json!({}), json!({"key": "shell.execute_reply"}), json!({"key": 1, "date": "x"})] {
+        assert!(doc.record_output("a", &output("execution_timing", content)).is_err());
+    }
+    assert_eq!(doc.to_text(), before);
+    timing(&mut doc, "a", "shell.execute_reply", "2026-01-01T00:00:00Z");
+    assert_eq!(doc.snapshot().cells[0].metadata["execution"]["shell.execute_reply"], "2026-01-01T00:00:00Z");
+}

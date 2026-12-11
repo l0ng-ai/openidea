@@ -1,18 +1,22 @@
-//! Persistent per-project `openidea-server` daemon over a local Unix domain socket.
+//! Persistent `openidea-server` daemon over a local Unix domain socket: one per user and server
+//! home on a host, serving every project opened there to every client attached to it
+//! ([`crate::clients`]).
 //!
-//! * `openidea-server --attach <project_path>` connects to the daemon for `<project_path>`
-//!   (spawning it detached in a new session if none is listening) and bridges its own
-//!   stdin / stdout to the Unix socket. Closing the desktop window ends the SSH / WSL /
-//!   `docker exec` attach relay while the daemon — and its index, language servers,
-//!   terminals, runs and agent sessions — keeps running.
+//! * `openidea-server --attach <project_path>` connects to the daemon (spawning it detached in a
+//!   new session if none is listening) and bridges its own stdin / stdout to the Unix socket.
+//!   Closing the desktop window ends the SSH / WSL / `docker exec` attach relay while the daemon
+//!   — and its index, language servers, terminals, runs and agent sessions — keeps running.
+//!   Earlier versions ran a daemon per project: one still serving `<project_path>` is retired
+//!   first, as another build's daemon is.
 //! * `openidea-server --daemon <socket_path> <build>` is the process `--attach` starts.
 
 use crate::Host;
-use crate::rpc::{self, Dispatcher, PeerSlot, RemoteIdlePolicy};
+use crate::clients::{ClientKind, Clients};
+use crate::rpc::{self, Dispatcher, RemoteIdlePolicy};
 use ide_core::CancellationToken;
 use rustix::fs::{FlockOperation, flock};
 use std::fs::{File, OpenOptions};
-use std::future::{Future, pending};
+use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -60,7 +64,17 @@ pub fn normalize_project_path(raw_path: &str, home: &Path) -> PathBuf {
     if text.len() > 1 && text.ends_with('/') { PathBuf::from(text.trim_end_matches('/')) } else { canonical }
 }
 
-/// Deterministic socket, lock and log paths for a project and server home, across builds.
+/// Socket, lock and log paths of the daemon for server home `base`, across builds.
+pub fn host_paths(base: &Path) -> io::Result<DaemonPaths> {
+    std::fs::create_dir_all(base)?;
+    let base_canon = dunce::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"host\0");
+    hasher.update(base_canon.as_os_str().as_encoded_bytes());
+    paths_in(base, "h", hasher.finalize().to_hex()[..16].to_owned())
+}
+
+/// Socket, lock and log paths of an earlier version's daemon for one project and server home.
 pub fn paths_for(base: &Path, home: &Path, raw_project_path: &str) -> io::Result<DaemonPaths> {
     let project = normalize_project_path(raw_project_path, home);
     std::fs::create_dir_all(base)?;
@@ -69,10 +83,12 @@ pub fn paths_for(base: &Path, home: &Path, raw_project_path: &str) -> io::Result
     hasher.update(project.as_os_str().as_encoded_bytes());
     hasher.update(&[0]);
     hasher.update(base_canon.as_os_str().as_encoded_bytes());
-    let key = hasher.finalize().to_hex()[..16].to_owned();
+    paths_in(base, "s", hasher.finalize().to_hex()[..16].to_owned())
+}
 
-    let sock_name = format!("s-{key}.sock");
-    let lock_name = format!("s-{key}.lock");
+fn paths_in(base: &Path, kind: &str, key: String) -> io::Result<DaemonPaths> {
+    let sock_name = format!("{kind}-{key}.sock");
+    let lock_name = format!("{kind}-{key}.lock");
     let preferred_dir = base.join("run");
     let run_dir = if preferred_dir.join(&sock_name).as_os_str().len() <= MAX_SUN_PATH {
         ensure_private_dir(&preferred_dir)?;
@@ -120,9 +136,9 @@ fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Connects to the daemon for `project_path` (spawning it if needed) and bridges
-/// `input` / `output` to its Unix socket. With `replace`, a daemon of another build that
-/// refuses to retire is stopped first.
+/// Connects to the daemon (spawning it if needed) and bridges `input` / `output` to its Unix
+/// socket. With `replace`, a daemon of another build that refuses to retire is stopped first,
+/// and so is an earlier version's daemon still serving `project_path`.
 pub fn attach(
     base: &Path,
     home: &Path,
@@ -132,18 +148,35 @@ pub fn attach(
     output: impl Write,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
-    let paths = paths_for(base, home, project_path).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let legacy = paths_for(base, home, project_path).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
     let mut hasher = blake3::Hasher::new();
     hasher
         .update_reader(File::open(&exe).map_err(|e| format!("cannot open openidea-server: {e}"))?)
         .map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
     let hex = hasher.finalize().to_hex();
     let build = &hex.as_str()[..16];
+    retire_project_daemon(&legacy, build, replace)?;
     let stream = connect_or_spawn(&exe, &paths, build, replace)?;
     bridge(stream, input, output).map_err(|e| format!("daemon relay failed: {e}"))
 }
 
-fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool) -> Result<UnixStream, String> {
+/// Retires an earlier version's daemon for one project, as another build's daemon is: it hands
+/// over when idle, and refuses while it has work unless `replace` stops it.
+fn retire_project_daemon(paths: &DaemonPaths, build: &str, replace: bool) -> Result<(), String> {
+    if !paths.socket.exists() {
+        return Ok(());
+    }
+    let _lock = lock(paths)?;
+    match existing_daemon(paths, build) {
+        // The same build never runs one; whatever answers keeps running until it is idle.
+        Ok(_) => Ok(()),
+        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket),
+        Err(e) => Err(e),
+    }
+}
+
+fn lock(paths: &DaemonPaths) -> Result<File, String> {
     let lock_file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -154,7 +187,11 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
         .map_err(|e| format!("cannot open {}: {e}", paths.lock.display()))?;
     flock(&lock_file, FlockOperation::LockExclusive)
         .map_err(|e| format!("cannot lock {}: {e}", paths.lock.display()))?;
+    Ok(lock_file)
+}
 
+fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool) -> Result<UnixStream, String> {
+    let _lock = lock(paths)?;
     match existing_daemon(paths, build) {
         Ok(Some(stream)) => return Ok(stream),
         Ok(None) => {}
@@ -228,15 +265,7 @@ fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream
                 stream.set_write_timeout(None)?;
                 Ok(Some(stream))
             }
-            RETIRING => {
-                // This stream stays open until project cleanup and socket removal finish.
-                stream.set_read_timeout(Some(rpc::SHUTDOWN_TIMEOUT))?;
-                if stream.read(&mut reply)? == 0 {
-                    Ok(None)
-                } else {
-                    Err(io::Error::other("unexpected response from stopping daemon"))
-                }
-            }
+            RETIRING => wait_until_retired(&mut stream).map(|()| None),
             BUSY => Err(io::Error::other(rpc::OTHER_BUILD_BUSY)),
             _ => Err(io::Error::other("unrecognized remote backend response")),
         }
@@ -247,6 +276,18 @@ fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream
         Err(e) => return Err(format!("cannot connect to remote backend at {}: {e}", paths.socket.display())),
     };
     exchange(stream).map_err(|e| format!("cannot attach to {}: {e}", paths.socket.display()))
+}
+
+/// Waits until a retiring daemon closes `stream`, which it keeps open until project cleanup and
+/// socket removal finish.
+fn wait_until_retired(stream: &mut UnixStream) -> io::Result<()> {
+    match stream.set_read_timeout(Some(rpc::SHUTDOWN_TIMEOUT)) {
+        // macOS refuses a timeout on a stream the daemon already closed (EINVAL), which an idle
+        // daemon can do before the timeout is set. Reading it then cannot block.
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
+        result => result?,
+    }
+    if stream.read(&mut [0])? == 0 { Ok(()) } else { Err(io::Error::other("unexpected response from stopping daemon")) }
 }
 
 /// Stops the daemon serving `socket` (another build's, which refused to retire): asks it to
@@ -374,7 +415,8 @@ pub async fn serve(
     build: BuildId,
     host: Arc<Host>,
     dispatcher: Dispatcher,
-    slot: Arc<PeerSlot>,
+    clients: Arc<Clients>,
+    shutdown: CancellationToken,
     cleanup: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let start = || {
@@ -397,13 +439,11 @@ pub async fn serve(
         }
     };
 
-    let shutdown = CancellationToken::new();
     host.automations.start(&host);
-    let idle_policy = RemoteIdlePolicy { override_seconds: idle_override() };
+    let idle_policy = idle_policy();
     let mut check = tokio::time::interval(Duration::from_secs(idle_policy.override_seconds.unwrap_or(5).min(5)));
     let mut idle = None;
     let mut retiring = None;
-    let mut active: Option<ide_jsonrpc::Peer> = None;
 
     let result = loop {
         tokio::select! {
@@ -414,17 +454,6 @@ pub async fn serve(
             _ = terminate.recv() => {
                 host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
                 break Ok(());
-            }
-            _ = async {
-                match &active {
-                    Some(peer) => { peer.closed().await; }
-                    None => pending().await,
-                }
-            } => {
-                active = None;
-                slot.remove();
-                host.client_disconnected();
-                idle = None;
             }
             accepted = listener.accept() => {
                 let mut stream = match accepted {
@@ -438,17 +467,11 @@ pub async fn serve(
                 ) {
                     continue;
                 }
-                if active.as_ref().is_some_and(ide_jsonrpc::Peer::is_closed) {
-                    active = None;
-                    slot.remove();
-                    host.client_disconnected();
-                    idle = None;
-                }
                 if shutdown.is_cancelled() {
                     break Ok(());
                 }
                 if requested_build != build {
-                    let busy = active.is_some() || has_live_work(&host);
+                    let busy = !clients.is_empty() || has_live_work(&host);
                     if busy {
                         let _ = stream.write_u8(BUSY).await;
                     } else if stream.write_u8(RETIRING).await.is_ok() {
@@ -461,23 +484,16 @@ pub async fn serve(
                 if stream.write_u8(ATTACHED).await.is_err() {
                     continue;
                 }
-                if let Some(old) = slot.remove() {
-                    // Await an acknowledgement before tearing down the old transport.
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(750),
-                        old.request::<_, ()>(rpc::SESSION_REPLACED, (), None),
-                    ).await;
-                    old.kill();
-                    host.client_disconnected();
-                }
                 let (reader, writer) = stream.into_split();
-                active = Some(rpc::connect_persistent(
-                    host.clone(), dispatcher.clone(), slot.clone(), shutdown.clone(), idle_policy, reader, writer,
-                ));
+                let (peer, generation) = rpc::connect_persistent(
+                    host.clone(), dispatcher.clone(), clients.clone(), shutdown.clone(), idle_policy,
+                    ClientKind::Pending, reader, writer,
+                );
+                tokio::spawn(watch_client(host.clone(), clients.clone(), peer, generation));
                 idle = None;
             }
             _ = check.tick() => {
-                if active.is_some() || has_live_work(&host) {
+                if !clients.is_empty() || has_live_work(&host) || clients.keep_alive() {
                     idle = None;
                 } else {
                     if idle.is_none() {
@@ -498,20 +514,32 @@ pub async fn serve(
     };
 
     shutdown.cancel();
-    slot.remove();
-    if let Some(peer) = &active {
+    let peers = clients.peers();
+    for peer in &peers {
         let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, peer.flush()).await;
-        host.client_disconnected();
     }
     cleanup.await;
     if let Err(e) = std::fs::remove_file(socket_path) {
         tracing::warn!("cannot remove remote backend socket {}: {e}", socket_path.display());
     }
-    if let Some(active) = active {
-        active.kill();
+    for peer in peers {
+        peer.kill();
     }
     drop(retiring);
     result
+}
+
+/// Cleans up after client `generation` once its connection closes, unless a reconnect of the
+/// same client replaced it first (and cleaned up then).
+pub async fn watch_client(host: Arc<Host>, clients: Arc<Clients>, peer: ide_jsonrpc::Peer, generation: u64) {
+    peer.closed().await;
+    let Some(kind) = clients.remove(generation) else { return };
+    let _ = tokio::task::spawn_blocking(move || clients.left(&host, &kind)).await;
+}
+
+/// The idle timeout the environment sets for this daemon, if any (`OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS`).
+pub fn idle_policy() -> RemoteIdlePolicy {
+    RemoteIdlePolicy { override_seconds: idle_override() }
 }
 
 fn idle_override() -> Option<u64> {
@@ -551,7 +579,24 @@ fn has_live_work(host: &Host) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::daemon_pids_in;
+    use super::{daemon_pids_in, wait_until_retired};
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn a_daemon_that_closed_before_the_wait_has_retired() {
+        let (mut stream, daemon) = UnixStream::pair().unwrap();
+        drop(daemon);
+        wait_until_retired(&mut stream).unwrap();
+    }
+
+    #[test]
+    fn a_daemon_that_answered_more_before_closing_is_an_error() {
+        let (mut stream, mut daemon) = UnixStream::pair().unwrap();
+        daemon.write_all(b"x").unwrap();
+        drop(daemon);
+        assert!(wait_until_retired(&mut stream).is_err());
+    }
 
     #[test]
     fn finds_the_daemon_of_a_socket_in_the_process_list() {

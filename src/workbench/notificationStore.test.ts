@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { notify } from "./notificationStore";
+import { notify, useNotifications } from "./notificationStore";
 
 const { showSystemNotification } = vi.hoisted(() => ({
   showSystemNotification: vi.fn(async (_title: string, _body: string) => ({ status: "ok", data: null })),
@@ -66,6 +66,13 @@ describe("system toast coalescing", () => {
     vi.advanceTimersByTime(1000);
     expect(showSystemNotification).toHaveBeenCalledTimes(2);
     expect(showSystemNotification.mock.calls[1]![0]).toBe("Edit 29");
+  });
+
+  it("keeps a notification with `system: false` inside the IDE", () => {
+    const id = notify({ level: "warning", title: "Dependencies changed since the last install", system: false });
+    vi.advanceTimersByTime(3000);
+    expect(showSystemNotification).not.toHaveBeenCalled();
+    expect(useNotifications.getState().items.find((x) => x.id === id)).toMatchObject({ balloon: true, read: false });
   });
 
   it("falls back to the count alone when a balloon has no body", () => {

@@ -57,7 +57,9 @@ for (const theme of ["light", "dark"] as const) {
     await expect.poll(async () => (await popup.boundingBox())!.y).toBeCloseTo(before.y, 0);
   });
 
-  test(`Show Usages caps filename width at a quarter of the popup in ${theme} theme`, async ({ workbench: page }) => {
+  test(`Show Usages measures filename width without a percentage cap in ${theme} theme`, async ({
+    workbench: page,
+  }) => {
     await page.evaluate(async (theme) => {
       const themeModule = "/src/workbench/theme.ts";
       await (await import(/* @vite-ignore */ themeModule)).setTheme(theme);
@@ -88,18 +90,171 @@ for (const theme of ["light", "dark"] as const) {
     await page.screenshot({ path: test.info().outputPath("natural-filename.png"), animations: "disabled" });
     await expect
       .poll(async () => (await file.boundingBox())!.width / (await popup.boundingBox())!.width)
-      .toBeLessThanOrEqual(0.25);
-    expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+      .toBeGreaterThan(0.25);
+    expect((await file.boundingBox())!.width).toBeLessThanOrEqual(500);
+    expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 480, height: 620 });
     const code = popup.getByTestId("usage-row").first().locator(":scope > span:last-child");
     await expect.poll(async () => (await popup.boundingBox())!.width).toBeLessThanOrEqual(468);
-    await expect
-      .poll(async () => (await file.boundingBox())!.width / (await popup.boundingBox())!.width)
-      .toBeLessThanOrEqual(0.25);
+    await expect.poll(async () => (await file.boundingBox())!.width).toBeLessThanOrEqual(500);
     expect((await code.boundingBox())!.width).toBeGreaterThanOrEqual(100);
     await page.screenshot({ path: test.info().outputPath("narrow-filename.png"), animations: "disabled" });
   });
 }
+
+for (const theme of ["light", "dark"] as const) {
+  test(`Show Usages measures columns and re-measures the code column on reopen in ${theme} theme`, async ({
+    workbench: page,
+  }) => {
+    await page.evaluate(async (theme) => {
+      const themeModule = "/src/workbench/theme.ts";
+      (await import(/* @vite-ignore */ themeModule)).setTheme(theme);
+      localStorage.removeItem("openidea.usages.popupSize.v1");
+      const previewModule = "/src/features/code-insight/UsagesPopup.tsx";
+      (await import(/* @vite-ignore */ previewModule)).setUsagesPopupPreview(false);
+      const usagesModule = "/src/features/code-insight/usages.ts";
+      const { useUsagesPopup } = await import(/* @vite-ignore */ usagesModule);
+      const path = "/dev/app/UserController.java";
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 30, y: 60 },
+        symbol: "run",
+        loading: false,
+        note: null,
+        scope: null,
+        groups: [
+          {
+            path,
+            usages: [0, 999999].map((line) => ({
+              path,
+              line,
+              col: 0,
+              endCol: 3,
+              text: "run(configuration, currentUser, transportPlan, approvalStatus, tenantContext);".repeat(3),
+            })),
+          },
+        ],
+      });
+    }, theme);
+    const popup = page.getByRole("dialog", { name: "Usages", exact: true });
+    const row = popup.getByTestId("usage-row").first();
+    const code = row.locator(":scope > span:last-child");
+    await popup.evaluate(async (el) => {
+      await document.fonts.ready;
+      await Promise.all(el.getAnimations().map((animation) => animation.finished));
+    });
+    // The code column is unbounded: it takes the whole line up to the screen edge.
+    await expect.poll(async () => (await code.boundingBox())!.width).toBeGreaterThan(1000);
+    const measuredCode = (await code.boundingBox())!.width;
+    const measuredWidth = (await popup.boundingBox())!.width;
+    const line = popup.getByTestId("usage-row").getByText("1000000", { exact: true });
+    expect(await line.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+
+    await page.evaluate(async () => {
+      const usagesModule = "/src/features/code-insight/usages.ts";
+      (await import(/* @vite-ignore */ usagesModule)).useUsagesPopup.setState({
+        symbol: "cn.yunlian.transport.entity.LmsTransportPlanOilProductStationEntity".repeat(2),
+      });
+    });
+    await expect.poll(async () => (await code.boundingBox())!.width).toBeGreaterThan(500);
+    const titleWidth = (await popup.boundingBox())!.width;
+    await page.screenshot({ path: test.info().outputPath("title-expands-code.png"), animations: "disabled" });
+    await page.evaluate(async () => {
+      const usagesModule = "/src/features/code-insight/usages.ts";
+      (await import(/* @vite-ignore */ usagesModule)).useUsagesPopup.setState({ symbol: "run" });
+    });
+    await expect.poll(async () => (await popup.boundingBox())!.width).toBeCloseTo(titleWidth, 0);
+    const reopen = async () => {
+      await page.keyboard.press("Escape");
+      await expect(popup).toHaveCount(0);
+      await page.evaluate(async () => {
+        const usagesModule = "/src/features/code-insight/usages.ts";
+        (await import(/* @vite-ignore */ usagesModule)).useUsagesPopup.setState({ open: true });
+      });
+    };
+    await reopen();
+    await expect.poll(async () => (await popup.boundingBox())!.width).toBeCloseTo(measuredWidth, 0);
+    await expect.poll(async () => (await code.boundingBox())!.width).toBeCloseTo(measuredCode, 0);
+    await resizePopupWidth(page, 1200);
+    expect((await code.boundingBox())!.width).toBeGreaterThan(500);
+    await page.screenshot({ path: test.info().outputPath("1-manually-widened.png"), animations: "disabled" });
+    await reopen();
+    await expect.poll(async () => (await popup.boundingBox())!.width).toBeCloseTo(measuredWidth, 0);
+    await expect.poll(async () => (await code.boundingBox())!.width).toBeCloseTo(measuredCode, 0);
+    await page.screenshot({ path: test.info().outputPath("2-remeasured-on-reopen.png"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await expect(popup).toHaveCount(0);
+    await page.evaluate(async () => {
+      localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 360, h: 160 }));
+      const usagesModule = "/src/features/code-insight/usages.ts";
+      (await import(/* @vite-ignore */ usagesModule)).useUsagesPopup.setState({ open: true });
+    });
+    // setPopupSize replaces the restored size with calcMaxWidth's sum of columns;
+    // an old narrow popup must not squeeze the code column.
+    await expect.poll(async () => (await code.boundingBox())!.width).toBeCloseTo(measuredCode, 0);
+    expect((await popup.boundingBox())!.width).toBeCloseTo(measuredWidth, 0);
+  });
+}
+
+test("Show Usages lets the code column grow past 500 instead of a fully shown filename column", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 720, h: 500 }));
+    const usages = "/src/features/code-insight/usages.ts";
+    const preview = "/src/features/code-insight/UsagesPopup.tsx";
+    const { useUsagesPopup } = await import(/* @vite-ignore */ usages);
+    (await import(/* @vite-ignore */ preview)).setUsagesPopupPreview(false);
+    const names = [
+      "SysNoticeServiceImpl.java",
+      "SysRoleOilDepotScopeServiceImpl.java",
+      "LmsBaseArrivalStationAddressServiceImpl.java",
+    ];
+    const lines = [
+      "LambdaQueryWrapper<SysRoleEntity> wrapper = new LambdaQueryWrapper<>();",
+      "List<SysUserEntity> linkedUsers = baseDao.selectList(Wrappers.lambdaQuery(SysUserEntity.class))",
+    ];
+    useUsagesPopup.setState({
+      open: true,
+      anchor: { x: 40, y: 60 },
+      symbol: "run",
+      loading: false,
+      note: null,
+      scope: null,
+      groups: names.map((name, index) => ({
+        path: `/dev/app/${name}`,
+        usages: [0, 1].map((line) => ({
+          path: `/dev/app/${name}`,
+          line,
+          col: 0,
+          endCol: 3,
+          text: lines[index % lines.length]!,
+        })),
+      })),
+    });
+  });
+  const popup = page.getByRole("dialog", { name: "Usages", exact: true });
+  const row = popup.getByTestId("usage-row").first();
+  const file = row.locator(":scope > span:first-child");
+  const code = row.locator(":scope > span:last-child");
+  await popup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  await expect.poll(async () => (await code.boundingBox())!.width).toBeGreaterThan(500);
+  const overflows = await popup
+    .getByTestId("usage-row")
+    .locator(":scope > span:last-child")
+    .evaluateAll((els) => els.map((el) => el.scrollWidth - el.clientWidth));
+  expect(Math.max(...overflows)).toBeLessThanOrEqual(1);
+  const longest = popup.getByText("LmsBaseArrivalStationAddressServiceImpl.java").first();
+  expect(await longest.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: test.info().outputPath("code-width-natural.png"), animations: "disabled" });
+
+  // A real screen crop keeps the code column and clips the filenames to 200 first.
+  await page.setViewportSize({ width: 760, height: 900 });
+  await expect.poll(async () => (await popup.boundingBox())!.width).toBeLessThanOrEqual(748);
+  expect((await file.boundingBox())!.width).toBeCloseTo(200, 0);
+  expect((await code.boundingBox())!.width).toBeGreaterThan(480);
+  await page.screenshot({ path: test.info().outputPath("code-width-cropped.png"), animations: "disabled" });
+});
 
 test("Show Usages splits preview at 40%, preserves its pixel height on window resize and remembers divider changes", async ({
   workbench: page,
@@ -264,7 +419,8 @@ test("Show Usages restores the initial window, then smart-sizes results and rese
     });
   });
   await expect.poll(async () => (await popup.boundingBox())!.width).toBeGreaterThan(shortWidth);
-  expect((await popup.boundingBox())!.width).toBeLessThan(900);
+  // The natural sum of measured columns can exceed the restored size.
+  expect((await popup.boundingBox())!.width).toBeGreaterThan(900);
   await expect.poll(async () => (await popup.boundingBox())!.height).toBeCloseTo(700, 0);
   await page.screenshot({ path: test.info().outputPath("usages-smart-size.png"), animations: "disabled" });
   await popup.getByRole("button", { name: "Show Preview", exact: true }).click();
@@ -376,6 +532,42 @@ test("Show Usages sizes to arriving content and fits the screen without flipping
     .toBeLessThanOrEqual(1);
   await expect(popup.getByRole("button", { name: "Show Preview", exact: true })).toBeVisible();
   expect(await list.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+});
+
+test("Show Usages aligns a height-cropped list to whole rows", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 900, height: 320 });
+  await page.evaluate(async () => {
+    localStorage.removeItem("openidea.usages.popupSize.v1");
+    const preview = "/src/features/code-insight/UsagesPopup.tsx";
+    (await import(/* @vite-ignore */ preview)).setUsagesPopupPreview(false);
+    const usages = "/src/features/code-insight/usages.ts";
+    const { useUsagesPopup } = await import(/* @vite-ignore */ usages);
+    const path = "/dev/app/A.ts";
+    useUsagesPopup.setState({
+      open: true,
+      anchor: { x: 20, y: 20 },
+      symbol: "run",
+      loading: false,
+      note: null,
+      scope: null,
+      groups: [
+        {
+          path,
+          usages: Array.from({ length: 60 }, (_, line) => ({ path, line, col: 0, endCol: 3, text: "run();" })),
+        },
+      ],
+    });
+  });
+  const popup = page.getByRole("dialog", { name: "Usages", exact: true });
+  await popup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const list = popup.getByRole("listbox", { name: "Usages" });
+  await expect.poll(async () => (await list.boundingBox())!.height).toBeLessThan(30 * 24 + 8);
+  const height = (await list.boundingBox())!.height;
+  // Whole rows plus the half row that says the list scrolls, minus body padding.
+  expect((height - 8) % 24).toBeCloseTo(0, 0);
+  expect((height - 8) / 24).toBeGreaterThan(0);
+  expect((await popup.boundingBox())!.height).toBeLessThanOrEqual(314);
+  await page.screenshot({ path: test.info().outputPath("cropped-rows.png"), animations: "disabled" });
 });
 
 test("Show Usages drags by the title bar, keeps its controls usable and stays inside the viewport", async ({
@@ -588,6 +780,7 @@ test("Show Usages fits the filename column to its content and gives added width 
   await page.mouse.up();
   await expect.poll(async () => (await file.boundingBox())!.width).toBeCloseTo(before, 0);
   await expect.poll(async () => (await code.boundingBox())!.width).toBeGreaterThan(codeBefore + 290);
+  expect((await code.boundingBox())!.width).toBeGreaterThan(500);
   for (const name of ["LmsTransportPlanController.java", "NoOrderApprovalDetailTest.java"]) {
     const label = popup.getByTestId("usage-row").getByText(name, { exact: true });
     await expect(label).toBeVisible();
@@ -620,17 +813,13 @@ test("Show Usages caps exceptionally long filenames to preserve code in wide and
   const label = row.getByText(name, { exact: true });
   const code = row.locator(":scope > span:last-child");
   await expect(popup).toBeVisible();
-  await expect
-    .poll(async () => (await file.boundingBox())!.width / (await popup.boundingBox())!.width)
-    .toBeLessThanOrEqual(0.25);
+  await expect.poll(async () => (await file.boundingBox())!.width).toBeCloseTo(500, 0);
   expect((await file.boundingBox())!.width).toBeGreaterThan(200);
   expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
   expect((await code.boundingBox())!.width).toBeGreaterThan(300);
   await page.setViewportSize({ width: 480, height: 620 });
   await expect.poll(async () => (await popup.boundingBox())!.width).toBeLessThanOrEqual(468);
-  await expect
-    .poll(async () => (await file.boundingBox())!.width / (await popup.boundingBox())!.width)
-    .toBeLessThanOrEqual(0.25);
+  await expect.poll(async () => (await file.boundingBox())!.width).toBeLessThan(500);
   expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
   expect((await code.boundingBox())!.width).toBeGreaterThanOrEqual(100);
   await expect(row.getByText("124", { exact: true })).toBeVisible();

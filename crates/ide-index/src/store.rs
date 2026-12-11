@@ -2,7 +2,7 @@
 
 use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol};
 use crate::filter::{PathFilter, mtime_of};
-use ide_core::{Range, SymbolKind};
+use ide_core::{Range, SymbolKind, TypeFlavor};
 use parking_lot::RwLock;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 /// Bump when [`FileRecord`] or its encoding changes. 5: a symbol's definition flag.
-const SCHEMA: &str = "openidea-index-5";
+const SCHEMA: &str = "openidea-index-6";
 /// redb's page cache, which otherwise grows to 1 GiB. Queries run on the in-memory snapshot;
 /// the database is read once at startup and written incrementally.
 const DB_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -85,17 +85,67 @@ pub(crate) fn external_ignore_candidates(root: &Path) -> Vec<std::path::PathBuf>
 /// Existing per-directory ignore files. Adding/removing one changes the
 /// directory mtime, which the manifest already validates before this list is used.
 fn per_dir_ignore_candidates(root: &Path, dirs: &[String]) -> Vec<std::path::PathBuf> {
+    const NAMES: [&str; 2] = [".gitignore", ".ignore"];
+    let dir = |rel: &String| if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+    // One bit per name found: almost every folder holds neither.
+    let found = par_map(dirs, |rel| {
+        let dir = dir(rel);
+        NAMES.iter().enumerate().filter(|(_, name)| dir.join(name).is_file()).fold(0u8, |bits, (i, _)| bits | 1 << i)
+    });
     let mut out = std::collections::BTreeSet::new();
-    for rel in dirs {
-        let dir = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
-        for name in [".gitignore", ".ignore"] {
-            let path = dir.join(name);
-            if path.is_file() {
-                out.insert(path);
+    for (rel, bits) in dirs.iter().zip(found) {
+        for (i, name) in NAMES.iter().enumerate() {
+            if bits & 1 << i != 0 {
+                out.insert(dir(rel).join(name));
             }
         }
     }
     out.into_iter().collect()
+}
+
+/// Folders above which their stats run on several threads: each is an independent round trip,
+/// and a large tree has hundreds of thousands.
+const PARALLEL_STAT_DIRS: usize = 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// Stat threads `par_map` started on this thread; `None` makes every start fail.
+    pub(crate) static STAT_THREADS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(0)) };
+}
+
+/// `f` over `items`, in order, split across the cores once there are enough of them. Scoped
+/// threads rather than a shared pool: the caller holds the index read lock. A chunk whose thread
+/// cannot be started (a thread or memory limit) runs on the calling thread afterwards.
+fn par_map<T: Sync, R: Send + Clone + Default>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    // Asked once: on Linux it reads the cgroup CPU quota, a cost every small write would pay.
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let threads = *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    if items.len() < PARALLEL_STAT_DIRS || threads == 1 {
+        return items.iter().map(f).collect();
+    }
+    let mut out = vec![R::default(); items.len()];
+    let size = items.len().div_ceil(threads);
+    let f = &f;
+    let failed: Vec<usize> = std::thread::scope(|s| {
+        let chunks = items.chunks(size).zip(out.chunks_mut(size)).enumerate();
+        chunks
+            .filter_map(|(i, (items, out))| {
+                #[cfg(test)]
+                if STAT_THREADS.with(|n| n.replace(n.get().map(|started| started + 1))).is_none() {
+                    return Some(i);
+                }
+                let thread = std::thread::Builder::new().name("index-snapshot-stat".into());
+                let fill = move || out.iter_mut().zip(items).for_each(|(r, item)| *r = f(item));
+                thread.spawn_scoped(s, fill).err().map(|_| i)
+            })
+            .collect()
+    });
+    for i in failed {
+        for k in i * size..((i + 1) * size).min(items.len()) {
+            out[k] = f(&items[k]);
+        }
+    }
+    out
 }
 
 /// One file's fixed-size columns in the start-up snapshot.
@@ -120,6 +170,7 @@ struct FlatSymbol {
     bases_start: u32,
     bases_len: u32,
     kind: SymbolKind,
+    flavor: Option<TypeFlavor>,
     range: Range,
     definition: bool,
 }
@@ -340,6 +391,7 @@ impl Snapshot {
                     range: s.range,
                     definition: s.definition,
                     bases: bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    flavor: s.flavor,
                 }
             })
             .collect();
@@ -499,7 +551,11 @@ impl Store {
             }
         }
         for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
-            dirs.insert(e.dir().trim_end_matches('/').to_owned());
+            // Siblings share a directory: allocate only when it is not already known.
+            let dir = e.dir().trim_end_matches('/');
+            if !dirs.contains(dir) {
+                dirs.insert(dir.to_owned());
+            }
             snap.rels.push_str(&e.rel);
             snap.rel_ends.push(fit(snap.rels.len())?);
             for s in data.symbols_of(e) {
@@ -523,6 +579,7 @@ impl Store {
                     bases_start,
                     bases_len: fit(s.bases.len())?,
                     kind: s.kind,
+                    flavor: s.flavor,
                     range: s.range,
                     definition: s.definition,
                 });
@@ -536,13 +593,33 @@ impl Store {
             });
         }
         let dir_list: Vec<String> = dirs.into_iter().collect();
-        for rel in &dir_list {
-            let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
-            let mtime = std::fs::symlink_metadata(&path).ok().map(|m| mtime_of(&m)).unwrap_or(0);
-            if mtime > guard {
-                let _ = std::fs::remove_file(&self.snapshot);
-                return Ok(());
+        let stat = |path: &Path| std::fs::symlink_metadata(path).ok().map(|m| mtime_of(&m)).unwrap_or(0);
+        // The root changes most often (a file added at the top): checked before any thread starts.
+        let root_mtime = stat(root);
+        if root_mtime > guard {
+            let _ = std::fs::remove_file(&self.snapshot);
+            return Ok(());
+        }
+        // Once one folder changed after the scan the snapshot is dropped: stat no further.
+        let stale = std::sync::atomic::AtomicBool::new(false);
+        let mtimes = par_map(&dir_list, |rel| {
+            if rel.is_empty() {
+                return root_mtime;
             }
+            if stale.load(std::sync::atomic::Ordering::Relaxed) {
+                return 0;
+            }
+            let mtime = stat(&root.join(rel));
+            if mtime > guard {
+                stale.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            mtime
+        });
+        if stale.into_inner() {
+            let _ = std::fs::remove_file(&self.snapshot);
+            return Ok(());
+        }
+        for rel in &dir_list {
             let count = if rel.is_empty() {
                 0
             } else {
@@ -551,9 +628,9 @@ impl Store {
             };
             snap.dirs.push_str(rel);
             snap.dir_ends.push(fit(snap.dirs.len())?);
-            snap.dir_mtimes.push(mtime);
             snap.dir_counts.push(count);
         }
+        snap.dir_mtimes = mtimes;
         let external: std::collections::BTreeSet<std::path::PathBuf> =
             external_ignore_candidates(root).into_iter().collect();
         let mut candidates: std::collections::BTreeSet<std::path::PathBuf> =
@@ -739,6 +816,7 @@ mod tests {
                 range: Range::default(),
                 definition: true,
                 bases: vec!["Base".into()],
+                flavor: Some(TypeFlavor::Object),
             }],
             ..Default::default()
         };
@@ -764,6 +842,7 @@ mod tests {
         assert_eq!(symbols[0].container.as_deref(), Some("Order"));
         assert!(symbols[0].definition, "the definition flag survives the snapshot");
         assert_eq!(symbols[0].bases, vec!["Base".to_string()], "bases survive the snapshot");
+        assert_eq!(symbols[0].flavor, Some(TypeFlavor::Object), "the flavor survives the snapshot");
 
         store.apply(&[], &[], false).unwrap();
         assert!(store.load_snapshot().is_none(), "a file change invalidates the snapshot");

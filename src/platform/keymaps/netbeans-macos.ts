@@ -12,6 +12,8 @@
 import { intellijMacos } from "./intellij-macos";
 
 export const netbeansMacos: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "code.commentLine": ["Ctrl+/", "Ctrl+Shift+C"],
   "code.completion": ["Ctrl+Space", "Ctrl+\\"],
@@ -19,6 +21,7 @@ export const netbeansMacos: Record<string, string[]> = {
   "code.extendSelection": ["Alt+Shift+."],
   "code.optimizeImports": ["Ctrl+Shift+I"],
   "code.reformat": ["Alt+Shift+F"],
+  "vcs.reformatCommitMessage": ["Alt+Shift+F"],
   "code.shrinkSelection": ["Alt+Shift+,"],
   "code.smartTypeCompletion": ["Ctrl+Shift+Space", "Ctrl+Shift+\\"],
   "db.nextResultTab": ["Ctrl+PageDown"],

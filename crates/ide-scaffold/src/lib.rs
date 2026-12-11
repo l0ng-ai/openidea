@@ -4,13 +4,14 @@
 //! builds, in any combination. See `engine` for how a project is created.
 
 mod catalog;
+mod dotnet_new;
 mod engine;
 mod model;
 mod providers;
 mod template;
 
 pub use catalog::catalog;
-pub use engine::{Emit, create, free_name, name_error, options, requirements, target_taken};
+pub use engine::{Emit, create, free_name, name_error, needs_program, options, requirements, target_taken};
 pub use model::{
     ChoiceOption, CreateRequest, Dependency, DependencyGroup, Field, FieldKind, GeneratorInfo, Requirement,
     ScaffoldEvent, Values,

@@ -47,6 +47,89 @@ test("Search Everywhere finds a file and opens it", async ({ workbench: page }) 
   await expect(page.getByRole("textbox", { name: `Editor for ${SERVICE}` })).toBeVisible();
 });
 
+test("a trailing slash narrows All and Files to folders and Enter selects the folder", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate((root) => {
+    const folder = "src/commission";
+    const file = `${folder}/LICENSE`;
+    const hit = (rel: string) => ({ path: `${root}/${rel}`, relPath: rel, score: 100, indices: [] });
+    window.__ipc.handlers.find_files = ({ query }) => (file.includes(String(query)) ? [hit(file)] : []);
+    window.__ipc.handlers.find_dirs = ({ query }) =>
+      `${folder}/`.includes(String(query)) ? [{ ...hit(folder), relPath: `${folder}/` }] : [];
+    window.__ipc.handlers.fs_read_dir = ({ path }) =>
+      path === `${root}/src` ? [{ name: "commission", path: `${root}/${folder}`, kind: "dir" }] : [];
+  }, ROOT);
+  await doubleShift(page);
+  const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
+  const input = dialog.getByRole("combobox");
+  const rows = dialog.getByRole("option");
+  await input.fill("/");
+  await expect(rows.filter({ hasText: "/files" })).toBeVisible();
+  await input.fill("commission/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByText("commission", { exact: true })).toBeVisible();
+  await input.press("Backspace");
+  await expect(rows.filter({ hasText: "LICENSE" })).toBeVisible();
+  await input.fill("commission/LIC");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("LICENSE");
+  await dialog.getByRole("tab", { name: "Files", exact: true }).click();
+  await input.fill("src/commission/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByText("commission", { exact: true })).toBeVisible();
+  await dialog.getByRole("tab", { name: "All", exact: true }).click();
+  await input.fill("commission/");
+  await input.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("treeitem", { name: "commission", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+test("Find in Files from the Project tree searches the selected excluded folder", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "settings.gradle.kts");
+  // The sample project marks build and generated as excluded.
+  const folder = page.getByRole("treeitem", { name: "build", exact: true });
+  await folder.click();
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const keymapModule = "/src/platform/keymap.ts";
+    const platformModule = "/src/platform/platformInfo.ts";
+    const { usePlatform } = await import(/* @vite-ignore */ platformModule);
+    const { applyKeymapSettings } = await import(/* @vite-ignore */ keymapModule);
+    usePlatform.setState({ os: "linux" });
+    applyKeymapSettings("intellij-windows", {});
+    window.__ipc.handlers.search_validate = () => null;
+    window.__ipc.handlers.search_start = () => null;
+  });
+  const dialog = page.getByRole("dialog", { name: "Find in Files" });
+  const query = dialog.getByRole("textbox", { name: "Text to find" });
+  const scopeFor = async (pattern: string) =>
+    (await ipcCalls(page, "search_start"))
+      .map((args) => args.query as SearchQuery)
+      .find((sent) => sent.pattern === pattern)?.scope;
+
+  // Ctrl+F in the tree stays its speed search.
+  await expect(page.getByRole("tree", { name: "Project" })).toBeFocused();
+  await page.keyboard.press("Control+f");
+  await expect(dialog).toBeHidden();
+  await page.keyboard.press("Escape");
+
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Control+Shift+f");
+  await query.fill("project probe");
+  await expect.poll(() => scopeFor("project probe")).toEqual({ kind: "project" });
+  await page.keyboard.press("Escape");
+
+  await folder.click();
+  await expect(page.getByRole("tree", { name: "Project" })).toBeFocused();
+  await page.keyboard.press("Control+Shift+f");
+  await expect(dialog.getByRole("textbox", { name: "Directory" })).toHaveValue(`${ROOT}/build`);
+  await query.fill("folder probe");
+  await expect.poll(() => scopeFor("folder probe")).toEqual({ kind: "directory", path: `${ROOT}/build` });
+});
+
 test("Find in Files streams matches by file and opens the chosen one at its line", async ({ workbench: page }) => {
   const other = await openFromTree(page, "settings.gradle.kts");
   const originalOther = await other.locator(".cm-content").textContent();

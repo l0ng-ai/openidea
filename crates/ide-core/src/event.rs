@@ -108,6 +108,8 @@ pub enum IdeEvent {
     WindowGroupsChanged,
     /// A project was loaded or unloaded for the MCP server without a window of its own.
     McpBackgroundProjectsChanged,
+    /// A phone paired with this desktop, connected, disconnected or was removed.
+    MobileDevicesChanged,
     /// Agent automations, run history, or session schedules changed on the host.
     AutomationsChanged,
     /// A window entered or left full screen, itself or as a member of a full-screen window group.
@@ -230,6 +232,14 @@ pub enum IdeEvent {
         /// The UI may stop it with `cancel_task(id)` (see [`crate::task`]).
         cancellable: bool,
     },
+    /// A background clone/checkout finished after its dialog closed.
+    CloneFinished {
+        request: crate::RequestId,
+        dest: crate::IpcPath,
+        vcs: String,
+        error: Option<String>,
+        cancelled: bool,
+    },
     /// Project indexing state changed (dumb mode on/off).
     IndexState {
         indexing: bool,
@@ -288,6 +298,11 @@ pub enum IdeEvent {
     /// The request was answered or timed out; every window drops its dialog.
     LspMessageRequestDone {
         id: u32,
+    },
+    /// Another window of the project opened a terminal: this one shows it too.
+    TerminalOpened {
+        terminal: TerminalId,
+        title: String,
     },
     TerminalExited {
         terminal: TerminalId,
@@ -467,6 +482,8 @@ pub enum LspRefreshKind {
     FlutterOutline,
     /// Spring bean markers of open documents may have changed.
     SpringBeanMarkers,
+    /// Spring AOP markers of open documents may have changed.
+    SpringAopMarkers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

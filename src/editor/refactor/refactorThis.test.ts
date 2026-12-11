@@ -172,6 +172,19 @@ describe("catalog", () => {
     expect(c("To method object", "refactor.rewrite")).toBeNull();
   });
 
+  it("maps java-analyzer's localized extract kinds by the stable suffix", () => {
+    const c = (title: string, kind: string | null) => classifyAction({ title, kind });
+    // java-analyzer localizes titles (zh here); the `refactor.extract.<id>` kind is not.
+    expect(c("提取为局部变量", "refactor.extract.variable")).toBe("extractVariable");
+    expect(c("提取为方法", "refactor.extract.method")).toBe("extractMethod");
+    expect(c("提取为字段", "refactor.extract.field")).toBe("extractField");
+    expect(c("提取为常量", "refactor.extract.constant")).toBe("extractConstant");
+    // Extract Interface keeps its own flow: the kind alone doesn't claim it.
+    expect(c("Extract interface...", "refactor.extract.interface")).toBeNull();
+    // A bare kind still uses the title, as before.
+    expect(c("提取为局部变量", "refactor.extract")).toBeNull();
+  });
+
   it("knows which kinds an advertised list can produce", () => {
     expect(kindAdvertised(null, "refactor.move")).toBe(true);
     expect(kindAdvertised(["quickfix", "refactor.extract"], "refactor.move")).toBe(false);

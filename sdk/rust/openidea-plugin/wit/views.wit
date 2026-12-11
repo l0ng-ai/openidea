@@ -1,4 +1,4 @@
-package openidea:plugin@1.21.0;
+package openidea:plugin@1.23.0;
 
 /// Declarative views: tool windows declared
 /// under `[[contributes.views]]` and custom editors under
@@ -194,7 +194,9 @@ interface views {
     reveal: func(view: string) -> result<_, error>;
     /// Sets or clears the stripe badge of this plugin's view `view` in the invoking window (API 1.21).
     set-badge: func(view: string, badge: option<string>) -> result<_, error>;
-    /// Sends a message to the script of a view's `html` body.
+    /// Sends a message to the script of a view's `html` body: from a command
+    /// or event of a window it goes to that window's view only, without a
+    /// window context (activation, a background job) every window's view gets it.
     post-message: func(view: string, message: string) -> result<_, error>;
     /// Opens a terminal tab in the window the call came from, running
     /// `program` (pinned by a `process:<program>` grant) with `args` in the
@@ -214,6 +216,70 @@ interface views {
     /// directory also works, without project.read or an open project, from a
     /// command or event.
     open-location: func(path: string, line: u32, column: u32) -> result<_, error>;
+
+    /// Status dot shown in a web tab's trailing slot (API 1.23).
+    enum tab-badge {
+        none,
+        neutral,
+        accent,
+        warning,
+        danger,
+        success,
+    }
+
+    /// Where to open a web tab relative to the active editor group (API 1.23).
+    enum tab-placement {
+        /// Open in the active editor group (or focus if already open).
+        active,
+        /// Split to the right of the active editor group.
+        split-right,
+        /// Split below the active editor group.
+        split-bottom,
+    }
+
+    /// A plugin-owned web editor tab backed by a declared `[[contributes.webTabs]]` page (API 1.23).
+    record web-tab {
+        /// The `id` of a `[[contributes.webTabs]]` declaration in this plugin.
+        tab-id: string,
+        /// Stable per-tab key (1–128 bytes, no control characters); reopening focuses the existing tab.
+        key: string,
+        /// Tab title shown in the editor tab strip (1–256 bytes, single line).
+        title: string,
+        /// Optional built-in icon name overriding the declaration's icon.
+        icon: option<string>,
+        /// Optional JSON string passed to the tab page via `openidea.tab.get()` (at most 256 KiB).
+        params: option<string>,
+        /// Optional trailing status dot tone (`none` hides it).
+        badge: option<tab-badge>,
+        /// Optional accessible tooltip for the trailing badge (at most 128 bytes).
+        badge-tooltip: option<string>,
+        /// Whether to move focus to the tab (false opens/previews while keeping focus elsewhere).
+        focus: bool,
+        /// Where to place the tab when opening it.
+        placement: tab-placement,
+    }
+
+    /// Partial update applied to an already-open web tab (API 1.23).
+    /// Omitted fields are unchanged; an empty string clears `icon`, `params`, or `badge-tooltip`;
+    /// `tab-badge::none` clears `badge`.
+    record web-tab-patch {
+        title: option<string>,
+        icon: option<string>,
+        params: option<string>,
+        badge: option<tab-badge>,
+        badge-tooltip: option<string>,
+    }
+
+    /// Opens or focuses a plugin web tab in the invoking window (API 1.23).
+    open-web-tab: func(tab: web-tab) -> result<_, error>;
+    /// Updates an open web tab's title, icon, params, or trailing badge (API 1.23).
+    /// From a window call it updates that window; without a window it updates every window showing `key`.
+    update-web-tab: func(tab-id: string, key: string, patch: web-tab-patch) -> result<_, error>;
+    /// Closes an open web tab by key in the invoking window (API 1.23).
+    close-web-tab: func(tab-id: string, key: string) -> result<_, error>;
+    /// Sends a message to the specific web tab `(tab-id, key)` (API 1.23).
+    /// From a window call it targets that window; without a window it targets every window showing `key`.
+    post-tab-message: func(tab-id: string, key: string, message: string) -> result<_, error>;
 }
 
 /// The plugin's own settings (`[contributes.settings]`), as the user set them

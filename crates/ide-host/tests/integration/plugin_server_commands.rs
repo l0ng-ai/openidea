@@ -87,6 +87,7 @@ fn command(name: &str, arguments: Vec<Value>) -> Command {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_the_server_leaves_to_the_client_runs_the_plugin_that_claims_it() {
+    let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();

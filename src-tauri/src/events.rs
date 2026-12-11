@@ -211,14 +211,31 @@ impl EventSink for TauriSink {
         }
         let result = match &self.window {
             Some(label) => {
-                let peers = if matches!(&event, IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. }) {
+                let target =
+                    if matches!(&event, IdeEvent::Askpass { .. }) && self.app.get_webview_window(label).is_none() {
+                        crate::windows::primary_main_window(&self.app)
+                    } else {
+                        None
+                    };
+                let owner = target.as_deref().unwrap_or(label);
+                let peers = if matches!(&event, IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. })
+                    || target.is_some()
+                {
                     Vec::new()
                 } else {
-                    crate::windows::document_windows(&self.app, label)
+                    crate::windows::document_windows(&self.app, owner)
                 };
-                fan_out(&event, &peers, label, |window, json| self.app.emit_str_to(window, IDE_EVENT, json))
+                fan_out(&event, &peers, owner, |window, json| self.app.emit_str_to(window, IDE_EVENT, json))
             }
-            None => self.app.emit(IDE_EVENT, &event),
+            None => {
+                if matches!(&event, IdeEvent::CloneFinished { .. })
+                    && let Some(target) = crate::windows::primary_main_window(&self.app)
+                {
+                    self.app.emit_to(&target, IDE_EVENT, &event)
+                } else {
+                    self.app.emit(IDE_EVENT, &event)
+                }
+            }
         };
         if let Err(e) = result {
             tracing::warn!("failed to emit ide event: {e}");

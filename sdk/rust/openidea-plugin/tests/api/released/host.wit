@@ -1,4 +1,4 @@
-package openidea:plugin@1.20.0;
+package openidea:plugin@1.22.0;
 
 /// Writes to the IDE log, tagged with the plugin id.
 interface log {
@@ -80,6 +80,20 @@ interface ui {
         enabled: bool,
     }
 
+    /// A clickable link rule for Run and Debug console output (API 1.21): matches
+    /// trigger one of the plugin's declared commands with `{ text, line, argument }`.
+    record console-link-rule {
+        pattern: string,
+        ignore-case: bool,
+        /// The id of a command the plugin declares under `[[contributes.commands]]`.
+        command: string,
+        argument: option<string>,
+        tooltip: option<string>,
+        foreground: option<string>,
+        styles: list<string>,
+        enabled: bool,
+    }
+
     /// A notification button that runs one of the plugin's commands.
     record notification-action {
         /// Up to 256 bytes, one line.
@@ -130,6 +144,9 @@ interface ui {
     /// invalid one fails the call and keeps the previous rules. They go
     /// away when the plugin stops. Needs no capability.
     set-console-rules: func(rules: list<console-rule>) -> result<_, error>;
+    /// Replaces the plugin's clickable console link rules (API 1.21); an empty
+    /// list removes them. Each enabled rule must name a command the plugin declares.
+    set-console-links: func(rules: list<console-link-rule>) -> result<_, error>;
     /// Sets the plugin's context key `key`, which `when` clauses test as
     /// `plugin.<id>.<key>`, in the window the current command or event came
     /// from (every window when there is none). A window's value takes
@@ -162,6 +179,13 @@ interface ui {
     /// or file action in its editor's window; `invalid` otherwise.
     /// Needs no capability. Waiting doesn't count against the call's budget.
     pick: func(title: string, items: list<pick-item>) -> result<option<string>, error>;
+    /// `pick`, shown as the native list popup at `line` (0-based) of `path` when
+    /// that file's editor is visible in the call's window (API 1.22); elsewhere it
+    /// falls back to the centred `pick`. Same rules as `pick`: the chosen key is
+    /// returned (or `none` when dismissed), waiting doesn't count against the
+    /// call's budget, and it is `invalid` outside a window. An out-of-range line
+    /// also falls back to the centred `pick`.
+    pick-at: func(title: string, path: string, line: u32, items: list<pick-item>) -> result<option<string>, error>;
     /// Native folder chooser; an absolute path, or `none` when dismissed.
     /// Only from a command or event of a window; waiting is excluded from the budget.
     pick-directory: func(title: string, initial: option<string>) -> result<option<string>, error>;
@@ -218,10 +242,10 @@ interface command-runner {
     execute: func(id: string, arg: option<string>) -> result<option<string>, error>;
 }
 
-/// Requests to the language servers the IDE runs (API 1.9).
+/// Requests and read-only semantic queries against running IDE language servers (API 1.9; semantic queries API 1.21).
 interface language-servers {
-    use types.{error};
-    use workspace.{project};
+    use types.{error, location, position};
+    use workspace.{project, symbol-info};
 
     /// Sends `method` to the server named `server` (the `name` of its
     /// `[[language-servers]]` entry in the language definition, e.g. `phoxite`)
@@ -243,6 +267,24 @@ interface language-servers {
 
     /// The same for a notification: no answer is awaited.
     notify: func(project: borrow<project>, server: string, method: string, params: option<string>) -> result<_, error>;
+
+    /// Resolves declaration targets at `at` through running language servers (`code.semantics`, API 1.21).
+    definition: func(project: borrow<project>, path: string, at: position) -> result<list<location>, error>;
+
+    /// Resolves type definition targets at `at` through running language servers (`code.semantics`, API 1.21).
+    type-definition: func(project: borrow<project>, path: string, at: position) -> result<list<location>, error>;
+
+    /// Resolves implementation targets at `at` through running language servers (`code.semantics`, API 1.21).
+    implementations: func(project: borrow<project>, path: string, at: position) -> result<list<location>, error>;
+
+    /// Finds references at `at`, capped at `limit` (`code.semantics`, API 1.21).
+    references: func(project: borrow<project>, path: string, at: position, limit: u32) -> result<list<location>, error>;
+
+    /// Reads resolved hover / type signature Markdown at `at` (`code.semantics`, API 1.21).
+    hover-info: func(project: borrow<project>, path: string, at: position) -> result<option<string>, error>;
+
+    /// Reads document outline symbols for a project path or read-only `jdt://` URI (`code.semantics`, API 1.21).
+    document-symbols: func(project: borrow<project>, path: string) -> result<list<symbol-info>, error>;
 }
 
 /// Per-plugin named, read-only Output tabs (API 1.4), with a 1 MiB UTF-8 ring buffer.

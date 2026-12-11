@@ -91,14 +91,15 @@ pub fn encode_properties_ascii(text: &str) -> String {
 
 /// Preserve an ASCII file's exact escape spelling when edits were undone or
 /// replaced with identical displayed text. Otherwise serialize the new buffer.
-pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<f64> {
+pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<(f64, Vec<u8>)> {
     if let Ok(bytes) = fs::read(path)
         && bytes.is_ascii()
         && decode_properties_escapes(std::str::from_utf8(&bytes).expect("ASCII")) == text
     {
-        return Ok(mtime_ms(&fs::metadata(path)?));
+        return Ok((mtime_ms(&fs::metadata(path)?), bytes));
     }
-    save_file(path, encode_properties_ascii(text).as_bytes())
+    let bytes = encode_properties_ascii(text).into_bytes();
+    Ok((save_file(path, &bytes)?, bytes))
 }
 
 /// Detects BOM-less UTF-16 from the distribution of NUL bytes in mostly-ASCII text.
@@ -428,24 +429,45 @@ fn retrying(
 /// writes through symlinks. Falls back to an in-place write when the directory
 /// does not allow creating files. Returns the new mtime in ms.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, true, false)
+    write_atomic_impl(path, bytes, true, false, true)
+}
+
+/// [`write_atomic`] without the fsync: the rename still makes the write atomic, but a
+/// crash can lose the new content or leave it short. For writes the caller remembers as
+/// unsynced and flushes before they become the only copy of something.
+pub fn write_atomic_unsynced(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
+    write_atomic_impl(path, bytes, true, false, false)
+}
+
+/// `sync_all` on an existing file, with the tolerable-filesystem handling of [`write_atomic`].
+pub fn sync_file(path: &Path) -> IdeResult<()> {
+    // Windows flushes a file (`FlushFileBuffers`) only through a handle with write access.
+    let file = fs::OpenOptions::new().read(true).write(cfg!(windows)).open(path)?;
+    sync(&file, path)?;
+    Ok(())
 }
 
 /// Replaces a file atomically without falling back to truncating it in place.
 /// Preserves existing permissions and writes through symlinks; if a sibling
 /// temporary file cannot be created, leaves the existing file untouched.
 pub fn write_atomic_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, false)
+    write_atomic_impl(path, bytes, false, false, true)
 }
 
 /// Atomically creates/replaces a private file, owner-only from creation.
 /// The parent must be a private directory (including an inheritable owner ACL
 /// on Windows). Existing Unix permissions are restricted to the owner.
 pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, true)
+    write_atomic_impl(path, bytes, false, true, true)
 }
 
-fn write_atomic_impl(path: &Path, bytes: &[u8], allow_in_place: bool, private: bool) -> IdeResult<f64> {
+fn write_atomic_impl(
+    path: &Path,
+    bytes: &[u8],
+    allow_in_place: bool,
+    private: bool,
+    sync_data: bool,
+) -> IdeResult<f64> {
     #[cfg(not(unix))]
     let _ = private;
     let target = match fs::symlink_metadata(path) {
@@ -483,7 +505,9 @@ fn write_atomic_impl(path: &Path, bytes: &[u8], allow_in_place: bool, private: b
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
         file.write_all(bytes)?;
-        sync(&file, &target)?;
+        if sync_data {
+            sync(&file, &target)?;
+        }
         if let Some(meta) = &existing {
             #[allow(unused_mut)]
             let mut permissions = meta.permissions();
@@ -539,7 +563,7 @@ fn save_file_impl(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
         _ => path.to_path_buf(),
     };
     let Some(meta) = fs::metadata(&target).ok().filter(fs::Metadata::is_file) else {
-        return write_atomic_impl(path, bytes, !strict, false);
+        return write_atomic_impl(path, bytes, !strict, false, true);
     };
     if meta.permissions().readonly() {
         let message = format!("{} is read-only", target.display());

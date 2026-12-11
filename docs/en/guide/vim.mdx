@@ -13,7 +13,7 @@ Use any of these:
 - The **Vim** widget in the status bar: click it and check **Enabled**.
 - **Settings › Editor › Vim** › **Enable Vim emulation**.
 
-The setting applies to every editor in every window right away and is remembered across restarts. While Vim mode is on, the status bar widget shows the current mode: `NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK` or `REPLACE`.
+The setting applies to every editor in every window right away and is remembered across restarts. It also applies to the commit message and to GitHub pull request comment and review fields; there, Escape first leaves Insert or Visual mode, and an Escape in Normal mode does what it does without Vim (leave the field, cancel the comment). While Vim mode is on, the status bar widget shows the current mode: `NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK` or `REPLACE`.
 
 ## What works
 
@@ -21,13 +21,18 @@ The usual Vim editing model is available through codemirror-vim: Normal, Insert,
 
 OpenIDEA adds these Ex commands:
 
-| Command        | Does                     |
-| -------------- | ------------------------ |
-| `:w`, `:wa`    | **Save All**             |
-| `:q`           | Close the editor tab     |
-| `:qa`          | Close all editor tabs    |
-| `:wq`, `:x`    | Save, then close the tab |
-| `:action <id>` | Run an IDE action        |
+| Command             | Does                                       |
+| ------------------- | ------------------------------------------ |
+| `:w`, `:wa`         | **Save All**                               |
+| `:q`                | Close the editor tab                       |
+| `:qa`               | Close all editor tabs                      |
+| `:wq`, `:x`         | Save, then close the tab                   |
+| `:split`, `:vsplit` | Split the editor horizontally / vertically |
+| `:close`, `:only`   | Close the current split / keep only it     |
+| `:wincmd <arg>`     | Run a `<C-w>` window command               |
+| `:action <id>`      | Run an IDE action                          |
+
+Window / split commands under `<C-w>` also work in Normal and Visual mode: `h`/`j`/`k`/`l` (and arrows), `w`/`W`/`p`/`t`/`b` to move focus, `v`/`s`/`c`/`q`/`o` to split or close, `=`/`_`/`|`/`+`/`-`/`>`/`<` to resize, and `H`/`J`/`K`/`L`/`x`/`r`/`R` to move, swap or rotate splits. `<C-w>` in Insert mode still deletes the previous word.
 
 ## The rc file
 
@@ -65,7 +70,7 @@ nnoremap <leader>e :action SearchEverywhere<CR>
 nnoremap gi <Action>(GotoImplementation)
 ```
 
-IdeaVim action ids such as `GotoDeclaration`, `GotoImplementation`, `FindUsages`, `ReformatCode`, `RenameElement`, `ShowIntentionActions`, `SearchEverywhere`, `RecentFiles`, `Run`, `Debug`, `ToggleLineBreakpoint`, `SplitVertically` and many others are translated to the matching OpenIDEA action. OpenIDEA's own action ids work too, for example `:action code.reformat`. To find an action's id, see the [shortcuts reference](/en/reference/shortcuts) or **Settings › Keymap**.
+IdeaVim action ids such as `GotoDeclaration`, `GotoImplementation`, `FindUsages`, `ReformatCode`, `RenameElement`, `ShowIntentionActions`, `SearchEverywhere`, `RecentFiles`, `Run`, `Debug`, `ToggleLineBreakpoint`, `SplitVertically` and many others are translated to the matching OpenIDEA action. OpenIDEA's own action ids work too, for example `:action code.reformat`. To find an action's id, run `:actionlist` (or `:actionlist <pattern>`, e.g. `:actionlist git`), or see the [shortcuts reference](/en/reference/shortcuts) or **Settings › Keymap**.
 
 When a leader mapping starts with `Space`, `,`, `;`, `Backspace` or `Delete`, the built-in Vim command on that key is disabled so the mapping can complete.
 

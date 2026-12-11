@@ -1,4 +1,4 @@
-package openidea:plugin@1.21.0;
+package openidea:plugin@1.23.0;
 
 /// Optional export (API 1.21, world `plugin-completion-resolve`): completion items
 /// carrying an opaque `data` token resolved lazily via `resolve` on selection.

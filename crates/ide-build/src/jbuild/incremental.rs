@@ -86,9 +86,13 @@ pub(super) struct SetState {
     pub dirty: BTreeSet<PathBuf>,
     pub changes: Vec<ApiChange>,
     /// Sources annotation processors wrote, and other files they wrote without an originating
-    /// source (`META-INF/services`…): processors that aggregate. While there are any, a change
-    /// compiles the set from scratch.
+    /// source (`META-INF/services`…): processors that aggregate. A generated source without a
+    /// recorded origin, or a class file without a source, compiles the set from scratch.
     pub generated: Vec<PathBuf>,
+    /// Generated source → the source javac names as its originating file (JDK 18+): the
+    /// compilation that source changes regenerates the generated source with it.
+    #[serde(default)]
+    pub generated_origins: BTreeMap<PathBuf, PathBuf>,
     pub unowned: Vec<PathBuf>,
     pub success: bool,
 }

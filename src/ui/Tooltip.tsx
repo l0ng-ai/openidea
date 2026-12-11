@@ -7,10 +7,11 @@
  * has no tooltip or `title` of its own. An element with `data-tooltip-clipped` (a row whose
  * end the panel cuts off, say) shows that text while its content is clipped or ellipsised.
  */
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { createPortal } from "react-dom";
 import { computePosition, flip, offset, shift } from "@floating-ui/react-dom";
+import { PopupDocument } from "./popupDocument";
 import styles from "./Tooltip.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -43,15 +44,15 @@ function truncatedText(node: Element | null, stop: Element | null): HTMLElement 
 }
 
 const isTruncated = (el: HTMLElement) =>
-  el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis" && !!el.textContent?.trim();
+  getComputedStyle(el).textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth && !!el.textContent?.trim();
 
 /** Whether the content of `el` runs past the visible part of a scrolling or clipping ancestor, or is ellipsised. */
 function isClipped(el: HTMLElement): boolean {
-  const range = document.createRange();
+  const range = el.ownerDocument.createRange();
   range.selectNodeContents(el);
   const content = range.getBoundingClientRect();
   let left = 0;
-  let right = window.innerWidth;
+  let right = el.ownerDocument.defaultView!.innerWidth;
   for (let p = el.parentElement; p; p = p.parentElement) {
     if (getComputedStyle(p).overflowX === "visible") continue;
     const box = p.getBoundingClientRect();
@@ -99,6 +100,8 @@ interface Shown {
 }
 
 export function TooltipHost() {
+  const document = useContext(PopupDocument) ?? globalThis.document;
+  const window = document.defaultView!;
   const [shown, setShown] = useState<Shown | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<HTMLElement | null>(null);
@@ -179,7 +182,7 @@ export function TooltipHost() {
       document.removeEventListener("wheel", hide, true);
       window.removeEventListener("blur", hide);
     };
-  }, []);
+  }, [document, window]);
 
   useEffect(() => {
     if (!shown || shown.placed) return;

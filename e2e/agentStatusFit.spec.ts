@@ -57,34 +57,33 @@ async function openTask(page: Page) {
   }, task);
 }
 
-test("the session status strip fits a narrow session instead of truncating everything", async ({ workbench: page }) => {
+test("the session header and activity bar fit a narrow session instead of overflowing", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 1400, height: 800 });
   await openTask(page);
-  const strip = page.locator("[class*='_statusBar_']:visible");
-  const provider = strip.getByText("codex", { exact: true });
-  const chip = strip.getByRole("button", { name: /3 changed files/ });
-  const state = strip.getByText("Failed", { exact: true });
-  await expect(chip).toBeVisible();
+  const header = page.locator("[data-testid='session-header']:visible");
+  const activity = page.locator("[data-testid='activity-bar']:visible");
+  const provider = header.getByText("codex", { exact: true });
+  const chip = activity.getByRole("button", { name: /3 changed files/ });
+  await expect(header).toBeVisible();
   await expect(provider).toBeVisible();
-  await expect(state).toBeVisible();
+  await expect(chip).toBeVisible();
   await expect(chip.getByText("3 changed files")).toBeVisible();
+  await expect(chip.getByText("+12")).toBeVisible();
 
-  // Narrow: the icon stands for the provider, the count for the label (the tooltips keep both).
+  // Narrow: the icon stands for the provider in the header, while the activity bar keeps the changes readable.
   await page.setViewportSize({ width: 860, height: 800 });
   const width = () =>
-    strip.evaluate((el) => el.closest("[class*='_conversation_']")?.getBoundingClientRect().width ?? 0);
+    header.evaluate((el) => el.closest("[class*='_conversation_']")?.getBoundingClientRect().width ?? 0);
   await expect.poll(width).toBeLessThanOrEqual(560);
   await expect(provider).toBeHidden();
   await expect(chip).toHaveAttribute("title", "3 changed files");
-  await expect(chip.getByText("3", { exact: true })).toBeVisible();
   await expect(chip.getByText("+12")).toBeVisible();
 
-  // Narrower still: the task's state, shown by the composer and the conversation, gives way.
+  // Narrower still: the changed-files chip stays inside the activity bar without overflowing.
   await page.setViewportSize({ width: 700, height: 800 });
   await expect.poll(width).toBeLessThanOrEqual(420);
-  await expect(state).toBeHidden();
   await expect(chip).toBeVisible();
-  const box = (await strip.boundingBox())!;
+  const box = (await activity.boundingBox())!;
   const chipBox = (await chip.boundingBox())!;
   expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(box.x + box.width);
 });

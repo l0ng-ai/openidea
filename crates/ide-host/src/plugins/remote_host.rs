@@ -59,9 +59,18 @@ pub struct AuthRequest {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum AuthOperation {
-    Begin { path: String },
-    Wait { id: u64, timeout_ms: u32 },
-    Close { id: u64 },
+    Begin {
+        path: String,
+        #[serde(default)]
+        port: u16,
+    },
+    Wait {
+        id: u64,
+        timeout_ms: u32,
+    },
+    Close {
+        id: u64,
+    },
     Clear,
 }
 
@@ -69,6 +78,9 @@ pub enum AuthOperation {
 pub const PLUGINS_DIR: &str = "remote-plugins";
 const INCOMING_DIR: &str = "remote-plugins.incoming";
 const SECRET_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest a server may hold a desktop OAuth listener open in one request; a disconnect
+/// abandons it earlier ([`PluginHost::forget_remote_loopbacks`]).
+const REMOTE_AUTH_WAIT_MAX: Duration = Duration::from_secs(10 * 60);
 const EVENT_FLUSH: Duration = Duration::from_millis(250);
 const TICKS_PER_SUPERVISION: u32 = 20;
 
@@ -165,6 +177,10 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::OpenTerminal { .. }
             | PluginEvent::OpenLocation { .. }
             | PluginEvent::OpenLogTab { .. }
+            | PluginEvent::OpenWebTab { .. }
+            | PluginEvent::UpdateWebTab { .. }
+            | PluginEvent::CloseWebTab { .. }
+            | PluginEvent::WebTabMessage { .. }
             | PluginEvent::CopyToClipboard { .. }
             | PluginEvent::OpenUrl { .. }
             | PluginEvent::PromptRequested { .. }
@@ -188,6 +204,11 @@ fn plugin_command(id: &str) -> bool {
 
 // ---- desktop side -----------------------------------------------------------
 
+/// Whether a plugin is one the desktop sends to remote servers.
+fn synced(plugin: &super::LoadedPlugin) -> bool {
+    plugin.dev_root.is_none() && !plugin.invalid && plugin.manifest().wasm.is_some()
+}
+
 impl PluginHost {
     fn package_files(&self, plugin: &super::LoadedPlugin) -> IdeResult<Vec<PathBuf>> {
         let set = self.prepare(&plugin.pkg).map_err(IdeError::invalid)?;
@@ -199,7 +220,7 @@ impl PluginHost {
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
         plugins
             .iter()
-            .filter(|p| p.dev_root.is_none() && !p.invalid && p.manifest().wasm.is_some())
+            .filter(|p| synced(p))
             .filter_map(|p| {
                 let files = self.package_files(p).ok()?;
                 let digest = package_digest(p.dir(), &files).ok()?;
@@ -228,9 +249,23 @@ impl PluginHost {
             .collect()
     }
 
-    /// A secret a plugin declares, for its remote instance (`plugin_secret`).
+    /// A plugin a server may act for: one [`remote_packages`](Self::remote_packages) sends, and
+    /// enabled. A server may name any plugin, so this is checked on every request it makes.
+    fn remote_plugin(&self, id: &str) -> Result<Arc<super::LoadedPlugin>, String> {
+        let plugin = self.get(id).map_err(|e| e.message)?;
+        if !synced(&plugin) || !matches!(plugin.status(), super::PluginStatus::Active | super::PluginStatus::Inactive) {
+            return Err("plugin not available remotely".into());
+        }
+        Ok(plugin)
+    }
+
+    /// A secret a plugin declares, for its remote instance (`plugin_secret`): only with a current
+    /// `secrets` grant, as a request header on this machine needs.
     pub fn declared_secret(&self, id: &str, name: &str) -> Option<String> {
-        let plugin = self.get(id).ok()?;
+        let plugin = self.remote_plugin(id).ok()?;
+        if !plugin.meta.lock().granted.iter().any(|g| g.covers(&ide_extension::Capability::Secrets)) {
+            return None;
+        }
         if !self.ui.items(super::providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == name) {
             return None;
         }
@@ -524,9 +559,23 @@ impl ClientLoopbacks {
     }
 }
 impl super::auth::Service for ClientLoopbacks {
-    fn begin(&self, plugin: &str, _window: &str, path: &str) -> Result<(u64, String), ide_plugin::HostError> {
-        serde_json::from_value(self.request(plugin, AuthOperation::Begin { path: path.into() }, None)?)
-            .map_err(|e| ide_plugin::HostError::Failed(e.to_string()))
+    fn begin_on(
+        &self,
+        plugin: &str,
+        _window: &str,
+        path: &str,
+        port: u16,
+    ) -> Result<(u64, String), ide_plugin::HostError> {
+        let (id, uri): (u64, String) =
+            serde_json::from_value(self.request(plugin, AuthOperation::Begin { path: path.into(), port }, None)?)
+                .map_err(|e| ide_plugin::HostError::Failed(e.to_string()))?;
+        if port != 0 && !uri.contains(&format!(":{port}/")) {
+            self.close(plugin, id);
+            return Err(ide_plugin::HostError::Failed(format!(
+                "desktop OpenIDEA does not support fixed OAuth loopback port {port}; update desktop OpenIDEA"
+            )));
+        }
+        Ok((id, uri))
     }
     fn wait(
         &self,
@@ -558,7 +607,7 @@ impl super::auth::Service for ClientLoopbacks {
 impl PluginHost {
     /// A remote instance may mutate only declared secrets with a current grant.
     pub fn remote_secret_write(&self, request: SecretWrite) -> Result<(), String> {
-        let plugin = self.get(&request.plugin).map_err(|e| e.message)?;
+        let plugin = self.remote_plugin(&request.plugin)?;
         if !plugin.meta.lock().granted.iter().any(|g| g.covers(&ide_extension::Capability::Secrets)) {
             return Err("secrets capability not granted".into());
         }
@@ -573,21 +622,21 @@ impl PluginHost {
     /// Serves a connected remote instance using this connection's actual window.
     pub fn remote_auth(&self, window: &str, request: AuthRequest) -> Result<serde_json::Value, ide_plugin::HostError> {
         if matches!(&request.operation, AuthOperation::Begin { .. } | AuthOperation::Wait { .. }) {
-            self.get(&request.plugin).map_err(|e| ide_plugin::HostError::NotFound(e.message))?;
+            self.remote_plugin(&request.plugin).map_err(ide_plugin::HostError::NotFound)?;
         }
         let owner = format!("remote:{window}:{}", request.plugin);
         let service = self.shared.loopbacks.read().clone();
         let result = match request.operation {
-            AuthOperation::Begin { path } => {
+            AuthOperation::Begin { path, port } => {
                 if self.shared.client_closed(window) {
                     return Err(ide_plugin::HostError::Cancelled);
                 }
-                serde_json::to_value(service.begin(&owner, window, &path)?)
+                serde_json::to_value(service.begin_on(&owner, window, &path, port)?)
             }
             AuthOperation::Wait { id, timeout_ms } => serde_json::to_value(service.wait(
                 &owner,
                 id,
-                Duration::from_millis(u64::from(timeout_ms)),
+                Duration::from_millis(u64::from(timeout_ms)).min(REMOTE_AUTH_WAIT_MAX),
                 &ide_core::CancellationToken::new(),
             )?),
             AuthOperation::Close { id } => {

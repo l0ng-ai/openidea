@@ -13,7 +13,7 @@ OpenIDEA 内置了 Vim 模拟，参照的是 IntelliJ IDEA 的 IdeaVim 插件。
 - 状态栏的 **Vim** 微件：单击后勾选 **已启用**。
 - **设置 › 编辑器 › Vim** › **启用 Vim 模拟**。
 
-设置会立即应用到所有窗口的所有编辑器，重启后保持不变。Vim 模式开启时，状态栏微件显示当前模式：`NORMAL`、`INSERT`、`VISUAL`、`V-LINE`、`V-BLOCK` 或 `REPLACE`。
+设置会立即应用到所有窗口的所有编辑器，重启后保持不变。提交消息和 GitHub 拉取请求的评论、评审输入框也使用 Vim 模式：在这些输入框里 Escape 先退出插入或可视模式，在普通模式下再按 Escape 则和未开 Vim 时一样（离开输入框或取消评论）。Vim 模式开启时，状态栏微件显示当前模式：`NORMAL`、`INSERT`、`VISUAL`、`V-LINE`、`V-BLOCK` 或 `REPLACE`。
 
 ## 支持哪些功能
 
@@ -21,13 +21,18 @@ OpenIDEA 内置了 Vim 模拟，参照的是 IntelliJ IDEA 的 IdeaVim 插件。
 
 OpenIDEA 额外提供这些 Ex 命令：
 
-| 命令           | 作用                 |
-| -------------- | -------------------- |
-| `:w`、`:wa`    | **全部保存**         |
-| `:q`           | 关闭当前编辑器标签页 |
-| `:qa`          | 关闭所有编辑器标签页 |
-| `:wq`、`:x`    | 保存后关闭标签页     |
-| `:action <id>` | 运行一个 IDE 命令    |
+| 命令                | 作用                          |
+| ------------------- | ----------------------------- |
+| `:w`、`:wa`         | **全部保存**                  |
+| `:q`                | 关闭当前编辑器标签页          |
+| `:qa`               | 关闭所有编辑器标签页          |
+| `:wq`、`:x`         | 保存后关闭标签页              |
+| `:split`、`:vsplit` | 上下 / 左右分屏               |
+| `:close`、`:only`   | 关闭当前分屏 / 仅保留当前分屏 |
+| `:wincmd <arg>`     | 执行 `<C-w>` 窗口命令         |
+| `:action <id>`      | 运行一个 IDE 命令             |
+
+Normal 和 Visual 模式下同样支持 `<C-w>` 窗口分屏命令：`h`/`j`/`k`/`l`（及方向键）、`w`/`W`/`p`/`t`/`b` 切换焦点，`v`/`s`/`c`/`q`/`o` 拆分或关闭，`=`/`_`/`|`/`+`/`-`/`>`/`<` 调整尺寸，以及 `H`/`J`/`K`/`L`/`x`/`r`/`R` 移动、交换或旋转分屏。Insert 模式下的 `<C-w>` 仍保留删除前一个单词的行为。
 
 ## rc 文件
 
@@ -65,7 +70,7 @@ nnoremap <leader>e :action SearchEverywhere<CR>
 nnoremap gi <Action>(GotoImplementation)
 ```
 
-`GotoDeclaration`、`GotoImplementation`、`FindUsages`、`ReformatCode`、`RenameElement`、`ShowIntentionActions`、`SearchEverywhere`、`RecentFiles`、`Run`、`Debug`、`ToggleLineBreakpoint`、`SplitVertically` 等 IdeaVim 命令 ID 会被转换成对应的 OpenIDEA 命令。也可以直接写 OpenIDEA 自己的命令 ID，例如 `:action code.reformat`。命令 ID 可以在 [快捷键参考](/zh/reference/shortcuts) 或 **设置 › 按键映射** 中查到。
+`GotoDeclaration`、`GotoImplementation`、`FindUsages`、`ReformatCode`、`RenameElement`、`ShowIntentionActions`、`SearchEverywhere`、`RecentFiles`、`Run`、`Debug`、`ToggleLineBreakpoint`、`SplitVertically` 等 IdeaVim 命令 ID 会被转换成对应的 OpenIDEA 命令。也可以直接写 OpenIDEA 自己的命令 ID，例如 `:action code.reformat`。运行 `:actionlist`（或 `:actionlist <pattern>`，例如 `:actionlist git`）可以查看和复制全部命令 ID，也可以参考 [快捷键参考](/zh/reference/shortcuts) 或 **设置 › 按键映射**。
 
 当 leader 映射以 `Space`、`,`、`;`、`Backspace` 或 `Delete` 开头时，这个键上原本的 Vim 命令会被停用，以便映射能完整输入。
 

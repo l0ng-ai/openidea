@@ -127,6 +127,23 @@ describe("renameBranchInLogFilters", () => {
     expect(rememberedLogBranches("/mem-rename")).toEqual(["renamed"]);
   });
 
+  it("renames heads/<name>, the filter of a branch a tag shares its name with", () => {
+    project("/mem-rename-heads");
+    useGitLog.setState({
+      filters: {
+        ...emptyFilters(),
+        branches: ["heads/feature", "refs/heads/feature", "tags/feature", "heads/heads/feature"],
+      },
+    });
+    renameBranchInLogFilters("/mem-rename-heads", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual([
+      "heads/renamed",
+      "refs/heads/renamed",
+      "tags/feature",
+      "heads/heads/feature",
+    ]);
+  });
+
   it("rewrites parked views and Log: branch tabs, leaving other branches alone", () => {
     project("/mem-rename-tabs");
     openLogTab("branch", "feature");

@@ -17,6 +17,7 @@ import type {
   McpToolSummary,
   McpTransport,
 } from "@/bindings";
+import { useSetting } from "@/features/settings/components/context";
 import { OptionsPage } from "@/features/settings/pages/OptionsPage";
 import { MCP_SERVER_PAGE } from "@/features/settings/pages/mcpServer";
 import { executeAction } from "@/platform/actions";
@@ -37,6 +38,7 @@ import {
   Tabs,
   Toggle,
   T,
+  Checkbox,
   copyText,
   type MenuItem,
 } from "@/ui";
@@ -241,30 +243,107 @@ function ToolsPanel({
   );
 }
 
+/**
+ * The IDE server's tools by group, each with a checkbox: a tool turned off is neither listed to
+ * clients nor run (`mcpServer.disabledTools`, applied with the dialog).
+ */
+function IdeToolsList({ tools }: { tools: readonly McpToolSummary[] }) {
+  const tx = useTx();
+  const [disabled, setDisabled] = useSetting<string[] | undefined>("mcpServer.disabledTools", "global");
+  const off = new Set(disabled ?? []);
+  const groups = new Map<string, McpToolSummary[]>();
+  for (const tool of tools) {
+    const group = tool.category ?? "Plugins";
+    groups.set(group, [...(groups.get(group) ?? []), tool]);
+  }
+  const turn = (names: readonly string[], on: boolean) => {
+    const next = new Set(off);
+    for (const name of names) {
+      if (on) next.delete(name);
+      else next.add(name);
+    }
+    setDisabled([...next].sort());
+  };
+  return (
+    <div className={styles.ideToolGroups}>
+      {[...groups].map(([group, members]) => {
+        const enabled = members.filter((t) => !off.has(t.name)).length;
+        return (
+          <div key={group} className={styles.ideToolGroup} role="group" aria-label={tx(group)}>
+            <Checkbox
+              className={styles.ideToolGroupHead}
+              checked={enabled === members.length}
+              indeterminate={enabled > 0 && enabled < members.length}
+              onChange={(on) =>
+                turn(
+                  members.map((t) => t.name),
+                  on,
+                )
+              }
+              label={`${tx(group)} (${enabled}/${members.length})`}
+            />
+            {members.map((tool) => (
+              <div key={tool.name} className={styles.ideToolRow}>
+                <Checkbox
+                  checked={!off.has(tool.name)}
+                  onChange={(on) => turn([tool.name], on)}
+                  label={<span className={styles.toolName}>{tool.name}</span>}
+                  aria-label={tool.name}
+                />
+                {tool.description && (
+                  <span className={styles.toolDesc} title={tool.description}>
+                    {tool.description}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Settings › Agents › MCP › IDE Server: OpenIDEA's built-in MCP server configuration and tool inspector. */
 export function IdeMcpServerPage({ backend = defaultMcpBackend }: { backend?: McpBackend }) {
   const [probe, setProbe] = useState<McpProbeResult | undefined>(undefined);
-  const [isProbing, setIsProbing] = useState(false);
+  // The tools are the IDE's own: they are listed as soon as the page opens.
+  const [isProbing, setIsProbing] = useState(() => !!backend.listBuiltinTools);
 
-  const probeBuiltin = useCallback(async () => {
-    if (!backend.listBuiltinTools) return;
+  const listTools = useCallback(
+    (alive: () => boolean = () => true) => {
+      if (!backend.listBuiltinTools) return;
+      backend
+        .listBuiltinTools()
+        .then(
+          (result) => alive() && setProbe(result),
+          (e: unknown) =>
+            alive() &&
+            setProbe({
+              ok: false,
+              serverName: "OpenIDEA",
+              serverVersion: null,
+              protocolVersion: null,
+              tools: [],
+              durationMs: 0,
+              error: e instanceof Error ? e.message : String(e),
+            }),
+        )
+        .finally(() => alive() && setIsProbing(false));
+    },
+    [backend],
+  );
+  useEffect(() => {
+    let alive = true;
+    listTools(() => alive);
+    return () => {
+      alive = false;
+    };
+  }, [listTools]);
+  const probeBuiltin = () => {
     setIsProbing(true);
-    try {
-      setProbe(await backend.listBuiltinTools());
-    } catch (e: unknown) {
-      setProbe({
-        ok: false,
-        serverName: "OpenIDEA",
-        serverVersion: null,
-        protocolVersion: null,
-        tools: [],
-        durationMs: 0,
-        error: e instanceof Error ? e.message : String(e),
-      });
-    } finally {
-      setIsProbing(false);
-    }
-  }, [backend]);
+    listTools();
+  };
 
   return (
     <div className={styles.ideServerWrap} data-testid="mcp-ide-server-page">
@@ -275,11 +354,15 @@ export function IdeMcpServerPage({ backend = defaultMcpBackend }: { backend?: Mc
             <h4 className={styles.ideToolsTitle}>
               <T>Exposed IDE Tools</T>
             </h4>
-            <Button size="small" disabled={isProbing} onClick={() => void probeBuiltin()}>
-              <T>{probe ? "Refresh Tools" : "Inspect Tools"}</T>
+            <Button size="small" disabled={isProbing} onClick={probeBuiltin}>
+              <T>Refresh Tools</T>
             </Button>
           </div>
-          <ToolsPanel probe={probe} isProbing={isProbing} />
+          {probe?.ok && probe.tools.length > 0 && !isProbing ? (
+            <IdeToolsList tools={probe.tools} />
+          ) : (
+            <ToolsPanel probe={probe} isProbing={isProbing} />
+          )}
         </div>
       )}
     </div>

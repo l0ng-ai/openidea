@@ -1,5 +1,6 @@
 /** Logcat tool window: filtering and formatting, independent of React. */
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
+import type { LineSequence } from "./lines";
 import { compileQuery } from "./query";
 
 /** Severity order of the level filter, least severe first. `unknown` sits last so
@@ -26,9 +27,17 @@ export function shortTime(time: string): string {
 }
 
 /** Lines at or above `min`, then only those the query accepts (see `query.ts`). */
-export function filterLines<T extends LogcatLine>(lines: readonly T[], min: LogcatLevel, query: string): readonly T[] {
+export function filterLines<T extends LogcatLine>(
+  lines: LineSequence<T>,
+  min: LogcatLevel,
+  query: string,
+): LineSequence<T> {
   const floor = LEVELS.indexOf(min);
   const filter = compileQuery(query);
   if (floor === 0 && !query.trim()) return lines;
-  return lines.filter((line) => LEVELS.indexOf(line.level) >= floor && filter.test(line));
+  const kept: T[] = [];
+  for (const line of lines) {
+    if (LEVELS.indexOf(line.level) >= floor && filter.test(line)) kept.push(line);
+  }
+  return kept;
 }

@@ -35,7 +35,7 @@ async fn find_in_files_decodes_closed_files_with_the_project_encoding() {
     let host = Host::new(common::host_config(&base));
     host.trust.decide(&root, true, false).unwrap();
     let project = host.open_project("main", &root).unwrap();
-    let mut defaults = project.documents.file_defaults();
+    let mut defaults = (*project.documents.file_defaults()).clone();
     defaults.project_fallback = "gbk".into();
     project.documents.set_file_defaults(defaults);
 
@@ -45,7 +45,7 @@ async fn find_in_files_decodes_closed_files_with_the_project_encoding() {
     assert_eq!(find(&host, "Chinese").await[0].matches[0].text, "    //中文搜索验证 Chinese Chinese Chinese");
 
     // The configured encoding is used rather than a guess.
-    let mut defaults = project.documents.file_defaults();
+    let mut defaults = (*project.documents.file_defaults()).clone();
     defaults.project_fallback = "big5".into();
     project.documents.set_file_defaults(defaults);
     assert!(find(&host, "中文搜索验证").await.is_empty());
@@ -62,7 +62,7 @@ async fn find_in_files_decodes_closed_files_with_the_editorconfig_charset() {
     let host = Host::new(common::host_config(&base));
     host.trust.decide(&root, true, false).unwrap();
     let project = host.open_project("main", &root).unwrap();
-    let mut defaults = project.documents.file_defaults();
+    let mut defaults = (*project.documents.file_defaults()).clone();
     defaults.project_fallback = "gbk".into();
     project.documents.set_file_defaults(defaults);
 

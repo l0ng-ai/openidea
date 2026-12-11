@@ -986,7 +986,16 @@ fn cmake_names_only_include_context_that_distinguishes_duplicates() {
         let root = project(&[("CMakeLists.txt", "project(demo)")]);
         cmake_reply(root.path(), "build", &[(configuration, &["hello", "other"])]);
         let single = detect(root.path());
-        let expected = ["CMake Configure", "CMake Build", "CTest", "Build hello", "hello", "Build other", "other"];
+        let expected = [
+            "CMake Configure",
+            "CMake Build",
+            "CTest",
+            "CMake Install",
+            "Build hello",
+            "hello",
+            "Build other",
+            "other",
+        ];
         assert_eq!(single.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), expected);
         assert_eq!(find(&single, &format!("cmake:build:{configuration}:hello")).name, "hello");
 
@@ -1102,7 +1111,7 @@ fn cmake_ignores_malformed_file_api_replies() {
         ("build/.cmake/api/v1/reply/index-1.json", "not JSON"),
     ]);
     let configs = detect(dir.path());
-    assert_eq!(configs.iter().filter(|c| c.kind == "cmake").count(), 3);
+    assert_eq!(configs.iter().filter(|c| c.kind == "cmake").count(), 4);
     assert!(!configs.iter().any(|c| c.kind == "cmake-application"));
 }
 
@@ -1661,4 +1670,18 @@ fn saved_configurations_of_the_active_profile_keep_their_ids_from_before_the_swi
     let mut untouched = vec!["cmake:profile:0:test".to_owned()];
     ide_run::upgrade_cmake_profile_ids(dir.path(), &presets, &mut [], &mut untouched);
     assert_eq!(untouched, ["cmake:profile:0:test"]);
+}
+
+#[test]
+fn cmake_installs_the_build_directory_after_building_it() {
+    let dir = project(&[
+        ("CMakeLists.txt", "project(demo)\ninstall(FILES a.txt DESTINATION share)"),
+        ("build/CMakeCache.txt", ""),
+    ]);
+    let configs = detect(dir.path());
+    let install = configs.iter().find(|c| c.name == "CMake Install").expect("CMake Install configuration");
+    assert_eq!(install.command, "cmake");
+    assert_eq!(install.args, ["--install", "build", "--config", "Debug"]);
+    let build = configs.iter().find(|c| c.name == "CMake Build").unwrap();
+    assert!(install.extras.before_launch.iter().any(|b| b.kind == "build" && b.target == build.id));
 }

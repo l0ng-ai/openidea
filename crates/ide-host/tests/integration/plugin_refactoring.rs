@@ -12,6 +12,7 @@ use std::{path::Path, sync::Arc};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
+    let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap();
     let first = root.join("definition.idx");
@@ -114,8 +115,23 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         )
         .await
         .unwrap();
-        assert_eq!(refs.locations.len(), 3, "definitions and references, deduplicated across plugins");
-        assert_eq!(partial.lock()[0].locations.len(), 3);
+        // Find Usages leaves out the declaration the plugin indexed (#9487).
+        assert_eq!(refs.locations.len(), 2, "references only, deduplicated across plugins");
+        assert_eq!(partial.lock()[0].locations.len(), 2);
+        let with_declaration = ops::lsp::lsp_references(
+            &host,
+            "main",
+            RequestId(3),
+            doc.id,
+            pos,
+            true,
+            true,
+            false,
+            ops::Channel::new(|_| {}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(with_declaration.locations.len(), 3, "definitions and references, deduplicated across plugins");
     }
     assert!(
         ops::lsp::lsp_prepare_rename(&host, "main", doc.id, Pos::new(0, 0)).await.is_err(),
@@ -223,6 +239,7 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         range: ide_core::Range::new(Pos::new(0, 4), Pos::new(0, 5)),
         definition: true,
         bases: Vec::new(),
+        flavor: None,
     };
     plugins
         .index_navigation(
@@ -290,7 +307,7 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         )
         .await
         .unwrap();
-        assert_eq!(refs.locations.len(), 3, "open-then-closed {encoding} BOM={bom}");
+        assert_eq!(refs.locations.len(), 2, "open-then-closed {encoding} BOM={bom}");
         plugins.invalidate_client_navigation(&project.root, Some("main"), Some(std::slice::from_ref(&second)));
         ide_host::plugins::index_ops::plugin_navigation_index(
             &host,

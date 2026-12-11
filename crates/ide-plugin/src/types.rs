@@ -174,13 +174,21 @@ pub struct ConsoleLinkRule {
     pub enabled: bool,
 }
 
-/// An entry of a plugin's `pick` or `pick-many`.
+/// An entry of a plugin's `pick`, `pick-many` or `pick-at`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PickItem {
     pub key: String,
     pub label: String,
     pub description: Option<String>,
+}
+
+/// Where `ui.pick-at` shows its list: 0-based `line` of `path` in the call's window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PickAnchor {
+    pub path: String,
+    pub line: u32,
 }
 
 /// A group of file extensions in a plugin's native chooser.
@@ -191,16 +199,18 @@ pub struct PluginFileFilter {
 }
 
 /// What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
-/// `ui.input-multiline`, `ui.confirm`).
+/// `ui.input-multiline`, `ui.confirm`, `ui.message`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Prompt {
     #[serde(rename_all = "camelCase")]
-    QuickPick { title: String, items: Vec<PickItem>, multiple: bool },
+    QuickPick { title: String, items: Vec<PickItem>, multiple: bool, anchor: Option<PickAnchor> },
     #[serde(rename_all = "camelCase")]
     Input { prompt: String, value: Option<String>, multiline: bool },
     #[serde(rename_all = "camelCase")]
     Confirm { title: String, message: String },
+    #[serde(rename_all = "camelCase")]
+    Message { level: NotificationLevel, title: String, message: String },
     #[serde(rename_all = "camelCase")]
     PickDirectory { title: String, initial: Option<String> },
     #[serde(rename_all = "camelCase")]
@@ -239,11 +249,21 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
     WatchedFilesChanged,
+    /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21):
+    /// a JSON array of absolute paths (`Event::Other`).
+    ProjectTreeExpanded,
+    /// A Maven or Gradle build sync finished (API 1.23): JSON `{tool, ok}` (`Event::Other`).
+    BuildSynced,
+    /// A Java debug session redefined classes through HotSwap (API 1.23):
+    /// JSON `{session, config, classes, error}` (`Event::Other`).
+    JavaClassesRedefined,
     Scheduled,
+    /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
+    Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 26] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -265,7 +285,11 @@ impl EventKind {
         Self::ProblemsChanged,
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
+        Self::ProjectTreeExpanded,
+        Self::BuildSynced,
+        Self::JavaClassesRedefined,
         Self::Scheduled,
+        Self::Timer,
     ];
 
     pub fn name(self) -> &'static str {
@@ -291,7 +315,11 @@ impl EventKind {
             Self::ProblemsChanged => "problems-changed",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
+            Self::ProjectTreeExpanded => "project-tree-expanded",
+            Self::BuildSynced => "build-synced",
+            Self::JavaClassesRedefined => "java-classes-redefined",
             Self::Scheduled => "scheduled",
+            Self::Timer => "timer",
         }
     }
 
@@ -306,6 +334,7 @@ impl EventKind {
             Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
             Self::RunOutput => Some(ide_extension::Capability::RunOutput),
             Self::Scheduled
+            | Self::Timer
             | Self::RunStarted
             | Self::RunExited
             | Self::TerminalExited
@@ -363,6 +392,20 @@ pub struct FilesChanged {
     pub created: Vec<String>,
     pub modified: Vec<String>,
     pub removed: Vec<String>,
+}
+
+/// One Java debug session's HotSwap reload (API 1.23): which session (its debug session id and
+/// run configuration, as the Debug tool window shows them), the fully qualified names of the
+/// classes it redefined, and the failure message when the reload failed (or the "JVM contains
+/// obsolete methods" note). A plugin's agent refreshes its framework registrations in that JVM
+/// without redefining the classes again, which would drop their breakpoints.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct JavaClassesRedefined {
+    pub session: String,
+    pub config: Option<String>,
+    pub classes: Vec<String>,
+    pub error: Option<String>,
 }
 
 /// The focused editor's input mode and optional visual sub-mode.
@@ -484,7 +527,18 @@ pub enum WorkbenchEvent {
     /// Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
     /// `project` is the project the watch belongs to, `generation` is unset.
     WatchedFilesChanged(FilesChanged),
+    /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21).
+    ProjectTreeExpanded(Vec<String>),
+    /// A Maven or Gradle build sync finished (API 1.23).
+    BuildSynced {
+        tool: String,
+        ok: bool,
+    },
+    /// A Java debug session redefined classes through HotSwap (API 1.23).
+    JavaClassesRedefined(JavaClassesRedefined),
     Scheduled,
+    /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
+    Timer(String),
 }
 
 impl WorkbenchEvent {
@@ -511,7 +565,11 @@ impl WorkbenchEvent {
             Self::ProblemsChanged => EventKind::ProblemsChanged,
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
+            Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
+            Self::BuildSynced { .. } => EventKind::BuildSynced,
+            Self::JavaClassesRedefined(_) => EventKind::JavaClassesRedefined,
             Self::Scheduled => EventKind::Scheduled,
+            Self::Timer(_) => EventKind::Timer,
         }
     }
 }
@@ -1132,6 +1190,63 @@ pub enum ViewEvent {
     // A plugin dialog closed (API 1.18): its close button, Escape or its page.
     // Leaves as an `other` view-event, kind `closed`.
     Closed,
+    // A message posted by a specific plugin web tab instance (API 1.23).
+    // Leaves as an `other` view-event, kind `tab-message`.
+    TabMessage { key: String, text: String },
+    // A plugin web tab became visible or hidden in its editor group (API 1.23).
+    // Leaves as an `other` view-event, kind `tab-visibility`.
+    TabVisibility { key: String, visible: bool },
+    // A plugin web tab was closed by the user or plugin (API 1.23).
+    // Leaves as an `other` view-event, kind `tab-closed`.
+    TabClosed { key: String },
+}
+
+/// Trailing status dot tone shown on a plugin web tab (API 1.23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TabBadge {
+    None,
+    Neutral,
+    Accent,
+    Warning,
+    Danger,
+    Success,
+}
+
+/// Where to open a plugin web tab relative to the active editor group (API 1.23).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TabPlacement {
+    #[default]
+    Active,
+    SplitRight,
+    SplitBottom,
+}
+
+/// A plugin-owned web editor tab (`views.open-web-tab`, API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebTab {
+    pub tab_id: String,
+    pub key: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub params: Option<String>,
+    pub badge: Option<TabBadge>,
+    pub badge_tooltip: Option<String>,
+    pub focus: bool,
+    pub placement: TabPlacement,
+}
+
+/// Partial update to an open plugin web tab (`views.update-web-tab`, API 1.23).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebTabPatch {
+    pub title: Option<String>,
+    pub icon: Option<String>,
+    pub params: Option<String>,
+    pub badge: Option<TabBadge>,
+    pub badge_tooltip: Option<String>,
 }
 
 /// A plugin's HTTP route declaration in a project.
@@ -1215,12 +1330,27 @@ pub struct Decoration {
     /// The item's own colors (API 1.17 `set-styled`), validated `#rrggbb` / `#rrggbbaa`.
     #[serde(default)]
     pub colors: Option<DecorationColors>,
+    /// Hover-card actions (API 1.21 `set-actionable`); each runs one of the plugin's
+    /// declared commands as if from Find Action, then closes the card.
+    #[serde(default)]
+    pub actions: Vec<CardAction>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct DecorationColors {
     pub foreground: Option<String>,
     pub background: Option<String>,
+}
+/// A hover-card action button (API 1.21): runs one of the plugin's declared commands
+/// as if the user ran it from Find Action, then closes the card. No new capability.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CardAction {
+    pub icon: Option<String>,
+    pub label: String,
+    pub tooltip: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
 }
 /// A tree decoration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1319,6 +1449,61 @@ pub struct ArtifactInfo {
     pub output_directory: String,
     pub main_class: String,
     pub include_libraries: Vec<String>,
+}
+
+/// A Maven plugin declared or inherited by a module (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenPluginInfo {
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: Option<String>,
+    pub prefix: String,
+    pub goals: Vec<String>,
+}
+
+/// A Maven module in a project's build model (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenProjectInfo {
+    pub pom: String,
+    pub dir: String,
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: String,
+    pub packaging: String,
+    pub display_name: String,
+    pub parent: Option<String>,
+    pub modules: Vec<String>,
+    pub aggregated: bool,
+    pub plugins: Vec<MavenPluginInfo>,
+    pub profiles: Vec<String>,
+    pub synced: bool,
+    pub stale: bool,
+}
+
+/// One occurrence in a Maven module's dependency tree with coordinates and local JAR size (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenDependencyNode {
+    pub group: String,
+    pub artifact: String,
+    pub version: String,
+    pub kind: String,
+    pub classifier: Option<String>,
+    pub scope: String,
+    pub optional: bool,
+    pub status: DependencyStatus,
+    pub requested_version: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub parent: Option<u32>,
+}
+
+/// Options for running or saving a Maven goal on a module (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenRunRequest {
+    pub pom: String,
+    pub goals: Vec<String>,
+    pub debug: bool,
+    pub name: Option<String>,
+    pub save_configuration: bool,
 }
 
 /// Non-secret settings of a plugin-owned project database source (API 1.4).

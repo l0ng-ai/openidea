@@ -6,6 +6,8 @@
 import { intellijWindows } from "./intellij-windows";
 
 export const eclipseWindows: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "agents.focusInput": ["Ctrl+L"],
   "agents.cycleEffort": ["Alt+T"],
@@ -131,6 +133,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "db.findInValue": [],
   "code.reformat": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
   "project.reformatCode": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
+  "vcs.reformatCommitMessage": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
   "code.unwrap": ["Alt+R"],
   "refactor.rename": ["Shift+Alt+R", "Shift+F6"],
   "project.rename": ["Shift+Alt+R", "Shift+F6"],

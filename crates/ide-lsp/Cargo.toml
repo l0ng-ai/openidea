@@ -23,6 +23,7 @@ tracing.workspace = true
 futures.workspace = true
 globset.workspace = true
 ignore.workspace = true
+roxmltree = "0.21"
 toml.workspace = true
 percent-encoding = "2"
 zip.workspace = true

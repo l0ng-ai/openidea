@@ -6,6 +6,24 @@ import org.gradle.util.GradleVersion
 
 // `configureEach` (lazy) is Gradle 4.9+; older ones configure each task as it is added.
 def each = { tasks, Closure action -> GradleVersion.current() >= GradleVersion.version('4.9') ? tasks.configureEach(action) : tasks.all(action) }
+// Isolated Projects forbids reading other projects (`allprojects`, `projectsEvaluated`): there
+// (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
+// only injected, so a class compiled here reads it.
+def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
+// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`.
+def afterProjects = { Closure action -> isolated ? gradle.lifecycle.afterProject { p -> p.afterEvaluate(action) } : gradle.projectsEvaluated { allprojects(action) } }
 
 def tc = { String s ->
     s == null ? '' : s.replace('|', '||').replace("'", "|'").replace('\n', '|n').replace('\r', '|r')
@@ -25,8 +43,8 @@ def id = { TestDescriptor test ->
     "${own} invocation='${tc(shown)}'"
 }
 
-allprojects {
-    each(tasks.withType(Test)) { Test task ->
+eachProject { p ->
+    each(p.tasks.withType(Test)) { Test task ->
         task.outputs.upToDateWhen { false }
         task.addTestListener(new TestListener() {
             void beforeSuite(TestDescriptor suite) {}
@@ -63,17 +81,15 @@ allprojects {
 }
 
 // Replace build-configured agents only for this debug launch, after project configuration.
-gradle.projectsEvaluated {
-    allprojects {
-        each(tasks.withType(Test)) { Test task ->
-            if (System.getProperty('openidea.run.debug') == 'true') {
-                task.debug = false
-                task.doFirst {
-                    task.setJvmArgs(task.jvmArgs.findAll {
-                        !it.startsWith('-agentlib:jdwp=') && !it.startsWith('-Xrunjdwp:')
-                    })
-                    task.jvmArgs('-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0')
-                }
+afterProjects { p ->
+    each(p.tasks.withType(Test)) { Test task ->
+        if (System.getProperty('openidea.run.debug') == 'true') {
+            task.debug = false
+            task.doFirst {
+                task.setJvmArgs(task.jvmArgs.findAll {
+                    !it.startsWith('-agentlib:jdwp=') && !it.startsWith('-Xrunjdwp:')
+                })
+                task.jvmArgs('-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0')
             }
         }
     }

@@ -2,6 +2,7 @@
 import { activeEditor, focusedCellEditor } from "@/editor/api";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
+import { call, commands } from "@/platform/ipc";
 import { FILE_COLOR_NAMES } from "@/platform/fileColors";
 import { canRevealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { dirname, useProject } from "@/platform/project";
@@ -457,6 +458,33 @@ export function registerProjectActions(): () => void {
       keyWhen: "!popupOpen",
       keywords: ["remove", "trash"],
       run: ({ arg }) => deleteSelection(nodesFrom(arg)),
+    },
+    {
+      // Delete… of another view's files (Subversion Update Info): the paths given, whatever has the
+      // focus, never the tree's selection. A folder the tree has not listed is still a folder.
+      id: "project.deletePaths",
+      title: "Delete…",
+      category: "Project View",
+      icon: "trash",
+      when: OPEN,
+      hidden: true,
+      run: async ({ arg }) => {
+        if (!Array.isArray(arg) || !arg.length) return;
+        const nodes = await Promise.all(
+          nodesFrom(arg).map(async (n) =>
+            n.dir
+              ? n
+              : {
+                  ...n,
+                  dir: await call(commands.fsEntryKind(n.path)).then(
+                    (k) => k === "dir",
+                    () => false,
+                  ),
+                },
+          ),
+        );
+        await deleteSelection(nodes);
+      },
     },
     {
       // F5 (CopyElement): the Copy dialog for the selection, or for the file in the editor.

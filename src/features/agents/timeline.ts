@@ -34,16 +34,19 @@ export function summarizeWork(entries: Iterable<AgentEntry>): WorkSummary {
     subagents: 0,
   };
   const edited = new Set<string>();
+  const readFiles = new Set<string>();
+  let untargetedReads = 0;
   for (const e of entries) {
     if (e.type === "thought") s.thoughts++;
     else if (e.type === "subagent") s.subagents++;
-    else if (e.type === "tool") countTool(s, e, edited);
+    else if (e.type === "tool") untargetedReads += countTool(s, e, edited, readFiles);
   }
   s.edited = edited.size;
+  s.read = readFiles.size + untargetedReads;
   return s;
 }
 
-function countTool(s: WorkSummary, e: ToolEntry, edited: Set<string>) {
+function countTool(s: WorkSummary, e: ToolEntry, edited: Set<string>, readFiles: Set<string>): number {
   for (const d of e.diffs) {
     edited.add(d.path);
     s.added += d.added;
@@ -51,8 +54,11 @@ function countTool(s: WorkSummary, e: ToolEntry, edited: Set<string>) {
   }
   switch (e.kind) {
     case "read":
-      s.read++;
-      break;
+      if (e.locations.length > 0) {
+        e.locations.forEach((l) => readFiles.add(l));
+        return 0;
+      }
+      return 1;
     case "search":
       s.search++;
       break;
@@ -72,6 +78,7 @@ function countTool(s: WorkSummary, e: ToolEntry, edited: Set<string>) {
     default:
       s.other++;
   }
+  return 0;
 }
 
 /**
@@ -115,6 +122,21 @@ export function toolRun(entry: ToolEntry): ToolRun {
 export function toolDuration(entry: ToolEntry): number | null {
   const { startedMs, endedMs } = entry;
   return startedMs != null && endedMs != null ? Math.max(0, endedMs - startedMs) : null;
+}
+
+/** Total elapsed time of a finished run of entries, from earliest start to latest end. */
+export function runDuration(entries: Iterable<AgentEntry>): number | null {
+  let minStart: number | null = null;
+  let maxEnd: number | null = null;
+  for (const e of entries) {
+    if (e.type === "tool") {
+      if (e.startedMs != null && (minStart == null || e.startedMs < minStart)) minStart = e.startedMs;
+      if (e.endedMs != null && (maxEnd == null || e.endedMs > maxEnd)) maxEnd = e.endedMs;
+    } else if (e.type === "thought" && e.startedMs != null) {
+      if (minStart == null || e.startedMs < minStart) minStart = e.startedMs;
+    }
+  }
+  return minStart != null && maxEnd != null && maxEnd >= minStart ? maxEnd - minStart : null;
 }
 
 /**

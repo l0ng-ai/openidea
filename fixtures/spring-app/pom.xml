@@ -7,7 +7,7 @@
   <groupId>com.example</groupId>
   <artifactId>openidea-fixture-spring</artifactId>
   <version>0.1.0</version>
-  <description>OpenIDEA QA fixture: Spring beans and their injection points</description>
+  <description>OpenIDEA QA fixture: Spring beans, injection points and Spring AOP advice navigation</description>
 
   <properties>
     <maven.compiler.release>21</maven.compiler.release>
@@ -19,6 +19,11 @@
       <groupId>org.springframework</groupId>
       <artifactId>spring-context</artifactId>
       <version>6.2.12</version>
+    </dependency>
+    <dependency>
+      <groupId>org.aspectj</groupId>
+      <artifactId>aspectjweaver</artifactId>
+      <version>1.9.24</version>
     </dependency>
   </dependencies>
 </project>

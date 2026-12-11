@@ -1,5 +1,9 @@
 /** Frame list presentation: library frames collapse into "… N library frames hidden". */
 import type { StackFrame } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
+import { workflowSettings } from "@/platform/workflowSettings";
+import { basename } from "@/platform/project";
+import type { DebugSession } from "./state";
 
 const LIBRARY_PATH =
   /\/(node_modules|site-packages|dist-packages|\.cargo\/registry|\.rustup|rustc\/[0-9a-f]+|go\/pkg\/mod|\.m2\/repository|\.gradle\/caches)\/|^\/(usr|opt|Library|System)\/|<node_internals>/;
@@ -49,4 +53,21 @@ export function groupFrames(
 /** `create:22` — frame name (last segment) and 1-based line. */
 export function frameLabel(f: StackFrame): string {
   return f.line >= 0 && f.path ? `${f.name}:${f.line + 1}` : f.name;
+}
+
+/** Why the selected frame shows no source (no symbols, no downloadable source, a failed download), or decompiled code. */
+export function frameSourceNote(session: DebugSession): string | null {
+  const frame = session.frames.find((f) => f.id === session.selectedFrame);
+  if (!frame) return null;
+  const error = session.sourceError?.frame === frame.id ? session.sourceError.message : null;
+  if (error) return tx`Could not download the source: ${error}`;
+  const module = frame.module ?? tx("this module");
+  if (frame.decompiled) return tx`Decompiled from ${module} by ILSpy: it has no symbols or source.`;
+  if (frame.missingSource === "symbols")
+    return workflowSettings().debugger.skipLibraryCode
+      ? tx`No symbols loaded for ${module}. Turn off "Do not step into library scripts" to download them from the symbol servers.`
+      : tx`No symbols loaded for ${module}. The Console shows what the symbol download found.`;
+  if (frame.missingSource === "source" && frame.path)
+    return tx`No source for ${basename(frame.path)}: its symbols don't say where to download it.`;
+  return null;
 }

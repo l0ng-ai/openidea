@@ -13,3 +13,13 @@ command = "marksman"
 args = ["server"]
 root-markers = [".marksman.toml"]
 install-hint = "brew install marksman (https://github.com/artempyanykh/marksman/releases)"
+
+# Alternative for PKM vaults (Obsidian-style): same domain as marksman
+# (references, backlinks, completions) plus daily-note code lens and unresolved
+# file creation, so marksman stays the default when both are installed.
+[[language-servers]]
+name = "markdown-oxide"
+fallback = true
+command = "markdown-oxide"
+root-markers = [".obsidian", ".moxide.toml"]
+install-hint = "brew install markdown-oxide (or: cargo install --locked --git https://github.com/Feel-ix-343/markdown-oxide.git markdown-oxide, https://github.com/Feel-ix-343/markdown-oxide)"

@@ -5,6 +5,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { useTabErrors } from "@/editor/core/controller";
 import { tx } from "@/platform/i18n";
 import { FloatingToolbar, SplitGroup, SplitHandle, SplitPanel } from "@/ui";
 import { imageInput } from "../fileKinds";
@@ -41,6 +42,7 @@ export function SvgEditor({
   actionsInTabs?: boolean;
 }) {
   const mode = svgModes.useModes((s) => modeOf(s, tabId));
+  const tabError = useTabErrors((s) => s[tabId]);
   useEffect(() => svgModes.pin(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
@@ -64,6 +66,15 @@ export function SvgEditor({
   }, [path, tabId]);
 
   const splitBounds = mode === "split" ? { minSize: "10%", maxSize: "90%" } : {};
+  if (tabError) {
+    return (
+      <div ref={ref} className={styles.split}>
+        <div ref={editorRef} className={styles.editor}>
+          {children}
+        </div>
+      </div>
+    );
+  }
   return (
     <div ref={ref} className={clsx(styles.split, styles[`mode-${mode}`])}>
       <SplitGroup

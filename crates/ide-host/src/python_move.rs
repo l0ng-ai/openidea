@@ -202,7 +202,7 @@ pub async fn move_symbols(
     let problems: Vec<RefactoringProblem> = moved
         .warnings
         .into_iter()
-        .map(|message| RefactoringProblem { severity: ProblemSeverity::Warning, message })
+        .map(|message| RefactoringProblem { severity: ProblemSeverity::Warning, message, location: None })
         .collect();
     // The token names the warnings shown: others that appear meanwhile are asked about again.
     let mut hasher = std::hash::DefaultHasher::new();

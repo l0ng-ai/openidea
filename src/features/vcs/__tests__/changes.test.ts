@@ -650,3 +650,31 @@ describe("Group By › Module in buildChangeTree", () => {
     expect(ignoreTargets([mdmMod], ["/w"]).sort()).toEqual(["/w/basemdm/a.tmp", "/w/basemdm/extra"]);
   });
 });
+
+describe("renamed file rows (#8832)", () => {
+  const moved = [
+    { ...fs("src/b/Foo.java", "renamed", null), renamedFrom: "src/a/Foo.java" },
+    { ...fs("src/b/Baz2.java", "renamed", null), renamedFrom: "src/a/Baz.java" },
+    { ...fs("src/a/Bar2.java", "renamed", null), renamedFrom: "src/a/Bar.java" },
+  ];
+  const rows = (groupByDir: boolean) =>
+    Object.fromEntries(
+      changeFileNodes(buildChangeTree(moved, "/r", groupByDir)).map((n) => [n.label, [n.origin, n.detail]]),
+    );
+
+  it("names where a moved or renamed file came from, as IDEA does", () => {
+    expect(rows(true)).toEqual({
+      "Foo.java": ["- moved from ../a/", undefined],
+      "Baz2.java": ["- moved from ../a/Baz.java", undefined],
+      "Bar2.java": ["- renamed from Bar.java", undefined],
+    });
+  });
+
+  it("keeps the directory after the origin in the flat view", () => {
+    expect(rows(false)).toEqual({
+      "Foo.java": ["- moved from ../a/", "src/b"],
+      "Baz2.java": ["- moved from ../a/Baz.java", "src/b"],
+      "Bar2.java": ["- renamed from Bar.java", "src/a"],
+    });
+  });
+});

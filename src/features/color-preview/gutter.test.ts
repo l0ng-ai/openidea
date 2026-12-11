@@ -141,7 +141,7 @@ it("samples a screen color and offers it again as a recent color", async () => {
   expect(view.state.doc.toString()).toBe("color: #4c78ce;");
 });
 
-it("ignores color-like Vue template text while previewing embedded styles", () => {
+it("ignores color-like Vue template text while previewing embedded styles", async () => {
   view = new EditorView({
     state: EditorState.create({
       doc: '<template>\n<h1>Issue #1811: ConfigProvider z-index</h1>\n<div style="color: #abc">Text</div>\n</template>\n<style>\nh1 { color: #ff0080; }\n</style>',
@@ -152,8 +152,32 @@ it("ignores color-like Vue template text while previewing embedded styles", () =
     }),
     parent: document.body,
   });
-  const swatches = [...view.dom.querySelectorAll(".cm-openidea-gutter-colors .cm-gutterElement span[title]")];
-  expect(swatches.map((swatch) => swatch.getAttribute("title"))).toEqual(["#abc", "#ff0080"]);
+  // Shown once the background parse reaches the styles (it may finish after the editor opened).
+  await vi.waitFor(() => {
+    const swatches = [...view!.dom.querySelectorAll(".cm-openidea-gutter-colors .cm-gutterElement span[title]")];
+    expect(swatches.map((swatch) => swatch.getAttribute("title"))).toEqual(["#abc", "#ff0080"]);
+  });
+});
+
+it("shows a markup file's style colors once a parse that outlasted opening the editor finishes", async () => {
+  const styles = Array.from({ length: 4000 }, (_, i) => `.c${i} { margin: ${i}px; }`).join("\n");
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `<style>\n${styles}\n.last { color: #ff0080; }\n</style>`,
+      extensions: [
+        vue(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.vue", language: "vue", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  view.scrollDOM.style.height = "100px";
+  view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.length) });
+  // The parse runs in idle time, which a busy machine gives out slowly.
+  await vi.waitFor(
+    () => expect(view!.dom.querySelector('.cm-openidea-gutter-colors span[title="#ff0080"]')).not.toBeNull(),
+    { timeout: 10_000 },
+  );
 });
 
 it("ignores color-like HTML text while previewing inline styles", () => {

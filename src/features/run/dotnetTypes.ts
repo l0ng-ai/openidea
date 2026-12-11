@@ -191,6 +191,7 @@ export const dotnetTestType: RunConfigTypeContribution = {
   label: "dotnet test",
   icon: "file-csharp",
   description: "Run .NET tests",
+  debugAdapter: "netcoredbg",
   fields: [...dotnetProjectType.fields.slice(0, 2), { key: "programArgs", label: "Test arguments", mono: true }],
   commandLine(p) {
     const line = dotnetCommand({ ...p, programArgs: "" }, true);

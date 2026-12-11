@@ -89,7 +89,7 @@ describe(".NET configurations", () => {
       dotnetTestType,
     );
     expect(t.isTest).toBe(true);
-    expect(t.debugAdapter).toBeNull();
+    expect(t.debugAdapter).toBe("netcoredbg");
     expect(t.args).toEqual(["test", params.project, "--framework", "net9.0", "--filter", "Category=Unit"]);
     expect(dotnetProjectType.commandLine({ project: "App.csproj" })?.args).toEqual([
       "run",

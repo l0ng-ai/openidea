@@ -3,7 +3,7 @@ import type { FileStatus } from "@/bindings";
 import { type DiffData, withChain, workingDiffData } from "./diffInput";
 
 /** The changes trees whose selection an embedded diff preview shows. */
-export type PreviewTree = "commit" | "local";
+export type PreviewTree = "commit" | "local" | "dialog";
 
 interface ChangesPreviewState {
   /** Each tree's files in tree order: the preview's F7 chain. */

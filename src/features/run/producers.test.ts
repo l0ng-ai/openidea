@@ -239,6 +239,40 @@ describe("single-file producers (scratches)", () => {
     });
   });
 
+  it.each([
+    "C:/Tools/od/backend/venv/Scripts/python.exe",
+    "C:\\Tools\\od\\backend\\venv\\Scripts\\python.exe",
+    "\\\\server\\share/venv/Scripts/python.exe",
+    "/opt/venv/bin/python",
+  ])("Python: preserves the absolute interpreter %s for modules and scripts", (command) => {
+    const root = "C:/Tools/od";
+    const input = {
+      path: `${root}/backend/pkg/cli.py`,
+      root,
+      configs: [cfg({ id: "python:module:pkg", kind: "python", command, cwd: "backend", args: ["-m", "pkg"] })],
+    };
+    for (const tools of [ALL, { ...ALL, python: command }]) {
+      expect(run({ ...input, content: "from .models import TaskList\n" }, tools)).toMatchObject({
+        command,
+        args: ["-m", "pkg.cli"],
+        cwd: "backend",
+      });
+      expect(run({ ...input, content: "import argparse\n" }, tools)).toMatchObject({
+        command,
+        args: ["pkg/cli.py"],
+        cwd: "backend",
+      });
+    }
+  });
+
+  it.each(["C:/Tools/node.exe", "C:\\Tools\\node.exe"])("preserves the absolute shebang interpreter %s", (command) => {
+    expect(produceContext(scratch("tool", `#!${command} --no-warnings\n`), ALL)?.config).toMatchObject({
+      command,
+      args: ["--no-warnings", "tool"],
+      debugAdapter: "js-debug",
+    });
+  });
+
   it("shell scripts: the shell of the #! line, else by extension; extensionless files by #!", () => {
     expect(run(scratch("a.sh", "#!/usr/bin/env bash\necho hi"))).toMatchObject({
       command: "/bin/bash",
@@ -646,6 +680,7 @@ describe("single-file producers (scratches)", () => {
     expect(projectJavaLauncher("/opt/jdk-17/bin", null, false)).toBe("/opt/jdk-17/bin/java");
     expect(projectJavaLauncher("/opt/jdk-17/bin/java", null, false)).toBe("/opt/jdk-17/bin/java");
     expect(projectJavaLauncher("tools/jdk", ROOT, false)).toBe("/work/app/tools/jdk/bin/java");
+    expect(projectJavaLauncher("C:/", ROOT, true)).toBe("C:/bin/java.exe");
     expect(projectJavaLauncher("  ", ROOT, false)).toBeNull();
   });
 
@@ -1728,7 +1763,7 @@ describe("CMake file context", () => {
   it("never compiles a CMake source as a standalone file when the target is unknown", () => {
     const p = produceContext({ ...input, configs: [configure] }, OPTIMISTIC);
     expect(p?.config).toBeUndefined();
-    expect(p?.missing?.body).toContain("CMake Configure");
+    expect(p?.missing?.body).toContain("Reload CMake Project");
   });
 });
 

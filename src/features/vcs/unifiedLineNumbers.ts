@@ -86,25 +86,13 @@ function widgetNumbers(onLeft: boolean): Extension {
           const fromY = Math.max(0, scroll.top) - view.defaultLineHeight * 2;
           const toY =
             Math.min(view.dom.ownerDocument.defaultView!.innerHeight, scroll.bottom) + view.defaultLineHeight * 2;
-          const original = getOriginalDoc(view.state);
-          const chunks = getChunks(view.state)?.chunks ?? [];
-          const widgetSelector = onLeft ? ".cm-unifiedWorkingChunk" : ".cm-deletedChunk";
-          for (const widget of view.contentDOM.querySelectorAll<HTMLElement>(widgetSelector)) {
+          for (const widget of view.contentDOM.querySelectorAll<HTMLElement>(".cm-diffChunkRows")) {
             const block = widget.getBoundingClientRect();
             if (block.bottom < fromY || block.top > toY) continue;
-            const children = widget.children;
-            const offset = widget.firstElementChild?.classList.contains("cm-chunkButtons") ? 1 : 0;
-            let first: number;
-            if (onLeft) {
-              first = Number(widget.dataset.diffFirstLine);
-            } else {
-              const pos = view.posAtDOM(widget);
-              const chunk = lastStartingBefore(chunks, pos, (item) => item.fromB);
-              if (!chunk || chunk.fromB !== pos) continue;
-              first = original.lineAt(chunk.fromA).number;
-            }
+            const children = widget.querySelectorAll(":scope > .cm-diffChunkRow");
+            const first = Number(widget.dataset.diffFirstLine);
             // A single block widget can contain thousands of lines. Measure only the part near the viewport.
-            let from = offset;
+            let from = 0;
             let to = children.length;
             while (from < to) {
               const mid = (from + to) >>> 1;
@@ -114,7 +102,7 @@ function widgetNumbers(onLeft: boolean): Extension {
             for (let i = from; i < children.length; i++) {
               const rect = children[i]!.getBoundingClientRect();
               if (rect.top > toY) break;
-              rows.push({ number: String(first + i - offset), top: (rect.top - top) / scale });
+              rows.push({ number: String(first + i), top: (rect.top - top) / scale });
             }
           }
           return { gutter, rows };

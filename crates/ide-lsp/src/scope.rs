@@ -208,7 +208,8 @@ impl LspManager {
         let roots: IdeResult<Vec<String>> =
             self.call(t, "workspace/executeCommand", params, Some(cancel), crate::DEFAULT_TIMEOUT).await;
         match roots {
-            Ok(roots) => roots.iter().filter_map(|uri| crate::uri::uri_to_path(uri)).collect(),
+            // java-usages answers Java's `file:/p`.
+            Ok(roots) => roots.iter().filter_map(|uri| crate::jdtls::project_path(uri)).collect(),
             Err(e) => {
                 tracing::debug!("{}: covered roots unavailable: {}", t.server.name, e.message);
                 Vec::new()
@@ -519,6 +520,21 @@ impl TransientFiles<'_> {
         self.hold_file(path, language, text, true).expect("diagnostics subscription")
     }
 
+    /// Opens `path` only when nothing else has it open on this server, so `text` is what the
+    /// server sees: not held by another request (which may have sent other text) nor opened
+    /// by an editor. False when it was left alone.
+    pub(crate) fn hold_alone(&mut self, path: &Path, language: &LanguageId, text: &str) -> bool {
+        let docs = self.mgr.docs.lock();
+        let opened = docs.values().any(|d| {
+            d.path == path && d.servers.iter().any(|a| a.server.id == self.server.id && a.opened_gen.is_some())
+        });
+        if opened || self.server.holds_transient(path) {
+            return false;
+        }
+        self.hold_locked(path, language, text, false);
+        true
+    }
+
     fn hold_file(
         &mut self,
         path: &Path,
@@ -527,6 +543,17 @@ impl TransientFiles<'_> {
         diagnostics: bool,
     ) -> Option<tokio::sync::watch::Receiver<Vec<lsp::Diagnostic>>> {
         let _docs = self.mgr.docs.lock();
+        self.hold_locked(path, language, text, diagnostics)
+    }
+
+    /// [`Self::hold_file`] under the documents lock.
+    fn hold_locked(
+        &mut self,
+        path: &Path,
+        language: &LanguageId,
+        text: &str,
+        diagnostics: bool,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<lsp::Diagnostic>>> {
         let uri = crate::uri::path_to_uri(path);
         if language.as_str() == "razor" && self.server.name == crate::razor::ROSLYN {
             self.mgr.open_razor_document(uri.as_str(), false);

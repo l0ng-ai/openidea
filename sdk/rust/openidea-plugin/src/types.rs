@@ -440,6 +440,14 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths watched with [`crate::host::watch_paths`] changed (`Event::WatchedFilesChanged`, API 1.18).
     WatchedFilesChanged,
+    /// Project tree folders newly expanded, or already expanded when the plugin subscribes
+    /// (`Event::Other` `"project-tree-expanded"`, a JSON array of absolute paths; API 1.21).
+    ProjectTreeExpanded,
+    /// A Maven or Gradle build sync finished (`Event::Other` `"build-synced"`, JSON `{tool, ok}`; API 1.23).
+    BuildSynced,
+    /// A Java debug session redefined classes through HotSwap (`Event::Other`
+    /// `"java-classes-redefined"`, JSON `{session, config, classes, error}`; API 1.23).
+    JavaClassesRedefined,
 }
 
 impl EventKind {
@@ -467,6 +475,9 @@ impl EventKind {
             Self::ProblemsChanged => "problems-changed",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
+            Self::ProjectTreeExpanded => "project-tree-expanded",
+            Self::BuildSynced => "build-synced",
+            Self::JavaClassesRedefined => "java-classes-redefined",
             Self::Scheduled => "scheduled",
         }
     }
@@ -616,6 +627,8 @@ pub enum Event {
     VcsChanged(String),
     /// The `on-schedule` period elapsed.
     Scheduled,
+    /// A timer set with [`crate::host::schedule`] fired (API 1.21): its id.
+    Timer(String),
     /// A project was closed (or its window closed): the project root path.
     ProjectClosed(String),
     /// Paths watched with [`crate::host::watch_paths`] changed (API 1.18): absolute
@@ -903,6 +916,11 @@ impl Event {
         {
             return Self::WatchedFilesChanged(batch);
         }
+        if kind == "timer"
+            && let Ok(id) = serde_json::from_str(&data)
+        {
+            return Self::Timer(id);
+        }
         Self::Other { kind, data }
     }
 }
@@ -977,6 +995,45 @@ pub struct StyledDecoration {
     pub after: Option<String>,
     pub markdown_hover: Option<String>,
     pub colors: Option<DecorationColors>,
+}
+/// A hover-card action button (API 1.21): runs one of this plugin's declared commands
+/// as if the user ran it from Find Action, then closes the card. No new capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardAction {
+    pub icon: Option<String>,
+    pub label: String,
+    pub tooltip: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
+}
+/// An editor annotation with its own colors and hover-card actions (API 1.21).
+/// Like [`StyledDecoration`], with buttons rendered on the Markdown hover card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionableDecoration {
+    pub range: Range,
+    pub style: String,
+    pub hover: Option<String>,
+    pub after: Option<String>,
+    pub markdown_hover: Option<String>,
+    pub colors: Option<DecorationColors>,
+    pub actions: Vec<CardAction>,
+}
+/// A recorded native session to continue as a fork (API 1.21). The host validates it and
+/// builds the fork invocation itself, like `fork_agent_session`; a plugin never puts
+/// tokens on an agent's command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedSession {
+    pub session_id: String,
+    pub cwd: String,
+}
+/// A new task a plugin starts (API 1.21). The host does NOT send the prompt: the task opens
+/// in the Agents window with the provider selected and the prompt in its message field,
+/// focused, for the user to review and send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewTask {
+    pub provider: String,
+    pub prompt: String,
+    pub fork: Option<RecordedSession>,
 }
 /// A project-tree annotation. Badge is at most two Unicode characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1080,6 +1137,61 @@ pub struct ArtifactInfo {
     pub output_directory: String,
     pub main_class: String,
     pub include_libraries: Vec<String>,
+}
+
+/// A Maven plugin declared or inherited by a module (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenPluginInfo {
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: Option<String>,
+    pub prefix: String,
+    pub goals: Vec<String>,
+}
+
+/// A Maven module in a project's build model ([`crate::Project::maven_projects`], API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenProjectInfo {
+    pub pom: String,
+    pub dir: String,
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: String,
+    pub packaging: String,
+    pub display_name: String,
+    pub parent: Option<String>,
+    pub modules: Vec<String>,
+    pub aggregated: bool,
+    pub plugins: Vec<MavenPluginInfo>,
+    pub profiles: Vec<String>,
+    pub synced: bool,
+    pub stale: bool,
+}
+
+/// One occurrence in a Maven module's dependency tree ([`crate::Project::maven_dependencies`], API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenDependencyNode {
+    pub group: String,
+    pub artifact: String,
+    pub version: String,
+    pub kind: String,
+    pub classifier: Option<String>,
+    pub scope: String,
+    pub optional: bool,
+    pub status: DependencyStatus,
+    pub requested_version: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub parent: Option<u32>,
+}
+
+/// Options for running, debugging, or saving a Maven goal ([`crate::host::run_maven`], API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenRunRequest {
+    pub pom: String,
+    pub goals: Vec<String>,
+    pub debug: bool,
+    pub name: Option<String>,
+    pub save_configuration: bool,
 }
 
 /// Non-secret settings of a plugin-owned project database source (API 1.4).

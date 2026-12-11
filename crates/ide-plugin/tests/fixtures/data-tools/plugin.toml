@@ -67,6 +67,26 @@ inputSchema = "arguments.json"
 readOnly = true
 destructive = false
 
+[[contributes.mcpTools]]
+name = "present"
+description = "Fixture presentation probe"
+inputSchema = "arguments.json"
+readOnly = true
+destructive = false
+
+[[contributes.views]]
+id = "panel"
+title = "Data Panel"
+location = "right"
+web = "web/index.html"
+
+[[contributes.dialogs]]
+id = "popup"
+title = "Data Dialog"
+web = "web/index.html"
+width = 400
+height = 300
+
 [[contributes.commands]]
 id = "table-schema"
 title = "Read table schema"

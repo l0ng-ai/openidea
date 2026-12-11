@@ -1224,11 +1224,7 @@ mod tests {
             id: "auto_123".into(),
             name: "Weekly Review: Core & RPC".into(),
             enabled: true,
-            prompt: AgentPrompt {
-                text: "Inspect open PRs and run /code-review.".into(),
-                files: Vec::new(),
-                images: Vec::new(),
-            },
+            prompt: AgentPrompt { text: "Inspect open PRs and run /code-review.".into(), ..Default::default() },
             workspace: AutomationWorkspace::ChatOnly,
             continuity: AutomationContinuity::NewTask,
             last_task_id: None,

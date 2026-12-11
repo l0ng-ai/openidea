@@ -7,6 +7,7 @@
 //! Offsets are UTF-16 code units, like everything on the IPC boundary.
 
 use crate::DbDriver;
+use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -270,6 +271,14 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                         }
                     }
                 }
+                // Oracle's alternative quoting, `q'[it's]'` or `nq'{…}'`: no `'` or `;` inside ends it.
+                'n' | 'N' | 'q' | 'Q' if plsql => {
+                    has_code = true;
+                    if let Some(end) = alternative_quote_end(&chars, i) {
+                        i = end;
+                        continue;
+                    }
+                }
                 '\'' => {
                     state = State::Single;
                     has_code = true;
@@ -316,9 +325,7 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                     package = false;
                 }
                 // MySQL reads `5--1` as a subtraction.
-                '-' if next == Some('-')
-                    && (!mysql || chars.get(i + 2).is_none_or(|&(_, c)| c == ' ' || c.is_ascii_control())) =>
-                {
+                '-' if next == Some('-') && (!mysql || mysql_dash_comment(chars.get(i + 2).map(|c| c.1))) => {
                     state = State::LineComment;
                     i += 1;
                 }
@@ -452,7 +459,9 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                 }
             }
             State::LineComment => {
-                if c == '\n' {
+                // PostgreSQL ends a `--` comment at `\r` as well as `\n` (`scan.l`:
+                // `non_newline [^\n\r]`); MySQL and SQLite read a bare `\r` as comment text.
+                if c == '\n' || (postgres && c == '\r') {
                     state = State::Code;
                 }
             }
@@ -467,6 +476,128 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
     }
     push(&mut out, start, chars.len(), has_code);
     (out, delimiter)
+}
+
+/// MySQL starts a `--` line comment only when the character after it is an ASCII space or an
+/// ASCII control character: the server checks the next byte with `my_isspace`/`my_iscntrl`.
+/// A Unicode space (U+00A0, U+2000…, U+3000…) is an identifier character to the server, so it
+/// must not start a comment here either. Both [`split`] and [`mysql_guard`] use this rule.
+fn mysql_dash_comment(next: Option<char>) -> bool {
+    next.is_none_or(|c| c == ' ' || c.is_ascii_control())
+}
+
+/// Whether `/*!` or `/*M!`, whose contents a MySQL/MariaDB server runs as SQL, starts at `i`.
+fn executable_comment_start(chars: &[char], i: usize) -> bool {
+    chars.get(i) == Some(&'/')
+        && chars.get(i + 1) == Some(&'*')
+        && (chars.get(i + 2) == Some(&'!')
+            || (matches!(chars.get(i + 2), Some('M' | 'm')) && chars.get(i + 3) == Some(&'!')))
+}
+
+/// Refuses what a MySQL/MariaDB server runs but [`split`] reads as a comment or a literal:
+/// executable comments (`/*! … */`, `/*M! … */`), whose contents the server tokenizes as SQL,
+/// and `INTO OUTFILE` / `INTO DUMPFILE`, which write a file on the server. The client cannot
+/// switch the server's multi-statement handling off, so a statement handed to a MySQL/MariaDB
+/// read-only session must pass this first (with the default quote modes, see
+/// `mysql_quote_mode_unsupported` in `conn`).
+///
+/// Executable comments are refused wherever they appear outside a string or a quoted identifier,
+/// even inside a genuine comment: the conservative refusal cannot be bypassed if the comment
+/// rules of this guard and the server ever diverge.
+pub fn mysql_guard(sql: &str) -> IdeResult<()> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut state = State::Code;
+    // The last word outside quotes and comments, so `INTO /* … */ OUTFILE` is one clause.
+    let mut last = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if !matches!(state, State::Single | State::Double | State::Backtick) && executable_comment_start(&chars, i) {
+            return Err(IdeError::invalid(
+                "MySQL executable comments (/*! … */ and /*M! … */) are not allowed here: \
+                 the server runs their contents as SQL",
+            ));
+        }
+        match state {
+            State::Code => match c {
+                '\'' => state = State::Single,
+                '"' => state = State::Double,
+                '`' => state = State::Backtick,
+                '#' => state = State::LineComment,
+                '-' if next == Some('-') && mysql_dash_comment(chars.get(i + 2).copied()) => {
+                    state = State::LineComment;
+                    i += 1;
+                }
+                '/' if next == Some('*') => {
+                    state = State::BlockComment;
+                    i += 1;
+                }
+                c if c.is_alphanumeric() || c == '_' || c == '$' => {
+                    let start = i;
+                    while chars.get(i).is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$') {
+                        i += 1;
+                    }
+                    let word: String = chars[start..i].iter().collect::<String>().to_ascii_uppercase();
+                    if matches!(word.as_str(), "OUTFILE" | "DUMPFILE") && last == "INTO" {
+                        return Err(IdeError::invalid(
+                            "MySQL INTO OUTFILE / INTO DUMPFILE is not allowed here: it writes a file on the server",
+                        ));
+                    }
+                    last = word;
+                    continue;
+                }
+                c if c.is_whitespace() => {}
+                _ => last.clear(),
+            },
+            State::Single => {
+                if c == '\\' {
+                    i += 1;
+                } else if c == '\'' {
+                    if next == Some('\'') {
+                        i += 1;
+                    } else {
+                        state = State::Code;
+                    }
+                }
+            }
+            State::Double => {
+                if c == '\\' {
+                    i += 1;
+                } else if c == '"' {
+                    if next == Some('"') {
+                        i += 1;
+                    } else {
+                        state = State::Code;
+                    }
+                }
+            }
+            State::Backtick => {
+                if c == '`' {
+                    if next == Some('`') {
+                        i += 1;
+                    } else {
+                        state = State::Code;
+                    }
+                }
+            }
+            State::LineComment => {
+                if c == '\n' {
+                    state = State::Code;
+                }
+            }
+            State::BlockComment => {
+                if c == '*' && next == Some('/') {
+                    state = State::Code;
+                    i += 1;
+                }
+            }
+            // MySQL quotes identifiers only with backticks.
+            State::Bracket => unreachable!("MySQL has no bracketed identifiers"),
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -689,6 +820,29 @@ fn word_at(chars: &[(usize, char)], i: usize, word: &str) -> bool {
         && chars.get(i + word.len()).is_none_or(|&(_, c)| !c.is_alphanumeric() && c != '_' && c != '$')
 }
 
+/// The index just past the Oracle `q'…'` or `nq'…'` literal at `i` (the end when unclosed). Its
+/// delimiter closes with `]`, `}`, `)` or `>` after `[`, `{`, `(` or `<`, else with itself.
+fn alternative_quote_end(chars: &[(usize, char)], i: usize) -> Option<usize> {
+    let at = |n: usize| chars.get(n).map(|&(_, c)| c);
+    if chars[..i].last().is_some_and(|&(_, c)| c.is_alphanumeric() || matches!(c, '_' | '$' | '#')) {
+        return None;
+    }
+    let q = if matches!(at(i), Some('n' | 'N')) { i + 1 } else { i };
+    if !matches!(at(q), Some('q' | 'Q')) || at(q + 1) != Some('\'') {
+        return None;
+    }
+    let close = match at(q + 2)? {
+        '[' => ']',
+        '{' => '}',
+        '(' => ')',
+        '<' => '>',
+        c if c.is_whitespace() => return None,
+        c => c,
+    };
+    let body = q + 3;
+    Some((body..chars.len()).find(|&j| chars[j].1 == close && at(j + 1) == Some('\'')).map_or(chars.len(), |j| j + 2))
+}
+
 /// Whether `AS` or `THEN` at `i` is followed by a Snowflake Scripting block.
 fn scripting_body(chars: &[(usize, char)], i: usize) -> bool {
     let Some(word) = ["AS", "THEN"].into_iter().find(|w| word_at(chars, i, w)) else { return false };
@@ -778,6 +932,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mysql_executable_comments_are_refused_outside_literals() {
+        for sql in [
+            "SELECT 1 /*!50000 , 2 */",
+            "/*! START TRANSACTION READ WRITE; DELETE FROM t; */ SELECT 1",
+            "SELECT 1 /*M!100000 , 2 */",
+            "select 1 /*m! , 2 */",
+            // Also inside a genuine comment: the conservative refusal cannot be bypassed by a
+            // future difference between the guard's comment rules and the server's.
+            "SELECT 1 -- /*! hidden in a comment */",
+            "SELECT 1 # /*! hidden in a comment */",
+            "SELECT 1 /* /*! inside a block comment */",
+        ] {
+            let error = mysql_guard(sql).unwrap_err();
+            assert!(error.message.contains("executable comments"), "{sql}: {}", error.message);
+        }
+        // The same text inside a literal or a quoted identifier is data, not code.
+        for sql in [
+            "SELECT '/*! DELETE FROM t */'",
+            "SELECT \"/*M! x */\", `/*! y */` FROM t",
+            "SELECT 'it''s /*! fine */'",
+            "SELECT 'a\\' /*! still text */'",
+        ] {
+            mysql_guard(sql).unwrap_or_else(|e| panic!("{sql}: {}", e.message));
+        }
+    }
+
+    #[test]
+    fn mysql_dash_comment_uses_mysqls_ascii_rule_like_the_splitter() {
+        // U+00A0 (NO-BREAK SPACE) and other Unicode spaces do not start a `--` comment on the
+        // server: `--` is two minus signs and the executable comment that follows is code.
+        for sql in [
+            "SELECT 1 --\u{00a0}/*! x */",
+            "SELECT 1 --\u{00a0}/*! FROM (SELECT 1 AS \u{00a0}) d; START TRANSACTION READ WRITE; DELETE FROM users; */",
+            "SELECT 1 --\u{00a0}/*! FROM (SELECT 1 AS \u{00a0}) d INTO OUTFILE '/tmp/x' */",
+            "SELECT 1 --\u{2003}/*M! DELETE FROM users */",
+        ] {
+            let error = mysql_guard(sql).unwrap_err();
+            assert!(error.message.contains("executable comments"), "{sql}: {}", error.message);
+        }
+        // An ASCII space, tab or control character after `--` is a comment, as before.
+        for sql in ["SELECT 1 -- ordinary comment\n+ 1", "SELECT 1 --\tcomment\n+ 1", "SELECT 1 --\n+ 1"] {
+            mysql_guard(sql).unwrap_or_else(|e| panic!("{sql}: {}", e.message));
+        }
+        // `split` applies the same rule: the text after `--` is code (and the `;` there splits),
+        // so the guard is the layer that refuses the executable comment.
+        assert_eq!(
+            texts("SELECT 5 --\u{00a0} 1; SELECT 2", DbDriver::Mysql),
+            vec!["SELECT 5 --\u{00a0} 1", "SELECT 2"]
+        );
+        assert_eq!(texts("SELECT 5 -- 1; SELECT 2", DbDriver::Mysql), vec!["SELECT 5 -- 1; SELECT 2"]);
+    }
+
+    #[test]
+    fn mysql_into_outfile_is_refused_outside_literals_and_comments() {
+        for sql in [
+            "SELECT * FROM t INTO OUTFILE '/tmp/x'",
+            "SELECT * FROM t INTO DUMPFILE '/tmp/x'",
+            "SELECT * FROM t INTO/**/OUTFILE '/tmp/x'",
+            "SELECT * FROM t INTO /* c */\n OUTFILE '/tmp/x'",
+            "select * from t into outfile '/tmp/x'",
+        ] {
+            let error = mysql_guard(sql).unwrap_err();
+            assert!(error.message.contains("INTO OUTFILE"), "{sql}: {}", error.message);
+        }
+        for sql in [
+            "SELECT 'INTO OUTFILE /tmp/x'",
+            "SELECT 1 AS outfile, 2 AS dumpfile FROM t",
+            "SELECT 1 /* INTO OUTFILE '/tmp/x' */",
+            "SELECT 1 -- INTO OUTFILE '/tmp/x'",
+            "SELECT @outfile FROM t",
+        ] {
+            mysql_guard(sql).unwrap_or_else(|e| panic!("{sql}: {}", e.message));
+        }
+    }
+
+    #[test]
     fn clickhouse_session_settings_split_after_comments_and_quoted_values() {
         let set = "# leading ;\n/* outer /* nested ; */ tail ; */ SET log_comment='a;b', max_threads=1";
         let query = "SELECT getSetting('log_comment')";
@@ -850,6 +1080,17 @@ mod tests {
             texts("SELECT a$b$ FROM t; SELECT b$b$ FROM t", DbDriver::Postgres),
             vec!["SELECT a$b$ FROM t", "SELECT b$b$ FROM t"]
         );
+    }
+
+    #[test]
+    fn postgres_line_comments_end_at_a_carriage_return_like_the_server() {
+        // `scan.l` reads `\r` as a newline, so the `;` after it ends the statement; MySQL and
+        // SQLite keep a bare `\r` inside the comment.
+        let sql = "SELECT 1 --\r; SELECT 2";
+        assert_eq!(texts(sql, DbDriver::Postgres), vec!["SELECT 1 --", "SELECT 2"]);
+        assert_eq!(texts(sql, DbDriver::Mysql), vec![sql]);
+        assert_eq!(texts(sql, DbDriver::Sqlite), vec![sql]);
+        assert_eq!(texts("SELECT 1 --\r\n; SELECT 2", DbDriver::Postgres), vec!["SELECT 1 --", "SELECT 2"]);
     }
 
     #[test]
@@ -977,6 +1218,58 @@ mod tests {
             ),
             vec!["create view v as select 1 x from dual", "create type t as object (a number)", "select 4"]
         );
+    }
+
+    #[test]
+    fn oracle_alternative_quoting_keeps_quotes_and_semicolons_inside() {
+        assert_eq!(
+            texts(
+                "INSERT INTO t VALUES (q'[it's]');\nINSERT INTO t VALUES ('x');\nSELECT 1 FROM dual;",
+                DbDriver::Oracle
+            ),
+            vec!["INSERT INTO t VALUES (q'[it's]')", "INSERT INTO t VALUES ('x')", "SELECT 1 FROM dual"]
+        );
+        // `[`, `{`, `(` and `<` close with their pair, any other delimiter with itself.
+        for literal in [
+            "q'[a';b]'",
+            "q'{a';b}'",
+            "q'(a';b)'",
+            "q'<a';b>'",
+            "q'!a';b!'",
+            "Q'#a';b#'",
+            "nq'[a';b]'",
+            "NQ'|a';b|'",
+            "q'[a]b';c]'",
+            "q'!!'",
+        ] {
+            assert_eq!(
+                texts(&format!("SELECT {literal} FROM dual; SELECT 2 FROM dual"), DbDriver::Oracle),
+                vec![format!("SELECT {literal} FROM dual"), "SELECT 2 FROM dual".into()],
+                "{literal}"
+            );
+        }
+        let block = "begin\n  x := q'{it's; done}';\nend;";
+        assert_eq!(texts(&format!("{block}\nselect 1 from dual"), DbDriver::Oracle), vec![block, "select 1 from dual"]);
+        // A `q` that ends a longer word, or stands alone, quotes nothing.
+        assert_eq!(
+            texts("select xq'[a;' from t; select q, 'b;' q from t; select 3", DbDriver::Oracle),
+            vec!["select xq'[a;' from t", "select q, 'b;' q from t", "select 3"]
+        );
+        // Unclosed, it swallows the rest like any other quote.
+        assert_eq!(texts("select q'[a; select 2", DbDriver::Oracle), vec!["select q'[a; select 2"]);
+        // Execute at caret and Execute selection read it alike.
+        let sql = "SELECT q'[a;b]' FROM dual; SELECT 2 FROM dual";
+        assert_eq!(
+            statement_at(sql, 12, DbDriver::Oracle).map(|s| s.text).as_deref(),
+            Some("SELECT q'[a;b]' FROM dual")
+        );
+        let s = statements_in(sql, 0, sql.len() as u32, DbDriver::Oracle);
+        assert_eq!(
+            s.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            vec!["SELECT q'[a;b]' FROM dual", "SELECT 2 FROM dual"]
+        );
+        // Other dialects have no alternative quoting.
+        assert_eq!(texts("select q'[a';b]'; select 2", DbDriver::Sqlite), vec!["select q'[a'", "b]'; select 2"]);
     }
 
     #[test]

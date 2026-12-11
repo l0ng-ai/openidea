@@ -47,7 +47,6 @@ async function make(mode: string, language: string, marked: string, settings: un
         prefsExtension({
           prefs: validateEditorExtras(settings),
           path: "",
-          softWrap: false,
           showWhitespace: false,
           hardWrapAt: 120,
           readOnly: false,

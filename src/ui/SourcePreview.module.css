@@ -5,12 +5,12 @@
   min-height: 0;
   height: 100%;
   overflow: auto;
-  background: var(--bg-app);
+  background: var(--bg-editor, var(--bg-app));
   font-family: var(--openidea-editor-font, var(--font-mono));
   font-weight: var(--fw-code);
   font-size: var(--openidea-editor-font-size, var(--fs-code));
   line-height: var(--openidea-editor-line-height, var(--lh-code));
-  color: var(--fg);
+  color: var(--fg-editor, var(--fg));
   /* The workbench disables selection globally; preview text stays selectable/copyable. */
   -webkit-user-select: text;
   user-select: text;
@@ -20,6 +20,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  /* A message, not code: the UI's colours, as before. */
+  background: var(--bg-app);
   color: var(--fg-faint);
   font-family: var(--font-ui);
   font-size: var(--fs-ui);
@@ -45,14 +47,14 @@
   width: var(--source-preview-gutter-width, 48px);
   padding-right: var(--space-3);
   text-align: right;
-  color: var(--fg-gutter);
-  background-color: var(--bg-app);
+  color: var(--fg-line-number, var(--fg-gutter));
+  background-color: var(--bg-editor-gutter, var(--bg-editor, var(--bg-app)));
   /* Copying the code leaves the line numbers out. */
   -webkit-user-select: none;
   user-select: none;
 }
 .currentLine .gutter {
-  color: var(--fg-muted);
+  color: var(--fg-line-number-current, var(--fg-muted));
   background-color: var(--bg-current-line);
 }
 .code {
@@ -60,6 +62,7 @@
 }
 .match {
   background: var(--accent-soft);
-  color: var(--fg-strong);
+  /* The scheme's text: `--fg-strong` is the UI theme's and vanishes on a scheme of the other brightness. */
+  color: inherit;
   border-radius: 2px;
 }

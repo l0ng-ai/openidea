@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { markdownToSafeHtml } from "../../lsp/markdownParser";
 import { extractInlineTags, hasContent, renderDoc, restoreInlineTags, splitBody, stripMarkers } from "./docRender";
 
 describe("hasContent", () => {
@@ -106,7 +107,21 @@ describe("extractInlineTags", () => {
   it("renders {@code} as escaped code", () => {
     const { text, html } = extractInlineTags("Use {@code a < b}.");
     expect(html).toEqual(["<code>a &#60; b</code>"]);
-    expect(restoreInlineTags(text, html)).toBe("Use <code>a &#60; b</code>.");
+    expect(restoreInlineTags(text, html)).toBe("Use <code>a &lt; b</code>.");
+  });
+
+  it("puts a tag's text, never its HTML, into an attribute", () => {
+    const { text, html } = extractInlineTags(
+      'See <img alt="{@link Foo}" title=" onerror=alert(1) x=" src="x.png"> and {@link Bar}.',
+    );
+    const restored = restoreInlineTags(markdownToSafeHtml(text), html);
+    const root = document.createElement("div");
+    root.innerHTML = restored;
+    const img = root.querySelector("img")!;
+    expect(img.getAttribute("alt")).toBe("Foo");
+    expect(img.hasAttribute("onerror")).toBe(false);
+    expect(root.querySelectorAll("code.cm-openidea-docLink")).toHaveLength(1);
+    expect(root.querySelector("code")?.textContent).toBe("Bar");
   });
 
   it("keeps a code span out of the Markdown, so a_b_c is not italicised", () => {

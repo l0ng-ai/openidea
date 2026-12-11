@@ -1,7 +1,8 @@
 /**
- * Template names in Jinja2 `extends` / `include` / `import` / `from` tags and in Flask's and
- * FastAPI's rendering calls: completion and go to definition. A name resolves against the
- * project's `templates` folders, as Flask's and Starlette's loaders do.
+ * Template names in Jinja2 `extends` / `include` / `import` / `from` tags and in Flask's,
+ * FastAPI's and Django's rendering calls (and Django's `template_name`): completion and go to
+ * definition. A name resolves against the project's `templates` folders, as Flask's and
+ * Starlette's loaders and Django's app directories loader do.
  */
 import { EditorState, type Extension } from "@codemirror/state";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
@@ -18,7 +19,7 @@ const LIMIT = 5000;
 const TAG =
   /\{%[-+]?\s*(?:(?:extends|include)(?:\s*|\s*[[(](?:\s*(["'])[^"'\n]*\1\s*,)*\s*|\s(?:(?!%\})[\s\S])*?\belse\s+)|(?:import|from)\s*)$/;
 const CALL =
-  /(?:\b(?:render_template|stream_template|get_template|get_or_select_template|select_template)\(\s*(?:template_name_or_list\s*=\s*)?(?:\[(?:\s*(["'])[^"'\n]*\1\s*,)*\s*)?|\bTemplateResponse\(\s*(?:(?:request\s*,\s*)?(?:name\s*=\s*)?|request\s*=\s*\w+\s*,\s*name\s*=\s*))$/;
+  /(?:\b(?:render_template|stream_template|get_template|get_or_select_template|select_template|render_to_string)\(\s*(?:template_name(?:_or_list)?\s*=\s*)?(?:\[(?:\s*(["'])[^"'\n]*\1\s*,)*\s*)?|\bTemplateResponse\(\s*(?:(?:request\s*,\s*)?(?:name\s*=\s*)?|request\s*=\s*\w+\s*,\s*name\s*=\s*)|(?:^|[^\w.]|\bshortcuts\.)render\(\s*[\w.]+\s*,\s*(?:template_name\s*=\s*)?(?:\[(?:\s*(["'])[^"'\n]*\2\s*,)*\s*)?|\btemplate_name\s*=\s*)$/;
 
 export const isTemplateSource = (language: string) =>
   language === "jinja" || language === "jinja-html" || language === "python";

@@ -25,8 +25,8 @@ pub use syntax::{
     CSS_CLASS, CSS_ID, CSS_VARIABLE, ClassBases, ConfigurationKey, ExternalFold, ExternalSymbol, ExternalSyntax,
     ExternalToken, FileReference, Literal, LiteralKind, MAX_CACHED_TREES, MAX_PARSE_BYTES, ParsedTree, SpellingKind,
     SpellingRegion, Syntax, SyntaxCache, SyntaxCacheStats, SyntaxHighlightKind, SyntaxHighlights, TreeError,
-    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_impl_traits, merge_kinds,
-    merge_visibility, set_external_syntax, shift_pos, shift_range,
+    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_flavors, merge_impl_traits,
+    merge_kinds, merge_visibility, set_external_syntax, shift_pos, shift_range,
 };
 pub use syntax::{
     MethodBody, PhpAlignment, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport,
@@ -80,6 +80,66 @@ pub struct LanguageConfig {
     /// Syntax nodes of the editor's grammar whose `<` `>` rainbow brackets colour.
     #[serde(default)]
     pub rainbow_brackets: RainbowBracketNodes,
+    /// Typing rules for the editor's generic indentation and pairing.
+    #[serde(default)]
+    pub editing: EditingRules,
+}
+
+/// `[editing]` of a language definition: plain data for the editor's typing rules where the
+/// language has no editor mode of its own (indentation) and everywhere (pairing), like the
+/// rules built in for Python.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EditingRules {
+    /// A line whose code ends with one of these indents the next line (`{ ( [` always do).
+    #[serde(alias = "indent-after")]
+    pub indent_after: Vec<String>,
+    /// A statement starting with one of these words dedents the next line.
+    #[serde(alias = "dedent-after")]
+    pub dedent_after: Vec<String>,
+    /// Quotes auto-closed besides `'` and `"`, such as triple quotes.
+    pub pairs: Vec<String>,
+    /// String prefixes that may come right before a paired quote (`r`, `b`).
+    #[serde(alias = "string-prefixes")]
+    pub string_prefixes: Vec<String>,
+    /// Backspace in leading whitespace goes to the nearest indent position.
+    #[serde(alias = "indentation-based")]
+    pub indentation_based: bool,
+}
+
+impl EditingRules {
+    const MAX_ENTRIES: usize = 16;
+    const MAX_ENTRY: usize = 8;
+
+    /// The definition's `[editing]` lists: 1–8 characters each, no whitespace, at most 16.
+    pub fn validate(&self) -> Result<(), String> {
+        for (key, list) in [
+            ("indent-after", &self.indent_after),
+            ("dedent-after", &self.dedent_after),
+            ("pairs", &self.pairs),
+            ("string-prefixes", &self.string_prefixes),
+        ] {
+            if list.len() > Self::MAX_ENTRIES {
+                return Err(format!("editing.{key}: at most {} entries", Self::MAX_ENTRIES));
+            }
+            if let Some(bad) = list
+                .iter()
+                .find(|e| e.is_empty() || e.chars().count() > Self::MAX_ENTRY || e.chars().any(char::is_whitespace))
+            {
+                return Err(format!(
+                    "editing.{key}: {bad:?} must be 1–{} characters without whitespace",
+                    Self::MAX_ENTRY
+                ));
+            }
+        }
+        if let Some(bad) = self.dedent_after.iter().find(|w| !w.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+            return Err(format!("editing.dedent-after: {bad:?} is not a word"));
+        }
+        if let Some(bad) = self.string_prefixes.iter().find(|w| !w.chars().all(char::is_alphanumeric)) {
+            return Err(format!("editing.string-prefixes: {bad:?} must be letters or digits"));
+        }
+        Ok(())
+    }
 }
 
 /// `[rainbow-brackets]` of a language definition: node names of its editor (Lezer)
@@ -368,6 +428,10 @@ pub struct LanguageInfo {
     #[serde(default)]
     #[specta(optional)]
     pub rainbow_brackets: RainbowBracketNodes,
+    /// Typing rules (`[editing]`): indentation where the language has no editor mode, pairing.
+    #[serde(default)]
+    #[specta(optional)]
+    pub editing: EditingRules,
 }
 
 impl From<&LanguageConfig> for LanguageInfo {
@@ -387,6 +451,7 @@ impl From<&LanguageConfig> for LanguageInfo {
             first_line: c.first_line.clone(),
             scratch_template: c.scratch_template.clone(),
             rainbow_brackets: c.rainbow_brackets.clone(),
+            editing: c.editing.clone(),
         }
     }
 }
@@ -424,6 +489,9 @@ pub struct SymbolTag {
     /// every other symbol, and for languages whose classes carry none.
     #[serde(default)]
     pub bases: Vec<String>,
+    /// Kotlin `object`, `annotation class` and `abstract class`: a class whose icon differs.
+    #[serde(default)]
+    pub flavor: Option<ide_core::TypeFlavor>,
 }
 
 /// One inline TS/JS `<script>` block of a Vue SFC / HTML document.

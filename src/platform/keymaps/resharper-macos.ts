@@ -8,6 +8,8 @@
 import { visualStudioMacos } from "./visualstudio-macos";
 
 export const resharperMacos: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...visualStudioMacos,
   "code.cleanup": ["Alt+Meta+F"],
   "code.commentLine": ["Meta+/", "Meta+NumpadDivide"],
@@ -17,6 +19,7 @@ export const resharperMacos: Record<string, string[]> = {
   "code.insertLiveTemplate": ["Meta+J"],
   "code.quickDocumentation": ["Ctrl+Q"],
   "code.reformat": ["Alt+Meta+L"],
+  "vcs.reformatCommitMessage": ["Alt+Meta+L"],
   "code.shrinkSelection": ["Alt+Down"],
   "code.smartTypeCompletion": ["Ctrl+Shift+Space"],
   "code.surroundWithLiveTemplate": ["Alt+Meta+J"],

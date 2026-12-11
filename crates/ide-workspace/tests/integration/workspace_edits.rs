@@ -363,7 +363,8 @@ fn a_server_edit_versions_files_the_editor_never_opened() {
     assert!(!created.exists());
     docs.apply_server_edit(extract(typed)).unwrap();
     assert_eq!(docs.snapshot(info.id).unwrap().text, "new\nmore\n");
-    assert_eq!(std::fs::read_to_string(&created).unwrap(), "moved\n");
+    // A created file takes the system line separator (CRLF on Windows).
+    assert_eq!(std::fs::read_to_string(&created).unwrap().replace("\r\n", "\n"), "moved\n");
 }
 
 #[test]
@@ -625,7 +626,7 @@ fn an_unmodified_native_to_ascii_buffer_matches_its_escaped_file() {
     let path = tmp.path().join("messages_fr.properties");
     std::fs::write(&path, "greeting=Caf\\u00e9\nfarewell=Au revoir\n").unwrap();
     let docs = documents();
-    let mut defaults = docs.file_defaults();
+    let mut defaults = (*docs.file_defaults()).clone();
     defaults.native_to_ascii = true;
     docs.set_file_defaults(defaults);
     let info = docs.open(&path).unwrap();
@@ -867,7 +868,7 @@ fn an_overwritten_open_file_keeps_the_editorconfig_charset() {
     let path = tmp.path().join("A.java");
     std::fs::write(&path, "class A {}\n").unwrap();
     let docs = documents();
-    let mut defaults = docs.file_defaults();
+    let mut defaults = (*docs.file_defaults()).clone();
     defaults.project_fallback = "iso-8859-15".into();
     docs.set_file_defaults(defaults);
     let doc = docs.open(&path).unwrap();

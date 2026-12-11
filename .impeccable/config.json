@@ -9,6 +9,20 @@
         "files": ["src/features/agents/Session.module.css"],
         "createdAt": "2026-11-24T14:58:12.514Z",
         "reason": "agent: .shimmer is an animated in-progress sweep on running-step labels (commit 18b286e7e, comment documents intent), not decorative gradient text"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "fira code",
+        "files": ["e2e/commit.spec.ts"],
+        "createdAt": "2026-12-07T04:19:04.988Z",
+        "reason": "The existing editor typography test sets a user-selected font and checks that the commit field honors it."
+      },
+      {
+        "rule": "design-system-font",
+        "value": "apple color emoji",
+        "files": ["src/features/github/timeline/comments/comments.module.css"],
+        "createdAt": "2026-12-07T04:25:58.022Z",
+        "reason": "GitHub reaction buttons use the platform emoji font to render emoji glyphs."
       }
     ]
   }

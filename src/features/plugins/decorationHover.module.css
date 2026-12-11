@@ -182,7 +182,51 @@
   content: "";
 }
 
-.card:global(.cm-lsp-hover) :is(.content, .resizeHandle):focus-visible {
+.card:global(.cm-lsp-hover) .actionRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.card:global(.cm-lsp-hover) .action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 20px;
+  min-width: 20px;
+  margin: 0;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  appearance: none;
+}
+
+.card:global(.cm-lsp-hover) .action:hover,
+.card:global(.cm-lsp-hover) .action:focus-visible {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.card:global(.cm-lsp-hover) .action svg {
+  width: 14px;
+  height: 14px;
+}
+
+.card:global(.cm-lsp-hover) .actionLabel {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card:global(.cm-lsp-hover) :is(.content, .resizeHandle, .action):focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }

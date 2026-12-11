@@ -20,7 +20,7 @@ impl DocumentObserver for Recorder {
     fn changed(&self, _: DocId, _: &Path, version: u32, changes: &[AppliedChange], full: &dyn Fn() -> String) {
         self.log.lock().push(format!("change v{version} n{} {:?}", changes.len(), full()));
     }
-    fn saved(&self, _: DocId, _: &Path, text: &str) {
+    fn saved(&self, _: DocId, _: &Path, text: &str, _: &[u8]) {
         self.log.lock().push(format!("save {text:?}"));
     }
     fn closed(&self, _: DocId, _: &Path) {
@@ -113,7 +113,7 @@ fn own_disk_changes_preserve_the_open_documents_encoding() {
     let path = f.root.join("query.sql");
     let original = "SELECT '中文';\r\n";
     fs::write(&path, ide_vfs::encode(original, "gbk", false).unwrap()).unwrap();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.project_fallback = "gbk".into();
     f.docs.set_file_defaults(defaults.clone());
     let doc = f.docs.open(&path).unwrap();
@@ -975,7 +975,7 @@ fn reload_from_disk_takes_the_files_line_separator() {
 #[test]
 fn reloading_text_without_a_line_break_keeps_the_separator() {
     let f = fixture();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.line_ending = LineEnding::CrLf;
     f.docs.set_file_defaults(defaults);
     // An empty file opens with the separator of the settings.
@@ -1385,7 +1385,7 @@ fn properties_conversion_uses_displayed_utf16_and_survives_reload() {
     let path = f.root.join("messages.properties");
     let original = "greeting=\\u4f60\\u597d\\uD83D\\uDE00!\r\nliteral=\\\\u0041\r\nbad=\\u12xz\r\n";
     fs::write(&path, original).unwrap();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.native_to_ascii = true;
     f.docs.set_file_defaults(defaults);
     let doc = f.docs.open(&path).unwrap();
@@ -1426,7 +1426,7 @@ fn properties_pasted_escapes_survive_save_and_decode_on_reload() {
             let path = f.root.join("test_zh_CN.properties");
             let source = pasted.replace('\n', eol);
             fs::write(&path, ide_vfs::encode(&source, encoding, encoding == "utf-16le").unwrap()).unwrap();
-            let mut defaults = f.docs.file_defaults();
+            let mut defaults = (*f.docs.file_defaults()).clone();
             defaults.native_to_ascii = true;
             defaults.properties_fallback = encoding.into();
             f.docs.set_file_defaults(defaults.clone());
@@ -1476,7 +1476,7 @@ fn properties_toggle_reloads_only_clean_properties_and_pins_dirty_codec() {
     }
     let [clean, dirty, other] = paths.each_ref().map(|p| f.docs.open(p).unwrap());
     f.docs.edit(dirty.id, dirty.version, change(12, 12, "!")).unwrap();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.native_to_ascii = true;
     f.docs.set_file_defaults(defaults.clone());
     f.docs.reload_properties();
@@ -1502,7 +1502,7 @@ fn properties_toggle_reloads_only_clean_properties_and_pins_dirty_codec() {
 #[test]
 fn properties_ascii_noop_and_charset_conversion() {
     let f = fixture();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.native_to_ascii = true;
     f.docs.set_file_defaults(defaults);
     for (i, source) in ["a=b\r\n# comment\r\n", r"a=\u0041", r"a=\\u0041", r"a=\uD800"].iter().enumerate() {
@@ -1530,7 +1530,7 @@ fn properties_ascii_noop_and_charset_conversion() {
 #[test]
 fn untitled_buffers_are_editable_and_saved_to_a_chosen_path() {
     let f = fixture();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.line_ending = LineEnding::Lf;
     f.docs.set_file_defaults(defaults);
     let info = f.docs.open_untitled(None).unwrap();
@@ -1737,7 +1737,7 @@ fn save_as_rejects_paths_opened_elsewhere_and_reuses_free_names() {
 #[test]
 fn untitled_buffers_take_file_defaults_and_refuse_encoding_reloads() {
     let f = fixture();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.line_ending = LineEnding::CrLf;
     defaults.encoding = "utf-8".into();
     defaults.utf8_bom = true;
@@ -1791,7 +1791,7 @@ fn language_of_a_closed_file_reads_the_hashbang() {
 }
 
 fn latin_project(f: &Fixture) {
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.project_fallback = "iso-8859-15".into();
     f.docs.set_file_defaults(defaults);
 }
@@ -1929,7 +1929,7 @@ fn an_external_change_keeps_the_editorconfig_charset_of_an_ascii_file() {
 #[test]
 fn editorconfig_charset_applies_to_a_native_to_ascii_properties_file() {
     let f = fixture();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.native_to_ascii = true;
     f.docs.set_file_defaults(defaults);
     fs::write(f.root.join(".editorconfig"), "root = true\n[*.properties]\ncharset = latin1\n").unwrap();
@@ -1976,7 +1976,7 @@ fn undo_clean_snapshot_keeps_its_file_byte_limit_when_code_insight_changes() {
     // UTF-16 source bytes determine the snapshot budget, even when the rope is smaller.
     for (insight_limit, units, expect_clean) in [(1, 1024 * 1024, true), (50, 5 * 1024 * 1024 / 2, false)] {
         let f = fixture();
-        let mut defaults = f.docs.file_defaults();
+        let mut defaults = (*f.docs.file_defaults()).clone();
         defaults.max_code_insight_bytes = insight_limit * 1024 * 1024;
         f.docs.set_file_defaults(defaults);
         let path = f.root.join("undo.txt");
@@ -2015,7 +2015,7 @@ fn undo_back_to_the_disk_text_reloads_on_checkout() {
 }
 
 fn project_encoding(f: &Fixture, label: &str) {
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.project_fallback = label.into();
     f.docs.set_file_defaults(defaults);
 }
@@ -2079,7 +2079,7 @@ fn editorconfig_charset_survives_a_reload_from_disk() {
 fn editorconfig_without_a_usable_charset_leaves_the_encoding_alone() {
     let open = |project: Option<&str>, editorconfig: &str, enabled: bool| {
         let f = fixture();
-        let mut defaults = f.docs.file_defaults();
+        let mut defaults = (*f.docs.file_defaults()).clone();
         if let Some(project) = project {
             defaults.project_fallback = project.into();
         }
@@ -2159,7 +2159,7 @@ fn switching_editorconfig_support_off_stops_the_charset_on_reload() {
     let path = f.root.join("A.java");
     fs::write(&path, b"class A {}\n").unwrap();
     let doc = f.docs.open(&path).unwrap();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.editorconfig = false;
     f.docs.set_file_defaults(defaults);
 
@@ -2184,7 +2184,7 @@ fn a_file_declared_utf8_that_is_not_utf8_is_decoded_with_the_project_encoding() 
 
 /// `[editor.encodings.mappings]` as the host hands it over: project paths with their labels.
 fn encoding_mappings(f: &Fixture, entries: &[(&str, &str)]) {
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.mappings = entries.iter().map(|(rel, label)| (in_root(f, rel), (*label).to_owned())).collect();
     f.docs.set_file_defaults(defaults);
 }
@@ -2234,7 +2234,7 @@ fn encoding_mapping_of_a_file_to_utf8_holds_in_a_latin_project() {
 #[test]
 fn encoding_mapping_of_a_file_beats_editorconfig_and_a_folder_mapping_loses_to_it() {
     let f = fixture();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.project_fallback = "gbk".into();
     f.docs.set_file_defaults(defaults);
     fs::write(f.root.join(".editorconfig"), "root = true\n[*.java]\ncharset = latin1\nend_of_line = crlf\n").unwrap();
@@ -2261,7 +2261,7 @@ fn encoding_mapping_of_a_file_beats_editorconfig_and_a_folder_mapping_loses_to_i
 #[test]
 fn encoding_mapping_of_a_folder_is_left_out_where_editorconfig_sets_the_charset() {
     let f = fixture();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.project_fallback = "gbk".into();
     f.docs.set_file_defaults(defaults);
     fs::write(f.root.join(".editorconfig"), "root = true\n[*.java]\ncharset = latin1\n").unwrap();
@@ -2532,4 +2532,69 @@ fn pom_encodings_that_arrive_later_decode_clean_open_files_again() {
     // The POM no longer names it: back to what the file is detected as.
     f.docs.set_pom_encodings(Vec::new());
     assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, a.encoding);
+}
+
+#[test]
+fn a_changed_pom_encoding_redecodes_its_module() {
+    let f = fixture();
+    let latin = ide_vfs::encode("Größe", "iso-8859-15", false).unwrap();
+    let mut encodings = Vec::new();
+    let mut files = Vec::new();
+    for m in 0..50 {
+        let src = f.root.join(format!("mod{m}/src"));
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("A.java"), &latin).unwrap();
+        encodings.push((src.clone(), "utf-8".to_string()));
+        files.push(src.join("A.java"));
+    }
+    f.docs.set_pom_encodings(encodings.clone());
+    let (a, b) = (f.docs.open(&files[10]).unwrap(), f.docs.open(&files[20]).unwrap());
+
+    encodings[10].1 = "iso-8859-15".into();
+    f.docs.set_pom_encodings(encodings);
+    assert_eq!(f.docs.snapshot(a.id).unwrap().text, "Größe");
+    assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, "iso-8859-15");
+    assert_eq!(f.docs.snapshot(b.id).unwrap().encoding, b.encoding, "an unchanged module keeps its decoding");
+}
+
+/// Another program writing the file right after a save, before Local History records it.
+struct Overwriter;
+
+impl DocumentObserver for Overwriter {
+    fn saved(&self, _: DocId, path: &Path, _: &str, _: &[u8]) {
+        fs::write(path, b"").unwrap();
+    }
+}
+
+struct HistoryRecorder(Arc<ide_workspace::history::LocalHistory>);
+
+impl DocumentObserver for HistoryRecorder {
+    fn saved(&self, _: DocId, path: &Path, text: &str, bytes: &[u8]) {
+        self.0.record_saved(path, text, "Saved", bytes).unwrap();
+    }
+}
+
+#[test]
+fn local_history_keeps_the_bytes_a_save_wrote_when_the_file_changes_right_after() {
+    let f = fixture();
+    let project = f.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let history = Arc::new(ide_workspace::history::LocalHistory::open(&f.root.join("history"), &project).unwrap());
+    f.docs.add_observer(Arc::new(Overwriter));
+    f.docs.add_observer(Arc::new(HistoryRecorder(history.clone())));
+    let path = project.join("run.bat");
+    fs::write(&path, b"echo one\r\n").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    f.docs.edit(info.id, info.version, change(9, 9, "echo two\n")).unwrap();
+    f.docs.save(info.id).unwrap();
+    f.docs.close(info.id);
+    // The watcher records the other program's write as its own revision.
+    history.record_file(&path, "External change", false).unwrap();
+
+    // Reverting the deleted file to the saved revision writes back what that save wrote.
+    fs::remove_file(&path).unwrap();
+    history.note_removed(std::slice::from_ref(&path)).unwrap();
+    let saved = history.list(&path).unwrap().into_iter().find(|e| e.label == "Saved").unwrap();
+    assert!(history.restore_deleted(&path, &saved.id).unwrap());
+    assert_eq!(String::from_utf8_lossy(&fs::read(&path).unwrap()), "echo one\r\necho two\r\n");
 }

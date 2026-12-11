@@ -66,15 +66,19 @@ IDEA глубже анализирует Python-код, поэтому к мом
 для тем оформления, тем значков и языков писать код не нужно.
 
 Плагины можно установить в разделе «Настройки › Плагины» (Settings › Plugins) или создать собственный командой
-`openidea-plugin new`. См. [руководство по созданию плагинов OpenIDEA](https://openidea.sh/en/plugins)
-и [официальные плагины](plugins/official). API плагинов пока доступен в предварительной версии.
+`openidea-plugin new`. См. [руководство по созданию плагинов OpenIDEA](https://openidea.sh/en/plugins).
+API плагинов пока доступен в предварительной версии.
 
 ## Сообщество
 
 - [Discord](https://discord.gg/AsZqMgxZm): вопросы, обратная связь и новости о релизах.
+- Группа QQ (номер `959996167`): отсканируйте QR-код, чтобы присоединиться.
+
+  <img src=".github/assets/qq-group-qr.png" alt="QR-код группы OpenIDEA в QQ" width="200">
+
 - Группа WeChat: отсканируйте QR-код, чтобы присоединиться.
 
-  <img src=".github/assets/wechat-group-5.png" alt="QR-код группы WeChat" width="200">
+  <img src=".github/assets/wechat-group-7.png" alt="QR-код группы WeChat" width="200">
 
 - Как внести вклад: см. [CONTRIBUTING.md](CONTRIBUTING.md) и [документацию для участников проекта](https://openidea.sh/en/contribute/setup).
 

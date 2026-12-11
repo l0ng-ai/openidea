@@ -49,6 +49,7 @@ pub async fn ssh_open_terminal(
     window: tauri::Window,
     state: State<'_, AppState>,
     id: String,
+    cwd: Option<String>,
     cols: u16,
     rows: u16,
     on_output: tauri::ipc::Channel<String>,
@@ -58,6 +59,7 @@ pub async fn ssh_open_terminal(
         &host,
         window.label(),
         &id,
+        cwd.as_deref(),
         cols,
         rows,
         std::sync::Arc::new(move |chunk| {

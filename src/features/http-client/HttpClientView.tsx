@@ -69,7 +69,12 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   const [active, setActive] = useState(0);
   const findInput = useRef<HTMLInputElement>(null);
   const searchable = findOpen && tab === "body" && body != null;
-  const lines = useMemo(() => (body ?? "").split("\n").map((text, id) => ({ id, text })), [body]);
+  // Only Find reads the body line by line: a large response is not split into
+  // line objects until the find bar is open on the body tab.
+  const lines = useMemo(
+    () => (searchable ? (body ?? "").split("\n").map((text, id) => ({ id, text })) : []),
+    [searchable, body],
+  );
   const found = useMemo(
     () => (searchable ? findInLines(lines, query, findOptions) : { matches: [], overflow: false, invalid: false }),
     [searchable, lines, query, findOptions],

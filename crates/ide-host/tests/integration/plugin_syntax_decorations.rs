@@ -315,8 +315,9 @@ async fn the_code_insight_limit_gates_the_provider_without_a_fixed_character_cei
     let root = dunce::canonicalize(tmp.path()).unwrap();
     let file = root.join("a.js");
     std::fs::write(&file, "const value = 1;\n").unwrap();
-    let plugins =
-        Arc::new(PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap());
+    // The edit-path budget of the other tests: the first call compiles the plugin, which can take
+    // longer than the default budget on a busy CI machine.
+    let plugins = Arc::new(host(&root));
     plugins.install_from_dir(&fixture_dir(), &Consent::all()).unwrap();
 
     let open_host = Host::new(common::host_config(&root.join("open")));

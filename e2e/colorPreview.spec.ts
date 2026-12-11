@@ -1,7 +1,9 @@
 import { expect, stubDesktop, test } from "./fixtures";
 
 for (const theme of ["light", "dark"]) {
-  test(`color previews share a column and keep its width while scrolling (${theme})`, async ({ workbench: page }) => {
+  test(`literal colors share a column that keeps its width; class colors sit before the class (${theme})`, async ({
+    workbench: page,
+  }) => {
     await stubDesktop(page);
     await page.evaluate(async (theme) => {
       const backendPath = "/src/editor/core/backend.ts";
@@ -39,10 +41,18 @@ for (const theme of ["light", "dark"]) {
     const column = page.locator(".cm-gutter.cm-openidea-gutter-colors");
     await expect(column).toHaveCount(1);
     const literals = column.locator("span[title]");
-    const serverColors = column.locator('button[data-color-source^="lsp:"]');
+    // Class colors (Tailwind) are swatches in the text before each class, as in WebStorm.
+    const serverColors = page.locator('.cm-content button[data-color-source^="lsp:"]');
     await expect(literals).toHaveCount(4);
     await expect(serverColors).toHaveCount(4);
-    expect((await literals.first().boundingBox())!.x).toBe((await serverColors.first().boundingBox())!.x);
+    await expect(column.locator('button[data-color-source^="lsp:"]')).toHaveCount(0);
+    const line = (await page.locator(".cm-line").nth(1).boundingBox())!;
+    const boxes = await Promise.all((await serverColors.all()).map(async (b) => (await b.boundingBox())!));
+    for (const [i, box] of boxes.entries()) {
+      expect(box.height).toBeLessThanOrEqual(line.height);
+      expect(box.y).toBeGreaterThanOrEqual(line.y);
+      if (i) expect(box.x).toBeGreaterThan(boxes[i - 1]!.x + box.width);
+    }
     const width = (await column.boundingBox())!.width;
     expect(width).toBeGreaterThan(0);
     const scroller = page.locator(".cm-scroller");

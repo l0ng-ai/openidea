@@ -59,6 +59,7 @@ fn lang(id: &str, ext: &str, server: LanguageServerConfig) -> LanguageConfig {
         formatter: None,
         scratch_template: None,
         rainbow_brackets: Default::default(),
+        editing: Default::default(),
         tree_sitter: None,
         language_servers: vec![server],
         debugger: None,
@@ -161,6 +162,94 @@ async fn shared_jdtls_imports_independent_gradle_builds_and_external_root() {
         }).await;
     }
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
+/// Java sources the `com.google.protobuf` Gradle plugin generated (in a custom build folder) are
+/// found from another module. Plugin 0.8.x registers them only with the compile task and the
+/// `idea` plugin, so Gradle's Eclipse model, which jdtls imports, leaves them out; 0.9.x adds
+/// them to the source set.
+async fn gradle_protobuf_generated_sources_resolve(plugin: &str) {
+    use serde_json::json;
+
+    let jdtls = std::env::var("OPENIDEA_TEST_JDTLS").expect("set OPENIDEA_TEST_JDTLS");
+    let gradle_home = std::env::var("OPENIDEA_TEST_GRADLE_HOME").expect("set OPENIDEA_TEST_GRADLE_HOME");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap().join("workspace");
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("settings.gradle", "rootProject.name = 'rpc'\ninclude 'protocol', 'app'\n");
+    // Set before the plugin applies: 0.8.x reads the build folder then.
+    write("build.gradle", "subprojects { layout.buildDirectory.set(layout.projectDirectory.dir('target')) }\n");
+    write(
+        "protocol/build.gradle",
+        &format!("plugins {{\n  id 'java-library'\n  id 'com.google.protobuf' version '{plugin}'\n}}\n"),
+    );
+    write("protocol/src/main/proto/hello.proto", "syntax = \"proto3\";\npackage com.example.rpc;\n");
+    // As `generateProto` writes it; protoc itself is not needed to import the build.
+    let generated = write(
+        "protocol/target/generated/source/proto/main/java/com/example/rpc/Hello.java",
+        "package com.example.rpc;\npublic class Hello {\n  public static String greet() { return \"hi\"; }\n}\n",
+    );
+    write("app/build.gradle", "plugins { id 'java' }\ndependencies { implementation project(':protocol') }\n");
+    let source = "package demo;\nimport com.example.rpc.Hello;\npublic class Main {\n  void run() { Hello.greet(); Hello. }\n}\n";
+    let main = write("app/src/main/java/demo/Main.java", source);
+
+    let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+    java.language_servers.retain(|s| s.name == "jdtls");
+    let server = &mut java.language_servers[0];
+    server.command = jdtls;
+    server.env.insert("GRADLE_USER_HOME".into(), dir.path().join("gradle-user-home").to_string_lossy().into_owned());
+    server.args.extend(["-data".into(), dir.path().join("jdtls-data").to_string_lossy().into_owned()]);
+    let options = server.initialization_options.as_mut().unwrap().as_table_mut().unwrap();
+    let settings = options.get_mut("settings").unwrap().as_table_mut().unwrap();
+    let java_settings = settings.get_mut("java").unwrap().as_table_mut().unwrap();
+    let imports = java_settings.get_mut("import").unwrap().as_table_mut().unwrap();
+    let gradle = imports.get_mut("gradle").unwrap().as_table_mut().unwrap();
+    gradle.insert("home".into(), toml::Value::String(gradle_home));
+    gradle.insert("wrapper".into(), toml::Value::try_from(json!({"enabled": false})).unwrap());
+    if let Ok(home) = std::env::var("OPENIDEA_TEST_GRADLE_JAVA_HOME") {
+        gradle.insert("java".into(), toml::Value::try_from(json!({"home": home})).unwrap());
+    }
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![java]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &main, &LanguageId::new("java"), 1, source);
+    retry("jdtls ready", Duration::from_secs(60), || {
+        let status = last_status(&events, "jdtls");
+        if let Some((ServerStatus::Crashed | ServerStatus::Missing | ServerStatus::Misconfigured, message)) = &status {
+            panic!("jdtls failed: {message:?}");
+        }
+        async move { matches!(status, Some((ServerStatus::Ready | ServerStatus::Busy, _))).then_some(()) }
+    })
+    .await;
+    let greet = Pos::new(3, source.lines().nth(3).unwrap().find("greet").unwrap() as u32);
+    let defs = retry("definition in the generated source", Duration::from_secs(240), || async {
+        mgr.goto(doc, greet, GotoKind::Definition).await.ok().filter(|d| d.iter().any(|d| d.path == generated))
+    })
+    .await;
+    assert_eq!(defs.len(), 1, "{defs:?}");
+    let dot = Pos::new(3, source.lines().nth(3).unwrap().rfind("Hello.").unwrap() as u32 + 6);
+    retry("completion from the generated source", Duration::from_secs(30), || async {
+        let list = mgr.completion(doc, dot, Some(".".into()), Default::default()).await.ok()?;
+        list.items.iter().any(|i| i.label.starts_with("greet")).then_some(())
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires OPENIDEA_TEST_JDTLS and OPENIDEA_TEST_GRADLE_HOME, with JDK 21+ and network access"]
+async fn gradle_protobuf_0_8_generated_sources_resolve() {
+    gradle_protobuf_generated_sources_resolve("0.8.19").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires OPENIDEA_TEST_JDTLS and OPENIDEA_TEST_GRADLE_HOME, with JDK 21+ and network access"]
+async fn gradle_protobuf_0_9_generated_sources_resolve() {
+    gradle_protobuf_generated_sources_resolve("0.9.4").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -363,6 +452,7 @@ async fn intellij_java_formatter_preserves_manual_breaks_and_wraps_long_lines() 
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, source).unwrap();
     let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+    java.language_servers.retain(|s| s.name == "jdtls");
     let server = &mut java.language_servers[0];
     if let Ok(bin) = std::env::var("OPENIDEA_TEST_JDTLS") {
         server.command = bin;
@@ -2151,4 +2241,85 @@ async fn some_sass_indented_end_to_end() {
     .await;
     assert!(errors.iter().any(|d| d.range.start.line >= 5), "{errors:?}");
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
+/// #7733: opening a reactor and its child in independent windows must not
+/// run a second automatic compiler over the existing Maven output directories.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires jdtls on PATH (or OPENIDEA_TEST_JDTLS), a compatible JDK and Maven"]
+async fn jdtls_overlapping_windows_do_not_rebuild_the_same_maven_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap().join("reactor");
+    let child = root.join("core");
+    let source = child.join("src/main/java/demo/Greeter.java");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(root.join("pom.xml"), r#"<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>reactor</artifactId><version>1</version><packaging>pom</packaging><modules><module>core</module></modules><properties><maven.compiler.release>21</maven.compiler.release></properties></project>"#).unwrap();
+    std::fs::write(child.join("pom.xml"), r#"<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>reactor</artifactId><version>1</version></parent><artifactId>core</artifactId></project>"#).unwrap();
+    let text = "package demo;\npublic class Greeter { public int value() { return 1; } }\n";
+    std::fs::write(&source, text).unwrap();
+    let coordinator = Arc::new(ide_lsp::JavaBuildCoordinator::default());
+    let create = |root: &Path, workspace: &str| {
+        let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+        java.language_servers.retain(|s| s.name == "jdtls");
+        let server = &mut java.language_servers[0];
+        if let Ok(bin) = std::env::var("OPENIDEA_TEST_JDTLS") {
+            server.command = bin;
+        }
+        server.args.extend(["-data".into(), dir.path().join(workspace).to_string_lossy().into_owned()]);
+        let (mgr, events) = manager(root, LanguageRegistry::from_configs(vec![java]));
+        mgr.set_java_build_coordinator(coordinator.clone());
+        (mgr, events)
+    };
+    let (parent, _) = create(&root, "parent-data");
+    let (secondary, _) = create(&child, "child-data");
+    let parent_doc = DocId::next();
+    parent.did_open(parent_doc, &source, &LanguageId::new("java"), 1, text);
+    assert_eq!(
+        parent.java_build(&child, false, &Default::default()).await.unwrap(),
+        ide_lsp::jdtls::JavaBuildStatus::Succeeded
+    );
+    let output = child.join("target/classes/demo/Greeter.class");
+    let before = std::fs::metadata(&output).unwrap().modified().unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let child_doc = DocId::next();
+    secondary.did_open(child_doc, &source, &LanguageId::new("java"), 1, text);
+    secondary
+        .wait_jdtls_imported(&source, tokio::time::Instant::now() + Duration::from_secs(120), &Default::default())
+        .await
+        .unwrap();
+    let cp = secondary.java_classpath(&child, false, &Default::default()).await.unwrap();
+    assert!(cp.class_paths.iter().any(|p| p.ends_with("target/classes") || p.ends_with("target\\classes")));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        std::fs::metadata(&output).unwrap().modified().unwrap(),
+        before,
+        "the secondary workspace automatically rebuilt the shared class"
+    );
+    eprintln!("secondary imported the Maven project without rewriting Greeter.class");
+
+    assert_eq!(
+        secondary.java_build(&child, false, &Default::default()).await.unwrap(),
+        ide_lsp::jdtls::JavaBuildStatus::Succeeded
+    );
+    parent.shutdown_all().await;
+    let changed = text.replace("return 1;", "return 2;");
+    let line = text.lines().nth(1).unwrap();
+    secondary.did_change(
+        child_doc,
+        2,
+        &[AppliedChange {
+            range: Range::new(Pos::new(1, 0), Pos::new(1, line.len() as u32)),
+            text: changed.lines().nth(1).unwrap().to_owned(),
+        }],
+        &|| changed.clone(),
+    );
+    std::fs::write(&source, &changed).unwrap();
+    secondary.did_save(child_doc, &changed);
+    let previous = std::fs::read(&output).unwrap();
+    retry("promoted secondary automatically compiles the saved change", Duration::from_secs(60), || async {
+        std::fs::read(&output).ok().filter(|bytes| bytes != &previous).map(|_| ())
+    })
+    .await;
+    secondary.shutdown_all().await;
 }

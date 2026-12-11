@@ -6,6 +6,7 @@
  * it, or centred in the window. 500×200, resizable.
  */
 import { useEffect, useState } from "react";
+import { TextField } from "@/editor/TextField";
 import { Button, IconButton, Popup, Spinner, T } from "@/ui";
 import { resolveMonoFont } from "@/platform/fonts";
 import { useTx, tx } from "@/platform/i18n";
@@ -129,20 +130,23 @@ function SubmitReview(props: { number: number; draftKey: string; anchor: Element
           <IconButton icon="close" size="small" title="Close" onClick={onClose} />
         </div>
       </div>
-      <textarea
-        data-autofocus
+      <TextField
+        autoFocus
+        path="openidea://github-review-comment"
         className={styles.submitEditor}
         placeholder={t("Review comment")}
-        aria-label={t("Review comment")}
+        ariaLabel={t("Review comment")}
+        spellCheck
+        readOnly={busy}
         style={{
           fontFamily: family,
           fontSize: size,
           lineHeight: editor?.lineHeight ? `${editor.lineHeight}px` : undefined,
         }}
         value={text}
-        onChange={(e) => {
+        onChange={(value) => {
           setError(null);
-          setReviewText(draftKey, e.target.value);
+          setReviewText(draftKey, value);
         }}
       />
       {error && (

@@ -64,6 +64,9 @@ test("changes left out of a commit stay unchecked (#1539)", async ({ workbench: 
     "true",
   );
 
+  // IDEA's CommitStatusPanel: the count of what is included, beside the message toolbar (#7433).
+  await expect(panel.getByRole("status", { name: "Included changes" })).toHaveAttribute("title", "5 modified");
+
   await panel.getByRole("textbox", { name: "Commit message" }).fill("Commit 5 of 20");
   await panel.getByRole("button", { name: "Commit", exact: true }).click();
   await expect(page.getByText(/5 files committed: Commit 5 of 20/)).toBeVisible();

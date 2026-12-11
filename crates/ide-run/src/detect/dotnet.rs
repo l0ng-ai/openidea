@@ -2,7 +2,7 @@
 
 use crate::{
     RunConfig,
-    dotnet::{is_project_file, parse_project, profiles, solution_projects},
+    dotnet::{is_project_file, parse_project_file, profiles, solution_projects},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -68,7 +68,7 @@ pub(crate) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
     let root = dunce::canonicalize(root).unwrap_or_else(|_| root.into());
     let projects: BTreeSet<_> = projects.into_iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
     for path in projects {
-        let Some(project) = fs::read_to_string(&path).ok().and_then(|s| parse_project(&s)) else { continue };
+        let Some(project) = parse_project_file(&path, &root) else { continue };
         let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let profiles = profiles(&path);
@@ -111,7 +111,7 @@ fn detected(project: &str, name: &str, profile: &str, params: BTreeMap<String, S
     );
     config.args = command_args(&params, test);
     config.is_test = test;
-    config.debug_adapter = (!test).then(|| "netcoredbg".into());
+    config.debug_adapter = Some("netcoredbg".into());
     config.extras.params = params;
     if !test {
         config.extras.before_launch.push(crate::BeforeLaunchTask { kind: "dotnetBuild".into(), ..Default::default() });

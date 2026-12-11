@@ -131,7 +131,7 @@ fn kinds(status: &[FileStatus]) -> Vec<(String, ChangeKind)> {
 /// Get from Version Control › Subversion, its progress lines dropped.
 async fn checkout(host: &Host, url: String, dest: PathBuf) -> ide_core::IdeResult<()> {
     let channel = ide_host::ops::Channel::new(|_: String| {});
-    svn::svn_checkout(host, "main", ide_core::RequestId::next(), url, dest, channel, None, None, None).await
+    svn::svn_checkout(host, "main", ide_core::RequestId::next(), url, dest, channel, None, None, None, None).await
 }
 
 fn commit_options(paths: &[PathBuf]) -> CommitOptions {
@@ -950,6 +950,7 @@ async fn a_checkout_reports_progress_and_can_be_cancelled() {
         None,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -989,9 +990,9 @@ async fn a_checkout_reports_progress_and_can_be_cancelled() {
         let channel = ide_host::ops::Channel::new(|_: String| {});
         let url = format!("svn://127.0.0.1:{port}/trunk");
         let dest = fx.base.join("stuck");
-        tokio::spawn(
-            async move { svn::svn_checkout(&host, "main", request, url, dest, channel, None, None, None).await },
-        )
+        tokio::spawn(async move {
+            svn::svn_checkout(&host, "main", request, url, dest, channel, None, None, None, None).await
+        })
     };
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let started = std::time::Instant::now();
@@ -1306,7 +1307,7 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     assert!(incoming[0].time_ms > 0.0);
 
     // 2. svn_working_copy_info returns info for all SVN roots in the project.
-    let infos = svn::svn_working_copy_info(&host, "main", None).await.unwrap();
+    let infos = svn::svn_working_copy_info(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
     assert_eq!(infos.len(), 1);
     assert_eq!(infos[0].url, trunk_url);
     assert_eq!(infos[0].repository_root, fx.url);
@@ -1347,7 +1348,10 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     .await
     .unwrap();
     assert!(reached.is_some());
-    assert_eq!(svn::svn_working_copy_info(&host, "main", None).await.unwrap()[0].url, feat_url);
+    assert_eq!(
+        svn::svn_working_copy_info(&host, "main", ide_core::RequestId::next(), None).await.unwrap()[0].url,
+        feat_url
+    );
 
     std::fs::write(wc1.join("branch.txt"), "branch\n").unwrap();
     fx.svn(&wc1, &["add", "-q", "branch.txt"]);
@@ -1390,7 +1394,7 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     )
     .await
     .unwrap();
-    let all_infos = svn::svn_working_copy_info(&host, "main", None).await.unwrap();
+    let all_infos = svn::svn_working_copy_info(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
     assert!(
         all_infos.iter().any(|i| i.root == sub_dir.display().to_string() && i.is_switched),
         "expected switched descendant in wc info: {all_infos:?}"
@@ -1402,7 +1406,7 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     untrusted_host.open_project("restricted", &untrusted_wc).unwrap();
     for err in [
         svn::svn_incoming(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
-        svn::svn_working_copy_info(&untrusted_host, "restricted", None).await.unwrap_err(),
+        svn::svn_working_copy_info(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
         svn::svn_branch_layout(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
         svn::svn_compare_with_url(&untrusted_host, "restricted", ide_core::RequestId::next(), None, trunk_url, None)
             .await
@@ -1416,6 +1420,29 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
             None,
             None,
             None,
+        )
+        .await
+        .unwrap_err(),
+        // The Subversion tool window's commands (review of #8212, M11).
+        svn::svn_incoming_revisions(&untrusted_host, "restricted", ide_core::RequestId::next(), true)
+            .await
+            .unwrap_err(),
+        svn::svn_revisions_between(
+            &untrusted_host,
+            "restricted",
+            ide_core::RequestId::next(),
+            untrusted_wc.clone(),
+            1,
+            2,
+        )
+        .await
+        .unwrap_err(),
+        svn::svn_upgrade(
+            &untrusted_host,
+            "restricted",
+            ide_core::RequestId::next(),
+            untrusted_wc.clone(),
+            "1.8".into(),
         )
         .await
         .unwrap_err(),
@@ -1494,6 +1521,7 @@ async fn remote_browser_export_checkout_options_and_restricted_mode() {
         Some("2".into()),
         Some(svn::SvnDepth::Files),
         Some(true),
+        None,
     )
     .await
     .unwrap();
@@ -1616,6 +1644,45 @@ async fn update_output_of_two_working_copies() {
     }
 }
 
+/// Get from VCS › Subversion › SVN Checkout Options (issue #7433): checking out into a folder
+/// that already has a file of the working copy leaves a tree conflict without `--force`; with
+/// it, as IntelliJ's checkout passes, the file stays as a local change. The flow asks for the
+/// repository root first.
+#[tokio::test]
+async fn checkout_into_a_folder_with_files_needs_force() {
+    let Some(fx) = fixture() else { return };
+    let seed = fx.checkout("seed");
+    std::fs::write(seed.join("a.txt"), "one\n").unwrap();
+    fx.svn(&seed, &["add", "-q", "a.txt"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "seed"]);
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    let trunk = format!("{}/trunk", fx.url);
+
+    let root = svn::svn_url_repository_root(&host, "main", ide_core::RequestId::next(), trunk.clone()).await.unwrap();
+    assert_eq!(root, fx.url);
+
+    let dest = fx.base.join("existing");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(dest.join("a.txt"), "local\n").unwrap();
+    std::fs::write(dest.join("notes.txt"), "mine\n").unwrap();
+    let run = |force: Option<bool>| {
+        let channel = ide_host::ops::Channel::new(|_: String| {});
+        let (url, dest) = (trunk.clone(), dest.clone());
+        svn::svn_checkout(&host, "main", ide_core::RequestId::next(), url, dest, channel, None, None, None, force)
+    };
+    run(None).await.unwrap();
+    let status = fx.svn(&dest, &["status"]);
+    assert!(status.lines().any(|l| l.contains('C') && l.ends_with("a.txt")), "a tree conflict: {status}");
+    std::fs::remove_dir_all(dest.join(".svn")).unwrap();
+    run(Some(true)).await.unwrap();
+    assert!(dest.join(".svn").exists());
+    assert_eq!(std::fs::read_to_string(dest.join("a.txt")).unwrap(), "local\n");
+    assert_eq!(std::fs::read_to_string(dest.join("notes.txt")).unwrap(), "mine\n");
+    let status = fx.svn(&dest, &["status"]);
+    assert!(status.lines().any(|l| l.starts_with('M') && l.ends_with("a.txt")), "{status}");
+    assert!(status.lines().any(|l| l.starts_with('?') && l.ends_with("notes.txt")), "{status}");
+}
+
 /// Update Info (issue #7433): an update's report keeps what svn did to each file, as IntelliJ's
 /// Update Info tree groups it (updated, created, deleted, merged, merged with conflicts), and the
 /// revisions before and after.
@@ -1690,7 +1757,7 @@ async fn incoming_revisions_of_two_working_copies() {
     host.trust.decide(&project_root, true, false).unwrap();
     let project = host.open_project("main", &project_root).unwrap();
     until("both working copies", || project.backends().len() == 2).await;
-    let incoming = || svn::svn_incoming_revisions(&host, "main", ide_core::RequestId::next());
+    let incoming = || svn::svn_incoming_revisions(&host, "main", ide_core::RequestId::next(), false);
     let found = incoming().await.unwrap();
     assert!(found.errors.is_empty(), "{:?}", found.errors);
     for name in ["boot", "antd"] {
@@ -1711,4 +1778,142 @@ async fn incoming_revisions_of_two_working_copies() {
     let roots: Vec<_> = after.revisions.iter().map(|r| (r.root.clone(), r.revision)).collect();
     let antd = project_root.join("antd").display().to_string();
     assert_eq!(roots, [(antd.clone(), 4), (antd, 3)]);
+}
+
+/// Review of #8212, H5: Incoming reads under the project's requests, so taking the project's
+/// trust back stops an svn still waiting on the server.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_mode_stops_an_incoming_read() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let real = which("svn").unwrap();
+    let started = fx.base.join("started");
+    // `svn status -u` (Incoming's server read) hangs; everything else is the real svn.
+    let svn = script(
+        &fx.base,
+        "slow-svn",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *status*-u*) touch '{}'; exec sleep 60;; esac\nexec '{}' \"$@\"\n",
+            started.display(),
+            real.display()
+        ),
+    );
+    std::fs::create_dir(root.join(".openidea")).unwrap();
+    std::fs::write(
+        root.join(".openidea/settings.toml"),
+        format!("[vcs.svn]\nexecutable = {:?}\n", svn.to_string_lossy()),
+    )
+    .unwrap();
+    let (host, _project) = open(&fx.base, &root).await;
+    let host = Arc::new(host);
+    let read = tokio::spawn({
+        let host = host.clone();
+        async move { svn::svn_incoming_revisions(&host, "main", ide_core::RequestId::next(), true).await }
+    });
+    until("svn status -u", || started.exists()).await;
+    let at = std::time::Instant::now();
+    host.set_project_trust(&root, false, false).await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(20), read).await.expect("the read stopped").unwrap();
+    assert!(at.elapsed() < Duration::from_secs(20));
+    assert!(result.is_err(), "{result:?}");
+}
+
+/// Review of #8212, H1: a project inside a larger checkout cannot change the checkout's format.
+#[tokio::test]
+async fn a_project_inside_a_checkout_cannot_change_its_format() {
+    let Some(fx) = fixture() else { return };
+    let outer = fx.checkout("outer");
+    std::fs::create_dir(outer.join("sub")).unwrap();
+    std::fs::write(outer.join("sub/x.txt"), "x\n").unwrap();
+    fx.svn(&outer, &["add", "-q", "sub"]);
+    fx.svn(&outer, &["commit", "-q", "-m", "add a folder"]);
+    let sub = outer.join("sub");
+    let (host, _project) = open(&fx.base, &sub).await;
+    let infos =
+        svn::svn_working_copy_info(&host, "main", ide_core::RequestId::next(), Some(sub.clone())).await.unwrap();
+    let newest = infos[0].formats.last().cloned().expect("the formats this svn writes");
+    // `.svn/wc.db`'s SQLite user version: the format (no `svn info --show-item wc-format` before 1.10).
+    let format = || std::fs::read(outer.join(".svn/wc.db")).unwrap()[60..64].to_vec();
+    let before = format();
+    let err = svn::svn_upgrade(&host, "main", ide_core::RequestId::next(), sub, newest).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput, "{err:?}");
+    assert_eq!(format(), before);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkout_continues_in_background_after_closing_dialog_and_project_window() {
+    let Some(fx) = fixture() else { return };
+    let events = Arc::new(parking_lot::Mutex::new(Vec::<ide_core::IdeEvent>::new()));
+    let sink_events = events.clone();
+    let sink: ide_core::SharedSink = Arc::new(move |e: ide_core::IdeEvent| sink_events.lock().push(e));
+    let mut cfg = common::host_config(&fx.base);
+    cfg.sink_for = Box::new(move |_| sink.clone());
+    let host = Arc::new(ide_host::Host::new(cfg).with_subversion(false));
+    let root = fx.checkout("open");
+    let real = which("svn").unwrap();
+    let started = fx.base.join("checkout-started");
+    let release = fx.base.join("checkout-release");
+    let svn = script(
+        &fx.base,
+        "gated-checkout-svn",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *checkout*) touch '{}'; while [ ! -f '{}' ]; do sleep 0.02; done;; esac\nexec '{}' \"$@\"\n",
+            started.display(),
+            release.display(),
+            real.display()
+        ),
+    );
+    std::fs::create_dir(root.join(".openidea")).unwrap();
+    std::fs::write(
+        root.join(".openidea/settings.toml"),
+        format!("[vcs.svn]\nexecutable = {:?}\n", svn.to_string_lossy()),
+    )
+    .unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    host.open_project("main", &root).unwrap();
+
+    let co_dir = fx.base.join("bg-co");
+    let request = ide_core::RequestId::next();
+    let checkout = tokio::spawn({
+        let host = host.clone();
+        let url = format!("{}/trunk", fx.url);
+        let dest = co_dir.clone();
+        async move {
+            svn::svn_checkout(
+                &host,
+                "main",
+                request,
+                url,
+                dest,
+                ide_host::ops::Channel::new(|_: String| {}),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+        }
+    });
+
+    until("svn checkout started", || started.exists()).await;
+    until("active checkout task", || !host.active_tasks().is_empty()).await;
+    assert_eq!(host.active_tasks()[0].title, "Checking out");
+    ide_host::ops::vcs::commands::vcs_clone_background(&host, request);
+    checkout.await.unwrap().unwrap();
+    host.close_project("main");
+    std::fs::write(&release, "").unwrap();
+
+    until("background clone finished", || {
+        events.lock().iter().any(|e| {
+            matches!(
+                e,
+                ide_core::IdeEvent::CloneFinished { request: r, cancelled: false, error: None, .. } if *r == request
+            )
+        })
+    })
+    .await;
+    assert!(co_dir.join(".svn").exists());
+    assert!(host.active_tasks().is_empty());
 }

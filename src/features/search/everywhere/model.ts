@@ -3,7 +3,7 @@
  * and the flat row list (section headers + "more" rows) the dialog renders.
  */
 import type { Action } from "@/platform/actions";
-import type { FileMatch, LineMatch, SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
+import type { FileMatch, LineMatch, SymbolMatch, TypeFlavor, WorkspaceSymbol } from "@/platform/ipc";
 import { searchCategories, type SearchCategoryId, type SettingsSearchEntry } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
@@ -107,6 +107,8 @@ export interface SymbolItem {
   name: string;
   display: string;
   symbolKind: string;
+  /** Kotlin `object`, `annotation class` or `abstract class` (the kind is `class`). */
+  symbolFlavor?: TypeFlavor | null;
   container: string | null;
   path: string;
   rel: string;
@@ -256,6 +258,7 @@ export function symbolItem(m: SymbolMatch): SymbolItem {
     name: m.name,
     display: symbolDisplayName(m.name, m.kind),
     symbolKind: m.kind,
+    symbolFlavor: m.flavor,
     container: m.container,
     path: m.path,
     rel: m.relPath,
@@ -505,15 +508,44 @@ const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "endpoints",
  */
 export const TEXT_WEIGHT = 350;
 
+/**
+ * A Files, Classes or Symbols query without IDEA's `*` wildcard, when it has one and a name is
+ * left to search for. Those searches match a subsequence already, so `*` needs no character of its
+ * own; the query as typed is searched first, so a name that really contains `*` is still found.
+ */
+export function withoutWildcards(query: string, root?: string | null): string | null {
+  if (!query.includes("*")) return null;
+  const q = query.replaceAll("*", "");
+  // What the index would search for (`normalize_file_query`): an empty query lists recent files instead.
+  let rest = q.replace(/\s+/g, "").replace(/(:\d+)+$/, "");
+  // A drive-letter root compares like Windows, where case does not matter.
+  const base = root?.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (base && rest.toLowerCase().startsWith(base.toLowerCase())) rest = rest.slice(base.length);
+  return rest.replace(/^(\.?\/)+/, "") ? q : null;
+}
+
 /** Comparable match degree of an item's name against the query (IDEA's `MatchingDegree`). */
 export function itemWeight(item: SeItem, query: string): number {
-  const name = (text: string) => matchText(text, query)?.score;
   switch (item.kind) {
-    case "file":
-      return name(item.name) ?? (name(item.rel) ?? 0) - 200;
-    case "symbol":
+    case "file": {
+      // As file search does: the query as typed, else without its `*` wildcards.
+      const weigh = (q: string) => {
+        const byName = matchText(item.name, q)?.score;
+        if (byName !== undefined) return byName;
+        const byPath = matchText(item.rel, q)?.score;
+        return byPath === undefined ? undefined : byPath - 200;
+      };
+      const bare = withoutWildcards(query);
+      return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? -200;
+    }
+    case "symbol": {
       if (item.score !== undefined) return item.score;
-      return name(item.name) ?? (item.container ? name(`${item.container}.${item.name}`) : undefined) ?? 0;
+      const weigh = (q: string) =>
+        matchText(item.name, q)?.score ??
+        (item.container ? matchText(`${item.container}.${item.name}`, q)?.score : undefined);
+      const bare = withoutWildcards(query);
+      return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? 0;
+    }
     case "action":
     case "setting":
       return item.score;

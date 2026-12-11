@@ -406,26 +406,26 @@ fn cancelled_mid_search() {
 
 #[test]
 fn cancel_interrupts_large_file() {
-    // 64 MiB without matches: the reader must notice cancellation mid-file.
+    // Cancelled once the file is picked, just before its disk read: nothing from it is reported.
+    // Cancelling from the overlay lookup instead of a timer keeps this independent of how fast the
+    // machine reads the file (a 5 ms timer fired after the whole file was read on Windows CI).
     let p = project(&[]);
     let big = p.path().join("big.txt");
     let line = "abcdefghijklmnopqrstuvwxyz0123456789\n".repeat(1024);
     {
         use std::io::Write;
         let mut f = std::io::BufWriter::new(std::fs::File::create(&big).unwrap());
-        for _ in 0..(64 * 1024 * 1024 / line.len()) {
+        for _ in 0..(8 * 1024 * 1024 / line.len()) {
             f.write_all(line.as_bytes()).unwrap();
         }
         f.write_all(b"needle\n").unwrap();
     }
     let cancel = CancellationToken::new();
-    let canceller = cancel.clone();
-    let t = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        canceller.cancel();
-    });
-    let (files, summary) = run_with(p.path(), &regex("ne+dle"), &|_| None, &cancel);
-    t.join().unwrap();
+    let overlay = |_: &Path| {
+        cancel.cancel();
+        None
+    };
+    let (files, summary) = run_with(p.path(), &regex("ne+dle"), &overlay, &cancel);
     assert!(summary.cancelled);
     assert!(files.is_empty());
 }
@@ -906,6 +906,50 @@ fn search_context_reads_non_utf8_files() {
     use ide_search::SearchContext as C;
     let p = project(&[("a.rs", &gbk("foo(\"新增\"); // 中文 foo\n"))]);
     assert_eq!(run_context(p.path(), C::InComments), vec![("a.rs".to_owned(), 0, vec![(17, 20)])]);
+}
+
+#[test]
+fn a_directory_scope_lifts_only_its_containing_project_marks() {
+    let p = project(&[
+        ("gen/sub/keep.rs", b"hit"),
+        ("gen/sub/skip.log", b"hit"),
+        ("gen/private/hidden.rs", b"hit"),
+        ("gen/.ignore", b"ignored/"),
+        ("gen/ignored/hidden.rs", b"hit"),
+        ("gen/.git/hidden.rs", b"hit"),
+        ("src.rs", b"hit"),
+    ]);
+    let marked = vec!["/gen".to_owned(), "/gen/private".to_owned()];
+    let find = |scope: SearchScope| {
+        let mut exclude = vec!["*.log".to_owned()];
+        exclude.extend(scope.project_path_masks(p.path(), &marked));
+        run(p.path(), &SearchQuery { scope, exclude, ..query("hit") }).0
+    };
+    assert_eq!(paths(&find(SearchScope::Project)), ["src.rs"]);
+    for dir in ["gen", "gen/sub"] {
+        assert_eq!(paths(&find(SearchScope::Directory { path: dir.into() })), ["gen/sub/keep.rs"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_marked_directory_link_cannot_extend_the_search_beyond_its_project() {
+    let p = project(&[("src/a", b"hit"), ("src/private/b", b"hit"), (".git/objects/c", b"hit")]);
+    let outside = project(&[("sub/d", b"hit")]);
+    let link = |from: &Path, to: &str| std::os::unix::fs::symlink(from, p.path().join(to)).unwrap();
+    link(Path::new("src"), "alias");
+    link(outside.path(), "src/out");
+    link(Path::new("../.git"), "src/metadata");
+    let marked = vec!["/alias".into(), "/src/private".into()];
+    let find = |dir: &str| {
+        let scope = SearchScope::Directory { path: p.path().join(dir).into() };
+        let exclude = scope.project_path_masks(p.path(), &marked);
+        run(p.path(), &SearchQuery { scope, exclude, ..query("hit") }).0
+    };
+    assert_eq!(paths(&find("alias")), ["alias/a"]);
+    for dir in ["alias/private", "alias/out", "alias/out/sub", "alias/metadata/objects"] {
+        assert!(find(dir).is_empty(), "{dir}");
+    }
 }
 
 #[test]

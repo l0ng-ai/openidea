@@ -80,6 +80,7 @@ async fn excluded_checkout_does_not_shadow_the_projects_own_build() {
     let set =
         |key: &str, value: &str| ops::project::set_settings(&host, WINDOW, SettingsScope::Project, key, value).unwrap();
     set("projectStructure.excluded", r#"[".worktrees"]"#);
+    set("languageServers.java-analyzer.enabled", "false");
     set("languages.java.jdtlsShared", "true");
     let repo = base.join("m2").to_string_lossy().replace('\\', "/");
     set("languages.java.maven.localRepository", &serde_json::to_string(&repo).unwrap());

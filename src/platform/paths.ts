@@ -34,6 +34,11 @@ export function nativePath(p: string): string {
 const SHARE = /^[\\/]{2}/;
 const SHARE_NAME = /^[\\/]{2}(?:\?[\\/]UNC[\\/])?([^\\/]+)[\\/]([^\\/]+)/i;
 
+/** Recognizes POSIX roots, Windows drive roots and UNC paths on any host. */
+export function isAbsolutePath(path: string): boolean {
+  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || SHARE.test(path);
+}
+
 /**
  * `server/share` of a path on a network share, in lower case; null for any other path. The
  * host hands out a share's paths as `//?/UNC/server/share/…`, the dialogs as `//server/share/…`.

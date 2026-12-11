@@ -4,7 +4,7 @@
  */
 import { Badge, Spinner, tooltipAttrs } from "@/ui";
 import { useTx } from "@/platform/i18n";
-import { isBusy, isInterrupted, isWaitingForNetwork, taskStatusLabel } from "./model";
+import { isBusy, isWaitingForNetwork, taskAttentionTone, taskStatusLabel } from "./model";
 import { useAgents } from "./store";
 
 export function TaskStatusMark({ task }: { task: string }) {
@@ -14,17 +14,9 @@ export function TaskStatusMark({ task }: { task: string }) {
   if (!current) return null;
   const { status } = current;
   const waitingNetwork = isWaitingForNetwork(current);
-  const interrupted = isInterrupted(current);
   // Waiting for you (or waiting for network / interrupted) is a dot, not a spinner.
   const busy = isBusy(status) && status !== "needsInput" && !waitingNetwork;
-  const tone =
-    status === "failed" || status === "limited"
-      ? "danger"
-      : status === "needsInput" || waitingNetwork || interrupted
-        ? "warning"
-        : status === "ready" && unread
-          ? "success"
-          : null;
+  const tone = taskAttentionTone(current, unread);
   if (!busy && !tone) return null;
   const label = tx(taskStatusLabel(current));
   return (

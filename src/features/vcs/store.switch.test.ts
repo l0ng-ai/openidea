@@ -8,11 +8,13 @@ import { getFileDecoration } from "@/workbench/contributions";
 import {
   applyStatus,
   discoverRoots,
+  freezeLocalChanges,
   installVcsStore,
   onConflictsChanged,
   onConflictsCleared,
   refreshNow,
   refreshPathsNow,
+  scheduleRefresh,
   selectRepo,
   useVcs,
   useVcsKind,
@@ -98,6 +100,26 @@ it("updates the notification as conflicts are resolved and reopened", () => {
 
   expect(appeared.mock.calls).toEqual([[[conflicted, sibling]], [[conflicted]], [[conflicted, sibling]]]);
   expect(cleared).toHaveBeenCalledOnce();
+});
+
+it("keeps listing the local changes while an update shelves them, then refreshes once", async () => {
+  useProject.setState({ project: git });
+  await refreshNow();
+  expect(useVcs.getState().status).toHaveLength(2);
+  const thaw = freezeLocalChanges();
+  // The update shelves the changes: git now reports none, and the watcher asks for a refresh.
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([]));
+  const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+  scheduleRefresh(0);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+  expect(useVcs.getState().status).toHaveLength(2);
+  // Restored; the held refresh runs when the update ends.
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([modified]));
+  thaw();
+  thaw();
+  await vi.waitFor(() => expect(useVcs.getState().status).toEqual([modified]));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
 });
 
 it("tells each root's version control system and keys the selected one", async () => {
@@ -257,6 +279,22 @@ describe("VCS status ownership", () => {
       if (useVcs.getState().loading) await refreshed.promise;
       offRefresh();
     }
+  });
+
+  it("checks refs on a metadata refresh, including one queued behind file changes", async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+    const { refsVersion } = useVcs.getState();
+    // An empty path batch falls back to reading the whole worktree's status.
+    await refreshPathsNow([]);
+    expect(useVcs.getState().refsVersion).toBe(refsVersion);
+    const reply = deferred<Ok<FileStatus[]>>();
+    vi.spyOn(commands, "vcsStatusPaths").mockReturnValueOnce(reply.promise);
+    const changed = refreshPathsNow([modified.path]);
+    const metadata = refreshNow();
+    reply.resolve(ok([modified]));
+    await Promise.all([changed, metadata]);
+    expect(useVcs.getState().refsVersion).toBe(refsVersion + 1);
   });
 
   it("drains a queued refresh for the new project without retrying the old incremental refresh", async () => {

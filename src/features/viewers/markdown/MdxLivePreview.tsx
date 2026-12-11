@@ -299,6 +299,15 @@ export function MdxLivePreview({
       lastFramePointerDownAtRef.current = 0;
     };
 
+    /** Whether the frame has the focus and the user just pressed a key or clicked in it. */
+    const frameHasUserInput = () => {
+      const frame = frameRef.current;
+      if (!frame) return false;
+      const host = frame.ownerDocument;
+      const activation = host.defaultView?.navigator.userActivation;
+      return host.activeElement === frame && host.hasFocus() && (!activation || activation.isActive);
+    };
+
     const handlePortMessage = (activePort: MessagePort, e: MessageEvent) => {
       if (portRef.current !== activePort) return;
       const d = e.data as {
@@ -341,7 +350,7 @@ export function MdxLivePreview({
         if (dialogOpenRef.current || usedClickIdsRef.current.has(d.clickId)) return;
         const hasFramePointer =
           pointerInFrameRef.current || Date.now() - lastFramePointerDownAtRef.current <= FRAME_GESTURE_WINDOW_MS;
-        if (!hasFramePointer) return;
+        if (!hasFramePointer || !frameHasUserInput()) return;
         usedClickIdsRef.current.add(d.clickId);
         lastFramePointerDownAtRef.current = 0;
 
@@ -389,7 +398,9 @@ export function MdxLivePreview({
           () => postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null }, activePort),
         );
       } else if (d.op === "keydown" && typeof d.key === "string" && typeof d.code === "string") {
-        if (frameRef.current) {
+        // The guest runs the document's own code, which can post a key at any time: it counts
+        // only while the user is typing in the frame.
+        if (frameRef.current && frameHasUserInput()) {
           dispatchForwardedKey(
             frameRef.current,
             {

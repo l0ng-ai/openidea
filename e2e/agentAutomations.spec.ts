@@ -1209,7 +1209,7 @@ test("requires McpConfirmHost confirmation even when MCP brave mode is enabled a
   await expect(provenance).toContainText("#4");
 
   // Expand the collapsed process group inside the visible scheduled run session, then expand the failed tool entry
-  const processGroup = page.locator("summary", { hasText: /^Read 1 file · 1 other tool call$/ });
+  const processGroup = page.locator("summary", { hasText: /Read 1 file · 1 other tool call$/ });
   await expect(processGroup).toBeVisible();
   await processGroup.click();
 

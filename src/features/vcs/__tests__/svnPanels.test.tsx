@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SvnBranchCompareEntry, SvnBranchLayout, SvnWorkingCopyInfo } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
-  svnIncoming: vi.fn(),
   svnWorkingCopyInfo: vi.fn(),
   svnBranchLayout: vi.fn(),
   svnCompareWithUrl: vi.fn(),
@@ -32,7 +31,6 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
     commands: {
       ...real.commands,
-      svnIncoming: (...args: unknown[]) => mocks.svnIncoming(...args),
       svnWorkingCopyInfo: (...args: unknown[]) => mocks.svnWorkingCopyInfo(...args),
       svnBranchLayout: (...args: unknown[]) => mocks.svnBranchLayout(...args),
       svnCompareWithUrl: (...args: unknown[]) => mocks.svnCompareWithUrl(...args),
@@ -79,12 +77,8 @@ vi.mock("../store", async (importOriginal) => {
 
 import { gitTabs } from "../gitTabs";
 import { useVcs } from "../store";
-import {
-  SvnCompareWithBranchDialog,
-  SvnConfigureBranchesDialog,
-  SvnSwitchUrlDialog,
-  SvnWorkingCopiesPanel,
-} from "../svnPanels";
+import { SvnCompareWithBranchDialog, SvnConfigureBranchesDialog, SvnSwitchUrlDialog } from "../svnPanels";
+import { SvnWorkingCopiesPanel } from "../svnWorkingCopies";
 
 const WC_ROOT = "/work/svn-app";
 const REPO_ROOT = "https://svn.example.com/repos/app";

@@ -5,9 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SbtBuild {
     /// Folder of `build.sbt`, relative to the project root (`""` for the root itself).
@@ -18,6 +18,12 @@ pub struct SbtBuild {
     pub version: Option<String>,
     /// The root project first, then the declared projects in source order.
     pub projects: Vec<SbtProject>,
+    /// When sbt last evaluated this build (Unix ms); `None` before the first Reload.
+    #[serde(default)]
+    pub synced_at: Option<f64>,
+    /// A build file changed since that evaluation.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -29,6 +35,9 @@ pub struct SbtProject {
     pub dir: String,
     /// The build's root project: its tasks run unscoped (and aggregate when sbt does).
     pub root: bool,
+    /// The external libraries of the last sbt sync; empty until one ran with dependencies.
+    #[serde(default)]
+    pub dependencies: Vec<SbtDependency>,
 }
 
 /// The sbt builds under `root` (outermost `build.sbt` folders).
@@ -44,9 +53,31 @@ pub fn load(root: &Path) -> Vec<SbtBuild> {
                 command: launcher(&dir),
                 version: build_version(&dir),
                 projects: projects(&text, &name),
+                synced_at: None,
+                stale: false,
             })
         })
         .collect()
+}
+
+/// The files sbt reads to define `build` (`dir` absolute): what makes its last evaluation stale.
+pub(crate) fn build_files(dir: &Path) -> Vec<PathBuf> {
+    let listed = |d: &Path, keep: fn(&str) -> bool| -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(keep))
+            .collect();
+        files.sort();
+        files
+    };
+    let mut out = listed(dir, |n| n.ends_with(".sbt"));
+    out.extend(listed(&dir.join("project"), |n| {
+        (n.ends_with(".sbt") || n.ends_with(".scala") || n == "build.properties") && n != "metals.sbt"
+    }));
+    out
 }
 
 fn launcher(dir: &Path) -> String {
@@ -219,7 +250,7 @@ pub fn projects(text: &str, name: &str) -> Vec<SbtProject> {
         }
         let Some(dir) = project_of(id, rhs, &text[masked.len() - rhs.len()..]) else { continue };
         if !out.iter().any(|p| p.id == id) {
-            out.push(SbtProject { id: id.to_owned(), root: dir.is_empty(), dir });
+            out.push(SbtProject { id: id.to_owned(), root: dir.is_empty(), dir, dependencies: Vec::new() });
         }
     }
     match out.iter().position(|p| p.root) {
@@ -227,7 +258,165 @@ pub fn projects(text: &str, name: &str) -> Vec<SbtProject> {
             let root = out.remove(i);
             out.insert(0, root);
         }
-        None => out.insert(0, SbtProject { id: name.to_owned(), dir: String::new(), root: true }),
+        None => {
+            out.insert(0, SbtProject { id: name.to_owned(), dir: String::new(), root: true, dependencies: Vec::new() })
+        }
+    }
+    out
+}
+
+/// The report plugin's source, compiled into the build's definition for an import only.
+const REPORT_PLUGIN: &str = include_str!("sbt-report.scala");
+
+/// Writes the report plugin into `dir` (a temporary folder outside the build) and returns the
+/// `.sbt` file to pass with `--addPluginSbtFile`: it adds the plugin source to the build's
+/// `project/` sources, so the plugin needs no published artifact.
+pub(crate) fn write_report_plugin(dir: &Path) -> std::io::Result<PathBuf> {
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src)?;
+    std::fs::write(src.join("OpenideaReport.scala"), REPORT_PLUGIN)?;
+    let literal = src.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let sbt = dir.join("openidea.sbt");
+    std::fs::write(&sbt, format!("Compile / unmanagedSourceDirectories += file(\"{literal}\")\n"))?;
+    Ok(sbt)
+}
+
+/// Prefix of the line the plugin prints per evaluated project.
+const REPORT_MARKER: &str = "@openidea-model\t";
+
+/// Prefix of the line the plugin prints per project's resolved dependencies.
+const DEPS_MARKER: &str = "@openidea-deps\t";
+
+/// A project as sbt evaluated it (the import's plugin file).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedSbtProject {
+    /// The project id sbt gave it.
+    pub id: String,
+    /// Its `organization`; sbt defaults it to the project id, which is what a `dependsOn`
+    /// sibling reports as the dependency's group.
+    #[serde(default)]
+    pub org: String,
+    /// Its `version`, as a `dependsOn` sibling reports it.
+    #[serde(default)]
+    pub version: String,
+    /// Absolute, the project's base directory.
+    pub base: String,
+    /// Absolute `Compile / unmanagedSourceDirectories`.
+    #[serde(default)]
+    pub main_src: Vec<String>,
+    /// Absolute `Test / unmanagedSourceDirectories`.
+    #[serde(default)]
+    pub test_src: Vec<String>,
+    /// Absolute `Compile / unmanagedResourceDirectories`.
+    #[serde(default)]
+    pub main_res: Vec<String>,
+    /// Absolute `Test / unmanagedResourceDirectories`.
+    #[serde(default)]
+    pub test_res: Vec<String>,
+    /// Absolute build output folder.
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+/// A build's sync cache is local to it, like Gradle's: nested builds cannot collide.
+pub fn cache_dir(cache: &Path, build_dir: &str) -> PathBuf {
+    let dir = cache.join("sbt");
+    if build_dir.is_empty() {
+        return dir;
+    }
+    let hash = build_dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    dir.join(format!("{hash:016x}"))
+}
+
+/// The projects printed by the plugin file; malformed lines are skipped.
+pub fn parse_reported_projects(output: &str) -> Vec<ReportedSbtProject> {
+    output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(REPORT_MARKER)?).ok()).collect()
+}
+
+/// A module of a project's compile or test classpath, as sbt resolved it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SbtDependency {
+    /// The Maven group / Ivy organisation.
+    pub group: String,
+    /// The artifact name, with the Scala version suffix when cross-versioned (`core_2.13`).
+    pub name: String,
+    /// The resolved version.
+    pub version: String,
+}
+
+/// The dependency line the plugin printed for one project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedSbtDependencies {
+    /// The project id sbt gave it.
+    pub id: String,
+    #[serde(default)]
+    pub dependencies: Vec<SbtDependency>,
+}
+
+/// The dependencies printed by the plugin file; malformed lines are skipped.
+pub fn parse_reported_sbt_dependencies(output: &str) -> Vec<ReportedSbtDependencies> {
+    output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(DEPS_MARKER)?).ok()).collect()
+}
+
+/// The reported dependencies without the build's own modules: a `dependsOn` sibling is in the
+/// update report as a module with the project's org, id and version, and the tool window lists
+/// it as a project, not as a library.
+pub fn external_dependencies(
+    deps: &[ReportedSbtDependencies],
+    projects: &[ReportedSbtProject],
+) -> Vec<ReportedSbtDependencies> {
+    let own = |p: &ReportedSbtProject, d: &SbtDependency| {
+        strip_scala_suffix(&d.name) == p.id && d.group == p.org && d.version == p.version
+    };
+    deps.iter()
+        .map(|d| ReportedSbtDependencies {
+            id: d.id.clone(),
+            dependencies: d.dependencies.iter().filter(|dep| !projects.iter().any(|p| own(p, dep))).cloned().collect(),
+        })
+        .collect()
+}
+
+/// `core_2.12` gives `core`; a name without a numeric suffix is unchanged.
+fn strip_scala_suffix(name: &str) -> &str {
+    match name.rfind('_') {
+        Some(i) if !name[i + 1..].is_empty() && name[i + 1..].bytes().all(|b| b.is_ascii_digit() || b == b'.') => {
+            &name[..i]
+        }
+        _ => name,
+    }
+}
+
+/// Source roots of the reported projects: `(absolute folder, role, absolute folder of its
+/// project)`; a folder shared by two roles keeps the first one, as for Gradle.
+pub fn reported_source_roots(reported: &[ReportedSbtProject]) -> Vec<(PathBuf, crate::gradle::ReportedRoot, PathBuf)> {
+    let mut out: Vec<(PathBuf, crate::gradle::ReportedRoot, PathBuf)> = Vec::new();
+    for p in reported {
+        let base = PathBuf::from(&p.base);
+        let mut add = |dir: &str, kind: crate::gradle::ReportedRoot| {
+            let dir = PathBuf::from(dir);
+            if !out.iter().any(|(d, _, _)| *d == dir) {
+                out.push((dir, kind, base.clone()));
+            }
+        };
+        for dir in &p.main_src {
+            add(dir, crate::gradle::ReportedRoot::Source);
+        }
+        for dir in &p.test_src {
+            add(dir, crate::gradle::ReportedRoot::Test);
+        }
+        for dir in &p.main_res {
+            add(dir, crate::gradle::ReportedRoot::Resources);
+        }
+        for dir in &p.test_res {
+            add(dir, crate::gradle::ReportedRoot::TestResources);
+        }
+        // The build folder of every project is excluded, as for Gradle.
+        if let Some(target) = &p.target {
+            add(target, crate::gradle::ReportedRoot::Excluded);
+        }
     }
     out
 }
@@ -297,5 +486,114 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
         let b = &builds[0];
         assert_eq!((b.dir.as_str(), b.command.as_str(), b.version.as_deref()), ("svc", "sbt", Some("1.10.7")));
         assert_eq!(b.projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["svc", "core"]);
+    }
+
+    #[test]
+    fn reported_projects_parse_from_marker_lines_only() {
+        let output = "[info] welcome to sbt 1.10.7\n\
+            @openidea-model\t{\"id\":\"core\",\"base\":\"/p/core\",\"mainSrc\":[\"/p/core/src/main/scala\"],\"target\":\"/p/core/target\"}\n\
+            [warn] noisy line\n\
+            @openidea-model\t{not json\n\
+            @openidea-model\t{\"id\":\"web\",\"base\":\"/p/web\"}\n";
+        let projects = parse_reported_projects(output);
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].id, "core");
+        assert_eq!(projects[0].main_src, ["/p/core/src/main/scala"]);
+        assert_eq!(projects[0].target.as_deref(), Some("/p/core/target"));
+        assert_eq!(projects[1].id, "web");
+        assert!(projects[1].main_src.is_empty());
+        assert_eq!(projects[1].target, None);
+    }
+
+    #[test]
+    fn reported_dependencies_parse_from_marker_lines_only() {
+        let output = "[info] welcome to sbt 1.10.7\n\
+            @openidea-deps\t{\"id\":\"core\",\"dependencies\":[{\"group\":\"org.scala-lang\",\"name\":\"scala-library\",\"version\":\"2.13.16\"}]}\n\
+            [warn] noisy line\n\
+            @openidea-deps\t{not json\n\
+            @openidea-deps\t{\"id\":\"web\"}\n";
+        let deps = parse_reported_sbt_dependencies(output);
+        assert_eq!(deps.len(), 2);
+        assert_eq!(deps[0].id, "core");
+        assert_eq!(deps[0].dependencies[0].group, "org.scala-lang");
+        assert_eq!(deps[0].dependencies[0].name, "scala-library");
+        assert_eq!(deps[0].dependencies[0].version, "2.13.16");
+        assert_eq!(deps[1].id, "web");
+        assert!(deps[1].dependencies.is_empty());
+    }
+
+    #[test]
+    fn external_dependencies_drop_the_builds_own_modules() {
+        let dep = |group: &str, name: &str, version: &str| SbtDependency {
+            group: group.into(),
+            name: name.into(),
+            version: version.into(),
+        };
+        let projects = [
+            ReportedSbtProject {
+                id: "core".into(),
+                org: "com.acme".into(),
+                version: "1.0".into(),
+                base: "/p/core".into(),
+                ..Default::default()
+            },
+            ReportedSbtProject {
+                id: "bench".into(),
+                org: "bench".into(),
+                version: "1.0".into(),
+                base: "/p/b".into(),
+                ..Default::default()
+            },
+        ];
+        let deps = [ReportedSbtDependencies {
+            id: "bench".into(),
+            dependencies: vec![
+                // Kept: an external library, and one whose name ends in a Scala suffix but is
+                // not a module of this build.
+                dep("org.scala-lang", "scala-library", "2.13.16"),
+                dep("org.example", "scala-xml_2.13", "2.3.0"),
+                // Dropped: the `dependsOn` sibling, reported with core's org, id and version.
+                dep("com.acme", "core_2.13", "1.0"),
+            ],
+        }];
+        let out = external_dependencies(&deps, &projects);
+        let names: Vec<&str> = out[0].dependencies.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["scala-library", "scala-xml_2.13"]);
+    }
+
+    #[test]
+    fn the_scala_version_suffix_is_stripped_only_from_numeric_endings() {
+        assert_eq!(strip_scala_suffix("core_2.13"), "core");
+        assert_eq!(strip_scala_suffix("core_2.13.5"), "core");
+        assert_eq!(strip_scala_suffix("java-diff-utils"), "java-diff-utils");
+        assert_eq!(strip_scala_suffix("core_"), "core_");
+        assert_eq!(strip_scala_suffix("core_x2"), "core_x2");
+    }
+
+    #[test]
+    fn reported_source_roots_map_roles_and_exclude_targets() {
+        use crate::gradle::ReportedRoot as R;
+        let projects = parse_reported_projects(
+            "@openidea-model\t{\"id\":\"core\",\"base\":\"/p/core\",\"mainSrc\":[\"/p/core/src/main/scala\"],\"testSrc\":[\"/p/core/src/test/scala\"],\"mainRes\":[\"/p/core/src/main/resources\"],\"testRes\":[\"/p/core/src/test/resources\"],\"target\":\"/p/core/target\"}\n",
+        );
+        assert_eq!(
+            reported_source_roots(&projects),
+            [
+                (Path::new("/p/core/src/main/scala").into(), R::Source, Path::new("/p/core").into()),
+                (Path::new("/p/core/src/test/scala").into(), R::Test, Path::new("/p/core").into()),
+                (Path::new("/p/core/src/main/resources").into(), R::Resources, Path::new("/p/core").into()),
+                (Path::new("/p/core/src/test/resources").into(), R::TestResources, Path::new("/p/core").into()),
+                (Path::new("/p/core/target").into(), R::Excluded, Path::new("/p/core").into()),
+            ]
+        );
+        // A folder shared by two projects keeps the first project's ownership.
+        let shared = parse_reported_projects(
+            "@openidea-model\t{\"id\":\"a\",\"base\":\"/p/a\",\"mainSrc\":[\"/p/shared\"]}\n\
+             @openidea-model\t{\"id\":\"b\",\"base\":\"/p/b\",\"testSrc\":[\"/p/shared\"]}\n",
+        );
+        let roots = reported_source_roots(&shared);
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].1, R::Source);
+        assert_eq!(roots[0].2, Path::new("/p/a"));
     }
 }

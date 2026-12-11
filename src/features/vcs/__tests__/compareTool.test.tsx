@@ -12,6 +12,11 @@ const mocks = vi.hoisted(() => ({
   diffWindow: vi.fn(),
   openComparison: vi.fn(),
   comparePaths: vi.fn(),
+  getFiles: vi.fn(),
+}));
+vi.mock("../logChanges", async (original) => ({
+  ...(await original<typeof import("../logChanges")>()),
+  getFilesFromRevision: mocks.getFiles,
 }));
 vi.mock("../DiffWindow", () => ({ showDiffWindow: mocks.diffWindow }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -284,6 +289,38 @@ describe("CompareToolWindow", () => {
     expect(screen.queryByTestId("diff")).toBeNull();
     fireEvent.doubleClick(file);
     expect(mocks.openDiff).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/workspace/client/src/app.ts" }));
+  });
+
+  it("gets the selected file from the compared revision and reloads the list", async () => {
+    mocks.getFiles.mockResolvedValue(true);
+    render(<CompareToolWindow />);
+    const get = screen.getByRole("button", { name: "Get" });
+    expect(get).toBeDisabled();
+    fireEvent.mouseDown(await screen.findByText("app.ts"), { button: 0 });
+    expect(get).toBeEnabled();
+    expect(mocks.worktree).toHaveBeenCalledTimes(1);
+    fireEvent.click(get);
+    await waitFor(() => expect(mocks.worktree).toHaveBeenCalledTimes(2));
+    expect(mocks.getFiles).toHaveBeenCalledWith([
+      { path: "/workspace/client/src/app.ts", from: { path: "/workspace/client/src/app.ts", rev: "main" } },
+    ]);
+    expect(screen.getByRole("button", { name: "Get" })).toBeDisabled();
+  });
+
+  it("keeps the list when Get is cancelled, and has no Get between two revisions", async () => {
+    mocks.getFiles.mockResolvedValue(false);
+    render(<CompareToolWindow />);
+    fireEvent.mouseDown(await screen.findByText("app.ts"), { button: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Get" }));
+    await waitFor(() => expect(mocks.getFiles).toHaveBeenCalledOnce());
+    expect(mocks.worktree).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Get" })).toBeEnabled();
+    cleanup();
+    mocks.revisions.mockResolvedValue({ status: "ok", data: [modified] });
+    act(() => useCompareTool.getState().show(from, { rev: "next", label: "next" }));
+    render(<CompareToolWindow />);
+    expect(await screen.findByText("app.ts")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Get" })).toBeNull();
   });
 
   it("has no Jump to Source for a file deleted from the working tree", async () => {

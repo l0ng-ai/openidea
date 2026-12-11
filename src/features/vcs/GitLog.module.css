@@ -49,13 +49,7 @@
   min-width: 0;
 }
 .branchesTools {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-0-5);
-  padding: 4px 2px;
-  border-right: 1px solid var(--border);
+  composes: toolWindowRail from "../../ui/Toolbar.module.css";
 }
 .branchesMain {
   flex: 1;
@@ -82,9 +76,10 @@
   flex: 1;
   min-height: 0;
 }
-/* Long repository lists shrink before the branch name. */
+/* Long repository lists shrink before the branch name. The factor keeps the name's share of the
+   shrinking under a layout unit, as in the plugin views: a fraction of a pixel ends it with an ellipsis. */
 .mergedBranchTree {
-  --tree-detail-flex-shrink: 1000;
+  --tree-detail-flex-shrink: 1000000000;
 }
 .branchRepos {
   margin-left: var(--space-1-5);
@@ -125,7 +120,8 @@
   max-width: 100%;
 }
 .textFilter {
-  flex: 0 1 260px;
+  flex: 1 1 120px;
+  max-width: 260px;
   min-width: min(100px, 60%);
 }
 .filterGroup {
@@ -147,6 +143,7 @@
   }
   .textFilter {
     flex: 1 0 100%;
+    max-width: none;
   }
   /* Keep the filters measurable for the overflow menu. */
   .filterGroup {
@@ -884,6 +881,85 @@
 .branchFilterMore:hover {
   background: var(--bg-tree-hover);
 }
+.pathsFilterPopup {
+  min-width: 240px;
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pathsFilterMenu {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  font-size: var(--fs-ui);
+  outline: none;
+}
+.pathsFilterScroll {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px 0;
+}
+.pathsFilterHeader {
+  flex: none;
+  height: var(--h-list-row);
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.pathsFilterItem {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--h-list-row);
+  margin: 0 6px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-selection, 5px);
+  color: var(--fg-strong);
+  text-align: left;
+  white-space: nowrap;
+  outline: none;
+}
+.pathsFilterItem:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}
+.pathsFilterItemActive {
+  background: var(--bg-tree-selected);
+}
+.pathsFilterCheck {
+  width: 16px;
+  flex: none;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--fg-icon);
+}
+.pathsRepoColor {
+  margin: 0;
+}
+.pathsFilterLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pathsFilterEmpty {
+  padding: var(--space-2) var(--space-3);
+  color: var(--fg-faint);
+}
+.pathsFilterFooter {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1) 0;
+  border-top: 1px solid var(--border-popup);
+}
 /* Worktrees tab. */
 .worktrees {
   flex: 1;
@@ -891,9 +967,10 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding: 4px 6px;
+  padding-inline-end: var(--space-1-5);
 }
 .worktreeList {
+  margin-block: var(--space-1);
   flex: 1;
   min-height: 0;
 }
@@ -905,6 +982,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-secondary);
+}
+.colRepository > .repositoryColor {
+  margin-left: 0;
+  vertical-align: -1px;
+}
+/* The Tree's 16px icon is followed by a 2px gap. */
+.branchTree .repositoryColor {
+  margin-right: 5px;
 }
 .shallowHistory {
   display: flex;

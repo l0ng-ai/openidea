@@ -1,12 +1,11 @@
-/* Session Pull Requests, Issues, References, and Artifacts pills above the composer.
+/* Session Pull Requests and Resources pills inside the session header.
    Flat like Chip / statusChip: no frame at rest, toolbar hover when interactive. */
 .bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-0-5);
   min-width: 0;
-  padding: 0 6px;
 }
 
 .pill {
@@ -56,6 +55,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pillCount {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+  font-size: var(--fs-tiny, 11px);
+  font-variant-numeric: tabular-nums;
 }
 
 .chevron {

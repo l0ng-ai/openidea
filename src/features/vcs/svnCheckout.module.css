@@ -1,0 +1,113 @@
+/* Get from VCS › Subversion: the repository locations and the SVN Checkout Options dialog. */
+.repositories {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  overflow: hidden;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.toolbarLabel {
+  color: var(--fg-secondary);
+}
+.toolbarButtons {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.separator {
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--space-1);
+  background: var(--border);
+}
+.link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.link:hover {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+.comboField {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.options {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: 14px;
+}
+.url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.destination {
+  display: flex;
+  align-items: flex-start;
+  align-self: start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.targets {
+  flex: 1 1 auto;
+  min-width: 0;
+  /* Four rows, as IntelliJ's target list shows. */
+  height: calc(4 * 26px + 2 * var(--space-1) + 2px);
+  overflow: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+.targets:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: -1px;
+}
+.browse {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding-inline: var(--space-2);
+}
+.revision {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+.specified {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.depth {
+  justify-self: start;
+  min-width: 160px;
+}
+.externals {
+  grid-column: 1 / -1;
+}
+.revisions {
+  height: min(50vh, 420px);
+  overflow: auto;
+}

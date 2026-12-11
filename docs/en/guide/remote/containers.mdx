@@ -64,8 +64,17 @@ Language servers and debuggers that OpenIDEA installs go into the container, und
 
 - **While the container runs:** **Services › Docker › Dev Containers** and the remote window's status bar resources
   widget show the container's CPU and memory limits next to current usage (`docker stats`), together with where the
-  limit is set (`devcontainer.json`, Docker Compose, or the Docker VM). The MCP `devcontainer_status` tool returns the
-  same limits, usage, `hostRequirements` check and OOM state.
+  limit is set (`Local override`, `devcontainer.json`, Docker Compose, or the Docker VM). The MCP `devcontainer_status`
+  tool returns the same limits, local override, pending limit removals, usage, `hostRequirements` check and OOM state.
+- **Change limits from the IDE:** Choose **Change Limits…** on a running dev container in **Services › Docker › Dev
+  Containers** (dashboard or context menu) or in the remote window's status bar resources widget. OpenIDEA validates
+  the new CPUs and memory against the Docker VM and current memory usage, saves the override per project on this
+  machine, and applies positive changes immediately with `docker update` (preserving the container's swap allowance).
+  Saved overrides are re-applied automatically after every start or rebuild (**Reopen in Container**, `devcontainer_up`,
+  or **Start** / **Restart** in Services). `devcontainer.json` and Compose files stay the default and are never
+  rewritten. Clicking **Remove Limits** reverts immediately to what the configuration specifies; if no limit is
+  configured, Docker cannot clear an active limit on a running container, so the removal is saved and takes effect on
+  the next **Rebuild Container**.
 - **When the container hits its memory limit:** If Docker reports `OOMKilled`, OpenIDEA explains
   it in plain words (for example, _"The dev container ran out of its 4 GB memory limit."_) in the disconnect
   notification and in **Services › Docker › Dev Containers**, with an action to open the `devcontainer.json` or Compose
@@ -108,6 +117,12 @@ Container target options:
 | **Published ports**                                                 | Ports to publish, for example `8000:8000`.                                                                                                        |
 | **Run options**                                                     | Extra `docker run` options, for example `--network host`.                                                                                         |
 | **Run as the image's user, not the project folder's owner (Linux)** | On Linux the container runs as the owner of the project folder by default, so the files it writes stay yours. Tick this to keep the image's user. |
+
+Two run configurations can use the same Compose service without competing for the host port. Under **Run on**, clear
+**Inherit ports and run options from target** in one configuration. Both fields start with the target's current values;
+replace `127.0.0.1:8019:8069` with `127.0.0.1:8020:8069`, for example. Leaving a field empty clears that setting for
+this configuration. An empty port list also turns off automatic development-server publishing; a debugger can still
+request its own loopback port. Check the box again to discard both replacements and follow the target.
 
 A container target can also be the project's Python interpreter, so the editor resolves the packages installed in the
 image; see [Python](/en/languages/python#a-docker-or-compose-run-target-as-the-interpreter).

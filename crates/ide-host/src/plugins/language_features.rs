@@ -309,21 +309,28 @@ impl PluginHost {
     }
 
     /// `project`: the root of the project whose editor shows `doc`, the providers' invocation project.
+    /// Also the ids of the plugins too late to answer: they gave no answer, not "no actions".
     pub fn language_gutter_actions(
         &self,
         doc: &ProviderDocument,
         project: Option<&Path>,
-    ) -> Vec<(String, GutterAction)> {
+    ) -> (Vec<(String, GutterAction)>, Vec<String>) {
         let project = project.map(Path::to_path_buf);
         let mut out = Vec::new();
+        let mut late = Vec::new();
         for (d, bounds) in self.feature_documents(doc, None) {
             let lines = d.text.split('\n').count() as u32;
             let snapshot = d.clone();
             let d = Arc::new(d);
             let project = project.clone();
-            let results = self.document_calls(ProviderKind::GutterActions, &snapshot, move |rt, t| {
+            let (results, cut) = self.document_calls_late(ProviderKind::GutterActions, &snapshot, move |rt, t| {
                 rt.language_gutter_actions(&d, project.as_deref(), t)
             });
+            for id in cut {
+                if !late.contains(&id) {
+                    late.push(id);
+                }
+            }
             for (p, items) in results {
                 let commands: std::collections::HashSet<_> =
                     self.ui.items(super::COMMANDS, Some(p.id())).into_iter().map(|c| c.key).collect();
@@ -334,7 +341,7 @@ impl PluginHost {
                 }
             }
         }
-        out
+        (out, late)
     }
 }
 
@@ -449,6 +456,7 @@ pub(crate) fn outline(items: Vec<DocumentSymbol>) -> Vec<ide_core::OutlineItem> 
                 visibility: None,
                 implements: None,
                 self_type: None,
+                flavor: None,
             })
         })
         .collect();

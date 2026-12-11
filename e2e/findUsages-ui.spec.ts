@@ -44,7 +44,7 @@ test("Find Usages places read and write filters with the other actions", async (
   }
   await actions.getByRole("button", write).click();
   await expect(popup.getByRole("option")).toHaveCount(1);
-  await popup.getByRole("button", { name: /Open in Find Window/ }).click();
+  await popup.getByRole("button", { name: "Open in Find Tool Window" }).click();
 
   const view = page.getByRole("region", { name: "Find Usages", exact: true });
   const toolbar = view.getByRole("toolbar", { name: "Usages actions", exact: true });
@@ -174,7 +174,7 @@ for (const theme of ["light", "dark"] as const) {
       await expect(popup.getByRole("region", { name: "Preview", exact: true })).toBeVisible();
       await preview.click();
       await expect(popup.getByRole("region", { name: "Preview", exact: true })).toHaveCount(0);
-      await popup.getByRole("button", { name: /Open in Find Window/ }).click();
+      await popup.getByRole("button", { name: "Open in Find Tool Window" }).click();
 
       const usages = page.getByRole("region", { name: "Find Usages", exact: true });
       const usageTree = usages.getByRole("tree", { name: "Usages", exact: true });
@@ -258,7 +258,7 @@ test("Find Usages lines use the tree font and keep line numbers beside the snipp
   const popup = page.getByRole("dialog", { name: "Usages", exact: true });
   const popupMatch = popup.getByRole("option").first().locator("mark");
   const popupFont = await popupMatch.evaluate((node) => getComputedStyle(node).fontFamily);
-  await popup.getByRole("button", { name: /Open in Find Window/ }).click();
+  await popup.getByRole("button", { name: "Open in Find Tool Window" }).click();
 
   const usages = page.getByRole("region", { name: "Find Usages", exact: true });
   await expect(usages.locator("mark")).toHaveCount(3);

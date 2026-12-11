@@ -15,12 +15,7 @@ import {
 import { tx, txTemplate, useTxTemplate } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { relativePath, useProject } from "@/platform/project";
-import {
-  deploymentConnection,
-  deploymentSecretKey,
-  type AutoUploadValid,
-  type DeploymentServerValid,
-} from "@/platform/remoteSettings";
+import { deploymentSecretKey, type AutoUploadValid, type DeploymentServerValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   changesViewSelection,
@@ -30,7 +25,20 @@ import {
 } from "@/workbench/contributions";
 import { chooseItem } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
-import { defaultGroup, initialSyncChoices, resolveServer, serverLabel, summarizeReport, targetPaths } from "./model";
+import {
+  defaultGroup,
+  initialSyncChoices,
+  resolveRemoteHostTarget,
+  resolveServer,
+  serverLabel,
+  summarizeReport,
+  targetConnection,
+  targetLabel,
+  targetPaths,
+  targetSecretKey,
+  toRemoteHostTarget,
+  type RemoteHostLike,
+} from "./model";
 import { withSsh } from "./ssh";
 import { REMOTE_HOST_WINDOW, patchSync, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
@@ -185,27 +193,29 @@ function ReportBody({ report }: { report: TransferReport }) {
 export function showReport(
   report: TransferReport,
   verb: "upload" | "download" | "delete" | "sync",
-  server: DeploymentServerValid,
+  target: RemoteHostLike,
 ) {
-  const s = summarizeReport(report, verb, serverLabel(server));
+  const resolved = toRemoteHostTarget(target);
+  const s = summarizeReport(report, verb, targetLabel(resolved));
   notifications().notify({
     level: s.level,
     title: s.title.replace("{n}", String(s.params.n)).replace("{server}", s.params.server),
     body: report.errors.length || report.skipped ? <ReportBody report={report} /> : undefined,
     group: GROUP,
     // One per server, so each server of a group reports on its own.
-    key: `deployment.${verb}.${server.id}`,
+    key: `deployment.${verb}.${resolved.id}`,
   });
 }
 
-function showFailure(title: string, server: DeploymentServerValid, e: unknown) {
+function showFailure(title: string, target: RemoteHostLike, e: unknown) {
   if (isCancelled(e)) return;
+  const resolved = toRemoteHostTarget(target);
   notifications().notify({
     level: "error",
-    title: title.replace("{server}", serverLabel(server)),
+    title: title.replace("{server}", targetLabel(resolved)),
     body: errorText(e),
     group: GROUP,
-    key: `deployment.failure.${server.id}`,
+    key: `deployment.failure.${resolved.id}`,
   });
 }
 
@@ -231,16 +241,17 @@ async function transfer(direction: "upload" | "download", server: DeploymentServ
 
 /** Downloads remote files and folders into local folder `target`, each under its own name
  *  (Remote Host › Download to…, or a drag onto the Project view). */
-export async function downloadRemoteInto(server: DeploymentServerValid, paths: string[], target: string) {
+export async function downloadRemoteInto(server: RemoteHostLike, paths: string[], target: string) {
   if (!paths.length) return;
+  const resolved = toRemoteHostTarget(server);
   const request = nextRequestId();
   try {
-    const report = await withSsh(deploymentSecretKey(server), () =>
-      call(commands.remoteDownloadInto(deploymentConnection(server), paths, target, request)),
+    const report = await withSsh(targetSecretKey(resolved), () =>
+      call(commands.remoteDownloadInto(targetConnection(resolved), paths, target, request)),
     );
-    showReport(report, "download", server);
+    showReport(report, "download", resolved);
   } catch (e) {
-    showFailure("Cannot download from {server}", server, e);
+    showFailure("Cannot download from {server}", resolved, e);
   }
 }
 
@@ -323,7 +334,7 @@ async function compareFile(arg: unknown, chooseServer: boolean) {
 
 /** Compares every covered selection with `server`. */
 /** Sync with Deployed to: its own window on desktop (the browser build keeps the in-page dialog). */
-async function openComparison(server: DeploymentServerValid, paths: string[]) {
+export async function openComparison(server: DeploymentServerValid, paths: string[]) {
   if (!isTauri()) return openSync(server, paths);
   try {
     await showDeploymentComparison(server.id, paths);
@@ -522,9 +533,9 @@ export function registerDeploymentActions(): () => void {
       hidden: true,
       run: async ({ arg }) => {
         const value = arg as { server: string; paths: string[]; target: string } | undefined;
-        const server = value && resolveServer(deployment(), value.server);
-        if (server && value?.target && Array.isArray(value.paths))
-          await (await import("./remoteHost")).uploadLocalInto(server, value.paths, value.target);
+        const target = value && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, value.server);
+        if (target && value?.target && Array.isArray(value.paths))
+          await (await import("./remoteHost")).uploadLocalInto(target, value.paths, value.target);
       },
     },
     {
@@ -534,8 +545,19 @@ export function registerDeploymentActions(): () => void {
       hidden: true,
       run: async ({ arg }) => {
         const value = arg as { server: string; target: string } | undefined;
+        const target = value && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, value.server);
+        if (target && value?.target) await (await import("./remoteHost")).chooseUploadFiles(target, value.target);
+      },
+    },
+    {
+      id: "deployment.syncWithLocal",
+      title: "Sync with Local…",
+      category: CATEGORY,
+      hidden: true,
+      run: async ({ arg }) => {
+        const value = arg as { server: string; path: string } | undefined;
         const server = value && resolveServer(deployment(), value.server);
-        if (server && value?.target) await (await import("./remoteHost")).chooseUploadFiles(server, value.target);
+        if (server && value?.path) await (await import("./remoteHost")).syncWithLocal(server, value.path);
       },
     },
     {
@@ -545,8 +567,8 @@ export function registerDeploymentActions(): () => void {
       hidden: true,
       run: async ({ arg }) => {
         const value = arg as { server: string; target: string } | undefined;
-        const server = value && resolveServer(deployment(), value.server);
-        if (server && value?.target) await (await import("./remoteHost")).chooseUploadFolder(server, value.target);
+        const target = value && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, value.server);
+        if (target && value?.target) await (await import("./remoteHost")).chooseUploadFolder(target, value.target);
       },
     },
     {
@@ -590,8 +612,8 @@ export function registerDeploymentActions(): () => void {
       description: "Download Remote Host files into a local folder (arg: { server, paths, target })",
       run: async ({ arg }) => {
         const a = arg as { server: string; paths: string[]; target: string } | undefined;
-        const server = a && resolveServer(deployment(), a.server);
-        if (server) await downloadRemoteInto(server, a.paths, a.target);
+        const target = a && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, a.server);
+        if (target) await downloadRemoteInto(target, a.paths, a.target);
       },
     },
     {
@@ -684,12 +706,20 @@ export function registerDeploymentActions(): () => void {
     {
       id: "deployment.browseRemoteHost",
       title: "Browse Remote Host",
-      description: "Show the files of a deployment server in the Remote Host tool window",
+      description: "Show the files of a deployment server or SSH host in the Remote Host tool window",
       category: CATEGORY,
       icon: "web",
-      when,
-      keywords: ["deploy", "sftp", "remote host", "server files"],
-      run: () => toolWindowService().show(REMOTE_HOST_WINDOW, true),
+      keywords: ["deploy", "sftp", "ssh", "remote host", "server files", "browser"],
+      run: ({ arg }) => {
+        const id =
+          typeof arg === "string"
+            ? arg
+            : arg && typeof arg === "object" && typeof (arg as { server?: unknown }).server === "string"
+              ? (arg as { server: string }).server
+              : null;
+        if (id) useDeployment.setState({ remoteServer: id });
+        toolWindowService().show(REMOTE_HOST_WINDOW, true);
+      },
     },
     {
       id: "deployment.openInBrowser",

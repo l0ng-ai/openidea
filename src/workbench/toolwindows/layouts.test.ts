@@ -8,25 +8,42 @@ import { installToolWindowActions } from "./actions";
 import {
   _reloadLayouts,
   deleteLayout,
+  installToolWindowLayoutsSync,
   layoutNames,
+  loadProjectToolWindowLayout,
   renameLayout,
   restoreDefaultLayout,
   restoreLayout,
+  saveCurrentLayout,
   saveLayout,
   useToolWindowLayouts,
 } from "./layouts";
 import {
+  defaultLayoutSnapshot,
+  hasStripeButton,
+  hideToolWindow,
   isToolWindowVisible,
-  loadToolWindowLayout,
+  moveToolWindow,
+  placed,
+  removeFromStripe,
   resetToolWindowLayout,
   setToolWindowSize,
   setToolWindowViewMode,
   showToolWindow,
+  toolWindowLayoutSnapshot,
   useToolWindowLayout,
   viewModeOf,
 } from "./store";
 
 const Empty = () => null;
+const services = {
+  id: "services",
+  title: "Services",
+  icon: "terminal",
+  anchor: "bottom",
+  stripe: "onUse",
+  component: Empty,
+} as const;
 let disposers: Array<() => void> = [];
 
 beforeEach(() => {
@@ -37,9 +54,11 @@ beforeEach(() => {
     registerToolWindow({ id: "project", title: "Project", icon: "folder", anchor: "left", component: Empty }),
     registerToolWindow({ id: "structure", title: "Structure", icon: "structure", anchor: "left", component: Empty }),
     registerToolWindow({ id: "terminal", title: "Terminal", icon: "terminal", anchor: "bottom", component: Empty }),
+    registerToolWindow(services),
+    installToolWindowLayoutsSync(),
     installToolWindowActions(),
   ];
-  loadToolWindowLayout("/work/a");
+  loadProjectToolWindowLayout("/work/a");
 });
 
 afterEach(() => disposers.forEach((d) => d()));
@@ -66,6 +85,7 @@ describe("tool window layouts", () => {
     expect(getContext().toolWindowLayoutActive).toBe(false);
     const defaultBottom = useToolWindowLayout.getState().sizes.bottom;
     setToolWindowSize("bottom", 350);
+    expect(saveCurrentLayout()).toBe(false);
     await executeAction("layout.restoreCurrent");
     expect(useToolWindowLayout.getState().sizes.bottom).toBe(defaultBottom);
     setContext("projectOpen", false);
@@ -85,6 +105,84 @@ describe("tool window layouts", () => {
     expect(useToolWindowLayout.getState().sizes.bottom).toBe(400);
     expect(useToolWindowLayouts.getState().active).toBe("Debugging");
     expect(restoreLayout("Missing")).toBe(false);
+  });
+
+  it("seeds a fresh project from the active layout, including stripe membership and order", async () => {
+    saveLayout("Initial");
+    saveLayout("Working");
+    showToolWindow("services");
+    moveToolWindow("services", "left", "project");
+    hideToolWindow("services");
+    showToolWindow("project");
+    removeFromStripe("terminal");
+    setToolWindowSize("left", 340);
+    const saved = toolWindowLayoutSnapshot();
+    setContext("projectOpen", true);
+    try {
+      await executeAction("layout.saveCurrent");
+    } finally {
+      setContext("projectOpen", false);
+    }
+    _reloadLayouts();
+
+    loadProjectToolWindowLayout("/work/b");
+    expect(toolWindowLayoutSnapshot()).toEqual(saved);
+    expect(isToolWindowVisible("services")).toBe(false);
+    const { placements, stripeButtons } = useToolWindowLayout.getState();
+    expect(hasStripeButton(services, stripeButtons)).toBe(true);
+    expect(stripeButtons.terminal).toBe(false);
+    expect(placed(services, placements).anchor).toBe("left");
+    expect([placements.services?.order, placements.project?.order]).toEqual([10, 20]);
+
+    removeFromStripe("services");
+    loadProjectToolWindowLayout("/work/c");
+    expect(toolWindowLayoutSnapshot()).toEqual(saved);
+    loadProjectToolWindowLayout("/work/b");
+    expect(hasStripeButton(services, useToolWindowLayout.getState().stripeButtons)).toBe(false);
+  });
+
+  it("preserves an existing project layout and uses the built-in default when none is active", () => {
+    setToolWindowSize("left", 420);
+    const existing = toolWindowLayoutSnapshot();
+    loadProjectToolWindowLayout("/work/b");
+    setToolWindowSize("left", 300);
+    saveLayout("Other");
+
+    loadProjectToolWindowLayout("/work/a");
+    expect(toolWindowLayoutSnapshot()).toEqual(existing);
+
+    restoreDefaultLayout();
+    setToolWindowSize("left", 340);
+    loadProjectToolWindowLayout("/work/c");
+    expect(toolWindowLayoutSnapshot()).toEqual(defaultLayoutSnapshot());
+  });
+
+  it("loads older active layouts without stripe choices using contribution defaults", () => {
+    localStorage.setItem(
+      "openidea.toolWindowLayouts.v1",
+      JSON.stringify({ active: "Old", layouts: [{ name: "Old", layout: { sizes: { left: 340 } } }] }),
+    );
+    _reloadLayouts();
+
+    loadProjectToolWindowLayout("/work/b");
+    expect(useToolWindowLayout.getState().sizes.left).toBe(340);
+    expect(useToolWindowLayout.getState().stripeButtons).toEqual({});
+    expect(hasStripeButton(services, useToolWindowLayout.getState().stripeButtons)).toBe(false);
+  });
+
+  it("uses a layout selected in another window without changing the open project's layout", () => {
+    setToolWindowSize("left", 320);
+    saveLayout("Original");
+    const key = "openidea.toolWindowLayouts.v1";
+    localStorage.setItem(
+      key,
+      JSON.stringify({ active: "Other window", layouts: [{ name: "Other window", layout: { sizes: { left: 410 } } }] }),
+    );
+    window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
+
+    expect(useToolWindowLayout.getState().sizes.left).toBe(320);
+    loadProjectToolWindowLayout("/work/b");
+    expect(useToolWindowLayout.getState().sizes.left).toBe(410);
   });
 
   it("restores the default layout", () => {

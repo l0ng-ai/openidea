@@ -166,4 +166,35 @@ describe("writing the IDE's changelists to working copies", () => {
       dispose();
     }
   });
+
+  it("keeps a folder row assigned to another changelist across an IDE restart", async () => {
+    // Re-mounting installBackendChangelists simulates restarting the IDE with persisted changelists.
+    const folder: FileStatus = { ...file("/p/a"), dir: true };
+    useVcs.setState({
+      root: "/p/a",
+      roots: ["/p/a"],
+      kinds: { "/p/a": "subversion" },
+      statusLoaded: true,
+      status: [folder, file("/p/a/x.txt")],
+    });
+    const state = initialChangelists();
+    useChangelists.setState({
+      loaded: true,
+      state: {
+        ...state,
+        lists: [...state.lists, { id: "ui", name: "ui", comment: "" }],
+        files: { "/p/a": "ui", "x.txt": "ui" },
+      },
+    });
+    ipc.lists.mockResolvedValue([{ id: "list:ui", name: "ui", comment: "", files: ["/p/a/x.txt"] }]);
+    const dispose = installBackendChangelists();
+    try {
+      await vi.waitFor(() => expect(ipc.lists).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 20));
+      expect(useChangelists.getState().state.files).toEqual({ "/p/a": "ui", "x.txt": "ui" });
+      expect(ipc.move).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
 });

@@ -1,10 +1,11 @@
 //! Introspection, queries and table edits against a real SQLite file.
 
-use ide_core::{CancellationToken, IdeResult};
+use ide_core::{CancellationToken, IdeResult, error::ErrorKind};
 use ide_db::{
     CellValue, DataSource, DbDriver, DbKeyKind, DbManager, DbOptions, DbProperty, DbRowEdit, DbSchemaSelection,
     DbTableKind, DbVisibilityChange, QueryResult, SortKey,
 };
+use std::time::Duration;
 
 async fn setup() -> (tempfile::TempDir, DbManager) {
     let tmp = tempfile::tempdir().unwrap();
@@ -525,5 +526,58 @@ async fn data_sources_edited_on_disk_close_their_connections() -> IdeResult<()> 
     assert!(db.connected().is_empty());
     assert_eq!(db.sources()?[0].file.as_ref().map(|f| f.0.clone()), Some("other.db".into()));
     assert!(!db.reconcile_sources().await);
+    Ok(())
+}
+
+/// A read-only query whose future is dropped or cancelled mid-flight must not leave
+/// `PRAGMA query_only` on a pooled connection: a later write through the pool still works.
+#[tokio::test]
+async fn a_dropped_or_cancelled_read_only_query_leaves_the_pool_writable() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let pool = db.pool("s1").await?;
+    // CPU-bound and touches no table, so it holds no file lock while it runs. Large enough that
+    // it cannot finish within the 50 ms before the abort, even on a fast machine.
+    let slow = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000) \
+                SELECT count(*) FROM c";
+    let spawn = |cancel: CancellationToken| {
+        let pool = pool.clone();
+        tokio::spawn(async move { pool.execute_read_only(slow, 1, &cancel).await })
+    };
+
+    // Dropped mid-query, as a timeout used to drop it.
+    let handle = spawn(CancellationToken::new());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    handle.abort();
+    let _ = handle.await;
+
+    // Cancelled mid-query, as a cancelled MCP request does.
+    let cancel = CancellationToken::new();
+    let handle = spawn(cancel.clone());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    cancel.cancel();
+    let error = handle.await.unwrap().expect_err("the cancelled query returns an error");
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+
+    // Let either worker finish: a dropped session's connection must close, not return with
+    // query_only still on. Take every connection the pool has (4 pool + 4 console sessions) and
+    // read the PRAGMA, so a poisoned slot cannot hide in the unchecked rest.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let c = CancellationToken::new();
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let mut conn = ide_db::Held::acquire(&pool).await?;
+        let rows = conn.execute(&pool, "PRAGMA query_only", 1, &c).await?.rows;
+        assert_eq!(rows, vec![vec![Some("0".into())]], "a pooled connection kept query_only");
+        held.push(conn);
+    }
+    drop(held);
+
+    // A pool slot that kept query_only would answer SQLITE_READONLY, intermittently.
+    for n in 0..20 {
+        let sql = format!("INSERT INTO users (name) VALUES ('after{n}')");
+        pool.execute(&sql, 1, &c).await?;
+    }
+    let rows = pool.execute("SELECT count(*) FROM users WHERE name LIKE 'after%'", 1, &c).await?.rows;
+    assert_eq!(rows, vec![vec![Some("20".into())]]);
     Ok(())
 }

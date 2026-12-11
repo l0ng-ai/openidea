@@ -21,7 +21,7 @@ import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { setRefactorBackendForTests } from "./fileRefactor";
 import { ProjectView, formatFileDetails } from "./ProjectView";
 import styles from "./ProjectView.module.css";
-import { beginNew, beginRename, canPaste } from "./operations";
+import { beginNew, beginRename, canPaste, dropPaths } from "./operations";
 import { initProjectTree, revealPath, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
 import type { OutlineItem } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
@@ -49,7 +49,9 @@ vi.mock("@/bindings", async (orig) => {
 });
 const dragOut = vi.hoisted(() => ({
   canDragOut: vi.fn(() => false),
+  canDragOutRemote: vi.fn(() => false),
   dragOut: vi.fn(async (_paths: readonly string[]) => true),
+  dragOutRemote: vi.fn(async () => true),
   isDraggingOut: vi.fn(() => false),
 }));
 vi.mock("@/platform/dragOut", () => dragOut);
@@ -1119,9 +1121,24 @@ describe("ProjectView", () => {
       move(-5);
       release();
       expect(dragOut.dragOut).toHaveBeenCalledOnce();
+
+      // Remote SSH window on macOS hands the selected entries to OS file-promise drag-out.
+      dragOut.canDragOut.mockReturnValue(false);
+      dragOut.canDragOutRemote.mockReturnValue(true);
+      press();
+      move(40);
+      move(window.innerWidth + 5);
+      expect(dragOut.dragOutRemote).toHaveBeenCalledExactlyOnceWith({ kind: "remoteProject" }, [
+        { path: `${ROOT}/README.md`, name: "README.md", isDir: false },
+        { path: `${ROOT}/src`, name: "src", isDir: true },
+      ]);
+      expect(ghost()).toBeNull();
+      release();
     } finally {
       dragOut.canDragOut.mockReturnValue(false);
+      dragOut.canDragOutRemote.mockReturnValue(false);
       dragOut.dragOut.mockClear();
+      dragOut.dragOutRemote.mockClear();
     }
   });
 
@@ -1305,23 +1322,53 @@ describe("ProjectView", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   });
 
-  it("moves with F6 through the Move dialog", async () => {
-    dispatchViaKeymap();
-    const { tree, row, rows } = setup();
-    await waitFor(() => expect(rows()).toContain("README.md"));
-    fireEvent.mouseDown(row("README.md"));
-    tree.focus();
-    fireEvent.keyDown(tree, { key: "F6", code: "F6" });
+  it.each([false, true])(
+    "moves with F6 without opening or selecting the destination (expanded=%s)",
+    async (expanded) => {
+      dispatchViaKeymap();
+      const { tree, row, rows } = setup();
+      await waitFor(() => expect(rows()).toContain("README.md"));
+      if (expanded) fireEvent.doubleClick(row("src"));
+      expect(row("src")).toHaveAttribute("aria-expanded", String(expanded));
+      fireEvent.mouseDown(row("README.md"));
+      tree.focus();
+      fireEvent.keyDown(tree, { key: "F6", code: "F6" });
+      const dialog = await screen.findByRole("dialog", { name: "Move" });
+      expect(dialog).toHaveTextContent("Move file 'README.md'");
+      expect(within(dialog).getByRole("checkbox", { name: "Open moved files in editor" })).toBeInTheDocument();
+      const target = within(dialog).getByRole("textbox", { name: "Target directory" });
+      expect(target).toHaveValue(ROOT);
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("Already in this directory");
+      fireEvent.change(target, { target: { value: "src" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Refactor" }));
+      await waitFor(() => expect(fs.nodes.has("/w/acme/src/README.md")).toBe(true));
+      expect(fs.nodes.has("/w/acme/README.md")).toBe(false);
+      await waitFor(() => {
+        expect(row("src")).toHaveAttribute("aria-expanded", String(expanded));
+        expect(tree.querySelector('[aria-selected="true"]')).toBeNull();
+        expect(rows().includes("README.md")).toBe(expanded);
+      });
+    },
+  );
+
+  it("keeps an unrelated selection after dropping a file into a closed folder", async () => {
+    const { row } = setup();
+    await waitFor(() => expect(row("README.md")).toBeInTheDocument());
+    fireEvent.mouseDown(row("build"));
+    await act(() => dropPaths([ROOT + "/README.md"], ROOT + "/src", false));
     const dialog = await screen.findByRole("dialog", { name: "Move" });
-    expect(dialog).toHaveTextContent("Move file 'README.md'");
-    expect(within(dialog).getByRole("checkbox", { name: "Open moved files in editor" })).toBeInTheDocument();
-    const target = within(dialog).getByRole("textbox", { name: "Target directory" });
-    expect(target).toHaveValue(ROOT);
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("Already in this directory");
-    fireEvent.change(target, { target: { value: "src" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Refactor" }));
-    await waitFor(() => expect(fs.nodes.has("/w/acme/src/README.md")).toBe(true));
-    expect(fs.nodes.has("/w/acme/README.md")).toBe(false);
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Refactor" })));
+    await waitFor(() => {
+      expect(
+        useProjectTree
+          .getState()
+          .listings.get(ROOT + "/src")
+          ?.map((entry) => entry.name),
+      ).toContain("README.md");
+      expect(row("src")).toHaveAttribute("aria-expanded", "false");
+      expect(row("src")).toHaveAttribute("aria-selected", "false");
+      expect(row("build")).toHaveAttribute("aria-selected", "true");
+    });
   });
 
   it("deletes the selection after confirmation", async () => {

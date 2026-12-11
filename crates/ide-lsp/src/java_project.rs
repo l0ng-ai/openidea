@@ -47,6 +47,16 @@ impl LspManager {
         })
     }
 
+    /// Where jdtls is looked up for a class file: the project root, unless jdtls doesn't serve it
+    /// (a root without a build file) and the class is on disk in the project, then its module.
+    pub(crate) fn jdtls_class_route<'a>(&'a self, path: &'a Path, archive: bool) -> &'a Path {
+        if archive || !path.starts_with(&self.project_root) || self.java_served_by_jdtls(&self.project_root) {
+            &self.project_root
+        } else {
+            path
+        }
+    }
+
     /// Resolve a compiled class to the document that the project's Java server opens.
     /// The internal name is only read for disk classes handled by a server other than jdtls.
     pub async fn java_class_file(
@@ -55,10 +65,11 @@ impl LspManager {
         archive: Option<(PathBuf, String)>,
         internal_name: impl Future<Output = IdeResult<String>>,
     ) -> IdeResult<String> {
-        if self.java_served_by_jdtls(&self.project_root) {
+        let jdtls_route = self.jdtls_class_route(path, archive.is_some());
+        if self.java_served_by_jdtls(jdtls_route) {
             let result = self.jdtls_class_file(path, archive.clone()).await;
             // Starting jdtls can expose a configured fallback.
-            if result.is_ok() || self.java_served_by_jdtls(&self.project_root) {
+            if result.is_ok() || self.java_served_by_jdtls(jdtls_route) {
                 return result;
             }
         }
@@ -91,6 +102,10 @@ impl LspManager {
             return uri::uri_to_path(&doc.uri)
                 .map(|path| path.to_string_lossy().into_owned())
                 .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{CLASS_FILE}: expected a file URI")));
+        }
+        // A preferred server found missing only now exposes the jdtls fallback.
+        if self.java_served_by_jdtls(jdtls_route) {
+            return self.jdtls_class_file(path, archive).await;
         }
         Err(crate::unsupported(&servers, "Java class-file resolution"))
     }
@@ -390,20 +405,23 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn missing_jdtls_leaves_java_analyzer_to_serve_the_module() {
+    fn missing_java_analyzer_leaves_jdtls_to_serve_the_module() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
         let manager =
             LspManager::new(root.to_path_buf(), Arc::new(LanguageRegistry::load(None).unwrap()), Arc::new(|_| {}));
-        assert!(manager.java_served_by_jdtls(root));
-        assert!(manager.java_analyzer_binary(root).is_none());
-
-        let jdtls = manager.servers_for(&LanguageId::new("java"), root).into_iter().find(|s| s.name == JDTLS).unwrap();
-        let generation = jdtls.begin_start().unwrap();
-        assert!(jdtls.fail_start(generation, Conn::Missing, manager.sink(), ServerStatus::Missing, None));
-
         assert!(!manager.java_served_by_jdtls(root));
         assert_eq!(manager.java_analyzer_binary(root).as_deref(), Some(Path::new("java-analyzer")));
+
+        let analyzer = manager
+            .servers_for(&LanguageId::new("java"), root)
+            .into_iter()
+            .find(|s| s.name == "java-analyzer")
+            .unwrap();
+        let generation = analyzer.begin_start().unwrap();
+        assert!(analyzer.fail_start(generation, Conn::Missing, manager.sink(), ServerStatus::Missing, None));
+
+        assert!(manager.java_served_by_jdtls(root));
     }
 
     #[test]

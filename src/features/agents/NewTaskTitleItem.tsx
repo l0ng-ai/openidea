@@ -52,7 +52,6 @@ export function NewTaskTitleItem() {
       <IconButton
         ref={chevron}
         icon="chevron-down"
-        iconSize={12}
         className={styles.chevron}
         title="Choose Agent"
         aria-haspopup="menu"

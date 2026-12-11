@@ -38,21 +38,25 @@ async function declaresPackage(path: string, pkg: string): Promise<boolean> {
   }
 }
 
+async function indexedNamedPaths(name: string, module?: string | null): Promise<string[]> {
+  const remote = useRemote.getState().session;
+  // Older remote servers only have fuzzy search: request the whole inventory before filtering.
+  const found =
+    remote && !remote.commands.includes("find_files_named")
+      ? (await call(commands.findFiles(name, (await call(commands.indexStatus())).files)))
+          .filter((h) => h.relPath.split("/").pop() === name)
+          .map((h) => h.path)
+      : await call(commands.findFilesNamed(name));
+  // A multi-module build compiles the same class in several modules; the run only has the
+  // one on its classpath, so its module's folder decides before the name does.
+  const build = useBuildModel.getState();
+  return scopeToRunModule(found, build.root, module, build.model);
+}
+
 async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
   const name = target.path.split("/").pop() ?? target.path;
   try {
-    const remote = useRemote.getState().session;
-    // Older remote servers only have fuzzy search: request the whole inventory before filtering.
-    const found =
-      remote && !remote.commands.includes("find_files_named")
-        ? (await call(commands.findFiles(name, (await call(commands.indexStatus())).files)))
-            .filter((h) => h.relPath.split("/").pop() === name)
-            .map((h) => h.path)
-        : await call(commands.findFilesNamed(name));
-    // A multi-module build compiles the same class in several modules; the run only has the
-    // one on its classpath, so its module's folder decides before the name does.
-    const build = useBuildModel.getState();
-    const hits = scopeToRunModule(found, build.root, module, build.model);
+    const hits = await indexedNamedPaths(name, module);
     const tail = target.path.replace(/^\.?\//, "");
     const exact = hits.find((path) => path === tail || path.endsWith(`/${tail}`));
     if (exact) return exact;
@@ -63,6 +67,31 @@ async function findByName(target: FileTarget, module?: string | null): Promise<s
       return null;
     }
     return hits[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve the full module in the run's import roots, never an arbitrary tests.py of another package. */
+async function findPythonModule(dotted: string, cwd: string, module?: string | null): Promise<string | null> {
+  const stem = dotted.replace(/\./g, "/");
+  const relative = [`${stem}/__init__.py`, `${stem}.py`];
+  const root = useProject.getState().project?.root;
+  const roots = root && root !== cwd ? [cwd, root] : [cwd];
+  const direct = roots.flatMap((base) => relative.map((file) => joinPath(base, file)));
+  const present = await Promise.all(direct.map(exists));
+  const first = present.indexOf(true);
+  if (first >= 0) return direct[first]!;
+  // src-layout packages may be below another source root; the indexed suffix must be unique.
+  try {
+    const matches = await Promise.all(
+      relative.map(async (file) => {
+        const paths = await indexedNamedPaths(file.split("/").pop()!, module);
+        return paths.filter((path) => path.endsWith(`/${file}`));
+      }),
+    );
+    const unique = [...new Set(matches.flat())];
+    return unique.length === 1 ? unique[0]! : null;
   } catch {
     return null;
   }
@@ -103,6 +132,7 @@ export async function resolveTarget(
   module?: string | null,
   container?: string | null,
 ): Promise<string | null> {
+  if (target.resolve === "pythonModule") return findPythonModule(target.path, cwd, module);
   // An absolute path a container printed: the project folder it mounts or the copy of its
   // libraries. A file of this machine or of the same name elsewhere would be another file.
   if (container && target.resolve === "path" && target.path.startsWith("/")) {
@@ -141,12 +171,12 @@ async function searchRuby(pattern: string, files?: string[]) {
   return out.sort((a, b) => a.relPath.localeCompare(b.relPath));
 }
 
-/** 1-based line declaring the JS test (or suite) with this describe chain and name. */
-export async function declarationLine(path: string, test: string[]): Promise<number | undefined> {
+/** 1-based declaration line of a test (or suite) identified by its name chain. */
+export async function declarationLine(path: string, test: string[], django = false): Promise<number | undefined> {
   try {
     const { detectRunTargets } = await import("./targets");
     const text = await call(commands.fsReadText(path));
-    const found = detectRunTargets(text, path).find((t) => t.path.join("\u0000") === test.join("\u0000"));
+    const found = detectRunTargets(text, path, django).find((t) => t.path.join("\u0000") === test.join("\u0000"));
     return found ? found.line + 1 : undefined;
   } catch {
     return undefined;
@@ -201,7 +231,9 @@ export async function openTarget(
     });
     return;
   }
-  const line = target.line ?? (target.test ? await declarationLine(path, target.test) : undefined);
+  const line =
+    target.line ??
+    (target.test ? await declarationLine(path, target.test, target.resolve === "pythonModule") : undefined);
   const selection = line ? { line: line - 1, col: Math.max(0, (target.col ?? 1) - 1) } : undefined;
   // The copy of a container's library opens read-only, like External Libraries.
   if (container) await openCodeLocation(path, selection, { focus });

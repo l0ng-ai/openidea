@@ -10,7 +10,7 @@ import { loadConfigs, startRun, useRun } from "./store";
 export type GoModuleOperation = "tidy" | "download" | "sync" | "use";
 const ACTIONS = {
   tidy: { id: "go.mod.tidy", title: "Go Mod Tidy" },
-  download: { id: "go.mod.download", title: "Download Go Modules" },
+  download: { id: "go.mod.download", title: "Download Go Modules", icon: "project-go" },
   sync: { id: "go.work.sync", title: "Sync Go Workspace" },
   use: { id: "go.work.use", title: "Add Directory to Go Workspace…" },
 } as const;
@@ -34,10 +34,11 @@ export function goModuleCommand(operation: GoModuleOperation, path: string, dire
   };
 }
 
+/** Download Go Modules is the shared install item (`run.installDependencies`). */
 export function goModuleMenu(ctx: MenuGroupContext) {
   const path = ctx.paths.length === 1 ? ctx.paths[0]! : "";
   const operations: GoModuleOperation[] = path.endsWith("/go.mod")
-    ? ["tidy", "download"]
+    ? ["tidy"]
     : path.endsWith("/go.work")
       ? ["sync", "use"]
       : [];

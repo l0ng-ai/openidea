@@ -36,6 +36,14 @@ describe("template names", () => {
     'templates.TemplateResponse("ba|se.html", {"request": request})',
     'templates.TemplateResponse(request, "ba|se.html")',
     'templates.TemplateResponse(request=request, name="ba|se.html")',
+    'return render(request, "ba|se.html", {"products": products})',
+    'shortcuts.render(self.request, template_name="ba|se.html")',
+    'django.shortcuts.render(request, "ba|se.html")',
+    'render(request, ["a.html", "ba|se.html"])',
+    'render_to_string("ba|se.html", {"order": order})',
+    'loader.render_to_string(template_name="ba|se.html")',
+    'class ProductList(ListView):\n    template_name = "ba|se.html"',
+    'path("", TemplateView.as_view(template_name="ba|se.html"))',
   ])("reads the call %s", (text) => expect(at("python", text)).toBe("base.html"));
 
   it.each([
@@ -48,6 +56,10 @@ describe("template names", () => {
     ["python", 'render_template("a.html", title="ba|se.html")'],
     ["python", 'my_render_template("ba|se.html")'],
     ["python", 'print("ba|se.html")'],
+    ["python", 'render("ba|se.html")'],
+    ["python", 'render(request, "a.html", {"page": "ba|se.html"})'],
+    ["python", 'self.render(request, "ba|se.html")'],
+    ["python", 'prerender(request, "ba|se.html")'],
   ])("leaves other strings alone: %s %s", (language, text) => expect(at(language, text)).toBeNull());
 
   const files = [

@@ -5,6 +5,7 @@
  */
 import { RangeSet, StateEffect, StateField, Text, type Extension, type Range } from "@codemirror/state";
 import {
+  BlockType,
   Decoration,
   EditorView,
   GutterMarker,
@@ -12,10 +13,12 @@ import {
   WidgetType,
   gutter,
   type DecorationSet,
+  type ViewUpdate,
 } from "@codemirror/view";
 import { getChunks, getOriginalDoc, type Chunk, type MergeView } from "@codemirror/merge";
 import { tx } from "@/platform/i18n";
 import { iconMarkup, type IconName } from "@/ui";
+import { ChunkRows } from "./chunkRows";
 import { transferChunk } from "./diffOptions";
 import styles from "./DiffEditor.module.css";
 
@@ -32,9 +35,7 @@ export function applyChunk(mv: MergeView, index: number, source: "a" | "b") {
 }
 
 /** Reverts a unified change with the same line-boundary handling as the split viewer. */
-export function revertUnifiedChunk(view: EditorView, pos: number) {
-  const chunk = getChunks(view.state)?.chunks.find((c) => c.fromB <= pos && c.endB >= pos);
-  if (!chunk) return;
+export function revertUnifiedChunk(view: EditorView, chunk: Chunk) {
   view.dispatch({
     changes: transferChunk(chunk, "a", getOriginalDoc(view.state), view.state.doc),
     userEvent: "revert",
@@ -108,14 +109,105 @@ export function hunkButtons(side: "a" | "b", action: (chunk: Chunk) => HunkButto
   });
 }
 
+/** The block checkbox and Revert of a unified change, each in its own fixed slot. */
+class UnifiedControls extends GutterMarker {
+  constructor(
+    readonly check: GutterMarker | null,
+    readonly button: GutterMarker | null,
+  ) {
+    super();
+  }
+  eq(o: UnifiedControls) {
+    const same = (a: GutterMarker | null, b: GutterMarker | null) =>
+      a === b || (!!a && !!b && a.constructor === b.constructor && a.eq(b));
+    return same(o.check, this.check) && same(o.button, this.button);
+  }
+  toDOM(view: EditorView) {
+    const row = document.createElement("span");
+    row.className = styles.unifiedControls!;
+    for (const marker of [this.check, this.button]) {
+      const slot = document.createElement("span");
+      slot.className = styles.unifiedSlot!;
+      const dom = marker?.toDOM?.(view);
+      if (dom) slot.append(dom);
+      row.append(slot);
+    }
+    return row;
+  }
+}
+
+/**
+ * Revert (and, with `inclusion`, the block checkbox) of each unified change, on the
+ * block's first displayed row: its first deleted widget row, or its first text row for
+ * an insertion.
+ */
+export function unifiedRevertGutter(
+  revert: (chunk: Chunk) => void,
+  inclusion?: { markers: (view: EditorView) => RangeSet<GutterMarker>; changed: (u: ViewUpdate) => boolean },
+): Extension {
+  let previous: readonly Chunk[] | undefined;
+  const buttons = new Map<number, { deleted: boolean; button: HunkButtons }>();
+  let checks: RangeSet<GutterMarker> = RangeSet.empty;
+  function chunkAt(view: EditorView, pos: number) {
+    const chunks = getChunks(view.state)?.chunks;
+    if (chunks !== previous) {
+      previous = chunks;
+      buttons.clear();
+      for (const chunk of chunks ?? []) {
+        buttons.set(chunk.fromB, {
+          deleted: chunk.fromA < chunk.toA,
+          button: new HunkButtons([{ icon: "diff-revert", label: "Revert", run: () => revert(chunk) }]),
+        });
+      }
+    }
+    return buttons.get(pos);
+  }
+  function checkAt(pos: number): GutterMarker | null {
+    let found: GutterMarker | null = null;
+    checks.between(pos, pos, (from, _to, marker) => {
+      if (from !== pos) return;
+      found = marker;
+      return false;
+    });
+    return found;
+  }
+  function controls(check: GutterMarker | null, button: GutterMarker | null) {
+    if (!inclusion) return button;
+    return check || button ? new UnifiedControls(check, button) : null;
+  }
+  return gutter({
+    class: `${styles.hunkGutter} ${styles.unifiedRevert}${inclusion ? " cm-include-gutter" : ""}`,
+    markers: (view) => {
+      // Read here, once per update; the markers are placed by lineMarker / widgetMarker.
+      checks = inclusion?.markers(view) ?? RangeSet.empty;
+      return RangeSet.empty;
+    },
+    lineMarker: (view, line) => {
+      const entry = chunkAt(view, line.from);
+      // A block that starts with deleted rows shows its checkbox on the first of them.
+      if (entry?.deleted) return null;
+      return controls(checkAt(line.from), entry?.button ?? null);
+    },
+    widgetMarker: (view, widget, block) => {
+      // Old rows are `ChunkRows`; the library's hidden deletion widget at the same place gets
+      // nothing. A unified diff with the index on the left has no Revert or checkbox.
+      if (block.type !== BlockType.WidgetBefore || !(widget instanceof ChunkRows)) return null;
+      const entry = chunkAt(view, block.from);
+      return entry?.deleted ? controls(checkAt(block.from), entry.button) : null;
+    },
+    lineMarkerChange: (u) => getChunks(u.startState)?.chunks !== getChunks(u.state)?.chunks || !!inclusion?.changed(u),
+  });
+}
+
 export function exposeHunkButtons(view: EditorView) {
-  const column = view.dom.querySelector(`.${styles.hunkGutter}`);
-  const gutters = column?.parentElement;
-  if (!gutters) return;
-  // CodeMirror's decorative gutters are hidden from assistive technology.
-  gutters.removeAttribute("aria-hidden");
-  for (const other of gutters.children) {
-    if (other !== column) other.setAttribute("aria-hidden", "true");
+  for (const gutters of view.dom.querySelectorAll(".cm-gutters")) {
+    const controls = `.${styles.hunkGutter}, .cm-include-gutter`;
+    if (!gutters.querySelector(controls)) continue;
+    // CodeMirror's decorative gutters are hidden from assistive technology.
+    gutters.removeAttribute("aria-hidden");
+    for (const column of gutters.children) {
+      if (!column.matches(controls)) column.setAttribute("aria-hidden", "true");
+    }
   }
 }
 

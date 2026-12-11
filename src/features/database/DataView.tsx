@@ -5,8 +5,9 @@
  * Record / Value / Aggregates side panel following the selection.
  */
 import { writeClipboardText } from "@/platform/clipboard";
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
+import { create } from "zustand";
 import { Button, Checkbox, Icon, IconButton, Input, Popup, SearchField, Select, Tabs, T, type MenuItem } from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
 import { Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
@@ -155,11 +156,33 @@ function sqlCopies(rows: readonly number[], extractor: ExtractorMenu): MenuItem[
   ];
 }
 
+type PanelPosition = "right" | "bottom";
+const PANEL_POSITION_KEY = "openidea.database.panelPosition.v1";
+
+/** Where the Record / Value / Aggregates panel sits beside the grid, the same in every data view. */
+const usePanelPosition = create<{ position: PanelPosition }>(() => {
+  try {
+    return { position: localStorage.getItem(PANEL_POSITION_KEY) === "bottom" ? "bottom" : "right" };
+  } catch {
+    return { position: "right" };
+  }
+});
+
+function setPanelPosition(position: PanelPosition): void {
+  usePanelPosition.setState({ position });
+  try {
+    localStorage.setItem(PANEL_POSITION_KEY, position);
+  } catch {
+    // Still applies until the IDE restarts.
+  }
+}
+
 /** The Record / Value / Aggregates panel's toggle (IDEA's "Show Value Editor"). */
 export function PanelToggle({ panel, onChange }: { panel: DataPanel | null; onChange: (p: DataPanel | null) => void }) {
+  const bottom = usePanelPosition((s) => s.position === "bottom");
   return (
     <IconButton
-      icon="split"
+      icon={bottom ? "split-horizontal" : "split"}
       title={panel ? "Hide Record / Value / Aggregates" : "Show Record / Value / Aggregates"}
       aria-pressed={!!panel}
       onClick={() => onChange(panel ? null : "record")}
@@ -179,6 +202,7 @@ export interface DataViewProps extends Pick<
   | "rowState"
   | "isModified"
   | "editable"
+  | "plainText"
   | "onEdit"
   | "onResetCell"
   | "driver"
@@ -208,14 +232,22 @@ export interface DataViewProps extends Pick<
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
   revealColumn?: GridProps["revealColumn"];
+  /** A header dragged onto another column (IDEA's CSV table editor reorders the file's columns). */
+  onMoveColumn?: GridProps["onMoveColumn"];
   /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
   revealCell?: { row: number; col: number } | null;
+  /** A new object opens and focuses the search bar, or moves to the next or previous match. */
+  findRequest?: { action: "find.inFile" | "find.next" | "find.previous" } | null;
+  /** The search bar's state, when its owner keeps it (a file's table outlives its view); otherwise the view does. */
+  search?: DataSearch;
+  onSearchChange?: (search: DataSearch) => void;
   "aria-label"?: string;
 }
 
 const NO_SEARCH: SearchOptions = { caseSensitive: false, wholeWord: false, regex: false };
+export const EMPTY_SEARCH: DataSearch = { query: "", options: NO_SEARCH, filterRows: false, current: 0 };
 
-interface SearchState {
+export interface DataSearch {
   query: string;
   options: SearchOptions;
   /** Show only the rows with a match (IDEA's Filter rows). */
@@ -250,7 +282,13 @@ export function DataView(props: DataViewProps) {
 
   // Search covers the loaded rows only (the page shown).
   const { searchOpen = false, onSearchOpenChange } = props;
-  const [search, setSearch] = useState<SearchState>({ query: "", options: NO_SEARCH, filterRows: false, current: 0 });
+  const [ownSearch, setOwnSearch] = useState<DataSearch>(EMPTY_SEARCH);
+  const search = props.search ?? ownSearch;
+  const setSearch = (update: (s: DataSearch) => DataSearch) => {
+    const next = update(search);
+    if (props.onSearchChange) props.onSearchChange(next);
+    else setOwnSearch(next);
+  };
   const searchInput = useRef<HTMLInputElement>(null);
   const matcher = useMemo(
     () => (searchOpen ? cellMatcher(search.query, search.options) : null),
@@ -296,6 +334,20 @@ export function DataView(props: DataViewProps) {
       searchInput.current?.select();
     });
   };
+  const { findRequest } = props;
+  useEffect(() => {
+    if (!findRequest) return;
+    if (findRequest.action === "find.inFile") onSearchOpenChange?.(true);
+    else step(findRequest.action === "find.next" ? 1 : -1);
+    // A new request only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findRequest]);
+  // After the bar is mounted: a frame may come before the render an effect's update starts.
+  useEffect(() => {
+    if (findRequest?.action !== "find.inFile" || !searchOpen) return;
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  }, [findRequest, searchOpen]);
 
   const onSort = local
     ? (column: string) => {
@@ -312,8 +364,9 @@ export function DataView(props: DataViewProps) {
       : []
     : props.sort;
 
+  const panelAtBottom = usePanelPosition((s) => s.position === "bottom");
   return (
-    <div className={styles.dataView}>
+    <div className={clsx(styles.dataView, panelAtBottom && styles.dataViewStacked)}>
       <div className={styles.dataMain}>
         {searchOpen && (
           <GridSearchBar
@@ -334,6 +387,7 @@ export function DataView(props: DataViewProps) {
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
+            onMoveColumn={props.onMoveColumn}
             revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}
@@ -346,6 +400,7 @@ export function DataView(props: DataViewProps) {
             rowState={props.rowState && ((r) => props.rowState!(at(r)))}
             isModified={props.isModified && ((r, c) => props.isModified!(at(r), c))}
             editable={props.editable}
+            plainText={props.plainText}
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
             driver={props.driver}
@@ -353,8 +408,8 @@ export function DataView(props: DataViewProps) {
             onSort={onSort}
             copySelectedCells={copySelectedCells}
             copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
-            rowMenu={(rows) => {
-              const own = props.rowMenu?.(rows.map(at)) ?? [];
+            rowMenu={(rows, cols) => {
+              const own = props.rowMenu?.(rows.map(at), cols) ?? [];
               const view = viewMenu(panel, onPanelChange, props.extractor);
               return own.length ? [...own, { kind: "separator" }, ...view] : view;
             }}
@@ -417,8 +472,8 @@ export function DataView(props: DataViewProps) {
 /** IDEA's search bar above the grid: Match Case / Words / Regex, n/m, previous / next, Filter rows. */
 function GridSearchBar(props: {
   inputRef: RefObject<HTMLInputElement | null>;
-  search: SearchState;
-  onChange: (patch: Partial<Omit<SearchState, "current">>) => void;
+  search: DataSearch;
+  onChange: (patch: Partial<Omit<DataSearch, "current">>) => void;
   count: number;
   /** Zero-based current match; -1 when there is none. */
   active: number;
@@ -588,8 +643,9 @@ function SidePanel(props: {
   onEdit: (row: number, col: number, v: Cell) => void;
 }) {
   const { range, value, columns } = props;
+  const bottom = usePanelPosition((s) => s.position === "bottom");
   return (
-    <aside className={styles.sidePanel} aria-label={tx("Value panel")}>
+    <aside className={clsx(styles.sidePanel, bottom && styles.sidePanelBottom)} aria-label={tx("Value panel")}>
       <div className={styles.sidePanelHead}>
         <Tabs
           variant="compact"
@@ -603,6 +659,12 @@ function SidePanel(props: {
           ]}
         />
         <span className={styles.spacer} />
+        <IconButton
+          icon={bottom ? "split" : "split-horizontal"}
+          title={bottom ? "Move to Right" : "Move to Bottom"}
+          size="small"
+          onClick={() => setPanelPosition(bottom ? "right" : "bottom")}
+        />
         <IconButton icon="close" title="Hide" size="small" onClick={() => props.onPanelChange(null)} />
       </div>
       <div className={styles.sidePanelBody}>

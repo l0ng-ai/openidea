@@ -5,7 +5,7 @@
  */
 import type { AgentEntry, AgentTask, PullRequestSummary } from "@/bindings";
 import { basename } from "@/platform/project";
-import { fileHref, pathLink } from "./conversation";
+import { expandHomePath, fileHref, pathLink } from "./conversation";
 import { fencedBlocks, messageTokens, parseMention, resolveTyped } from "./composerModel";
 
 export type PullRequestAssetState = "open" | "merged" | "closed" | "draft";
@@ -836,10 +836,17 @@ function fileAsset(
   source: "edit" | "read" | "mention",
   cwd: string,
   bases: readonly string[],
+  home?: string | null,
 ): FileAsset | null {
   const trimmed = rawPath.trim();
   if (!trimmed || /^[a-z][a-z\d+.-]*:/i.test(trimmed)) return null;
-  const abs = trimmed.startsWith("/") ? resolveTyped("", trimmed) : resolveTyped(cwd, trimmed);
+  const expanded = /^~(?:[\\/]|$)/.test(trimmed) ? expandHomePath(trimmed, home) : trimmed;
+  if (!expanded) return null;
+  const normalized = expanded.replace(/\\/g, "/");
+  const abs =
+    normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized)
+      ? resolveTyped("", normalized)
+      : resolveTyped(cwd, normalized);
   if (!isArtifactCandidate(abs, source)) return null;
   return {
     key: `file:${abs}`,
@@ -892,6 +899,7 @@ const findings = new WeakMap<AgentEntry, { scope: string; found: Finding[] }>();
 export interface ExtractAssetsOptions {
   task: Pick<AgentTask, "cwd" | "projectRoot">;
   entries: readonly AgentEntry[] | null;
+  home?: string | null;
   remoteUrl?: string | null;
   branchPullRequests?: readonly PullRequestSummary[];
   remoteMeta?: ReadonlyMap<string, RemoteItemMeta>;
@@ -901,6 +909,7 @@ export interface ExtractAssetsOptions {
 export function extractSessionAssets({
   task,
   entries,
+  home,
   remoteUrl,
   branchPullRequests,
   remoteMeta,
@@ -1073,7 +1082,7 @@ export function extractSessionAssets({
   /** What the entry being read says about assets, in the order it says it. */
   let found: Finding[] = [];
   const foundFile = (rawPath: string, source: "edit" | "read" | "mention") => {
-    const asset = fileAsset(rawPath, source, task.cwd, bases);
+    const asset = fileAsset(rawPath, source, task.cwd, bases, home);
     if (asset) found.push({ kind: "file", asset });
   };
 
@@ -1176,7 +1185,7 @@ export function extractSessionAssets({
     }
     // Markdown relative/absolute file links (`[Report](docs/report.md)`).
     for (const m of prose.matchAll(/\[([^\][\n]{1,200})\]\(\s*([^)\s]+)\s*\)/g)) {
-      const file = fileHref(m[2]!, task.cwd);
+      const file = fileHref(m[2]!, task.cwd, home);
       if (file) foundFile(file.path, "mention");
     }
     // `@file` mentions in messages.
@@ -1187,7 +1196,7 @@ export function extractSessionAssets({
     }
     // Inline code spans naming an artifact file (`storage_session_spec.docx`, `/tmp/report.md`).
     for (const m of prose.matchAll(/`([^`\n]{3,240})`/g)) {
-      const link = pathLink(m[1]!, task.cwd);
+      const link = pathLink(m[1]!, task.cwd, home);
       if (link) foundFile(link.path, "mention");
     }
   };
@@ -1287,7 +1296,7 @@ export function extractSessionAssets({
     }
   };
 
-  const scope = `${task.cwd}\0${task.projectRoot ?? ""}\0${defaultGithubRepo ?? ""}`;
+  const scope = `${task.cwd}\0${task.projectRoot ?? ""}\0${home ?? ""}\0${defaultGithubRepo ?? ""}`;
   for (const entry of entries ?? []) {
     let known = findings.get(entry);
     if (known?.scope !== scope) {

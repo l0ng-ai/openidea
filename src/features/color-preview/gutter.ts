@@ -5,9 +5,9 @@
  * its declaration, and modern function syntaxes show the resolved value without a picker.
  */
 import { Facet, StateEffect, StateField, type EditorState, type Extension, type RangeSet } from "@codemirror/state";
-import { Decoration, EditorView, GutterMarker, WidgetType, gutter } from "@codemirror/view";
+import { Decoration, EditorView, GutterMarker, WidgetType, gutter, type ViewUpdate } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorDocContext } from "@/editor/api";
 import { navigateTo } from "@/editor/lsp/navigation";
 import type { Location, Range } from "@/platform/ipc";
@@ -138,7 +138,15 @@ class Swatch extends GutterMarker {
  * usages resolving to a color, in source order and without overlaps (a `color-mix()` swatch covers
  * the `var()` references inside it).
  */
-export function lineSwatches(state: EditorState, pos: number, language: string): SwatchSpec[] {
+/**
+ * Parses `state` up to `pos` (for at most `ms`), so {@link lineSwatches} reads a markup file's
+ * style blocks there the same before and after the background parser reaches them.
+ */
+export function parseUpTo(state: EditorState, pos: number, ms: number): void {
+  ensureSyntaxTree(state, pos, ms);
+}
+
+export function lineSwatches(state: EditorState, pos: number, language: string, max = MAX_SWATCHES): SwatchSpec[] {
   const line = state.doc.lineAt(pos);
   if (line.length > MAX_LINE) return [];
   const matches = findColors(line.text, language, isColorName);
@@ -151,7 +159,8 @@ export function lineSwatches(state: EditorState, pos: number, language: string):
   if (!isMarkupLanguage(language)) {
     for (const color of matches) add(color);
   } else {
-    const tree = syntaxTree(state);
+    // The furthest tree parsed so far, including a parse `parseUpTo` ran on this state.
+    const tree = ensureSyntaxTree(state, line.to, 0) ?? syntaxTree(state);
     let script: ColorMatch[] | undefined;
     for (const color of matches) {
       let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(line.from + color.from + 1);
@@ -174,7 +183,7 @@ export function lineSwatches(state: EditorState, pos: number, language: string):
   specs.sort((a, b) => a.from - b.from);
   const merged: SwatchSpec[] = [];
   for (const s of specs) if (!merged.length || merged[merged.length - 1]!.to <= s.from) merged.push(s);
-  return merged.slice(0, MAX_SWATCHES);
+  return merged.slice(0, max);
 }
 
 export function limitSwatches<T>(
@@ -320,6 +329,15 @@ function swatchCount(view: EditorView, held: number): number {
   return held;
 }
 
+/**
+ * In markup (HTML, Vue…) a literal counts only inside a style, which the syntax tree tells: the
+ * background parse finishing after the editor opened changes the swatches of lines it reached.
+ */
+function parsedFurther(update: ViewUpdate): boolean {
+  const ctx = update.state.facet(colorContext);
+  return !!ctx && isMarkupLanguage(ctx.language) && syntaxTree(update.startState) !== syntaxTree(update.state);
+}
+
 export const colorGutter = gutter({
   class: `${styles.gutter} cm-openidea-gutter-colors`,
   markers: (view) => view.state.facet(colorMarkers).map((markers) => markers(view)),
@@ -330,7 +348,8 @@ export const colorGutter = gutter({
       !update.viewportChanged &&
       !update.geometryChanged &&
       update.startState.facet(colorContext) === update.state.facet(colorContext) &&
-      !update.transactions.some((tr) => tr.effects.length > 0)
+      !update.transactions.some((tr) => tr.effects.length > 0) &&
+      !parsedFurther(update)
     )
       return previous;
     const held = previous instanceof ColorSpacer ? previous.count : 0;
@@ -345,6 +364,7 @@ export const colorGutter = gutter({
   },
   lineMarkerChange: (update) =>
     update.docChanged ||
+    parsedFurther(update) ||
     update.startState.facet(colorContext) !== update.state.facet(colorContext) ||
     update.startState.readOnly !== update.state.readOnly ||
     update.transactions.some((tr) => tr.effects.some((e) => e.is(setVars))),

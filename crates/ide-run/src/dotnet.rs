@@ -13,6 +13,8 @@ pub struct Project {
     pub executable: bool,
     pub frameworks: Vec<String>,
     pub test: bool,
+    /// A .NET Aspire AppHost: it starts the other services and serves the Aspire Dashboard.
+    pub aspire_host: bool,
 }
 
 #[derive(Default)]
@@ -82,6 +84,48 @@ fn elements(xml: &str) -> Option<Vec<Element>> {
 
 pub fn parse_project(xml: &str) -> Option<Project> {
     let tags = elements(xml)?;
+    parse_project_tags(&tags)
+}
+
+/// Parses a project file together with ancestor `Directory.Build.props` files under `root`
+/// (following MSBuild's rule: stop at the nearest `Directory.Build.props` unless it chains upward
+/// with `GetPathOfFileAbove`).
+pub fn parse_project_file(path: &Path, root: &Path) -> Option<Project> {
+    let xml = fs::read_to_string(path).ok()?;
+    let project_tags = elements(&xml)?;
+    if project_tags.first()?.name != "Project" {
+        return None;
+    }
+    let mut props = Vec::new();
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if !d.starts_with(root) {
+            break;
+        }
+        let candidate = d.join("Directory.Build.props");
+        if let Ok(src) = fs::read_to_string(&candidate) {
+            let chains = src.contains("GetPathOfFileAbove");
+            if let Some(tags) = elements(&src) {
+                props.push(tags);
+            }
+            if !chains {
+                break;
+            }
+        }
+        dir = d.parent();
+    }
+    if props.is_empty() {
+        return parse_project_tags(&project_tags);
+    }
+    let mut combined = Vec::new();
+    for tags in props.into_iter().rev() {
+        combined.extend(tags);
+    }
+    combined.extend(project_tags);
+    parse_project_tags(&combined)
+}
+
+fn parse_project_tags(tags: &[Element]) -> Option<Project> {
     if tags.first()?.name != "Project" {
         return None;
     }
@@ -130,7 +174,11 @@ pub fn parse_project(xml: &str) -> Option<Project> {
         || testing_platform
         || (flag("IsTestProject") != Some(false)
             && (uses_sdk("MSTest.Sdk") || packages.iter().any(|p| is_test_framework_package(p))));
-    Some(Project { executable, frameworks, test })
+    // `Aspire.AppHost.Sdk` and the `Aspire.Hosting.AppHost` package both set `IsAspireHost`.
+    let aspire_host = flag("IsAspireHost").unwrap_or_else(|| {
+        uses_sdk("Aspire.AppHost.Sdk") || packages.iter().any(|p| p.eq_ignore_ascii_case("Aspire.Hosting.AppHost"))
+    });
+    Some(Project { executable, frameworks, test, aspire_host })
 }
 
 /// A package only a test project references: the test SDK, or a test framework's main package.
@@ -242,6 +290,12 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
     );
     config.extras.params.insert("project".into(), project.to_string_lossy().into_owned());
     config.extras.params.insert("profileArgs".into(), profile.command_line_args);
+    // Tells the run and debug consoles to look for the Aspire Dashboard's address.
+    if parse_project_file(&project, &dunce::canonicalize(root)?).is_some_and(|p| p.aspire_host) {
+        config.extras.params.insert("aspireHost".into(), "true".into());
+    } else {
+        config.extras.params.remove("aspireHost");
+    }
     Ok(config)
 }
 

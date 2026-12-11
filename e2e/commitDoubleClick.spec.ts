@@ -132,3 +132,23 @@ test("F4 in the changes tree opens the source file even where activation opens t
   await expect(sourceTab(page)).toHaveAttribute("aria-selected", "true");
   await expect(diffTab(page)).toHaveCount(0);
 });
+
+test("modal Commit dialog shows the selected file's diff below the message, and Preview Diff hides it", async ({
+  workbench: page,
+}, info) => {
+  await stubRepository(page);
+  await stubSettingsWrites(page);
+  await setCommitSetting(page, "nonModal", false);
+  await page.keyboard.press("Meta+k");
+  const dialog = page.getByRole("dialog", { name: "Commit Changes" });
+  const diff = dialog.getByRole("region", { name: "Diff", exact: true });
+  await expect(diff.getByText("Select a file to preview its changes")).toBeVisible();
+  await dialog.getByRole("tree", { name: "Changes" }).getByText(FILE, { exact: true }).click();
+  await expect(diff.locator(".cm-content").first()).toContainText("plugins {}");
+  await expect(page.getByRole("tab", { name: FILE })).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("commit-dialog-diff.png"), animations: "disabled" });
+  await dialog.getByRole("button", { name: "Preview Diff", exact: true }).click();
+  await expect(diff).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Preview Diff", exact: true }).click();
+  await expect(diff.locator(".cm-content").first()).toContainText("plugins {}");
+});

@@ -18,3 +18,9 @@ test-group = "windows-clipboard"
 [[profile.default.overrides]]
 filter = 'package(=ide-svn) | (package(=ide-host) & binary(=integration) & (test(/^svn::/) | test(/^ij_svn_roots::/)))'
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# An ide-host integration test that hangs (a fake server or plugin call that never answers) is
+# ended after 5 minutes instead of cancelling the whole job. The slowest one takes about 75 s on CI.
+[[profile.default.overrides]]
+filter = 'package(=ide-host) & binary(=integration)'
+slow-timeout = { period = "60s", terminate-after = 5 }

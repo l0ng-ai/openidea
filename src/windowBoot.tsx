@@ -3,8 +3,10 @@ import ReactDOM from "react-dom/client";
 import "./styles/global.css";
 import { installRepeatedDoubleClick } from "./platform/doubleClick";
 import { installErrorLogging, logError } from "./platform/errorLog";
+import { installFormFactor } from "./platform/formFactor";
 import { installImeKeyGuard } from "./platform/ime";
-import { installMiddleClickLinks } from "./platform/openUrl";
+import { installLongPressContextMenu } from "./platform/longPress";
+import { installLinkClicks } from "./platform/openUrl";
 import { call, commands, isTauri } from "./platform/ipc";
 import { installPageSwipeTracking } from "./platform/pageSwipe";
 import { guessOs } from "./platform/platformInfo";
@@ -40,7 +42,10 @@ export async function installCommonWindowBoot(): Promise<void> {
     // The Tauri MCP bridge returns eval results via `window.__TAURI__` on Windows/Linux
     // (macOS evaluates natively). Dev only, so release builds keep withGlobalTauri off.
     const [{ invoke }, { emit }] = await Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]);
-    (window as unknown as { __TAURI__?: unknown }).__TAURI__ ??= { core: { invoke }, event: { emit } };
+    (window as unknown as { __TAURI__?: unknown }).__TAURI__ ??= {
+      core: { invoke },
+      event: { emit },
+    };
   }
 
   installRepeatedDoubleClick();
@@ -56,42 +61,54 @@ export async function installCommonWindowBoot(): Promise<void> {
     installMiddleClickPasteGuard();
   }
   if (desktop) {
-    // A double click on the title bar fills the work area; the backend steps the frame once per
-    // presented webview frame, because AppKit's own zoom hides the page until the resize ends.
+    const fullscreen = os !== "macos" ? trackFullscreen() : () => false;
+    // On macOS, a double click on the title bar fills the work area; the backend steps the frame
+    // once per presented webview frame, because AppKit's own zoom hides the page until the resize
+    // ends. On Windows, leave toggleMaximize unset to use native Win32 maximize/restore.
     installWindowDrag({
-      toggleMaximize: () => call(commands.windowToggleZoom()).catch((e) => console.warn("cannot zoom the window", e)),
+      toggleMaximize:
+        os === "macos"
+          ? () => call(commands.windowToggleZoom()).catch((e) => console.warn("cannot zoom the window", e))
+          : undefined,
+      // Windows title-bar drag must not run in full screen (#6029).
+      isFullscreen: os === "windows" ? fullscreen : undefined,
     });
+    if (os !== "macos") installFullscreenDragGuard(fullscreen);
   }
-  if (os !== "macos" && desktop) installFullscreenDragGuard(trackFullscreen());
+  installFormFactor();
+  installLongPressContextMenu();
   installPointerFocus();
-  installMiddleClickLinks();
+  installLinkClicks();
   installImeKeyGuard();
   installErrorLogging();
   installPageSwipeTracking(window);
 }
 
+export function useWindowWarmup(prefetchLazy: boolean) {
+  useEffect(() => {
+    hideSplash();
+    if (!prefetchLazy) return;
+    // The first file opened would otherwise also build the editor setup cold.
+    const warm = () => {
+      if (!document.querySelector(".cm-editor")) void import("./editor/core/cm/prewarm").then((m) => m.prewarmEditor());
+    };
+    const idle =
+      typeof requestIdleCallback === "function"
+        ? requestIdleCallback(warm, { timeout: 2000 })
+        : window.setTimeout(warm, 500);
+    // Views split out of the start-up bundle load in the background once the UI is up.
+    const stopPrefetch = prefetchLazyComponents();
+    return () => {
+      if (typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
+      else window.clearTimeout(idle);
+      stopPrefetch();
+    };
+  }, [prefetchLazy]);
+}
+
 export function mountWindowRoot(View: ComponentType, { prefetchLazy = false }: { prefetchLazy?: boolean } = {}): void {
   function App() {
-    useEffect(() => {
-      hideSplash();
-      if (!prefetchLazy) return;
-      // The first file opened would otherwise also build the editor setup cold.
-      const warm = () => {
-        if (!document.querySelector(".cm-editor"))
-          void import("./editor/core/cm/prewarm").then((m) => m.prewarmEditor());
-      };
-      const idle =
-        typeof requestIdleCallback === "function"
-          ? requestIdleCallback(warm, { timeout: 2000 })
-          : window.setTimeout(warm, 500);
-      // Views split out of the start-up bundle load in the background once the UI is up.
-      const stopPrefetch = prefetchLazyComponents();
-      return () => {
-        if (typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
-        else window.clearTimeout(idle);
-        stopPrefetch();
-      };
-    }, []);
+    useWindowWarmup(prefetchLazy);
     return <View />;
   }
 

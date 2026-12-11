@@ -3,22 +3,42 @@ import { tx, txTemplate } from "@/platform/i18n";
 import { choosePath, choosePaths } from "@/platform/choosePath";
 import { call, commands, isCancelled, nextRequestId, type RemoteEntry } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { deploymentConnection, deploymentSecretKey, type DeploymentServerValid } from "@/platform/remoteSettings";
+import type { DeploymentServerValid } from "@/platform/remoteSettings";
 import { copyText } from "@/ui";
 import { editorService, notifications, projectViewSelection } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
-import { downloadPaths, downloadRemoteInto, showReport } from "./actions";
-import { joinRemote, localPathForRemote, remoteName, remoteParent } from "./model";
+import { downloadPaths, downloadRemoteInto, openComparison, showReport } from "./actions";
+import {
+  joinRemote,
+  localPathForRemote,
+  remoteName,
+  remoteParent,
+  targetConnection,
+  targetSecretKey,
+  toRemoteHostTarget,
+  type RemoteHostLike,
+} from "./model";
 import { withSsh } from "./ssh";
-import { EMPTY_TREE, patchTree, useDeployment } from "./store";
+import { EMPTY_TREE, patchTree, setCustomRoot, useDeployment } from "./store";
 
 const errorText = (e: unknown) => txTemplate(e instanceof Error ? e.message : String(e));
 
-const sourceKey = (server: DeploymentServerValid) =>
-  JSON.stringify([deploymentConnection(server), server.rootPath, server.mappings, useProject.getState().project?.root]);
+function sourceKey(target: RemoteHostLike) {
+  const t = toRemoteHostTarget(target);
+  if (t.kind === "deployment") {
+    return JSON.stringify([
+      targetConnection(t),
+      t.server.rootPath,
+      t.server.mappings,
+      useProject.getState().project?.root,
+    ]);
+  }
+  const customRoot = useDeployment.getState().customRoots[t.id] ?? "~";
+  return JSON.stringify([targetConnection(t), customRoot]);
+}
 
-const tree = (server: string) => useDeployment.getState().trees[server] ?? EMPTY_TREE;
+const tree = (id: string) => useDeployment.getState().trees[id] ?? EMPTY_TREE;
 
 function sortEntries(entries: RemoteEntry[]): RemoteEntry[] {
   return [...entries].sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
@@ -28,60 +48,84 @@ function fail(title: string, e: unknown) {
   notifications().notify({ level: "error", title, body: errorText(e), group: "tools", key: "deployment.remoteHost" });
 }
 
-export async function loadFolder(server: DeploymentServerValid, path: string) {
-  const source = sourceKey(server);
+export async function loadFolder(targetLike: RemoteHostLike, path: string) {
+  const target = toRemoteHostTarget(targetLike);
+  const source = sourceKey(target);
   try {
-    const entries = await withSsh(deploymentSecretKey(server), () =>
-      call(commands.remoteList(deploymentConnection(server), path)),
+    const entries = await withSsh(targetSecretKey(target), () =>
+      call(commands.remoteList(targetConnection(target), path)),
     );
-    if (tree(server.id).source !== source) return;
-    patchTree(server.id, (t) => {
+    if (tree(target.id).source !== source) return;
+    patchTree(target.id, (t) => {
       const folderErrors = { ...t.folderErrors };
       delete folderErrors[path];
       return { listings: { ...t.listings, [path]: sortEntries(entries) }, folderErrors };
     });
   } catch (e) {
-    if (tree(server.id).source !== source) return;
-    patchTree(server.id, (t) =>
+    if (tree(target.id).source !== source) return;
+    patchTree(target.id, (t) =>
       path === t.root ? { error: errorText(e) } : { folderErrors: { ...t.folderErrors, [path]: errorText(e) } },
     );
   }
 }
 
-/** Resolves the server root and mappings, then lists the root. */
-export async function ensureRoot(server: DeploymentServerValid, force = false) {
-  const source = sourceKey(server);
-  if (tree(server.id).source !== source) patchTree(server.id, { ...EMPTY_TREE, source });
-  const current = tree(server.id);
+/** Resolves the target root (and project mappings for Deployment servers), then lists the root. */
+export async function ensureRoot(targetLike: RemoteHostLike, force = false) {
+  const target = toRemoteHostTarget(targetLike);
+  const source = sourceKey(target);
+  if (tree(target.id).source !== source) patchTree(target.id, { ...EMPTY_TREE, source });
+  const current = tree(target.id);
   if (current.root && !force && current.listings[current.root]) return;
-  patchTree(server.id, { error: null });
+  patchTree(target.id, { error: null });
   try {
     const resolved =
       current.root && !force
         ? { root: current.root, mappings: current.mappings }
-        : await withSsh(deploymentSecretKey(server), () => call(commands.deployServerRoot(server.id)));
-    if (tree(server.id).source !== source) return;
-    patchTree(server.id, resolved);
-    await loadFolder(server, resolved.root);
+        : target.kind === "deployment"
+          ? await withSsh(targetSecretKey(target), () => call(commands.deployServerRoot(target.server.id)))
+          : {
+              root: await withSsh(targetSecretKey(target), () =>
+                call(
+                  commands.remoteResolveRoot(
+                    targetConnection(target),
+                    useDeployment.getState().customRoots[target.id] ?? "~",
+                  ),
+                ),
+              ),
+              mappings: [],
+            };
+    if (tree(target.id).source !== source) return;
+    patchTree(target.id, resolved);
+    await loadFolder(target, resolved.root);
   } catch (e) {
-    if (tree(server.id).source !== source) return;
-    patchTree(server.id, { error: errorText(e) });
+    if (tree(target.id).source !== source) return;
+    patchTree(target.id, { error: errorText(e) });
   }
 }
 
-/** Reloads the root and the expanded folders. */
-export async function refreshAll(server: DeploymentServerValid) {
-  const t = tree(server.id);
-  if (!t.root || t.source !== sourceKey(server)) return ensureRoot(server, true);
-  patchTree(server.id, { listings: {}, folderErrors: {}, error: null });
-  await loadFolder(server, t.root);
-  await Promise.all([...t.expanded].map((p) => loadFolder(server, p)));
+/** Changes the root folder shown for a direct SSH target and reloads its listing. */
+export async function navigateRoot(targetLike: RemoteHostLike, nextPath: string) {
+  const target = toRemoteHostTarget(targetLike);
+  const trimmed = nextPath.trim() || "~";
+  setCustomRoot(target.id, trimmed);
+  await ensureRoot(target, true);
 }
 
-export async function openRemote(server: DeploymentServerValid, entry: RemoteEntry) {
+/** Reloads the root and the expanded folders. */
+export async function refreshAll(targetLike: RemoteHostLike) {
+  const target = toRemoteHostTarget(targetLike);
+  const t = tree(target.id);
+  if (!t.root || t.source !== sourceKey(target)) return ensureRoot(target, true);
+  patchTree(target.id, { listings: {}, folderErrors: {}, error: null });
+  await loadFolder(target, t.root);
+  await Promise.all([...t.expanded].map((p) => loadFolder(target, p)));
+}
+
+export async function openRemote(targetLike: RemoteHostLike, entry: RemoteEntry) {
+  const target = toRemoteHostTarget(targetLike);
   try {
-    const local = await withSsh(deploymentSecretKey(server), () =>
-      call(commands.remoteOpen(deploymentConnection(server), entry.path)),
+    const local = await withSsh(targetSecretKey(target), () =>
+      call(commands.remoteOpen(targetConnection(target), entry.path)),
     );
     await editorService().openFile(local, { focus: true });
   } catch (e) {
@@ -89,7 +133,8 @@ export async function openRemote(server: DeploymentServerValid, entry: RemoteEnt
   }
 }
 
-export async function newFolder(server: DeploymentServerValid, parent: string) {
+export async function newFolder(targetLike: RemoteHostLike, parent: string) {
+  const target = toRemoteHostTarget(targetLike);
   const name = await promptInput({
     title: "New Folder",
     label: "Name:",
@@ -97,17 +142,18 @@ export async function newFolder(server: DeploymentServerValid, parent: string) {
   });
   if (!name) return;
   try {
-    await withSsh(deploymentSecretKey(server), () =>
-      call(commands.remoteMkdir(deploymentConnection(server), joinRemote(parent, name))),
+    await withSsh(targetSecretKey(target), () =>
+      call(commands.remoteMkdir(targetConnection(target), joinRemote(parent, name))),
     );
-    patchTree(server.id, (t) => ({ expanded: new Set([...t.expanded, parent]) }));
-    await loadFolder(server, parent);
+    patchTree(target.id, (t) => ({ expanded: new Set([...t.expanded, parent]) }));
+    await loadFolder(target, parent);
   } catch (e) {
     fail("Cannot create folder", e);
   }
 }
 
-export async function renameEntry(server: DeploymentServerValid, entry: RemoteEntry) {
+export async function renameEntry(targetLike: RemoteHostLike, entry: RemoteEntry) {
+  const target = toRemoteHostTarget(targetLike);
   const name = await promptInput({
     title: "Rename",
     label: "New name:",
@@ -117,17 +163,18 @@ export async function renameEntry(server: DeploymentServerValid, entry: RemoteEn
   if (!name || name === entry.name) return;
   const parent = remoteParent(entry.path);
   try {
-    await withSsh(deploymentSecretKey(server), () =>
-      call(commands.remoteRename(deploymentConnection(server), entry.path, joinRemote(parent, name))),
+    await withSsh(targetSecretKey(target), () =>
+      call(commands.remoteRename(targetConnection(target), entry.path, joinRemote(parent, name))),
     );
-    await loadFolder(server, parent);
+    await loadFolder(target, parent);
   } catch (e) {
     fail(`Cannot rename ${entry.name}`, e);
   }
 }
 
-export async function deleteEntries(server: DeploymentServerValid, entries: RemoteEntry[]) {
+export async function deleteEntries(targetLike: RemoteHostLike, entries: RemoteEntry[]) {
   if (!entries.length) return;
+  const target = toRemoteHostTarget(targetLike);
   const ok = await confirm({
     title: "Delete",
     message: txTemplate(
@@ -145,15 +192,13 @@ export async function deleteEntries(server: DeploymentServerValid, entries: Remo
   for (const entry of entries) {
     try {
       // oxlint-disable-next-line no-await-in-loop -- each delete reports its own failure and SSH remedies can prompt interactively; parents is shared state collected in entry order.
-      await withSsh(deploymentSecretKey(server), () =>
-        call(commands.remoteDelete(deploymentConnection(server), entry.path)),
-      );
+      await withSsh(targetSecretKey(target), () => call(commands.remoteDelete(targetConnection(target), entry.path)));
       parents.add(remoteParent(entry.path));
     } catch (e) {
       fail(`Cannot delete ${entry.name}`, e);
     }
   }
-  await Promise.all([...parents].map((p) => loadFolder(server, p)));
+  await Promise.all([...parents].map((p) => loadFolder(target, p)));
 }
 
 /** Downloads mapped entries to their local paths; unmapped ones are reported. */
@@ -181,9 +226,28 @@ export async function downloadToProject(server: DeploymentServerValid, entries: 
   if (locals.length) await downloadPaths(server, locals);
 }
 
+/** Sync with Local…: compares the remote `path` with the local folder or file its mapping gives. */
+export async function syncWithLocal(server: DeploymentServerValid, path: string) {
+  await ensureRoot(server);
+  const { root, mappings } = tree(server.id);
+  if (!root || tree(server.id).error) return;
+  const local = localPathForRemote(path, mappings);
+  if (!local) {
+    notifications().notify({
+      level: "warning",
+      title: "Not mapped to a project path",
+      body: remoteName(path),
+      group: "tools",
+      key: "deployment.unmapped",
+    });
+    return;
+  }
+  await openComparison(server, [local]);
+}
+
 /** Download to…: the entries into a chosen local folder (the Project view's selected folder, or
  *  the project root, preselected), without the server path above them. */
-export async function downloadTo(server: DeploymentServerValid, entries: RemoteEntry[]) {
+export async function downloadTo(targetLike: RemoteHostLike, entries: RemoteEntry[]) {
   if (!entries.length) return;
   const target = await choosePath({
     directory: true,
@@ -192,7 +256,7 @@ export async function downloadTo(server: DeploymentServerValid, entries: RemoteE
   });
   if (typeof target !== "string") return;
   await downloadRemoteInto(
-    server,
+    targetLike,
     entries.map((e) => e.path),
     target,
   );
@@ -211,13 +275,14 @@ async function defaultDownloadFolder(): Promise<string | null> {
 export const copyRemotePath = (entry: RemoteEntry) => void copyText(entry.path);
 
 /** Ad-hoc uploads deliberately do not consult project mappings or deployment exclusions. */
-export async function uploadLocalInto(server: DeploymentServerValid, paths: string[], target: string) {
+export async function uploadLocalInto(targetLike: RemoteHostLike, paths: string[], targetDir: string) {
   if (!paths.length) return;
-  const connection = deploymentConnection(server);
-  const source = sourceKey(server);
+  const target = toRemoteHostTarget(targetLike);
+  const connection = targetConnection(target);
+  const source = sourceKey(target);
   let started = false;
   try {
-    const entries = await withSsh(deploymentSecretKey(server), () => call(commands.remoteList(connection, target)));
+    const entries = await withSsh(targetSecretKey(target), () => call(commands.remoteList(connection, targetDir)));
     const names = new Set(
       paths.map((path) =>
         path
@@ -236,11 +301,11 @@ export async function uploadLocalInto(server: DeploymentServerValid, paths: stri
           count === 1
             ? tx("An item with the same name already exists in {path}. Replace files and merge folders?").replace(
                 "{path}",
-                target,
+                targetDir,
               )
             : tx("{count} items already exist in {path}. Replace files and merge folders?")
                 .replace("{count}", String(count))
-                .replace("{path}", target),
+                .replace("{path}", targetDir),
         ok: "Replace",
         icon: "warning",
       }))
@@ -248,26 +313,28 @@ export async function uploadLocalInto(server: DeploymentServerValid, paths: stri
       return;
     const request = nextRequestId();
     started = true;
-    const report = await withSsh(deploymentSecretKey(server), () =>
-      call(commands.remoteUploadInto(connection, paths, target, replace, request)),
+    const report = await withSsh(targetSecretKey(target), () =>
+      call(commands.remoteUploadInto(connection, paths, targetDir, replace, request)),
     );
-    showReport(report, "upload", server);
+    showReport(report, "upload", targetLike);
   } catch (error) {
     if (!isCancelled(error)) fail("Cannot upload files", error);
   } finally {
-    if (started && tree(server.id).source === source) {
-      const expanded = [...tree(server.id).expanded].filter((path) => path.startsWith(`${target.replace(/\/$/, "")}/`));
-      await Promise.all([target, ...expanded].map((path) => loadFolder(server, path)));
+    if (started && tree(target.id).source === source) {
+      const expanded = [...tree(target.id).expanded].filter((path) =>
+        path.startsWith(`${targetDir.replace(/\/$/, "")}/`),
+      );
+      await Promise.all([targetDir, ...expanded].map((path) => loadFolder(target, path)));
     }
   }
 }
 
-export async function chooseUploadFiles(server: DeploymentServerValid, target: string) {
+export async function chooseUploadFiles(targetLike: RemoteHostLike, targetDir: string) {
   const paths = await choosePaths({ directory: false, title: tx("Upload Files") });
-  await uploadLocalInto(server, paths, target);
+  await uploadLocalInto(targetLike, paths, targetDir);
 }
 
-export async function chooseUploadFolder(server: DeploymentServerValid, target: string) {
+export async function chooseUploadFolder(targetLike: RemoteHostLike, targetDir: string) {
   const path = await choosePath({ directory: true, title: tx("Upload Folder") });
-  if (path) await uploadLocalInto(server, [path], target);
+  if (path) await uploadLocalInto(targetLike, [path], targetDir);
 }

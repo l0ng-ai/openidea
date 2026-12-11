@@ -1,0 +1,6 @@
+<!-- OpenIDEA: Unit Tests tool window, monochrome outline: tests that passed and failed. -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M1.5 3.5L3 5L5.5 2.5" stroke="#6C707E" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M2 9L5 12M5 9L2 12" stroke="#6C707E" stroke-linecap="round"/>
+<path d="M8 3.75H14.5M8 10.5H14.5" stroke="#6C707E" stroke-linecap="round"/>
+</svg>

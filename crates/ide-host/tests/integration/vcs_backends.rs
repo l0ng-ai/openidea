@@ -117,6 +117,7 @@ impl Backend for Fake {
                 staged: None,
                 unstaged: Some(ChangeKind::Modified),
                 renamed_from: None,
+                dir: p.is_dir(),
             })
             .collect())
     }

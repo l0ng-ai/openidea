@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import type { RunConfig } from "@/platform/ipc";
 import {
   useDebugRunSessions,
   providePluginTestSelector,
   provideNotificationService,
+  provideServicesActionService,
   provideToolWindowService,
   registerMenuGroup,
   type ToolWindowService,
@@ -465,5 +466,66 @@ describe("Go SDK recovery", () => {
     await vi.waitFor(() => expect(useRun.getState().sessions[0]!.status).toBe("finished"));
     expect(notify).toHaveBeenCalledTimes(expected ? 1 : 0);
     if (expected) expect(notify.mock.calls[0]![0].actions[0].label).toBe("Go Settings…");
+  });
+});
+
+describe("Services shortcuts", () => {
+  let dispose: () => void;
+  beforeEach(() => {
+    dispose = activate();
+    setContext("projectOpen", true);
+  });
+  afterEach(() => {
+    dispose();
+    provideServicesActionService(undefined);
+    setContext("toolWindowFocus", false);
+    setContext("activeToolWindow", "");
+    setContext("projectOpen", false);
+  });
+
+  it("routes run.rerun, run.run, run.debug and run.stop to Services while Services has focus", async () => {
+    const trigger = vi.fn(() => true);
+    provideServicesActionService({ trigger });
+
+    setContext("toolWindowFocus", true);
+    setContext("activeToolWindow", "services");
+
+    expect(isActionEnabled(getAction("run.rerun")!)).toBe(true);
+    await executeAction("run.rerun");
+    expect(trigger).toHaveBeenLastCalledWith(["run", "restart-all", "restart"]);
+
+    await executeAction("run.run");
+    expect(trigger).toHaveBeenLastCalledWith(["run", "run-all", "start"], undefined);
+
+    await executeAction("run.debug");
+    expect(trigger).toHaveBeenLastCalledWith(["debug"], undefined);
+
+    await executeAction("run.stop");
+    expect(trigger).toHaveBeenLastCalledWith(["stop", "stop-all"], { onlyEnabled: true });
+
+    // Title-bar widget clicks target the widget selection even while Services holds focus.
+    trigger.mockClear();
+    await executeAction("run.run", "widget");
+    await executeAction("run.debug", "widget");
+    await executeAction("run.stop", "widget");
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("falls back to global stop when the selected service has no enabled stop action", async () => {
+    provideServicesActionService({ trigger: () => false });
+    const stopDebug = vi.fn();
+    const unregister = registerMenuGroup({
+      id: "test.services.stop",
+      menus: ["stopProcess"],
+      items: () => [{ label: "dbg", run: stopDebug }],
+    });
+    try {
+      setContext("toolWindowFocus", true);
+      setContext("activeToolWindow", "services");
+      await executeAction("run.stop");
+      expect(stopDebug).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+    }
   });
 });

@@ -7,6 +7,7 @@
 //! the chosen paths.
 
 use crate::cli::{args, is_absent, target, url_target};
+use crate::unversioned;
 use crate::workspace::{BATCH, Rev, WorkingCopy, decode, normalize, unescape_url};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
@@ -16,7 +17,7 @@ use ide_vcs::{
     ConflictDetail, ConflictSide, FileStatus, LineHunk, LogDetails, LogQuery, MergeVersions, PendingChange,
     RevisionChange, TextEncoding, VcsKind, build_partial_patch, diff_hunks,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -89,6 +90,11 @@ pub(crate) fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
+/// `path` is a checkout of a version control system itself.
+fn is_checkout(path: &Path) -> bool {
+    [".git", ".svn", ".hg"].iter().any(|name| path.join(name).exists())
+}
+
 /// `path` is (or holds) a checkout of a version control system: `.git`, `.svn`, `.hg` in it.
 fn holds_repository(path: &Path) -> bool {
     if !path.is_dir() {
@@ -136,29 +142,6 @@ fn list_name(id: &str) -> IdeResult<Option<&str>> {
         return Ok(None);
     }
     id.strip_prefix("list:").map(Some).ok_or_else(|| IdeError::invalid(format!("no Subversion changelist {id}")))
-}
-
-/// The files below `dir` (not `.svn`, `.git` or `.hg`), however deep.
-fn files_below(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                // Another repository's checkout inside is not this working copy's (as for Add).
-                let other = [".git", ".svn", ".hg"].iter().any(|m| path.join(m).exists());
-                if !matches!(entry.file_name().to_str(), Some(".svn" | ".git" | ".hg")) && !other {
-                    stack.push(path);
-                }
-            } else {
-                out.push(path);
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 /// Where `path` was before the moves among `added`: svn names the source of a folder moved
@@ -448,8 +431,7 @@ impl WorkingCopy {
     }
 
     /// Changes as the Changes view shows them. Folders are left out when
-    /// their files are listed (an added or deleted folder); an unversioned
-    /// folder is one entry, as `svn status` reports it.
+    /// their files are listed (an added, deleted or unversioned folder).
     pub(crate) fn status_of(&self, paths: &[PathBuf]) -> IdeResult<Vec<FileStatus>> {
         let entries = self.entries(paths)?;
         let parents = parents(&entries);
@@ -460,7 +442,7 @@ impl WorkingCopy {
             .filter(|e| e.item == "missing" && e.revision.is_some() && parents.contains(Path::new(&e.path)))
             .map(|e| Path::new(&e.path))
             .collect();
-        Ok(entries
+        let rows: Vec<FileStatus> = entries
             .iter()
             .filter(|e| !artifacts.contains(&e.path))
             .filter(|e| !gone.iter().any(|g| Path::new(&e.path).starts_with(g) && Path::new(&e.path) != *g))
@@ -475,6 +457,7 @@ impl WorkingCopy {
                 if parents.contains(path) && !own_change(e) && !e.copied && !gone.contains(&path) {
                     return None;
                 }
+                let dir = path.is_dir() || gone.contains(&path) || parents.contains(path);
                 let path = PathBuf::from(&e.path);
                 Some(FileStatus {
                     rel_path: self.rel(&path),
@@ -482,9 +465,85 @@ impl WorkingCopy {
                     staged: None,
                     unstaged: Some(kind),
                     renamed_from: e.moved_from.as_deref().map(|from| self.rel(Path::new(from))),
+                    dir,
                 })
             })
-            .collect())
+            .collect();
+        self.list_unversioned(rows, paths, &entries)
+    }
+
+    /// `rows` with each unversioned folder replaced by what it holds, as IntelliJ lists them, and
+    /// with those of the asked `paths` that lie in such a folder, which `svn status` does not name.
+    fn list_unversioned(
+        &self,
+        rows: Vec<FileStatus>,
+        paths: &[PathBuf],
+        entries: &[StatusEntry],
+    ) -> IdeResult<Vec<FileStatus>> {
+        let mut ignores = HashMap::new();
+        let mut versioned = HashMap::new();
+        let mut ignored = HashMap::new();
+        let mut out = Vec::with_capacity(rows.len());
+        for path in paths {
+            if path.symlink_metadata().is_err() || entries.iter().any(|e| Path::new(&e.path) == path.as_path()) {
+                continue;
+            }
+            let Some(top) = self.unversioned_top(path, &mut versioned)? else { continue };
+            let above = top.parent().unwrap_or(self.root());
+            let ignores = match ignores.entry(above.to_path_buf()) {
+                Entry::Occupied(found) => found.into_mut(),
+                Entry::Vacant(empty) => empty.insert(self.global_ignores(above)?),
+            };
+            // Not in an ignored folder, and not itself ignored by name.
+            let below = path.strip_prefix(&top).unwrap_or(path);
+            let top_ignored = match ignored.entry(top.clone()) {
+                Entry::Occupied(found) => *found.get(),
+                Entry::Vacant(empty) => *empty.insert(self.is_ignored(&top)?),
+            };
+            if top_ignored || below.iter().any(|name| ignores.matches(name)) {
+                continue;
+            }
+            if path.is_dir()
+                && let Some(found) = unversioned::walk(path, ignores, unversioned::LISTED_LIMIT)
+                && !found.is_empty()
+            {
+                out.extend(found.into_iter().map(|(p, dir)| self.untracked(p, dir)));
+                continue;
+            }
+            out.push(self.untracked(path.clone(), path.is_dir()));
+        }
+        for row in rows {
+            let path = row.path.0.as_path();
+            if row.dir && row.unstaged == Some(ChangeKind::Untracked) && !is_checkout(path) {
+                let above = path.parent().unwrap_or(self.root());
+                let ignores = match ignores.entry(above.to_path_buf()) {
+                    Entry::Occupied(found) => found.into_mut(),
+                    Entry::Vacant(empty) => empty.insert(self.global_ignores(above)?),
+                };
+                // An empty folder, one of ignored files only, or one too big to list stays a row.
+                if let Some(found) = unversioned::walk(path, ignores, unversioned::LISTED_LIMIT)
+                    && !found.is_empty()
+                {
+                    out.extend(found.into_iter().map(|(p, dir)| self.untracked(p, dir)));
+                    continue;
+                }
+            }
+            out.push(row);
+        }
+        out.sort_by(|a, b| a.path.0.cmp(&b.path.0));
+        out.dedup_by(|a, b| a.path.0 == b.path.0);
+        Ok(out)
+    }
+
+    fn untracked(&self, path: PathBuf, dir: bool) -> FileStatus {
+        FileStatus {
+            rel_path: self.rel(&path),
+            path: path.into(),
+            staged: None,
+            unstaged: Some(ChangeKind::Untracked),
+            renamed_from: None,
+            dir,
+        }
     }
 
     /// The files svn left next to text conflicts (`a.txt.mine`, `a.txt.r3`…):
@@ -928,6 +987,13 @@ impl WorkingCopy {
             whole.retain(|t| !restored.contains(t));
             alone.retain(|t| !restored.contains(t));
         }
+        let mut versioned = HashMap::new();
+        let mut new_folders = Vec::new();
+        for path in &untracked {
+            if let Some(top) = self.unversioned_top(path, &mut versioned)? {
+                new_folders.push((path.clone(), top));
+            }
+        }
         // What the added items leave behind once reverted; read before svn forgets them.
         let mut leftovers = self.added_leftovers(&added)?;
         leftovers.stash_away(self.wc_root())?;
@@ -947,6 +1013,15 @@ impl WorkingCopy {
         leftovers.clean_up();
         for path in &untracked {
             remove(path);
+        }
+        // A new folder whose files all went goes too (svn would list it as new and empty). Only
+        // folders that were not under version control; `remove_dir` leaves one with content.
+        for (path, top) in &new_folders {
+            for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(top)) {
+                if std::fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
         }
         self.unschedule_emptied_folders(&reverted, true)
     }
@@ -1006,7 +1081,10 @@ impl WorkingCopy {
         for e in selection.iter().filter(|e| matches!(e.item.as_str(), "unversioned" | "missing")) {
             let path = PathBuf::from(&e.path);
             if e.item == "unversioned" && path.is_dir() && excluded.iter().any(|x| x.starts_with(&path)) {
-                schedule.extend(files_below(&path).into_iter().filter(|f| !excluded.iter().any(|x| f.starts_with(x))));
+                let ignores = self.global_ignores(path.parent().unwrap_or(self.root()))?;
+                let found = unversioned::walk(&path, &ignores, usize::MAX).unwrap_or_default();
+                schedule
+                    .extend(found.into_iter().map(|(f, _)| f).filter(|f| !excluded.iter().any(|x| f.starts_with(x))));
             } else {
                 schedule.push(path);
             }

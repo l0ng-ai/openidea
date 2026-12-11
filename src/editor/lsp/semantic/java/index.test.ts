@@ -113,6 +113,26 @@ describe("Java contextual keywords", () => {
     ]);
   });
 
+  it("colours them by their text, not by the name node's length", () => {
+    const other = Text.of([
+      "class T {",
+      "  int f(Object o, int yields, int whenever) {",
+      "    yields = 1;",
+      "    return switch (o) {",
+      "      case Integer i when whenever > 0 -> { yields++; yield whenever; }",
+      "      default -> { yield 1; }",
+      "    };",
+      "  }",
+      "}",
+    ]);
+    const ranges = javaKeywordRanges(javaLanguage.parser.parse(other.toString()), other);
+    expect(ranges.map((r) => `${other.lineAt(r.from).number}:${other.sliceString(r.from, r.to)}`)).toEqual([
+      "5:when",
+      "5:yield",
+      "6:yield",
+    ]);
+  });
+
   it("keeps them keywords over jdtls tokens", () => {
     const at = (line: number, word: string) => [line - 1, source[line - 1]!.indexOf(word), word.length];
     const data = [...at(1, "sealed"), 0, 0, ...at(3, "non-sealed"), 0, 0, ...at(6, "var"), 1, 0];

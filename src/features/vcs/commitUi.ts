@@ -6,6 +6,7 @@
 import type { ActionContext } from "@/platform/actions";
 import { workflowSettings, type GitSettingsValid } from "@/platform/workflowSettings";
 import { call, commands } from "@/platform/ipc";
+import { isSameOrInside } from "@/platform/paths";
 import { toolWindowService } from "@/workbench/contributions";
 import { useCommit, type CommitTab } from "./commitStore";
 import type { FileStatus } from "@/bindings";
@@ -18,6 +19,7 @@ import { pushTargets, showPushDialog } from "./remoteUi";
 import { inspectPushTargets, selectedPushOperation } from "./pushInspection";
 import { runRemoteRound } from "./ops";
 import type { CommittedRepository } from "./changeOps";
+import { listOf, relOf, useChangelists } from "./changelists";
 import { repoName, useVcs, vcsKindOf } from "./store";
 
 export const isModalCommit = () => !workflowSettings().vcs.commit.nonModal;
@@ -35,12 +37,12 @@ export function showLocalChanges(tab: CommitTab = "changes", focus = true) {
 }
 
 /** Commit… (⌘K): focuses the commit message of the Commit window, or opens the Commit dialog. */
-export function openCommit() {
+export function openCommit(preferredList: string | null = null) {
   if (!isModalCommit()) {
     useCommit.setState((s) => ({ messageFocus: true, focusTick: s.focusTick + 1 }));
     return showLocalChanges("changes");
   }
-  void import("./CommitDialog").then((m) => m.showCommitDialog());
+  void import("./CommitDialog").then((m) => m.showCommitDialog(preferredList));
 }
 
 /**
@@ -50,10 +52,15 @@ export function openCommit() {
 export function commitFromContext({ arg }: Pick<ActionContext, "arg"> = {}) {
   const explicit = pathArgs(arg);
   const fromLocalChanges = !!(document.activeElement as HTMLElement | null)?.closest?.('[data-changes-tree="local"]');
-  const selection = explicit.length ? explicit : fromLocalChanges ? useCommit.getState().selection : [];
-  if (explicit.length || isModalCommit())
-    useCommit.setState({ checks: selection.length ? includeOnly(useVcs.getState().status, selection) : new Map() });
-  openCommit();
+  const selection = (explicit.length ? explicit : fromLocalChanges ? useCommit.getState().selection : []).map(
+    stripSlash,
+  );
+  const { status } = useVcs.getState();
+  const modal = isModalCommit();
+  if (explicit.length || modal)
+    useCommit.setState({ checks: selection.length ? includeOnly(status, selection) : new Map() });
+  const first = modal ? firstSelectedChange(status, selection) : undefined;
+  openCommit(first ? listOf(useChangelists.getState().state, relOf(first.path)) : null);
 }
 
 /** Explicit Project view paths; keyboard and toolbar invocations have no scope of their own. */
@@ -63,18 +70,24 @@ function pathArgs(arg: unknown): string[] {
   );
 }
 
+function firstSelectedChange(status: readonly FileStatus[], paths: readonly string[]): FileStatus | undefined {
+  for (const path of paths) {
+    const change = status.find((file) => {
+      const group = groupOf(file);
+      return (group === "changes" || group === "conflicts") && isSameOrInside(stripSlash(file.path), path);
+    });
+    if (change) return change;
+  }
+}
+
 /** Inclusion that commits only changes at or below `paths`; conflicts are left out. */
 export function includeOnly(status: readonly FileStatus[], paths: readonly string[]): Map<string, CheckState> {
-  const chosen = [...new Set(paths.map(stripSlash))];
-  const atOrBelow = (path: string) => {
-    const p = stripSlash(path);
-    return chosen.some((root) => p === root || p.startsWith(`${root}/`));
-  };
   const checks = new Map<string, CheckState>();
   for (const fs of status) {
     const group = groupOf(fs);
     if (!group || group === "conflicts") continue;
-    checks.set(fs.path, !atOrBelow(fs.path) ? "none" : commitsStagedPart(fs) ? "staged" : "all");
+    const selected = paths.some((path) => isSameOrInside(stripSlash(fs.path), path));
+    checks.set(fs.path, !selected ? "none" : commitsStagedPart(fs) ? "staged" : "all");
   }
   return checks;
 }

@@ -626,8 +626,6 @@ const LONG_EDGE = 30;
 /** Rows of a hidden long edge still drawn next to each of its ends. */
 const LONG_EDGE_STUB = 2;
 
-const onLane = (i: number) => (s: GraphSegment) => s.from === i && s.to === i;
-
 /** Lanes a row's vertical lines pass straight through (other than its node's). */
 function passingLanes(row: GraphRow): Set<number> {
   const out = new Set<number>();
@@ -642,31 +640,17 @@ function passingLanes(row: GraphRow): Set<number> {
  * more rows is not drawn; the visible stubs end in arrows (IDEA's long-edge arrows).
  */
 export function hideLongEdges(rows: readonly GraphRow[], minLength = LONG_EDGE): GraphRow[] {
-  const out = rows.slice();
-  const edit = (r: number, fn: (row: GraphRow) => GraphRow) => {
-    out[r] = fn(out[r]!);
-  };
-  const hide = (i: number, start: number, end: number) => {
-    const lane = onLane(i);
+  // Collect every row's hidden lanes and arrows first, then copy each row once: copying a row
+  // per hidden lane costs rows × lanes², seconds per Git Log page where hundreds of lanes pass.
+  const count = rows.length;
+  let hidden: HiddenLongEdges | null = null;
+  const hide = (lane: number, start: number, end: number) => {
+    const h = (hidden ??= newHiddenLongEdges(count));
     const from = start + LONG_EDGE_STUB;
     const to = end - 1 - LONG_EDGE_STUB;
-    for (let k = from; k <= to; k++) {
-      edit(k, (row) => ({
-        ...row,
-        up: row.up.filter((s) => !lane(s)),
-        down: row.down.filter((s) => !lane(s)),
-        upTargets: row.upTargets?.filter((_, i) => !lane(row.up[i]!)),
-        downTargets: row.downTargets?.filter((_, i) => !lane(row.down[i]!)),
-      }));
-    }
-    edit(from - 1, (row) => ({
-      ...row,
-      down: row.down.map((s) => (lane(s) ? { ...s, arrow: "down", targetRow: end } : s)),
-    }));
-    edit(to + 1, (row) => ({
-      ...row,
-      up: row.up.map((s) => (lane(s) ? { ...s, arrow: "up", targetRow: start - 1 } : s)),
-    }));
+    markHidden(h, lane, from, to);
+    addArrow(h.down, from - 1, lane, end);
+    addArrow(h.up, to + 1, lane, start - 1);
   };
   // One pass over the rows, following every lane's current run at once.
   const runs = new Map<number, number>();
@@ -679,6 +663,81 @@ export function hideLongEdges(rows: readonly GraphRow[], minLength = LONG_EDGE):
     }
     for (const lane of through) if (!runs.has(lane)) runs.set(lane, r);
   }
+  // Assigned in `hide`, which TypeScript does not follow.
+  const h = hidden as HiddenLongEdges | null;
+  return h ? dropHidden(rows, h) : rows.slice();
+}
+
+/** What {@link hideLongEdges} found to hide: a row's first hidden lane in `first` (most rows
+ * hide at most one), any others in `more`, the rows hiding any in `touched`; per row,
+ * `[lane, targetRow, ...]` of the arrows ending its stubs. */
+interface HiddenLongEdges {
+  first: Int32Array;
+  more: Map<number, number[]>;
+  touched: number[];
+  down: Map<number, number[]>;
+  up: Map<number, number[]>;
+}
+
+function newHiddenLongEdges(rows: number): HiddenLongEdges {
+  return { first: new Int32Array(rows).fill(-1), more: new Map(), touched: [], down: new Map(), up: new Map() };
+}
+
+function markHidden(h: HiddenLongEdges, lane: number, from: number, to: number) {
+  for (let k = from; k <= to; k++) {
+    if (h.first[k] === -1) {
+      h.first[k] = lane;
+      h.touched.push(k);
+    } else {
+      const lanes = h.more.get(k);
+      if (lanes) lanes.push(lane);
+      else h.more.set(k, [lane]);
+    }
+  }
+}
+
+function addArrow(map: Map<number, number[]>, r: number, lane: number, targetRow: number) {
+  const list = map.get(r);
+  if (list) list.push(lane, targetRow);
+  else map.set(r, [lane, targetRow]);
+}
+
+function withArrows(segments: GraphSegment[], list: number[], arrow: "up" | "down") {
+  if (list.length === 2) {
+    const lane = list[0]!;
+    const targetRow = list[1]!;
+    return segments.map((s) => (s.from === lane && s.to === lane ? { ...s, arrow, targetRow } : s));
+  }
+  // Many long edges can end on one row (every lane still open at the last loaded commit).
+  const targets = new Map<number, number>();
+  for (let i = 0; i < list.length; i += 2) targets.set(list[i]!, list[i + 1]!);
+  return segments.map((s) => {
+    const targetRow = s.from === s.to ? targets.get(s.from) : undefined;
+    return targetRow === undefined ? s : { ...s, arrow, targetRow };
+  });
+}
+
+/** Copies each row that hides lanes once, without their vertical segments, then marks the arrows. */
+function dropHidden(rows: readonly GraphRow[], h: HiddenLongEdges): GraphRow[] {
+  const out = rows.slice();
+  for (const r of h.touched) {
+    const row = out[r]!;
+    const one = h.first[r]!;
+    const others = h.more.get(r);
+    const lanes = others ? new Set([one, ...others]) : null;
+    const kept = lanes
+      ? (s: GraphSegment) => s.from !== s.to || !lanes.has(s.from)
+      : (s: GraphSegment) => s.from !== one || s.to !== one;
+    out[r] = {
+      ...row,
+      up: row.up.filter(kept),
+      down: row.down.filter(kept),
+      upTargets: row.upTargets?.filter((_, i) => kept(row.up[i]!)),
+      downTargets: row.downTargets?.filter((_, i) => kept(row.down[i]!)),
+    };
+  }
+  for (const [r, list] of h.down) out[r] = { ...out[r]!, down: withArrows(out[r]!.down, list, "down") };
+  for (const [r, list] of h.up) out[r] = { ...out[r]!, up: withArrows(out[r]!.up, list, "up") };
   return out;
 }
 

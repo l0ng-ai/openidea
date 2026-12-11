@@ -21,6 +21,7 @@ impl Drop for Clear {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cross_file_rename_respects_capabilities_invocation_and_roots() {
+    let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();

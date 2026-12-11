@@ -361,9 +361,13 @@ export function registerCompareActions(): () => void {
       icon: "diff",
       when: "projectOpen",
       run: async ({ arg }) => {
-        const paths = argPaths(arg).filter((p) => !p.endsWith("/"));
-        if (paths.length !== 2) return info("Select two files to compare");
-        await openVcsDiff({ ...compareFilesData(paths[0]!, paths[1]!), swappable: true });
+        const paths = (arg === undefined ? projectViewSelection() : argPaths(arg)).filter((p) => !p.endsWith("/"));
+        const dirs = await Promise.all(paths.map(isDirectory));
+        if ((paths.length !== 2 && paths.length !== 3) || dirs.some(Boolean))
+          return info("Select two or three files to compare");
+        // Three files: the middle one is the base, as in IDEA.
+        if (paths.length === 3) await openVcsDiff(compareFilesData(paths[0]!, paths[2]!, paths[1]!));
+        else await openVcsDiff({ ...compareFilesData(paths[0]!, paths[1]!), swappable: true });
       },
     },
     {

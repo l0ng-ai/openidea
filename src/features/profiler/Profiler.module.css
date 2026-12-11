@@ -220,6 +220,10 @@
 .table tbody tr:hover {
   background: var(--bg-hover);
 }
+/* Windowed rows are padded with empty spacer rows: they are not rows to hover. */
+.table tbody tr.spacer:hover {
+  background: none;
+}
 .headerCell {
   padding: 0;
   border: 0;

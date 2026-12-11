@@ -1079,6 +1079,23 @@ pub(super) fn mcp_config_with_external(
 ) -> Option<Value> {
     let mut servers = serde_json::Map::new();
     for server in params.get("mcpServers").and_then(Value::as_array).into_iter().flatten() {
+        if server.get("type").and_then(Value::as_str) == Some("http") {
+            // Streamable HTTP: the built-in server for an agent on another machine.
+            let (Some(name), Some(url)) =
+                (server.get("name").and_then(Value::as_str), server.get("url").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            let headers: serde_json::Map<String, Value> = server
+                .get("headers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| Some((v.get("name")?.as_str()?.to_owned(), v.get("value")?.clone())))
+                .collect();
+            servers.insert(name.into(), json!({ "url": url, "http_headers": headers }));
+            continue;
+        }
         if server.get("type").and_then(Value::as_str).is_some_and(|t| t != "stdio") {
             continue;
         }

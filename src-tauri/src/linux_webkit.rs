@@ -14,6 +14,11 @@
 //! one. Through the compositor (Mutter hands text-input to Fcitx's IBus frontend) it
 //! follows the caret, so GNOME Wayland sessions drop `GTK_IM_MODULE=fcitx`.
 //!
+//! On X11 the same renderer with the NVIDIA proprietary driver can leave the web process
+//! spinning inside the driver (`libnvidia-eglcore`) with the window frozen, and explicit
+//! sync is a Wayland setting, so there the DMA-BUF renderer is turned off: slower panel
+//! drags are better than a frozen window.
+//!
 //! WSLg's Wayland compositor has no usable GPU path for WebKitGTK (Mesa reports an
 //! incompatible driver and the window stays blank); its X server works, so WSL uses X11
 //! unless `GDK_BACKEND` is set.
@@ -33,6 +38,10 @@ pub fn configure() {
     if disable_explicit_sync(|k| std::env::var(k).ok(), nvidia) {
         tracing::info!("Wayland with the NVIDIA driver: {DISABLE_EXPLICIT_SYNC}=1");
         unsafe { std::env::set_var(DISABLE_EXPLICIT_SYNC, "1") };
+    }
+    if disable_dmabuf_on_x11(|k| std::env::var(k).ok(), nvidia) {
+        tracing::info!("X11 with the NVIDIA driver: {DISABLE_DMABUF}=1");
+        unsafe { std::env::set_var(DISABLE_DMABUF, "1") };
     }
     if use_ibus_module(|k| std::env::var(k).ok(), gtk_ibus_module_installed) {
         tracing::info!("Wayland with IBus: {IM_MODULE}=ibus");
@@ -91,7 +100,6 @@ pub fn smooth_scrolling_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             let enabled = webview
                 .try_state::<crate::state::AppState>()
                 .is_some_and(|s| s.global_settings.effective().appearance.smooth_scrolling);
-            #[allow(clippy::disallowed_methods)]
             let _ = webview.with_webview(move |platform| set_smooth_scrolling(&platform, enabled));
         })
         .build()
@@ -112,6 +120,14 @@ fn disable_explicit_sync(var: impl Fn(&str) -> Option<String>, nvidia: bool) -> 
         return false;
     }
     gdk_wayland(&var)
+}
+
+/// An X11 session on the NVIDIA driver, unless the user already chose a workaround.
+fn disable_dmabuf_on_x11(var: impl Fn(&str) -> Option<String>, nvidia: bool) -> bool {
+    if !nvidia || var(DISABLE_DMABUF).is_some() || var(DISABLE_EXPLICIT_SYNC).is_some() || gdk_wayland(&var) {
+        return false;
+    }
+    var("DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
 /// GDK will open a Wayland display (it tries the backends of `GDK_BACKEND` in order).
@@ -144,6 +160,21 @@ mod tests {
     fn keeps_the_users_own_setting() {
         assert!(!decide(&[("WAYLAND_DISPLAY", "wayland-0"), (DISABLE_DMABUF, "1")], true));
         assert!(!decide(&[("WAYLAND_DISPLAY", "wayland-0"), (DISABLE_EXPLICIT_SYNC, "0")], true));
+    }
+
+    fn decide_x11(vars: &[(&str, &str)], nvidia: bool) -> bool {
+        disable_dmabuf_on_x11(|k| vars.iter().find(|(name, _)| *name == k).map(|(_, v)| v.to_string()), nvidia)
+    }
+
+    #[test]
+    fn turns_the_dmabuf_renderer_off_on_x11_with_nvidia_only() {
+        assert!(decide_x11(&[("DISPLAY", ":0")], true));
+        assert!(decide_x11(&[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0"), ("GDK_BACKEND", "x11")], true));
+        assert!(!decide_x11(&[("DISPLAY", ":0")], false));
+        assert!(!decide_x11(&[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0")], true), "Wayland: explicit sync");
+        assert!(!decide_x11(&[("DISPLAY", "")], true));
+        assert!(!decide_x11(&[("DISPLAY", ":0"), (DISABLE_DMABUF, "0")], true), "the user's own setting");
+        assert!(!decide_x11(&[("DISPLAY", ":0"), (DISABLE_EXPLICIT_SYNC, "1")], true));
     }
 
     fn decide_im(vars: &[(&str, &str)], installed: bool) -> bool {

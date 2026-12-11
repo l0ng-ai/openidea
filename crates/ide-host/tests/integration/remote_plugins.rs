@@ -77,10 +77,6 @@ async fn sync(peer: &Peer, desktop: &PluginHost, files: &[&str]) -> PackageSyncR
     serde_json::from_value(invoke(peer, SYNC_PACKAGES, args).await.unwrap()).unwrap()
 }
 
-fn official(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official").join(name)
-}
-
 /// A test fixture plugin (`crates/ide-plugin/tests/fixtures/<name>`).
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures").join(name)
@@ -112,6 +108,7 @@ async fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
+    let _providers = common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     fake_checkstyle(&bin);
@@ -126,7 +123,7 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
             .unwrap();
     desktop.set_program_path(path_var.clone());
     for name in ["checkstyle", "ai-completion"] {
-        let info = desktop.install_from_dir(&official(name), &Consent::all()).unwrap();
+        let info = desktop.install_from_dir(&fixture(name), &Consent::all()).unwrap();
         assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
     }
 
@@ -158,12 +155,12 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
 
     // Digests first; then the files of what the server lacks; then nothing to do.
     let first = sync(&peer, &desktop, &[]).await;
-    assert_eq!(first.missing, ["openidea.ai-completion", "openidea.checkstyle"], "{first:?}");
-    let second = sync(&peer, &desktop, &["openidea.ai-completion", "openidea.checkstyle"]).await;
+    assert_eq!(first.missing, ["test.ai-completion", "test.checkstyle"], "{first:?}");
+    let second = sync(&peer, &desktop, &["test.ai-completion", "test.checkstyle"]).await;
     assert_eq!(second.installed.len(), 2, "{second:?}");
     assert!(second.failed.is_empty(), "{second:?}");
     assert_eq!(sync(&peer, &desktop, &[]).await, PackageSyncReport::default());
-    let remote = plugins.host().info_of("openidea.checkstyle").unwrap();
+    let remote = plugins.host().info_of("test.checkstyle").unwrap();
     assert_eq!(remote.status, PluginStatus::Inactive, "{:?}", remote.error);
     assert!(remote.capabilities.iter().any(|c| c.id == "process:checkstyle" && c.granted));
 
@@ -181,7 +178,7 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     invoke(&peer, "plugin_post_events", json!({ "events": [saved] })).await.unwrap();
     let published = || {
         client.events.lock().iter().find_map(|m| match &m.event {
-            IdeEvent::Diagnostics { path, source, items } if source == "plugin:openidea.checkstyle" => {
+            IdeEvent::Diagnostics { path, source, items } if source == "plugin:test.checkstyle" => {
                 Some((path.0.clone(), items.clone()))
             }
             _ => None,
@@ -193,15 +190,15 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     assert_eq!((items.len(), items[0].range.start.line), (1, 1));
 
     // Secrets stay on the desktop: the server asks for them when used.
-    let secrets = plugins.host().secrets("openidea.ai-completion").unwrap();
+    let secrets = plugins.host().secrets("test.ai-completion").unwrap();
     assert_eq!(secrets, [("api-key".to_owned(), true)]);
-    assert_eq!(client.secret_requests.lock()[0].plugin, "openidea.ai-completion");
+    assert_eq!(client.secret_requests.lock()[0].plugin, "test.ai-completion");
 
     // A command of a remote plugin, with this window as its client.
     invoke(
         &peer,
         "plugin_run_command",
-        json!({ "pluginId": "openidea.ai-completion", "commandId": "toggle", "arg": null, "editor": null }),
+        json!({ "pluginId": "test.ai-completion", "commandId": "toggle", "arg": null, "editor": null }),
     )
     .await
     .unwrap();
@@ -215,10 +212,10 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     .await;
 
     // Disabled on the desktop: retained but stopped on the server.
-    desktop.set_enabled("openidea.checkstyle", false).unwrap();
+    desktop.set_enabled("test.checkstyle", false).unwrap();
     let removed = sync(&peer, &desktop, &[]).await;
     assert!(removed.removed.is_empty());
-    assert_eq!(plugins.host().info_of("openidea.checkstyle").unwrap().status, PluginStatus::Disabled);
+    assert_eq!(plugins.host().info_of("test.checkstyle").unwrap().status, PluginStatus::Disabled);
     plugins.host().shutdown();
 }
 
@@ -227,6 +224,7 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
 /// the server's `jobs` program's, and the terminal opens in the remote window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_projects_get_plugin_views_and_custom_editors() {
+    let _providers = common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -240,7 +238,7 @@ async fn remote_projects_get_plugin_views_and_custom_editors() {
         PluginHost::new(tmp.path().join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
             .unwrap();
     desktop.set_program_path(path_var.clone());
-    for dir in [official("csv-editor"), fixture("jobs"), fixture("settings-pages")] {
+    for dir in [fixture("csv-editor"), fixture("jobs"), fixture("settings-pages")] {
         let info = desktop.install_from_dir(&dir, &Consent::all()).unwrap();
         assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
     }
@@ -269,14 +267,14 @@ async fn remote_projects_get_plugin_views_and_custom_editors() {
     let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
     invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
     invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
-    let report = sync(&peer, &desktop, &["openidea.csv-editor", "jobs", "settings-pages"]).await;
+    let report = sync(&peer, &desktop, &["test.csv-editor", "jobs", "settings-pages"]).await;
     assert_eq!(report.installed.len(), 3, "{report:?}");
 
     // CSV Editor: the document is the server's.
     let opened = invoke(&peer, "doc_open", json!({ "path": project.join("people.csv") })).await.unwrap();
     let doc = opened["id"].as_u64().expect("doc id");
     let args = |extra: Value| {
-        let mut a = json!({ "pluginId": "openidea.csv-editor", "view": "table", "doc": doc });
+        let mut a = json!({ "pluginId": "test.csv-editor", "view": "table", "doc": doc });
         a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         a
     };
@@ -353,6 +351,7 @@ async fn remote_projects_get_plugin_views_and_custom_editors() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn api14_remote_calls_keep_browser_listeners_and_secrets_on_the_desktop() {
+    let _providers = common::editor_providers_guard();
     use ide_core::{Diagnostic, Pos, Range, Severity};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let tmp = tempfile::tempdir().unwrap();
@@ -556,6 +555,7 @@ async fn api14_remote_calls_keep_browser_listeners_and_secrets_on_the_desktop() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn api14_stage3_remote_terminal_pins_and_exit_events_stay_on_the_execution_host() {
+    let _providers = common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
@@ -822,6 +822,7 @@ async fn api14_stage3_remote_terminal_pins_and_exit_events_stay_on_the_execution
 
 #[tokio::test(flavor = "multi_thread")]
 async fn api14_database_sources_credentials_and_disable_lifetime_run_on_the_server() {
+    let _providers = common::editor_providers_guard();
     ide_ssh::secrets::testing::use_memory_store();
     let tmp = tempfile::tempdir().unwrap();
     let id = "test.data-tools";
@@ -952,6 +953,7 @@ async fn command_rpc_fixture() -> (tempfile::TempDir, Arc<RemotePlugins>, Peer, 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelled_command_requests_do_not_activate_the_remote_plugin() {
+    let _providers = common::editor_providers_guard();
     let (_tmp, plugins, peer, _client) = command_rpc_fixture().await;
     invoke(&peer, "cancel_request", json!({ "id": 91 })).await.unwrap();
     let error = invoke(
@@ -976,6 +978,7 @@ async fn cancelled_command_requests_do_not_activate_the_remote_plugin() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelling_a_running_remote_command_releases_its_prompt_and_command_lane() {
+    let _providers = common::editor_providers_guard();
     let (_tmp, plugins, peer, client) = command_rpc_fixture().await;
     let pending = tokio::spawn({
         let peer = peer.clone();
@@ -1011,6 +1014,7 @@ async fn cancelling_a_running_remote_command_releases_its_prompt_and_command_lan
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelling_one_request_does_not_interrupt_another_running_command() {
+    let _providers = common::editor_providers_guard();
     let (_tmp, plugins, peer, client) = command_rpc_fixture().await;
     let active = tokio::spawn({
         let peer = peer.clone();
@@ -1054,6 +1058,7 @@ async fn cancelling_one_request_does_not_interrupt_another_running_command() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_focus_preserves_the_editor_for_following_plugin_events() {
+    let _providers = common::editor_providers_guard();
     let (tmp, plugins, peer, _client) = command_rpc_fixture().await;
     plugins.host().install_from_dir(&fixture("api14"), &Consent::all()).unwrap();
     let path = tmp.path().join("project/notes.txt").to_string_lossy().into_owned();
@@ -1101,6 +1106,7 @@ async fn remote_focus_preserves_the_editor_for_following_plugin_events() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_remote_command_reads_the_clipboard_of_the_desktop_window() {
+    let _providers = common::editor_providers_guard();
     let (_tmp, plugins, peer, client) = command_rpc_fixture().await;
     plugins.host().install_from_dir(&fixture("clipboard"), &Consent::all()).unwrap();
     let read = tokio::spawn({

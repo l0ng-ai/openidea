@@ -148,9 +148,10 @@ pub async fn svn_upgrade(
     version: String,
 ) -> IdeResult<()> {
     let project = host.project(window)?;
-    let cancel = host.begin_request(request);
+    project.require_trust()?;
+    let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
-        with_working_copy(&project, Some(&repo), |wc| wc.upgrade(&version, &cancel))?;
+        with_working_copy(&project, Some(&repo), |wc| wc.upgrade(&repo, &version, &cancel))?;
         project.vcs_changed();
         Ok(())
     })
@@ -455,26 +456,49 @@ pub async fn svn_checkout(
     revision: Option<String>,
     depth: Option<SvnDepth>,
     ignore_externals: Option<bool>,
+    force: Option<bool>,
 ) -> IdeResult<()> {
     let ctx = svn_context_for_window(host, window);
+    let dest_for_work = dest.clone();
+    crate::clone::run_clone_task(
+        host.clone_tasks.clone(),
+        host.requests.clone(),
+        host.runtime.clone(),
+        request,
+        "Checking out",
+        "subversion",
+        dest,
+        on_output,
+        move |cancel, report| {
+            WorkingCopy::checkout_with_options(
+                &url,
+                revision.as_deref(),
+                &dest_for_work,
+                depth.map(Into::into).unwrap_or_default(),
+                ignore_externals.unwrap_or(false),
+                force.unwrap_or(false),
+                ctx,
+                &cancel,
+                report,
+            )
+            .map(|_| ())
+        },
+    )
+    .await
+}
+
+/// The root URL of the repository a remote `url` is in: Get from VCS › Subversion checks a
+/// folder out under its path from there, as IntelliJ's checkout does.
+#[command(trust = outside_restricted)]
+pub async fn svn_url_repository_root(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+) -> IdeResult<String> {
+    let ctx = svn_context_for_window(host, window);
     let cancel = host.begin_request(request);
-    let result = blocking(move || {
-        let report = |line: String| {
-            let _ = on_output.send(line);
-        };
-        WorkingCopy::checkout_with_options(
-            &url,
-            revision.as_deref(),
-            &dest,
-            depth.map(Into::into).unwrap_or_default(),
-            ignore_externals.unwrap_or(false),
-            ctx,
-            &cancel,
-            &report,
-        )
-        .map(|_| ())
-    })
-    .await;
+    let result = blocking(move || ide_svn::repository_root_url(&url, ctx, &cancel)).await;
     host.end_request(request);
     result
 }
@@ -844,6 +868,11 @@ pub struct SvnIncomingPath {
     /// The file in the working copy, for a path under the working copy's URL.
     pub local: Option<String>,
     pub kind: String,
+    /// The repository path it was copied from (`svn copy`, or the new half of a move).
+    #[serde(default)]
+    pub copy_from: Option<String>,
+    #[serde(default)]
+    pub copy_from_revision: Option<u32>,
 }
 
 /// The Incoming tab's revisions of every Subversion working copy, and the working copies that
@@ -877,6 +906,8 @@ fn incoming_revision(root: &str, r: ide_svn::IncomingRevision) -> SvnIncomingRev
                 path: p.path,
                 local: p.local.map(|l| l.display().to_string()),
                 kind: p.kind,
+                copy_from_revision: p.copy_from.as_ref().map(|(_, r)| u32::try_from(*r).unwrap_or(u32::MAX)),
+                copy_from: p.copy_from.map(|(path, _)| path),
             })
             .collect(),
     }
@@ -895,7 +926,7 @@ pub async fn svn_revisions_between(
 ) -> IdeResult<Vec<SvnIncomingRevision>> {
     let project = host.project(window)?;
     project.require_trust()?;
-    let cancel = host.begin_request(request);
+    let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
         with_working_copy(&project, Some(&repo), |wc| {
             let root = wc.root().display().to_string();
@@ -908,23 +939,69 @@ pub async fn svn_revisions_between(
     result
 }
 
-/// Incoming: for each Subversion working copy, the revisions committed to its URL after its
-/// BASE revision, from BASE+1 to HEAD, as IntelliJ's Incoming tab lists them.
+/// Merge From…: the files of `revisions` of `source_url`, newest first, each also given as its
+/// place in the working copy at `repo` (what merging them changes there).
+#[command(trust = trusted)]
+pub async fn svn_source_revisions(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    repo: Option<PathBuf>,
+    source_url: String,
+    revisions: Vec<u32>,
+) -> IdeResult<Vec<SvnIncomingRevision>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
+        with_working_copy(&project, repo.as_deref(), |wc| {
+            let root = wc.root().display().to_string();
+            let revisions: Vec<u64> = revisions.into_iter().map(u64::from).collect();
+            let found = wc.source_revisions(&source_url, &revisions, &cancel)?;
+            Ok(found.into_iter().map(|r| incoming_revision(&root, r)).collect())
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Incoming: for each Subversion working copy, the revisions the server has that it does not, as
+/// IntelliJ's Incoming tab lists them. The working copies are read side by side, so one whose
+/// server does not answer does not hold up the others. `quiet` (the tab reading by itself, not a
+/// Refresh) asks for no login: a working copy that needs one shows the error instead.
 #[command(trust = trusted)]
 pub async fn svn_incoming_revisions(
     host: &Host,
     window: &str,
     request: ide_core::RequestId,
+    quiet: bool,
 ) -> IdeResult<SvnIncomingRevisions> {
     let project = host.project(window)?;
     project.require_trust()?;
-    let cancel = host.begin_request(request);
+    let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
+        let backends = project.backends();
+        let read = |wc: &WorkingCopy| {
+            if quiet { ide_svn::quietly(|| wc.incoming_revisions(&cancel)) } else { wc.incoming_revisions(&cancel) }
+        };
+        let results: Vec<(String, IdeResult<Vec<ide_svn::IncomingRevision>>)> = std::thread::scope(|scope| {
+            let running: Vec<_> = backends
+                .iter()
+                .filter_map(|backend| as_svn(backend.as_ref()))
+                .map(|wc| (wc.root().display().to_string(), scope.spawn(|| read(wc))))
+                .collect();
+            running
+                .into_iter()
+                .map(|(root, handle)| {
+                    let result = handle.join().unwrap_or_else(|_| Err(ide_core::IdeError::internal("svn read failed")));
+                    (root, result)
+                })
+                .collect()
+        });
         let mut out = SvnIncomingRevisions::default();
-        for backend in project.backends() {
-            let Some(wc) = as_svn(backend.as_ref()) else { continue };
-            let root = wc.root().display().to_string();
-            match wc.incoming_revisions(&cancel) {
+        for (root, result) in results {
+            match result {
                 Ok(found) => out.revisions.extend(found.into_iter().map(|r| incoming_revision(&root, r))),
                 Err(e) if cancel.is_cancelled() => return Err(e),
                 Err(e) => out.errors.push(SvnWorkingCopyError { root, message: e.message }),
@@ -938,24 +1015,33 @@ pub async fn svn_incoming_revisions(
     result
 }
 
-/// Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project.
+/// Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project,
+/// with their switched folders; `request` stops the scan for those.
 #[command(trust = trusted)]
 pub async fn svn_working_copy_info(
     host: &Host,
     window: &str,
+    request: ide_core::RequestId,
     repo: Option<PathBuf>,
 ) -> IdeResult<Vec<SvnWorkingCopyInfo>> {
     let project = host.project(window)?;
     project.require_trust()?;
-    blocking(move || {
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
         if let Some(path) = repo.as_deref() {
-            return with_working_copy(&project, Some(path), |wc| Ok(vec![wc.working_copy_info_for(path)?.into()]));
+            return with_working_copy(&project, Some(path), |wc| {
+                Ok(vec![SvnWorkingCopyInfo {
+                    formats: wc.supported_formats(),
+                    ..wc.working_copy_info_for(path)?.into()
+                }])
+            });
         }
         let mut infos: Vec<SvnWorkingCopyInfo> = Vec::new();
         for backend in project.backends() {
             if let Some(wc) = as_svn(backend.as_ref()) {
                 // One working copy that cannot be read shows its error; the others still show.
-                match wc.working_copy_infos() {
+                match wc.working_copy_infos(&cancel) {
+                    Err(e) if cancel.is_cancelled() => return Err(e),
                     Ok(found) => {
                         let formats = wc.supported_formats();
                         infos.extend(
@@ -975,7 +1061,9 @@ pub async fn svn_working_copy_info(
         mark_externals(&mut infos);
         Ok(infos)
     })
-    .await
+    .await;
+    host.end_request(request);
+    result
 }
 
 /// A working copy root inside another listed working copy is an external of it: svn checks
@@ -1245,7 +1333,7 @@ pub async fn svn_update_options(
     on_output: crate::ops::Channel<String>,
 ) -> IdeResult<SvnUpdateResult> {
     let project = host.project(window)?;
-    let cancel = host.begin_request(request);
+    let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
         let report = |line: String| {
             let _ = on_output.send(line);
@@ -1297,6 +1385,7 @@ ide_command::domain!(
     svn_incoming,
     svn_incoming_revisions,
     svn_revisions_between,
+    svn_source_revisions,
     svn_list_url,
     svn_ignore_pattern,
     svn_item_url,
@@ -1318,6 +1407,7 @@ ide_command::domain!(
     svn_switch_url,
     svn_unlock,
     svn_upgrade,
+    svn_url_repository_root,
     svn_update_options,
     svn_version,
     svn_working_copy_info,

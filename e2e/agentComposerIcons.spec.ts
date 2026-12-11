@@ -22,7 +22,7 @@ const task: AgentTask = {
 };
 
 for (const theme of ["light", "dark"] as const) {
-  test(`${theme}: Skills uses the same icon colour and size as peer composer actions`, async ({
+  test(`${theme}: Memory is distinct from Schedule and matches peer composer icon styling`, async ({
     workbench: page,
   }, testInfo) => {
     await page.evaluate(
@@ -48,22 +48,28 @@ for (const theme of ["light", "dark"] as const) {
     const menu = page.getByRole("menu", { name: "Add Context" });
     const skills = menu.getByRole("menuitem", { name: "Skills…" });
     const memory = menu.getByRole("menuitem", { name: "Memory…" });
-    const peerColour = await memory.locator("svg circle").evaluate((el) => getComputedStyle(el).stroke);
+    const schedule = menu.getByRole("menuitem", { name: "Schedule or Loop Message" });
+    const scheduleIcon = schedule.locator("svg").first();
+    const peerColour = await scheduleIcon.locator("circle").evaluate((el) => getComputedStyle(el).stroke);
+    await expect(memory.locator("svg path")).toHaveCSS("stroke", peerColour);
     await expect(skills.locator("svg path")).toHaveCSS("stroke", peerColour);
-    const peerSize = await memory.locator("svg").evaluate((el) => {
+    const peerSize = await scheduleIcon.evaluate((el) => {
       const { width, height } = getComputedStyle(el);
       return { width, height };
     });
     await expect(skills.locator("svg")).toHaveCSS("width", peerSize.width);
     await expect(skills.locator("svg")).toHaveCSS("height", peerSize.height);
+    await expect(memory.locator("svg")).toHaveCSS("width", peerSize.width);
+    await expect(memory.locator("svg")).toHaveCSS("height", peerSize.height);
     await skills.hover();
     await expect(skills.locator("svg path")).toHaveCSS("stroke", peerColour);
     await menu.screenshot({ path: testInfo.outputPath("add-context.png"), animations: "disabled" });
+    expect(await memory.locator("svg").innerHTML()).not.toBe(await scheduleIcon.innerHTML());
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
   });
 
-  test(`${theme}: running session Stop button is frameless with a 16px icon`, async ({ workbench: page }, testInfo) => {
+  test(`${theme}: running session Queue and Stop use frameless 16px icons`, async ({ workbench: page }, testInfo) => {
     await page.evaluate(
       async ({ task, theme }) => {
         const storePath = "/src/features/agents/store.ts";
@@ -83,12 +89,22 @@ for (const theme of ["light", "dark"] as const) {
     );
 
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill("Follow up");
+    const queue = page.getByRole("button", { name: "Queue", exact: true });
     const stop = page.getByRole("button", { name: "Stop" });
-    await expect(stop).toBeVisible();
-    await expect(stop).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    await expect(stop).toHaveCSS("box-shadow", "none");
-    await expect(stop.locator("svg")).toHaveCSS("width", "16px");
-    await expect(stop.locator("svg")).toHaveCSS("height", "16px");
-    await stop.locator("..").screenshot({ path: testInfo.outputPath(`stop-${theme}.png`), animations: "disabled" });
+    for (const button of [queue, stop]) {
+      await expect(button).toBeVisible();
+      await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(button).toHaveCSS("box-shadow", "none");
+      await expect(button.locator("svg")).toHaveCSS("width", "16px");
+      await expect(button.locator("svg")).toHaveCSS("height", "16px");
+    }
+    await page
+      .locator("[data-agent-composer]")
+      .filter({ has: queue })
+      .screenshot({
+        path: testInfo.outputPath(`queue-${theme}.png`),
+        animations: "disabled",
+      });
   });
 }

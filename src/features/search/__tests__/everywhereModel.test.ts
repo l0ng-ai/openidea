@@ -5,6 +5,9 @@ import type { SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
 import {
   buildRows,
   fileItem,
+  itemWeight,
+  TEXT_WEIGHT,
+  withoutWildcards,
   matchActions,
   matchOutsideFiles,
   mergeSymbols,
@@ -50,6 +53,14 @@ const ws = (
   location: { path, range: range(line) },
 });
 const opts = { root: "/p", includeNonProject: false, typesOnly: false, excludeTypes: false, limit: 10 };
+
+describe("symbolItem flavor", () => {
+  it("carries the index's Kotlin flavor to the row", () => {
+    const row = symbolItem({ ...sym("Registry", "class", "/p/Registry.kt", 2), flavor: "object" });
+    expect(row.symbolFlavor).toBe("object");
+    expect(symbolItem(sym("Plain", "class", "/p/Plain.kt", 1)).symbolFlavor).toBeUndefined();
+  });
+});
 
 describe("mergeSymbols", () => {
   it("keeps index order and appends unknown LSP symbols, deduplicated", () => {
@@ -236,6 +247,47 @@ describe("items and rows", () => {
     expect(hits[1]!.score).toBeGreaterThan(hits[0]!.score);
     expect(hits[0]!.indices).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(matchOutsideFiles(files, "bit.matcher")).toEqual([]);
+  });
+
+  it("itemWeight weighs a file as if a * in the query were not there", () => {
+    const f = fileItem({ path: "/p/src/UserService.java", relPath: "src/UserService.java", indices: [] }, null, null);
+    expect(itemWeight(f, "User*Service")).toBe(itemWeight(f, "UserService"));
+  });
+
+  it("itemWeight prefers the query as typed, on the path too, to the one without *", () => {
+    const f = fileItem({ path: "/p/src/foo-bar*/foo.ts", relPath: "src/foo-bar*/foo.ts", indices: [] }, null, null);
+    // `foo*` matches the path as typed; the name `foo` without the `*` would outrank text hits.
+    expect(itemWeight(f, "foo*")).toBeLessThan(TEXT_WEIGHT);
+  });
+
+  it("itemWeight weighs a language-server symbol as if a * in the query were not there", () => {
+    const lsp = mergeSymbols(
+      [],
+      [
+        {
+          name: "UserAccountService",
+          kind: "class",
+          container: "com.x",
+          location: {
+            path: "/p/src/UserAccountService.java",
+            range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+          },
+        },
+      ],
+      "UserService",
+      { root: "/p", includeNonProject: false, typesOnly: true, excludeTypes: false, limit: 10 },
+    ).items[0]!;
+    expect(itemWeight(lsp, "UserService")).toBeGreaterThan(0);
+    expect(itemWeight(lsp, "User*Service")).toBe(itemWeight(lsp, "UserService"));
+  });
+
+  it("withoutWildcards skips a query the index would read as empty", () => {
+    expect(withoutWildcards("User*Service")).toBe("UserService");
+    expect(withoutWildcards("UserService")).toBeNull();
+    for (const q of ["*", "./*", "/*", "*:0", "* :12:3"]) expect(withoutWildcards(q), q).toBeNull();
+    expect(withoutWildcards("c:/proj*ect", "C:/project")).toBeNull();
+    expect(withoutWildcards("c:/proj*ect/", "C:\\project\\")).toBeNull();
+    expect(withoutWildcards("C:/project/src/*.kt", "C:/project")).toBe("C:/project/src/.kt");
   });
 
   it("fileItem splits name and directory highlights", () => {
