@@ -361,15 +361,16 @@ export function applyLspCompletion(
     .map((c) => ({ from: mapOld(c.from), to: mapOld(c.to), insert: c.insert }))
     .filter((c) => c.to <= start || c.from >= end);
 
+  const reference = javaReferenceName(item, req.languageId, state.doc, start);
+  const hintsCommand = item.command?.command === "editor.action.triggerParameterHints";
   const atCarets = applyAtCarets(view, completion, item, start, end, extra);
   if (atCarets) {
     if (item === completion.lsp && !item.additionalEdits.length && item.data != null)
       void applyLateEdits(view, completion, start);
-    runCommand(view, item, atCarets === true ? [] : atCarets);
+    if (reference === undefined || !hintsCommand) runCommand(view, item, atCarets === true ? [] : atCarets);
     return;
   }
 
-  const reference = javaReferenceName(item, req.languageId, state.doc, start);
   const insertText = reference ?? completionInsertText(item, req.languageId, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
@@ -419,7 +420,6 @@ export function applyLspCompletion(
     reference === undefined && item.isSnippet && CALLABLE.has(item.kind ?? "") && /\(\$\{?\d/.test(item.insertText);
   // Unless the item's command asks for it itself (other commands, like jdtls's
   // `java.completion.onDidSelect`, are bookkeeping).
-  const hintsCommand = item.command?.command === "editor.action.triggerParameterHints";
   if ((insertedParens === "inside" || callSnippet) && !hintsCommand) setTimeout(() => triggerSignatureHelp(view), 0);
   else if (bareCall !== null) void parameterInfoOrLeave(view, bareCall);
   if (reference === undefined || !hintsCommand) runCommand(view, item);

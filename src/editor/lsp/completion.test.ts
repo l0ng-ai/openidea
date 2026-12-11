@@ -4,6 +4,7 @@ import { EditorView, runScopeHandlers } from "@codemirror/view";
 import type { CompletionItem } from "@/bindings";
 import { remoteChange, type EditorDocContext } from "@/editor/api";
 import { lspDoc } from "./lsp";
+import * as signature from "./signature";
 import { insertTab, tabOut, tabOutOfScope } from "@/editor/core/cm/smartKeys";
 import {
   completionSymbolKind,
@@ -557,6 +558,39 @@ describe("applying completions", () => {
     applyLspCompletion(view, makeCompletion(item({ insertText: "create" }), req), 2, 4, "insert");
     expect(view.state.doc.toString()).toBe("a.create()\nb.create()");
     expect(view.state.selection.ranges.map((r) => r.head)).toEqual([9, 19]);
+  });
+
+  it.each([false, true])("keeps Java references free of parameter hints with multiple carets: %s", async (multiple) => {
+    const { view, req } = setup(multiple ? "Demo::getOr|\ndemo.getOr" : "Demo::getOr|", "", [
+      EditorState.allowMultipleSelections.of(true),
+    ]);
+    if (multiple) {
+      view.dispatch({
+        selection: EditorSelection.create([
+          EditorSelection.cursor(req.pos),
+          EditorSelection.cursor(view.state.doc.length),
+        ]),
+      });
+    }
+    const hints = vi.spyOn(signature, "triggerSignatureHelp").mockImplementation(() => {});
+    try {
+      const method = item({
+        insertText: "getOrderNo",
+        labelDetail: "()",
+        command: { title: "Show parameter hints", command: "editor.action.triggerParameterHints", arguments: [] },
+      });
+      applyLspCompletion(view, makeCompletion(method, { ...req, languageId: "java" }), 6, req.pos, "insert");
+      const reference = "Demo::getOrderNo";
+      const expected = multiple ? reference + "\ndemo.getOrderNo()" : reference;
+      expect(view.state.doc.toString()).toBe(expected);
+      expect(view.state.selection.ranges.map((range) => range.head)).toEqual(
+        multiple ? [reference.length, expected.length] : [reference.length],
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(hints).not.toHaveBeenCalled();
+    } finally {
+      hints.mockRestore();
+    }
   });
 
   it("does not register a scope when jumping outside closing brackets is off", () => {
