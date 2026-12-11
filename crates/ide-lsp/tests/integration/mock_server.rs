@@ -1423,11 +1423,15 @@ async fn registered_file_watchers_choose_the_changes_a_server_hears_of() {
 
     let sp = h.root.join(".venv/lib/python3.14/site-packages");
     let notified = || s.notified("workspace/didChangeWatchedFiles");
-    h.mgr.watched_files_changed(
+    let ignored = h.root.join(".generated/settings.mk");
+    let unmatched = h.root.join(".generated/notes.txt");
+    let deleted = h.root.join(".generated/deleted.mk");
+    h.mgr.watched_files_changed_with_ignored(
         &[h.root.join("go.mod"), h.root.join("notes.txt"), h.root.join("pyrightconfig.json")],
         &[h.root.join("pyrightconfig.json"), external.join("idna/core.py")],
-        &[h.root.join("old.mk")],
+        &[h.root.join("old.mk"), deleted.clone()],
         &[sp.join("idna"), h.root.join("node_modules/x")],
+        [&[ignored.clone(), unmatched], &[], std::slice::from_ref(&deleted)],
     );
     eventually(|| !notified().is_empty()).await;
     assert_eq!(
@@ -1438,6 +1442,8 @@ async fn registered_file_watchers_choose_the_changes_a_server_hears_of() {
             { "uri": uri_of(&external.join("idna/core.py")), "type": 2 },
             { "uri": uri_of(&h.root.join("old.mk")), "type": 3 },
             { "uri": uri_of(&sp.join("idna")), "type": 1 },
+            { "uri": uri_of(&ignored), "type": 1 },
+            { "uri": uri_of(&deleted), "type": 3 },
         ])
     );
 
@@ -1450,7 +1456,13 @@ async fn registered_file_watchers_choose_the_changes_a_server_hears_of() {
         .await
         .unwrap();
     assert_eq!(roots.lock().last(), Some(&vec![]));
-    h.mgr.watched_files_changed(&[h.root.join("go.mod"), h.root.join("b.mk")], &[], &[], &[sp.join("idna")]);
+    h.mgr.watched_files_changed_with_ignored(
+        &[h.root.join("go.mod"), h.root.join("b.mk")],
+        &[],
+        std::slice::from_ref(&deleted),
+        &[sp.join("idna")],
+        [&[ignored], &[], std::slice::from_ref(&deleted)],
+    );
     eventually(|| notified().len() == 2).await;
     assert_eq!(notified()[1]["changes"], json!([{ "uri": uri_of(&h.root.join("b.mk")), "type": 1 }]));
     h.mgr.shutdown_all().await;

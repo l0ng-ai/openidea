@@ -31,30 +31,68 @@ const THIS_WINDOW_TARGETS = new Set(["", "_self", "_parent", "_top"]);
  * A link no handler took would navigate this window away from the IDE on a click, and open a
  * new webview window on a middle click (`auxclick`), leaving no way back to the workbench. A web
  * or `mailto:` link opens in the default browser instead; a link into the app itself does
- * nothing, except a click on an anchor of this page. Listening on the window, this runs after
- * every handler on the page, and leaves alone a click one of them already handled.
+ * nothing, except a click on an anchor of this page or a browser-managed download.
  */
 export function installLinkClicks(target: Window = window): () => void {
-  const onClick = (e: MouseEvent) => {
+  const pending = new WeakMap<MouseEvent, () => void>();
+  const onBubble = (e: MouseEvent) => pending.get(e)?.();
+  const onCapture = (e: MouseEvent) => {
     const click = e.type === "click";
     if (e.defaultPrevented || e.button !== (click ? 0 : 1)) return;
-    const link = (e.target as Element | null)?.closest?.("a[href]");
-    if (!(link instanceof HTMLAnchorElement) || link.hasAttribute("download")) return;
-    // A left click on a link for a new window opens it through the webview's new-window handler.
-    if (click && !THIS_WINDOW_TARGETS.has(link.target.toLowerCase())) return;
-    const url = new URL(link.href, location.href);
-    if (url.protocol === location.protocol && url.host === location.host) {
-      const anchor = url.hash !== "" && url.pathname === location.pathname && url.search === location.search;
-      if (!(click && anchor)) e.preventDefault();
-      return;
+    const path = e.composedPath();
+    const link = path.find((node) => node instanceof HTMLAnchorElement && node.hasAttribute("href"));
+    if (!(link instanceof HTMLAnchorElement)) return;
+
+    // Run after existing listeners on the last node reached, including a node that
+    // stops propagation. This lets handlers cancel the link's default action first.
+    // A Window capture listener outside the workbench can still bypass this fallback
+    // with stopPropagation or stopImmediatePropagation.
+    const listeners = new AbortController();
+    const cleanup = () => {
+      pending.delete(e);
+      listeners.abort();
+    };
+    // Also remove the listeners if an immediate stop kept them from running.
+    const timer = setTimeout(cleanup, 0);
+    const finish = () => {
+      clearTimeout(timer);
+      cleanup();
+      if (e.defaultPrevented || !link.hasAttribute("href")) return;
+
+      // A primary click for a new window uses the webview's new-window handler.
+      if (click && !THIS_WINDOW_TARGETS.has(link.target.toLowerCase())) return;
+      const { location } = target;
+      const url = new URL(link.href, location.href);
+      const sameOrigin = url.protocol === location.protocol && url.host === location.host;
+      // Browsers can ignore `download` on cross-origin links and navigate instead.
+      if (link.hasAttribute("download") && (sameOrigin || url.protocol === "blob:" || url.protocol === "data:")) {
+        return;
+      }
+      if (sameOrigin) {
+        const anchor = url.hash !== "" && url.pathname === location.pathname && url.search === location.search;
+        if (!(click && anchor)) e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      void openExternalUrl(url.href);
+    };
+    const onStopped = (event: Event) => {
+      if (event === e && e.cancelBubble) finish();
+    };
+    pending.set(e, finish);
+    for (const node of path.slice(0, -1)) {
+      node.addEventListener(e.type, onStopped, { signal: listeners.signal });
+      node.addEventListener(e.type, onStopped, { capture: true, signal: listeners.signal });
     }
-    e.preventDefault();
-    void openExternalUrl(url.href);
   };
-  target.addEventListener("click", onClick);
-  target.addEventListener("auxclick", onClick);
+  target.addEventListener("click", onCapture, true);
+  target.addEventListener("auxclick", onCapture, true);
+  target.addEventListener("click", onBubble);
+  target.addEventListener("auxclick", onBubble);
   return () => {
-    target.removeEventListener("click", onClick);
-    target.removeEventListener("auxclick", onClick);
+    target.removeEventListener("click", onCapture, true);
+    target.removeEventListener("auxclick", onCapture, true);
+    target.removeEventListener("click", onBubble);
+    target.removeEventListener("auxclick", onBubble);
   };
 }
