@@ -230,7 +230,6 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ShowUmlDiagram: "db.showDiagram",
   ShowUmlDiagramPopup: "db.showDiagramPopup",
   "Vcs.CopyCommitSubjectAction": "vcs.log.copyCommitSubject",
-  "Vcs.CopyCommitMessageAction": "vcs.log.copyCommitMessage",
   "Vcs.Log.MaximizeCommitMessage": "vcs.log.maximizeCommitMessage",
   "Vcs.Log.Refresh": "vcs.log.refresh",
   "Vcs.Log.FocusTextFilter": "vcs.log.focusTextFilter",

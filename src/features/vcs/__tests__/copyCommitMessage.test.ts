@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Commit } from "@/bindings";
 import { executeAction, getAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import { IDEA_ACTIONS } from "@/platform/ideaActions";
 import { useGitLog } from "../logStore";
 import { useVcs } from "../store";
 
@@ -56,12 +55,11 @@ afterEach(() => {
 });
 
 describe("Copy Commit Message", () => {
-  it("is a Git Log action registered with IDEA's alias", () => {
+  it("is a Git Log action", () => {
     expect(getAction("vcs.log.copyCommitMessage")).toMatchObject({
       title: "Copy Commit Message",
       category: "Git Log",
     });
-    expect(IDEA_ACTIONS["Vcs.CopyCommitMessageAction"]).toBe("vcs.log.copyCommitMessage");
   });
 
   it("copies the full messages of selected commits, newest first", async () => {
