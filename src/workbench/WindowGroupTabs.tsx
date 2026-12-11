@@ -248,7 +248,7 @@ export function WindowGroupTabs() {
                 <span className={styles.name}>{tab.name}</span>
                 {remote && (
                   <span className={styles.remoteChip} data-remote-kind={remote.kind}>
-                    <Icon name="remote" size={12} />
+                    <Icon name={remote.kind === "iroh" ? "p2p" : "remote"} size={12} />
                     <span className={styles.remoteHost}>
                       {remote.kindLabel} · {remote.host}
                     </span>
