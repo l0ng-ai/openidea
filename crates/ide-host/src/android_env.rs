@@ -76,8 +76,8 @@ fn string_literals(script: &str) -> Vec<&str> {
             rest = comment.find('\n').map_or("", |end| &comment[end..]);
         } else if let Some(comment) = tail.strip_prefix("/*") {
             rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
-        } else if tail.starts_with('/') {
-            rest = &tail[1..];
+        } else if let Some(after) = tail.strip_prefix('/') {
+            rest = after;
         } else {
             let quote = &tail[..1];
             let Some(end) = tail[1..].find(quote) else { break };
