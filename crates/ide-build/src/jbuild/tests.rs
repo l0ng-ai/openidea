@@ -1714,6 +1714,11 @@ fn a_prepare_run_that_needs_a_linked_jar_as_an_archive_falls_back_to_the_install
     // fallback model is reused, not prepared twice on every launch.
     f.launch(false);
     assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+    // A launch that reuses that model still says why.
+    f.events.lock().unwrap().clear();
+    f.launch(false);
+    let output = build_output_tail(&f.events.lock().unwrap());
+    assert!(output.contains("prepared again with the linked projects' installed jars"), "{output}");
 }
 
 #[test]

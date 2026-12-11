@@ -1463,6 +1463,9 @@ impl JavaBuild<'_> {
             && record.fingerprint == *current
             && model::generated_roots_exist(&record.model)
         {
+            if let Ok(text) = std::fs::read_to_string(dir.join("fallback.txt")) {
+                on_event(BuildEvent::Output { text, stderr: false });
+            }
             return Ok(Some(record.model));
         }
         on_event(BuildEvent::Progress {
@@ -1472,6 +1475,9 @@ impl JavaBuild<'_> {
         let _ = std::fs::remove_file(&model_file);
         let plan = BuildPlan { system: top.system(), title: String::new(), steps: vec![step] };
         let mut result = crate::compile::run(self.root, &plan, cancel, on_event)?;
+        // Why the recorded model keeps the linked projects' installed jars, said again on reuse.
+        let fallback = dir.join("fallback.txt");
+        let _ = std::fs::remove_file(&fallback);
         // A goal that needs a linked project's jar as an archive (`dependency:unpack`) rejects
         // its classes folder: prepared again without the linked projects, they stay installed.
         if !result.success
@@ -1481,9 +1487,12 @@ impl JavaBuild<'_> {
                 "{} is prepared again with the linked projects' installed jars: the run with their outputs failed\n",
                 top.name()
             );
-            on_event(BuildEvent::Output { text, stderr: false });
+            on_event(BuildEvent::Output { text: text.clone(), stderr: false });
             let plan = BuildPlan { system: top.system(), title: String::new(), steps: vec![step] };
             result = crate::compile::run(self.root, &plan, cancel, on_event)?;
+            if result.success {
+                std::fs::write(&fallback, text)?;
+            }
         }
         if !result.success {
             return Ok(None);
