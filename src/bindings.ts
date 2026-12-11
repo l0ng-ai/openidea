@@ -3306,8 +3306,6 @@ export const commands = {
 	windowGroupReorder: (labels: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_reorder", { labels })),
 	windowGroupRestore: () => typedError<null, IdeError>(__TAURI_INVOKE("window_group_restore")),
 	windowGroupSelect: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_select", { label })),
-	/**  Whether this window is starting with an already trusted local project. */
-	windowHasTrustedProjectLaunch: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_has_trusted_project_launch")),
 	/**  Whether this window is in native full screen (on macOS, also a tab of a fullscreen group). */
 	windowIsFullscreen: () => __TAURI_INVOKE<boolean>("window_is_fullscreen"),
 	/**  Opens an empty (welcome) window; returns its label. */

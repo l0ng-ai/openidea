@@ -7,16 +7,11 @@ import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { TitleBar } from "@/workbench/TitleBar";
 import { useApplyTheme } from "@/workbench/theme";
-import {
-  SettingsFooter,
-  SettingsLayout,
-  useSettingsTitle,
-  type SettingsLoadingIndicator,
-} from "../dialog/SettingsDialog";
+import { SettingsFooter, SettingsLayout, useSettingsTitle } from "../dialog/SettingsDialog";
 import { useSettingsDialog } from "../model/staging";
 import styles from "../dialog/SettingsDialog.module.css";
 
-export function SettingsWindow({ LoadingProgress }: { LoadingProgress?: SettingsLoadingIndicator }) {
+export function SettingsWindow() {
   useApplyTheme();
   const os = usePlatform((s) => s.os);
   const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
@@ -44,7 +39,7 @@ export function SettingsWindow({ LoadingProgress }: { LoadingProgress?: Settings
       {open && (
         <>
           <div className={styles.windowBody}>
-            <SettingsLayout LoadingProgress={LoadingProgress} />
+            <SettingsLayout />
           </div>
           <div className={styles.windowFooter}>
             <SettingsFooter />

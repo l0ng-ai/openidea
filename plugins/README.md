@@ -145,7 +145,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `customEditors`     | `id`, `title`, `patterns` (file names), `priority` (`default`, `option`), `layout?`, `web?`, `frames?`, `binary?` (API 1.16)                                                                                                                                                                                                                                                               | without `web` |
 | `editorPanels`      | `id`, `web`, `width` (pixels, 40–400), `when?`, `frames?` (API 1.16) — needs `editor.read` (API 1.9; _Editor panels_)                                                                                                                                                                                                                                                                      | no            |
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                                                                                              | no            |
-| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins selected progress indicators (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                      | no            |
+| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins the status-bar task progress indicator (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                            | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                          | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                              | no            |
 | `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                          | to open them  |
@@ -443,8 +443,8 @@ matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
   for information in a dialog, `confirm` for an OK / Cancel decision, and `notify` for a
   non-blocking balloon.
 
-- **Progress bar skins** (`[[contributes.progressBar]]`): draw selected IDE progress
-  indicators with a package web page. See [Progress bar skins](#progress-bar-skins).
+- **Progress bar skins** (`[[contributes.progressBar]]`): draw the status-bar task
+  progress indicator with a package web page. See [Progress bar skins](#progress-bar-skins).
 
 - **Maven build models & runners (`build.read` / `build.run`).** `Project::maven_projects`
   returns resolved modules, parent/aggregator relationships, declared plugins/mojos, and
@@ -3097,7 +3097,8 @@ minimal card that moves itself around the window.
 
 #### Progress bar skins
 
-Declare a package web page to replace the drawing of an IDE progress indicator (API 1.23):
+Declare a package web page to draw the progress bar in the status-bar background
+task widget (API 1.23):
 
 ```toml
 engines.openidea = "^1.23"
@@ -3107,32 +3108,21 @@ id = "indicator"
 web = "web/progress/index.html"
 width = 120
 height = 20
-surfaces = ["status-bar", "project-opening", "settings-loading"]
 # when = "plugin.example.skin.showing"
 ```
 
-`surfaces` is optional. Omit it to skin `status-bar` only. If specified, it must
-be a non-empty array with no duplicates and only these values:
-
-| Surface            | Indicator                                                                                             |
-| ------------------ | ----------------------------------------------------------------------------------------------------- |
-| `status-bar`       | The progress bar in the status-bar background task widget, not the bars in its task list.             |
-| `project-opening`  | The project-opening screen and the startup bar of a desktop window launching a trusted local project. |
-| `settings-loading` | The startup splash and initial page-loading indicators of the native desktop Settings window.         |
+Omit `surfaces` or set `surfaces = ["status-bar"]`. No other placement is supported.
 
 The package web-page rules apply. `width` is 40–400 px and `height` is 4–32 px;
-the host can constrain the available space. Only the listed indicators change.
-Ordinary startup, in-workbench Settings, and other progress bars and spinners
-are unchanged. The skin's page takes no focus or clicks. The IDE retains the
-indicator's lifetime, labels, accessible progress value, and any click or cancel
-behavior; a skin can't delay, keep open, or complete the operation.
+the host can constrain the available space. The task list, project-opening screen,
+startup splash, and Settings keep their native indicators. The skin page takes
+no focus or clicks. The IDE retains the widget's lifetime, labels, accessible
+progress value, and click and cancel behavior. The skin cannot control the task.
 
-For each surface, the first registered skin that lists it and whose optional
-`when` holds wins. The next eligible skin takes over if the winner becomes
-ineligible or is removed. A frame mounts only while the native indicator would
-be present. During startup the IDE shows the native indicator without waiting
-for plugins. It stays visible if the page fails to load, and is replaced only
-after the selected frame loads and calls `openidea.progress.ready()`. Call
+The first registered skin whose optional `when` holds wins. The next eligible
+skin takes over if the winner becomes ineligible or is removed. The native
+indicator stays visible if the page fails to load and until the frame is loaded
+and calls `openidea.progress.ready()`. Call
 `openidea.progress.ready(false)` to restore the native indicator for that frame.
 No capability is required, but skins are not loaded in Restricted Mode.
 

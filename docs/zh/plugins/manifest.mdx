@@ -139,7 +139,7 @@ optional = ["net:api.openai.com", "secrets"]
 | `iconThemes`        | `id`、`label`、`path`                                                                                                                 | 否              | [图标主题](/zh/plugins/guides/icon-themes)                                                                                                             |
 | `languages`         | `path`（`languages/<id>.toml` 格式的文件）                                                                                            | 否              | [添加语言](/zh/languages/adding)                                                                                                                       |
 
-`progressBar` 省略 `surfaces` 时只作用于 `status-bar`。如填写，必须是非空且无重复项的数组，只能包含 `status-bar`、`project-opening` 或 `settings-loading`。各值对应的指示器见 [进度条皮肤](/zh/plugins/guides/views#进度条皮肤)。
+`progressBar` 可省略 `surfaces`，也可填写 `surfaces = ["status-bar"]`。只有状态栏的任务进度指示器支持换肤。见 [进度条皮肤](/zh/plugins/guides/views#进度条皮肤)。
 
 条目 id（命令、视图、主题等）匹配 `[a-z0-9][a-z0-9._-]*`，不超过 64 个字符。菜单、快捷键和状态栏项只能引用插件自己声明的命令；在 IDE 内部，命令的操作 id 是 `plugin.<plugin id>.<command id>`。
 

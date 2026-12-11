@@ -109,7 +109,7 @@ pub const PROJECT_VIEW_PANES: &str = "projectViewPanes";
 pub const CUSTOM_EDITORS: &str = "customEditors";
 pub const EDITOR_PANELS: &str = "editorPanels";
 pub const OVERLAYS: &str = "overlays";
-/// A web page that skins progress indicators on approved surfaces (API 1.23).
+/// A web page that skins the status bar's background task progress indicator (API 1.23).
 pub const PROGRESS_BAR: &str = "progressBar";
 pub const DIALOGS: &str = "dialogs";
 pub const WEB_TABS: &str = "webTabs";
@@ -118,17 +118,8 @@ pub const RUN_ANYTHING: &str = "runAnything";
 /// Entries of the Clone Repository dialog's source list, each a web page.
 pub const CLONE_SOURCES: &str = "cloneSources";
 /// The points whose declarations can name a `web` page (served, messaged, sent view events).
-pub const WEB_POINTS: [&str; 9] = [
-    VIEWS,
-    CUSTOM_EDITORS,
-    EDITOR_PANELS,
-    OVERLAYS,
-    DIALOGS,
-    WEB_TABS,
-    RUN_CONFIG_TYPES,
-    CLONE_SOURCES,
-    PROGRESS_BAR,
-];
+pub const WEB_POINTS: [&str; 9] =
+    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, WEB_TABS, RUN_CONFIG_TYPES, CLONE_SOURCES, PROGRESS_BAR];
 pub const FILE_ICONS: &str = "fileIcons";
 pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
@@ -1446,12 +1437,10 @@ pub(super) fn overlay(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
     Ok(out)
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum ProgressBarSurface {
     StatusBar,
-    ProjectOpening,
-    SettingsLoading,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1461,7 +1450,7 @@ struct ProgressBarDecl {
     web: String,
     width: u32,
     height: u32,
-    // Omission keeps the frontend's status-bar-only default.
+    // The only placement is the status bar, even when this field is omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     surfaces: Option<Vec<ProgressBarSurface>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1471,19 +1460,14 @@ struct ProgressBarDecl {
 const PROGRESS_BAR_WIDTH: std::ops::RangeInclusive<u32> = 40..=400;
 const PROGRESS_BAR_HEIGHT: std::ops::RangeInclusive<u32> = 4..=32;
 
-/// `[[contributes.progressBar]]` (API 1.23): a web page for selected progress indicators.
+/// `[[contributes.progressBar]]` (API 1.23): a web page for status-bar task progress.
 pub(super) fn progress_bar(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: ProgressBarDecl = decode(PROGRESS_BAR, decl)?;
     pkg.manifest.needs_api(&format!("contributes.{PROGRESS_BAR}"), 23)?;
     validate_item_id(&d.id, "progress bar id")?;
     let what = format!("progress bar {:?}", d.id);
-    if let Some(surfaces) = &d.surfaces {
-        if surfaces.is_empty() {
-            return Err(format!("{what}: `surfaces` must not be empty"));
-        }
-        if surfaces.iter().enumerate().any(|(i, surface)| surfaces[..i].contains(surface)) {
-            return Err(format!("{what}: `surfaces` must not contain duplicates"));
-        }
+    if d.surfaces.as_ref().is_some_and(|surfaces| surfaces.len() != 1) {
+        return Err(format!("{what}: `surfaces` must be [\"status-bar\"]"));
     }
     for point in WEB_POINTS.into_iter().filter(|point| *point != PROGRESS_BAR) {
         if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
@@ -2927,18 +2911,16 @@ web = "web/view.html"
         let when = source.replace("height = 20", "height = 20\nwhen = \"plugin.progress-bar.showing\"");
         assert_eq!(check(&when).unwrap().json["when"], "plugin.progress-bar.showing");
         let with_surfaces = |list: &str| source.replace("height = 20", &format!("height = 20\nsurfaces = {list}"));
-        let all = with_surfaces(r#"["project-opening", "status-bar", "settings-loading"]"#);
-        assert_eq!(
-            check(&all).unwrap().json["surfaces"],
-            serde_json::json!(["project-opening", "status-bar", "settings-loading"])
-        );
-        let settings_only = with_surfaces(r#"["settings-loading"]"#);
-        assert_eq!(check(&settings_only).unwrap().json["surfaces"], serde_json::json!(["settings-loading"]));
+        let explicit_status_bar = with_surfaces(r#"["status-bar"]"#);
+        assert_eq!(check(&explicit_status_bar).unwrap().json["surfaces"], serde_json::json!(["status-bar"]));
         for (bad, error) in [
-            (with_surfaces("[]"), "`surfaces` must not be empty"),
-            (with_surfaces(r#"["status-bar", "project-opening", "status-bar"]"#), "duplicates"),
+            (with_surfaces("[]"), "`surfaces` must be"),
+            (with_surfaces(r#"["status-bar", "status-bar"]"#), "`surfaces` must be"),
+            (with_surfaces(r#"["project-opening"]"#), "project-opening"),
+            (with_surfaces(r#"["status-bar", "settings-loading"]"#), "settings-loading"),
             (with_surfaces(r#"["status-bar", "modal"]"#), "unknown variant `modal`"),
             (format!("{source}\n[[contributes.views]]\nid = \"probe\"\ntitle = \"Probe\"\n"), "same id"),
+            (format!("{source}\n[[contributes.webTabs]]\nid = \"probe\"\n"), "same id"),
             (source.replace("^1.23", "^1.22"), "1.23"),
             (source.replace("width = 120", "width = 39"), "40–400"),
             (source.replace("width = 120", "width = 401"), "`width`"),

@@ -6,7 +6,7 @@
  * window (`SettingsWindow`, desktop) or inside `SettingsDialog`, the in-page
  * fallback for the browser build and tests.
  */
-import { useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
@@ -277,10 +277,8 @@ function SettingsDialogInner() {
   );
 }
 
-export type SettingsLoadingIndicator = ComponentType<{ fallback: ReactNode }>;
-
 /** Page tree + current page; reads the shared settings staging store. */
-export function SettingsLayout({ LoadingProgress }: { LoadingProgress?: SettingsLoadingIndicator }) {
+export function SettingsLayout() {
   const pages = useSettingsPages((s) => s.pages);
   const { pageId, query, staged, stagedSecrets, stagedExternal, saving, pagesLoading } = useSettingsDialog();
   const treeRef = useRef<TreeHandle>(null);
@@ -330,11 +328,10 @@ export function SettingsLayout({ LoadingProgress }: { LoadingProgress?: Settings
   };
 
   if (pagesLoading) {
-    const fallback = <Spinner size={16} />;
     return (
       <div className={styles.layout}>
         <div className={styles.loading}>
-          {LoadingProgress ? <LoadingProgress fallback={fallback} /> : fallback} <T>Loading…</T>
+          <Spinner size={16} /> <T>Loading…</T>
         </div>
       </div>
     );

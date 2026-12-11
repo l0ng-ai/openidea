@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setContext } from "@/platform/context";
 import { BackgroundTasksHost, StatusBar, TaskStatus } from "@/workbench/StatusBar";
 import { useProject } from "@/platform/project";
-import { ProgressSlot, provideProgressRenderer, registerStatusItem } from "@/workbench/contributions";
+import { provideProgressRenderer, registerStatusItem } from "@/workbench/contributions";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
 import { FRAME_TAG } from "../views/frame";
@@ -28,82 +28,55 @@ function post(frame: HTMLIFrameElement, op: string, call: number, args?: object)
   );
 }
 
-it("uses independent snapshots and readiness for each surface", async () => {
+it("restores the native indicator when readiness is withdrawn or the frame reloads", async () => {
   const webPageUrl = vi.fn(async () => "about:blank");
   setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl });
-  disposers.push(
-    projectProgressBar("skin.status", decl),
-    projectProgressBar("skin.startup", { ...decl, surfaces: ["project-opening", "settings-loading"] }),
-  );
-  upsertTask(task);
-  const opening = { title: "Opening project", message: "Downloading", fraction: 0.42, done: false };
-  const loading = { title: "Loading settings", message: null, fraction: null, done: false };
-  const slots = (snapshot = opening) => (
-    <>
-      <TaskStatus />
-      <ProgressSlot surface="project-opening" snapshot={snapshot} fallback={<span>Native project</span>} />
-      <ProgressSlot surface="settings-loading" snapshot={loading} fallback={<span>Native settings</span>} />
-    </>
-  );
-  const { container, rerender } = render(slots());
-  const [status, project, settings] = await waitFor(() => {
-    const frames = [...container.querySelectorAll("iframe")];
-    expect(frames).toHaveLength(3);
-    return frames;
+  disposers.push(projectProgressBar("skin.status", decl));
+  upsertTask({ ...task, fraction: 0.42 });
+  const { container } = render(<TaskStatus />);
+  const frame = await waitFor(() => {
+    const node = container.querySelector("iframe");
+    expect(node).not.toBeNull();
+    return node!;
   });
-  expect(status!.dataset.pluginWebview).toBe("skin.status");
-  expect(project!.dataset.pluginWebview).toBe("skin.startup");
-  expect(settings!.dataset.pluginWebview).toBe("skin.startup");
-  expect(settings!.getAttribute("sandbox")).toBe("allow-scripts");
-  expect(settings!.hasAttribute("inert")).toBe(true);
-
-  const projectMessages = vi.spyOn(project!.contentWindow!, "postMessage");
-  const settingsMessages = vi.spyOn(settings!.contentWindow!, "postMessage");
-  act(() => {
-    post(project!, "progress.get", 1);
-    post(settings!, "progress.get", 2);
-    post(project!, "progress.ready", 3);
-  });
-  expect(projectMessages).toHaveBeenCalledWith({ tag: FRAME_TAG, reply: 1, value: opening }, "*", []);
-  expect(settingsMessages).toHaveBeenCalledWith({ tag: FRAME_TAG, reply: 2, value: loading }, "*", []);
-  expect(screen.getByText("Native project")).toBeTruthy();
-  fireEvent.load(project!);
-  fireEvent.load(settings!);
-  expect(screen.getByRole("progressbar", { name: opening.title }).getAttribute("aria-valuenow")).toBe("42");
-  expect(screen.getByText("Native settings")).toBeTruthy();
-  expect(settingsMessages.mock.calls.some(([m]) => m.reply === 1 || m.reply === 3)).toBe(false);
-
-  const next = { ...opening, fraction: 0.64 };
-  rerender(slots(next));
-  await waitFor(() => expect(projectMessages).toHaveBeenCalledWith({ tag: FRAME_TAG, progress: next }, "*", []));
-  expect(settingsMessages.mock.calls.some(([m]) => m.progress?.title === opening.title)).toBe(false);
-  act(() => post(project!, "progress.ready", 4, { ready: false }));
-  expect(screen.getByText("Native project")).toBeTruthy();
-  act(() => post(project!, "progress.ready", 5));
-  expect(screen.queryByText("Native project")).toBeNull();
-  fireEvent.load(project!);
-  expect(screen.getByText("Native project")).toBeTruthy();
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(frame.hasAttribute("inert")).toBe(true);
+  const bar = () => screen.getByRole("progressbar", { name: task.title });
+  fireEvent.load(frame);
+  act(() => post(frame, "progress.ready", 1));
+  expect(bar().contains(frame)).toBe(true);
+  act(() => post(frame, "progress.ready", 2, { ready: false }));
+  expect(bar().contains(frame)).toBe(false);
+  expect(bar().getAttribute("aria-valuenow")).toBe("42");
+  act(() => post(frame, "progress.ready", 3));
+  expect(bar().contains(frame)).toBe(true);
+  fireEvent.load(frame);
+  expect(bar().contains(frame)).toBe(false);
 });
 
 it("does not load a skin in Restricted Mode or behind the project opening page", async () => {
   const webPageUrl = vi.fn(async () => "about:blank");
   setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl });
-  disposers.push(projectProgressBar("skin.first", { ...decl, surfaces: ["status-bar", "project-opening"] }));
+  disposers.push(projectProgressBar("skin.first", decl));
   const previous = useProject.getState();
   disposers.push(() => useProject.setState(previous, true));
   useProject.setState({ openingPath: "/new-project" });
   upsertTask(task);
-  const { container, rerender } = render(<TaskStatus />);
+  const { container } = render(<TaskStatus />);
   expect(screen.getByRole("progressbar", { name: task.title })).toBeTruthy();
   expect(webPageUrl).not.toHaveBeenCalled();
 
   act(() =>
     useProject.setState({ openingPath: null, project: { trusted: false } as NonNullable<typeof previous.project> }),
   );
-  rerender(<ProgressSlot surface="project-opening" snapshot={task} fallback={<span>Restricted fallback</span>} />);
-  expect(screen.getByText("Restricted fallback")).toBeTruthy();
+  expect(screen.getByRole("progressbar", { name: task.title })).toBeTruthy();
   expect(container.querySelector("iframe")).toBeNull();
   expect(webPageUrl).not.toHaveBeenCalled();
+
+  act(() => useProject.setState({ project: previous.project }));
+  await waitFor(() => expect(container.querySelector("iframe")).not.toBeNull());
+  act(() => useProject.setState({ openingPath: "/new-project" }));
+  expect(container.querySelector("iframe")).toBeNull();
 });
 
 it("keeps native progress until the frame is ready, then follows the task and preserves the popup", async () => {

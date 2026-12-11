@@ -1,8 +1,6 @@
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { create } from "zustand";
 
-export type ProgressSurface = "status-bar" | "project-opening" | "settings-loading";
-
 /** The operation the host is currently showing, as seen by its skin. */
 export interface ProgressSnapshot {
   title: string;
@@ -13,10 +11,8 @@ export interface ProgressSnapshot {
 }
 
 export interface ProgressSlotProps {
-  surface: ProgressSurface;
   snapshot: ProgressSnapshot;
   fallback: ReactNode;
-  ariaLabel?: string;
   /** Optional live source when progress can change before React commits. */
   source?: {
     get(): ProgressSnapshot | null;
@@ -49,34 +45,17 @@ export interface ProgressSkinRegistration {
   height: number;
 }
 
-export const useProgressSkins = create<Partial<Record<ProgressSurface, ProgressSkinRegistration>>>(() => ({}));
+export const useProgressSkin = create<{ skin: ProgressSkinRegistration | null }>(() => ({ skin: null }));
 
-const candidates = new Set<{
-  skin: ProgressSkinRegistration;
-  surfaces: readonly ProgressSurface[];
-  eligible: boolean;
-}>();
+const candidates = new Set<{ skin: ProgressSkinRegistration; eligible: boolean }>();
 
 function refresh() {
-  const winners: Partial<Record<ProgressSurface, ProgressSkinRegistration>> = {};
-  for (const { skin, surfaces, eligible } of candidates) {
-    if (eligible) for (const surface of surfaces) winners[surface] ??= skin;
-  }
-  const previous = useProgressSkins.getState();
-  if (
-    Object.keys(winners).length !== Object.keys(previous).length ||
-    Object.entries(winners).some(([surface, skin]) => previous[surface as ProgressSurface] !== skin)
-  ) {
-    useProgressSkins.setState(winners, true);
-  }
+  const skin = [...candidates].find((candidate) => candidate.eligible)?.skin ?? null;
+  if (skin !== useProgressSkin.getState().skin) useProgressSkin.setState({ skin });
 }
 
-export function registerProgressSkin(
-  skin: ProgressSkinRegistration,
-  surfaces: readonly ProgressSurface[],
-  eligible: boolean,
-) {
-  const candidate = { skin, surfaces, eligible };
+export function registerProgressSkin(skin: ProgressSkinRegistration, eligible: boolean) {
+  const candidate = { skin, eligible };
   candidates.add(candidate);
   refresh();
   return {

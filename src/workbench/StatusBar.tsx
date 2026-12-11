@@ -361,7 +361,6 @@ export function TaskStatus() {
           // Moving an iframe between slots reloads its document.
           <ProgressSlot
             key={inOverflowPopup ? "popup" : "bar"}
-            surface="status-bar"
             snapshot={task}
             source={taskProgressSource}
             fallback={bar}

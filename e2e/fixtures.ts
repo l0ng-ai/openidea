@@ -25,7 +25,7 @@ export const test = base.extend<{ workbench: Page }>({
 
 export { expect };
 
-/** What the desktop stubs install on `window.__ipc`. */
+/** What `stubDesktop` installs on `window.__ipc`; handlers are defined inside `page.evaluate`. */
 export interface IpcStub {
   /** Command name as the backend registers it (`lsp_goto`) → its answer; throw `{ kind, message }` for an `IdeError`. */
   handlers: Record<string, (args: Record<string, unknown>) => unknown>;
@@ -45,96 +45,80 @@ declare global {
   }
 }
 
-// This runs in the page, both as a Playwright init script and after the browser workbench boots.
-function installDesktopIpc(label: string) {
-  const callbacks = new Map<number, (message: unknown) => void>();
-  const channelIndex = new Map<number, number>();
-  const listeners: { event: string; handler: number }[] = [];
-  let nextCallback = 1;
-  const ipc: IpcStub = {
-    // This window is the only one.
-    handlers: {
-      "plugin:window|get_all_windows": () => [],
-      // The browser workbench opens its sample project as trusted.
-      project_trust_status: ({ path }) => {
-        const trusted = path === "/dev/acme-api";
-        return { root: path, trusted, decided: trusted };
-      },
-    },
-    calls: [],
-    send(channel, message) {
-      const id = (channel as { id: number }).id;
-      const index = channelIndex.get(id) ?? 0;
-      channelIndex.set(id, index + 1);
-      callbacks.get(id)?.({ index, message });
-    },
-    emit(event) {
-      ipc.dispatch("ide://event", event);
-    },
-    dispatch(event, payload) {
-      for (const l of listeners) {
-        if (l.event === event) callbacks.get(l.handler)?.({ event, id: 0, payload });
-      }
-    },
-  };
-  window.__ipc = ipc;
-  Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
-    configurable: true,
-    value: { unregisterListener: () => {} },
-  });
-  Object.defineProperty(window, "__TAURI_INTERNALS__", {
-    configurable: true,
-    value: {
-      metadata: { currentWindow: { label }, currentWebview: { label, windowLabel: label } },
-      transformCallback(cb: (message: unknown) => void) {
-        const id = nextCallback++;
-        callbacks.set(id, cb);
-        return id;
-      },
-      unregisterCallback(id: number) {
-        callbacks.delete(id);
-      },
-      convertFileSrc: (path: string) => path,
-      async invoke(cmd: string, args: Record<string, unknown> = {}) {
-        ipc.calls.push({ cmd, args });
-        if (cmd === "plugin:event|listen") {
-          listeners.push({ event: args.event as string, handler: args.handler as number });
-          return listeners.length;
-        }
-        const handler = ipc.handlers[cmd];
-        // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.
-        if (!handler && cmd.startsWith("plugin:")) return null;
-        if (!handler) throw { kind: "unavailable", message: `${cmd} is not stubbed`, detail: null };
-        return handler(args);
-      },
-    },
-  });
-}
-
-/** Stubs the native layer before the unmodified HTML entry point runs. `configure` runs in the page. */
-export async function stubDesktopAtStartup<T>(page: Page, label: string, configure: (options: T) => void, options: T) {
-  await page.addInitScript(`(() => {
-    if (window !== window.top) return;
-    (${installDesktopIpc.toString()})(${JSON.stringify(label)});
-    (${configure.toString()})(${JSON.stringify(options)});
-  })()`);
-}
-
 /**
  * Switches the page into desktop mode over a stubbed native layer: commands with a handler answer,
  * every other command fails as unavailable, the way a backend without that feature does. Documents
  * keep their in-memory backend; the project tree keeps its sample only while it isn't reloaded, so
  * open files from it before stubbing.
  */
-export async function stubDesktop(page: Page, label = "main") {
+export async function stubDesktop(page: Page) {
   await page.evaluate(async () => {
     // Documents stay in memory: the editor's backend is chosen once, on first use.
     const backendModule = "/src/editor/core/backend.ts";
     const { docBackend } = await import(/* @vite-ignore */ backendModule);
     docBackend();
-  });
-  await page.evaluate(installDesktopIpc, label);
-  await page.evaluate(async () => {
+    const callbacks = new Map<number, (message: unknown) => void>();
+    const channelIndex = new Map<number, number>();
+    const listeners: { event: string; handler: number }[] = [];
+    let nextCallback = 1;
+    const ipc: IpcStub = {
+      // This window is the only one.
+      handlers: {
+        "plugin:window|get_all_windows": () => [],
+        // The browser workbench opens its sample project as trusted.
+        project_trust_status: ({ path }) => {
+          const trusted = path === "/dev/acme-api";
+          return { root: path, trusted, decided: trusted };
+        },
+      },
+      calls: [],
+      send(channel, message) {
+        const id = (channel as { id: number }).id;
+        const index = channelIndex.get(id) ?? 0;
+        channelIndex.set(id, index + 1);
+        callbacks.get(id)?.({ index, message });
+      },
+      emit(event) {
+        ipc.dispatch("ide://event", event);
+      },
+      dispatch(event, payload) {
+        for (const l of listeners) {
+          if (l.event === event) callbacks.get(l.handler)?.({ event, id: 0, payload });
+        }
+      },
+    };
+    window.__ipc = ipc;
+    Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
+      configurable: true,
+      value: { unregisterListener: () => {} },
+    });
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {
+        metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+        transformCallback(cb: (message: unknown) => void) {
+          const id = nextCallback++;
+          callbacks.set(id, cb);
+          return id;
+        },
+        unregisterCallback(id: number) {
+          callbacks.delete(id);
+        },
+        convertFileSrc: (path: string) => path,
+        async invoke(cmd: string, args: Record<string, unknown> = {}) {
+          ipc.calls.push({ cmd, args });
+          if (cmd === "plugin:event|listen") {
+            listeners.push({ event: args.event as string, handler: args.handler as number });
+            return listeners.length;
+          }
+          const handler = ipc.handlers[cmd];
+          // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.
+          if (!handler && cmd.startsWith("plugin:")) return null;
+          if (!handler) throw { kind: "unavailable", message: `${cmd} is not stubbed`, detail: null };
+          return handler(args);
+        },
+      },
+    });
     const ipcModule = "/src/platform/ipc.ts";
     const { ideEventsReady } = await import(/* @vite-ignore */ ipcModule);
     await ideEventsReady();

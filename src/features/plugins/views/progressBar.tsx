@@ -5,11 +5,10 @@ import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import {
   provideProgressRenderer,
   registerProgressSkin,
-  useProgressSkins,
+  useProgressSkin,
   type ProgressSkinRegistration,
   type ProgressSlotProps,
   type ProgressSnapshot,
-  type ProgressSurface,
 } from "@/workbench/contributions/tasks";
 import { pluginsBackend } from "../backend";
 import { defineUiPoint } from "../projection";
@@ -23,11 +22,6 @@ interface ProgressBarDecl {
   width: number;
   height: number;
   when?: string | null;
-  surfaces?: ProgressSurface[];
-}
-
-interface ProgressSkinProps extends ProgressSlotProps {
-  onReadyChange?: (ready: boolean) => void;
 }
 
 function sameProgress(a: ProgressSnapshot | null, b: ProgressSnapshot | null) {
@@ -38,13 +32,10 @@ function ProgressFrame({
   skin,
   url,
   hasCode,
-  surface,
   snapshot,
   source,
   fallback,
-  ariaLabel,
-  onReadyChange,
-}: ProgressSkinProps & { skin: ProgressSkinRegistration; url: string; hasCode: boolean }) {
+}: ProgressSlotProps & { skin: ProgressSkinRegistration; url: string; hasCode: boolean }) {
   const { pluginId, view, height } = skin;
   const frame = useRef<HTMLIFrameElement>(null);
   const latest = useRef(snapshot);
@@ -65,11 +56,6 @@ function ProgressFrame({
     latest.current = snapshot;
     schedule.current?.();
   }, [snapshot]);
-  useLayoutEffect(() => {
-    if (!ready) return;
-    onReadyChange?.(true);
-    return () => onReadyChange?.(false);
-  }, [ready, onReadyChange]);
 
   useLayoutEffect(() => {
     const node = frame.current!;
@@ -170,11 +156,11 @@ function ProgressFrame({
       <span
         className={styles.skin}
         data-ready={ready}
-        data-surface={surface}
+        data-surface="status-bar"
         style={{ height, width: skin.width }}
         role={ready ? "progressbar" : undefined}
         aria-hidden={ready ? undefined : true}
-        aria-label={ready ? (ariaLabel ?? snapshot.title) : undefined}
+        aria-label={ready ? snapshot.title : undefined}
         aria-valuemin={ready ? 0 : undefined}
         aria-valuemax={ready ? 100 : undefined}
         aria-valuenow={ready && snapshot.fraction !== null ? Math.round(snapshot.fraction * 100) : undefined}
@@ -196,7 +182,7 @@ function ProgressFrame({
   );
 }
 
-function SelectedSkin({ skin, ...props }: ProgressSkinProps & { skin: ProgressSkinRegistration }) {
+function SelectedSkin({ skin, ...props }: ProgressSlotProps & { skin: ProgressSkinRegistration }) {
   const { pluginId, view, width } = skin;
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
   const [url, setUrl] = useState<string | null>(null);
@@ -217,22 +203,19 @@ function SelectedSkin({ skin, ...props }: ProgressSkinProps & { skin: ProgressSk
     };
   }, [pluginId, view, plugin]);
 
-  const content = url ? (
-    <ProgressFrame key={url} skin={skin} url={url} hasCode={plugin?.hasCode ?? false} {...props} />
-  ) : (
-    props.fallback
-  );
-  if (props.surface !== "status-bar" && props.fallback != null) return content;
-  if (props.surface !== "status-bar" && !url) return null;
   return (
-    <span className={styles.slot} data-surface={props.surface} style={{ width }}>
-      {content}
+    <span className={styles.slot} style={{ width }}>
+      {url ? (
+        <ProgressFrame key={url} skin={skin} url={url} hasCode={plugin?.hasCode ?? false} {...props} />
+      ) : (
+        props.fallback
+      )}
     </span>
   );
 }
 
-export function ProgressSkin(props: ProgressSkinProps) {
-  const skin = useProgressSkins((s) => s[props.surface]);
+export function ProgressSkin(props: ProgressSlotProps) {
+  const skin = useProgressSkin((s) => s.skin);
   const restricted = useProject((s) => s.project?.trusted === false);
   if (!skin || restricted) return props.fallback;
   return <SelectedSkin key={`${skin.pluginId}/${skin.view}`} skin={skin} {...props} />;
@@ -240,11 +223,7 @@ export function ProgressSkin(props: ProgressSkinProps) {
 
 export function projectProgressBar(pluginId: string, decl: ProgressBarDecl): () => void {
   const eligible = () => evaluateWhen(decl.when ?? undefined);
-  const skin = registerProgressSkin(
-    { pluginId, view: decl.id, width: decl.width, height: decl.height },
-    decl.surfaces ?? ["status-bar"],
-    eligible(),
-  );
+  const skin = registerProgressSkin({ pluginId, view: decl.id, width: decl.width, height: decl.height }, eligible());
   const offContext = decl.when ? useContextKeys.subscribe(() => skin.setEligible(eligible())) : undefined;
   return () => {
     offContext?.();

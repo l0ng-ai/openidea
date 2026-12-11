@@ -804,7 +804,7 @@ function projectView(pluginId: string, decl: ViewDecl, index: number): () => voi
 }
 
 /** Registers the client side of the P7 points; returns their disposer. */
-export function defineViewUiPoints({ progressBar = true } = {}): () => void {
+export function defineViewUiPoints(): () => void {
   const disposers = [
     defineUiPoint<MenuDecl>("menus", {
       title: "Menus",
@@ -878,7 +878,7 @@ export function defineViewUiPoints({ progressBar = true } = {}): () => void {
       title: "Overlays",
       project: ({ pluginId, decl }) => projectOverlay(pluginId, decl),
     }),
-    ...(progressBar ? [defineProgressBarUiPoint()] : []),
+    defineProgressBarUiPoint(),
     defineUiPoint<DialogDecl>("dialogs", {
       title: "Dialogs",
       project: ({ pluginId, decl }) => projectDialog(pluginId, decl),

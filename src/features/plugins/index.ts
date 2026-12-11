@@ -154,5 +154,6 @@ export function activate(): () => void {
       if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) void refreshPlugins();
     }),
   ];
+  void refreshPlugins();
   return () => disposers.reverse().forEach((d) => d());
 }
