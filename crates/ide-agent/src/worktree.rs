@@ -1380,7 +1380,7 @@ pub(crate) fn diff_summary_for_judge(
 pub(crate) type Stamp = Option<(u64, u128)>;
 
 pub(crate) fn stamp(path: &Path) -> Stamp {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
     let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
     Some((meta.len(), modified))
 }
@@ -1441,6 +1441,88 @@ pub(crate) fn without_untouched(changes: Vec<AgentChange>, before: &BTreeMap<Str
     changes.into_iter().filter(|c| before.get(&c.rel_path).is_none_or(|s| *s != stamp(&c.path))).collect()
 }
 
+/// What a path itself holds: a file's bytes, or the target a link names (what Git stores for
+/// one). Never what a link points at.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Entry {
+    link: bool,
+    bytes: Vec<u8>,
+}
+
+fn is_link(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Whether a folder of `rel`, found at `path`, is a link: nothing at `path` is then in the checkout.
+fn under_link(path: &Path, rel: &str) -> bool {
+    path.ancestors().skip(1).take(Path::new(rel).components().count().saturating_sub(1)).any(is_link)
+}
+
+#[cfg(unix)]
+fn link_bytes(target: PathBuf) -> Vec<u8> {
+    std::os::unix::ffi::OsStringExt::into_vec(target.into_os_string())
+}
+
+#[cfg(windows)]
+fn link_bytes(target: PathBuf) -> Vec<u8> {
+    target.to_string_lossy().replace('\\', "/").into_bytes()
+}
+
+#[cfg(unix)]
+fn symlink(target: Vec<u8>, path: &Path) -> std::io::Result<()> {
+    let target: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(target);
+    std::os::unix::fs::symlink(target, path)
+}
+
+#[cfg(windows)]
+fn symlink(target: Vec<u8>, path: &Path) -> std::io::Result<()> {
+    let target = PathBuf::from(String::from_utf8_lossy(&target).replace('/', "\\"));
+    if path.parent().is_some_and(|parent| parent.join(&target).is_dir()) {
+        std::os::windows::fs::symlink_dir(target, path)
+    } else {
+        std::os::windows::fs::symlink_file(target, path)
+    }
+}
+
+/// The entry of `rel` at `path` (`Some(None)`: none), or `None` when it is there but can't be read.
+pub(crate) fn on_disk(path: &Path, rel: &str) -> Option<Option<Entry>> {
+    if under_link(path, rel) {
+        return Some(None);
+    }
+    if !is_link(path) {
+        return existing(path).map(|bytes| bytes.map(|bytes| Entry { link: false, bytes }));
+    }
+    std::fs::read_link(path).ok().map(|target| Some(Entry { link: true, bytes: link_bytes(target) }))
+}
+
+/// The entry of `path` at `rev`.
+fn at_rev(repo: &Repo, path: &Path, rev: &str) -> IdeResult<Option<Entry>> {
+    let Some(bytes) = repo.file_bytes_at(path, Some(rev))? else { return Ok(None) };
+    let link = repo.diff_entry_at(path, rev)?.is_some_and(|entry| entry.mode == "120000");
+    Ok(Some(Entry { link, bytes }))
+}
+
+/// Saves `path` as `copy`: a link as the target it names, in a `.link` file beside that name.
+fn keep_copy(path: &Path, copy: &Path) -> std::io::Result<()> {
+    if is_link(path) {
+        std::fs::write(copy.with_extension("link"), link_bytes(std::fs::read_link(path)?))
+    } else {
+        std::fs::copy(path, copy).map(drop)
+    }
+}
+
+fn read_copy(copy: &Path) -> Option<Entry> {
+    match std::fs::read(copy.with_extension("link")) {
+        Ok(bytes) => Some(Entry { link: true, bytes }),
+        Err(_) => std::fs::read(copy).ok().map(|bytes| Entry { link: false, bytes }),
+    }
+}
+
+/// Whether `path` is a link, or a file small enough to keep a copy of.
+fn can_copy(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink() || m.is_file() && m.len() <= SAVED_MAX)
+}
+
 /// Files larger than this that were changed before the task keep no copy: they can't be rolled back.
 const SAVED_MAX: u64 = 8 * 1024 * 1024;
 
@@ -1465,11 +1547,11 @@ pub(crate) fn save_before(cwd: &Path, before: &BTreeMap<String, Stamp>, dir: &Pa
     let mut saved = false;
     for (rel, stamp) in before {
         let path = root.join(rel);
-        if stamp.is_none() || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SAVED_MAX) {
+        if stamp.is_none() || !can_copy(&path) {
             continue;
         }
         std::fs::create_dir_all(dir)?;
-        std::fs::copy(&path, dir.join(saved_name(rel)))?;
+        keep_copy(&path, &dir.join(saved_name(rel)))?;
         saved = true;
     }
     Ok(saved)
@@ -1481,24 +1563,23 @@ fn restore_content(
     change: &AgentChange,
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
-) -> IdeResult<Option<Vec<u8>>> {
+) -> IdeResult<Option<Entry>> {
     match before.get(&change.rel_path) {
         Some(None) => Ok(None),
         Some(Some(_)) => {
-            let copy =
-                saved.map(|d| d.join(saved_name(&change.rel_path))).filter(|p| p.is_file()).ok_or_else(|| {
-                    IdeError::invalid(format!(
-                        "{} had changes of yours when the task started that weren't saved; roll it back in Git instead",
-                        change.rel_path
-                    ))
-                })?;
-            Ok(Some(std::fs::read(copy)?))
+            let copy = saved.and_then(|d| saved_copy(d, &change.rel_path)).ok_or_else(|| {
+                IdeError::invalid(format!(
+                    "{} had changes of yours when the task started that weren't saved; roll it back in Git instead",
+                    change.rel_path
+                ))
+            })?;
+            Ok(Some(copy))
         }
         None => match rev {
             Some(rev) => {
                 let at = change.repo.as_ref().map_or(cwd, |r| r.0.as_path());
                 let repo = Repo::discover(at)?.ok_or_else(|| IdeError::invalid("not in a git repository"))?;
-                repo.file_bytes_at(&change.path.0, Some(rev))
+                at_rev(&repo, &change.path.0, rev)
             }
             None => Ok(None),
         },
@@ -1515,7 +1596,7 @@ pub(crate) fn restore(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<()> {
-    put(&change.path.0, restore_content(cwd, rev, change, before, saved)?)
+    put(&change.path.0, &change.rel_path, restore_content(cwd, rev, change, before, saved)?)
 }
 
 /// The files the task changed since it started, with what to put back. Fails, changing
@@ -1546,26 +1627,48 @@ pub(crate) fn plan_restore(
     Ok(out)
 }
 
-/// Writes `content` to `path`, or removes the file when there is none.
-fn put(path: &Path, content: Option<Vec<u8>>) -> IdeResult<()> {
-    match content {
-        Some(bytes) => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+/// Puts `content` at `rel`, found at `path`, or removes what is there when there is none.
+/// Never writes or removes through a link.
+fn put(path: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
+    if under_link(path, rel) {
+        return match content {
+            None => Ok(()),
+            Some(_) => {
+                Err(IdeError::invalid(format!("{rel} is in a folder that is now a link; roll back that link first")))
             }
-            std::fs::write(path, bytes)?;
-        }
-        None => match std::fs::remove_file(path) {
+        };
+    }
+    // A link in the way is replaced, not followed, and so is a file where a link was.
+    if content.as_ref().is_none_or(|entry| entry.link) || is_link(path) {
+        // Windows removes a link to a folder as a folder.
+        let removed =
+            std::fs::remove_file(path).or_else(|e| if is_link(path) { std::fs::remove_dir(path) } else { Err(e) });
+        match removed {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
-        },
+        }
+    }
+    let Some(entry) = content else { return Ok(()) };
+    let parent = path.parent().unwrap_or(path);
+    std::fs::create_dir_all(parent)?;
+    // With `core.symlinks` off, Git checks a link out as a file holding its target.
+    let links = || -> IdeResult<bool> {
+        Ok(match Repo::discover(parent)? {
+            Some(repo) => repo.config_get_bool("core.symlinks")? != Some(false),
+            None => true,
+        })
+    };
+    if entry.link && links()? {
+        symlink(entry.bytes, path)?;
+    } else {
+        std::fs::write(path, entry.bytes)?;
     }
     Ok(())
 }
 
-/// The bytes of the copy of `rel` saved in `dir`, if there is one.
-pub(crate) fn saved_copy(dir: &Path, rel: &str) -> Option<Vec<u8>> {
-    std::fs::read(dir.join(saved_name(rel))).ok()
+/// The copy of `rel` saved in `dir`, if there is one.
+pub(crate) fn saved_copy(dir: &Path, rel: &str) -> Option<Entry> {
+    read_copy(&dir.join(saved_name(rel)))
 }
 
 /// The checkout as one of the task's turns started: what that turn's changes are compared with
@@ -1642,17 +1745,17 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
     let mut saved = BTreeSet::new();
     for (rel, stamp) in &before {
         let path = at.base.join(rel);
-        if stamp.is_none() || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SAVED_MAX) {
+        if stamp.is_none() || !can_copy(&path) {
             continue;
         }
         let copy = dir.join(turn_copy_name(rel, stamp));
-        if copy.is_file() {
+        if read_copy(&copy).is_some() {
             saved.insert(rel.clone());
             continue;
         }
         std::fs::create_dir_all(dir)?;
         // One that can't be copied is listed but can't be rolled back, as a large one.
-        if std::fs::copy(&path, &copy).is_ok() {
+        if keep_copy(&path, &copy).is_ok() {
             saved.insert(rel.clone());
         }
     }
@@ -1665,7 +1768,9 @@ pub(crate) fn prune_turn_copies<'a>(dir: &Path, turns: impl IntoIterator<Item = 
         turns.into_iter().flat_map(|t| t.saved.iter().filter_map(move |rel| t.copy_name(rel))).collect();
     let Ok(read) = std::fs::read_dir(dir) else { return };
     for entry in read.flatten() {
-        if !used.contains(&*entry.file_name().to_string_lossy()) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !used.contains(name.strip_suffix(".link").unwrap_or(&name)) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -1677,7 +1782,7 @@ pub(crate) struct PutBack {
     pub rel: String,
     pub path: PathBuf,
     /// `None`: there was no file.
-    pub content: Option<Vec<u8>>,
+    pub content: Option<Entry>,
 }
 
 /// The files among `rels` that differ from how they were as the turn `start` began, with what
@@ -1692,14 +1797,14 @@ pub(crate) fn rewind(cwd: &Path, start: &TurnStart, dir: &Path, rels: &BTreeSet<
     for rel in rels {
         let path = at.base.join(rel);
         // A folder (a submodule, say) has nothing to put back.
-        if path.is_dir() {
+        if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             continue;
         }
         let then = at_turn_start(&at, rel, start, dir)?;
-        // On a case-insensitive disk, `existing(&path)` can read a case-only rename's new name;
+        // On a case-insensitive disk, `on_disk(&path, rel)` can read a case-only rename's new name;
         // keep the write so `put_back` deletes the new name and recreates the old one.
         let case_collision = lower_counts.get(&rel.to_lowercase()).is_some_and(|&n| n > 1);
-        if !case_collision && existing(&path).is_some_and(|now| now == then) {
+        if !case_collision && on_disk(&path, rel).is_some_and(|now| now == then) {
             continue;
         }
         out.push(PutBack { rel: rel.clone(), path, content: then });
@@ -1719,11 +1824,9 @@ pub(crate) fn put_back(
     let mut restamped = Vec::new();
     for file in planned {
         let should_restamp = matches!(before.get(&file.rel), Some(Some(_)))
-            && file
-                .content
-                .as_deref()
-                .is_some_and(|bytes| saved.and_then(|d| saved_copy(d, &file.rel)).as_deref() == Some(bytes));
-        put(&file.path, file.content)?;
+            && file.content.is_some()
+            && saved.and_then(|d| saved_copy(d, &file.rel)) == file.content;
+        put(&file.path, &file.rel, file.content)?;
         if should_restamp {
             restamped.push((file.rel, stamp(&file.path)));
         }
@@ -1754,17 +1857,17 @@ pub(crate) fn changed_in_turn(cwd: &Path, start: &TurnStart) -> IdeResult<(Vec<S
     Ok((worktree, all))
 }
 
-/// The content of `rel` as the turn `start` began (`None`: no file), its copies in `dir`.
-fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Vec<u8>>> {
+/// The entry of `rel` as the turn `start` began (`None`: no file), its copies in `dir`.
+fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Entry>> {
     match start.before.get(rel) {
         Some(None) => Ok(None),
         Some(Some(_)) => match start
             .saved
             .contains(rel)
-            .then(|| start.copy_name(rel).and_then(|name| std::fs::read(dir.join(name)).ok()))
+            .then(|| start.copy_name(rel).and_then(|name| read_copy(&dir.join(name))))
             .flatten()
         {
-            Some(bytes) => Ok(Some(bytes)),
+            Some(entry) => Ok(Some(entry)),
             None => Err(IdeError::invalid(format!(
                 "{rel} had changes when the turn started that weren't saved; roll it back in Git instead"
             ))),
@@ -1772,7 +1875,7 @@ fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> Id
         None => {
             let path = at.base.join(rel);
             match at.owner(&path).and_then(|repo| Some((repo, at.head_then(start, repo)?))) {
-                Some((repo, head)) => repo.file_bytes_at(&path, Some(head)),
+                Some((repo, head)) => at_rev(repo, &path, head),
                 None => Ok(None),
             }
         }
@@ -1802,7 +1905,7 @@ pub(crate) fn turn_changes(
     for rel in changed {
         let path = at.base.join(rel);
         // A folder (a submodule, say) or a file that can't be read has nothing to compare.
-        let Some(now) = existing(&path) else { continue };
+        let Some(now) = on_disk(&path, rel) else { continue };
         let (kind, (added, removed)) = match at_turn_start(&at, rel, start, dir) {
             Ok(then) if then == now => continue,
             Ok(then) => {
@@ -1811,7 +1914,8 @@ pub(crate) fn turn_changes(
                     (_, None) => ChangeKind::Deleted,
                     _ => ChangeKind::Modified,
                 };
-                (kind, line_stats(then.as_deref(), now.as_deref()))
+                let (old, new) = (then.as_ref(), now.as_ref());
+                (kind, line_stats(old.map(|e| e.bytes.as_slice()), new.map(|e| e.bytes.as_slice())))
             }
             // Its start wasn't saved: listed, without counts.
             Err(_) => (ChangeKind::Modified, (0, 0)),
@@ -1838,7 +1942,7 @@ pub(crate) fn turn_text(cwd: &Path, path: &Path, start: &TurnStart, dir: &Path) 
     {
         return file_at(cwd, path, head);
     }
-    let Some(bytes) = at_turn_start(&at, &rel, start, dir)? else { return Ok(None) };
+    let Some(Entry { bytes, .. }) = at_turn_start(&at, &rel, start, dir)? else { return Ok(None) };
     let encoding = match ide_vfs::load_text(path) {
         Ok(loaded) => encoding_rs::Encoding::for_label(loaded.encoding.as_bytes()).unwrap_or(encoding_rs::UTF_8),
         Err(_) => ide_vfs::detect_encoding(&bytes, None),
@@ -2230,13 +2334,13 @@ mod tests {
         assert_eq!(copy(&second, "a.txt").as_deref(), Some(&b"turn two\n"[..]));
         assert_eq!(copy(&second, "b.txt").as_deref(), Some(&b"kept\n"[..]));
         // The first turn keeps its own copy of the file changed since.
-        assert_eq!(at(&first, "a.txt").as_deref(), Some(&b"turn 1\n"[..]));
+        assert_eq!(at(&first, "a.txt").map(|e| e.bytes), Some(b"turn 1\n".to_vec()));
 
         // Back as committed: nothing to keep a copy of, and the committed text is the start.
         git(&repo, &["checkout", "--", "a.txt"]);
         let third = start_turn(&repo, &dir).unwrap();
         assert_eq!(third.saved, set(&["b.txt"]));
-        assert_eq!(at(&third, "a.txt").as_deref(), Some(&b"base\n"[..]));
+        assert_eq!(at(&third, "a.txt").map(|e| e.bytes), Some(b"base\n".to_vec()));
 
         // Dropping the earlier turns drops the copies only they used.
         prune_turn_copies(&dir, [&third]);
@@ -2929,5 +3033,178 @@ mod tests {
         git(&standalone, &["add", "."]);
         git(&standalone, &["commit", "-q", "-m", "standalone"]);
         assert!(super::reuse_for_task(&standalone, &wt_dir, &standalone).is_err());
+    }
+
+    #[cfg(unix)]
+    mod links {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        #[derive(Clone, Copy, Debug)]
+        enum Rollback {
+            Task,
+            Planned,
+            /// The last turn, or back to a message.
+            Turn,
+        }
+        const ROLLBACKS: [Rollback; 3] = [Rollback::Task, Rollback::Planned, Rollback::Turn];
+
+        struct Fixture {
+            _tmp: tempfile::TempDir,
+            repo: PathBuf,
+            outside: PathBuf,
+            saved: PathBuf,
+            turns: PathBuf,
+        }
+
+        /// A repository with a file link (`link` → `a.txt`) and a folder link (`dirlink` → `sub`).
+        fn fixture() -> Fixture {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let (repo, outside) = (root.join("repo"), root.join("outside"));
+            for dir in [&repo, &outside, &repo.join("sub"), &repo.join("other")] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            for (name, text) in [("a.txt", "a\n"), ("b.txt", "b\n"), ("sub/c.txt", "c\n"), ("other/d.txt", "d\n")] {
+                std::fs::write(repo.join(name), text).unwrap();
+            }
+            std::fs::write(outside.join("c.txt"), "theirs\n").unwrap();
+            symlink("a.txt", repo.join("link")).unwrap();
+            symlink("sub", repo.join("dirlink")).unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-q", "-m", "init"]);
+            let (saved, turns) = (root.join("saved"), root.join("turns"));
+            Fixture { _tmp: tmp, repo, outside, saved, turns }
+        }
+
+        fn point(path: &Path, to: Option<&str>) {
+            std::fs::remove_file(path).unwrap();
+            if let Some(to) = to {
+                symlink(to, path).unwrap();
+            }
+        }
+
+        /// Runs `agent` as the first turn of a task in `f`'s checkout, then rolls it back.
+        fn run(f: &Fixture, how: Rollback, agent: impl FnOnce()) -> IdeResult<()> {
+            let before = snapshot(&f.repo)?;
+            save_before(&f.repo, &before, &f.saved)?;
+            let start = head_commit(&f.repo)?;
+            let turn = start_turn(&f.repo, &f.turns)?;
+            agent();
+            let at = TaskBase::Local { cwd: f.repo.clone(), start };
+            match how {
+                Rollback::Task => {
+                    let rev = at.rev()?;
+                    let sources = rename_sources(&f.repo, rev.as_deref().unwrap())?;
+                    for change in at.changes(&before, None)? {
+                        for change in std::iter::once(&change).chain(sources.get(&change.rel_path)) {
+                            restore(&f.repo, rev.as_deref(), change, &before, Some(&f.saved))?;
+                        }
+                    }
+                }
+                Rollback::Planned => {
+                    put_back(plan_restore(&at, &before, Some(&f.saved), None)?, &before, Some(&f.saved))?;
+                }
+                Rollback::Turn => {
+                    let changed = changed_in_turn(&f.repo, &turn)?.1;
+                    put_back(rewind(&f.repo, &turn, &f.turns, &changed)?, &before, Some(&f.saved))?;
+                }
+            }
+            Ok(())
+        }
+
+        /// What isn't as it should be in `f` with `link` pointing at `target`.
+        fn damage(f: &Fixture, link: &str, target: &str) -> Vec<String> {
+            let mut out = Vec::new();
+            let now = std::fs::read_link(f.repo.join(link));
+            if !now.as_ref().is_ok_and(|now| now == Path::new(target)) {
+                out.push(format!("{link} is {now:?}, not a link to {target}"));
+            }
+            for (name, text) in [("a.txt", "a\n"), ("b.txt", "b\n"), ("sub/c.txt", "c\n"), ("other/d.txt", "d\n")] {
+                let now = std::fs::read_to_string(f.repo.join(name));
+                if !now.as_ref().is_ok_and(|now| now == text) {
+                    out.push(format!("{name} holds {now:?}"));
+                }
+            }
+            out
+        }
+
+        #[test]
+        fn rolling_back_restores_links_and_never_writes_through_them() {
+            // (link, as committed, the user's own retargeting before the task)
+            let links: [(&str, &str, Option<&str>); 6] = [
+                ("link", "a.txt", None),
+                ("link", "a.txt", Some("b.txt")),
+                ("link", "a.txt", Some("gone")),
+                ("mine", "a.txt", Some("a.txt")),
+                ("dirlink", "sub", None),
+                ("dirlink", "sub", Some("other")),
+            ];
+            // What the agent leaves there: nothing, another link, or a file.
+            let acts: [(&str, Option<&str>); 4] =
+                [("delete", None), ("retarget", Some("b.txt")), ("dangle", Some("nowhere")), ("file", None)];
+            let mut failures = Vec::new();
+            for (link, committed, users) in links {
+                for (act, to) in acts {
+                    for how in ROLLBACKS {
+                        // The whole task's changes are Git's, which can't see an untracked file
+                        // that is gone, a link or not.
+                        if link == "mine" && act == "delete" && matches!(how, Rollback::Task | Rollback::Planned) {
+                            continue;
+                        }
+                        let f = fixture();
+                        let path = f.repo.join(link);
+                        if link == "mine" {
+                            symlink(committed, &path).unwrap();
+                        } else if users.is_some() {
+                            point(&path, users);
+                        }
+                        let result = run(&f, how, || {
+                            point(&path, to);
+                            if act == "file" {
+                                std::fs::write(&path, "agent\n").unwrap();
+                            }
+                        });
+                        let mut wrong = damage(&f, link, users.unwrap_or(committed));
+                        wrong.extend(result.err().map(|e| e.to_string()));
+                        if !wrong.is_empty() {
+                            failures.push(format!("{link} (user: {users:?}) {act} {how:?}: {}", wrong.join("; ")));
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{} cases:\n{}", failures.len(), failures.join("\n"));
+        }
+
+        #[test]
+        fn rolling_back_a_folder_replaced_by_a_link_leaves_what_it_points_at() {
+            for how in ROLLBACKS {
+                let f = fixture();
+                run(&f, how, || {
+                    std::fs::remove_dir_all(f.repo.join("sub")).unwrap();
+                    symlink(&f.outside, f.repo.join("sub")).unwrap();
+                })
+                .unwrap_or_else(|e| panic!("{how:?}: {e}"));
+                assert_eq!(std::fs::read_to_string(f.outside.join("c.txt")).unwrap(), "theirs\n", "{how:?}");
+                assert!(f.repo.join("sub").symlink_metadata().unwrap().is_dir(), "{how:?}");
+                assert_eq!(std::fs::read_to_string(f.repo.join("sub/c.txt")).unwrap(), "c\n", "{how:?}");
+            }
+        }
+
+        #[test]
+        fn a_file_under_a_linked_folder_is_not_written_by_itself() {
+            let f = fixture();
+            let before = snapshot(&f.repo).unwrap();
+            let rev = head_commit(&f.repo).unwrap();
+            std::fs::remove_dir_all(f.repo.join("sub")).unwrap();
+            symlink(&f.outside, f.repo.join("sub")).unwrap();
+            let at = TaskBase::Local { cwd: f.repo.clone(), start: rev.clone() };
+            let changes = at.changes(&before, None).unwrap();
+            let file = changes.iter().find(|c| c.rel_path == "sub/c.txt").unwrap();
+            restore(&f.repo, rev.as_deref(), file, &before, None).unwrap_err();
+            assert_eq!(std::fs::read_to_string(f.outside.join("c.txt")).unwrap(), "theirs\n");
+        }
     }
 }

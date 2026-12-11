@@ -6586,6 +6586,49 @@ async fn the_last_turn_of_a_task_spans_nested_repositories() {
     mgr.shutdown();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn rolling_back_a_task_puts_links_back_without_writing_through_them() {
+    use std::os::unix::fs::symlink;
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let repo = Checkout::new(Eol::Lf);
+        repo.write("a.txt", "a\n");
+        repo.write("b.txt", "b\n");
+        symlink("a.txt", repo.dir.join("link")).unwrap();
+        symlink("a.txt", repo.dir.join("gone")).unwrap();
+        repo.commit("init");
+        // The user's own retargeting, before the task.
+        std::fs::remove_file(repo.dir.join("link")).unwrap();
+        symlink("b.txt", repo.dir.join("link")).unwrap();
+        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("Hello"),
+                provider: "claude".into(),
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        one_turn(&mgr, &task.id, None, || {
+            for link in ["link", "gone"] {
+                std::fs::remove_file(repo.dir.join(link)).unwrap();
+            }
+            symlink("nowhere", repo.dir.join("link")).unwrap();
+        })
+        .await;
+
+        mgr.rollback_changes(&task.id, None, view).await.unwrap();
+
+        for (link, target) in [("link", "b.txt"), ("gone", "a.txt")] {
+            assert_eq!(std::fs::read_link(repo.dir.join(link)).unwrap(), Path::new(target), "{view:?} {link}");
+        }
+        for (file, held) in [("a.txt", "a\n"), ("b.txt", "b\n")] {
+            assert_eq!(std::fs::read_to_string(repo.dir.join(file)).unwrap(), held, "{view:?} {file}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_last_turn_lists_and_rolls_back_only_its_own_changes() {
     use ide_vcs::ChangeKind::{Added, Deleted, Modified};
