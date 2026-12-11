@@ -209,16 +209,23 @@ fn threads(dir: &Path) -> Vec<ProfileThread> {
 }
 
 /// Converts `<name>.nettrace` into `speedscope` (`<name>.speedscope.json`) with `dotnet-trace convert`.
-/// Failures leave the file missing, which `collect` reports.
-fn convert_nettrace(tracer: &str, speedscope: &Path) {
-    let Some(stem) = speedscope.to_str().and_then(|p| p.strip_suffix(".speedscope.json")) else { return };
+/// Without a `.nettrace` there is nothing to convert, and `collect` reports the missing trace.
+fn convert_nettrace(tracer: &str, speedscope: &Path) -> IdeResult<()> {
+    let Some(stem) = speedscope.to_str().and_then(|p| p.strip_suffix(".speedscope.json")) else { return Ok(()) };
     let nettrace = PathBuf::from(format!("{stem}.nettrace"));
-    if nettrace.is_file() {
-        let _ = ide_core::process::prepare(&mut Command::new(tracer))
-            .args(["convert", "--format", "Speedscope"])
-            .arg(&nettrace)
-            .output();
+    if !nettrace.is_file() {
+        return Ok(());
     }
+    let out = ide_core::process::prepare(&mut Command::new(tracer))
+        .args(["convert", "--format", "Speedscope"])
+        .arg(&nettrace)
+        .output()
+        .map_err(|e| IdeError::unavailable(format!("Cannot run {tracer} to convert the trace: {e}")))?;
+    if !speedscope.is_file() {
+        let detail = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr });
+        return Err(IdeError::internal(format!("dotnet-trace could not convert the trace: {}", detail.trim())));
+    }
+    Ok(())
 }
 
 fn nothing_recorded(what: &str) -> IdeError {
@@ -362,7 +369,7 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             if let Some(tracer) = tracer
                 && !file.is_file()
             {
-                convert_nettrace(tracer, file);
+                convert_nettrace(tracer, file)?;
             }
             let text = std::fs::read_to_string(file).map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => nothing_recorded("dotnet-trace wrote no trace"),
@@ -568,6 +575,24 @@ mod tests {
         assert!(err.message.contains("no CPU samples"), "{}", err.message);
         let err =
             collect(&ProfileSpec::Speedscope { file: dir.path().join("gone.json").into(), tracer: None }).unwrap_err();
+        assert!(err.message.contains("wrote no trace"), "{}", err.message);
+
+        // A trace left behind that the converter can't turn into speedscope: its error is kept.
+        let speedscope = dir.path().join("cut.speedscope.json");
+        std::fs::write(dir.path().join("cut.nettrace"), "x").unwrap();
+        let spec =
+            |tracer: &str| ProfileSpec::Speedscope { file: speedscope.clone().into(), tracer: Some(tracer.into()) };
+        let err = collect(&spec("no-such-dotnet-trace")).unwrap_err();
+        assert!(err.message.contains("Cannot run no-such-dotnet-trace"), "{}", err.message);
+        #[cfg(unix)]
+        {
+            let err = collect(&spec("false")).unwrap_err();
+            assert!(err.message.contains("could not convert"), "{}", err.message);
+        }
+        // No trace to convert: still the missing-trace error.
+        let none = dir.path().join("none.speedscope.json");
+        let err = collect(&ProfileSpec::Speedscope { file: none.into(), tracer: Some("no-such-dotnet-trace".into()) })
+            .unwrap_err();
         assert!(err.message.contains("wrote no trace"), "{}", err.message);
     }
 }
