@@ -1,7 +1,7 @@
 /** Settings › Editor › Live Templates. */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { Button, Checkbox, IconButton, Input, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
+import { Button, Checkbox, Icon, IconButton, Input, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { bodyVariables, type LiveTemplate, type TemplateVariable } from "../live/model";
 import {
   duplicateTemplate,
@@ -37,20 +37,41 @@ export function LiveTemplatesPage() {
   const options = useLiveTemplateOptions();
   const [filter, setFilter] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // IDEA's Live Templates tree folds whole language groups; keep the folded ones here.
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const groups = useMemo(() => groupTemplates(templates, filter), [templates, filter]);
   const selected = templates.find((t) => t.id === selectedId) ?? null;
+  // While filtering, matching groups always show their contents (as IDEA's search does).
+  const isFiltering = filter.trim().length > 0;
+  const isExpanded = (group: string) => isFiltering || !folded.has(group);
+  const toggleGroup = (group: string) =>
+    setFolded((prev) => {
+      const next = new Set(prev);
+      if (next.has(group)) next.delete(group);
+      else next.add(group);
+      return next;
+    });
 
-  // Opened as `editor.liveTemplates#<id>` (Save as Live Template): select that template.
+  // Opened as `editor.liveTemplates#<id>` (Save as Live Template): select that template
+  // and reveal its group even if it was folded before.
   const { focus, consume } = useSettingsPageFocus();
   useEffect(() => {
     if (!focus) return;
     const frame = requestAnimationFrame(() => {
+      const target = templates.find((t) => t.id === focus);
       setFilter("");
       setSelectedId(focus);
+      if (target)
+        setFolded((prev) => {
+          if (!prev.has(target.group)) return prev;
+          const next = new Set(prev);
+          next.delete(target.group);
+          return next;
+        });
       consume();
     });
     return () => cancelAnimationFrame(frame);
-  }, [focus, consume]);
+  }, [focus, consume, templates]);
   const listRef = useRef<HTMLDivElement>(null);
   const shownId = selected?.id;
   useEffect(() => {
@@ -128,40 +149,60 @@ export function LiveTemplatesPage() {
               />
             </div>
             <div ref={listRef} className={styles.items} role="listbox" aria-label={tx("Live templates")}>
-              {groups.map(([group, list]) => (
-                <div key={group} role="group" aria-label={group}>
-                  <div className={styles.groupHeader}>{group}</div>
-                  {list.map((t) => (
-                    <div
-                      key={t.id}
-                      role="option"
-                      aria-selected={t.id === selectedId}
-                      className={clsx(
-                        styles.item,
-                        t.id === selectedId && styles.itemSelected,
-                        t.enabled === false && styles.disabledItem,
-                      )}
-                      onClick={() => setSelectedId(t.id)}
+              {groups.map(([group, list]) => {
+                const expanded = isExpanded(group);
+                return (
+                  <div key={group} role="group" aria-label={group}>
+                    <button
+                      type="button"
+                      className={clsx(styles.groupHeader, styles.groupToggle)}
+                      aria-expanded={expanded}
+                      aria-label={expanded ? tx`Collapse ${group}` : tx`Expand ${group}`}
+                      onClick={() => toggleGroup(group)}
                     >
-                      <Checkbox
-                        disabled={!!t.pluginOrigin}
-                        checked={t.enabled !== false}
-                        onChange={(v) => saveTemplate({ ...t, enabled: v })}
-                        aria-label={tx`Enable ${t.abbrev}`}
+                      <Icon
+                        name={expanded ? "chevron-down" : "chevron-right"}
+                        size={14}
+                        className={styles.groupChevron}
                       />
-                      <span
-                        className={clsx(styles.itemLabel, isModifiedBuiltin(t.id) && styles.modified)}
-                        title={t.abbrev}
-                      >
-                        {t.abbrev}
-                      </span>
-                      <span className={styles.itemDetail} title={t.description}>
-                        {t.description}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ))}
+                      <Icon name={expanded ? "folder-open" : "folder"} size={14} className={styles.groupIcon} />
+                      <span className={styles.groupName}>{group}</span>
+                      <span className={styles.groupCount}>{list.length}</span>
+                    </button>
+                    {expanded &&
+                      list.map((t) => (
+                        <div
+                          key={t.id}
+                          role="option"
+                          aria-selected={t.id === selectedId}
+                          className={clsx(
+                            styles.item,
+                            t.id === selectedId && styles.itemSelected,
+                            t.enabled === false && styles.disabledItem,
+                          )}
+                          onClick={() => setSelectedId(t.id)}
+                        >
+                          <Icon name="symbol-snippet" size={14} className={styles.itemIcon} />
+                          <Checkbox
+                            disabled={!!t.pluginOrigin}
+                            checked={t.enabled !== false}
+                            onChange={(v) => saveTemplate({ ...t, enabled: v })}
+                            aria-label={tx`Enable ${t.abbrev}`}
+                          />
+                          <span
+                            className={clsx(styles.itemLabel, isModifiedBuiltin(t.id) && styles.modified)}
+                            title={t.abbrev}
+                          >
+                            {t.abbrev}
+                          </span>
+                          <span className={styles.itemDetail} title={t.description}>
+                            {t.description}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                );
+              })}
             </div>
           </div>
         </SplitPanel>

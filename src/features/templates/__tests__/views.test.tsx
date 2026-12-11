@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { addContributedSnippets, SettingsPageFocusContext, type SettingsPageFocus } from "@/workbench/contributions";
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { LiveTemplatesPage, groupTemplates } from "../settings/LiveTemplatesPage";
 import { PostfixPage } from "../settings/PostfixPage";
 import { FileTemplatesPage } from "../settings/FileTemplatesPage";
@@ -28,6 +28,56 @@ describe("settings pages", () => {
   it("groups and filters live templates", () => {
     const groups = groupTemplates(BUILTIN_TEMPLATES, "psvm");
     expect(groups.map(([g]) => g)).toEqual(["Java"]);
+  });
+
+  it("folds and expands a language group", () => {
+    render(<LiveTemplatesPage />);
+    const java = screen.getByRole("group", { name: "Java" });
+    const toggle = within(java).getByRole("button");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    // IDEA-style hierarchy: group node shows a chevron + folder, template node a snippet icon.
+    expect(toggle.querySelector('[class*="groupChevron"]')).toBeInTheDocument();
+    expect(toggle.querySelector('[class*="groupIcon"]')).toBeInTheDocument();
+    const psvm = within(java).getByText("psvm").closest('[role="option"]')!;
+    expect(psvm.querySelector('[class*="itemIcon"]')).toBeInTheDocument();
+    expect(within(java).getByText("psvm")).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(java).queryByText("psvm")).toBeNull();
+
+    // Filtering reveals matches even when their group is folded.
+    fireEvent.change(screen.getByLabelText("Filter templates"), { target: { value: "psvm" } });
+    expect(within(screen.getByRole("group", { name: "Java" })).getByText("psvm")).toBeInTheDocument();
+  });
+
+  it("reveals the group of a template opened by id", async () => {
+    saveTemplate({
+      id: "user.folded",
+      group: "Folded group",
+      abbrev: "folded",
+      description: "",
+      body: "$END$",
+      contexts: ["any"],
+    });
+    const consume = vi.fn();
+    const page = (focus: string | null) => <FocusedPage focus={focus} consume={consume} />;
+    const view = render(page(null));
+    try {
+      const group = screen.getByRole("group", { name: "Folded group" });
+      fireEvent.click(within(group).getByRole("button"));
+      expect(within(group).queryByText("folded")).toBeNull();
+
+      view.rerender(page("user.folded"));
+      await waitFor(() => {
+        expect(consume).toHaveBeenCalledOnce();
+        expect(within(screen.getByRole("group", { name: "Folded group" })).getByText("folded")).toBeInTheDocument();
+      });
+      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("folded");
+    } finally {
+      view.unmount();
+      removeTemplate("user.folded");
+    }
   });
 
   it("edits a live template", () => {
