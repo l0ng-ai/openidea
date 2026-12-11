@@ -63,8 +63,10 @@ impl ProcessNames {
         if pid <= 0 { None } else { self.names.get(&pid).cloned() }
     }
 
-    /// Marks the start of a `ps` read: pass the result to [`Self::replace`].
-    pub(crate) fn begin_read(&self) -> u64 {
+    /// Marks the start of a `ps` read: pass the result to [`Self::replace`]. Events from
+    /// before it are in what `ps` reads, so they are dropped even if the read fails.
+    pub(crate) fn begin_read(&mut self) -> u64 {
+        self.events.clear();
         self.seq
     }
 
@@ -251,7 +253,8 @@ mod tests {
     #[test]
     fn follows_an_app_across_a_crash_and_restart() {
         let mut names = ProcessNames::default();
-        names.replace(running(&[(4242, "com.example.app")]), names.begin_read());
+        let since = names.begin_read();
+        names.replace(running(&[(4242, "com.example.app")]), since);
         assert_eq!(names.get(4242).as_deref(), Some("com.example.app"));
         names.observe(&am("Process com.example.app (pid 4242) has died: fg TOP"));
         names.observe(&am("Start proc 4350:com.example.app/u0a123 for activity {com.example.app/.Main}"));
@@ -264,13 +267,15 @@ mod tests {
     #[test]
     fn a_reused_pid_without_a_death_line_takes_its_new_name_at_the_next_read() {
         let mut names = ProcessNames::default();
-        names.replace(running(&[(4242, "com.example.app"), (1, "init")]), names.begin_read());
+        let since = names.begin_read();
+        names.replace(running(&[(4242, "com.example.app"), (1, "init")]), since);
         // The app was killed by lmkd (no ActivityManager line) and a native daemon got its PID.
         let since = names.begin_read();
         names.replace(running(&[(4242, "/system/bin/vold"), (1, "init")]), since);
         assert_eq!(names.get(4242).as_deref(), Some("/system/bin/vold"));
         // A process gone from `ps` is gone from the map.
-        names.replace(running(&[(1, "init")]), names.begin_read());
+        let since = names.begin_read();
+        names.replace(running(&[(1, "init")]), since);
         assert_eq!(names.get(4242), None);
     }
 
@@ -289,8 +294,20 @@ mod tests {
         assert_eq!(names.get(4400).as_deref(), Some("com.example.app"));
         assert_eq!(names.get(4300).as_deref(), Some("surfaceflinger"));
         // Replayed once: the next read is the truth again.
-        names.replace(running(&[(4300, "surfaceflinger")]), names.begin_read());
+        let since = names.begin_read();
+        names.replace(running(&[(4300, "surfaceflinger")]), since);
         assert_eq!(names.get(4242), None);
+    }
+
+    #[test]
+    fn a_read_drops_the_events_it_already_covers_even_if_it_fails() {
+        let mut names = ProcessNames::default();
+        for pid in 1..=100 {
+            names.observe(&am(&format!("Start proc {pid}:com.example.app/u0a123 for activity {{x}}")));
+            names.begin_read(); // `ps` fails: no replace.
+        }
+        assert!(names.events.is_empty());
+        assert_eq!(names.get(100).as_deref(), Some("com.example.app"));
     }
 
     #[test]
