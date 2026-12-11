@@ -371,26 +371,48 @@ fn percent_encode_form_value(input: &str) -> String {
 
 /// Replaces `{{secret:<name>}}` in `value` with the plugin's secrets.
 fn fill_secrets(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, HostError> {
-    fill_secrets_with(value, lookup, |secret| secret.to_owned())
+    fill_secrets_with(value, None, lookup, |secret| secret.to_owned())
 }
 
 fn fill_secrets_with(
     value: &str,
+    max_len: Option<usize>,
     lookup: impl Fn(&str) -> Option<String>,
     transform: impl Fn(&str) -> String,
 ) -> Result<String, HostError> {
-    let mut out = String::with_capacity(value.len());
+    let mut out = String::with_capacity(value.len().min(max_len.unwrap_or(usize::MAX)));
+    let push_bounded = |buf: &mut String, piece: &str| -> Result<(), HostError> {
+        if let Some(limit) = max_len
+            && buf.len().saturating_add(piece.len()) > limit
+        {
+            return Err(HostError::Invalid(format!(
+                "request body larger than {} MiB after secret expansion",
+                limit >> 20
+            )));
+        }
+        buf.push_str(piece);
+        Ok(())
+    };
     let mut rest = value;
     while let Some(i) = rest.find(SECRET_PLACEHOLDER_PREFIX) {
-        out.push_str(&rest[..i]);
+        push_bounded(&mut out, &rest[..i])?;
         let after = &rest[i + SECRET_PLACEHOLDER_PREFIX.len()..];
         let end = after.find("}}").ok_or_else(|| HostError::Invalid("unterminated {{secret:…}}".into()))?;
         let name = &after[..end];
         let secret = lookup(name).ok_or_else(|| HostError::NotFound(format!("secret {name:?} is not set")))?;
-        out.push_str(&transform(&secret));
+        if let Some(limit) = max_len
+            && out.len().saturating_add(secret.len()) > limit
+        {
+            return Err(HostError::Invalid(format!(
+                "request body larger than {} MiB after secret expansion",
+                limit >> 20
+            )));
+        }
+        let encoded = transform(&secret);
+        push_bounded(&mut out, &encoded)?;
         rest = &after[end + 2..];
     }
-    out.push_str(rest);
+    push_bounded(&mut out, rest)?;
     Ok(out)
 }
 
@@ -1506,16 +1528,10 @@ impl PluginApi {
                 let text = std::str::from_utf8(&body)
                     .map_err(|_| HostError::Invalid("secret placeholders require a UTF-8 request body".into()))?;
                 let filled = if is_form {
-                    fill_secrets_with(text, |n| secrets.get(&id, n), percent_encode_form_value)?
+                    fill_secrets_with(text, Some(MAX_REQUEST_BODY), |n| secrets.get(&id, n), percent_encode_form_value)?
                 } else {
-                    fill_secrets(text, |n| secrets.get(&id, n))?
+                    fill_secrets_with(text, Some(MAX_REQUEST_BODY), |n| secrets.get(&id, n), |s| s.to_owned())?
                 };
-                if filled.len() > MAX_REQUEST_BODY {
-                    return Err(HostError::Invalid(format!(
-                        "request body larger than {} MiB after secret expansion",
-                        MAX_REQUEST_BODY >> 20
-                    )));
-                }
                 headers.remove(reqwest::header::CONTENT_LENGTH);
                 Some(filled.into_bytes())
             }

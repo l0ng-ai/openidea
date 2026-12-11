@@ -1132,6 +1132,22 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
         &CancellationToken::new(),
     );
     assert!(matches!(missing, Err(HostError::NotFound(_))), "{missing:?}");
+
+    // 5. Expanded body exceeding MAX_REQUEST_BODY fails incrementally during substitution.
+    api.shared.secrets.read().set(api.id(), "big", Some(&"a".repeat(4096))).unwrap();
+    let bomb = "{{secret:big}}".repeat((MAX_REQUEST_BODY / 4096) + 2).into_bytes();
+    let too_big = api.fetch(
+        HttpRequest {
+            method: "POST".into(),
+            url: "http://127.0.0.1:9/".into(),
+            headers: vec![("Content-Type".into(), "text/plain".into())],
+            body: Some(bomb),
+            timeout: Duration::from_secs(1),
+            grants: vec![Capability::Net("127.0.0.1".into())],
+        },
+        &CancellationToken::new(),
+    );
+    assert!(matches!(too_big, Err(HostError::Invalid(ref msg)) if msg.contains("8 MiB")), "{too_big:?}");
 }
 
 #[test]

@@ -2896,41 +2896,60 @@ pub mod current {
             }) {
                 return Err(Error::Denied(cap));
             }
+            const MAX_REQUEST_BODY: usize = 8 << 20;
             let mut sent = req.clone();
-            let fill = |input: &str, encode_form: bool| -> Result<String, Error> {
-                let mut out = String::with_capacity(input.len());
+            if sent.body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
+                return Err(Error::Invalid("request body larger than 8 MiB".into()));
+            }
+            let fill = |input: &str, encode_form: bool, max_len: Option<usize>| -> Result<String, Error> {
+                let mut out = String::with_capacity(input.len().min(max_len.unwrap_or(usize::MAX)));
+                let push_bounded = |buf: &mut String, piece: &str| -> Result<(), Error> {
+                    if let Some(limit) = max_len
+                        && buf.len().saturating_add(piece.len()) > limit
+                    {
+                        return Err(Error::Invalid("request body larger than 8 MiB after secret expansion".into()));
+                    }
+                    buf.push_str(piece);
+                    Ok(())
+                };
                 let mut rest = input;
                 while let Some(i) = rest.find("{{secret:") {
                     require(s, "secrets")?;
-                    out.push_str(&rest[..i]);
+                    push_bounded(&mut out, &rest[..i])?;
                     let after = &rest[i + 9..];
                     let end = after.find("}}").ok_or_else(|| Error::Invalid("unterminated secret".into()))?;
                     let name = &after[..end];
                     let secret =
                         s.secrets.get(name).cloned().ok_or_else(|| Error::NotFound(format!("secret {name:?}")))?;
+                    if let Some(limit) = max_len
+                        && out.len().saturating_add(secret.len()) > limit
+                    {
+                        return Err(Error::Invalid("request body larger than 8 MiB after secret expansion".into()));
+                    }
                     if encode_form {
                         for byte in secret.bytes() {
                             if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                                out.push(byte as char);
+                                push_bounded(&mut out, std::str::from_utf8(&[byte]).unwrap())?;
                             } else {
-                                use std::fmt::Write;
-                                let _ = write!(&mut out, "%{byte:02X}");
+                                let encoded = format!("%{byte:02X}");
+                                push_bounded(&mut out, &encoded)?;
                             }
                         }
                     } else {
-                        out.push_str(&secret);
+                        push_bounded(&mut out, &secret)?;
                     }
                     rest = &after[end + 2..];
                 }
-                out.push_str(rest);
+                push_bounded(&mut out, rest)?;
                 Ok(out)
             };
             for (_, value) in &mut sent.headers {
-                *value = fill(value, false)?;
+                *value = fill(value, false, None)?;
             }
             if let Some(body) = sent.body.as_mut()
                 && body.windows(b"{{secret:".len()).any(|w| w == b"{{secret:")
             {
+                require(s, "secrets")?;
                 let text = std::str::from_utf8(body)
                     .map_err(|_| Error::Invalid("secret placeholders require a UTF-8 request body".into()))?;
                 let is_form = sent.headers.iter().any(|(name, value)| {
@@ -2940,7 +2959,7 @@ pub mod current {
                             .next()
                             .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
                 });
-                let filled = fill(text, is_form)?;
+                let filled = fill(text, is_form, Some(MAX_REQUEST_BODY))?;
                 *body = filled.into_bytes();
                 sent.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
             }
@@ -4655,7 +4674,30 @@ mod tests {
             }),
             Err(Error::Denied("secrets".into()))
         );
+        // Capability denial takes precedence over UTF-8 validation when secrets grant is absent.
+        assert_eq!(
+            host::fetch(&HttpRequest {
+                method: "POST".into(),
+                url: "https://api.x.io/oauth/token".into(),
+                headers: vec![],
+                body: Some(vec![0xff, b'{', b'{', b's', b'e', b'c', b'r', b'e', b't', b':', b'r', b'}', b'}']),
+                timeout_ms: None,
+            }),
+            Err(Error::Denied("secrets".into()))
+        );
+        // Expanded body exceeding 8 MiB is rejected in MockHost just like production.
         let mock = MockHost::install().with_capabilities(&["net:api.x.io", "secrets", "project.read", "process:java"]);
+        mock.set_secret("big", &"a".repeat(4096));
+        assert!(matches!(
+            host::fetch(&HttpRequest {
+                method: "POST".into(),
+                url: "https://api.x.io/big".into(),
+                headers: vec![],
+                body: Some("{{secret:big}}".repeat((8 << 20) / 4096 + 2).into_bytes()),
+                timeout_ms: None,
+            }),
+            Err(Error::Invalid(_))
+        ));
         mock.on_process("java", |args, _| {
             Ok(ProcessOutput { status: Some(0), stdout: args.join(" "), stderr: String::new() })
         });
