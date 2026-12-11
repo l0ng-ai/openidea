@@ -126,6 +126,12 @@ pub trait Backend: Send + Sync + Any {
         self.status()
     }
 
+    /// The files below `folder`, deleted with everything in it, for a backend whose
+    /// [`status`](Self::status) reports such a folder alone. Git lists the files themselves.
+    fn deleted_files(&self, _folder: &Path) -> IdeResult<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
     /// Raw bytes of `path` at `rev` (the encoding detection of a file that
     /// is not on disk reads them); `None` when absent there.
     fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>>;

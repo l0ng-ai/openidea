@@ -555,6 +555,8 @@ impl WorkingCopy {
         match result {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if is_absent(&e) => Ok(None),
+            // A folder gone from disk: it has no text either.
+            Err(e) if e.message.contains("W195007") => Ok(None),
             Err(e) => Err(e),
         }
     }

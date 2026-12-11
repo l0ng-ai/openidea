@@ -1462,6 +1462,11 @@ pub(crate) fn save_before(cwd: &Path, before: &BTreeMap<String, Stamp>, dir: &Pa
             None => return Ok(false),
         },
     };
+    save_files(&root, before, dir)
+}
+
+/// [`save_before`] for files named from `root`.
+pub(crate) fn save_files(root: &Path, before: &BTreeMap<String, Stamp>, dir: &Path) -> IdeResult<bool> {
     let mut saved = false;
     for (rel, stamp) in before {
         let path = root.join(rel);
@@ -1639,9 +1644,15 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
     };
     // As the turn's end is read, so the two compare.
     let before = snapshot(cwd)?;
+    let saved = copy_for_turn(&at.base, &before, dir)?;
+    Ok(TurnStart { head, heads, before, saved, changed: None, stamped: true })
+}
+
+/// Copies the files of `before`, named from `base`, into `dir` as a turn starts; those copied.
+pub(crate) fn copy_for_turn(base: &Path, before: &BTreeMap<String, Stamp>, dir: &Path) -> IdeResult<BTreeSet<String>> {
     let mut saved = BTreeSet::new();
-    for (rel, stamp) in &before {
-        let path = at.base.join(rel);
+    for (rel, stamp) in before {
+        let path = base.join(rel);
         if stamp.is_none() || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SAVED_MAX) {
             continue;
         }
@@ -1656,7 +1667,7 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
             saved.insert(rel.clone());
         }
     }
-    Ok(TurnStart { head, heads, before, saved, changed: None, stamped: true })
+    Ok(saved)
 }
 
 /// Removes the copies in `dir` that none of `turns` uses any more.
@@ -1756,31 +1767,38 @@ pub(crate) fn changed_in_turn(cwd: &Path, start: &TurnStart) -> IdeResult<(Vec<S
 
 /// The content of `rel` as the turn `start` began (`None`: no file), its copies in `dir`.
 fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Vec<u8>>> {
+    if let Some(content) = saved_at_turn_start(rel, start, dir)? {
+        return Ok(content);
+    }
+    let path = at.base.join(rel);
+    match at.owner(&path).and_then(|repo| Some((repo, at.head_then(start, repo)?))) {
+        Some((repo, head)) => repo.file_bytes_at(&path, Some(head)),
+        None => Ok(None),
+    }
+}
+
+/// The content of `rel` as the turn `start` began, when it was changed then (`Some(None)`: there
+/// was no file). `None` when it was unchanged, as committed.
+pub(crate) fn saved_at_turn_start(rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Option<Vec<u8>>>> {
     match start.before.get(rel) {
-        Some(None) => Ok(None),
+        Some(None) => Ok(Some(None)),
         Some(Some(_)) => match start
             .saved
             .contains(rel)
             .then(|| start.copy_name(rel).and_then(|name| std::fs::read(dir.join(name)).ok()))
             .flatten()
         {
-            Some(bytes) => Ok(Some(bytes)),
+            Some(bytes) => Ok(Some(Some(bytes))),
             None => Err(IdeError::invalid(format!(
-                "{rel} had changes when the turn started that weren't saved; roll it back in Git instead"
+                "{rel} had changes when the turn started that weren't saved; roll it back in the Commit view instead"
             ))),
         },
-        None => {
-            let path = at.base.join(rel);
-            match at.owner(&path).and_then(|repo| Some((repo, at.head_then(start, repo)?))) {
-                Some((repo, head)) => repo.file_bytes_at(&path, Some(head)),
-                None => Ok(None),
-            }
-        }
+        None => Ok(None),
     }
 }
 
 /// Added and removed lines from `old` to `new`; none for binary content.
-fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
+pub(crate) fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
     if [old, new].iter().flatten().any(|b| b.contains(&0)) {
         return (0, 0);
     }
@@ -1798,12 +1816,27 @@ pub(crate) fn turn_changes(
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
     let Some(at) = TurnRepos::of(cwd)? else { return Ok(Vec::new()) };
+    let mut out = compare_turn(&at.base, changed, |rel| at_turn_start(&at, rel, start, dir));
+    if at.nested {
+        for change in &mut out {
+            change.repo = at.owner(&change.path.0).map(|r| IpcPath(r.root().to_path_buf()));
+        }
+    }
+    Ok(out)
+}
+
+/// The files among `changed`, named from `base`, that differ from what `then` says they were.
+pub(crate) fn compare_turn(
+    base: &Path,
+    changed: &BTreeSet<String>,
+    then: impl Fn(&str) -> IdeResult<Option<Vec<u8>>>,
+) -> Vec<AgentChange> {
     let mut out = Vec::new();
     for rel in changed {
-        let path = at.base.join(rel);
+        let path = base.join(rel);
         // A folder (a submodule, say) or a file that can't be read has nothing to compare.
         let Some(now) = existing(&path) else { continue };
-        let (kind, (added, removed)) = match at_turn_start(&at, rel, start, dir) {
+        let (kind, (added, removed)) = match then(rel) {
             Ok(then) if then == now => continue,
             Ok(then) => {
                 let kind = match (&then, &now) {
@@ -1822,11 +1855,11 @@ pub(crate) fn turn_changes(
             added,
             removed,
             old_path: None,
-            repo: at.nested.then(|| at.owner(&path).map(|r| IpcPath(r.root().to_path_buf()))).flatten(),
+            repo: None,
             path: IpcPath(path),
         });
     }
-    Ok(out)
+    out
 }
 
 /// The text of `path` as the turn `start` began, `None` when there was no file.
@@ -1839,15 +1872,20 @@ pub(crate) fn turn_text(cwd: &Path, path: &Path, start: &TurnStart, dir: &Path) 
         return file_at(cwd, path, head);
     }
     let Some(bytes) = at_turn_start(&at, &rel, start, dir)? else { return Ok(None) };
+    Ok(Some(decode(path, &bytes)))
+}
+
+/// An older version of the file at `path` as text, in the encoding the file has now.
+pub(crate) fn decode(path: &Path, bytes: &[u8]) -> String {
     let encoding = match ide_vfs::load_text(path) {
         Ok(loaded) => encoding_rs::Encoding::for_label(loaded.encoding.as_bytes()).unwrap_or(encoding_rs::UTF_8),
-        Err(_) => ide_vfs::detect_encoding(&bytes, None),
+        Err(_) => ide_vfs::detect_encoding(bytes, None),
     };
-    Ok(Some(encoding.decode(&bytes).0.into_owned()))
+    encoding.decode(bytes).0.into_owned()
 }
 
 /// `path` relative to the repository at `root`, with `/` separators.
-fn rel_in(root: &Path, path: &Path) -> IdeResult<String> {
+pub(crate) fn rel_in(root: &Path, path: &Path) -> IdeResult<String> {
     let rel = path
         .strip_prefix(root)
         .map(Path::to_path_buf)

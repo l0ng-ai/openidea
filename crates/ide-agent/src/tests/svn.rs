@@ -1,0 +1,221 @@
+//! Tasks in a Subversion working copy, with the real `svn` and `svnadmin`.
+
+use super::*;
+use ide_vcs::{BackendProvider, ChangeKind};
+use std::process::Command;
+
+/// Without svn a test is skipped; CI installs it (not on Windows), so there it must be found.
+fn have_svn() -> bool {
+    let found = ["svn", "svnadmin"].iter().all(|tool| Command::new(tool).arg("--version").output().is_ok());
+    assert!(found || cfg!(windows) || std::env::var_os("CI").is_none(), "CI must install svn and svnadmin");
+    found
+}
+
+fn run(dir: &Path, program: &str, args: &[&str]) {
+    let output = Command::new(program).args(args).current_dir(dir).output().unwrap();
+    assert!(output.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// A checkout of a new repository with `a.txt`, `gone.txt` and `mine.txt` committed, in `base`.
+fn checkout(base: &Path) -> PathBuf {
+    let repository = base.join("repository");
+    run(base, "svnadmin", &["create", "repository"]);
+    let url = format!("file://{}", repository.display());
+    run(base, "svn", &["checkout", "-q", &url, "wc"]);
+    let wc = base.join("wc");
+    for file in ["a.txt", "gone.txt", "mine.txt"] {
+        std::fs::write(wc.join(file), "base\n").unwrap();
+    }
+    run(&wc, "svn", &["add", "-q", "a.txt", "gone.txt", "mine.txt"]);
+    run(&wc, "svn", &["commit", "-q", "-m", "init"]);
+    wc
+}
+
+/// A manager that finds Subversion working copies as the host's hook does.
+fn svn_manager(base: &Path) -> AgentManager {
+    // The IDE's own files stay out of the working copy.
+    let data = base.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let mgr = manager(&data, Arc::new(FakeAgent::default()));
+    let config_dir = Some(base.join("svn-config"));
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings { config_dir, ..Default::default() }));
+    let provider = ide_svn::Provider::new(ctx);
+    mgr.set_working_copy_hook(Arc::new(move |folder| provider.discover(folder).unwrap()));
+    mgr
+}
+
+fn rows(changes: Vec<AgentChange>) -> Vec<(String, ChangeKind, u32, u32)> {
+    changes.into_iter().map(|c| (c.rel_path, c.kind, c.added, c.removed)).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_in_a_subversion_working_copy_lists_and_rolls_back_its_changes() {
+    use ChangeKind::{Added, Deleted, Modified};
+    if !have_svn() {
+        return;
+    }
+    for git_enabled in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let wc = checkout(&base);
+        let write = |rel: &str, text: &str| std::fs::write(wc.join(rel), text).unwrap();
+        let read = |rel: &str| std::fs::read_to_string(wc.join(rel)).unwrap();
+        // The user's own change, from before the task.
+        write("mine.txt", "base\nmine\n");
+
+        let mgr = svn_manager(&base);
+        mgr.set_git_enabled_hook(Arc::new(move || git_enabled));
+        let task = mgr
+            .create(NewAgentTask {
+                project_root: Some(IpcPath(wc.clone())),
+                prompt: text("Hello"),
+                provider: "claude".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let id = task.id.as_str();
+        one_turn(&mgr, id, None, || {
+            write("a.txt", "base\nturn 1\n");
+            std::fs::remove_file(wc.join("gone.txt")).unwrap();
+            std::fs::create_dir_all(wc.join("pkg/sub")).unwrap();
+            write("pkg/sub/B.java", "class B {\n}\n");
+        })
+        .await;
+
+        let first = [
+            ("a.txt".to_owned(), Modified, 1, 0),
+            ("gone.txt".to_owned(), Deleted, 0, 1),
+            ("pkg/sub/B.java".to_owned(), Added, 2, 0),
+        ];
+        assert_eq!(rows(mgr.changes(id).await.unwrap()), first);
+        assert_eq!(rows(mgr.grouped_changes(id).await.unwrap().uncommitted), first);
+        assert_eq!(rows(mgr.turn_changes(id).await.unwrap()), first);
+
+        let text_of = async |rel: &str, view: AgentChangesView| mgr.base_text(id, wc.join(rel), view).await.unwrap();
+        assert_eq!(text_of("a.txt", AgentChangesView::SinceStart).await.as_deref(), Some("base\n"));
+        assert_eq!(text_of("gone.txt", AgentChangesView::LastTurn).await.as_deref(), Some("base\n"));
+        assert_eq!(text_of("pkg/sub/B.java", AgentChangesView::SinceStart).await, None);
+
+        // The second turn is compared with the files as it found them, not with BASE.
+        one_turn(&mgr, id, Some("more"), || write("a.txt", "base\nturn 1\nturn 2\n")).await;
+        assert_eq!(rows(mgr.turn_changes(id).await.unwrap()), [("a.txt".to_owned(), Modified, 1, 0)]);
+        assert_eq!(text_of("a.txt", AgentChangesView::LastTurn).await.as_deref(), Some("base\nturn 1\n"));
+        assert_eq!(text_of("a.txt", AgentChangesView::SinceStart).await.as_deref(), Some("base\n"));
+
+        mgr.rollback_changes(id, None, AgentChangesView::LastTurn).await.unwrap();
+        assert_eq!(read("a.txt"), "base\nturn 1\n");
+        mgr.rollback_changes(id, None, AgentChangesView::SinceStart).await.unwrap();
+        assert_eq!(read("a.txt"), "base\n");
+        assert_eq!(read("gone.txt"), "base\n");
+        assert!(!wc.join("pkg").exists(), "the new folders go with their files");
+        assert!(wc.join("a.txt").exists());
+        assert_eq!(read("mine.txt"), "base\nmine\n", "the user's own change stays");
+        assert!(mgr.changes(id).await.unwrap().is_empty());
+        mgr.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subversion_task_lists_each_kind_of_change() {
+    use ChangeKind::{Added, Deleted, Modified, Renamed};
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let wc = checkout(&base);
+    let write = |rel: &str, text: &str| std::fs::write(wc.join(rel), text).unwrap();
+    std::fs::create_dir_all(wc.join("old/deep")).unwrap();
+    write("old/deep/f.txt", "f\n");
+    std::fs::create_dir_all(wc.join("hollow")).unwrap();
+    std::fs::create_dir_all(wc.join("kept")).unwrap();
+    write("win.txt", "one\r\ntwo\r\n");
+    run(&wc, "svn", &["add", "-q", "old", "hollow", "kept", "win.txt"]);
+    run(&wc, "svn", &["propset", "-q", "svn:eol-style", "CRLF", "win.txt"]);
+    run(&wc, "svn", &["commit", "-q", "-m", "more"]);
+
+    let mgr = svn_manager(&base);
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: Some(IpcPath(wc.clone())),
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let id = task.id.as_str();
+    one_turn(&mgr, id, None, || {
+        write("scheduled.txt", "new\n");
+        run(&wc, "svn", &["add", "-q", "scheduled.txt"]);
+        run(&wc, "svn", &["mv", "-q", "a.txt", "moved.txt"]);
+        write("moved.txt", "base\nmore\n");
+        write("win.txt", "one\r\nTWO\r\n");
+        std::fs::remove_dir_all(wc.join("old")).unwrap();
+        std::fs::remove_dir(wc.join("hollow")).unwrap();
+        std::fs::create_dir_all(wc.join("empty")).unwrap();
+        write("skipped.o", "object\n");
+        write("kept/new.txt", "new\n");
+        std::fs::write(wc.join("image.bin"), [0u8, 1, 2, b'\n']).unwrap();
+    })
+    .await;
+
+    let expected = [
+        // An empty folder has no file to list.
+        ("hollow".to_owned(), Deleted, 0, 0),
+        ("image.bin".to_owned(), Added, 0, 0),
+        ("kept/new.txt".to_owned(), Added, 1, 0),
+        ("moved.txt".to_owned(), Renamed, 1, 0),
+        // A deleted folder is listed by its files, as Git does.
+        ("old/deep/f.txt".to_owned(), Deleted, 0, 1),
+        ("scheduled.txt".to_owned(), Added, 1, 0),
+        ("win.txt".to_owned(), Modified, 1, 1),
+    ];
+    let changes = mgr.changes(id).await.unwrap();
+    assert_eq!(changes.iter().find(|c| c.rel_path == "moved.txt").unwrap().old_path.as_deref(), Some("a.txt"));
+    assert_eq!(rows(changes), expected);
+    let win = mgr.base_text(id, wc.join("win.txt"), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(win.as_deref(), Some("one\r\ntwo\r\n"), "line ends as the checkout has them");
+    // A turn compares files, as Git's does: the empty folder is not in it, and a move is the
+    // old file gone and a new one.
+    assert_eq!(
+        rows(mgr.turn_changes(id).await.unwrap()),
+        [
+            ("a.txt".to_owned(), Deleted, 0, 1),
+            ("image.bin".to_owned(), Added, 0, 0),
+            ("kept/new.txt".to_owned(), Added, 1, 0),
+            ("moved.txt".to_owned(), Added, 2, 0),
+            ("old/deep/f.txt".to_owned(), Deleted, 0, 1),
+            ("scheduled.txt".to_owned(), Added, 1, 0),
+            ("win.txt".to_owned(), Modified, 1, 1),
+        ]
+    );
+    mgr.rollback_changes(id, None, AgentChangesView::LastTurn).await.unwrap();
+    // What `svn add` and `svn mv` scheduled is taken back with the files.
+    let status = Command::new("svn").arg("status").current_dir(&wc).output().unwrap().stdout;
+    let status = String::from_utf8_lossy(&status);
+    let left: Vec<&str> = status.lines().filter(|line| !line.ends_with("hollow") && !line.ends_with("empty")).collect();
+    assert!(left.is_empty(), "{status}");
+    assert!(wc.join("kept").is_dir(), "a folder svn has stays when its new file is rolled back");
+    mgr.shutdown();
+}
+
+#[test]
+fn a_folder_in_a_git_repository_is_not_asked_about() {
+    let tmp = tempfile::tempdir().unwrap();
+    let asked = Arc::new(AtomicU32::new(0));
+    let hook: WorkingCopyHook = Arc::new({
+        let asked = asked.clone();
+        move |_| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+    });
+    run(tmp.path(), "git", &["init", "-q"]);
+    assert!(crate::backend_changes::find(&hook, true, tmp.path()).is_none());
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    // With Git integration off the folder may be a working copy of another system.
+    assert!(crate::backend_changes::find(&hook, false, tmp.path()).is_none());
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}

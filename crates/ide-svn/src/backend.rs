@@ -1408,6 +1408,16 @@ impl Backend for WorkingCopy {
             .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned))
     }
 
+    fn deleted_files(&self, folder: &Path) -> IdeResult<Vec<PathBuf>> {
+        let entries = self.entries(&[folder.to_path_buf()])?;
+        let parents = parents(&entries);
+        Ok(entries
+            .iter()
+            .filter(|e| matches!(e.item.as_str(), "missing" | "deleted") && !parents.contains(Path::new(&e.path)))
+            .map(|e| PathBuf::from(&e.path))
+            .collect())
+    }
+
     fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
         WorkingCopy::file_bytes_at(self, path, rev)
     }
