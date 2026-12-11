@@ -18,6 +18,8 @@
   "Open as Hex": "Open as Hex",
   "No implementations found": "No implementations found",
   "Conversation turns": "Conversation turns",
+  "{above} more above": "{above} more above",
+  "{below} more below": "{below} more below",
   "Turn {turnNumber}": "Turn {turnNumber}",
   "Open at line {hunkLine}": "Open at line {hunkLine}",
   "Cannot find type declaration": "Cannot find type declaration",
