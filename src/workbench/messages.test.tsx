@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { usePlatform } from "@/platform/platformInfo";
-import { ask, confirmChecked, MessagesHost, type MessageResult } from "./messages";
+import { ask, confirm, confirmChecked, MessagesHost, showError, type MessageResult } from "./messages";
 
 function askUsagesDetected() {
   let result: MessageResult | undefined;
@@ -24,6 +24,25 @@ const footerLabels = () =>
 describe("message dialogs", () => {
   const os = usePlatform.getState().os;
   afterEach(() => usePlatform.setState({ os }));
+
+  it.each(["confirmation", "error"])("keeps existing %s dialog defaults", async (kind) => {
+    usePlatform.setState({ os: "windows" });
+    render(<MessagesHost />);
+    act(() => {
+      if (kind === "confirmation") void confirm({ title: "Existing dialog", message: "Continue?", ok: "OK" });
+      else void showError("Existing dialog", "Something failed.");
+    });
+    const dialog = screen.getByRole("dialog", { name: "Existing dialog" });
+    try {
+      expect(dialog.style.width).toBe("460px");
+      expect(dialog.querySelector("[data-dialog-body] > svg")).toHaveAttribute("width", "32");
+      expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+      expect(footerLabels()).toEqual(kind === "confirmation" ? ["OK", "Cancel"] : ["OK"]);
+    } finally {
+      await act(async () => void fireEvent.keyDown(dialog, { key: "Escape" }));
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 
   it("macOS: Cancel · Delete Anyway · View Usages (default rightmost, focused); Enter picks the default", async () => {
     usePlatform.setState({ os: "macos" });

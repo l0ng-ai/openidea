@@ -21,13 +21,23 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 40px;
-  padding: 0 var(--space-2) 0 var(--space-1);
-  border-bottom: 1px solid var(--border);
+  padding: var(--space-2) var(--space-2) var(--space-1) var(--space-4);
 }
 .search {
   flex: 1;
   min-width: 0;
+}
+.listBar .search:not(:empty) {
+  min-height: 34px;
+  border-radius: var(--radius-popup);
+  background: var(--bg-elev);
+}
+.search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}
+.listBar .addTask {
+  width: 44px;
+  height: 44px;
 }
 .list {
   flex: 1;
@@ -54,7 +64,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 32px;
+  min-height: 36px;
+  margin: 0;
   padding: 0 var(--space-4);
   border: 0;
   background: none;
@@ -63,12 +74,16 @@
   font-size: var(--fs-small);
   font-weight: 600;
   text-align: left;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
 }
 .count {
-  flex: 1;
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+button.sectionHead {
+  min-height: 44px;
+}
+.sectionHead > svg {
+  margin-inline-start: auto;
 }
 .rows {
   margin: 0;
@@ -80,8 +95,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  min-height: 60px;
-  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
   border: 0;
   background: none;
   color: var(--fg-strong);
@@ -91,8 +106,23 @@
 .row:active {
   background: var(--bg-hover);
 }
-.rows > li + li .row {
-  box-shadow: inset 0 1px 0 var(--border);
+.rows > li {
+  position: relative;
+}
+.rows > li + li::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--space-4) auto calc(var(--space-4) + 16px + var(--space-3));
+  border-top: 1px solid var(--border);
+  pointer-events: none;
+}
+.rowTitle {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
 }
 .rowText {
   flex: 1;
@@ -101,7 +131,6 @@
   flex-direction: column;
   gap: var(--space-0-5);
 }
-.rowTitle,
 .rowDetail {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -124,7 +153,12 @@
   border-radius: 50%;
   background: var(--accent);
 }
-.chevron {
+.age {
   flex: none;
   color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+.row > svg {
+  flex: none;
 }

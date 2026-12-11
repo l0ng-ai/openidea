@@ -431,24 +431,6 @@
   position: absolute;
   inset: 0;
 }
-/* The full colours of the change types (cm.ts), so bands and their midlines read as one shape. */
-.host :global(.cm-diffBand-inserted) {
-  --band: var(--diff-inserted);
-}
-.host :global(.cm-diffBand-deleted) {
-  --band: var(--diff-deleted);
-}
-.host :global(.cm-diffBand-modified) {
-  --band: var(--diff-modified);
-}
-.host :global(.cm-diffBand) {
-  fill: var(--band);
-}
-.host :global(.cm-diffBandLine) {
-  fill: none;
-  stroke: var(--band);
-  stroke-width: 1px;
-}
 .host :global(.cm-diffDivider button.cm-diffArrow) {
   position: absolute;
   display: flex;

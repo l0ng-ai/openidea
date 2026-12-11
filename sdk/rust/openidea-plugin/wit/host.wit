@@ -213,6 +213,9 @@ interface ui {
     /// Asks for confirmation with OK and Cancel: `true` on OK, `false` on
     /// Cancel or Escape. Same rules as `pick`.
     confirm: func(title: string, body: string) -> result<bool, error>;
+    /// Shows an info, warning or error dialog with one OK button (API 1.23).
+    /// Waits until dismissed, including Escape. Same rules as `confirm`.
+    message: func(kind: notification-level, title: string, body: string) -> result<_, error>;
     /// The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`, …); it
     /// follows a change of language. For the text the plugin builds itself:
     /// the strings of its manifest and views are translated from

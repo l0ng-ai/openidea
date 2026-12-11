@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 dunce.workspace = true
 encoding_rs.workspace = true
+globset.workspace = true
 ide-core.workspace = true
 ide-vcs.workspace = true
 parking_lot.workspace = true

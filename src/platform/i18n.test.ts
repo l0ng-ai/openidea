@@ -345,6 +345,8 @@ describe("catalogs", () => {
     // The OpenPGP signing format, in Configure GPG Signature.
     "OpenPGP",
     "URL",
+    // The sync protocol's name, kept as written in every locale.
+    "WebDAV",
     // The character set's name, as the Memory View's text column header.
     "ASCII",
     "ID:",

@@ -421,7 +421,7 @@ function PaneView({ paneId }: { paneId: string }) {
           editing?.tabId === t.id ? (
             <TabRenameField
               key={editing.nonce}
-              initial={name}
+              initial={kinds.get(t.input.kind)?.renameInitial?.(t.input) ?? name}
               onCommit={(title) => commitRename(t.id, title)}
               onCancel={() => cancelRename(t.id)}
             />

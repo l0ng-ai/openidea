@@ -630,17 +630,23 @@ async fn prepare_debug(
     debugpy_lib: Option<&Path>,
 ) -> IdeResult<(RemoteDebug, Option<SyncFn>)> {
     let node = crate::docker::node_debug(config);
-    if config.debug_adapter.as_deref() != Some("debugpy") && !node {
+    let go = crate::delve::go_debug(config);
+    if config.debug_adapter.as_deref() != Some("debugpy") && !node && !go {
         return Err(IdeError::invalid(format!(
-            "'{}' can't be debugged on an SSH run target: only Python and Node.js run configurations can",
+            "'{}' can't be debugged on an SSH run target: only Python, Node.js and Go run configurations can",
             config.name
         )));
     }
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-    if node {
-        let command = ssh_node_debug_command(&remote_command(config, target, root, remote_root), port)?;
+    if node || go {
+        let plain = remote_command(config, target, root, remote_root);
+        let (command, folder) = if go {
+            (crate::target::ssh_go_debug_command(&plain, port)?, crate::delve::GO_DEBUG_FOLDER)
+        } else {
+            (ssh_node_debug_command(&plain, port)?, crate::docker::NODE_DEBUG_FOLDER)
+        };
         let tunnel = forward(session, port).await?;
-        let note = Some(format!("{}{remote_root}", crate::docker::NODE_DEBUG_FOLDER));
+        let note = Some(format!("{folder}{remote_root}"));
         return Ok((RemoteDebug { command, tunnel, note }, None));
     }
     let dir = join(&fs.home().await?, DEBUG_FOLDER);

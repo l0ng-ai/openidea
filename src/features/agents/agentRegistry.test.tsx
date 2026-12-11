@@ -701,6 +701,21 @@ describe("Built-in executable overrides", () => {
     expect(screen.queryByRole("textbox", { name: "Executable" })).toBeNull();
   });
 
+  it("retries loading providers after an initial failure", async () => {
+    const commands = new FakeCommands();
+    commands.list = [claudeProvider("claude")];
+    commands.providers
+      .mockRejectedValueOnce(new IpcError({ kind: "unavailable", message: "restricted" }))
+      .mockResolvedValue(commands.list);
+    render(<AgentRegistryPage backend={new FakeBackend()} commandBackend={commands} />);
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("restricted"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Search agents" })).toBeInTheDocument());
+    expect(screen.getByRole("option", { name: "Claude Code" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(commands.providers).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["Apply", "OK"])("stages a binary path and writes it only on %s", async (button) => {
     const commands = new FakeCommands();
     commands.list = [claudeProvider("claude")];

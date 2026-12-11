@@ -321,7 +321,8 @@ async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grant
     ] {
         db.execute("user-source", sql, 100, &cancel).await.unwrap();
     }
-    assert!(!f.host.project("second").unwrap().db.is_connected("user-source"));
+    // Another window on the folder is a view of the same project, with its connections.
+    assert!(f.host.project("second").unwrap().db.is_connected("user-source"));
     assert!(
         f.plugins
             .run_command(
@@ -330,8 +331,8 @@ async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grant
                 Some(&table),
                 Invocation { client: Some("second".into()), ..f.invocation() }
             )
-            .is_err(),
-        "a disconnected window cannot borrow another window's connection"
+            .is_ok(),
+        "a window of the project uses the project's connection"
     );
     let response = f.run("table-schema", Some(&table)).unwrap().unwrap();
     let schema: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -399,20 +400,20 @@ async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connectio
         db.execute("user-source", sql, 100, &cancel).await.unwrap();
     }
 
-    // Window isolation: second window has no connection of its own for discovery or queries.
+    // Another window on the folder is a view of the same project: its connections are that window's too.
     let second_inv = Invocation { client: Some("second".into()), ..f.invocation() };
     let second_sources: Vec<serde_json::Value> = serde_json::from_str(
         &f.plugins.run_command(ID, "connected-sources", None, second_inv.clone()).unwrap().unwrap(),
     )
     .unwrap();
-    assert!(second_sources.is_empty(), "a disconnected window cannot see another window's connections");
-    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_err());
+    assert_eq!(second_sources.len(), 1, "a window of the project sees the project's connections");
+    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_ok());
     assert!(
         f.plugins
             .run_command(ID, "list-tables", Some(r#"{"sourceId":"user-source","schema":"main"}"#), second_inv.clone())
-            .is_err()
+            .is_ok()
     );
-    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_err());
+    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_ok());
 
     // Schema discovery returns only non-secret identity + schemas/tables (never credentials or row data).
     let sources_json = f.run("connected-sources", None).unwrap().unwrap();

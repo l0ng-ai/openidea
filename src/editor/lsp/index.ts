@@ -11,21 +11,21 @@ import { serverCodeLenses } from "./serverCodeLens";
  */
 import { historyGroupExtension } from "./historyGroup";
 import type { Extension } from "@codemirror/state";
-import { registerEditorContribution, type EditorDocContext } from "@/editor/api";
+import { registerEditorContribution, type EditorDocContext, type WorkingCopyResolver } from "@/editor/api";
 import {
   registerEditorBanner,
   registerOverlay,
   registerStatusItem,
   registerToolWindow,
 } from "@/workbench/contributions";
-import { lspDoc } from "./lsp";
+import { lspDoc, workingCopyTarget } from "./lsp";
 import { hintExtension } from "./hint";
 import { completionExtension } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
 import { hoverExtension } from "./hover";
 import { parameterTabKeys, signatureExtension } from "./signature";
-import { navigationExtension } from "./navigation";
+import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
 import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
@@ -130,6 +130,11 @@ export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
   return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
 }
 
+/** A pane showing a past revision: ⌘/Ctrl-click and the navigation actions continue in the working copy. */
+export function revisionLspExtensions(target: WorkingCopyResolver): Extension[] {
+  return [workingCopyTarget.of(target), workingCopyNavigation()];
+}
+
 /** Above the dialog (`--z-dialog`), as a popup opened from it. */
 const findPreviewTooltipLayer = EditorView.theme({ ".cm-tooltip": { zIndex: "var(--z-popup)" } });
 
@@ -149,7 +154,12 @@ export function activateDiffLsp(): () => void {
   const disposers = [
     installAvailabilityEvents(),
     // These windows have no editor tabs, so only the diff panes get extensions.
-    registerEditorContribution({ id: "lsp", order: 50, extensions: () => [], diffExtensions: diffLspExtensions }),
+    registerEditorContribution({
+      id: "lsp",
+      order: 50,
+      extensions: () => [],
+      diffExtensions: diffLspExtensions,
+    }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
   ];
   return () => disposers.reverse().forEach((d) => d());
@@ -166,6 +176,7 @@ export function activate(): () => void {
       extensions: lspExtensions,
       cellExtensions: cellLspExtensions,
       diffExtensions: diffLspExtensions,
+      revisionExtensions: revisionLspExtensions,
       findPreviewExtensions: findPreviewLspExtensions,
     }),
     // After the run icons (order 55), as their own gutter column.
