@@ -35,7 +35,7 @@ impl DesktopWebServer {
         WebServerStatus {
             running: addr.is_some(),
             port: addr.map(|a| a.port()),
-            url: addr.map(|a| format!("http://{}/", display_host(a.ip()))),
+            url: addr.map(|a| format!("http://{}:{}/", display_host(a.ip()), a.port())),
             host,
             error: self.error.lock().clone(),
         }
