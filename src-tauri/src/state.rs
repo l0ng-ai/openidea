@@ -5,7 +5,7 @@ use ide_workspace::RecentProjects;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 pub use ide_host::{Host, Project};
 
@@ -237,6 +237,19 @@ fn with_tray_sync(app: AppHandle, sink: SharedSink) -> SharedSink {
         let automations_changed = matches!(event, IdeEvent::AutomationsChanged);
         sink.emit(event);
         if automations_changed {
+            // A background run ending leaves a stale `keep_alive`: recompute the
+            // background reasons before the tray reads it, mirroring last-window-close.
+            if let (Some(state), Some(windows)) =
+                (app.try_state::<AppState>(), app.try_state::<crate::windows::WindowsState>())
+            {
+                let keep = crate::windows::project_window_labels(&app).is_empty()
+                    && state.host.automations.keeps_local_host_alive(&state.host)
+                    && state.web_server.is_running();
+                // `close_without_welcome` needs no recompute: it cannot change here.
+                if !keep {
+                    windows.keep_alive.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
             crate::tray::sync(&app);
         }
     })
