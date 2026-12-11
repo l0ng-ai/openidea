@@ -376,7 +376,7 @@ pub async fn sdk_project_libraries(
                             }
                             let model = crate::ops::build::load(&root, &cache, &settings);
                             let deps: Vec<ide_sdk::libraries::BuildDependency> =
-                                ide_build::dependency_coordinates(&root, &model)
+                                ide_build::dependency_coordinates(&root, &model, &cache)
                                     .into_iter()
                                     .map(|c| ide_sdk::libraries::BuildDependency {
                                         gradle: c.gradle,

@@ -213,9 +213,12 @@ pub struct DependencyCoordinate {
 
 /// The external libraries of `model`, sorted and deduplicated: Maven dependencies
 /// (with the transitive ones the last sync read), except the build's own modules,
-/// `pom` imports and `system` scope; dependencies declared in the Gradle build scripts,
-/// including the scripts they pull in with `apply from`.
-pub fn dependency_coordinates(root: &Path, model: &BuildModel) -> Vec<DependencyCoordinate> {
+/// `pom` imports and `system` scope; dependencies declared in the Gradle build scripts
+/// (including the scripts they pull in with `apply from`). Gradle builds add what the
+/// Dependency Analyzer's cached `dependencies` reports ([`gradle_deps::gradle_reports`])
+/// resolved: BOM-managed versions, Gradle's conflict selections and the transitive
+/// dependencies of the reported configurations. Nothing runs Gradle here.
+pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Path) -> Vec<DependencyCoordinate> {
     let mut out = Vec::new();
     if let Some(m) = &model.maven {
         let modules: std::collections::HashSet<String> = m.projects.iter().map(MavenProject::key).collect();
@@ -244,6 +247,10 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel) -> Vec<Dependency
         }
     }
     for g in &model.gradle {
+        // What the Dependency Analyzer resolved for this build (its cached `dependencies`
+        // reports): BOM-managed coordinates, Gradle's conflict selections and the transitive
+        // dependencies of the reported configurations.
+        let reports = gradle_deps::gradle_reports(root, &gradle::cache_dir(build_cache, &g.dir), g);
         for p in &g.projects {
             let Some(build_file) = p.build_file.as_deref() else { continue };
             let build_dir = gradle::project_build_dir(root, g, p);
@@ -254,21 +261,52 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel) -> Vec<Dependency
                 properties.extend(gradle::script_properties(text));
             }
             properties.extend(gradle::file_properties(&build_dir));
+            let mut declared = std::collections::HashSet::new();
             for (_, text) in &scripts {
-                out.extend(gradle::script_dependencies(text, &properties).into_iter().map(
-                    |(group_id, artifact_id, version)| DependencyCoordinate {
-                        gradle: true,
-                        group_id,
-                        artifact_id,
-                        version,
-                    },
-                ));
+                for (group_id, artifact_id, version) in gradle::script_dependencies(text, &properties) {
+                    // A bare version stays bare until a report resolves it: Gradle would pick
+                    // from the platform/BOM the build declares, which the scan cannot know.
+                    if !version.is_empty() {
+                        declared.insert(DependencyCoordinate { gradle: true, group_id, artifact_id, version });
+                    }
+                }
+            }
+            out.extend(declared);
+            for report in &reports {
+                report_gradle_dependencies(report, &mut out);
             }
         }
     }
     out.sort();
     out.dedup();
     out
+}
+
+/// Adds the external dependencies of one cached report: every occurrence that carries a
+/// version (the selected one when Gradle notes a conflict resolution), skipping the build's
+/// own modules, constraints and unresolved entries. Report coordinates are exact versions,
+/// so they complement the script scan and repair what it cannot know (BOM management,
+/// `->` selections) and extend it with the transitive dependencies of the configuration.
+fn report_gradle_dependencies(report: &gradle_deps::GradleReport, out: &mut Vec<DependencyCoordinate>) {
+    fn walk(d: &gradle_deps::GradleDependency, out: &mut Vec<DependencyCoordinate>) {
+        if !d.project && !d.constraint && !d.unresolved && !d.group.is_empty() {
+            let version = d.selected.as_deref().or(d.requested.as_deref()).unwrap_or_default();
+            if !version.is_empty() && !version.contains('+') {
+                out.push(DependencyCoordinate {
+                    gradle: true,
+                    group_id: d.group.clone(),
+                    artifact_id: d.name.clone(),
+                    version: version.to_owned(),
+                });
+            }
+        }
+        for child in &d.children {
+            walk(child, out);
+        }
+    }
+    for dep in &report.dependencies {
+        walk(dep, out);
+    }
 }
 
 /// Whether a created / changed / removed project-relative path can change the build model.
@@ -526,7 +564,7 @@ mod tests {
         };
         let gradle = gradle::load(root).into_iter().collect();
         let model = BuildModel { maven: Some(maven), gradle, sbt: Vec::new() };
-        let names: Vec<String> = dependency_coordinates(root, &model)
+        let names: Vec<String> = dependency_coordinates(root, &model, root)
             .into_iter()
             .map(|c| format!("{}{}:{}:{}", if c.gradle { "G " } else { "M " }, c.group_id, c.artifact_id, c.version))
             .collect();
@@ -545,7 +583,7 @@ mod tests {
         )
         .unwrap();
         let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
-        let names: Vec<String> = dependency_coordinates(root, &model)
+        let names: Vec<String> = dependency_coordinates(root, &model, root)
             .into_iter()
             .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
             .collect();
@@ -564,7 +602,74 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("gradle.properties"), "# versions\nv = 1.2\nonlyInProperties: 2.3\n").unwrap();
         let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
-        let versions: Vec<_> = dependency_coordinates(root, &model).into_iter().map(|c| c.version).collect();
+        let versions: Vec<_> = dependency_coordinates(root, &model, root).into_iter().map(|c| c.version).collect();
         assert_eq!(versions, ["1.2", "2.3"]);
+    }
+
+    /// Saves a `dependencies` report for `root`'s Gradle build as the Dependency Analyzer
+    /// would after analyzing a configuration.
+    fn save_report(root: &Path, configuration: &str, tree: &str) {
+        let model = gradle::load(root).unwrap();
+        let cache = root.join(".cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let report = gradle_deps::GradleReport {
+            project: ":".into(),
+            configuration: configuration.into(),
+            dependencies: gradle_deps::parse_report(tree),
+        };
+        gradle_deps::save_gradle_report(root, &cache, &model, &report).unwrap();
+    }
+
+    #[test]
+    fn gradle_reports_of_the_dependency_analyzer_extend_the_script_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("build.gradle"),
+            "implementation 'com.example:plain:1.0'\nimplementation 'com.example:bare'\n",
+        )
+        .unwrap();
+        let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
+        let cache = root.join(".cache");
+        let names: Vec<_> = dependency_coordinates(root, &model, &cache)
+            .into_iter()
+            .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+            .collect();
+        // Without a report: the exact declaration; the bare one has no version until a
+        // report resolves it (an empty version matches no jar, so it is not listed).
+        assert_eq!(names, ["com.example:plain:1.0"]);
+
+        // The Dependency Analyzer read the configuration: Gradle resolved `bare` through the
+        // build's platform and reports the transitive dependencies with the selected versions.
+        save_report(
+            root,
+            "runtimeClasspath",
+            "runtimeClasspath - Runtime classpath of source set 'main'.\n\
+             +--- com.example:plain:1.0\n\
+             +--- com.example:bare: -> 2.5\n\
+             |    \\--- org.other:transitive:9.1 -> 9.2\n\
+             \\--- com.example:platform:1.0\n",
+        );
+        let names: Vec<_> = dependency_coordinates(root, &model, &cache)
+            .into_iter()
+            .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "com.example:bare:2.5", // the version Gradle selected
+                "com.example:plain:1.0",
+                "com.example:platform:1.0", // from the report
+                "org.other:transitive:9.2", // transitive, with the conflict resolution
+            ]
+        );
+
+        // Editing a build file invalidates the reports; the scan remains.
+        std::fs::write(root.join("build.gradle"), "implementation 'com.example:plain:1.0'\n").unwrap();
+        let names: Vec<_> = dependency_coordinates(root, &model, &cache)
+            .into_iter()
+            .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+            .collect();
+        assert_eq!(names, ["com.example:plain:1.0"]);
     }
 }
