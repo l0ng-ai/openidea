@@ -1652,7 +1652,8 @@ pub(crate) fn plan_restore(
 fn check_links(planned: &[PutBack]) -> IdeResult<()> {
     let removed: BTreeSet<&Path> = planned.iter().filter(|f| f.content.is_none()).map(|f| f.path.as_path()).collect();
     for file in planned.iter().filter(|f| f.content.is_some()) {
-        if links_above(&file.path, &file.rel).any(|folder| !removed.contains(folder)) {
+        // Only the outermost link counts: the ones seen through it go when it does.
+        if links_above(&file.path, &file.rel).last().is_some_and(|folder| !removed.contains(folder)) {
             return Err(in_linked_folder(&file.rel));
         }
     }
@@ -3221,6 +3222,25 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(f.outside.join("c.txt")).unwrap(), "theirs\n", "{how:?}");
                 assert!(f.repo.join("sub").symlink_metadata().unwrap().is_dir(), "{how:?}");
                 assert_eq!(std::fs::read_to_string(f.repo.join("sub/c.txt")).unwrap(), "c\n", "{how:?}");
+            }
+        }
+
+        #[test]
+        fn a_link_seen_only_through_a_removed_link_does_not_block_the_rollback() {
+            for how in ROLLBACKS {
+                let f = fixture();
+                std::fs::create_dir(f.repo.join("sub/deep")).unwrap();
+                std::fs::write(f.repo.join("sub/deep/e.txt"), "e\n").unwrap();
+                git(&f.repo, &["add", "."]);
+                git(&f.repo, &["commit", "-q", "-m", "deep"]);
+                symlink(&f.outside, f.outside.join("deep")).unwrap();
+                run(&f, how, || {
+                    std::fs::remove_dir_all(f.repo.join("sub")).unwrap();
+                    symlink(&f.outside, f.repo.join("sub")).unwrap();
+                })
+                .unwrap_or_else(|e| panic!("{how:?}: {e}"));
+                assert_eq!(std::fs::read_to_string(f.repo.join("sub/deep/e.txt")).unwrap(), "e\n", "{how:?}");
+                assert!(!f.outside.join("e.txt").exists(), "{how:?}");
             }
         }
 
