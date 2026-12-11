@@ -5923,6 +5923,8 @@ export type AppearanceSettings_Deserialize = {
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling?: boolean,
 	fullPathInTitle?: boolean,
+	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
+	projectTabsFitNames?: boolean,
 	projectColorsInToolbar?: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength?: number,
@@ -6008,6 +6010,8 @@ export type AppearanceSettings_Serialize = {
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling: boolean,
 	fullPathInTitle: boolean,
+	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
+	projectTabsFitNames: boolean,
 	projectColorsInToolbar: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength: number,
