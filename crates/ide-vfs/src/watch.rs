@@ -1100,16 +1100,13 @@ impl EventFilter {
                     if change != Change::Modified {
                         excluded_dirs.extend(path.parent().map(Path::to_path_buf));
                     }
-                    if !is_dir && crate::is_generated_source(rel) {
-                        let generated = &mut batch.generated;
-                        match change {
-                            Change::Created => generated.created.push(path.clone()),
-                            Change::Removed => generated.removed.push(path.clone()),
-                            _ => generated.modified.push(path.clone()),
-                        }
+                    let generated = !is_dir && crate::is_generated_source(rel);
+                    if generated {
+                        batch.generated.push_change(change, path.clone());
                     }
                     if ignored {
-                        if !is_dir {
+                        // Generated files already have a transition. Deleted entries lack metadata.
+                        if !is_dir && !generated {
                             batch.ignored_changes.push_change(change, path.clone());
                         }
                         batch.ignored.push(path);
@@ -1118,7 +1115,7 @@ impl EventFilter {
                 }
                 if ignored {
                     // Also report the directory itself for subtree arrivals/removals.
-                    if !is_dir {
+                    if change == Change::Removed {
                         batch.ignored_changes.push_change(change, path.clone());
                     }
                     batch.ignored.push(path.clone());
@@ -1639,6 +1636,7 @@ mod tests {
         let mut expected = vec![api.join("OwnersApi.java"), test.join("T.java"), gradle.join("G.java")];
         expected.sort();
         assert_eq!(batch.generated.created, expected);
+        assert_eq!(batch.ignored_changes.created, vec![root.join("build/classes/G.class")]);
         // The index still hears of ignored files.
         assert!(batch.ignored.contains(&gradle.join("G.java")));
 

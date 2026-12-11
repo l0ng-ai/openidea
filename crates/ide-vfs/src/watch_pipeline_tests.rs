@@ -206,5 +206,9 @@ fn ignored_files_carry_their_change_for_language_servers() {
 
     std::fs::remove_file(&path).unwrap();
     let batch = filter.batch(&[event(EventKind::Remove(RemoveKind::File), &root, "new.ignored")]);
-    assert_eq!(batch.ignored_changes.removed, vec![path]);
+    assert_eq!(batch.ignored_changes.removed, vec![path.clone()]);
+
+    std::fs::create_dir(path).unwrap();
+    let batch = filter.batch(&[event(EventKind::Create(CreateKind::Folder), &root, "new.ignored")]);
+    assert!(batch.ignored_changes.is_empty());
 }
