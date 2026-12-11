@@ -3,7 +3,7 @@
 //! `initialize` alone).
 
 use super::{Conn, Dialect};
-use crate::catalogs::Discovered;
+use crate::catalogs::{Discovered, ReservedSession};
 use crate::config;
 use crate::model::AgentConfigOption;
 use crate::provider::ProviderSpec;
@@ -24,7 +24,7 @@ pub(crate) async fn run(
     spec: &ProviderSpec,
     model: Option<&str>,
     reserved: Option<&str>,
-    reserve: Option<&(dyn Fn(&str) + Sync)>,
+    reserve: Option<&(dyn Fn(ReservedSession) + Sync)>,
 ) -> Result<Discovered, String> {
     let prefer_stored = crate::provider::prefer_stored_copilot_auth();
     match run_once(shared, spec, prefer_stored, model, reserved, reserve).await {
@@ -50,7 +50,7 @@ async fn run_once(
     strip_ambient: bool,
     selected_model: Option<&str>,
     reserved: Option<&str>,
-    reserve: Option<&(dyn Fn(&str) + Sync)>,
+    reserve: Option<&(dyn Fn(ReservedSession) + Sync)>,
 ) -> Result<Discovered, String> {
     let root = shared.paths.project_root.clone();
     let launch = spec.clone();
@@ -99,16 +99,26 @@ async fn run_once(
             (None, conn.request::<_, Value>("session/new", params, None).await.map_err(discovery_error)?)
         };
         let session_id = new.get("sessionId").and_then(Value::as_str).or(resumed_id);
-        if can_resume && let (Some(id), Some(reserve)) = (session_id, reserve) {
-            // Store the id before additional model-option calls can fail or be superseded.
-            reserve(id);
-        }
         if negotiated.session("close") {
             session_to_close = session_id.map(str::to_owned);
         }
         let mut options = config::options_of(&new);
         config::add_client_options(launch.base_id(), &mut options);
         let model_option = options.iter().find(|o| o.category.as_deref() == Some("model"));
+        if can_resume
+            && resumed_id.is_none()
+            && let (Some(id), Some(reserve)) = (session_id, reserve)
+        {
+            // Save the original model before a probe can change it, even if discovery later fails.
+            let default_model = model_option.and_then(|model| {
+                Some(crate::AgentConfigChoice { id: model.id.clone(), value: model.current.clone()? })
+            });
+            reserve(ReservedSession {
+                id: id.to_owned(),
+                default_model,
+                reset_model: model_option.and_then(|model| model.default_value.clone()),
+            });
+        }
         let mut levels = BTreeMap::new();
         let has_config = new.get("configOptions").is_some_and(Value::is_array);
         if has_config && let Some(model) = model_option.and_then(|o| o.current.as_ref()) {

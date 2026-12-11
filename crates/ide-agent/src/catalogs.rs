@@ -91,9 +91,17 @@ pub(crate) struct SavedCatalog {
     #[serde(default)]
     schema: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    unused_session: Option<String>,
+    unused_session: Option<ReservedSession>,
     #[serde(flatten)]
     catalog: CatalogData,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReservedSession {
+    pub id: String,
+    pub default_model: Option<crate::AgentConfigChoice>,
+    pub reset_model: Option<String>,
 }
 
 #[derive(PartialEq)]
@@ -184,12 +192,12 @@ impl DiscoverySession<'_> {
             .get_mut(&self.key.2)
             .and_then(|known| known.catalogs.get_mut(&root))
             .ok_or("The discovery reservation disappeared.")?;
-        if saved.unused_session.as_deref() != Some(&self.id) {
+        if saved.unused_session.as_ref().map(|session| session.id.as_str()) != Some(&self.id) {
             return Err("The discovery reservation changed.".into());
         }
-        saved.unused_session = None;
+        let reservation = saved.unused_session.take();
         if let Err(e) = self.shared.write_known(&cache) {
-            cache.get_mut(&self.key.2).unwrap().catalogs.get_mut(&root).unwrap().unused_session = Some(self.id.clone());
+            cache.get_mut(&self.key.2).unwrap().catalogs.get_mut(&root).unwrap().unused_session = reservation;
             return Err(e);
         }
         Ok(())
@@ -291,7 +299,8 @@ impl AgentCatalogs {
             .lock()
             .get(provider)
             .and_then(|known| known.catalogs.get(&shared.root_key()))
-            .and_then(|saved| saved.unused_session.as_deref())
+            .and_then(|saved| saved.unused_session.as_ref())
+            .map(|session| session.id.as_str())
             == Some(session_id)
     }
 
@@ -318,11 +327,13 @@ impl AgentCatalogs {
         if saved.fingerprint != fingerprint || saved.schema < CATALOG_SCHEMA {
             return None;
         }
-        let id = saved.unused_session.clone()?;
+        let reserved = saved.unused_session.as_ref()?;
+        let id = reserved.id.clone();
         let default_model = saved
             .catalog
             .model_option()
-            .and_then(|model| Some(crate::AgentConfigChoice { id: model.id.clone(), value: model.current.clone()? }));
+            .and_then(|model| Some(crate::AgentConfigChoice { id: model.id.clone(), value: model.current.clone()? }))
+            .or_else(|| reserved.default_model.clone());
         state.claimed_sessions.insert(key.clone());
         Some(DiscoverySession { shared, key, id, default_model })
     }
@@ -603,7 +614,8 @@ impl AgentCatalogs {
                     .get(&spec.id)
                     .and_then(|known| known.catalogs.get(&shared.root_key()))
                     .filter(|saved| saved.schema >= CATALOG_SCHEMA && saved.fingerprint == entry.context.fingerprint())
-                    .and_then(|saved| saved.unused_session.clone())
+                    .and_then(|saved| saved.unused_session.as_ref())
+                    .map(|session| session.id.clone())
             } else {
                 None
             };
@@ -621,7 +633,7 @@ impl AgentCatalogs {
             let shared = shared.clone();
             let flight_key = key.clone();
             let task = shared.runtime.clone().spawn(async move {
-                let reserve = |id: &str| coordinator.reserve_session(&shared, &flight_key, generation, id);
+                let reserve = |session| coordinator.reserve_session(&shared, &flight_key, generation, session);
                 let result = discover(&shared, spec, model.as_deref(), reserved.as_deref(), Some(&reserve)).await;
                 let current = {
                     let shared = shared.clone();
@@ -654,7 +666,7 @@ impl AgentCatalogs {
         (snapshot, flight)
     }
 
-    fn reserve_session(&self, shared: &Shared, key: &Key, generation: u64, id: &str) {
+    fn reserve_session(&self, shared: &Shared, key: &Key, generation: u64, session: ReservedSession) {
         let state = self.state.lock();
         let Some(entry) = state.entries.get(key).filter(|e| e.generation == generation) else { return };
         let fingerprint = entry.context.fingerprint();
@@ -672,10 +684,8 @@ impl AgentCatalogs {
             saved.catalog.refreshed_at_ms = None;
             saved.catalog.thought_levels.clear();
         }
-        if saved.unused_session.as_deref() != Some(id) {
-            saved.unused_session = Some(id.to_owned());
-            shared.persist_known(&cache);
-        }
+        saved.unused_session = Some(session);
+        shared.persist_known(&cache);
     }
 
     fn complete(
@@ -734,6 +744,22 @@ impl AgentCatalogs {
                 let reserved = known.catalogs.get_mut(&root).and_then(|saved| {
                     if saved.fingerprint == entry.context.fingerprint() { saved.unused_session.take() } else { None }
                 });
+                // Resume reports the last model used by the probe. Keep the original
+                // selection for new tasks while retaining levels read from the resumed model.
+                if let Some(session) = &reserved
+                    && let Some(default) = &session.default_model
+                    && let Some(model) =
+                        catalog.config.iter_mut().find(|o| o.id == default.id && o.category.as_deref() == Some("model"))
+                    && model.values.iter().any(|value| value.value == default.value)
+                {
+                    model.current = Some(default.value.clone());
+                    model.default_value = session
+                        .reset_model
+                        .as_ref()
+                        .filter(|reset| model.values.iter().any(|value| &value.value == *reset))
+                        .cloned()
+                        .or_else(|| model.current.clone());
+                }
                 known.catalogs.insert(
                     root,
                     SavedCatalog {
@@ -890,7 +916,7 @@ async fn discover(
     spec: provider::ProviderSpec,
     model: Option<&str>,
     reserved: Option<&str>,
-    reserve: Option<&(dyn Fn(&str) + Sync)>,
+    reserve: Option<&(dyn Fn(ReservedSession) + Sync)>,
 ) -> Result<Discovered, String> {
     match spec.driver {
         provider::Driver::Acp => acp::discover::run(shared, &spec, model, reserved, reserve).await,

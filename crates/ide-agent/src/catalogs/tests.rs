@@ -362,6 +362,53 @@ async fn a_rejected_model_switch_closes_the_session_discovery_already_opened() {
 }
 
 #[tokio::test]
+async fn a_catalog_refresh_does_not_adopt_the_probed_model_as_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {}, "resume": {} } },
+    }));
+    let catalogs = Arc::new(AgentCatalogs::default());
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut updates = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/new");
+    request.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
+    completed(&mut updates).await;
+    stopped(&harness).await;
+
+    assert!(manager.refresh_models(PROVIDER, false, Some("b")).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/resume");
+    request.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/set_config_option");
+    assert_eq!(request.params["value"], "b");
+    request.reply.send(Ok(response(&["b", "a"], &["high"]))).unwrap();
+    completed(&mut updates).await;
+    stopped(&harness).await;
+
+    manager.shutdown();
+    let catalogs = Arc::new(AgentCatalogs::default());
+    advance(&catalogs, 31);
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut updates = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, true, None).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/resume");
+    // A resume-capable agent reports the model persisted on the reused session.
+    request.reply.send(Ok(response(&["b", "a"], &["high"]))).unwrap();
+    let fresh = completed(&mut updates).await;
+    let model = fresh.config.iter().find(|o| o.id == "model").unwrap();
+    assert_eq!(model.current.as_deref(), Some("a"));
+    assert_eq!(model.default_value.as_deref(), Some("a"));
+    assert_eq!(efforts(&fresh, "a"), ["low"]);
+    assert_eq!(efforts(&fresh, "b"), ["high"]);
+}
+
+#[tokio::test]
 async fn an_aged_catalog_reuses_its_discovery_session_for_refresh_and_one_new_task() {
     use crate::{AgentPrompt, AgentStatus, NewAgentTask};
 
