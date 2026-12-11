@@ -112,10 +112,10 @@ final class Origins {
             if (loader == null) return null;
             List<Processor> wrapped = new ArrayList<>();
             if (names != null) {
-                for (String name : names) wrapped.add(new Wrapped((Processor) loader.loadClass(name).newInstance()));
+                for (String name : names) wrapped.add(wrap((Processor) loader.loadClass(name).newInstance()));
             } else {
                 Iterator<Processor> found = ServiceLoader.load(Processor.class, loader).iterator();
-                while (found.hasNext()) wrapped.add(new Wrapped(found.next()));
+                while (found.hasNext()) wrapped.add(wrap(found.next()));
             }
             return new Setup(wrapped, loader);
         } catch (Throwable e) {
@@ -128,6 +128,15 @@ final class Origins {
             }
             return null;
         }
+    }
+
+    /**
+     * {@code processor} with a recording {@link Filer}. Lombok is left as it is: it writes no
+     * files, and before 1.18.2 it cast its environment to javac's own and, failing that, quietly
+     * generated nothing.
+     */
+    static Processor wrap(Processor processor) {
+        return processor.getClass().getName().startsWith("lombok.") ? processor : new Wrapped(processor);
     }
 
     /** The one source file the top-level types of {@code elements} come from, else null. */
