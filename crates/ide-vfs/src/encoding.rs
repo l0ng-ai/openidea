@@ -441,7 +441,8 @@ pub fn write_atomic_unsynced(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
 
 /// `sync_all` on an existing file, with the tolerable-filesystem handling of [`write_atomic`].
 pub fn sync_file(path: &Path) -> IdeResult<()> {
-    let file = fs::File::open(path)?;
+    // Windows flushes a file (`FlushFileBuffers`) only through a handle with write access.
+    let file = fs::OpenOptions::new().read(true).write(cfg!(windows)).open(path)?;
     sync(&file, path)?;
     Ok(())
 }
