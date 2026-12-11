@@ -61,6 +61,15 @@ export function isDiscoveredSource(source: AgentSkillSource): boolean {
   return source !== "workspace" && source !== "user" && source !== "plugin";
 }
 
+/** Path to a skill directory's `SKILL.md`, preserving Windows separators when present. */
+export function skillMarkdownPath(skillDir: string): string {
+  const clean = skillDir.trim().replace(/[\\/]+$/, "");
+  if (!clean) return "";
+  if (/(?:^|[\\/])SKILL\.md$/i.test(clean)) return clean;
+  const sep = clean.includes("\\") && !clean.includes("/") ? "\\" : "/";
+  return `${clean}${sep}SKILL.md`;
+}
+
 export interface SessionSkillItem {
   name: string;
   state: AgentSkillState;
