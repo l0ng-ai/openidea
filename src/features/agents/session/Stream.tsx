@@ -1027,7 +1027,18 @@ export function Stream({
     if (!entries?.length) return { runPlans: plans, runTurns: turnMap };
     let latestPlan: { done: number; total: number } | null = null;
     const pendingRuns: number[] = [];
+    // Seed currentTurn from the latest non-steered prompt before the rendered slice so a
+    // ProcessRun whose prompt is scrolled out of the initial window still maps to its real turn.
     let currentTurn = 0;
+    const firstRowIndex = rows[0]?.index ?? 0;
+    for (let i = firstRowIndex - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e?.type === "user" && !e.steered) {
+        const zeroBasedTurn = turns?.get(i);
+        currentTurn = zeroBasedTurn !== undefined ? zeroBasedTurn + 1 : 1;
+        break;
+      }
+    }
     const flushTurn = () => {
       if (latestPlan) {
         for (const idx of pendingRuns) plans.set(idx, latestPlan);

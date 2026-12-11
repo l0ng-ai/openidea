@@ -174,12 +174,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   return (
     <div
       ref={sessionRoot}
-      className={clsx(
-        styles.session,
-        docked && styles.docked,
-        fitWindowWidth && styles.fitWidth,
-        usageOpen && !view && styles.sessionWithInspector,
-      )}
+      className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
       style={zoomStyle}
       onFocusCapture={() => shown && setFocusedSession(session)}
       onBlurCapture={(e) => {
@@ -188,69 +183,71 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         }
       }}
     >
-      <div className={styles.conversation}>
-        {!view && (
-          <SessionHeader
+      <div className={clsx(styles.sessionGrid, usageOpen && !view && styles.sessionGridWithInspector)}>
+        <div className={styles.conversation}>
+          {!view && (
+            <SessionHeader
+              task={task}
+              entries={entries ?? null}
+              entriesRevision={entriesRevision}
+              head={head}
+              usageOpen={usageOpen}
+              onToggleUsage={() => toggleUsage(id)}
+              onFocusComposer={() => setInputFocus((n) => n + 1)}
+            />
+          )}
+          {seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
+          {task.automation && <AutomationProvenanceBanner task={task} />}
+          {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
+          <FoldedContent.Provider value={finding && shown}>
+            <Stream
+              key={view ?? ""}
+              task={task}
+              entries={viewEntries ?? null}
+              revision={viewRevision}
+              loadError={loadError}
+              subagent={view ? (cards.at(-1) ?? null) : null}
+              rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
+              onOpenSubagent={openSubagent}
+              onInspectTurn={!view ? (turn) => openUsage(id, { scope: { kind: "turn", turn } }) : undefined}
+              finding={finding}
+              findFocus={findFocus}
+              fontZoom={fontZoom}
+              onCloseFind={() => setFinding(false)}
+              drafts={drafts}
+            />
+          </FoldedContent.Provider>
+          {view ? (
+            <div className={styles.readOnly}>
+              <T>Subagents take their instructions from the agent that started them.</T>
+            </div>
+          ) : (
+            <>
+              <QuestionCard task={task} entries={entries ?? null} drafts={drafts} />
+              <SessionComposer
+                task={task}
+                focusRequest={inputFocus}
+                focusRoot={sessionRoot}
+                entries={entries ?? null}
+                changes={changes ?? null}
+                commits={commits}
+                onOpenChanges={() => openTaskChanges(id)}
+                onOpenSubagent={openSubagent}
+                onOpenUsageFacet={(facet) => openUsage(id, { facet })}
+              />
+            </>
+          )}
+        </div>
+        {usageOpen && !view && (
+          <SessionUsageInspector
             task={task}
             entries={entries ?? null}
             entriesRevision={entriesRevision}
-            head={head}
-            usageOpen={usageOpen}
-            onToggleUsage={() => toggleUsage(id)}
-            onFocusComposer={() => setInputFocus((n) => n + 1)}
-          />
-        )}
-        {seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
-        {task.automation && <AutomationProvenanceBanner task={task} />}
-        {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
-        <FoldedContent.Provider value={finding && shown}>
-          <Stream
-            key={view ?? ""}
-            task={task}
-            entries={viewEntries ?? null}
-            revision={viewRevision}
-            loadError={loadError}
-            subagent={view ? (cards.at(-1) ?? null) : null}
-            rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
+            onJumpToEntry={handleJumpToEntry}
             onOpenSubagent={openSubagent}
-            onInspectTurn={!view ? (turn) => openUsage(id, { scope: { kind: "turn", turn } }) : undefined}
-            finding={finding}
-            findFocus={findFocus}
-            fontZoom={fontZoom}
-            onCloseFind={() => setFinding(false)}
-            drafts={drafts}
           />
-        </FoldedContent.Provider>
-        {view ? (
-          <div className={styles.readOnly}>
-            <T>Subagents take their instructions from the agent that started them.</T>
-          </div>
-        ) : (
-          <>
-            <QuestionCard task={task} entries={entries ?? null} drafts={drafts} />
-            <SessionComposer
-              task={task}
-              focusRequest={inputFocus}
-              focusRoot={sessionRoot}
-              entries={entries ?? null}
-              changes={changes ?? null}
-              commits={commits}
-              onOpenChanges={() => openTaskChanges(id)}
-              onOpenSubagent={openSubagent}
-              onOpenUsageFacet={(facet) => openUsage(id, { facet })}
-            />
-          </>
         )}
       </div>
-      {usageOpen && !view && (
-        <SessionUsageInspector
-          task={task}
-          entries={entries ?? null}
-          entriesRevision={entriesRevision}
-          onJumpToEntry={handleJumpToEntry}
-          onOpenSubagent={openSubagent}
-        />
-      )}
     </div>
   );
 }

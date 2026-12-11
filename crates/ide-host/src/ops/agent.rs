@@ -3428,9 +3428,13 @@ pub async fn agent_session_observability(
     scope: ObservabilityScope,
 ) -> IdeResult<SessionObservabilityReport> {
     let project = host.project(window)?;
-    let snapshot = project.agents.task_observability_snapshot(&task)?;
+    let agents = project.agents.clone();
     let (catalog, _) = cached_observability_catalog(host, window, &project, false).await;
-    blocking_value(move || ide_agent::build_session_report(&snapshot, &catalog, scope)).await
+    blocking(move || {
+        let snapshot = agents.task_observability_snapshot(&task)?;
+        Ok(ide_agent::build_session_report(&snapshot, &catalog, scope))
+    })
+    .await
 }
 
 /// Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
@@ -3447,7 +3451,8 @@ pub async fn agent_workspace_observability(
     // User/global-only settings: never allow project `.openidea/settings.toml` to steer observability/OTLP.
     let obs_settings = host.global_settings.effective().agents.observability;
     let store_dir = project.agents.store_dir();
-    let headers = project.agents.task_observability_headers();
+    let agents = project.agents.clone();
+    let headers = agents.task_observability_headers();
     let use_index = obs_settings.enabled;
 
     let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, true).await;
@@ -3461,20 +3466,18 @@ pub async fn agent_workspace_observability(
 
     let mut active_ids = std::collections::HashSet::with_capacity(headers.len());
     let mut stale_ids = Vec::new();
-    for (id, updated_ms, overrides_fp) in &headers {
+    for (id, updated_ms, overrides_fp, dirty_in_memory) in &headers {
         active_ids.insert(id.clone());
-        let fresh = cached.get(id).is_some_and(|rec| {
-            (rec.updated_ms - *updated_ms).abs() < 1.0
-                && rec.catalog_fingerprint == catalog_fp
-                && rec.overrides_fingerprint == *overrides_fp
-        });
+        let fresh = !*dirty_in_memory
+            && cached.get(id).is_some_and(|rec| {
+                (rec.updated_ms - *updated_ms).abs() < 1.0
+                    && rec.catalog_fingerprint == catalog_fp
+                    && rec.overrides_fingerprint == *overrides_fp
+            });
         if !fresh {
             stale_ids.push(id.clone());
         }
     }
-
-    let stale_snapshots =
-        if stale_ids.is_empty() { Vec::new() } else { project.agents.task_observability_snapshots_for(&stale_ids) };
 
     let mut effective_filter = filter;
     if effective_filter.dead_weight_min_sessions.is_none() {
@@ -3487,6 +3490,9 @@ pub async fn agent_workspace_observability(
         .unwrap_or(0.0);
 
     blocking_value(move || {
+        // Load lazy task histories on the blocking worker pool rather than the async runtime thread.
+        let stale_snapshots =
+            if stale_ids.is_empty() { Vec::new() } else { agents.task_observability_snapshots_for(&stale_ids, true) };
         let mut records = cached;
         let before_len = records.len();
         records.retain(|id, _| active_ids.contains(id) || store_dir.join(format!("{id}.json")).is_file());
@@ -3519,23 +3525,24 @@ pub async fn agent_observability_export_otel(
     let project = host.project(window)?;
     // Strictly user/global settings so a cloned repo's `.openidea/settings.toml` can never hijack OTLP push.
     let obs_settings = host.global_settings.effective().agents.observability;
-    let snapshots = match task {
-        Some(id) => vec![project.agents.task_observability_snapshot(&id)?],
-        None => {
-            // Sort newest-first and cap at 50 recent tasks before snapshotting to avoid cloning huge histories.
-            let mut headers = project.agents.task_observability_headers();
-            headers.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let ids: Vec<String> = headers.into_iter().take(50).map(|(id, _, _)| id).collect();
-            project.agents.task_observability_snapshots_for(&ids)
-        }
-    };
+    let agents = project.agents.clone();
     let (catalog, _) = cached_observability_catalog(host, window, &project, false).await;
-    let (json, span_count, truncated) = blocking_value(move || {
+    let (json, span_count, truncated) = blocking(move || {
+        let snapshots = match task {
+            Some(id) => vec![agents.task_observability_snapshot(&id)?],
+            None => {
+                // Sort newest-first and cap at 50 recent tasks before snapshotting to avoid cloning huge histories.
+                let mut headers = agents.task_observability_headers();
+                headers.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let ids: Vec<String> = headers.into_iter().take(50).map(|(id, _, _, _)| id).collect();
+                agents.task_observability_snapshots_for(&ids, false)
+            }
+        };
         let reports: Vec<SessionObservabilityReport> = snapshots
             .iter()
             .map(|snap| ide_agent::build_session_report(snap, &catalog, ObservabilityScope::Session))
             .collect();
-        ide_agent::export_otel_trace_json(&reports)
+        Ok(ide_agent::export_otel_trace_json(&reports))
     })
     .await?;
 

@@ -1192,6 +1192,11 @@ struct Task {
     turn_started: AtomicBool,
     /// Turns sent so far: an idle release scheduled before the latest one is void.
     turns: AtomicU64,
+    /// Bumped whenever timeline entries (including late subagent updates) change in-memory so
+    /// workspace observability invalidates cached rows without mutating `task.updated_ms`.
+    observability_rev: AtomicU64,
+    /// Value of `observability_rev` last captured by `task_observability_snapshots_for`.
+    last_indexed_rev: AtomicU64,
     /// Bumped when the agent's last background task finishes: an idle release scheduled
     /// before that is void, the usual delay starts over from the report.
     idle_epoch: AtomicU64,
@@ -3221,7 +3226,15 @@ impl AgentManager {
             task.ensure_session(epoch).await.map_err(IdeError::internal)?;
             task.release_when_idle();
         }
-        self.tasks.write().insert(task.id.clone(), task.clone());
+        {
+            let mut tasks = self.tasks.write();
+            if self.shared.shut_down_since(epoch) {
+                drop(tasks);
+                task.kill();
+                return Err(IdeError::invalid("The agent manager shut down."));
+            }
+            tasks.insert(task.id.clone(), task.clone());
+        }
         task.persist();
         task.emit_task();
         let copy = task.state.lock().task.clone();
@@ -4156,16 +4169,19 @@ impl AgentManager {
         true
     }
 
-    /// Lightweight `(task_id, updated_ms, overrides_fingerprint)` headers for every task in this
-    /// project, used by workspace observability to skip cloning full histories for unchanged tasks
-    /// while invalidating cached rows immediately whenever per-task MCP/skill overrides change.
-    pub fn task_observability_headers(&self) -> Vec<(String, f64, String)> {
+    /// Lightweight `(task_id, updated_ms, overrides_fingerprint, dirty_in_memory)` headers for every
+    /// task in this project, used by workspace observability to skip cloning full histories for
+    /// unchanged tasks while invalidating cached rows immediately whenever per-task MCP/skill
+    /// overrides or late subagent tool calls mutate state without changing `updated_ms`.
+    pub fn task_observability_headers(&self) -> Vec<(String, f64, String, bool)> {
         let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
         tasks
             .into_iter()
             .map(|t| {
+                let dirty_in_memory =
+                    t.observability_rev.load(Ordering::Acquire) != t.last_indexed_rev.load(Ordering::Acquire);
                 let s = t.state.lock();
-                (t.id.clone(), s.task.updated_ms, observability::task_overrides_fingerprint(&s.task))
+                (t.id.clone(), s.task.updated_ms, observability::task_overrides_fingerprint(&s.task), dirty_in_memory)
             })
             .collect()
     }
@@ -4173,22 +4189,28 @@ impl AgentManager {
     /// Builds a complete observability snapshot of task `id` (loading lazy history if needed).
     pub fn task_observability_snapshot(&self, id: &str) -> IdeResult<TaskObservabilitySnapshot> {
         let task = self.task(id)?;
-        Ok(snapshot_of_task(&task))
+        Ok(snapshot_of_task(&task, false))
     }
 
     /// Builds observability snapshots only for the requested `ids` (skipping missing tasks).
-    pub fn task_observability_snapshots_for(&self, ids: &[String]) -> Vec<TaskObservabilitySnapshot> {
+    /// Pass `mark_indexed = true` only when persisting/updating workspace index records so
+    /// read-only session or OTel export snapshots never clear pending workspace invalidation.
+    pub fn task_observability_snapshots_for(
+        &self,
+        ids: &[String],
+        mark_indexed: bool,
+    ) -> Vec<TaskObservabilitySnapshot> {
         let tasks: Vec<Arc<Task>> = {
             let map = self.tasks.read();
             ids.iter().filter_map(|id| map.get(id).cloned()).collect()
         };
-        tasks.into_iter().map(|t| snapshot_of_task(&t)).collect()
+        tasks.into_iter().map(|t| snapshot_of_task(&t, mark_indexed)).collect()
     }
 
     /// Builds observability snapshots for every task in this project (for workspace analytics).
     pub fn all_task_observability_snapshots(&self) -> Vec<TaskObservabilitySnapshot> {
         let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-        tasks.into_iter().map(|t| snapshot_of_task(&t)).collect()
+        tasks.into_iter().map(|t| snapshot_of_task(&t, false)).collect()
     }
 
     /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
@@ -5480,6 +5502,8 @@ impl Task {
             auto_resume_times: Mutex::new(VecDeque::new()),
             turn_started: AtomicBool::new(false),
             turns: AtomicU64::new(0),
+            observability_rev: AtomicU64::new(0),
+            last_indexed_rev: AtomicU64::new(0),
             idle_epoch: AtomicU64::new(0),
             mcp_reload_pending: AtomicBool::new(false),
             skills_reload_pending: AtomicBool::new(false),
@@ -5988,6 +6012,7 @@ impl Task {
     }
 
     fn mark_dirty(self: &Arc<Self>, indices: impl IntoIterator<Item = (Session, usize)>) {
+        self.observability_rev.fetch_add(1, Ordering::Release);
         self.dirty.lock().extend(indices);
         if !self.flush_scheduled.swap(true, Ordering::AcqRel) {
             let task = self.clone();
@@ -7370,6 +7395,7 @@ impl Task {
             let s = self.state.lock();
             (s.task.provider.clone(), s.session_id.clone(), s.pending_model.clone())
         };
+        let is_fresh_session = saved.is_none();
         let pending_model = pending.as_ref();
         let raw_spec = self.shared.spec(&provider_id).ok_or_else(|| format!("unknown agent {provider_id}"))?;
         let can_fallback = !force_copilot_acp
@@ -7418,20 +7444,9 @@ impl Task {
                 return Err(err.message);
             }
         };
-        {
-            let mut slot = self.live.lock();
-            if self.shared.shut_down_since(epoch) || live.peer.is_closed() {
-                drop(slot);
-                *self.connecting_peer.lock() = None;
-                live.peer.kill();
-                return Err("The agent manager shut down.".into());
-            }
-            *slot = Some(live.clone());
-        }
-        *self.connecting_peer.lock() = None;
-        // Record which instruction memory files existed at first session start so files added
-        // after a task finishes are not retrospectively reported as LoadedOnly.
-        let needs_startup_memories = self.state.lock().startup_memory_ids.is_none();
+        // For genuinely new sessions (not replays/imports of an existing session), capture which
+        // instruction memory files existed at startup BEFORE the final shutdown check & publication.
+        let needs_startup_memories = is_fresh_session && self.state.lock().startup_memory_ids.is_none();
         if needs_startup_memories {
             let roots = vec![self.shared.paths.project_root.clone()];
             let home = self.shared.paths.home_dir.clone();
@@ -7449,6 +7464,17 @@ impl Task {
                 s.startup_memory_ids = Some(ids);
             }
         }
+        {
+            let mut slot = self.live.lock();
+            if self.shared.shut_down_since(epoch) || live.peer.is_closed() {
+                drop(slot);
+                *self.connecting_peer.lock() = None;
+                live.peer.kill();
+                return Err("The agent manager shut down.".into());
+            }
+            *slot = Some(live.clone());
+        }
+        *self.connecting_peer.lock() = None;
         Ok(live)
     }
 
@@ -10193,17 +10219,22 @@ fn entry_event(
 }
 
 /// Captures a complete observability snapshot of `task` (entries, subagents, IDE MCP calls).
-fn snapshot_of_task(task: &Arc<Task>) -> TaskObservabilitySnapshot {
+fn snapshot_of_task(task: &Arc<Task>, mark_indexed: bool) -> TaskObservabilitySnapshot {
+    let rev = task.observability_rev.load(Ordering::Acquire);
     let s = task.state.lock();
     let subagents =
         s.history.conversation.saved_subagents().into_iter().map(|sub| (sub.id, sub.parent, sub.entries)).collect();
-    TaskObservabilitySnapshot {
+    let snap = TaskObservabilitySnapshot {
         task: s.task.clone(),
         entries: s.history.conversation.main.entries.clone(),
         subagents,
         ide_mcp_invocations: s.ide_mcp_invocations.clone(),
         startup_memory_ids: s.startup_memory_ids.clone(),
+    };
+    if mark_indexed {
+        task.last_indexed_rev.store(rev, Ordering::Release);
     }
+    snap
 }
 
 /// [`entry_event`] for a tool call: the output it grew by while the rest of it is unchanged.
