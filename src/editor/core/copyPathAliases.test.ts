@@ -12,7 +12,6 @@ const ALIASES: [string, string][] = [
   ["CopyAbsolutePath", "project.copyAbsolutePath"],
   ["CopyFileName", "project.copyFileName"],
   ["CopyPathWithLineNumber", "editor.copyPathWithLineNumber"],
-  ["CopyAbsolutePathWithLineNumber", "editor.copyAbsolutePathWithLineNumber"],
   ["CopyContentRootPath", "project.copyRelativePath"],
   ["CopySourceRootPath", "project.copySourceRootPath"],
 ];
