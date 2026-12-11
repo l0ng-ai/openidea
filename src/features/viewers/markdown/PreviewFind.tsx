@@ -4,7 +4,6 @@ import { useContextKeys } from "@/platform/context";
 import {
   bindingsFor,
   keyboardDispatchSuspended,
-  limitKeyActions,
   normalizeBinding,
   registerKeyClaim,
   strokeOf,
@@ -101,11 +100,7 @@ export function PreviewFind({
     };
     const off = registerKeyClaim((event, stroke) => {
       const action = actionFor(event, stroke);
-      if (action === "ignoreReplace") {
-        limitKeyActions(event, (id) => id !== "find.replaceInFile");
-        return false;
-      }
-      return !!action;
+      return !!action && action !== "ignoreReplace";
     });
     const keydown = (event: KeyboardEvent) => {
       if (keyboardDispatchSuspended() || event.defaultPrevented || event.isComposing) return;

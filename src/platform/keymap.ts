@@ -1018,6 +1018,7 @@ export function installKeyboardDispatcher(
       return;
     }
     const restricted = restrictedKeys.has(e);
+    const limit = keyActionLimits.get(e);
     if (restricted) {
       reset();
       if (KEY_MODIFIER[e.key]) return;
@@ -1040,7 +1041,6 @@ export function installKeyboardDispatcher(
       if (isClaimed(e, stroke)) return;
     }
 
-    const limit = keyActionLimits.get(e);
     const bindings = effectiveBindings();
     let physicalSeq = [...pending, stroke].join(" ");
     // A chord's next stroke typed while still holding the previous stroke's modifiers

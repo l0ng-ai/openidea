@@ -864,3 +864,45 @@ for (const mode of ["Editor Only", "Editor and Preview"] as const) {
     }
   });
 }
+
+test("a chord bound to Replace stays out of the Markdown preview", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const keymapPath = "/src/platform/keymap.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const { useKeymap } = await import(keymapPath);
+    const path = "/dev/acme-api/chord.md";
+    docBackend().files.set(path, "# Replace shortcut");
+    await editorService().openFile(path);
+    useKeymap.setState({ overrides: { "find.replaceInFile": ["Meta+Shift+F9 Meta+Shift+F10"] } });
+  });
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const playChord = async () => {
+    await page.keyboard.press("Meta+Shift+F9");
+    await page.keyboard.press("Meta+Shift+F10");
+  };
+  const replace = page.getByRole("search", { name: "Replace in file" });
+  await page.locator(".cm-content").click();
+  await playChord();
+  await expect(replace).toBeVisible();
+  await page.keyboard.press("Escape");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await preview.getByRole("heading", { name: "Replace shortcut" }).click();
+  await playChord();
+  await expect(replace).toBeHidden();
+  await expect(preview).toBeFocused();
+
+  await page.keyboard.press("Meta+F");
+  const previewField = page.getByRole("textbox", { name: "Find in Preview" });
+  await expect(previewField).toBeFocused();
+  await playChord();
+  await expect(replace).toBeHidden();
+  await expect(previewField).toBeFocused();
+
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await page.locator(".cm-content").click();
+  await playChord();
+  await expect(replace).toBeVisible();
+});
