@@ -91,23 +91,51 @@ fn a_finished_run_shows_where_the_cpu_went() {
     assert!(!main.starts_with("Process"), "{main}");
 }
 
+/// Runs the program for 4 s, sends `signal` to its process group and returns the profile.
+/// A run still alive a minute later is killed before the test fails.
+#[cfg(unix)]
+fn stopped_with(signal: &str) -> Option<Profile> {
+    use std::os::unix::process::CommandExt;
+    let (dir, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut cmd, spec) = plan(dir.path(), out.path(), "2000000000")?;
+    let mut child = cmd.process_group(0).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let group = format!("-{}", child.id());
+    let kill = |signal: &str| Command::new("kill").args([signal, "--", &group]).status().unwrap().success();
+    assert!(kill(signal));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            kill("-KILL");
+            child.wait().unwrap();
+            panic!("dotnet-trace did not stop");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Some(collect(&spec).unwrap())
+}
+
+#[cfg(unix)]
+fn assert_prime_time(p: &Profile) {
+    let top: Vec<_> = p.methods.iter().take(4).map(|m| (&p.frames[m.frame as usize].name, m.self_weight)).collect();
+    assert!(self_ms(p, "Primes.Program.IsPrime(") > 500.0, "{top:?}");
+}
+
 /// Stop interrupts the run: dotnet-trace ends the program and still writes what it sampled.
 #[cfg(unix)]
 #[test]
 fn a_stopped_run_keeps_its_samples() {
-    use std::os::unix::process::CommandExt;
-    let (dir, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let Some((mut cmd, spec)) = plan(dir.path(), out.path(), "2000000000") else { return };
-    let mut child = cmd.process_group(0).spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(4));
-    let group = format!("-{}", child.id());
-    assert!(Command::new("kill").args(["-INT", "--", &group]).status().unwrap().success());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while child.try_wait().unwrap().is_none() {
-        assert!(std::time::Instant::now() < deadline, "dotnet-trace did not stop");
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    if let Some(p) = stopped_with("-INT") {
+        assert_prime_time(&p);
     }
-    let p = collect(&spec).unwrap();
-    let top: Vec<_> = p.methods.iter().take(4).map(|m| (&p.frames[m.frame as usize].name, m.self_weight)).collect();
-    assert!(self_ms(&p, "Primes.Program.IsPrime(") > 500.0, "{top:?}");
+}
+
+/// Stop on Windows ends the whole tree at once, before dotnet-trace converts its trace:
+/// the profile is converted from the `.nettrace` it left.
+#[cfg(unix)]
+#[test]
+fn a_killed_tracer_is_converted_from_its_trace() {
+    if let Some(p) = stopped_with("-KILL") {
+        assert_prime_time(&p);
+    }
 }

@@ -1526,7 +1526,7 @@ pub static TOOLS: &[ToolSpec] = &[
         commands: &["dotnet-trace"],
         method: Method::DotnetTool { package: "dotnet-trace", prerelease: false, min_sdk: 8 },
         fallback: None,
-        version: V,
+        version: Some(("dotnet-trace", &["--version"])),
         homepage: "https://github.com/dotnet/diagnostics",
         needs: &[],
     },

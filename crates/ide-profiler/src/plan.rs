@@ -83,6 +83,17 @@ pub fn prepare(
 /// file when the program exits or is stopped. The caller resolves the configuration
 /// (`ide_run::dotnet::resolve`) and puts the program into `targetPath` and dotnet-trace into
 /// `dotnetTrace`: `dotnet run` would leave the traced process the SDK, not the program.
+/// The first dotnet-trace with the `dotnet-common` and `dotnet-sampled-thread-time` profiles.
+pub const DOTNET_TRACE_MIN: &str = "9.0.661903";
+
+/// Whether a `dotnet-trace --version` (`10.0.750501+<commit>`) is at least [`DOTNET_TRACE_MIN`].
+pub fn dotnet_trace_supported(version: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.split(['+', '-']).next().unwrap_or("").split('.').map(|n| n.parse().unwrap_or(0)).collect()
+    };
+    parts(version) >= parts(DOTNET_TRACE_MIN)
+}
+
 fn dotnet(config: &RunConfig, out: &Path) -> ProfilePrepared {
     let params = &config.extras.params;
     let (Some(target), Some(trace)) = (params.get("targetPath"), params.get("dotnetTrace")) else {
@@ -109,7 +120,8 @@ fn dotnet(config: &RunConfig, out: &Path) -> ProfilePrepared {
     args.extend(program_args.map(|a| ide_run::import::split_args(a)).unwrap_or_default());
     // `shell`: the `.NET Project` type would rebuild these arguments into `dotnet run`.
     let launch = RunConfig { command: trace.clone(), args, kind: s("shell"), ..config.clone() };
-    ready("dotnet-trace", launch, ProfileSpec::Speedscope { file: out.join("trace.speedscope.json").into() })
+    let spec = ProfileSpec::Speedscope { file: out.join("trace.speedscope.json").into(), tracer: Some(trace.clone()) };
+    ready("dotnet-trace", launch, spec)
 }
 
 fn node(root: &Path, config: &RunConfig, out: &Path) -> ProfilePrepared {
@@ -480,6 +492,19 @@ fn cargo(config: &RunConfig, dir: &Path, out: &Path) -> ProfilePrepared {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn dotnet_trace_needs_the_profiles_of_9_0_661903() {
+        for (version, ok) in [
+            ("10.0.750501+ad724c4b85e7ae775e42f393c6e95a7557a57954", true),
+            ("9.0.661903", true),
+            ("9.0.652701", false),
+            ("8.0.547301+abc", false),
+            ("10.0.0-preview.1", true),
+        ] {
+            assert_eq!(dotnet_trace_supported(version), ok, "{version}");
+        }
+    }
 
     fn cfg(kind: &str, command: &str, args: &[&str]) -> RunConfig {
         RunConfig {

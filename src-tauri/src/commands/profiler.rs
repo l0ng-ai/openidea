@@ -39,7 +39,16 @@ async fn dotnet_config(state: &AppState, root: std::path::PathBuf, config: RunCo
     }
     let data = state.host.local_data_dir.clone();
     let trace = blocking(move || {
-        ide_tools::Tools::new(&data).info(DOTNET_TRACE, &[])?.path.ok_or_else(|| IdeError::missing_tool(DOTNET_TRACE))
+        let info = ide_tools::Tools::new(&data).info(DOTNET_TRACE, &[])?;
+        let path = info.path.ok_or_else(|| IdeError::missing_tool(DOTNET_TRACE))?;
+        // An older dotnet-trace on PATH rejects the profiles the run asks for.
+        if let Some(version) = info.version.filter(|v| !ide_profiler::dotnet_trace_supported(v)) {
+            return Err(IdeError::unavailable(format!(
+                "dotnet-trace {version} is older than {}, the first version Profile works with. Update it with `dotnet tool update --global dotnet-trace`.",
+                ide_profiler::DOTNET_TRACE_MIN
+            )));
+        }
+        Ok(path)
     })
     .await?;
     let resolve_root = root.clone();

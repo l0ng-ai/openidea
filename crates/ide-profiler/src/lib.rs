@@ -23,7 +23,7 @@ mod pstats;
 mod tree;
 
 pub use live::gc_before_stop;
-pub use plan::prepare;
+pub use plan::{DOTNET_TRACE_MIN, dotnet_trace_supported, prepare};
 
 use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_run::RunConfig;
@@ -166,8 +166,10 @@ pub enum ProfileSpec {
     /// against `base`. `jvm_root`: map JVM class frames to sources below it. For the
     /// allocation modes the last frame of a JVM stack is the allocated type.
     Folded { profiler: String, dir: IpcPath, ext: String, base: IpcPath, jvm_root: Option<IpcPath>, mode: ProfileMode },
-    /// The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread.
-    Speedscope { file: IpcPath },
+    /// The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
+    /// was ended before it converted (Stop on Windows ends the process tree at once), `tracer`
+    /// converts the `.nettrace` beside `file` first.
+    Speedscope { file: IpcPath, tracer: Option<String> },
     /// `perf script -i <data>` output.
     Perf { perf: String, data: IpcPath, cwd: IpcPath, env: BTreeMap<String, String> },
 }
@@ -204,6 +206,19 @@ fn threads(dir: &Path) -> Vec<ProfileThread> {
     threads.retain(|t| dir.join(format!("thread-{}.pstats", t.id)).is_file());
     threads.sort_by(|a, b| b.total.total_cmp(&a.total).then(a.id.cmp(&b.id)));
     threads
+}
+
+/// Converts `<name>.nettrace` into `speedscope` (`<name>.speedscope.json`) with `dotnet-trace convert`.
+/// Failures leave the file missing, which `collect` reports.
+fn convert_nettrace(tracer: &str, speedscope: &Path) {
+    let Some(stem) = speedscope.to_str().and_then(|p| p.strip_suffix(".speedscope.json")) else { return };
+    let nettrace = PathBuf::from(format!("{stem}.nettrace"));
+    if nettrace.is_file() {
+        let _ = ide_core::process::prepare(&mut Command::new(tracer))
+            .args(["convert", "--format", "Speedscope"])
+            .arg(&nettrace)
+            .output();
+    }
 }
 
 fn nothing_recorded(what: &str) -> IdeError {
@@ -343,7 +358,12 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             }
             Ok(profile)
         }
-        ProfileSpec::Speedscope { file } => {
+        ProfileSpec::Speedscope { file, tracer } => {
+            if let Some(tracer) = tracer
+                && !file.is_file()
+            {
+                convert_nettrace(tracer, file);
+            }
             let text = std::fs::read_to_string(file).map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => nothing_recorded("dotnet-trace wrote no trace"),
                 _ => IdeError::invalid(format!("Cannot read the dotnet-trace profile: {e}")),
@@ -536,7 +556,7 @@ mod tests {
             ],
         });
         std::fs::write(&file, json.to_string()).unwrap();
-        let p = collect(&ProfileSpec::Speedscope { file: file.clone().into() }).unwrap();
+        let p = collect(&ProfileSpec::Speedscope { file: file.clone().into(), tracer: None }).unwrap();
         assert_eq!((p.profiler.as_str(), p.unit.as_str(), p.total), ("dotnet-trace", "ms", 8.0));
         let names: Vec<&str> = p.frames.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["all", "App!Main()", "App!Work()"]);
@@ -544,9 +564,10 @@ mod tests {
         assert_eq!((main.total, main.self_weight), (8.0, 2.0));
 
         std::fs::write(&file, r#"{"shared":{"frames":[]},"profiles":[]}"#).unwrap();
-        let err = collect(&ProfileSpec::Speedscope { file: file.clone().into() }).unwrap_err();
+        let err = collect(&ProfileSpec::Speedscope { file: file.clone().into(), tracer: None }).unwrap_err();
         assert!(err.message.contains("no CPU samples"), "{}", err.message);
-        let err = collect(&ProfileSpec::Speedscope { file: dir.path().join("gone.json").into() }).unwrap_err();
+        let err =
+            collect(&ProfileSpec::Speedscope { file: dir.path().join("gone.json").into(), tracer: None }).unwrap_err();
         assert!(err.message.contains("wrote no trace"), "{}", err.message);
     }
 }
