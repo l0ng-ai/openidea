@@ -88,6 +88,8 @@ fn snapshot_bytes(path: &Path) -> IdeResult<u64> {
 struct SavedPath {
     path: PathBuf,
     backup: Option<PathBuf>,
+    /// The regular file `path` named when backed up, where the platform can tell.
+    file: Option<FileIdentity>,
 }
 
 struct Record {
@@ -592,7 +594,8 @@ impl Documents {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),
             };
-            paths.push(SavedPath { path: path.clone(), backup });
+            let file = backup.as_ref().and_then(|_| file_identity(path));
+            paths.push(SavedPath { path: path.clone(), backup, file });
         }
         let mut documents = Vec::new();
         for id in self.open_documents() {
@@ -807,6 +810,20 @@ impl Documents {
         let (absent, kept): (Vec<_>, Vec<_>) = record.paths.iter().partition(|saved| saved.backup.is_none());
         for saved in absent.into_iter().chain(kept) {
             let result = (|| {
+                if let Some(backup) = &saved.backup
+                    && saved.file.is_some()
+                    && saved.file == file_identity(&saved.path)
+                {
+                    // Edits write files in place, so other hard links share the change: undo the
+                    // same way. Another file moved to this path, or one that can't be written in
+                    // place (read-only, no room for the save's copy), is replaced as below.
+                    let before = fs::read(backup)?;
+                    if fs::read(&saved.path).is_ok_and(|now| now == before)
+                        || ide_vfs::save_file(&saved.path, &before).is_ok()
+                    {
+                        return Ok(());
+                    }
+                }
                 match fs::symlink_metadata(&saved.path) {
                     Ok(_) => ide_vfs::delete_permanently(&saved.path)?,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -978,6 +995,24 @@ fn check_link_parents(path: &Path) -> IdeResult<()> {
         }
     }
     Ok(())
+}
+
+type FileIdentity = (u64, u64);
+
+/// The device and inode of the regular file at `path`. `None` on platforms without a stable
+/// file id, where restoring replaces the file as before.
+fn file_identity(path: &Path) -> Option<FileIdentity> {
+    let meta = fs::symlink_metadata(path).ok().filter(fs::Metadata::is_file)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
 }
 
 /// Snapshot links themselves, including dangling links, instead of their targets.
