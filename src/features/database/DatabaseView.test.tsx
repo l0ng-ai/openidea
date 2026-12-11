@@ -277,7 +277,8 @@ describe("table sizes", () => {
       expect(stats).toHaveBeenCalledExactlyOnceWith("pg", "public");
       const row = screen.getByText("orders").closest('[role="treeitem"]')!;
       expect(row).toHaveTextContent("5 KiB · Customer orders");
-      expect(row).toHaveAttribute("title", "Customer orders\nData 4 KiB · Indexes 1 KiB");
+      const dataLabel = driver === "postgres" ? "Data (including TOAST)" : "Data";
+      expect(row).toHaveAttribute("title", `Customer orders\n${dataLabel} 4 KiB · Indexes 1 KiB`);
       expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!).showTableSizes).toBe(true);
 
       await act(() => executeAction("db.showTableSizes"));

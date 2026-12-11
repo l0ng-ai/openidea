@@ -597,10 +597,12 @@ export function DatabaseView() {
     const size = tableSize(n);
     const breakdown =
       size &&
-      formatMessage(t("Data {data} · Indexes {indexes}"), {
-        data: sizeText(size.dataBytes, sizeFormat),
-        indexes: sizeText(size.indexBytes, sizeFormat),
-      });
+      formatMessage(
+        sourceOf(n.id)?.driver === "postgres"
+          ? t("Data (including TOAST) {data} · Indexes {indexes}")
+          : t("Data {data} · Indexes {indexes}"),
+        { data: sizeText(size.dataBytes, sizeFormat), indexes: sizeText(size.indexBytes, sizeFormat) },
+      );
     return [comment, breakdown].filter(Boolean).join("\n") || undefined;
   };
 

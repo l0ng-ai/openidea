@@ -104,6 +104,7 @@
   "Insert JOIN": "Insert JOIN",
   "Show Table Sizes": "Show Table Sizes",
   "Data {data} · Indexes {indexes}": "Data {data} · Indexes {indexes}",
+  "Data (including TOAST) {data} · Indexes {indexes}": "Data (including TOAST) {data} · Indexes {indexes}",
   "Query Workspace": "Query Workspace",
   "Workspace SQL": "Workspace SQL",
   "In memory": "In memory",

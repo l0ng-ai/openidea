@@ -109,6 +109,7 @@
   "Insert JOIN": "插入 JOIN",
   "Show Table Sizes": "显示表大小",
   "Data {data} · Indexes {indexes}": "数据 {data} · 索引 {indexes}",
+  "Data (including TOAST) {data} · Indexes {indexes}": "数据（含 TOAST）{data} · 索引 {indexes}",
   "Query Workspace": "查询工作区",
   "Workspace SQL": "工作区 SQL",
   "Workspace DuckDB driver": "工作区 DuckDB 驱动",
