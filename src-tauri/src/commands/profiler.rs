@@ -99,11 +99,13 @@ pub async fn dotnet_counters(
 ) -> IdeResult<()> {
     let counters = registry_tool(&state, DOTNET_COUNTERS).await?;
     let root = target_root(&state, target)?;
+    // A debugger launched the program itself; a run may still be building it.
+    let wait = matches!(target, DotnetTarget::Run { .. });
     let out = output_root(&state, &window, "dotnet-counters")?;
     let cancel = state.host.begin_project_request(window.label(), request);
     let result = blocking(move || {
         // The process first: a failed lookup leaves no empty folder behind.
-        let pid = ide_profiler::dotnet_diag::find_process(&counters, root, &cancel)?;
+        let pid = ide_profiler::dotnet_diag::find_process(&counters, root, wait, &cancel)?;
         let dir = ide_run::wrap::new_output_dir(&out, KEEP_RUNS)?;
         ide_profiler::dotnet_diag::monitor(&counters, pid, &dir, &cancel, |c| _ = on_update.send(c.clone()))
     })
@@ -124,10 +126,12 @@ pub async fn dotnet_gcdump(
 ) -> IdeResult<GcHeap> {
     let gcdump = registry_tool(&state, DOTNET_GCDUMP).await?;
     let root = target_root(&state, target)?;
+    // A debugger launched the program itself; a run may still be building it.
+    let wait = matches!(target, DotnetTarget::Run { .. });
     let out = output_root(&state, &window, "gcdumps")?;
     let cancel = state.host.begin_project_request(window.label(), request);
     let result = blocking(move || {
-        let pid = ide_profiler::dotnet_diag::find_process(&gcdump, root, &cancel)?;
+        let pid = ide_profiler::dotnet_diag::find_process(&gcdump, root, wait, &cancel)?;
         let dir = ide_run::wrap::new_output_dir(&out, KEEP_RUNS)?;
         ide_profiler::dotnet_diag::gcdump(&gcdump, pid, &dir, &cancel)
     })

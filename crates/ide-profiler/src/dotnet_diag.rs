@@ -65,9 +65,13 @@ pub struct GcHeapType {
 /// .NET processes of the SDK that run next to a `dotnet run` program; never the one to watch.
 const SDK_PROCESSES: &[&str] = &["MSBuild", "VBCSCompiler", "dotnet-trace", "dotnet-counters", "dotnet-gcdump"];
 
+/// Whether process `name` (from `ps`, maybe with one `.exe`) is `program`, ignoring case.
+fn is_named(name: &str, program: &str) -> bool {
+    name.strip_suffix(".exe").unwrap_or(name).eq_ignore_ascii_case(program)
+}
+
 fn is_sdk_process(name: &str) -> bool {
-    let name = name.strip_suffix(".exe").unwrap_or(name);
-    SDK_PROCESSES.iter().any(|s| name.eq_ignore_ascii_case(s))
+    SDK_PROCESSES.iter().any(|s| is_named(name, s))
 }
 
 /// The program of a run. `tree` is the run's process, then its descendants, parents before
@@ -108,16 +112,15 @@ pub fn dotnet_processes(tool: &Path) -> IdeResult<Vec<(u32, String)>> {
 const PROGRAM_START: Duration = Duration::from_secs(15);
 
 /// Whether `pick` may be the SDK of a `dotnet run` that has not started the program yet: the
-/// run's own `dotnet` host, with other processes (the build) below it.
+/// run's own process, the `dotnet` host. A program started directly runs as its apphost.
 fn may_be_building(pick: u32, tree: &[u32], dotnet: &[(u32, String)]) -> bool {
-    tree.first() == Some(&pick)
-        && tree.len() > 1
-        && dotnet.iter().any(|(p, name)| *p == pick && name.strip_suffix(".exe").unwrap_or(name) == "dotnet")
+    tree.first() == Some(&pick) && dotnet.iter().any(|(p, name)| *p == pick && is_named(name, "dotnet"))
 }
 
-/// The .NET program among `root` and its descendants, listed by `tool ps`. While `dotnet run`
-/// still builds, it waits up to [`PROGRAM_START`] for the program before it settles for the host.
-pub fn find_process(tool: &Path, root: u32, cancel: &CancellationToken) -> IdeResult<u32> {
+/// The .NET program among `root` and its descendants, listed by `tool ps`. With `wait` (a run,
+/// not the program a debugger launched), while `dotnet run` still builds, it waits up to
+/// [`PROGRAM_START`] for the program before it settles for the host.
+pub fn find_process(tool: &Path, root: u32, wait: bool, cancel: &CancellationToken) -> IdeResult<u32> {
     let started = std::time::Instant::now();
     loop {
         if !ide_core::process::process_alive(root) {
@@ -127,7 +130,7 @@ pub fn find_process(tool: &Path, root: u32, cancel: &CancellationToken) -> IdeRe
         let dotnet = dotnet_processes(tool)?;
         let pick = pick_process(&tree, &dotnet)
             .ok_or_else(|| IdeError::invalid("No .NET process with diagnostics enabled runs in this session."))?;
-        if !may_be_building(pick, &tree, &dotnet) || started.elapsed() > PROGRAM_START {
+        if !wait || !may_be_building(pick, &tree, &dotnet) || started.elapsed() > PROGRAM_START {
             return Ok(pick);
         }
         if cancel.is_cancelled() {
@@ -343,30 +346,31 @@ pub fn parse_report(text: &str) -> IdeResult<GcHeap> {
         let digits = s.replace(',', "");
         digits.parse::<u64>().map_err(|_| IdeError::internal(format!("Unexpected number in the heap report: {s}")))
     };
+    // A type row's numbers; any other line (a warning, a summary added later) is skipped.
+    let grouped =
+        |s: &str| s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_digit() || c == ',');
     let mut heap = GcHeap { pid: 0, file: PathBuf::new().into(), bytes: 0, objects: 0, types: Vec::new() };
     for line in text.lines() {
         let line = line.trim();
         let mut it = line.splitn(2, char::is_whitespace);
         let (Some(first), Some(rest)) = (it.next(), it.next()) else { continue };
-        if !first.starts_with(|c: char| c.is_ascii_digit()) {
-            continue;
-        }
-        let n = number(first)?;
         match rest.trim_start() {
-            "GC Heap bytes" => heap.bytes = n,
-            "GC Heap objects" => heap.objects = n,
-            "Total references" => {}
+            "GC Heap bytes" => heap.bytes = number(first)?,
+            "GC Heap objects" => heap.objects = number(first)?,
             rest => {
                 let mut it = rest.splitn(2, char::is_whitespace);
                 let (Some(count), Some(ty)) = (it.next(), it.next()) else { continue };
-                let count = number(count)?;
+                if !grouped(first) || !grouped(count) {
+                    continue;
+                }
+                let (size, count) = (number(first)?, number(count)?);
                 let ty = ty.trim();
                 let (name, module) = match ty.rsplit_once("  [") {
                     Some((name, module)) => (name.trim(), module.trim_end_matches(']')),
                     None => (ty, ""),
                 };
-                let total = n.saturating_mul(count);
-                heap.types.push(GcHeapType { name: name.into(), module: module.into(), count, size: n, total });
+                let total = size.saturating_mul(count);
+                heap.types.push(GcHeapType { name: name.into(), module: module.into(), count, size, total });
             }
         }
     }
@@ -452,6 +456,11 @@ mod tests {
         assert!(!may_be_building(20, &[20], &dotnet));
         // An apphost with a native child (a shell) is not the SDK.
         assert!(!may_be_building(20, &[20, 21], &dotnet));
+        // `dotnet run` just started, before its build has a process of its own.
+        assert!(may_be_building(10, &[10], &dotnet));
+        // Names compare as in `is_sdk_process`: ignoring case and one `.exe`.
+        let windows = parse_ps("  30  Dotnet.exe  C:\\dotnet\\dotnet.exe\n");
+        assert!(may_be_building(30, &[30], &windows));
     }
 
     #[test]
@@ -570,10 +579,13 @@ mod tests {
         assert_eq!(order.module, "Shop.dll");
         assert_eq!(heap.types.iter().find(|t| t.name == "[static vars]").unwrap().module, "");
         assert!(parse_report("").unwrap().types.is_empty());
-        // A number that is not a plain grouped integer fails instead of reading as another one.
-        for bad in ["   1.234         5  Shop.Order  [Shop.dll]\n", "   1,234       5.0  Shop.Order  [Shop.dll]\n"] {
-            assert!(parse_report(bad).is_err(), "{bad}");
-        }
+        // A line the report may add one day is skipped, not a failed snapshot.
+        let extra = format!("{report}   1.5 GB total\n   1.234         5  Odd.Row  [Odd.dll]\n");
+        let more = parse_report(&extra).unwrap();
+        assert_eq!(more.types.len(), heap.types.len());
+        assert_eq!((more.bytes, more.objects), (heap.bytes, heap.objects));
+        // A summary the report does have, with a number that is not a grouped integer, fails.
+        assert!(parse_report("   1.5  GC Heap bytes\n").is_err());
     }
 
     #[test]
