@@ -1306,13 +1306,17 @@ async function startRunIn(
       // Stop while an emulator boots gives up the wait (`stopSession` aborts a starting run's request).
       const request = { id: nextRequestId(), controller: new AbortController() };
       rt.resolveRequest = request;
+      const replaced = () => request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation;
       try {
         launch = await onDevice(launch, "run", request.controller.signal);
+      } catch (e) {
+        // A stopped or rerun session's wait: its error belongs to no session that is still running.
+        if (replaced()) return getSession(sessionId) ?? null;
+        throw e;
       } finally {
         if (rt.resolveRequest === request) delete rt.resolveRequest;
       }
-      if (request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation)
-        return getSession(sessionId) ?? null;
+      if (replaced()) return getSession(sessionId) ?? null;
     }
     // Raw output, so the dashboard is found in terminal runs (dotnet watch) too.
     if (launch.params?.aspireHost) {

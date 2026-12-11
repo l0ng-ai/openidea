@@ -209,6 +209,22 @@ pub fn emulator_executable() -> Option<PathBuf> {
     sdk_roots().into_iter().map(|root| root.join("emulator").join(&name)).find(|p| p.is_file())
 }
 
+/// `sdk`'s adb (the project's SDK, which may be set only in settings), else [`adb_executable`].
+fn adb_in(sdk: Option<&Path>) -> IdeResult<PathBuf> {
+    match sdk.map(|s| s.join("platform-tools").join(exe("adb"))).filter(|p| p.is_file()) {
+        Some(adb) => Ok(adb),
+        None => executable(),
+    }
+}
+
+/// `sdk`'s emulator, else [`emulator_executable`].
+fn emulator_in(sdk: Option<&Path>) -> IdeResult<PathBuf> {
+    match sdk.map(|s| s.join("emulator").join(exe("emulator"))).filter(|p| p.is_file()) {
+        Some(emulator) => Ok(emulator),
+        None => emulator(),
+    }
+}
+
 fn emulator() -> IdeResult<PathBuf> {
     emulator_executable().ok_or_else(|| {
         IdeError::unavailable(
@@ -224,9 +240,10 @@ pub fn launch_emulator(avd: &str) -> IdeResult<()> {
     start_emulator(&emulator()?, avd, false)
 }
 
-/// [`launch_emulator`]; with `cold_boot`, ignoring the saved snapshot (`-no-snapshot-load`).
-pub fn launch_avd(avd: &str, cold_boot: bool) -> IdeResult<()> {
-    start_emulator(&emulator()?, avd, cold_boot)
+/// [`launch_emulator`] with `sdk`'s emulator; with `cold_boot`, ignoring the saved snapshot
+/// (`-no-snapshot-load`).
+pub fn launch_avd(sdk: Option<&Path>, avd: &str, cold_boot: bool) -> IdeResult<()> {
+    start_emulator(&emulator_in(sdk)?, avd, cold_boot)
 }
 
 /// What the run device chooser lists: the devices adb knows and the AVDs, each running
@@ -240,10 +257,10 @@ pub struct AndroidRunTargets {
     pub avd_error: Option<String>,
 }
 
-/// Devices and AVDs for the run device chooser.
-pub fn run_targets() -> IdeResult<AndroidRunTargets> {
-    let adb = executable()?;
-    let devices = devices()?;
+/// Devices and AVDs for the run device chooser, with `sdk`'s tools when it has them.
+pub fn run_targets(sdk: Option<&Path>) -> IdeResult<AndroidRunTargets> {
+    let adb = adb_in(sdk)?;
+    let devices = devices_with(&adb)?;
     let running: Vec<(String, String)> = devices
         .iter()
         // The console answers while the device is still booting (offline to adb).
@@ -251,7 +268,7 @@ pub fn run_targets() -> IdeResult<AndroidRunTargets> {
         .filter_map(|d| avd::emulator_avd_name(&adb, &d.serial).map(|name| (d.serial.clone(), name)))
         .collect();
     let home = avd_home(|k| std::env::var_os(k));
-    let (avds, avd_error) = match emulator().and_then(|e| avd::list_avds(&e, home.as_deref(), &running)) {
+    let (avds, avd_error) = match emulator_in(sdk).and_then(|e| avd::list_avds(&e, home.as_deref(), &running)) {
         Ok(avds) => (avds, None),
         Err(e) => (Vec::new(), Some(e.message)),
     };
@@ -259,18 +276,18 @@ pub fn run_targets() -> IdeResult<AndroidRunTargets> {
 }
 
 /// Asks emulator `serial` (`emulator-5554`) to quit.
-pub fn stop_emulator(serial: &str) -> IdeResult<()> {
-    avd::stop_emulator(&executable()?, serial)
+pub fn stop_emulator(sdk: Option<&Path>, serial: &str) -> IdeResult<()> {
+    avd::stop_emulator(&adb_in(sdk)?, serial)
 }
 
 /// Pairs with a device over Wi-Fi (`adb pair`); returns what adb answered.
-pub fn pair(pairing_address: &str, code: &str) -> IdeResult<String> {
-    avd::pair(&executable()?, pairing_address, code)
+pub fn pair(sdk: Option<&Path>, pairing_address: &str, code: &str) -> IdeResult<String> {
+    avd::pair(&adb_in(sdk)?, pairing_address, code)
 }
 
 /// Connects to a paired device over Wi-Fi (`adb connect`); returns what adb answered.
-pub fn connect(address: &str) -> IdeResult<String> {
-    avd::connect(&executable()?, address)
+pub fn connect(sdk: Option<&Path>, address: &str) -> IdeResult<String> {
+    avd::connect(&adb_in(sdk)?, address)
 }
 
 fn start_emulator(emulator: &Path, avd: &str, cold_boot: bool) -> IdeResult<()> {
@@ -329,7 +346,10 @@ pub fn emulator_exit(avd: &str) -> Option<String> {
 
 /// Connected devices, online ones first; starting the adb daemon when needed.
 pub fn devices() -> IdeResult<Vec<AndroidDevice>> {
-    let adb = executable()?;
+    devices_with(&executable()?)
+}
+
+fn devices_with(adb: &Path) -> IdeResult<Vec<AndroidDevice>> {
     let mut cmd = Command::new(adb);
     cmd.args(["devices", "-l"]);
     let out = process::run(cmd, DEVICES, None)?;
@@ -514,6 +534,29 @@ mod tests {
         for root in sdk_roots() {
             assert!(root.is_absolute(), "{root:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn device_operations_use_the_given_sdks_tools() {
+        use std::os::unix::fs::PermissionsExt;
+        let sdk = tempfile::tempdir().unwrap();
+        let tool = |rel: &str, body: &str| {
+            let path = sdk.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Found nowhere else: an SDK that exists only in settings.
+        tool(
+            "platform-tools/adb",
+            "case \"$*\" in\ndevices*) printf 'List of devices attached\\nSDKONLY1 device model:Only_Here\\n';;\n*) echo 'Successfully paired to 10.0.0.2:4000';;\nesac\n",
+        );
+        tool("emulator/emulator", "echo Settings_AVD\n");
+        let targets = run_targets(Some(sdk.path())).unwrap();
+        assert_eq!(targets.devices.iter().map(|d| d.serial.as_str()).collect::<Vec<_>>(), ["SDKONLY1"]);
+        assert_eq!(targets.avds.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Settings_AVD"]);
+        assert!(pair(Some(sdk.path()), "10.0.0.2:4000", "123456").unwrap().starts_with("Successfully paired"));
     }
 
     #[cfg(unix)]
