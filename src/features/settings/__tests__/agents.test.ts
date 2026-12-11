@@ -58,7 +58,6 @@ describe("agent chat settings", () => {
         deadWeightMinSessions: 3,
         otlpEndpoint: "",
         otlpHeaders: {},
-        otlpAutoExport: false,
       },
     });
     const stored = validateSettings({

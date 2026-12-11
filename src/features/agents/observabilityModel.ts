@@ -456,6 +456,19 @@ export function deriveLocalSessionReport(
     });
   }
 
+  const toolDurations = new Map<string, number[]>();
+  const pushToolDuration = (key: string, ms: number) => {
+    const arr = toolDurations.get(key);
+    if (arr) arr.push(ms);
+    else toolDurations.set(key, [ms]);
+  };
+  const percentileMs = (values: number[], pct: number): number => {
+    if (values.length === 0) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    const idx = Math.floor(((sorted.length - 1) * pct) / 100);
+    return Math.round(sorted[idx] ?? 0);
+  };
+
   for (const c of scoped) {
     if (c.category === "mcp" && c.mcpServer) {
       const srv = ensureServer(c.mcpServer, c.mcpServer.toLowerCase() === "openidea", true);
@@ -498,7 +511,7 @@ export function deriveLocalSessionReport(
       }
       tRow.totalMs += c.durationMs;
       tRow.avgMs = Math.round(tRow.totalMs / tRow.calls);
-      tRow.p95Ms = Math.max(tRow.p95Ms, c.durationMs);
+      pushToolDuration(`mcp:${srv.name}:${toolName}`, c.durationMs);
       tRow.permissionWaitMs += c.waitMs;
       tRow.outputBytes += c.outputBytes;
       if (!tRow.turnsUsed.includes(c.turnIndex)) tRow.turnsUsed.push(c.turnIndex);
@@ -528,7 +541,7 @@ export function deriveLocalSessionReport(
       if (c.status === "failed") bRow.failures += 1;
       bRow.totalMs += c.durationMs;
       bRow.avgMs = Math.round(bRow.totalMs / bRow.calls);
-      bRow.p95Ms = Math.max(bRow.p95Ms, c.durationMs);
+      pushToolDuration(`builtin:${bKey}`, c.durationMs);
       bRow.permissionWaitMs += c.waitMs;
       bRow.outputBytes += c.outputBytes;
       if (!bRow.turnsUsed.includes(c.turnIndex)) bRow.turnsUsed.push(c.turnIndex);
@@ -684,6 +697,15 @@ export function deriveLocalSessionReport(
   }
   waterfall.sort((a, b) => a.offsetMs - b.offsetMs);
 
+  for (const srv of mcpMap.values()) {
+    for (const tRow of srv.tools) {
+      tRow.p95Ms = percentileMs(toolDurations.get(`mcp:${srv.name}:${tRow.name}`) ?? [], 95);
+    }
+  }
+  for (const bRow of builtinMap.values()) {
+    bRow.p95Ms = percentileMs(toolDurations.get(`builtin:${bRow.name}`) ?? [], 95);
+  }
+
   const mcpServers = [...mcpMap.values()].sort((a, b) => Number(b.builtin) - Number(a.builtin) || b.calls - a.calls);
   const builtinTools = [...builtinMap.values()].sort((a, b) => b.calls - a.calls);
   const skills = [...skillMap.values()].sort((a, b) => b.invocations - a.invocations);
@@ -790,7 +812,7 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
       calls: number;
       failures: number;
       totalMs: number;
-      p95Ms: number;
+      durations: number[];
       waitMs: number;
     }
   >();
@@ -816,11 +838,26 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
     else if (tKind === "swarm") swarmTasks += 1;
     else interactiveTasks += 1;
 
-    const report = deriveLocalSessionReport(task, state.entries.get(task.id) ?? [], { kind: "session" });
+    const taskEntries = state.entries.get(task.id) ?? [];
+    const report = deriveLocalSessionReport(task, taskEntries, { kind: "session" });
     totalTurns += report.turns.length;
     totalCalls += report.kpis.totalCalls;
     builtinCalls += report.kpis.builtinCalls;
     totalFailures += report.kpis.failures;
+
+    // Collect raw per-call durations from the task's waterfall spans so workspace hotspot p95
+    // reflects true call-level durations rather than a percentile of per-task p95s.
+    const spanDurations = new Map<string, number[]>();
+    for (const sp of report.waterfall) {
+      if (sp.kind === "model" || sp.kind === "subagent") continue;
+      const key =
+        sp.mcpServer && sp.label.startsWith(`MCP: ${sp.mcpServer}.`)
+          ? `${sp.mcpServer}:${sp.label.slice(`MCP: ${sp.mcpServer}.`.length)}`
+          : `builtin:${sp.label}`;
+      const list = spanDurations.get(key);
+      if (list) list.push(sp.durationMs);
+      else spanDurations.set(key, [sp.durationMs]);
+    }
 
     for (const srv of report.mcpServers) {
       if (srv.builtin) ideMcpCalls += srv.calls;
@@ -853,16 +890,39 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
           calls: 0,
           failures: 0,
           totalMs: 0,
-          p95Ms: 0,
+          durations: [],
           waitMs: 0,
         };
         prev.calls += tool.calls;
         prev.failures += tool.failures;
         prev.totalMs += tool.totalMs;
-        prev.p95Ms = Math.max(prev.p95Ms, tool.p95Ms);
+        const rawDurs = spanDurations.get(k);
+        if (rawDurs && rawDurs.length > 0) prev.durations.push(...rawDurs);
+        else if (tool.calls > 0) prev.durations.push(tool.p95Ms);
         prev.waitMs += tool.permissionWaitMs;
         hotspotMap.set(k, prev);
       }
+    }
+
+    for (const tool of report.builtinTools) {
+      const k = `builtin:${tool.name}`;
+      const prev = hotspotMap.get(k) ?? {
+        displayName: tool.displayName,
+        category: tool.category,
+        calls: 0,
+        failures: 0,
+        totalMs: 0,
+        durations: [],
+        waitMs: 0,
+      };
+      prev.calls += tool.calls;
+      prev.failures += tool.failures;
+      prev.totalMs += tool.totalMs;
+      const rawDurs = spanDurations.get(k);
+      if (rawDurs && rawDurs.length > 0) prev.durations.push(...rawDurs);
+      else if (tool.calls > 0) prev.durations.push(tool.p95Ms);
+      prev.waitMs += tool.permissionWaitMs;
+      hotspotMap.set(k, prev);
     }
 
     for (const sk of report.skills) {
@@ -904,7 +964,7 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
     }
   }
 
-  const minSessions = Math.min(filter.deadWeightMinSessions ?? 3, Math.max(1, totalTasks));
+  const minSessions = Math.max(1, filter.deadWeightMinSessions ?? 3);
   const deadWeight = [...dwMap.values()]
     .filter((d) => d.invoked === 0 && d.attached >= minSessions)
     .map((d) => ({
@@ -918,6 +978,12 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
     }))
     .sort((a, b) => b.estTokensPerTurn - a.estTokensPerTurn);
 
+  const percentile95 = (values: number[]): number => {
+    if (values.length === 0) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    const idx = Math.floor(((sorted.length - 1) * 95) / 100);
+    return Math.round(sorted[idx] ?? 0);
+  };
   const hotspots = [...hotspotMap.entries()]
     .map(([key, h]) => ({
       key,
@@ -928,7 +994,7 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
       failures: h.failures,
       failRate: h.calls > 0 ? Math.round((h.failures / h.calls) * 1000) / 10 : 0,
       avgMs: h.calls > 0 ? Math.round(h.totalMs / h.calls) : 0,
-      p95Ms: h.p95Ms,
+      p95Ms: percentile95(h.durations),
       avgWaitMs: h.calls > 0 ? Math.round(h.waitMs / h.calls) : 0,
     }))
     .sort((a, b) => b.failures - a.failures || b.p95Ms - a.p95Ms);
@@ -966,7 +1032,6 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
     hotspots,
     plugins,
     otlpConfigured: false,
-    otlpAutoExport: false,
   };
 }
 

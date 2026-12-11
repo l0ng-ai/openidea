@@ -351,7 +351,6 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
         },
       ],
       otlpConfigured: false,
-      otlpAutoExport: false,
     };
     const backend: ObservabilityBackend = {
       sessionReport: vi.fn(),

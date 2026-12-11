@@ -452,7 +452,6 @@ async function setupHarness(page: import("@playwright/test").Page) {
             },
           ],
           otlpConfigured: false,
-          otlpAutoExport: false,
         };
       };
       handlers.agent_observability_export_otel = () => ({
