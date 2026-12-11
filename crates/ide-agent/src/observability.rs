@@ -807,11 +807,12 @@ pub fn index_record_of(
 
 /// Crash-safely writes one compacted JSONL line per active task into
 /// `<store_dir>/observability-index.jsonl` (`create_dir_all` + `sync_all` + atomic `rename`).
-pub fn save_compacted_index(store_dir: &Path, records: &BTreeMap<String, ObservabilityIndexRecord>) {
+/// Returns `true` only when the atomic rename succeeds.
+pub fn save_compacted_index(store_dir: &Path, records: &BTreeMap<String, ObservabilityIndexRecord>) -> bool {
     use std::io::Write as _;
     if let Err(err) = std::fs::create_dir_all(store_dir) {
         tracing::warn!("observability index: failed to create store dir {}: {err}", store_dir.display());
-        return;
+        return false;
     }
     let path = store_dir.join("observability-index.jsonl");
     let tmp_path = store_dir.join(format!("observability-index.{}.tmp", uuid::Uuid::new_v4().simple()));
@@ -819,7 +820,7 @@ pub fn save_compacted_index(store_dir: &Path, records: &BTreeMap<String, Observa
         Ok(f) => f,
         Err(err) => {
             tracing::warn!("observability index: failed to create temp file {}: {err}", tmp_path.display());
-            return;
+            return false;
         }
     };
     for rec in records.values() {
@@ -828,7 +829,7 @@ pub fn save_compacted_index(store_dir: &Path, records: &BTreeMap<String, Observa
                 if let Err(err) = writeln!(file, "{line}") {
                     tracing::warn!("observability index: write failed: {err}");
                     let _ = std::fs::remove_file(&tmp_path);
-                    return;
+                    return false;
                 }
             }
             Err(err) => {
@@ -839,13 +840,15 @@ pub fn save_compacted_index(store_dir: &Path, records: &BTreeMap<String, Observa
     if let Err(err) = file.flush().and_then(|()| file.sync_all()) {
         tracing::warn!("observability index: sync failed: {err}");
         let _ = std::fs::remove_file(&tmp_path);
-        return;
+        return false;
     }
     drop(file);
     if let Err(err) = std::fs::rename(&tmp_path, &path) {
         tracing::warn!("observability index: atomic rename to {} failed: {err}", path.display());
         let _ = std::fs::remove_file(&tmp_path);
+        return false;
     }
+    true
 }
 
 /// Reads the latest index record per `task_id` from `<store_dir>/observability-index.jsonl`.
