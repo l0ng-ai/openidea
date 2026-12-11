@@ -4,11 +4,19 @@
  * registered tool windows themselves (`ToolWindowView`, header and all) and the
  * editor area; More lists the tool windows without a place in the bar.
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import clsx from "clsx";
 import { T } from "@/ui/T";
 import { Icon } from "@/ui";
-import { backFromPopup } from "@/ui/popupState";
+import { backFromPopup, isPopupOpen } from "@/ui/popupState";
+import { installSwipe, isIOSDevice } from "@/ui/swipe";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { EditorArea } from "../EditorArea";
@@ -92,6 +100,9 @@ function TabButton({
     </button>
   );
 }
+
+/** How far from the screen's left edge a touch starts the back swipe, as iOS's own. */
+const EDGE_SWIPE_WIDTH = 20;
 
 const asTab = (d: Destination): Tab => ({ page: d.slot, label: d.label, icon: d.icon, badgeOf: d.badgeOf });
 
@@ -318,21 +329,40 @@ export function MobileShell() {
   const editing = useMobileTabs((s) => s.editing);
   const goToMore = useCallback(() => setMobilePage("more"), []);
   const back = nav?.back ?? (returnTo ? popEditor : offBar ? goToMore : undefined);
+  // Android's Back and iOS's swipe from the left edge: the top popup, then editing the bar, then the page.
+  const goBack = useEffectEvent((): boolean => {
+    if (backFromPopup()) return true;
+    if (editing) {
+      setEditingTabs(false);
+      return true;
+    }
+    if (!back) return false;
+    back();
+    return true;
+  });
+  const canGoBack = useEffectEvent(() => isPopupOpen() || editing || !!back);
   useEffect(() => {
     const onAndroidBack = (event: Event) => {
-      if (backFromPopup()) {
-        event.preventDefault();
-      } else if (editing) {
-        setEditingTabs(false);
-        event.preventDefault();
-      } else if (back) {
-        back();
-        event.preventDefault();
-      }
+      if (goBack()) event.preventDefault();
     };
     window.addEventListener("openidea:android-back", onAndroidBack);
     return () => window.removeEventListener("openidea:android-back", onAndroidBack);
-  }, [back, editing]);
+  }, []);
+  const pagesRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!isIOSDevice()) return;
+    return installSwipe(window, {
+      axis: "x",
+      accept: (touch) => touch.clientX <= EDGE_SWIPE_WIDTH && canGoBack(),
+      // The top full-screen sheet slides away, or else the page.
+      target: () => {
+        if (!isPopupOpen()) return pagesRef.current;
+        const sheets = document.querySelectorAll<HTMLElement>("[data-phone-sheet='page']");
+        return sheets[sheets.length - 1]?.closest<HTMLElement>("[data-dialog-backdrop]") ?? null;
+      },
+      complete: () => void goBack(),
+    });
+  }, []);
   // An editor shown over a page keeps that page's tab lit.
   const shownPage = returnTo ?? page;
   const tabPage = isTabSlot(shownPage) && !pinned.includes(shownPage) ? "more" : shownPage;
@@ -382,7 +412,7 @@ export function MobileShell() {
       )}
       {page === "git" && <GitSwitcher windows={windows} view={gitView} />}
       <ToolWindowAsPage.Provider value={true}>
-        <main className={styles.pages}>
+        <main ref={pagesRef} className={styles.pages}>
           <div className={styles.page} hidden={page !== "editor"}>
             <EditorArea />
           </div>
