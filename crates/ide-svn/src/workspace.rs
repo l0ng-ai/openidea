@@ -8,6 +8,7 @@ use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_vcs::TextEncoding;
 use parking_lot::RwLock;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -463,9 +464,10 @@ impl WorkingCopy {
         }
         let mut own = self.entries_at(&inside, &["--depth", "empty"])?;
         // A file in an unversioned folder is not in `svn status` (its folder is): it is unversioned too.
+        let mut versioned = HashMap::new();
         for path in &inside {
             let listed = own.iter().any(|e| Path::new(&e.path) == path.as_path());
-            if !listed && path.symlink_metadata().is_ok() && self.under_unversioned(path)? {
+            if !listed && path.symlink_metadata().is_ok() && self.unversioned_top(path, &mut versioned)?.is_some() {
                 own.push(StatusEntry::unversioned(path.to_string_lossy().into_owned()));
             }
         }
@@ -486,17 +488,36 @@ impl WorkingCopy {
         Ok(entries)
     }
 
-    /// Whether a folder above `path`, inside the working copy, is not under version control:
-    /// its parent is enough (a versioned folder has versioned folders above it).
-    fn under_unversioned(&self, path: &Path) -> IdeResult<bool> {
-        let Some(dir) = path.parent().filter(|d| d.starts_with(&self.root) && *d != self.root) else {
-            return Ok(false);
-        };
-        match self.run(&[args(["info", "--xml"]), vec![target(dir)]].concat()) {
-            Ok(_) => Ok(false),
-            Err(e) if is_absent(&e) => Ok(true),
-            Err(e) => Err(e),
+    /// The outermost folder above `path`, inside the working copy, that is not under version
+    /// control: the folder `svn status` names in its place. The parent is asked first, since
+    /// under version control it has only versioned folders above it, and `versioned` keeps the
+    /// answers, so a folder is asked about once however many files of it are looked up.
+    pub(crate) fn unversioned_top(
+        &self,
+        path: &Path,
+        versioned: &mut HashMap<PathBuf, bool>,
+    ) -> IdeResult<Option<PathBuf>> {
+        let mut top = None;
+        let above = path.ancestors().skip(1).take_while(|d| d.starts_with(&self.root) && *d != self.root);
+        for dir in above {
+            let known = match versioned.get(dir) {
+                Some(known) => *known,
+                None => {
+                    let known = match self.run(&[args(["info", "--xml"]), vec![target(dir)]].concat()) {
+                        Ok(_) => true,
+                        Err(e) if is_absent(&e) => false,
+                        Err(e) => return Err(e),
+                    };
+                    versioned.insert(dir.to_path_buf(), known);
+                    known
+                }
+            };
+            if known {
+                break;
+            }
+            top = Some(dir.to_path_buf());
         }
+        Ok(top)
     }
 
     /// Whether svn ignores `path` (`svn:ignore`, `global-ignores`), itself or through a

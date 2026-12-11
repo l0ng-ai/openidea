@@ -106,16 +106,6 @@ button.sectionHead {
 .row:active {
   background: var(--bg-hover);
 }
-.rows > li {
-  position: relative;
-}
-.rows > li + li::before {
-  content: "";
-  position: absolute;
-  inset: 0 var(--space-4) auto calc(var(--space-4) + 16px + var(--space-3));
-  border-top: 1px solid var(--border);
-  pointer-events: none;
-}
 .rowTitle {
   display: -webkit-box;
   -webkit-box-orient: vertical;

@@ -50,3 +50,16 @@ export function relativeLineNumbers(hybrid: boolean): Extension {
     }),
   ];
 }
+
+/**
+ * Line numbers hidden: the gutter still shows their markers (breakpoint dots) and takes
+ * clicks on them, as IDEA keeps breakpoints in the gutter with line numbers off.
+ */
+export function lineNumberMarkersOnly(): Extension {
+  return gutter({
+    class: "cm-lineNumbers",
+    renderEmptyElements: false,
+    markers: (view) => view.state.facet(lineNumberMarkers),
+    initialSpacer: () => new NumberMarker("0"),
+  });
+}

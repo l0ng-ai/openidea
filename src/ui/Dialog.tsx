@@ -22,6 +22,7 @@ import logo from "@/assets/openidea-logo.svg";
 import styles from "./Dialog.module.css";
 import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
+import { installSwipe, scrolledFromTop } from "./swipe";
 import { suspendKeyboardDispatch } from "@/platform/keymap";
 
 /**
@@ -433,6 +434,22 @@ function DialogInner({
   useEffect(() => (blockWorkbenchShortcuts ? suspendKeyboardDispatch() : undefined), [blockWorkbenchShortcuts]);
 
   const ancestry = useRef(useContext(PopupAncestry));
+  // A phone sheet closes when swiped down: a bottom sheet from anywhere while its content is at
+  // the top, a full-screen one from its header (its content scrolls).
+  useEffect(() => {
+    const el = ref.current;
+    if (!sheet || !el) return;
+    return installSwipe(el, {
+      axis: "y",
+      accept: (_touch, event) => {
+        const target = event.target as Element;
+        if (target.closest("[data-dialog-titlebar]")) return true;
+        return phoneBottomSheet && !scrolledFromTop(target, el);
+      },
+      target: () => (phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]")),
+      complete: () => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)(),
+    });
+  }, [sheet, phoneBottomSheet]);
   const takesFocusRef = useRef(takesFocus);
   useEffect(() => {
     // Opened by `engage`: on mount, or for a dialog that takes no focus, once focus enters it.
@@ -655,6 +672,7 @@ function DialogInner({
         sheet && styles.sheetBackdrop,
         sheet && phoneBottomSheet && styles.bottomBackdrop,
       )}
+      data-dialog-backdrop=""
       onPointerDown={(e) => {
         if ((dismissOnBackdrop ?? popup) && e.target === e.currentTarget) onClose();
       }}
@@ -667,6 +685,7 @@ function DialogInner({
         tabIndex={-1}
         data-platform={platform}
         data-phone-bar-surface={sheet ? "" : undefined}
+        data-phone-sheet={sheet ? (phoneBottomSheet ? "bottom" : "page") : undefined}
         data-alert={icon ? "" : undefined}
         data-inactive={active ? undefined : ""}
         data-resized={size ? "" : undefined}

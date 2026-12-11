@@ -8,6 +8,8 @@
 import { intellijMacos } from "./intellij-macos";
 
 export const intellijClassicMacos: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "code.commentBlock": ["Ctrl+Shift+/", "Ctrl+Shift+NumpadDivide", "Shift+Meta+/", "Shift+Meta+NumpadDivide"],
   "code.cutLineEnd": [],
@@ -24,6 +26,8 @@ export const intellijClassicMacos: Record<string, string[]> = {
   "editor.codeBlockStart": ["Meta+["],
   "editor.codeBlockStartWithSelection": ["Shift+Meta+["],
   "editor.decreaseFontSizeAll": ["Alt+Shift+,"],
+  "editor.resetFontSize": [],
+  "editor.resetFontSizeAll": [],
   "editor.increaseFontSizeAll": ["Alt+Shift+."],
   "editor.matchBrace": ["Shift+Meta+M"],
   "editor.nextTab": ["Ctrl+Right"],

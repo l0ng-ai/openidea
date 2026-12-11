@@ -188,6 +188,12 @@ pub struct Server {
     /// `textDocument/diagnostic` reports per path, and the latest pull asked for each.
     pulled: Mutex<HashMap<PathBuf, Pulled>>,
     pulls: Mutex<HashMap<PathBuf, u64>>,
+    /// The latest edit that asked for the other open files to be pulled once typing pauses.
+    pub(crate) dependents_pull: std::sync::atomic::AtomicU64,
+    /// Per path, the pull whose request is waiting for an answer.
+    pub(crate) pulling: Mutex<HashMap<PathBuf, u64>>,
+    /// Open files to pull again once the answer they are waiting for arrives.
+    pub(crate) pull_after: Mutex<HashMap<PathBuf, ide_core::DocId>>,
     /// When diagnostics were last published per path (empty lists included).
     published: Mutex<HashMap<PathBuf, Instant>>,
     /// Woken on every `publishDiagnostics` (Inspect Code waits on it).
@@ -253,6 +259,9 @@ impl Server {
             pushed: Mutex::new(HashMap::new()),
             pulled: Mutex::new(HashMap::new()),
             pulls: Mutex::new(HashMap::new()),
+            dependents_pull: std::sync::atomic::AtomicU64::new(0),
+            pulling: Mutex::new(HashMap::new()),
+            pull_after: Mutex::new(HashMap::new()),
             published: Mutex::new(HashMap::new()),
             published_notify: Notify::new(),
             idle_notify: Notify::new(),

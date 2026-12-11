@@ -40,18 +40,31 @@ fn failure(kind: &'static str, message: impl ToString) -> Failure {
     Failure { kind, message: message.to_string() }
 }
 
-/// The desktop this phone pairs with, or a host it reaches directly: how to reach it and its name.
+/// A desktop this phone pairs with, or a host it reaches directly: how to reach it and its name.
 #[derive(Clone, Serialize, Deserialize)]
 struct PairedDesktop {
     name: String,
     addr: iroh::EndpointAddr,
 }
 
+impl PairedDesktop {
+    fn id(&self) -> String {
+        self.addr.id.to_string()
+    }
+}
+
+/// A paired desktop as the frontend lists it.
+#[derive(Serialize)]
+struct DesktopEntry {
+    id: String,
+    name: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PhoneStatus {
-    /// The paired desktop's name, `None` before pairing.
-    desktop: Option<String>,
+    /// The paired desktops, the one used last first; empty before pairing.
+    desktops: Vec<DesktopEntry>,
     /// The hosts the phone reaches directly, by name.
     hosts: Vec<String>,
     connected: bool,
@@ -63,6 +76,8 @@ struct PhoneStatus {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PhoneSession {
+    /// The desktop's (or host's) endpoint id.
+    id: String,
     desktop: String,
     /// Connected to a host directly, not to the desktop.
     host: bool,
@@ -92,7 +107,9 @@ struct Connection {
 
 struct Phone {
     key_file: PathBuf,
-    desktop_file: PathBuf,
+    /// Before several desktops: the one paired desktop.
+    legacy_desktop_file: PathBuf,
+    desktops_file: PathBuf,
     hosts_file: PathBuf,
     endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
     connection: Mutex<Option<Arc<Connection>>>,
@@ -114,8 +131,37 @@ impl Phone {
             .await
     }
 
-    fn paired(&self) -> Option<PairedDesktop> {
-        serde_json::from_slice(&std::fs::read(&self.desktop_file).ok()?).ok()
+    /// The paired desktops, the one used last first.
+    fn desktops(&self) -> Vec<PairedDesktop> {
+        if let Ok(bytes) = std::fs::read(&self.desktops_file) {
+            return serde_json::from_slice(&bytes).unwrap_or_default();
+        }
+        std::fs::read(&self.legacy_desktop_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<PairedDesktop>(&b).ok())
+            .into_iter()
+            .collect()
+    }
+
+    fn desktop(&self, id: &str) -> Option<PairedDesktop> {
+        self.desktops().into_iter().find(|d| d.id() == id)
+    }
+
+    fn save_desktops(&self, desktops: &[PairedDesktop]) -> Reply<()> {
+        write_json(&self.desktops_file, desktops)?;
+        match std::fs::remove_file(&self.legacy_desktop_file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failure("io", e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Saves `desktop` (replacing an entry with the same id) as the one used last.
+    fn remember_desktop(&self, desktop: PairedDesktop) -> Reply<()> {
+        let mut desktops = self.desktops();
+        let id = desktop.id();
+        desktops.retain(|d| d.id() != id);
+        desktops.insert(0, desktop);
+        self.save_desktops(&desktops)
     }
 
     fn hosts(&self) -> Vec<PairedDesktop> {
@@ -127,15 +173,19 @@ impl Phone {
     }
 
     fn save_hosts(&self, hosts: &[PairedDesktop]) -> Reply<()> {
-        if let Some(dir) = self.hosts_file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| failure("io", e))?;
-        }
-        std::fs::write(&self.hosts_file, serde_json::to_vec(hosts).unwrap_or_default()).map_err(|e| failure("io", e))
+        write_json(&self.hosts_file, hosts)
     }
 
     fn current(&self) -> Option<Arc<Connection>> {
         self.connection.lock().clone()
     }
+}
+
+fn write_json<T: Serialize + ?Sized>(file: &std::path::Path, value: &T) -> Reply<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| failure("io", e))?;
+    }
+    std::fs::write(file, serde_json::to_vec(value).unwrap_or_default()).map_err(|e| failure("io", e))
 }
 
 fn device_name() -> String {
@@ -287,7 +337,7 @@ async fn connect(
             .map_err(|e| failure("unavailable", e))?;
     // A host goes by the name the desktop gave it; a desktop by its own.
     let name = if host { desktop.name.clone() } else { welcome.desktop.clone() };
-    let session = PhoneSession { desktop: name, host, commands, os: info.os, home: info.home };
+    let session = PhoneSession { id: desktop.id(), desktop: name, host, commands, os: info.os, home: info.home };
     let current = Arc::new(Connection {
         link: connection,
         peer: peer.clone(),
@@ -310,17 +360,17 @@ async fn connect(
             let _ = watching.emit(DISCONNECTED_EVENT, ());
         }
     });
-    if code.is_none() && addr != desktop.addr {
-        let refreshed = PairedDesktop { name: session.desktop.clone(), addr };
-        if host {
+    if host {
+        if code.is_none() && addr != desktop.addr {
             let mut hosts = phone.hosts();
             if let Some(saved) = hosts.iter_mut().find(|h| h.name == desktop.name) {
-                saved.addr = refreshed.addr;
+                saved.addr = addr;
                 let _ = phone.save_hosts(&hosts);
             }
-        } else if let Ok(bytes) = serde_json::to_vec(&refreshed) {
-            let _ = std::fs::write(&phone.desktop_file, bytes);
         }
+    } else if code.is_none() {
+        // The desktop goes first in the list, under its current name and address.
+        let _ = phone.remember_desktop(PairedDesktop { name: session.desktop.clone(), addr });
     }
     Ok(session)
 }
@@ -342,7 +392,7 @@ fn phone_status(phone: State<'_, Phone>) -> PhoneStatus {
         })
         .unwrap_or_default();
     PhoneStatus {
-        desktop: phone.paired().map(|d| d.name),
+        desktops: phone.desktops().into_iter().map(|d| DesktopEntry { id: d.id(), name: d.name }).collect(),
         hosts: phone.hosts().into_iter().map(|h| h.name).collect(),
         connected: current.is_some(),
         paths,
@@ -377,23 +427,19 @@ async fn phone_pair(app: AppHandle, phone: State<'_, Phone>, code: String) -> Re
         .map_err(|_| failure("invalidInput", "this is not an OpenIDEA pairing code"))?;
     let desktop = PairedDesktop { name: ticket.desktop.clone(), addr: ticket.addr.clone() };
     let session = connect(&app, &phone, &desktop, Some(&ticket.code), false).await?;
-    if let Some(dir) = phone.desktop_file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| failure("io", e))?;
-    }
-    let saved = PairedDesktop { name: session.desktop.clone(), addr: desktop.addr };
-    std::fs::write(&phone.desktop_file, serde_json::to_vec(&saved).unwrap_or_default())
-        .map_err(|e| failure("io", e))?;
+    phone.remember_desktop(PairedDesktop { name: session.desktop.clone(), addr: desktop.addr })?;
     Ok(session)
 }
 
-/// Connects to the paired desktop (again).
+/// Connects to the paired desktop `desktop` (an id of `phone_status`) again.
 #[tauri::command]
-async fn phone_connect(app: AppHandle, phone: State<'_, Phone>) -> Reply<PhoneSession> {
-    if let Some(c) = phone.current().filter(|c| !c.session.host) {
+async fn phone_connect(app: AppHandle, phone: State<'_, Phone>, desktop: String) -> Reply<PhoneSession> {
+    if let Some(c) = phone.current().filter(|c| !c.session.host && c.session.id == desktop) {
         return Ok(c.session.clone());
     }
-    let desktop = phone.paired().ok_or_else(|| failure("notFound", "this phone is not paired with a desktop"))?;
-    connect(&app, &phone, &desktop, None, false).await
+    let saved =
+        phone.desktop(&desktop).ok_or_else(|| failure("notFound", "this phone is not paired with that desktop"))?;
+    connect(&app, &phone, &saved, None, false).await
 }
 
 /// Saves a host the desktop let this phone reach directly (`mobile_host_allow`'s answer).
@@ -440,16 +486,19 @@ async fn phone_host_forget(app: AppHandle, phone: State<'_, Phone>, name: String
     phone.save_hosts(&hosts)
 }
 
-/// Disconnects and forgets the paired desktop.
+/// Forgets the paired desktop `desktop`, disconnecting from it when it is the current connection.
 #[tauri::command]
-fn phone_forget(phone: State<'_, Phone>) -> Reply<()> {
-    if let Some(c) = phone.connection.lock().take() {
+fn phone_forget(phone: State<'_, Phone>, desktop: String) -> Reply<()> {
+    let mut slot = phone.connection.lock();
+    if slot.as_ref().is_some_and(|c| !c.session.host && c.session.id == desktop)
+        && let Some(c) = slot.take()
+    {
         c.link.close(0u32.into(), b"forgotten");
     }
-    match std::fs::remove_file(&phone.desktop_file) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failure("io", e)),
-        _ => Ok(()),
-    }
+    drop(slot);
+    let mut desktops = phone.desktops();
+    desktops.retain(|d| d.id() != desktop);
+    phone.save_desktops(&desktops)
 }
 
 /// Runs `cmd` of this window on the desktop. `args` is the arguments' JSON text; streaming
@@ -540,7 +589,8 @@ pub fn run() {
             let data = app.path().app_data_dir()?;
             app.manage(Phone {
                 key_file: data.join("phone.key"),
-                desktop_file: data.join("desktop.json"),
+                legacy_desktop_file: data.join("desktop.json"),
+                desktops_file: data.join("desktops.json"),
                 hosts_file: data.join("hosts.json"),
                 endpoint: tokio::sync::OnceCell::new(),
                 connection: Mutex::default(),
@@ -568,6 +618,47 @@ pub fn run() {
 mod tests {
     use super::*;
     use iroh::address_lookup::memory::MemoryLookup;
+
+    fn phone(dir: &std::path::Path) -> Phone {
+        Phone {
+            key_file: dir.join("phone.key"),
+            legacy_desktop_file: dir.join("desktop.json"),
+            desktops_file: dir.join("desktops.json"),
+            hosts_file: dir.join("hosts.json"),
+            endpoint: tokio::sync::OnceCell::new(),
+            connection: Mutex::default(),
+            connecting: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn desktop(name: &str) -> PairedDesktop {
+        PairedDesktop { name: name.into(), addr: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()) }
+    }
+
+    #[test]
+    fn the_desktop_paired_before_several_desktops_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = phone(dir.path());
+        let old = desktop("Laptop");
+        std::fs::write(&phone.legacy_desktop_file, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(phone.desktops().iter().map(PairedDesktop::id).collect::<Vec<_>>(), vec![old.id()]);
+
+        phone.remember_desktop(desktop("Mac mini")).unwrap();
+        assert_eq!(phone.desktops().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Mac mini", "Laptop"]);
+        assert!(!phone.legacy_desktop_file.exists());
+    }
+
+    #[test]
+    fn a_desktop_used_again_moves_first_under_its_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = phone(dir.path());
+        let laptop = desktop("Laptop");
+        phone.remember_desktop(laptop.clone()).unwrap();
+        phone.remember_desktop(desktop("Mac mini")).unwrap();
+        phone.remember_desktop(PairedDesktop { name: "Work Laptop".into(), ..laptop.clone() }).unwrap();
+        assert_eq!(phone.desktops().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Work Laptop", "Mac mini"]);
+        assert_eq!(phone.desktop(&laptop.id()).unwrap().name, "Work Laptop");
+    }
 
     #[tokio::test]
     async fn reconnect_prefers_the_discovered_relay_and_preserves_direct_hints() {
