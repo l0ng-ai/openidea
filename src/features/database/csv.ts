@@ -133,10 +133,12 @@ export function csvFieldRange(
       continue;
     }
     if (ch === delimiter || end) {
-      if (rec === record && c === col) return { from: start, to: i, missing: 0 };
+      const blank = end && c === 0 && i === start;
+      if (!blank && rec === record) {
+        if (c === col) return { from: start, to: i, missing: 0 };
+        if (end) return { from: i, to: i, missing: col - c };
+      }
       if (end) {
-        const blank = c === 0 && i === start;
-        if (!blank && rec === record) return { from: i, to: i, missing: col - c };
         if (!blank) rec++;
         if (ch === undefined) return null;
         if (ch === "\r" && text[i + 1] === "\n") i++;

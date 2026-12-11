@@ -175,6 +175,9 @@
 .hostRow {
   min-height: 48px;
 }
+.hostList + .pairAnother {
+  margin-top: var(--space-2);
+}
 .hostName {
   flex: 1;
   min-width: 0;

@@ -31,7 +31,9 @@ pub async fn window_open_project(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor)?;
-    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+    if (tab_anchor.is_some() || crate::window_groups::open_in_tab_enabled(&app))
+        && !matches!(outcome, OpenOutcome::Current)
+    {
         crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)
@@ -81,7 +83,9 @@ pub async fn window_open_remote(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_remote_window(&app, &target, &path, new_window, tab_anchor)?;
-    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+    if (tab_anchor.is_some() || crate::window_groups::open_in_tab_enabled(&app))
+        && !matches!(outcome, OpenOutcome::Current)
+    {
         crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)

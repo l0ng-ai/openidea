@@ -62,7 +62,7 @@ async fn roslyn_loads_a_referenced_sibling_project() {
     let shape = Pos::new(0, 21);
     let start = Instant::now();
     let found = loop {
-        let found = ops::lsp::lsp_goto(&host, WINDOW, doc, shape, GotoKind::Definition).await.unwrap();
+        let found = ops::lsp::lsp_goto(&host, WINDOW, doc, shape, GotoKind::Definition, None).await.unwrap();
         if !found.is_empty() || start.elapsed() > Duration::from_secs(240) {
             break found;
         }

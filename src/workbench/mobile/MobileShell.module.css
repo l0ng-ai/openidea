@@ -30,6 +30,15 @@
   min-width: 0;
   flex-shrink: 1;
 }
+/* Short names stay whole; the longer project and branch names share what is left. The branch
+   never gets more than a modest share, so the project name stays the more prominent one. */
+.switchers [data-toolbar-label] {
+  min-inline-size: 0;
+  max-inline-size: min(var(--toolbar-label-width, 100vw), var(--toolbar-label-max, 100vw));
+}
+.switchers > :not(:first-child) [data-toolbar-label] {
+  --toolbar-label-max: 112px;
+}
 .iconButton {
   flex: none;
   width: var(--h-button);

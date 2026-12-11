@@ -1409,6 +1409,36 @@ fn a_cancelled_install_leaves_the_previous_one_in_place() {
     assert!(aside.join("old").exists(), "the previous install is moved aside");
 }
 
+#[test]
+fn moving_a_locked_tool_folder_is_retried_until_it_is_free() {
+    let cancel = CancellationToken::new();
+    let delays = [std::time::Duration::ZERO; 3];
+    let locked = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let mut tries = 0;
+    let result = retry_while_locked(&cancel, &delays, locked, || {
+        tries += 1;
+        if tries < 3 { Err(denied()) } else { Ok(tries) }
+    });
+    assert_eq!(result.unwrap(), 3);
+
+    let mut tries = 0;
+    let result: std::io::Result<()> = retry_while_locked(&cancel, &delays, locked, || {
+        tries += 1;
+        Err(denied())
+    });
+    assert!(result.is_err());
+    assert_eq!(tries, 4, "the first try and one per delay");
+
+    let mut tries = 0;
+    let result: std::io::Result<()> = retry_while_locked(&cancel, &delays, locked, || {
+        tries += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    });
+    assert!(result.is_err());
+    assert_eq!(tries, 1, "other errors are not retried");
+}
+
 /// An npm tool the IDE installed is offered the version the user's npm registry has now.
 #[cfg(unix)]
 #[test]

@@ -22,7 +22,8 @@ import logo from "@/assets/openidea-logo.svg";
 import styles from "./Dialog.module.css";
 import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
-import { suspendKeyboardDispatch } from "@/platform/keymap";
+import { installSwipe, scrolledFromTop } from "./swipe";
+import { hasPrimaryModifier, registerKeyClaim, suspendKeyboardDispatch } from "@/platform/keymap";
 
 /**
  * `default`: filled accent button, triggered by Enter. `cancel`: Esc / close
@@ -191,6 +192,8 @@ export interface DialogProps {
   children: ReactNode;
   /** Footer buttons; ordered per platform (see `orderDialogButtons`). */
   buttons?: readonly DialogButton[];
+  /** Run the default button on Command/Ctrl+Enter before a focused control handles Enter. */
+  primaryEnter?: boolean;
   /** Left side of the footer: checkboxes ("Don't ask again"), status, left-side actions. */
   footerStart?: ReactNode;
   /** Shows the round "?" help button at the bottom left. */
@@ -312,6 +315,7 @@ function DialogInner({
   title,
   children,
   buttons: givenButtons,
+  primaryEnter = false,
   footerStart,
   onHelp,
   footer,
@@ -365,11 +369,13 @@ function DialogInner({
   const onCloseRef = useRef(onClose);
   const sheetNavRef = useRef(sheetNav);
   const buttonsRef = useRef(buttons);
+  const primaryEnterRef = useRef(primaryEnter);
   const restoreFocusRef = useRef(restoreFocus);
   useLayoutEffect(() => {
     onCloseRef.current = onClose;
     sheetNavRef.current = sheetNav;
     buttonsRef.current = buttons;
+    primaryEnterRef.current = primaryEnter;
     restoreFocusRef.current = restoreFocus;
   });
 
@@ -433,6 +439,22 @@ function DialogInner({
   useEffect(() => (blockWorkbenchShortcuts ? suspendKeyboardDispatch() : undefined), [blockWorkbenchShortcuts]);
 
   const ancestry = useRef(useContext(PopupAncestry));
+  // A phone sheet closes when swiped down: a bottom sheet from anywhere while its content is at
+  // the top, a full-screen one from its header (its content scrolls).
+  useEffect(() => {
+    const el = ref.current;
+    if (!sheet || !el) return;
+    return installSwipe(el, {
+      axis: "y",
+      accept: (_touch, event) => {
+        const target = event.target as Element;
+        if (target.closest("[data-dialog-titlebar]")) return true;
+        return phoneBottomSheet && !scrolledFromTop(target, el);
+      },
+      target: () => (phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]")),
+      complete: () => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)(),
+    });
+  }, [sheet, phoneBottomSheet]);
   const takesFocusRef = useRef(takesFocus);
   useEffect(() => {
     // Opened by `engage`: on mount, or for a dialog that takes no focus, once focus enters it.
@@ -456,7 +478,7 @@ function DialogInner({
     const target =
       useFormFactor.getState().formFactor === "phone" && !el?.hasAttribute("data-alert")
         ? el
-        : (el?.querySelector<HTMLElement>("[data-autofocus]") ??
+        : (el?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ??
           (el?.hasAttribute("data-alert")
             ? null
             : el?.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE})`)) ??
@@ -486,6 +508,26 @@ function DialogInner({
       engage();
       target?.focus({ preventScroll: true });
     }
+    const ownsPrimaryEnter = (e: KeyboardEvent) =>
+      primaryEnterRef.current &&
+      e.key === "Enter" &&
+      hasPrimaryModifier(e) &&
+      !(e.metaKey && e.ctrlKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !isImeKey(e) &&
+      layer?.isTop() === true &&
+      !!ref.current &&
+      !ref.current.closest("[inert]") &&
+      (e.target === document.body ? takesFocusRef.current : e.target instanceof Node && ref.current.contains(e.target));
+    const onPrimaryEnter = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !ownsPrimaryEnter(e)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) ref.current?.querySelector<HTMLButtonElement>("button[data-dialog-default]")?.click();
+    };
+    const unclaim = registerKeyClaim(ownsPrimaryEnter);
+    document.addEventListener("keydown", onPrimaryEnter, true);
     const onKey = (e: KeyboardEvent) => {
       if (!layer?.isTop() || !ref.current) return;
       // A page frozen with `inert` (a window waiting to close) still sends keys aimed at the body here.
@@ -506,11 +548,14 @@ function DialogInner({
         if (!def || def.disabled || !def.onClick) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        def.onClick();
+        // A held shortcut must not accept a second confirmation opened by the default action.
+        if (!mod || !e.repeat) def.onClick();
       }
     };
     document.addEventListener("keydown", onKey);
     return () => {
+      unclaim();
+      document.removeEventListener("keydown", onPrimaryEnter, true);
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("focusin", onFocusIn);
       if (!layer) return;
@@ -655,6 +700,7 @@ function DialogInner({
         sheet && styles.sheetBackdrop,
         sheet && phoneBottomSheet && styles.bottomBackdrop,
       )}
+      data-dialog-backdrop=""
       onPointerDown={(e) => {
         if ((dismissOnBackdrop ?? popup) && e.target === e.currentTarget) onClose();
       }}
@@ -667,6 +713,7 @@ function DialogInner({
         tabIndex={-1}
         data-platform={platform}
         data-phone-bar-surface={sheet ? "" : undefined}
+        data-phone-sheet={sheet ? (phoneBottomSheet ? "bottom" : "page") : undefined}
         data-alert={icon ? "" : undefined}
         data-inactive={active ? undefined : ""}
         data-resized={size ? "" : undefined}

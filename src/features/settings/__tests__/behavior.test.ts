@@ -103,6 +103,18 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ showToolWindowBadges: 1 }).showToolWindowBadges).toBe(true);
   });
 
+  it("defaults Show project window tabs to on and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).showProjectTabs).toBe(true);
+    expect(validateAppearanceExtras({ showProjectTabs: false }).showProjectTabs).toBe(false);
+    expect(validateAppearanceExtras({ showProjectTabs: "no" }).showProjectTabs).toBe(true);
+  });
+
+  it("defaults the sidebar project window switcher to off and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).showProjectWindowRail).toBe(false);
+    expect(validateAppearanceExtras({ showProjectWindowRail: true }).showProjectWindowRail).toBe(true);
+    expect(validateAppearanceExtras({ showProjectWindowRail: "no" }).showProjectWindowRail).toBe(false);
+  });
+
   it("defaults Hide open tool windows on shortcut to off and honours the stored value", () => {
     expect(validateAppearanceExtras({}).toggleToolWindowsOnShortcut).toBe(false);
     expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: true }).toggleToolWindowsOnShortcut).toBe(true);
@@ -141,6 +153,14 @@ describe("appearance & behavior settings", () => {
     applyAppearanceOptions(validateSettings({}), root);
     expect(root.dataset.compact).toBeUndefined();
     expect(useCompactMode.getState()).toBe(false);
+  });
+
+  it("sizes project tabs to their names only when asked", () => {
+    const root = document.createElement("div");
+    applyAppearanceOptions(validateSettings({}), root);
+    expect(root.dataset.projectTabs).toBeUndefined();
+    applyAppearanceOptions(validateSettings({ appearance: { projectTabsFitNames: true } }), root);
+    expect(root.dataset.projectTabs).toBe("fit");
   });
 
   it("defaults Use smaller indents in trees to off and applies the indent variable", () => {

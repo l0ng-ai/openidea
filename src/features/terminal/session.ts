@@ -678,6 +678,11 @@ export class TerminalSession {
     return this.term.hasSelection();
   }
 
+  /** The program running asked for mouse events. */
+  get tracksMouse(): boolean {
+    return this.term.modes.mouseTrackingMode !== "none";
+  }
+
   get isSearchSelection(): boolean {
     return this.searchSelection;
   }

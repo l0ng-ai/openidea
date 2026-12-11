@@ -62,7 +62,7 @@ async fn run(dir: &Path, text: &str, responses: Vec<&'static str>) -> (HttpExcha
     let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir), env: None };
     let cancel = CancellationToken::new();
     tokio::time::timeout(Duration::from_secs(10), async {
-        let exchange = ide_http::run(input, &cancel).await.unwrap();
+        let exchange = ide_http::run(input, &Default::default(), &cancel).await.unwrap().0;
         (exchange, server.await.unwrap())
     })
     .await
@@ -146,7 +146,8 @@ fn a_saved_text_body_still_loads() {
 
 fn to_curl(dir: &Path, text: &str) -> String {
     let file = dir.join("requests.http");
-    ide_http::curl(&RunInput { text, index: 0, file: Some(&file), root: Some(dir), env: None }).unwrap()
+    ide_http::curl(&RunInput { text, index: 0, file: Some(&file), root: Some(dir), env: None }, &Default::default())
+        .unwrap()
 }
 
 #[test]
