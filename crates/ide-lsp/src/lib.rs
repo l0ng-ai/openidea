@@ -420,6 +420,9 @@ pub struct LspManager {
     /// Files with a revision request in flight: the swap must survive the
     /// request, even when it comes from another document of the same file.
     revision_busy: Mutex<HashMap<PathBuf, usize>>,
+    /// The last version a file was sent at with a revision's text: a late report
+    /// for it describes the revision, not the working copy.
+    revision_versions: Mutex<HashMap<PathBuf, i32>>,
     apply_edit_hook: RwLock<Option<ApplyEditHook>>,
     applied_edits: tokio::sync::broadcast::Sender<(ide_core::ServerId, WorkspaceEdit)>,
     config_hook: RwLock<Option<ConfigHook>>,
@@ -755,6 +758,7 @@ impl LspManager {
             swapped: Mutex::new(HashMap::new()),
             served: Mutex::new(HashMap::new()),
             revision_busy: Mutex::new(HashMap::new()),
+            revision_versions: Mutex::new(HashMap::new()),
             apply_edit_hook: RwLock::new(None),
             applied_edits: tokio::sync::broadcast::channel(64).0,
             config_hook: RwLock::new(None),
@@ -1942,6 +1946,7 @@ impl LspManager {
             // version counter starts again with the next one.
             self.swapped.lock().remove(&d.path);
             self.served.lock().remove(&d.path);
+            self.revision_versions.lock().remove(&d.path);
         }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
@@ -2399,8 +2404,15 @@ impl LspManager {
             Vec::new()
         };
         self.swapped.lock().insert(path.clone(), SwappedRevision { text: previous });
+        self.revision_versions.lock().insert(path.clone(), version);
         drop(docs);
         send_full_texts(notifications);
+    }
+
+    /// Whether a `publishDiagnostics` for `path` at `version` describes a Git revision's
+    /// text: sent while the file is swapped, or naming the version the swap was sent at.
+    pub(crate) fn revision_diagnostics(&self, path: &Path, version: Option<i32>) -> bool {
+        self.is_swapped(path) || version.is_some_and(|v| self.revision_versions.lock().get(path) == Some(&v))
     }
 
     /// Whether the servers currently hold `path`'s text as a Git revision's.
