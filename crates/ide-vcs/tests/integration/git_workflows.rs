@@ -4335,6 +4335,7 @@ fn moving_behind_an_untracked_symlink_in_the_ide_leaves_the_index_alone() {
 }
 
 /// A tracked file whose folder was replaced by a symlink: the rename moves the symlink target's file.
+#[cfg(unix)]
 #[test]
 fn moving_from_behind_a_symlinked_folder_in_the_ide_leaves_the_index_alone() {
     let fx = Fixture::new();
@@ -4349,6 +4350,7 @@ fn moving_from_behind_a_symlinked_folder_in_the_ide_leaves_the_index_alone() {
 }
 
 /// An intent-to-add entry keeps its own executable bit when the worktree's differs or is ignored.
+#[cfg(unix)]
 #[test]
 fn moving_an_intent_to_add_file_in_the_ide_keeps_its_mode() {
     use std::os::unix::fs::PermissionsExt;
