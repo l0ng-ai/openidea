@@ -85,7 +85,7 @@ WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
 
 - 微信群，扫码加入：
 
-  <img src=".github/assets/wechat-group-6.png" alt="微信群二维码" width="200">
+  <img src=".github/assets/wechat-group-7.png" alt="微信群二维码" width="200">
 
 - 参与贡献：参见 [CONTRIBUTING.md](CONTRIBUTING.md) 和[贡献者文档](https://openidea.sh/zh/contribute/setup)。
 
