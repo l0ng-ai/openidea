@@ -4334,6 +4334,20 @@ fn moving_behind_an_untracked_symlink_in_the_ide_leaves_the_index_alone() {
     assert_eq!(fx.git(&["ls-files", "-s"]), before, "status: {}", status_all(&fx));
 }
 
+/// A tracked file whose folder was replaced by a symlink: the rename moves the symlink target's file.
+#[test]
+fn moving_from_behind_a_symlinked_folder_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("dir/a.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.write("real/a.txt", "other\n");
+    std::fs::remove_dir_all(fx.path("dir")).unwrap();
+    std::os::unix::fs::symlink("real", fx.path("dir")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "dir/a.txt", "b.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before, "status: {}", status_all(&fx));
+}
+
 /// A moved folder that is itself another repository's root (its files still in the outer index).
 #[test]
 fn moving_a_folder_that_is_another_repository_in_the_ide_leaves_the_index_alone() {

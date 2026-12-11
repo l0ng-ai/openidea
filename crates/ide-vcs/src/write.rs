@@ -595,13 +595,17 @@ pub(crate) fn move_index_entries(
         }
         staying.insert(path);
     }
-    // A folder on the way that is a symlink or another repository is not where the entry's file went.
-    let crossed = |new_rel: &str| {
-        Path::new(new_rel).ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()).any(|p| {
+    // A folder on the way that is a symlink or another repository is not where the entry's file
+    // went, nor where it came from.
+    let crossed = |rel: &str| {
+        Path::new(rel).ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()).any(|p| {
             let abs = r.abs_path(&p.to_string_lossy());
             abs.join(".git").exists() || std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink())
         })
     };
+    if crossed(&from) {
+        return Ok(Vec::new());
+    }
     let mut info = Vec::new();
     let mut moved = Vec::new();
     let mut intent = Vec::new();
