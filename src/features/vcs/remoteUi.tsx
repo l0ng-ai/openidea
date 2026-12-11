@@ -293,16 +293,18 @@ function targetOnRemote(choices: PushTargetChoices | null | undefined, remote: s
 interface TargetEdit {
   text: string;
   remote: string | null;
-  /** The text named a branch the remote already has when typed. */
+  /** The user selected a branch from the suggestions. */
   branch?: boolean;
 }
 
-function editedTarget(edit: TargetEdit) {
-  return stripRemotePrefix(edit.text.trim(), edit.remote);
-}
+// A literal Gerrit destination is independent of the remote branch list. A branch selected
+// from the list or entered with the remote prefix still goes through the ordinary branch path.
+const typedGerritRef = (edit: TargetEdit) => !edit.branch && edit.text.trim().startsWith("refs/for/");
 
-// A typed full ref (such as Gerrit's refs/for/<branch>) is pushed as is, unless the remote has a branch of that name.
-const typedSpecialRef = (target: string | null) => !!target?.startsWith("refs/");
+function editedTarget(edit: TargetEdit) {
+  const text = edit.text.trim();
+  return edit.branch || typedGerritRef(edit) ? text : stripRemotePrefix(text, edit.remote);
+}
 
 function targetField(edit: TargetEdit | undefined | null, remote: string | null, initial: string) {
   if (!edit) return initial;
@@ -679,7 +681,8 @@ function MultiPushDialog({
       return reviewed.specialRef;
     }
     const typed = edits[r.root]?.target;
-    return typed ? !typed.branch && typedSpecialRef(targetNameOf(r)) : !!destinationOf(r)?.selection.specialRef;
+    if (typed && typedGerritRef(typed)) return true;
+    return !typed?.branch && targetNameOf(r) === targetOf(r) && !!destinationOf(r)?.selection.specialRef;
   };
   // A typed ref is checked like a branch name; a refspec destination is taken as configured.
   const targetError = (r: RepoPush) =>
@@ -709,6 +712,7 @@ function MultiPushDialog({
     forceWithLease: force && !isProtectedBranch(targetNameOf(r)) && !specialTarget(r),
     setUpstream:
       !!r.branch.head &&
+      !specialTarget(r) &&
       (targetNameOf(r) === targetOf(r) ? (destinationOf(r)?.setUpstream ?? !r.branch.upstream) : !r.branch.upstream),
     tags,
     noVerify: hasHook && !runHooks,
@@ -1080,7 +1084,7 @@ function PushRowTarget(props: {
   remote: string | null;
   onRemote: (remote: string) => void;
   target: string;
-  onTarget: (target: string, branch: boolean) => void;
+  onTarget: (target: string, branch?: boolean) => void;
   /** Pushed elsewhere than to the upstream: the field is marked so the difference is not missed. */
   changed: boolean;
   error: string | null;
@@ -1121,7 +1125,7 @@ function PushRowTarget(props: {
             changed={props.changed}
             // Mono, so `ch` is exact: the field follows the branch name instead of a fixed width.
             style={{ width: `${Math.min(32, Math.max(10, props.target.length + 3))}ch` }}
-            onChange={(text) => props.onTarget(text, names.includes(stripRemotePrefix(text.trim(), props.remote)))}
+            onChange={props.onTarget}
             onSubmit={props.onEnter}
             className={styles.pushRowInput}
           />
@@ -1245,9 +1249,8 @@ function PushDialog({
   const remoteBranchNames = useMemo(() => remoteTargetNames(branches, remote), [branches, remote]);
   const specialRef = sameReview
     ? !!reviewed.specialRef
-    : targetOverride !== null
-      ? typedSpecialRef(target) && !remoteBranchNames.includes(target ?? "")
-      : !!remoteDestination?.selection.specialRef;
+    : (targetOverride !== null && typedGerritRef(targetOverride)) ||
+      (!targetOverride?.branch && !retarget && !!remoteDestination?.selection.specialRef);
   // A typed ref is checked like a branch name; a refspec destination is taken as configured.
   const targetError =
     remote && target !== null && (!specialRef || targetOverride !== null) ? validateBranchName(target, true, []) : null;
@@ -1473,7 +1476,7 @@ function PushDialog({
                 </span>
                 <TargetBranchInput
                   value={targetName}
-                  onChange={(text) => setTargetName({ text, remote })}
+                  onChange={(text, branch) => setTargetName({ text, remote, branch })}
                   branches={remoteBranchNames}
                   remote={remote}
                   repo={root}

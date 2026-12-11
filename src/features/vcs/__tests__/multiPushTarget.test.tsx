@@ -470,6 +470,18 @@ it("pushes a typed Gerrit review ref as that ref", async () => {
   });
 });
 
+it("keeps a new branch name outside the Gerrit namespace as a branch", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repo: "/p/b" }));
+  fireEvent.change(await screen.findByRole("combobox", { name: "Target branch of b" }), {
+    target: { value: "refs/notes/review" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(1));
+  expect(mocks.ops[0]?.op).toMatchObject({ op: "pushSelected", selection: { target: "refs/notes/review" } });
+  expect(mocks.ops[0]?.op).not.toHaveProperty("selection.specialRef");
+});
+
 it("pushes a typed name of a remote branch called refs/... as that branch", async () => {
   mocks.named.set("/p/b", {
     name: "origin/refs/legacy",

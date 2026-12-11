@@ -402,6 +402,26 @@ it("pushes a typed Gerrit review ref as that ref, not as a branch of that name",
   );
 });
 
+it("keeps a Gerrit ref and a similarly named remote branch distinct", async () => {
+  const branch = { current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null };
+  useVcs.setState({
+    branches: [{ ...branch, name: "origin/refs/for/master", remote: true }],
+    branchesLoaded: true,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  fireEvent.change(target, { target: { value: "refs/for/master" } });
+  await waitFor(() =>
+    expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master", specialRef: true }),
+  );
+
+  fireEvent.keyDown(target, { key: "ArrowDown" });
+  fireEvent.keyDown(target, { key: "Enter" });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).not.toHaveProperty("specialRef"));
+  expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master" });
+});
+
 it("checks a typed ref's name and pushes a remote branch named refs/... as that branch", async () => {
   const branch = { current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null };
   useVcs.setState({
