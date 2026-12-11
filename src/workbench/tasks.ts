@@ -37,8 +37,12 @@ export const INDEX_TASK_ID = "indexing";
 /** Active backend indexing progress task (`title === "Indexing"`), merged into {@link INDEX_TASK_ID}. */
 let indexBackendTask: { id: number; message: string | null; fraction: number | null } | null = null;
 
-function isBackendIndexTask(t: { title: string; cancellable: boolean }): boolean {
-  return !t.cancellable && t.title === "Indexing";
+function isBackendIndexTask(t: { id: number; title: string; cancellable: boolean; done?: boolean }): boolean {
+  if (indexBackendTask?.id === t.id) return true;
+  const state = useTasks.getState();
+  // Language servers also report "Indexing", and may change cancellability mid-task.
+  if (latest.has(t.id) || state.tasks.some((task) => task.id === t.id)) return false;
+  return !t.done && !t.cancellable && t.title === "Indexing" && state.indexing !== null && !indexBackendTask;
 }
 
 function indexCountsMessage(files: number, symbols: number): string {

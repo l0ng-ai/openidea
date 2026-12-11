@@ -24,11 +24,15 @@ import {
 import { maybeWarnSystemHotkeys } from "./keymap/systemHotkeys";
 import { validateSettings } from "./model/schema";
 
-export function applyRuntimeSettings(raw: unknown, root: HTMLElement = document.documentElement): void {
+export function applyRuntimeSettings(
+  raw: unknown,
+  root: HTMLElement = document.documentElement,
+  opts: { probeSystemHotkeys?: boolean } = {},
+): void {
   const s = validateSettings(raw);
   applyKeymapSettings(s.keymap, s.keymapOverrides, s.customKeymaps);
   // The keymap just took effect: probe it once for OS-grabbed shortcuts.
-  void maybeWarnSystemHotkeys();
+  if (opts.probeSystemHotkeys) void maybeWarnSystemHotkeys();
 
   applyAppearanceOptions(s, root);
   applyLigatures(raw, root);
@@ -37,13 +41,13 @@ export function applyRuntimeSettings(raw: unknown, root: HTMLElement = document.
 }
 
 /** Subscribes to settings changes; returns the unsubscribe function. */
-export function trackRuntimeSettings(): () => void {
+export function trackRuntimeSettings(opts: { probeSystemHotkeys?: boolean } = {}): () => void {
   let last: unknown = undefined;
   const run = (settings: unknown) => {
     if (!settings || settings === last) return;
     last = settings;
     try {
-      applyRuntimeSettings(settings);
+      applyRuntimeSettings(settings, document.documentElement, opts);
     } catch (e) {
       console.error("applying settings failed", e);
     }

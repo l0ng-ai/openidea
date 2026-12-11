@@ -78,7 +78,9 @@ Codex keeps its own project trust decision. If it disables the current project's
 
 The task tab shows the conversation: your messages, the agent's replies, its reasoning, plans, the tools it runs and the subagents it starts. While the agent works:
 
-- Messages you send are queued and delivered when the turn ends (**Queued messages**). **Send now** stops the current turn and sends that message next; queued messages can also be edited or removed.
+- Messages you send are queued and delivered when the turn ends (**Queued messages**). Queued messages can be edited or removed.
+- `⌘↵` / `Ctrl+↵` sends a message right away (`⌘⇧↵` / `Ctrl+Shift+↵` when you send with `⌘↵`). For an agent that takes messages mid-turn, the button reads **Steer**: the message joins the running turn and the agent keeps going. For other agents it reads **Send now**: the current turn stops and the message is sent next. Claude Code, Codex and GitHub Copilot can be steered, and so can any ACP agent that advertises `_session/steering`.
+- To steer by default, set **Settings › Agents › General › While the agent works, sending** to **Sends it into the turn**. The shortcut then queues instead.
 - **Stop** ends the current turn.
 - `⌘F` / `Ctrl+F` finds text in the conversation.
 

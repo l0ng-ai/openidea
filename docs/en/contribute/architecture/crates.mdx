@@ -92,7 +92,7 @@ Each crate's `lib.rs` opens with a module doc comment describing its contract; r
 
 ## Outside the workspace
 
-| Path                       | What it is                                                                                                           |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `sdk/rust/openidea-plugin` | The guest SDK for plugins: typed host API, plugin trait, and a mock host for `cargo test`. Carries a copy of `wit/`. |
-| `plugins/official/*`       | Official plugins, each its own crate built for `wasm32-wasip2`; their built components are checked in under `dist/`. |
+| Path                       | What it is                                                                                                                                                                                            |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sdk/rust/openidea-plugin` | The guest SDK for plugins: typed host API, plugin trait, and a mock host for `cargo test`. Carries a copy of `wit/`.                                                                                  |
+| `plugins/`                 | The plugin guide (`README.md`, `themes.md`) and `build.sh`, which builds the test fixtures in `crates/ide-plugin/tests/fixtures/` for `wasm32-wasip2`; their components are checked in under `dist/`. |

@@ -16,6 +16,7 @@ import { folderIconName } from "@/ui";
 import {
   localChangedPaths,
   notifyProjectViewExpanded,
+  provideProjectItemMenu,
   provideProjectViewExpanded,
   provideProjectViewSelection,
   registerOverlay,
@@ -29,6 +30,7 @@ import {
 } from "@/workbench/contributions";
 import { registerPluginPaneActions, registerProjectActions } from "./actions";
 import { clearLibraryProbeCache } from "./addLibrary";
+import { projectItemMenuItems } from "./itemMenu";
 import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
 import { gradleModuleGroups } from "./moduleGroups";
@@ -36,6 +38,7 @@ import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { NewPopupHost } from "./NewPopup";
 import { RefactoringPreviewHost } from "./RefactoringPreview";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
+import { FileNestingDialogHost } from "./FileNestingDialog";
 import { loadHomeDir } from "./home";
 import { selectedNodes, undoLastFileOperation } from "./operations";
 import { ProjectView } from "./ProjectView";
@@ -122,6 +125,8 @@ export function activate(): () => void {
   });
   // Excluded folders / exclude globs change which entries are `ignored`.
   const unsubExcludes = useProject.subscribe((s, prev) => {
+    if (s.settings?.projectStructure?.facets !== prev.settings?.projectStructure?.facets)
+      useProjectTree.setState((tree) => ({ listings: new Map(tree.listings) }));
     const ex = (x: typeof s.settings) =>
       JSON.stringify([
         x?.files?.exclude,
@@ -201,7 +206,7 @@ export function activate(): () => void {
           id: root.id,
           label: root.label,
           detail: root.detail,
-          icon: "maven-project",
+          icon: "maven-module",
           path: root.path,
           order: -50 + i,
         }),
@@ -303,7 +308,10 @@ export function activate(): () => void {
   };
   if (typeof window !== "undefined") window.addEventListener("focus", onWindowFocus);
 
+  provideProjectItemMenu(projectItemMenuItems);
+
   const disposers = [
+    () => provideProjectItemMenu(undefined),
     () => {
       if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     },
@@ -346,6 +354,7 @@ export function activate(): () => void {
     }),
     registerOverlay({ id: "project.fileRefactor", component: FileRefactorDialogHost }),
     registerOverlay({ id: "project.addLibrary", component: AddLibraryDialogHost }),
+    registerOverlay({ id: "project.fileNesting", component: FileNestingDialogHost }),
     registerOverlay({ id: "project.refactoringPreview", component: RefactoringPreviewHost }),
     registerOverlay({ id: "project.newPopup", component: NewPopupHost }),
     registerProjectActions(),

@@ -10,3 +10,38 @@ export function splitLeadingCd(command: string): { command: string; dir: string 
   const dir = match[1]!.replace(/^(["'])(.*)\1$/, "$2").replace(/\/+$/, "");
   return { command: command.slice(match[0].length), dir };
 }
+
+// Only skip setup with literal arguments. Compound shell syntax can fall back to the generic status.
+const literalWord = /(?:"[^"$`\\]*"|'[^']*'|[\w./:\\@%+,~=-]+)/.source;
+const separator = /[ \t]*(?:&&|;|\r?\n)/.source;
+const cdPrefix = new RegExp(String.raw`^cd[ \t]+${literalWord}${separator}\s*`);
+const assignmentPrefix = new RegExp(String.raw`^[A-Za-z_][A-Za-z0-9_]*=(?:${literalWord})?(?:${separator}|[ \t]+)\s*`);
+const firstWord = new RegExp(String.raw`^(${literalWord})(?=[\s;&|]|$)`);
+const shellKeywords = new Set(
+  "if then else elif fi for while until do done case esac in function export unset source cd".split(" "),
+);
+
+export function commandProgram(command: string): string | null {
+  let rest = command.trimStart();
+  for (;;) {
+    const setup = cdPrefix.exec(rest) ?? assignmentPrefix.exec(rest);
+    if (!setup) break;
+    rest = rest.slice(setup[0].length);
+  }
+  const word = firstWord.exec(rest)?.[1]?.replace(/^(["'])(.*)\1$/, "$2");
+  if (!word || shellKeywords.has(word)) return null;
+  const program = word.split(/[\\/]/).at(-1);
+  return program && /^[\w][\w.+-]*$/.test(program) ? program : null;
+}
+
+const setupLine = new RegExp(String.raw`^(?:cd[ \t]+${literalWord}|[A-Za-z_]\w*=(?:${literalWord})?)[ \t]*\r?\n\s*`);
+
+/** Skip standalone setup lines before a script. The row ellipsizes to its available width. */
+export function commandPreview(command: string): string {
+  const script = command.trim();
+  let rest = script;
+  for (let setup = setupLine.exec(rest); setup; setup = setupLine.exec(rest)) {
+    rest = rest.slice(setup[0].length);
+  }
+  return rest || script;
+}

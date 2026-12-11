@@ -10,7 +10,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { useShallow } from "zustand/react/shallow";
 import styles from "./Session.module.css";
 import autoStyles from "./Automations.module.css";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import {
   defaultAutomationsBackend,
   formatShortTimestamp,

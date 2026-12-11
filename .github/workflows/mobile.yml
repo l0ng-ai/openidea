@@ -1,0 +1,238 @@
+name: Mobile
+
+# The phone app (mobile/), both platforms at the version of the desktop it comes from.
+# - A `mobile-v<x.y.z>` tag, on a commit whose workspace version is x.y.z: a signed
+#   Android APK attached to a draft release of the same name, and an iOS build uploaded
+#   to TestFlight as <x.y.z>.<build number>.
+# - A manual run builds and signs both and uploads nothing; the APK and the .ipa are
+#   kept as workflow artifacts.
+# - A pull request that touches the phone app builds both unsigned: forks get no secrets.
+#
+# Android installs one build over another only when its versionCode is higher, and Tauri
+# derives it from the version (major * 1000000 + minor * 1000 + patch), so each Android
+# release needs a newer version. TestFlight builds only need a higher build number.
+
+on:
+  push:
+    tags: ["mobile-v*"]
+  pull_request:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "crates/ide-pair/**"
+      - "vite.phone.config.ts"
+      - ".github/workflows/mobile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  NDK_VERSION: 28.2.13676358
+  # Signed builds on tags and manual runs; pull requests build unsigned.
+  SIGNED: ${{ github.event_name != 'pull_request' }}
+  RELEASE: ${{ startsWith(github.ref, 'refs/tags/mobile-v') }}
+
+jobs:
+  # The version is the one in the tagged commit, so the repository always says what was
+  # shipped; a tag that disagrees with it is a mistake, not an override.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "openidea-mobile") | .version')
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the mobile app's version must be <major>.<minor>.<patch>, got $VERSION"
+            exit 1
+          fi
+          if [ "$RELEASE" = true ] && [ "$GITHUB_REF_NAME" != "mobile-v$VERSION" ]; then
+            echo "::error::$GITHUB_REF_NAME is on a commit whose version is $VERSION"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: "17" }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { targets: aarch64-linux-android }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      # The runner has an SDK and some NDK; the NDK is pinned so a runner image update
+      # cannot change the toolchain under a release.
+      - name: Android NDK
+        run: |
+          set -euo pipefail
+          # `yes` dies of SIGPIPE once sdkmanager stops reading, which pipefail would
+          # take for a failure.
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Signing key
+        if: env.SIGNED == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::the ANDROID_KEYSTORE_* secrets are not set"
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          # Read by mobile/gen/android/app/build.gradle.kts; git ignores it.
+          {
+            echo "storeFile=$RUNNER_TEMP/release.jks"
+            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "keyPassword=$ANDROID_KEYSTORE_PASSWORD"
+          } > mobile/gen/android/keystore.properties
+
+      # arm64 only: every phone of the last several years, with one copy of the native
+      # library instead of four.
+      - name: Build
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          cd mobile
+          pnpm exec tauri android build --apk --target aarch64
+
+      - name: Check and name the APK
+        env:
+          # The release key's certificate. A build signed with any other key could not be
+          # installed over the ones people already have, so it is refused here.
+          CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          OUTPUTS=mobile/gen/android/app/build/outputs/apk/universal/release
+          mkdir dist
+          if [ "$SIGNED" != true ]; then
+            cp "$OUTPUTS"/app-universal-release-unsigned.apk "dist/openidea-$VERSION-android-arm64-unsigned.apk"
+            exit 0
+          fi
+          APK=$OUTPUTS/app-universal-release.apk
+          if [ -z "$CERT_SHA256" ]; then
+            echo "::error::the ANDROID_CERT_SHA256 repository variable is not set"
+            exit 1
+          fi
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          # Newer apksigners name the signer by its SDK range ("Signer (minSdkVersion=24, …)")
+          # rather than "Signer #1", so only the digest is matched. Every signer must be the
+          # release key.
+          CERTS=$("$APKSIGNER" verify --print-certs "$APK")
+          DIGESTS=$(grep -o 'certificate SHA-256 digest: [0-9a-f]*' <<<"$CERTS" | awk '{print $NF}' | sort -u)
+          if [ "$DIGESTS" != "$CERT_SHA256" ]; then
+            echo "$CERTS"
+            echo "::error::the APK is not signed with the release key alone"
+            exit 1
+          fi
+          cp "$APK" "dist/openidea-$VERSION-android-arm64.apk"
+          (cd dist && sha256sum *.apk > SHA256SUMS)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openidea-android-${{ env.VERSION }}
+          path: dist/*
+
+      # A draft, published by hand as the desktop's are. Never marked latest: the desktop
+      # updater reads /releases/latest and would take this for a desktop release.
+      - name: Draft release
+        if: env.RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          EXISTING=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName')
+          if grep -Fxq "$GITHUB_REF_NAME" <<<"$EXISTING"; then
+            echo "release $GITHUB_REF_NAME already exists; reusing it"
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft --latest=false --title "OpenIDEA Mobile $VERSION" \
+              --notes "OpenIDEA for phones, for OpenIDEA $VERSION on the desktop. Android (arm64): install the APK below. iPhone: TestFlight."
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  ios:
+    needs: version
+    # Xcode 26: App Store Connect takes only builds made with the iOS 26 SDK.
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { targets: aarch64-apple-ios }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ios
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      # An App Store Connect API key signs in for Xcode: it signs the build with a
+      # certificate Apple keeps, and uploads it.
+      - name: App Store Connect key
+        if: env.SIGNED == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ASC_KEY_P8" ]; then
+            echo "::error::the ASC_* secrets are not set"
+            exit 1
+          fi
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+
+      # The build number defaults to the time (mobile/scripts/testflight.sh), so it rises
+      # from any machine without a counter.
+      - name: Build
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          if [ "$RELEASE" = true ]; then
+            mobile/scripts/testflight.sh
+          elif [ "$SIGNED" = true ]; then
+            mobile/scripts/testflight.sh --no-upload
+          else
+            mobile/scripts/testflight.sh --unsigned
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.SIGNED == 'true' && env.RELEASE != 'true'
+        with:
+          name: openidea-ios-${{ needs.version.outputs.version }}
+          path: mobile/build/testflight/*.ipa

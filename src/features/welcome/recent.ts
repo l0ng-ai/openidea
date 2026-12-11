@@ -11,7 +11,7 @@ import {
   type RecentProjectGroup,
   type RemoteTarget,
 } from "@/platform/ipc";
-import { openProject, useProject } from "@/platform/project";
+import { closeProject, confirmLeaveProject, openProject, useProject } from "@/platform/project";
 import {
   connectRemote,
   forgetRemote,
@@ -24,7 +24,7 @@ import {
 } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 import { fuzzyMatch } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { openRemoteProject, type ProjectWindowOverride } from "@/workbench/projectWindow";
 
@@ -166,6 +166,30 @@ async function openRecentNow(
       body: "Run `pnpm tauri dev` to use the file system.",
     });
     return false;
+  }
+  if (import.meta.env.VITE_OPENIDEA_PHONE) {
+    const { directPhoneProject, forgetPhoneProject, lastPhoneProject, openPhoneProject } =
+      await import("@/phone/project");
+    const direct = directPhoneProject(project.path);
+    if (!direct && lastPhoneProject() === project.path) return true;
+    if (!(await confirmLeaveProject(false))) return false;
+    useRecent.setState({ opening: project.path });
+    try {
+      if (direct) {
+        await closeProject();
+        forgetPhoneProject();
+        return await direct();
+      }
+      const next = await openPhoneProject(project.path);
+      useProject.setState({ project: next, settings: next.settings, lightEdit: false });
+      return true;
+    } catch (e) {
+      maybeEditorService()?.cancelClose?.();
+      notifications().notify({ level: "error", title: tx`Cannot open ${project.name}`, body: failure(e).message });
+      return false;
+    } finally {
+      useRecent.setState({ opening: null });
+    }
   }
   const remote = await resolveRemoteLocation(project.path);
   if (remote) return openRemote(project, remote, override);

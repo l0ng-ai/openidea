@@ -172,7 +172,6 @@ pub struct AgentSettings {
     #[specta(type = BTreeMap<String, AgentMcpServer>)]
     pub mcp_servers: BTreeMap<String, AgentMcpServer>,
     /// Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mcp_registry_url: String,
     /// How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
     /// files on disk are never modified.
@@ -193,7 +192,7 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentAutomationSettings)]
     pub automations: AgentAutomationSettings,
-    /// Where swarm members may run and with which agents (`[agents.swarm]`). User settings only.
+    /// Where swarm members may run and with which agents (`[agents.swarm]`).
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentSwarmSettings)]
     pub swarm: AgentSwarmSettings,
@@ -253,8 +252,10 @@ pub struct AgentSwarmSettings {
     pub machines: BTreeMap<String, SwarmMachineSettings>,
     /// The model members of an agent start with, by agent id; unset follows the coordinator
     /// when it is the same agent, else the agent's own default.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub member_models: BTreeMap<String, String>,
+    /// The thinking effort members of an agent start with, by agent id; unset leaves the
+    /// agent's own default.
+    pub member_efforts: BTreeMap<String, String>,
 }
 
 /// This computer's key in [`AgentSwarmSettings::machines`].
@@ -274,11 +275,16 @@ pub struct SwarmMachineSettings {
     /// Agent ids that may not be members here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_agents: Vec<String>,
+    /// Existing Git checkout of this project on the machine; its Git object store is
+    /// borrowed via `objects/info/alternates` and its refs are excluded from push bundles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub remote_repo_path: Option<String>,
 }
 
 impl Default for SwarmMachineSettings {
     fn default() -> Self {
-        Self { enabled: true, parallel: SWARM_DEFAULT_PARALLEL, excluded_agents: Vec::new() }
+        Self { enabled: true, parallel: SWARM_DEFAULT_PARALLEL, excluded_agents: Vec::new(), remote_repo_path: None }
     }
 }
 
@@ -774,13 +780,31 @@ pub struct ToolDownloadSettings {
     pub vue_language_server_version: String,
 }
 
-/// Settings › Settings Sync: the Git repository the IDE settings sync through, and what syncs.
+/// The store Settings Sync keeps the settings repository in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsSyncBackend {
+    #[default]
+    Git,
+    Webdav,
+}
+
+/// Settings › Settings Sync: where the IDE settings sync through, and what syncs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SettingsSyncSettings {
+    /// Which store holds the settings repository.
+    pub backend: SettingsSyncBackend,
     /// Clone URL (a secret GitHub Gist's works too, though anyone with its link can read it);
     /// empty = sync off.
     pub repository: String,
+    /// WebDAV collection URL (Jianguoyun, Nextcloud, Alist…); empty = sync off.
+    pub webdav_url: String,
+    /// WebDAV user; the password lives in the OS credential store, never here.
+    pub webdav_username: String,
+    /// Filled from the credential store for the Settings dialog; a settings write takes it
+    /// out and saves it there, so it never reaches the settings file.
+    pub webdav_password: String,
     /// Sync on startup and after the settings change, besides Sync Now.
     pub auto: bool,
     pub appearance: bool,
@@ -801,7 +825,11 @@ pub struct SettingsSyncSettings {
 impl Default for SettingsSyncSettings {
     fn default() -> Self {
         Self {
+            backend: SettingsSyncBackend::Git,
             repository: String::new(),
+            webdav_url: String::new(),
+            webdav_username: String::new(),
+            webdav_password: String::new(),
             auto: true,
             appearance: true,
             editor: true,
@@ -1350,6 +1378,10 @@ pub struct AppearanceSettings {
     /// View › Appearance › Toolbar; hidden leaves IDEA's compact window header.
     pub show_main_toolbar: bool,
     pub show_status_bar: bool,
+    /// The tab bar switching between open project windows; off hides it in every window.
+    pub show_project_tabs: bool,
+    /// The project window switcher in the left sidebar; opt-in, so it starts off.
+    pub show_project_window_rail: bool,
     /// View › Appearance › Navigation Bar: the file path breadcrumbs, shown in
     /// the status bar by default, above the editor, or not at all.
     pub navigation_bar: NavigationBarPosition,
@@ -1490,6 +1522,8 @@ impl Default for AppearanceSettings {
             toggle_tool_windows_on_shortcut: false,
             show_main_toolbar: true,
             show_status_bar: true,
+            show_project_tabs: true,
+            show_project_window_rail: false,
             navigation_bar: NavigationBarPosition::StatusBar,
             status_bar_widgets: BTreeMap::new(),
             main_toolbar: None,
@@ -2456,7 +2490,7 @@ pub struct ModuleStructureSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FacetConfig {
-    /// `"web"` | `"spring"` | `"jpa"`.
+    /// `"groovy"` | `"hibernate"` | `"jpa"` | `"javaee"` | `"kotlin"` | `"spring"` | `"web"`.
     pub kind: String,
     /// Module relative path (`"."` for root module).
     pub module: String,
@@ -2464,6 +2498,9 @@ pub struct FacetConfig {
     pub descriptor: String,
     /// Web resource root directory for Web facets (e.g. `src/main/webapp`).
     pub web_root: String,
+    /// Servlet version used when creating a missing web.xml; empty for older settings.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub descriptor_version: String,
 }
 
 impl FacetConfig {
@@ -2596,6 +2633,23 @@ mod tests {
         );
         let s: Settings = serde_json::from_str(r#"{"languages":{"swift":{"xcode":"/X.app"}}}"#).unwrap();
         assert_eq!(s.languages.swift.xcode, "/X.app");
+    }
+
+    #[test]
+    fn settings_sync_defaults_to_git_and_reads_webdav_fields() {
+        let old: Settings = serde_json::from_str(r#"{"settingsSync":{"repository":"https://x.git"}}"#).unwrap();
+        assert_eq!(old.settings_sync.backend, SettingsSyncBackend::Git);
+        assert_eq!(old.settings_sync.webdav_url, "");
+        let webdav: Settings = serde_json::from_str(
+            r#"{"settingsSync":{"backend":"webdav","webdavUrl":"https://dav.example.com/settings","webdavUsername":"user@example.com"}}"#,
+        )
+        .unwrap();
+        assert_eq!(webdav.settings_sync.backend, SettingsSyncBackend::Webdav);
+        assert_eq!(webdav.settings_sync.webdav_url, "https://dav.example.com/settings");
+        assert_eq!(webdav.settings_sync.webdav_username, "user@example.com");
+        assert_eq!(serde_json::to_value(SettingsSyncBackend::Webdav).unwrap(), "webdav");
+        let password: Settings = serde_json::from_str(r#"{"settingsSync":{"webdavPassword":"s3cret"}}"#).unwrap();
+        assert_eq!(password.settings_sync.webdav_password, "s3cret");
     }
 
     #[test]
@@ -2849,6 +2903,27 @@ mod tests {
     }
 
     #[test]
+    fn project_window_switchers_round_trip_with_expected_defaults() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
+        assert!(old.appearance.show_project_tabs);
+        assert!(!old.appearance.show_project_window_rail);
+        let defaults = Settings::default().appearance;
+        assert!(defaults.show_project_tabs);
+        assert!(!defaults.show_project_window_rail);
+        for enabled in [false, true] {
+            let mut settings = Settings::default();
+            settings.appearance.show_project_tabs = enabled;
+            settings.appearance.show_project_window_rail = enabled;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["appearance"]["showProjectTabs"], enabled);
+            assert_eq!(json["appearance"]["showProjectWindowRail"], enabled);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.appearance.show_project_tabs, enabled);
+            assert_eq!(restored.appearance.show_project_window_rail, enabled);
+        }
+    }
+
+    #[test]
     fn toggle_tool_windows_on_shortcut_defaults_off_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"appearance":{"showToolWindowNames":true}}"#).unwrap();
         assert!(!old.appearance.toggle_tool_windows_on_shortcut);
@@ -3034,6 +3109,7 @@ mod tests {
             kind: "web".into(),
             module: "backend".into(),
             descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
+            descriptor_version: String::new(),
             web_root: "src/main/webapp".into(),
         });
         settings.project_structure.artifacts.push(ArtifactConfig {
@@ -3054,12 +3130,27 @@ mod tests {
     }
 
     #[test]
+    fn web_descriptor_versions_round_trip_and_old_facets_do_not_generate_descriptors() {
+        let old: FacetConfig =
+            serde_json::from_str(r#"{"kind":"web","module":".","descriptor":"web/WEB-INF/web.xml"}"#).unwrap();
+        assert!(old.descriptor_version.is_empty());
+        assert!(serde_json::to_value(&old).unwrap().get("descriptorVersion").is_none());
+        for version in ["2.4", "2.5", "3.0", "3.1", "4.0", "5.0", "6.0", "6.1"] {
+            let facet = FacetConfig { descriptor_version: version.into(), ..old.clone() };
+            let value = serde_json::to_value(&facet).unwrap();
+            assert_eq!(value["descriptorVersion"], version);
+            assert_eq!(serde_json::from_value::<FacetConfig>(value).unwrap(), facet);
+        }
+    }
+
+    #[test]
     fn a_web_facet_serves_its_web_root_or_the_folder_of_its_descriptor() {
         let mut facet = FacetConfig {
             kind: "web".into(),
             module: ".".into(),
             descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
             web_root: String::new(),
+            descriptor_version: String::new(),
         };
         assert_eq!(facet.web_dir(), "src/main/webapp");
         facet.web_root = " WebRoot ".into();

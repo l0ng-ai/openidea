@@ -13,6 +13,62 @@ pub fn merge_candidates(windows: &[String], caller: &str, is_project: impl Fn(&s
     windows.iter().filter(|label| is_project(label)).cloned().collect()
 }
 
+/// Chooses the existing project window a new (or ungrouped) project window should join as a tab
+/// when `general.openProjectIn == "tab"`: prefers `preferred`, else the first eligible
+/// project window in `windows`, skipping `exclude` (when joining an already-existing window).
+pub fn merge_anchor(
+    windows: &[String],
+    preferred: Option<&str>,
+    exclude: Option<&str>,
+    is_project: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let eligible = |label: &str| exclude != Some(label) && is_project(label);
+    if let Some(label) = preferred.filter(|label| eligible(label)) {
+        return Some(label.to_owned());
+    }
+    windows.iter().find(|label| eligible(label)).cloned()
+}
+
+/// Restored groups to create from reopened window labels (`(members, selected)` per saved entry).
+/// When `merge_all` is true (`general.openProjectIn == "tab"`), every restored project window
+/// (and `caller`, when it opened a project outside the saved session) is combined into one group.
+pub fn plan_restore(restored: &[(Vec<String>, Option<String>)], caller: &str, merge_all: bool) -> Vec<WindowGroup> {
+    if !merge_all {
+        return restored
+            .iter()
+            .filter(|(labels, _)| labels.len() > 1)
+            .map(|(labels, selected)| {
+                let selected =
+                    selected.as_ref().filter(|s| labels.contains(s)).cloned().unwrap_or_else(|| labels[0].clone());
+                WindowGroup { members: labels.clone(), selected }
+            })
+            .collect();
+    }
+    let mut members = Vec::new();
+    let mut selected = None;
+    for (labels, group_selected) in restored {
+        if selected.is_none() && labels.iter().any(|l| l == caller) {
+            selected = group_selected.as_ref().filter(|s| labels.contains(s)).cloned();
+        }
+        for label in labels {
+            if !members.contains(label) {
+                members.push(label.clone());
+            }
+        }
+    }
+    if !members.is_empty() && !members.iter().any(|l| l == caller) {
+        members.insert(0, caller.to_owned());
+        selected = Some(caller.to_owned());
+    }
+    if members.len() < 2 {
+        return Vec::new();
+    }
+    let selected = selected
+        .filter(|s| members.contains(s))
+        .unwrap_or_else(|| if members.iter().any(|l| l == caller) { caller.to_owned() } else { members[0].clone() });
+    vec![WindowGroup { members, selected }]
+}
+
 /// Platform adapters supply the system's tab preference and active project state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabbingPreference {
@@ -50,6 +106,10 @@ pub struct WindowGroups {
 impl WindowGroups {
     pub fn group(&self, member: &str) -> Option<&WindowGroup> {
         self.groups.iter().find(|g| g.members.iter().any(|m| m == member))
+    }
+
+    pub fn in_same_group(&self, a: &str, b: &str) -> bool {
+        self.group(a).is_some_and(|g| g.members.iter().any(|m| m == b))
     }
 
     pub fn groups(&self) -> &[WindowGroup] {
@@ -318,5 +378,71 @@ mod tests {
         );
         assert!(merge_candidates(&windows, "welcome", is_project).is_empty());
         assert!(merge_candidates(&windows, "light", is_project).is_empty());
+    }
+
+    #[test]
+    fn merge_anchor_prefers_active_project_and_falls_back_to_any_other_project() {
+        let windows = members(&["welcome", "main", "project-1", "light"]);
+        let is_project = |label: &str| matches!(label, "main" | "project-1");
+
+        assert_eq!(merge_anchor(&windows, Some("project-1"), None, is_project), Some("project-1".into()));
+        assert_eq!(merge_anchor(&windows, Some("welcome"), None, is_project), Some("main".into()));
+        assert_eq!(merge_anchor(&windows, Some("main"), Some("main"), is_project), Some("project-1".into()));
+        assert_eq!(merge_anchor(&windows, Some("main"), Some("project-1"), is_project), Some("main".into()));
+        assert_eq!(merge_anchor(&members(&["main"]), Some("main"), Some("main"), |l| l == "main"), None);
+        assert_eq!(merge_anchor(&members(&["welcome", "light"]), Some("welcome"), None, |_| false), None);
+    }
+
+    #[test]
+    fn in_same_group_tracks_membership() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "b"]), "a").unwrap();
+        assert!(groups.in_same_group("a", "b"));
+        assert!(!groups.in_same_group("a", "c"));
+        assert!(!groups.in_same_group("c", "d"));
+    }
+
+    #[test]
+    fn plan_restore_preserves_saved_windows_or_merges_all_when_open_in_tab() {
+        // Cold start with three saved standalone windows (`main` + two others).
+        let standalone = vec![
+            (members(&["main"]), Some("main".into())),
+            (members(&["project-1"]), Some("project-1".into())),
+            (members(&["project-2"]), Some("project-2".into())),
+        ];
+        assert!(plan_restore(&standalone, "main", false).is_empty());
+        assert_eq!(
+            plan_restore(&standalone, "main", true),
+            vec![WindowGroup { members: members(&["main", "project-1", "project-2"]), selected: "main".into() }]
+        );
+
+        // Cold start with two saved groups plus a standalone window keeps `main`'s saved selection.
+        let mixed = vec![
+            (members(&["main", "project-1"]), Some("project-1".into())),
+            (members(&["project-2", "project-3"]), Some("project-3".into())),
+            (members(&["project-4"]), Some("project-4".into())),
+        ];
+        assert_eq!(
+            plan_restore(&mixed, "main", false),
+            vec![
+                WindowGroup { members: members(&["main", "project-1"]), selected: "project-1".into() },
+                WindowGroup { members: members(&["project-2", "project-3"]), selected: "project-3".into() },
+            ]
+        );
+        assert_eq!(
+            plan_restore(&mixed, "main", true),
+            vec![WindowGroup {
+                members: members(&["main", "project-1", "project-2", "project-3", "project-4"]),
+                selected: "project-1".into(),
+            }]
+        );
+
+        // Cold start where `main` opened a project outside the saved session includes and selects `main`.
+        let outside = vec![(members(&["project-1"]), Some("project-1".into()))];
+        assert!(plan_restore(&outside, "main", false).is_empty());
+        assert_eq!(
+            plan_restore(&outside, "main", true),
+            vec![WindowGroup { members: members(&["main", "project-1"]), selected: "main".into() }]
+        );
     }
 }

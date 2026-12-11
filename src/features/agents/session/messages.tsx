@@ -16,7 +16,7 @@ import { ImageStrip } from "../ImageStrip";
 import { ReferencedText } from "../ReferenceChip";
 import styles from "../Session.module.css";
 import { SubmitButton } from "../SubmitButton";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { canSend, messageTokens, parseMention, resolveTyped, toPrompt, type FileRef } from "../composerModel";
 import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";

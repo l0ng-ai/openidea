@@ -23,7 +23,10 @@ fn changes_view_diff_annotate_and_log() {
 
     let a = write(&wc, "a.txt", "one\ntwo\nthree\n");
     let b = write(&wc, "sub/b.txt", "b\n");
-    assert_eq!(kinds(&wc), [("a.txt".to_owned(), ChangeKind::Untracked), ("sub".to_owned(), ChangeKind::Untracked)]);
+    assert_eq!(
+        kinds(&wc),
+        [("a.txt".to_owned(), ChangeKind::Untracked), ("sub/b.txt".to_owned(), ChangeKind::Untracked)]
+    );
     wc.files_added(&[a.clone(), wc.root().join("sub")]).unwrap();
     assert_eq!(kinds(&wc), [("a.txt".to_owned(), ChangeKind::Added), ("sub/b.txt".to_owned(), ChangeKind::Added)]);
     assert!(wc.line_hunks(&a, "one\n", false, utf8()).unwrap().is_empty(), "a new file has no base");

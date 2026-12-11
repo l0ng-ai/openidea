@@ -376,6 +376,18 @@ pub enum PluginEvent {
     /// it starts the program with `plugin_log_tab_spawn`.
     #[serde(rename_all = "camelCase")]
     OpenLogTab { plugin_id: String, key: String, title: String, log: ide_plugin::ServiceLog },
+    /// Open or focus a plugin web editor tab (`views.open-web-tab`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    OpenWebTab { plugin_id: String, tab: ide_plugin::WebTab },
+    /// Update an open plugin web editor tab (`views.update-web-tab`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    UpdateWebTab { plugin_id: String, tab_id: String, key: String, patch: ide_plugin::WebTabPatch },
+    /// Close an open plugin web editor tab (`views.close-web-tab`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    CloseWebTab { plugin_id: String, tab_id: String, key: String },
+    /// Deliver a message to a specific plugin web editor tab (`views.post-tab-message`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    WebTabMessage { plugin_id: String, tab_id: String, key: String, message: String },
     /// Plugin languages, or the servers they may start, changed: re-fetch
     /// `languages` (the host re-detects open documents: [`crate::Host::plugin_languages_changed`]).
     LanguagesChanged,
@@ -395,8 +407,8 @@ pub enum PluginEvent {
     /// The call that asked gave up (cancelled, or its plugin stopped): close the prompt.
     #[serde(rename_all = "camelCase")]
     PromptClosed { prompt_id: String },
-    /// A command of this window's prompting plugin was run from another window and refused
-    /// while the plugin waits for the answer here: bring this window to the front.
+    /// Bring the invoking window to the front (either because another window's command hit a
+    /// waiting prompt here, or because an OAuth browser loopback callback arrived for this window).
     #[serde(rename_all = "camelCase")]
     PromptWaiting { plugin_id: String },
     /// Bring the tool window of the plugin's view `view` to the front.
@@ -643,4 +655,9 @@ pub enum WindowRequest {
     /// Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
     #[serde(rename_all = "camelCase")]
     OpenEditConfigurations { config_id: Option<String> },
+    /// Trigger native Maven reload in the invoking window (API 1.23).
+    MavenReload,
+    /// Run, debug, or save a Maven goal configuration in the invoking window (API 1.23).
+    #[serde(rename_all = "camelCase")]
+    MavenRun { pom: String, goals: Vec<String>, debug: bool, name: Option<String>, save_configuration: bool },
 }

@@ -7,7 +7,7 @@ import clsx from "clsx";
 import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
@@ -240,12 +240,11 @@ export const ToolEntry = memo(function ToolEntry({
   const took = toolDuration(entry);
   const run = entry.kind === "execute" ? toolRun(entry) : null;
   // Commands lose the `cd <dir> &&` agents start them with; another folder shows as a tag.
-  // The structured command, when the agent sent one, names what ran better than a generic title ("Run command").
-  const commandText = entry.kind === "execute" ? entry.command?.trim() || run?.command || null : null;
-  const fullTitle = commandText ?? (entry.title || entry.kind);
+  const commandText = entry.command?.trim() || run?.command || null;
+  const fullTitle = (entry.kind === "execute" && commandText) || entry.title || entry.kind;
   const { title, dir } =
     entry.kind === "execute"
-      ? commandTitle(task, fullTitle)
+      ? commandTitle(task, commandText, fullTitle)
       : { title: shortTitle(task, entry.title || entry.kind), dir: null };
   const isExecuteCard = entry.kind === "execute";
   const isEditCard = entry.diffs.length > 0;
@@ -383,14 +382,17 @@ export const ToolEntry = memo(function ToolEntry({
     const termHead = (
       <>
         <Icon name="terminal" size={14} className={styles.toolKindIcon} />
-        {dir && (
+        {dir && !entry.description && (
           <span className={styles.toolDir} title={dir}>
             <Icon name="folder" size={11} className={styles.toolDirIcon} />
             {basename(dir)}
           </span>
         )}
-        <span className={clsx(styles.toolTitle, styles.toolCardCommand)} title={fullTitle}>
-          {title}
+        <span
+          className={clsx(styles.toolTitle, !entry.description && styles.toolCardCommand)}
+          title={entry.description || fullTitle}
+        >
+          {entry.description || title}
         </span>
         {run?.exitCode != null && run.exitCode !== 0 && (
           <span className={styles.exitCode} title={tx("Exit code")}>
@@ -401,23 +403,31 @@ export const ToolEntry = memo(function ToolEntry({
           {took != null && took >= 1000 && <span className={styles.muted}>{formatDuration(took)}</span>}
           {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
           {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
-          <span className={styles.toolCardAction}>
-            <IconButton
-              size="small"
-              icon="copy"
-              title="Copy Command"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                void copyText(fullTitle);
-              }}
-            />
-          </span>
+          {(!entry.description || commandText) && (
+            <span className={styles.toolCardAction}>
+              <IconButton
+                size="small"
+                icon="copy"
+                title="Copy Command"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void copyText(fullTitle);
+                }}
+              />
+            </span>
+          )}
         </span>
       </>
     );
-    const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
-    if (!entry.output) {
+    const cardClass = clsx(
+      styles.process,
+      styles.toolEntry,
+      styles.toolCard,
+      styles.commandCard,
+      isFailed && styles.toolCardFailed,
+    );
+    if (!commandText && !entry.output) {
       return (
         <div className={cardClass}>
           <div className={styles.toolCardHeader}>{termHead}</div>
@@ -428,7 +438,8 @@ export const ToolEntry = memo(function ToolEntry({
       <div className={cardClass}>
         <Fold
           className={styles.toolDetails}
-          open={live || expandToolOutput}
+          id={`command:${entry.id}`}
+          open={expandToolOutput}
           // A `!` command the user ran from the composer: its output is what they asked for.
           defaultOpen={entry.id.startsWith("shell-")}
           summary={
@@ -444,9 +455,9 @@ export const ToolEntry = memo(function ToolEntry({
                 <span className={styles.prompt}>$</span> {commandText}
               </pre>
             )}
-            {(run?.output || entry.output) && (
+            {run?.output && (
               <pre className={styles.terminalOutput}>
-                <ToolOutput text={run?.output || entry.output} />
+                <ToolOutput text={run.output} />
               </pre>
             )}
           </div>

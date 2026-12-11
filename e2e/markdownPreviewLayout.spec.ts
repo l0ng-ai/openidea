@@ -456,6 +456,33 @@ test("copies fenced Markdown code with hover or keyboard in both preview layouts
   await expect(copies).toHaveCount(4);
 });
 
+test("keeps the preview block width while switching layouts", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const width = () =>
+    preview.evaluate((el) => Number.parseFloat((el as HTMLElement).style.getPropertyValue("--markdown-block-width")));
+  await expect.poll(width).toBeGreaterThan(0);
+  const splitWidth = await width();
+  const widthChanges = await preview.evaluateHandle((el) => {
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((changes) => records.push(...changes));
+    observer.observe(el, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    return { observer, records };
+  });
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect.poll(width).toBeGreaterThan(splitWidth);
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect.poll(width).toBeCloseTo(splitWidth, 0);
+
+  const lostWidth = await widthChanges.evaluate(({ observer, records }) => {
+    const changes = [...records, ...observer.takeRecords()];
+    observer.disconnect();
+    return changes.some((record) => !record.oldValue?.includes("--markdown-block-width:"));
+  });
+  expect(lostWidth).toBe(false);
+});
+
 test("Markdown settings can stack the preview and remember each direction's split", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 980, height: 760 });
   await page.evaluate(() =>

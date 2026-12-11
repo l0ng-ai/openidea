@@ -166,7 +166,7 @@ async fn docker_targets_run_through_the_docker_cli() {
         args.iter().any(|a| a.starts_with("127.0.0.1:")) && args.contains(&"/opt/openidea/debug/openidea_debug.py")
     );
 
-    debug.debug_adapter = Some("delve".into());
+    debug.debug_adapter = Some("codelldb".into());
     let err = ops::run::run_start(&host, "main", debug, ops::Channel::new(|_| {}), None).await.unwrap_err();
     assert!(err.message.contains("only Python"), "{}", err.message);
 

@@ -629,7 +629,8 @@ async fn start_inner(
     // A single Java source file runs on the project's JDK: JDK 6/8 compile it with javac
     // first (their launchers have no JEP 330 source mode), and its Eclipse module's class
     // path is honoured. The rewritten command starts below like any other.
-    java_file::prepare(&project.root, root, &settings, &mut config, &on_output, cancel).await?;
+    java_file::prepare(project.documents.clone(), &project.root, root, &settings, &mut config, &on_output, cancel)
+        .await?;
     add_java_agents(&mut config, &on_output, Some(&run_dir));
     if config.command == ide_sdk::godot::COMMAND {
         return Err(IdeError::unavailable(ide_sdk::godot::NOT_FOUND));

@@ -22,7 +22,7 @@ import { useLabelMatch, useSetting } from "../components/context";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
 import { ReadAloudVoice } from "./ReadAloudVoice";
-import type { PageSpec } from "./spec";
+import type { OptionSpec, PageSpec } from "./spec";
 import { BoundToggle, Grid, PageLink, TableEditor } from "./workflowControls";
 import styles from "./Workflow.module.css";
 import terminalStyles from "./TerminalSettings.module.css";
@@ -826,6 +826,17 @@ function ExternalToolsEditor() {
   );
 }
 
+const dictationOptions: OptionSpec[] = import.meta.env.VITE_OPENIDEA_PHONE
+  ? []
+  : [
+      {
+        kind: "toggle",
+        key: "agents.dictationButton",
+        label: "Show the dictation button in the prompt",
+        hint: "Starts the system's dictation on macOS and Windows. Its language and shortcut are set in the system's keyboard settings.",
+      },
+    ];
+
 export const TOOLS_PAGES: PageSpec[] = [
   {
     id: "tools.database",
@@ -990,8 +1001,7 @@ export const TOOLS_PAGES: PageSpec[] = [
       "width",
       "font",
       "voice",
-      "dictation",
-      "microphone",
+      ...(import.meta.env.VITE_OPENIDEA_PHONE ? [] : ["dictation", "microphone"]),
       "read aloud",
       "speech",
       "text to speech",
@@ -1038,12 +1048,7 @@ export const TOOLS_PAGES: PageSpec[] = [
       {
         title: "Voice",
         options: [
-          {
-            kind: "toggle",
-            key: "agents.dictationButton",
-            label: "Show the dictation button in the prompt",
-            hint: "Starts the system's dictation on macOS and Windows. Its language and shortcut are set in the system's keyboard settings.",
-          },
+          ...dictationOptions,
           {
             kind: "custom",
             label: "Read Aloud voice",

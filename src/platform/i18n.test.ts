@@ -332,6 +332,7 @@ describe("catalogs", () => {
     "Subversion",
     "svn:ignore",
     "Flutter DevTools",
+    "openidea-pair:…",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -350,6 +351,8 @@ describe("catalogs", () => {
     // The OpenPGP signing format, in Configure GPG Signature.
     "OpenPGP",
     "URL",
+    // The sync protocol's name, kept as written in every locale.
+    "WebDAV",
     // The character set's name, as the Memory View's text column header.
     "ASCII",
     "ID:",
@@ -374,6 +377,8 @@ describe("catalogs", () => {
     "Go",
     "Rust",
     "Kotlin",
+    "Groovy",
+    "Hibernate",
     "Swift",
     "Claude Code",
     "GitHub Copilot",

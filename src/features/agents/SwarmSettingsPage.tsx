@@ -3,14 +3,17 @@
  * once, which agents may be members there, and the model each agent's members start with. What a
  * swarm does (how many members, who reviews) is up to its coordinator.
  */
-import { useEffect, useState } from "react";
-import type { AgentProvider, SwarmMachineInfo, SwarmMachineSettings } from "@/bindings";
-import { FormGroup, NumberInput, Row, Section, Select } from "@/features/settings/components/Form";
+import { useEffect, useId, useState } from "react";
+import type { AgentConfigOption, AgentProvider, SwarmMachineInfo, SwarmMachineSettings } from "@/bindings";
+import { FormGroup, NumberInput, Row, Section } from "@/features/settings/components/Form";
+import { SshFolderDialog } from "@/features/settings/components/SshFolderDialog";
 import { useSetting } from "@/features/settings/components/context";
+import { useModelCatalog } from "@/features/settings/pages/vcs";
 import { PageLink } from "@/features/settings/pages/workflowControls";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { Button, Checkbox, T, type SelectOption } from "@/ui";
+import { Button, Checkbox, Input, T } from "@/ui";
+import { ConfigPickers } from "./ConfigPickers";
 import { swarmMachineAgents, swarmMachines } from "./swarm";
 import page from "./SettingsPage.module.css";
 import styles from "./SwarmSettings.module.css";
@@ -25,11 +28,13 @@ const machineSettings = (all: Machines, id: string) => ({
   enabled: all[id]?.enabled ?? id === LOCAL,
   parallel: all[id]?.parallel ?? DEFAULT_PARALLEL,
   excludedAgents: all[id]?.excludedAgents ?? [],
+  remoteRepoPath: all[id]?.remoteRepoPath ?? "",
 });
 
 export function SwarmSettingsPage() {
   const [machines, setMachines] = useSetting<Machines>("agents.swarm.machines");
   const [models, setModels] = useSetting<Record<string, string>>("agents.swarm.memberModels");
+  const [efforts, setEfforts] = useSetting<Record<string, string>>("agents.swarm.memberEfforts");
   const [list, setList] = useState<SwarmMachineInfo[] | null>(null);
   const [providers, setProviders] = useState<AgentProvider[]>([]);
   useEffect(() => {
@@ -44,8 +49,15 @@ export function SwarmSettingsPage() {
     };
   }, []);
   const all = machines ?? {};
-  const update = (id: string, patch: Partial<SwarmMachineSettings>) =>
-    setMachines({ ...all, [id]: { ...machineSettings(all, id), ...patch } });
+  const update = (id: string, patch: Partial<SwarmMachineSettings>) => {
+    const next = { ...machineSettings(all, id), ...patch };
+    const { remoteRepoPath, ...rest } = next;
+    const entry: SwarmMachineSettings = {
+      ...rest,
+      ...(remoteRepoPath ? { remoteRepoPath } : {}),
+    };
+    setMachines({ ...all, [id]: entry });
+  };
   const installed = providers.filter((p) => p.installed);
   return (
     <div className={page.page} data-testid="swarm-settings-page">
@@ -78,17 +90,19 @@ export function SwarmSettingsPage() {
             <T>. A member there works in a copy of its branch; its commits come back here.</T>
           </p>
         </Section>
-        <Section title="Member Models">
+        <Section title="Member Models" stackFields>
           {installed.map((p) => (
             <MemberModel
               key={p.id}
               provider={p}
-              value={models?.[p.id] ?? ""}
-              onChange={(value) => {
-                const next = { ...models };
+              model={models?.[p.id] ?? ""}
+              effort={efforts?.[p.id] ?? ""}
+              onChange={(kind, value) => {
+                const [current, set] = kind === "model" ? [models, setModels] : [efforts, setEfforts];
+                const next = { ...current };
                 if (value) next[p.id] = value;
                 else delete next[p.id];
-                setModels(next);
+                set(next);
               }}
             />
           ))}
@@ -99,7 +113,14 @@ export function SwarmSettingsPage() {
 }
 
 function localFallback(): SwarmMachineInfo {
-  return { id: LOCAL, label: "This Computer", handle: "this-computer", enabled: true, parallel: 4, working: 0 };
+  return {
+    id: LOCAL,
+    label: "This Computer",
+    handle: "this-computer",
+    enabled: true,
+    parallel: 4,
+    working: 0,
+  };
 }
 
 function MachineRow({
@@ -114,6 +135,9 @@ function MachineRow({
   onChange: (patch: Partial<SwarmMachineSettings>) => void;
 }) {
   const tx = useTx();
+  const parallelId = useId();
+  const repoPathId = useId();
+  const [browsing, setBrowsing] = useState(false);
   const local = machine.id === LOCAL;
   // Agents found on another machine, once checked over SSH.
   const [checked, setChecked] = useState<string[] | null>(null);
@@ -154,9 +178,10 @@ function MachineRow({
         )}
       </div>
       {settings.enabled && (
-        <div className={styles.machineBody}>
-          <Row label="Members at once">
+        <FormGroup className={styles.machineBody} stackFields>
+          <Row label="Members at once" htmlFor={parallelId}>
             <NumberInput
+              id={parallelId}
               value={settings.parallel}
               min={1}
               max={32}
@@ -164,64 +189,134 @@ function MachineRow({
               onChange={(parallel) => onChange({ parallel })}
             />
           </Row>
-          <div className={styles.agents}>
-            <span className={styles.agentsLabel}>
-              <T>Agents</T>
-            </span>
-            {found === null && !checking && (
-              <Button size="small" onClick={check}>
-                <T>Check Agents</T>
-              </Button>
-            )}
-            {checking && (
-              <span className={styles.status}>
-                <T>Checking…</T>
-              </span>
-            )}
-            {found !== null && agents.length === 0 && (
-              <span className={styles.status}>
-                <T>No agent found</T>
-              </span>
-            )}
-            {agents.map((p) => (
-              <Checkbox
-                key={p.id}
-                checked={!settings.excludedAgents.includes(p.id)}
-                onChange={(allowed) => toggleAgent(p.id, allowed)}
-                label={<span className={styles.agentName}>{p.name}</span>}
-              />
-            ))}
-            {!local && found !== null && !checking && (
-              <Button size="small" variant="ghost" onClick={check}>
-                <T>Check Again</T>
-              </Button>
-            )}
-          </div>
-          {error && <p className={styles.error}>{error}</p>}
-        </div>
+          {!local && (
+            <Row
+              label="Remote repository path"
+              htmlFor={repoPathId}
+              hint="Optional path to an existing Git clone on this machine. Reuses its Git history so only new commits are transferred."
+            >
+              <div className={styles.repoPicker}>
+                <Input
+                  id={repoPathId}
+                  className={styles.field}
+                  value={settings.remoteRepoPath}
+                  placeholder="/path/to/repo"
+                  spellCheck={false}
+                  onChange={(e) => onChange({ remoteRepoPath: e.target.value || undefined })}
+                />
+                <Button size="small" onClick={() => setBrowsing(true)}>
+                  Browse…
+                </Button>
+              </div>
+              {browsing && (
+                <SshFolderDialog
+                  title="Choose Remote Folder"
+                  sshConfig={machine.id}
+                  initial={settings.remoteRepoPath.trim()}
+                  onChoose={(path) => {
+                    onChange({ remoteRepoPath: path });
+                    setBrowsing(false);
+                  }}
+                  onClose={() => setBrowsing(false)}
+                />
+              )}
+            </Row>
+          )}
+          <Row label="Agents">
+            <div className={styles.agents}>
+              {found === null && !checking && (
+                <Button size="small" onClick={check}>
+                  <T>Check Agents</T>
+                </Button>
+              )}
+              {checking && (
+                <span className={styles.status}>
+                  <T>Checking…</T>
+                </span>
+              )}
+              {found !== null && agents.length === 0 && (
+                <span className={styles.status}>
+                  <T>No agent found</T>
+                </span>
+              )}
+              {agents.map((p) => (
+                <Checkbox
+                  key={p.id}
+                  checked={!settings.excludedAgents.includes(p.id)}
+                  onChange={(allowed) => toggleAgent(p.id, allowed)}
+                  label={<span className={styles.agentName}>{p.name}</span>}
+                />
+              ))}
+              {!local && found !== null && !checking && (
+                <Button size="small" variant="ghost" onClick={check}>
+                  <T>Check Again</T>
+                </Button>
+              )}
+            </div>
+            {error && <p className={styles.error}>{error}</p>}
+          </Row>
+        </FormGroup>
       )}
     </li>
   );
 }
 
+/** The model and its effort in one control, as in the composer. */
 function MemberModel({
   provider,
-  value,
+  model,
+  effort,
   onChange,
 }: {
   provider: AgentProvider;
-  value: string;
-  onChange: (value: string) => void;
+  model: string;
+  effort: string;
+  onChange: (kind: "model" | "effort", value: string) => void;
 }) {
-  const models = provider.config.find((o) => o.category === "model");
-  const options: SelectOption<string>[] = [
-    { value: "", label: "Coordinator's or Agent's Default" },
-    ...(models?.values ?? []).map((v) => ({ value: v.value, label: v.name, verbatim: true })),
-  ];
-  if (value && !options.some((o) => o.value === value)) options.push({ value, label: value, verbatim: true });
+  const tx = useTx();
+  const catalog = useModelCatalog(provider);
+  const modelOption = catalog?.config.find((o) => o.category === "model");
+  const shown = model || modelOption?.current || "";
+  const isEffort = (o: AgentConfigOption) => o.category === "thought_level" && o.values.length > 0;
+  // Efforts are known per model, and only for models the agent has reported: fall back to the
+  // current model's, then to any model's.
+  const levels = catalog?.thoughtLevels ?? {};
+  const effortOption =
+    (shown ? levels[shown]?.find(isEffort) : undefined) ??
+    catalog?.config.find(isEffort) ??
+    Object.values(levels).flat().find(isEffort);
+  // Each list offers a Default entry, the agent's own or ours, that clears the choice; a saved
+  // model the agent no longer lists stays visible under its value.
+  const isDefault = (value: string) => value.toLowerCase() === "default";
+  const pickable = (o: AgentConfigOption, value: string): AgentConfigOption => {
+    const listed =
+      !value || o.values.some((v) => v.value === value)
+        ? o.values
+        : [...o.values, { value, name: value, description: null }];
+    const agentDefault = listed.find((v) => isDefault(v.value));
+    return {
+      ...o,
+      current: value || (agentDefault?.value ?? ""),
+      values: agentDefault ? listed : [{ value: "", name: tx("Default"), description: null }, ...listed],
+    };
+  };
+  const options = [modelOption && pickable(modelOption, model), effortOption && pickable(effortOption, effort)].filter(
+    (o): o is AgentConfigOption => !!o,
+  );
+  if (!modelOption)
+    return (
+      <Row label={provider.name}>
+        <span className={styles.hint}>
+          <T>No models reported by this agent yet</T>
+        </span>
+      </Row>
+    );
   return (
     <Row label={provider.name}>
-      <Select value={value} options={options} onChange={onChange} aria-label={provider.name} />
+      <ConfigPickers
+        config={options}
+        onChange={(id, value) => onChange(id === modelOption.id ? "model" : "effort", isDefault(value) ? "" : value)}
+      />
     </Row>
   );
 }
