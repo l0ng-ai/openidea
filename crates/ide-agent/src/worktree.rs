@@ -759,7 +759,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// The bytes of `path` (`Some(None)`: no file there), or `None` when it is there but can't be read.
-fn existing(path: &Path) -> Option<Option<Vec<u8>>> {
+pub(crate) fn existing(path: &Path) -> Option<Option<Vec<u8>>> {
     match std::fs::read(path) {
         Ok(bytes) => Some(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
@@ -1449,6 +1449,16 @@ fn saved_name(rel: &str) -> String {
     let mut hash = DefaultHasher::new();
     rel.hash(&mut hash);
     format!("{:016x}", hash.finish())
+}
+
+/// Keeps `bytes` as the copy of `rel` in `dir`, unless they are too large to; whether it did.
+pub(crate) fn save_copy(dir: &Path, rel: &str, bytes: &[u8]) -> IdeResult<bool> {
+    if bytes.len() as u64 > SAVED_MAX {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(saved_name(rel)), bytes)?;
+    Ok(true)
 }
 
 /// Copies the files in `before` (already changed in the checkout at `cwd` when the task started)

@@ -1,7 +1,9 @@
 //! A task's changes in a working copy of another version control system (Subversion), read
-//! through [`ide_vcs::Backend`]. There is no index and no worktree: a change is what the working
-//! copy lists against its base revision, and a turn is compared with the copies saved as it
-//! started. What the Git path does in [`crate::worktree`] is mirrored here.
+//! through [`ide_vcs::Backend`]. There is no index and no worktree. A turn is compared with the
+//! copies saved as it started, and the task with its baseline: the files changed already as it
+//! started, and every other one as the first turn to change it found it. The committed content
+//! (`BASE`) moves with an update or a commit, so it only stands for files not in either.
+//! What the Git path does in [`crate::worktree`] is mirrored here.
 
 use crate::model::AgentChange;
 use crate::worktree::{self, PutBack, Stamp, TurnStart};
@@ -78,46 +80,174 @@ fn base_bytes(wc: &dyn Backend, path: &Path) -> IdeResult<Option<Vec<u8>>> {
     wc.file_bytes_at(path, Some("BASE"))
 }
 
-/// The task's uncommitted changes, as `TaskBase::changes` lists a Git checkout's.
+/// What `status` lists, by file.
+fn statuses_by_file(wc: &dyn Backend) -> IdeResult<BTreeMap<String, FileStatus>> {
+    Ok(status_files(wc)?.into_iter().map(|s| (s.rel_path.clone(), s)).collect())
+}
+
+/// The files scheduled as new here (added, copied or moved, and all that is below such a
+/// folder): `BASE` of a copy or a move is its source's text, but there was no file here before.
+fn new_here(statuses: &BTreeMap<String, FileStatus>) -> BTreeSet<String> {
+    let new = |s: &FileStatus| matches!(s.unstaged, Some(ChangeKind::Added | ChangeKind::Renamed));
+    let folders: Vec<&str> = statuses.values().filter(|s| s.dir && new(s)).map(|s| s.rel_path.as_str()).collect();
+    statuses
+        .values()
+        .filter(|s| new(s) || folders.iter().any(|dir| *dir != s.rel_path && within(&s.rel_path, dir)))
+        .map(|s| s.rel_path.clone())
+        .collect()
+}
+
+/// The content of `rel` as the task found it: its copy in the baseline, else the committed one.
+/// `new` is what is [`new_here`].
+fn at_task_start(
+    wc: &dyn Backend,
+    rel: &str,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+    new: &BTreeSet<String>,
+) -> IdeResult<Option<Vec<u8>>> {
+    match before.get(rel) {
+        Some(None) => Ok(None),
+        Some(Some(_)) => saved.and_then(|dir| worktree::saved_copy(dir, rel)).map(Some).ok_or_else(|| {
+            IdeError::invalid(format!(
+                "{rel} had changes of yours when the task started that weren't saved; roll it back in the Commit \
+                 view instead"
+            ))
+        }),
+        None if new.contains(rel) => Ok(None),
+        None => base_bytes(wc, &wc.root().join(rel)),
+    }
+}
+
+/// The files among those the task's turns changed that differ from how the task found them (and
+/// those `status` lists that it has no copy of: a property change has the same content).
 pub(crate) fn changes(
     wc: &dyn Backend,
     before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
     touched: Option<&BTreeSet<String>>,
 ) -> IdeResult<Vec<AgentChange>> {
     if touched.is_some_and(BTreeSet::is_empty) {
         return Ok(Vec::new());
     }
+    let statuses = statuses_by_file(wc)?;
+    let new = new_here(&statuses);
+    let rels: BTreeSet<&String> = match touched {
+        Some(touched) => touched.iter().collect(),
+        None => statuses.keys().chain(before.keys().filter(|rel| *rel != UNREAD)).collect(),
+    };
     let mut out = Vec::new();
-    for status in status_files(wc)? {
-        let Some(kind) = status.unstaged else { continue };
-        let kind = if kind == ChangeKind::Untracked { ChangeKind::Added } else { kind };
-        out.push(AgentChange {
-            path: status.path,
-            rel_path: status.rel_path,
-            kind,
-            added: 0,
-            removed: 0,
-            old_path: status.renamed_from,
-            repo: None,
-        });
-    }
-    let mut out = worktree::made_by_task(worktree::without_untouched(out, before), touched);
-    // Counted last: only the task's files are read.
-    for change in &mut out {
-        let path = &change.path.0;
-        if path.is_dir() {
+    for rel in rels {
+        let status = statuses.get(rel);
+        // Without a baseline, only what `status` lists can be told.
+        if status.is_none() && before.contains_key(UNREAD) {
             continue;
         }
-        let old = if change.kind == ChangeKind::Added { None } else { base_bytes(wc, path)? };
-        (change.added, change.removed) = worktree::line_stats(old.as_deref(), std::fs::read(path).ok().as_deref());
+        let path = wc.root().join(rel);
+        // A move shows as one where there was nothing at the start.
+        let moved_from =
+            status.and_then(|s| s.renamed_from.clone()).filter(|_| !matches!(before.get(rel), Some(Some(_))));
+        let change = |kind, (added, removed), old_path| AgentChange {
+            path: IpcPath(path.clone()),
+            rel_path: rel.clone(),
+            kind,
+            added,
+            removed,
+            old_path,
+            repo: None,
+        };
+        if path.is_dir() {
+            // A folder copied or moved here is one row.
+            if let Some(kind) = status.and_then(|s| s.unstaged) {
+                out.push(change(kind, (0, 0), moved_from));
+            }
+            continue;
+        }
+        let Some(now) = worktree::existing(&path) else { continue };
+        let Ok(then) = at_task_start(wc, rel, before, saved, &new) else {
+            // Its start wasn't saved: listed, without counts.
+            out.push(change(ChangeKind::Modified, (0, 0), moved_from));
+            continue;
+        };
+        if then == now && (status.is_none() || before.contains_key(rel)) {
+            continue;
+        }
+        let kind = match (&then, &now) {
+            _ if status.is_some_and(|s| s.unstaged == Some(ChangeKind::Conflicted)) => ChangeKind::Conflicted,
+            _ if moved_from.is_some() => ChangeKind::Renamed,
+            (None, Some(_)) => ChangeKind::Added,
+            (_, None) => ChangeKind::Deleted,
+            _ => ChangeKind::Modified,
+        };
+        // A moved file is counted against its source.
+        let compared = match &moved_from {
+            Some(from) => at_task_start(wc, from, before, saved, &new).ok().flatten(),
+            None => then,
+        };
+        out.push(change(kind, worktree::line_stats(compared.as_deref(), now.as_deref()), moved_from));
     }
-    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    // A move is one row, not also its source's deletion.
+    let sources: BTreeSet<String> = out.iter().filter_map(|c| c.old_path.clone()).collect();
+    out.retain(|c| c.kind != ChangeKind::Deleted || !sources.contains(&c.rel_path));
     Ok(out)
 }
 
-/// The text of `path` as committed, `None` when it isn't.
-pub(crate) fn base_text(wc: &dyn Backend, path: &Path) -> IdeResult<Option<String>> {
-    Ok(base_bytes(wc, path)?.map(|bytes| worktree::decode(path, &bytes)))
+/// The text of `path` as the task found it (for a moved file, its source's), `None` when there
+/// was no file.
+pub(crate) fn base_text(
+    wc: &dyn Backend,
+    path: &Path,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> IdeResult<Option<String>> {
+    let statuses = statuses_by_file(wc)?;
+    let mut rel = worktree::rel_in(wc.root(), path)?;
+    if let Some(from) = statuses.get(&rel).and_then(|s| s.renamed_from.clone())
+        && !matches!(before.get(&rel), Some(Some(_)))
+    {
+        rel = from;
+    }
+    let then = at_task_start(wc, &rel, before, saved, &new_here(&statuses))?;
+    Ok(then.map(|bytes| worktree::decode(path, &bytes)))
+}
+
+/// Adds to the task's baseline the files a turn changed that it has no copy of yet, as the turn
+/// found them: what to add to `before`, the copies saved in `into`.
+pub(crate) fn keep_task_start(
+    wc: &dyn Backend,
+    start: &TurnStart,
+    turn_dir: &Path,
+    changed: &BTreeSet<String>,
+    before: &BTreeMap<String, Stamp>,
+    into: &Path,
+) -> IdeResult<Vec<(String, Stamp)>> {
+    let mut out = Vec::new();
+    if before.contains_key(UNREAD) {
+        return Ok(out);
+    }
+    let new = new_here(&statuses_by_file(wc)?);
+    for rel in changed.iter().filter(|rel| !before.contains_key(*rel)) {
+        let path = wc.root().join(rel);
+        let (false, Some(now), Ok(then)) =
+            (path.is_dir(), worktree::existing(&path), at_turn_start(wc, rel, start, turn_dir, &new))
+        else {
+            continue;
+        };
+        if then == now {
+            continue;
+        }
+        let stamp = match then {
+            Some(bytes) => {
+                if !worktree::save_copy(into, rel, &bytes)? {
+                    continue;
+                }
+                Some((bytes.len() as u64, 0))
+            }
+            None => None,
+        };
+        out.push((rel.clone(), stamp));
+    }
+    Ok(out)
 }
 
 /// Records the working copy as a turn starts, with copies of its changed files in `dir`.
@@ -134,12 +264,6 @@ pub(crate) fn changed_in_turn(wc: &dyn Backend, start: &TurnStart) -> IdeResult<
     Ok((changed, all))
 }
 
-/// The files that are somewhere else by a move: `BASE` of one is its source's text, but there
-/// was no file there before the move.
-fn move_targets(wc: &dyn Backend) -> IdeResult<BTreeSet<String>> {
-    Ok(status_files(wc)?.into_iter().filter(|s| s.renamed_from.is_some()).map(|s| s.rel_path).collect())
-}
-
 /// The content of `rel` as the turn began: its saved copy, or the committed one when it was
 /// unchanged then.
 fn at_turn_start(
@@ -147,11 +271,11 @@ fn at_turn_start(
     rel: &str,
     start: &TurnStart,
     dir: &Path,
-    moved: &BTreeSet<String>,
+    new: &BTreeSet<String>,
 ) -> IdeResult<Option<Vec<u8>>> {
     match worktree::saved_at_turn_start(rel, start, dir)? {
         Some(content) => Ok(content),
-        None if moved.contains(rel) => Ok(None),
+        None if new.contains(rel) => Ok(None),
         None => base_bytes(wc, &wc.root().join(rel)),
     }
 }
@@ -162,8 +286,8 @@ pub(crate) fn turn_changes(
     dir: &Path,
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
-    let moved = move_targets(wc)?;
-    let mut out = worktree::compare_turn(wc.root(), changed, |rel| at_turn_start(wc, rel, start, dir, &moved));
+    let new = new_here(&statuses_by_file(wc)?);
+    let mut out = worktree::compare_turn(wc.root(), changed, |rel| at_turn_start(wc, rel, start, dir, &new));
     // A folder copied or moved there has no content to compare: it is one row, as in the whole
     // task's list.
     for status in status_files(wc)? {
@@ -185,7 +309,7 @@ pub(crate) fn turn_changes(
 
 pub(crate) fn turn_text(wc: &dyn Backend, path: &Path, start: &TurnStart, dir: &Path) -> IdeResult<Option<String>> {
     let rel = worktree::rel_in(wc.root(), path)?;
-    let then = at_turn_start(wc, &rel, start, dir, &move_targets(wc)?)?;
+    let then = at_turn_start(wc, &rel, start, dir, &new_here(&statuses_by_file(wc)?))?;
     Ok(then.map(|bytes| worktree::decode(path, &bytes)))
 }
 
@@ -196,8 +320,8 @@ pub(crate) fn rewind(
     dir: &Path,
     rels: &BTreeSet<String>,
 ) -> IdeResult<Vec<PutBack>> {
-    let moved = move_targets(wc)?;
-    let then = |rel: &str| at_turn_start(wc, rel, start, dir, &moved);
+    let new = new_here(&statuses_by_file(wc)?);
+    let then = |rel: &str| at_turn_start(wc, rel, start, dir, &new);
     let mut out = Vec::new();
     for rel in rels {
         let path = wc.root().join(rel);
@@ -268,18 +392,10 @@ pub(crate) fn plan_restore(
             "the changes already there when the task started couldn't be read; roll back in the Commit view instead",
         ));
     }
-    let then = |rel: &str| match before.get(rel) {
-        Some(None) => Ok(None),
-        Some(Some(_)) => saved.and_then(|dir| worktree::saved_copy(dir, rel)).map(Some).ok_or_else(|| {
-            IdeError::invalid(format!(
-                "{rel} had changes of yours when the task started that weren't saved; roll it back in the Commit \
-                 view instead"
-            ))
-        }),
-        None => base_bytes(wc, &wc.root().join(rel)),
-    };
+    let new = new_here(&statuses_by_file(wc)?);
+    let then = |rel: &str| at_task_start(wc, rel, before, saved, &new);
     let mut out = Vec::new();
-    for change in changes(wc, before, touched)? {
+    for change in changes(wc, before, saved, touched)? {
         if selected.is_some_and(|paths| !paths.contains(&change.rel_path)) {
             continue;
         }
@@ -289,8 +405,6 @@ pub(crate) fn plan_restore(
             let content = match path.is_dir() {
                 true if before.contains_key(rel) => continue,
                 true => None,
-                // Moved here: `BASE` is the source's text, but there was nothing here.
-                false if change.old_path.is_some() && *rel == change.rel_path && !before.contains_key(rel) => None,
                 false => then(rel)?,
             };
             out.push(PutBack { rel: rel.clone(), path, content });
@@ -375,7 +489,6 @@ fn complete(
     then: impl Fn(&str) -> IdeResult<Option<Vec<u8>>>,
 ) -> IdeResult<Vec<PutBack>> {
     let reverts = scheduled(wc, &planned, before)?;
-    planned.retain(|f| !reverts.iter().any(|r| r.removes.as_ref().is_some_and(|d| &f.rel != d && within(&f.rel, d))));
     for rel in before.keys() {
         if reverts.iter().any(|r| r.restores.as_ref().is_some_and(|name| within(rel, name)))
             && !planned.iter().any(|f| &f.rel == rel)
@@ -383,5 +496,6 @@ fn complete(
             planned.push(PutBack { rel: rel.clone(), path: wc.root().join(rel), content: then(rel)? });
         }
     }
+    planned.retain(|f| !reverts.iter().any(|r| r.removes.as_ref().is_some_and(|d| &f.rel != d && within(&f.rel, d))));
     Ok(planned)
 }

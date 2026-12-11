@@ -4519,8 +4519,9 @@ impl AgentManager {
                 let task = self.task(id)?;
                 let at = task.base();
                 let (before, touched) = task.attribution();
+                let saved = task.baseline_dir();
                 read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| match wc {
-                    Some(wc) => backend_changes::changes(wc, &before, touched.as_deref()),
+                    Some(wc) => backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref()),
                     None => at.changes(&before, touched.as_deref()),
                 })
                 .await
@@ -4537,9 +4538,10 @@ impl AgentManager {
                 let task = self.task(id)?;
                 let at = task.base();
                 let (before, touched) = task.attribution();
+                let saved = task.baseline_dir();
                 read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| {
                     if let Some(wc) = wc {
-                        let uncommitted = backend_changes::changes(wc, &before, touched.as_deref())?;
+                        let uncommitted = backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref())?;
                         return Ok(AgentChanges { uncommitted, commits: Vec::new() });
                     }
                     let mut grouped = at.grouped_changes(&before)?;
@@ -4591,9 +4593,10 @@ impl AgentManager {
             .await;
         }
         let at = task.base();
+        let (before, saved) = (task.attribution().0, task.baseline_dir());
         checkout(&self.shared, at.cwd().to_path_buf(), move |wc| {
             if let Some(wc) = wc {
-                return backend_changes::base_text(wc, &path);
+                return backend_changes::base_text(wc, &path, &before, saved.as_deref());
             }
             let rev = match view {
                 AgentChangesView::Group => worktree::head_commit(at.cwd())?,
@@ -5433,6 +5436,12 @@ impl Task {
         (s.before.clone(), s.touched.clone())
     }
 
+    /// Where the copies of the files as the task found them are kept, if there are any.
+    fn baseline_dir(&self) -> Option<PathBuf> {
+        let s = self.state.lock();
+        s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name))
+    }
+
     /// Where the copies of the files already changed as the turns started are kept.
     fn turn_dir(&self) -> PathBuf {
         self.shared.paths.store_dir.join(format!("{}.turn", self.id))
@@ -5485,14 +5494,25 @@ impl Task {
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
     /// the project's own checkout also the task's.
     async fn record_turn_changes(self: &Arc<Self>, epoch: u64) {
-        let (cwd, turn, _) = self.last_turn();
+        let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
-        let read = checkout(&self.shared, cwd.clone(), move |wc| match wc {
-            Some(wc) => backend_changes::changed_in_turn(wc, &start),
-            None => worktree::changed_in_turn(&cwd, &start),
+        let before = self.state.lock().before.clone();
+        let kept_in = format!("{}.before", self.id);
+        let into = self.shared.paths.store_dir.join(&kept_in);
+        let read = checkout(&self.shared, cwd.clone(), move |wc| {
+            let Some(wc) = wc else {
+                let (in_worktree, all) = worktree::changed_in_turn(&cwd, &start)?;
+                return Ok((in_worktree, all, Vec::new()));
+            };
+            let (in_worktree, all) = backend_changes::changed_in_turn(wc, &start)?;
+            let kept = backend_changes::keep_task_start(wc, &start, &dir, &all, &before, &into).unwrap_or_else(|e| {
+                tracing::warn!("keeping the files as an agent task found them: {e}");
+                Vec::new()
+            });
+            Ok((in_worktree, all, kept))
         });
-        let Ok((in_worktree, all)) = read.await else { return };
+        let Ok((in_worktree, all, kept)) = read.await else { return };
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) {
@@ -5504,6 +5524,14 @@ impl Task {
                 let mut touched = (**touched).clone();
                 touched.extend(in_worktree);
                 s.touched = Some(Arc::new(touched));
+            }
+            if !kept.is_empty() {
+                if s.saved.is_none() && kept.iter().any(|(_, stamp)| stamp.is_some()) {
+                    s.saved = Some(kept_in);
+                }
+                let mut before = (*s.before).clone();
+                before.extend(kept);
+                s.before = Arc::new(before);
             }
             if let Some(last) = s.history.turns.last_mut() {
                 *last = Some(Arc::new(worktree::TurnStart { changed: Some(all), ..(*turn).clone() }));

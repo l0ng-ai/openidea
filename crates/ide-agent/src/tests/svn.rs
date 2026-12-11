@@ -288,7 +288,7 @@ async fn check_rollbacks(view: AgentChangesView) {
         return;
     }
     type Work = fn(&Path);
-    let cases: [(&str, Work); 6] = [
+    let cases: [(&str, Work); 7] = [
         ("moved folder", |wc| run(wc, "svn", &["mv", "-q", "lib", "moved"])),
         ("moved folder, edited after", |wc| {
             run(wc, "svn", &["mv", "-q", "lib", "moved"]);
@@ -298,6 +298,7 @@ async fn check_rollbacks(view: AgentChangesView) {
         ("removed edited file", |wc| run(wc, "svn", &["rm", "-q", "--force", "a.txt"])),
         ("removed folder", |wc| run(wc, "svn", &["rm", "-q", "--force", "lib"])),
         ("moved edited file", |wc| run(wc, "svn", &["mv", "-q", "a.txt", "b.txt"])),
+        ("copied edited file", |wc| run(wc, "svn", &["cp", "-q", "a.txt", "c.txt"])),
     ];
     let mut failed = Vec::new();
     for (name, work) in cases {
@@ -453,4 +454,49 @@ async fn a_deletion_from_before_the_task_stays_when_its_folder_comes_back() {
             mgr.shutdown();
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_whole_task_compares_with_the_files_as_the_task_found_them() {
+    use ChangeKind::Modified;
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let original = "1\n2\n3\n4\n5\n6\n7\n";
+    let lines = |wc: &Path| {
+        std::fs::write(wc.join("lines.txt"), original).unwrap();
+        run(wc, "svn", &["add", "-q", "lines.txt"]);
+        run(wc, "svn", &["commit", "-q", "-m", "add lines", "lines.txt"]);
+    };
+    // The agent undoes the user's own edit of `a.txt`, and edits a line.
+    let (mgr, id, wc) = after_a_turn_with(&base, lines, |wc| {
+        std::fs::write(wc.join("a.txt"), "base\n").unwrap();
+        std::fs::write(wc.join("lines.txt"), original.replace("1\n", "one\n")).unwrap();
+    })
+    .await;
+    let listed = [("a.txt".to_owned(), Modified, 0, 1), ("lines.txt".to_owned(), Modified, 1, 1)];
+    let since_start = async |rel: &str| mgr.base_text(&id, wc.join(rel), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(rows(mgr.changes(&id).await.unwrap()), listed);
+    assert_eq!(since_start("a.txt").await.as_deref(), Some("base\nuser\n"));
+
+    // Someone else's commit, brought in by an update: `BASE` moves, the task's start doesn't.
+    run(&base, "svn", &["checkout", "-q", &format!("file://{}", base.join("repository").display()), "other"]);
+    std::fs::write(base.join("other/lines.txt"), original.replace("7\n", "seven\n")).unwrap();
+    run(&base.join("other"), "svn", &["commit", "-q", "-m", "seven"]);
+    run(&wc, "svn", &["update", "-q"]);
+    assert_eq!(since_start("lines.txt").await.as_deref(), Some(original));
+
+    // Committing doesn't take a file out of the task's changes either.
+    run(&wc, "svn", &["commit", "-q", "-m", "agent's line", "lines.txt"]);
+    assert_eq!(since_start("lines.txt").await.as_deref(), Some(original));
+    let after = [("a.txt".to_owned(), Modified, 0, 1), ("lines.txt".to_owned(), Modified, 2, 2)];
+    assert_eq!(rows(mgr.changes(&id).await.unwrap()), after);
+
+    mgr.rollback_changes(&id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wc.join("a.txt")).unwrap(), "base\nuser\n");
+    assert_eq!(std::fs::read_to_string(wc.join("lines.txt")).unwrap(), original);
+    assert!(mgr.changes(&id).await.unwrap().is_empty());
+    mgr.shutdown();
 }
