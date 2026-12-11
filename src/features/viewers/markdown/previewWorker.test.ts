@@ -207,6 +207,7 @@ it.each([
 
 it.each([
   ["a duplicate title", "# Same title\n\n# Same title", "Same", "New"],
+  ["a numbered title that frees an anchor", "# Setup-1\n\n# Setup\n\n# Setup", "Setup-1", "Other"],
   ["a title that would duplicate another", "# My title\n\n# New title", "My", "New"],
   ["a removed diagram fence", "~~~mermaid\nflowchart TD\nA --> B\n~~~", "B\n~~~", "B"],
 ])("falls back to the whole document for %s", (_, source, originalText, replacement) => {
