@@ -13444,5 +13444,5 @@
   "{failedQueries} statements failed.": "{failedQueries} 条语句失败。",
   "Project changed": "项目已切换",
   "Select two or three files to compare": "选择两个或三个要比较的文件",
-  "Set defaults with {host:localhost} or {port:5432}.": "使用 {host:localhost} 或 {port:5432} 设置默认值。"
+  "Set defaults with {host::localhost} or {port::5432}.": "使用 {host::localhost} 或 {port::5432} 设置默认值。"
 }

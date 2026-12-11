@@ -5,7 +5,7 @@ for (const theme of ["light", "dark"]) {
   test(`previews JDBC template defaults and saves field overrides in ${theme}`, async ({ workbench: page }, info) => {
     await stubDesktop(page);
     const preset = await page.evaluate(async (theme) => {
-      const template = "jdbc:example://{host:localhost}:{port:5432}/{database:app}";
+      const template = "jdbc:example://{host::localhost}:{port::5432}/{database::app}";
       const driver = {
         id: "defaults-fixture",
         name: "JDBC defaults",
@@ -40,7 +40,7 @@ for (const theme of ["light", "dark"]) {
     await expect(source.getByLabel("Database:", { exact: true })).toHaveValue("");
     expect(preset).toMatchObject({
       kind: "source",
-      preset: { url: "jdbc:example://{host:localhost}:{port:5432}/{database:app}" },
+      preset: { url: "jdbc:example://{host::localhost}:{port::5432}/{database::app}" },
     });
     await source.screenshot({ path: info.outputPath(`jdbc-defaults-${theme}.png`), animations: "disabled" });
     await source.getByLabel("Host:", { exact: true }).fill("db.example");

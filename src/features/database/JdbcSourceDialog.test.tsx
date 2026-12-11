@@ -599,7 +599,7 @@ describe("DuckDB data sources", () => {
 
 describe("custom JDBC data sources", () => {
   it("uses URL template defaults for empty fields when previewing, testing and saving", async () => {
-    const profile = { ...driver, urlTemplate: "jdbc:example://{host:localhost}:{port:5432}/{database:app}" };
+    const profile = { ...driver, urlTemplate: "jdbc:example://{host::localhost}:{port::5432}/{database::app}" };
     backend.call.mockImplementation(async ([op]) => (op === "list" ? [profile] : "OK"));
     render(<SourceDialog initial={null} preset={{ driver: "jdbc", host: "" }} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
@@ -626,13 +626,13 @@ describe("custom JDBC data sources", () => {
         undefined,
       ),
     );
-    expect(profile.urlTemplate).toBe("jdbc:example://{host:localhost}:{port:5432}/{database:app}");
+    expect(profile.urlTemplate).toBe("jdbc:example://{host::localhost}:{port::5432}/{database::app}");
   });
 
   it("prefers connection fields to URL template defaults and restores defaults when cleared", async () => {
     const profile = {
       ...driver,
-      urlTemplate: "jdbc:example://{host:server}:{port:5432}/{database:app}?file={file:./local.db}",
+      urlTemplate: "jdbc:example://{host::server}:{port::5432}/{database::app}?file={file::./local.db}",
     };
     backend.call.mockImplementation(async ([op]) => (op === "list" ? [profile] : "OK"));
     render(<SourceDialog initial={null} preset={{ driver: "jdbc" }} />);
@@ -655,18 +655,26 @@ describe("custom JDBC data sources", () => {
   });
 
   it.each([
-    { template: "jdbc:example:{file:./data/local.db}", expected: "jdbc:example:./data/local.db" },
-    { template: "jdbc:example:{file:C:/data/local.db}", expected: "jdbc:example:C:/data/local.db" },
+    { template: "jdbc:example:{file::./data/local.db}", expected: "jdbc:example:./data/local.db" },
+    { template: "jdbc:example:{file::C:/data/local.db}", expected: "jdbc:example:C:/data/local.db" },
     {
-      template: "jdbc:example://{host:[::1]}/{database:catalog/schema}",
+      template: "jdbc:example://{host::[::1]}/{database::catalog/schema}",
       expected: "jdbc:example://[::1]/catalog/schema",
     },
-    { template: "jdbc:example://{host:localhost}:8080/{database:app}", expected: "jdbc:example://localhost:8080/app" },
-    { template: "jdbc:example://{host:localhost}/{database:}", expected: "jdbc:example://localhost/" },
-    { template: "jdbc:example://{host:localhost}/{host:backup}", expected: "jdbc:example://localhost/backup" },
     {
-      template: "jdbc:example://{host:localhost}/{schema:public}",
-      expected: "jdbc:example://localhost/{schema:public}",
+      template: "jdbc:example://{host::localhost}:8080/{database::app}",
+      expected: "jdbc:example://localhost:8080/app",
+    },
+    { template: "jdbc:example://{host::localhost}/{database::}", expected: "jdbc:example://localhost/" },
+    { template: "jdbc:example://{host::localhost}/{host::backup}", expected: "jdbc:example://localhost/backup" },
+    {
+      template: "jdbc:example://{host:[a-z.]+:localhost}/{database:database/[^?]+:postgres}",
+      expected: "jdbc:example://localhost/postgres",
+    },
+    { template: "jdbc:example://{host:[a-z.]+}/x", expected: "jdbc:example://{host:[a-z.]+}/x" },
+    {
+      template: "jdbc:example://{host::localhost}/{schema::public}",
+      expected: "jdbc:example://localhost/{schema::public}",
     },
   ])("expands defaults up to the closing brace in $template", async ({ template, expected }) => {
     const profile = { ...driver, urlTemplate: template };
@@ -769,7 +777,7 @@ describe("custom JDBC data sources", () => {
     expect(test).toBeDisabled();
     expect(screen.queryByRole("tab", { name: "SSH/SSL" })).toBeNull();
     expect(screen.queryByLabelText("Host:")).toBeNull();
-    fireEvent.change(screen.getByLabelText("URL:"), { target: { value: "jdbc:example://{host:localhost}" } });
+    fireEvent.change(screen.getByLabelText("URL:"), { target: { value: "jdbc:example://{host::localhost}" } });
     expect(test).toBeDisabled();
     fireEvent.change(screen.getByLabelText("URL:"), { target: { value: "https://example.invalid" } });
     expect(test).toBeDisabled();

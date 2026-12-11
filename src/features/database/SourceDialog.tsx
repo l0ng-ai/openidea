@@ -211,7 +211,8 @@ const parseSecs = (v: string) => {
 };
 
 const windowsAbsolutePath = /^(?:[A-Za-z]:[/\\]|[/\\]{2})/;
-const jdbcTemplatePlaceholder = /\{(host|port|database|file)(?::([^}]*))?\}/g;
+// `{name:pattern:default}`: the pattern is ignored, the default runs to the closing brace.
+const jdbcTemplatePlaceholder = /\{(host|port|database|file)(?::[^:}]*(?::([^}]*))?)?\}/g;
 const jdbcUrlPlaceholder = /<[^>]+>|\{(?:host|port|database|file)(?::[^}]*)?\}/;
 
 function absoluteDatabaseFile(path: string, root: string | undefined): boolean {

@@ -265,7 +265,7 @@ export function JdbcDriverProfiles({
               <span />
               <span className={styles.formHint}>
                 <T>{"Use {host}, {port}, {database} or {file} for fields on the connection form."}</T>{" "}
-                <T>{"Set defaults with {host:localhost} or {port:5432}."}</T>
+                <T>{"Set defaults with {host::localhost} or {port::5432}."}</T>
               </span>
             </>
           ) : (
