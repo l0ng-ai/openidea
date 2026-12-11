@@ -1,69 +1,159 @@
 /**
- * The phone's first screens: pairing with a desktop, connecting to it and choosing one of
- * its projects. The workbench takes over once a project is open.
+ * The phone's first screens: pairing with a desktop, connecting to it (or to a host the desktop
+ * let the phone reach directly) and choosing one of its projects. The workbench takes over once
+ * a project is open.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { call, commands, type ProjectInfo, type RecentProject } from "@/platform/ipc";
+import { commands, type ProjectInfo, type RecentProject } from "@/platform/ipc";
 import { tx, useTx } from "@/platform/i18n";
+import { localGlobalSettings, parseRemoteLocation, targetName } from "@/platform/remote";
 import { Button, Icon, Input, T } from "@/ui";
 import { Spinner } from "@/ui/Spinner";
-import { phoneConnect, phoneForget, phonePair, phoneStatus, routeToDesktop, type PhoneSession } from "./route";
+import {
+  allowHost,
+  phoneConnect,
+  phoneForget,
+  phoneHostConnect,
+  phoneHostForget,
+  phonePair,
+  phoneStatus,
+  routeToDesktop,
+  type PhoneSession,
+} from "./route";
 import { CameraDenied, cancelScan, scanPairingCode } from "./scan";
+import {
+  directPhoneProject,
+  lastPhoneHost,
+  phoneHostLabel,
+  registerPhoneHostOpener,
+  rememberPhoneHost,
+  rememberPhoneHostLabel,
+  forgetPhoneProject,
+  lastPhoneProject,
+  onPhoneProjectsChanged,
+  openPhoneProject,
+} from "./project";
 import styles from "./PhoneGate.module.css";
-
-const REOPEN_KEY = "openidea.phone.project";
 
 type Screen =
   | { kind: "loading" }
   | { kind: "pair"; error?: string }
   | { kind: "connecting"; desktop: string }
-  | { kind: "offline"; desktop: string; error: string }
-  | { kind: "projects"; session: PhoneSession };
+  | { kind: "offline"; desktop: string; host: boolean; error: string; path?: string }
+  | { kind: "projects"; session: PhoneSession; error?: string };
 
 function message(e: unknown): string {
   if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
   return String(e);
 }
 
-export function PhoneGate({ onOpened }: { onOpened: (project: ProjectInfo) => void }) {
+export function PhoneGate({
+  visible,
+  onPicking,
+  onOpened,
+}: {
+  visible: boolean;
+  onPicking: () => void;
+  onOpened: (project: ProjectInfo) => Promise<void>;
+}) {
+  const showing = useRef(visible);
+  showing.current = visible;
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
+  const [paired, setPaired] = useState<string | null>(null);
+  const [hosts, setHosts] = useState<string[]>([]);
+  // What a dropped connection reconnects to: the desktop, or a host by name.
+  const last = useRef<{ host: boolean; name: string; path?: string } | null>(null);
+  const attempt = useRef(0);
 
-  const connect = (desktop: string) => {
-    setScreen({ kind: "connecting", desktop });
-    phoneConnect()
-      .then((session) => {
-        routeToDesktop(session);
-        setScreen({ kind: "projects", session });
-      })
-      .catch((e: unknown) => setScreen({ kind: "offline", desktop, error: message(e) }));
+  const reach = async (name: string, host: boolean, path?: string): Promise<boolean> => {
+    const id = ++attempt.current;
+    last.current = { host, name, path };
+    onPicking();
+    setScreen({ kind: "connecting", desktop: host ? phoneHostLabel(name) : name });
+    let session: PhoneSession;
+    try {
+      session = await (host ? phoneHostConnect(name) : phoneConnect());
+    } catch (e) {
+      if (attempt.current !== id) return false;
+      setScreen({ kind: "offline", desktop: name, host, path, error: message(e) });
+      return false;
+    }
+    if (attempt.current !== id) return false;
+    routeToDesktop(session);
+    rememberPhoneHost(host ? name : null);
+    if (path) {
+      try {
+        const project = await openPhoneProject(path);
+        if (attempt.current !== id) return false;
+        await onOpened(project);
+      } catch (e) {
+        if (attempt.current !== id) return false;
+        forgetPhoneProject();
+        setScreen({ kind: "projects", session, error: message(e) });
+        return false;
+      }
+    }
+    last.current = { host, name };
+    setScreen({ kind: "projects", session });
+    return true;
   };
+  useEffect(() => registerPhoneHostOpener(hosts, (host, path) => reach(host, true, path)));
+  const connect = (desktop: string) => reach(desktop, false);
+  const refreshHosts = () => void phoneStatus().then((s) => setHosts(s.hosts));
 
   useEffect(() => {
     let live = true;
     void phoneStatus().then((s) => {
       if (!live) return;
-      if (s.desktop) connect(s.desktop);
-      else setScreen({ kind: "pair" });
+      setPaired(s.desktop);
+      setHosts(s.hosts);
+      const host = lastPhoneHost();
+      if (host && s.hosts.includes(host)) void reach(host, true, lastPhoneProject() ?? undefined);
+      else if (s.desktop) {
+        if (host) forgetPhoneProject();
+        connect(s.desktop);
+      } else setScreen({ kind: "pair" });
     });
     const off = listen("phone://disconnected", () => {
-      void phoneStatus().then((s) => s.desktop && live && connect(s.desktop));
+      if (live && !showing.current) {
+        location.reload();
+        return;
+      }
+      const target = last.current;
+      if (live && target) reach(target.name, target.host, target.path);
     });
     return () => {
       live = false;
       void off.then((f) => f());
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const forget = () => void phoneForget().then(() => setScreen({ kind: "pair" }));
+  const forget = () =>
+    void phoneForget().then(() => {
+      last.current = null;
+      setPaired(null);
+      setScreen({ kind: "pair" });
+    });
+  const forgetHost = (name: string) =>
+    void phoneHostForget(name)
+      .catch(() => undefined)
+      .then(() => {
+        refreshHosts();
+        if (paired) connect(paired);
+        else setScreen({ kind: "pair" });
+      });
 
   return (
-    <div className={styles.gate} data-phone-bar-surface="">
+    <div hidden={!visible} className={styles.gate} data-phone-bar-surface={visible ? "" : undefined}>
       {screen.kind === "loading" && <Waiting />}
       {screen.kind === "pair" && (
         <PairScreen
           error={screen.error}
           onPaired={(session) => {
+            last.current = { host: false, name: session.desktop };
+            setPaired(session.desktop);
             routeToDesktop(session);
             setScreen({ kind: "projects", session });
           }}
@@ -73,20 +163,66 @@ export function PhoneGate({ onOpened }: { onOpened: (project: ProjectInfo) => vo
       {screen.kind === "offline" && (
         <div className={styles.center}>
           <Icon name="remote" size={32} />
-          <h1 className={styles.title}>{tx`Can't reach ${screen.desktop}`}</h1>
+          <h1
+            className={styles.title}
+          >{tx`Can't reach ${screen.host ? phoneHostLabel(screen.desktop) : screen.desktop}`}</h1>
           <p className={styles.hint}>
-            <T>Make sure OpenIDEA is running on the computer and it is online.</T>
+            {screen.host ? (
+              <T>Make sure the host is on. After it restarts, open one of its projects from the computer once.</T>
+            ) : (
+              <T>Make sure OpenIDEA is running on the computer and it is online.</T>
+            )}
           </p>
           <p className={styles.detail}>{screen.error}</p>
-          <Button variant="primary" onClick={() => connect(screen.desktop)}>
+          <Button variant="primary" onClick={() => reach(screen.desktop, screen.host, screen.path)}>
             <T>Try Again</T>
           </Button>
-          <Button variant="ghost" onClick={forget}>
-            <T>Pair with Another Computer</T>
-          </Button>
+          {screen.host && paired && (
+            <Button
+              onClick={() => {
+                forgetPhoneProject();
+                void connect(paired);
+              }}
+            >
+              <T>Back to Computer</T>
+            </Button>
+          )}
+          {!screen.host && hosts.length > 0 && (
+            <div className={styles.hosts}>
+              <p className={styles.hint}>
+                <T>Or connect to a host directly</T>
+              </p>
+              {hosts.map((name) => (
+                <Button key={name} onClick={() => reach(name, true)}>
+                  <Icon name="remote" size={16} />
+                  {phoneHostLabel(name)}
+                </Button>
+              ))}
+            </div>
+          )}
+          {!screen.host && (
+            <Button variant="ghost" onClick={forget}>
+              <T>Pair with Another Computer</T>
+            </Button>
+          )}
         </div>
       )}
-      {screen.kind === "projects" && <ProjectsScreen session={screen.session} onOpened={onOpened} onForget={forget} />}
+      {screen.kind === "projects" && (
+        <ProjectsScreen
+          key={JSON.stringify([screen.session.host, screen.session.desktop])}
+          visible={visible}
+          session={screen.session}
+          hosts={hosts}
+          paired={paired}
+          initialError={screen.error}
+          onHost={(id) => void reach(id, true)}
+          onOpened={onOpened}
+          onForget={forget}
+          onDesktop={() => paired && connect(paired)}
+          onForgetHost={() => forgetHost(screen.session.desktop)}
+          onAllowed={refreshHosts}
+        />
+      )}
     </div>
   );
 }
@@ -175,28 +311,74 @@ function PairScreen({ error, onPaired }: { error?: string; onPaired: (s: PhoneSe
 }
 
 function ProjectsScreen({
+  visible,
   session,
+  hosts,
+  paired,
   onOpened,
   onForget,
+  onDesktop,
+  onForgetHost,
+  initialError,
+  onHost,
+  onAllowed,
 }: {
+  visible: boolean;
   session: PhoneSession;
+  hosts: string[];
+  paired: string | null;
   onOpened: (project: ProjectInfo) => void;
   onForget: () => void;
+  onDesktop: () => void;
+  onForgetHost: () => void;
+  initialError?: string;
+  onHost: (name: string) => void;
+  onAllowed: () => void;
 }) {
   const t = useTx();
   const [projects, setProjects] = useState<RecentProject[] | null>(null);
+  const [hostLabels, setHostLabels] = useState<ReadonlyMap<string, string>>(new Map());
+  useEffect(() => {
+    if (!visible || session.host) return;
+    let live = true;
+    void localGlobalSettings().then(
+      (settings) => {
+        if (!live) return;
+        const names = new Map<string, string>();
+        for (const config of settings.ssh?.configs ?? []) {
+          const label = config.name?.trim() || config.host?.trim();
+          if (config.id && label) {
+            names.set(config.id, label);
+            rememberPhoneHostLabel(config.id, label);
+          }
+        }
+        setHostLabels(names);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [visible, session]);
   const [opening, setOpening] = useState<string | null>(null);
   // Back into the project after a reload of the page: no list to show meanwhile.
-  const [reopening, setReopening] = useState(() => sessionStorage.getItem(REOPEN_KEY) !== null);
-  const [error, setError] = useState<string | null>(null);
+  const [reopening, setReopening] = useState(() => lastPhoneProject() !== null);
+  const [error, setError] = useState<string | null>(initialError ?? null);
   const open = (path: string) => {
-    sessionStorage.setItem(REOPEN_KEY, path);
     setOpening(path);
     setError(null);
-    call(commands.openProject(path))
-      .then(onOpened)
+    const direct = directPhoneProject(path);
+    if (direct) {
+      void direct();
+      return;
+    }
+    openPhoneProject(path)
+      .then(async (project) => {
+        await onOpened(project);
+        setReopening(false);
+      })
       .catch((e: unknown) => {
-        sessionStorage.removeItem(REOPEN_KEY);
+        forgetPhoneProject();
         setError(message(e));
         setReopening(false);
       })
@@ -204,26 +386,36 @@ function ProjectsScreen({
   };
   useEffect(() => {
     let live = true;
-    commands
-      .recentProjects()
-      .then((p) => {
-        if (!live) return;
-        setProjects(p);
-        // A reload of the page (not a new start of the app) goes back into its project.
-        const again = sessionStorage.getItem(REOPEN_KEY);
-        if (again && p.some((x) => x.path === again)) open(again);
-        else setReopening(false);
-      })
-      .catch((e: unknown) => {
-        if (!live) return;
-        setError(message(e));
-        setReopening(false);
-      });
+    if (!visible) return;
+    let request = 0;
+    let initial = true;
+    const refresh = () => {
+      const id = ++request;
+      void commands
+        .recentProjects()
+        .then((p) => {
+          if (!live || id !== request) return;
+          setProjects(p);
+          // A reload of the page (not a new start of the app) goes back into its project.
+          const again = lastPhoneProject();
+          if (initial && again && p.some((x) => x.path === again)) open(again);
+          else setReopening(false);
+          initial = false;
+        })
+        .catch((e: unknown) => {
+          if (!live || id !== request) return;
+          setError(message(e));
+          setReopening(false);
+        });
+    };
+    const off = onPhoneProjectsChanged(refresh);
+    refresh();
     return () => {
+      off();
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [visible]);
   if (reopening) {
     const name = projects?.find((p) => p.path === opening)?.name;
     return <Waiting>{name ? tx`Opening ${name}…` : tx`Opening the project…`}</Waiting>;
@@ -232,14 +424,24 @@ function ProjectsScreen({
     <div className={styles.page}>
       <header className={styles.bar}>
         <div className={styles.barText}>
-          <span className={styles.barTitle}>
+          <h1 className={styles.barTitle}>
             <T>Projects</T>
-          </span>
-          <span className={styles.barSub}>{tx`On ${session.desktop}`}</span>
+          </h1>
+          <span
+            className={styles.barSub}
+          >{tx`On ${session.host ? phoneHostLabel(session.desktop) : session.desktop}`}</span>
         </div>
-        <Button variant="ghost" size="small" onClick={onForget}>
-          <T>Unpair</T>
-        </Button>
+        {session.host ? (
+          paired && (
+            <Button variant="ghost" size="small" onClick={onDesktop}>
+              <T>Back to Computer</T>
+            </Button>
+          )
+        ) : (
+          <Button variant="ghost" size="small" onClick={onForget}>
+            <T>Unpair</T>
+          </Button>
+        )}
       </header>
       {error && (
         <p className={styles.error} role="alert">
@@ -249,29 +451,135 @@ function ProjectsScreen({
       {projects === null && !error && <Waiting />}
       {projects?.length === 0 && (
         <p className={styles.hint}>
-          <T>No recent projects on this computer. Open a project there first.</T>
+          {session.host ? (
+            <T>No recent projects on this host. Open a project on it from the computer first.</T>
+          ) : (
+            <T>No recent projects on this computer. Open a project there first.</T>
+          )}
         </p>
       )}
-      <ul className={styles.list} aria-label={t("Projects")}>
-        {projects?.map((p) => (
-          <li key={p.path}>
-            <button
-              type="button"
-              className={styles.project}
-              disabled={p.missing || opening !== null}
-              onClick={() => open(p.path)}
-            >
-              <Icon name="folder" size={20} />
-              <span className={styles.projectText}>
-                <span className={styles.projectName}>{p.name}</span>
-                <span className={styles.projectPath}>{p.path}</span>
-              </span>
-              {opening === p.path ? <Spinner /> : p.branch ? <span className={styles.branch}>{p.branch}</span> : null}
-            </button>
-          </li>
-        ))}
-      </ul>
+      <div className={styles.scroll}>
+        <ul className={styles.list} aria-label={t("Projects")}>
+          {projects?.map((p) => {
+            const remote = parseRemoteLocation(p.path);
+            const host =
+              remote &&
+              (remote.target.kind === "ssh" ? hostLabels.get(remote.target.config) : targetName(remote.target));
+            const path = remote?.path ?? homeDisplayPath(p.path, session.home);
+            return (
+              <li key={p.path}>
+                <button
+                  type="button"
+                  className={styles.project}
+                  disabled={p.missing || opening !== null}
+                  onClick={() => open(p.path)}
+                >
+                  <Icon name={remote ? "remote" : "folder"} size={20} />
+                  <span className={styles.projectText}>
+                    <span className={styles.nameLine}>
+                      <span className={styles.projectName}>{p.name}</span>
+                      {p.branch && (
+                        <span className={styles.branch}>
+                          <Icon name="branch" size={12} />
+                          <span>{p.branch}</span>
+                        </span>
+                      )}
+                    </span>
+                    <span className={styles.projectPath} title={p.path}>
+                      {host ? `${host} · ${path}` : path}
+                    </span>
+                  </span>
+                  {opening === p.path ? <Spinner /> : <Icon name="chevron-right" size={14} />}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {!session.host && projects && (
+          <DirectHosts projects={projects} saved={hosts} labels={hostLabels} onHost={onHost} onAllowed={onAllowed} />
+        )}
+        {session.host && (
+          <div className={styles.section}>
+            <Button variant="ghost" onClick={onForgetHost}>
+              <T>Forget This Host</T>
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
+  );
+}
+
+function homeDisplayPath(path: string, home: string): string {
+  if (!home) return path;
+  if (path === home) return "~";
+  return path.startsWith(home + "/") || path.startsWith(home + "\\") ? "~" + path.slice(home.length) : path;
+}
+
+/**
+ * The SSH hosts of the desktop's remote projects, each one the phone may be let in to directly:
+ * then it reaches the host's projects while the computer is off.
+ */
+function DirectHosts({
+  projects,
+  saved,
+  labels,
+  onHost,
+  onAllowed,
+}: {
+  projects: RecentProject[];
+  saved: string[];
+  labels: ReadonlyMap<string, string>;
+  onHost: (name: string) => void;
+  onAllowed: () => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const hosts = new Map<string, string>();
+  for (const p of projects) {
+    const remote = parseRemoteLocation(p.path);
+    if (remote?.target.kind === "ssh" && !hosts.has(remote.target.config)) hosts.set(remote.target.config, p.path);
+  }
+  if (hosts.size === 0) return null;
+  const allow = (name: string, location: string) => {
+    setBusy(name);
+    setError(null);
+    allowHost(location)
+      .then(onAllowed)
+      .catch((e: unknown) => setError(message(e)))
+      .finally(() => setBusy(null));
+  };
+  return (
+    <section className={styles.section}>
+      <h2 className={styles.sectionTitle}>
+        <T>Direct Connections</T>
+      </h2>
+      <div className={styles.hostList}>
+        {[...hosts].map(([name, location]) => (
+          <div key={name} className={styles.hostRow}>
+            <Icon name="remote" size={20} />
+            <span className={styles.hostName}>{labels.get(name) ?? name}</span>
+            {saved.includes(name) ? (
+              <Button size="small" onClick={() => onHost(name)}>
+                <T>Connect</T>
+              </Button>
+            ) : (
+              <Button size="small" disabled={busy !== null} onClick={() => allow(name, location)}>
+                {busy === name ? <Spinner /> : <T>Allow</T>}
+              </Button>
+            )}
+          </div>
+        ))}
+      </div>
+      <p className={styles.footnote}>
+        <T>Connect even when your computer is off.</T>
+      </p>
+      {error && (
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

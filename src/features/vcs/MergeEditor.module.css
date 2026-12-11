@@ -152,22 +152,6 @@
   position: absolute;
   inset: 0;
 }
-.divider :global(.cm-mergeBand-conflict) {
-  --band: color-mix(in srgb, var(--vcs-conflict) 14%, transparent);
-  --band-line: var(--vcs-conflict);
-}
-.divider :global(.cm-mergeBand-change) {
-  --band: color-mix(in srgb, var(--vcs-modified) 14%, transparent);
-  --band-line: var(--vcs-modified);
-}
-.divider :global(.cm-mergeBand) {
-  fill: var(--band);
-}
-.divider :global(.cm-mergeBandLine) {
-  fill: none;
-  stroke: var(--band-line);
-  stroke-width: 1px;
-}
 .pane > :global(.cm-editor) {
   flex: 1;
   min-width: 0;

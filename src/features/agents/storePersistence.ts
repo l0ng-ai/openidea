@@ -8,6 +8,7 @@ import type {
   Isolation,
 } from "@/bindings";
 import { canSend, type ComposerDraft, type FileRef } from "./composerModel";
+import type { CompareAttemptTarget, CompareJudgeTarget } from "./compareModel";
 
 /** New Task page settings (its text lives in the `HOME` composer). */
 export interface Draft {
@@ -32,6 +33,12 @@ export interface Draft {
   memoryOverrides?: AgentMemoryOverrides;
   /** The next task coordinates a swarm. */
   swarm?: boolean;
+  /** Configured parallel model attempts (when length >= 2, Compare Models mode is active). */
+  compareTargets?: CompareAttemptTarget[];
+  /** Optional pre-configured Judge model for Compare Models mode. */
+  compareJudge?: CompareJudgeTarget | null;
+  /** True once the user explicitly chooses isolation while Compare Models mode is active. */
+  compareIsolationChosen?: boolean;
 }
 
 /** Composer key of the New Task page; sessions use their task id. */
@@ -216,11 +223,16 @@ const fallbackDraft: Draft = {
 };
 
 /**
- * The saved New Task settings. A worktree is used only when the user picked it: drafts
- * saved before that choice was recorded carried the old default (`worktree`) instead.
+ * The saved New Task settings. A worktree is used only when the user picked it or models are
+ * being compared: drafts saved before that choice was recorded carried the old default
+ * (`worktree`) instead.
  */
 export function savedDraft(saved: Partial<Draft>): Draft {
   const { worktreePath: _ignored, ...rest } = saved;
   const draft = { ...fallbackDraft, ...rest, worktreePath: null, swarm: false };
+  // Comparing models always runs in worktrees unless the user picked otherwise while comparing.
+  if ((draft.compareTargets?.length ?? 0) >= 2 && !draft.compareIsolationChosen) {
+    return { ...draft, isolation: "worktree" };
+  }
   return draft.isolationChosen ? draft : { ...draft, isolation: "local" };
 }

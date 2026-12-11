@@ -240,7 +240,8 @@ export function claimAutoSync(within: number, now = Date.now(), storage: Storage
 
 const autoSyncOn = () => {
   const sync = useProject.getState().settings?.settingsSync;
-  return !!sync?.auto && !!sync.repository?.trim();
+  const target = sync?.backend === "webdav" ? sync.webdavUrl : sync?.repository;
+  return !!sync?.auto && !!target?.trim();
 };
 
 /**

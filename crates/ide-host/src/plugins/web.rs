@@ -189,7 +189,7 @@ impl PluginHost {
         let cwd = options.cwd.0.clone();
         let info = host.terminals.spawn_program(
             options,
-            host.owner_window(window).to_owned(),
+            (host.terminal_key(window), host.owner_window(window).to_owned()),
             host.window_sink(window),
             Box::new(move |data| output(data)),
             completion,

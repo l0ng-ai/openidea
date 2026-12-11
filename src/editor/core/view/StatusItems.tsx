@@ -362,7 +362,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
       for (const item of chain.filter((it, i) => i > 0 || it.name !== stem))
         segments.push({
           label: item.name,
-          icon: `symbol-${badgeKind(item.kind)}`,
+          icon: `symbol-${badgeKind(item.kind, path, item.flavor)}`,
           title: item.detail ?? item.name,
           nav: { kind: "symbol", path, label: item.name, item },
         });
@@ -706,7 +706,7 @@ export function IndentStatus() {
   const widths = [...new Set(insertSpaces ? [2, 4, 8, tabSize] : [2, 4, 8])].sort((a, b) => a - b);
   const label = insertSpaces ? spaces(tabSize) : tabs;
   const set = (indent: { tabSize: number; insertSpaces: boolean }) =>
-    editorController().manager.get(meta.path)?.setIndent(indent);
+    editorController().manager.setIndent(meta.path, indent);
   const choice = (id: string, text: string, indent: { tabSize: number; insertSpaces: boolean }) => ({
     id,
     label: text,

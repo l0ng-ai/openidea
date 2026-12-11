@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decode, storageKey } from "./persist";
 import { useProject } from "@/platform/project";
 import {
+  adoptTerminal,
   closeAll,
   getSession,
   layoutGroups,
@@ -221,6 +222,27 @@ describe("terminal tab memory", () => {
     const restored = sessionOf(state().tabs[0]!.session)!;
     expect(restored.state.cwd).toBe("/repo/gone");
     expect(restored.fallbackRoot).toBe("/repo");
+  });
+
+  it("releases a local project's terminals on leaving, for the project's other windows", () => {
+    syncTerminalProject("/repo");
+    const tab = newTab("/repo");
+    const session = getSession(tab.session) as unknown as { disposedWithKill?: unknown };
+    syncTerminalProject("/other");
+    expect(session.disposedWithKill).toBe("release");
+  });
+
+  it("shows a terminal another window of the project opened, attached to it, once", () => {
+    syncTerminalProject("/repo");
+    newTab("/repo");
+    adoptTerminal(7, "Local");
+    adoptTerminal(7, "Local");
+    expect(state().tabs).toHaveLength(2);
+    const adopted = getSession(state().tabs[1]!.session) as unknown as { attachTerminalId?: number | null };
+    expect(adopted.attachTerminalId).toBe(7);
+    syncTerminalProject(null);
+    adoptTerminal(8, "Local");
+    expect(state().tabs).toEqual([]);
   });
 
   it("reattaches live remote terminal ids without killing them on unbind and keeps two remote hosts apart", () => {

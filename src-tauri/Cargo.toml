@@ -96,6 +96,7 @@ webkit2gtk = "3"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
+windows-registry = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Storage_EnhancedStorage",

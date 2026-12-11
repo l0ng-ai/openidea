@@ -13,6 +13,7 @@ import { notifications } from "@/workbench/contributions";
 import { attachPanZoom } from "../panZoom";
 import { reid } from "./svgIds";
 import { svgElementSize } from "@/ui/svgSize";
+import { hostDrawing, SIZED_DRAWING_CSS } from "./diagramHost";
 import styles from "./MermaidTools.module.css";
 
 /** Marks the tool strip, so a redrawing block replaces it rather than stacking one. */
@@ -115,9 +116,9 @@ function openDiagramPreview(block: HTMLElement, svg: SVGSVGElement, returnTo?: H
   // so the Close and Download buttons never cover the drawing.
   const fit = (next: SVGSVGElement) => fittedCopy(next, canvas.clientWidth, Math.max(1, canvas.clientHeight - 32));
   let current = svg;
-  let shown = fit(svg);
-  const fitted = shown;
-  canvas.append(fitted);
+  const fitted = fit(svg);
+  let shown = hostDrawing(fitted, SIZED_DRAWING_CSS);
+  canvas.append(shown);
   const width = Number(fitted.getAttribute("width"));
   const height = Number(fitted.getAttribute("height"));
   attachPanZoom(canvas, {
@@ -131,7 +132,7 @@ function openDiagramPreview(block: HTMLElement, svg: SVGSVGElement, returnTo?: H
   // In place, inside the pan/zoom layer, so the current pan and zoom stay.
   const redraw = (next: SVGSVGElement) => {
     current = next;
-    const copy = fit(next);
+    const copy = hostDrawing(fit(next), SIZED_DRAWING_CSS);
     shown.replaceWith(copy);
     shown = copy;
   };

@@ -2534,6 +2534,29 @@ fn pom_encodings_that_arrive_later_decode_clean_open_files_again() {
     assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, a.encoding);
 }
 
+#[test]
+fn a_changed_pom_encoding_redecodes_its_module() {
+    let f = fixture();
+    let latin = ide_vfs::encode("Größe", "iso-8859-15", false).unwrap();
+    let mut encodings = Vec::new();
+    let mut files = Vec::new();
+    for m in 0..50 {
+        let src = f.root.join(format!("mod{m}/src"));
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("A.java"), &latin).unwrap();
+        encodings.push((src.clone(), "utf-8".to_string()));
+        files.push(src.join("A.java"));
+    }
+    f.docs.set_pom_encodings(encodings.clone());
+    let (a, b) = (f.docs.open(&files[10]).unwrap(), f.docs.open(&files[20]).unwrap());
+
+    encodings[10].1 = "iso-8859-15".into();
+    f.docs.set_pom_encodings(encodings);
+    assert_eq!(f.docs.snapshot(a.id).unwrap().text, "Größe");
+    assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, "iso-8859-15");
+    assert_eq!(f.docs.snapshot(b.id).unwrap().encoding, b.encoding, "an unchanged module keeps its decoding");
+}
+
 /// Another program writing the file right after a save, before Local History records it.
 struct Overwriter;
 

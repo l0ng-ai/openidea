@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { OpenProject, RecentProject, RecentProjectGroup } from "@/platform/ipc";
 import { remoteLocation } from "@/platform/remote";
 
@@ -8,6 +8,16 @@ const wsl = { kind: "wsl", distro: "Ubuntu-24.04" } as const;
 let open: OpenProject[] = [];
 let recent: RecentProject[] = [];
 let groups: RecentProjectGroup[] = [];
+
+let refreshPhoneProjects: (() => void) | undefined;
+vi.mock("@/phone/project", () => ({
+  onPhoneProjectsChanged: (refresh: () => void) => {
+    refreshPhoneProjects = refresh;
+    return () => {
+      refreshPhoneProjects = undefined;
+    };
+  },
+}));
 
 const openRecent = vi.fn();
 vi.mock("./recent", async (importOriginal) => {
@@ -44,6 +54,29 @@ beforeEach(() => {
 });
 
 describe("ProjectPopup", () => {
+  it("refreshes an open phone picker when the desktop opens an SSH project", async () => {
+    vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+    open = [];
+    recent = [project("local", 1)];
+    const anchor = createRef<HTMLButtonElement>();
+    const view = render(
+      <>
+        <button ref={anchor} />
+        <ProjectPopup anchor={anchor} onClose={() => {}} />
+      </>,
+    );
+    try {
+      await screen.findByText("local");
+      recent = [...recent, { ...project("tauri", 2), path: "ssh://box/srv/tauri" }];
+      await act(async () => refreshPhoneProjects?.());
+      fireEvent.click(await screen.findByText("tauri"));
+      expect(openRecent).toHaveBeenCalledWith(recent[1], null);
+    } finally {
+      view.unmount();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("lists remote windows under Open Projects, not again under Recent Projects", async () => {
     open = [
       { name: "FastAPIProject", root: "/root/projetos/FastAPIProject", current: true, remote: wsl },
