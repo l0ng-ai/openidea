@@ -19,16 +19,22 @@ const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(3) } else
 
 /// Opens `session/new`, reads `configOptions`, and records the `thought_level` choices of the
 /// session's model: they describe that model only, and other models may offer different ones.
-pub(crate) async fn run(shared: &Arc<Shared>, spec: &ProviderSpec, model: Option<&str>) -> Result<Discovered, String> {
+pub(crate) async fn run(
+    shared: &Arc<Shared>,
+    spec: &ProviderSpec,
+    model: Option<&str>,
+    reserved: Option<&str>,
+    reserve: Option<&(dyn Fn(&str) + Sync)>,
+) -> Result<Discovered, String> {
     let prefer_stored = crate::provider::prefer_stored_copilot_auth();
-    match run_once(shared, spec, prefer_stored, model).await {
+    match run_once(shared, spec, prefer_stored, model, reserved, reserve).await {
         Err(err)
             if !prefer_stored
                 && crate::provider::is_copilot_provider(spec.base_id())
                 && crate::provider::has_unconfigured_copilot_ambient_token(&spec.env, &shared.paths.project_root)
                 && super::auth_required(0, &err) =>
         {
-            let retry = run_once(shared, spec, true, model).await;
+            let retry = run_once(shared, spec, true, model, None, None).await;
             if retry.is_ok() {
                 crate::provider::mark_prefer_stored_copilot_auth();
             }
@@ -43,6 +49,8 @@ async fn run_once(
     spec: &ProviderSpec,
     strip_ambient: bool,
     selected_model: Option<&str>,
+    reserved: Option<&str>,
+    reserve: Option<&(dyn Fn(&str) + Sync)>,
 ) -> Result<Discovered, String> {
     let root = shared.paths.project_root.clone();
     let launch = spec.clone();
@@ -70,10 +78,31 @@ async fn run_once(
         let negotiated = conn.initialize(&client_info()).await.map_err(discovery_error)?;
         let cwd_s = cwd.to_string_lossy().into_owned();
         // No project MCP during discovery: Cursor can spend a long time spawning servers.
+        // `ephemeral` asks agents that persist at `session/new` to drop the discovery session.
         let mut params = json!({ "cwd": cwd_s, "mcpServers": [] });
         crate::mark_ephemeral(&mut params);
-        let new: Value = conn.request("session/new", params, None).await.map_err(discovery_error)?;
-        let session_id = new.get("sessionId").and_then(Value::as_str);
+        let can_resume = negotiated.session("resume");
+        let resumed = if let Some(id) = reserved.filter(|_| can_resume) {
+            let mut resume_params = params.clone();
+            resume_params["sessionId"] = json!(id);
+            match conn.request::<_, Value>("session/resume", resume_params, None).await {
+                Ok(response) => Some((id, response)),
+                Err(e) if session_gone(&e) => None,
+                Err(e) => return Err(discovery_error(e)),
+            }
+        } else {
+            None
+        };
+        let (resumed_id, new) = if let Some((id, response)) = resumed {
+            (Some(id), response)
+        } else {
+            (None, conn.request::<_, Value>("session/new", params, None).await.map_err(discovery_error)?)
+        };
+        let session_id = new.get("sessionId").and_then(Value::as_str).or(resumed_id);
+        if can_resume && let (Some(id), Some(reserve)) = (session_id, reserve) {
+            // Store the id before additional model-option calls can fail or be superseded.
+            reserve(id);
+        }
         if negotiated.session("close") {
             session_to_close = session_id.map(str::to_owned);
         }
@@ -185,6 +214,18 @@ impl ide_jsonrpc::Handler for DiscoveryUpdates {
     fn on_request(&self, method: &str, _: Value) -> Result<Value, (i64, String)> {
         Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unsupported discovery request {method}")))
     }
+}
+
+/// ACP v1 does not give expired session ids their own error code.
+pub(crate) fn session_gone(error: &ide_jsonrpc::RpcError) -> bool {
+    matches!(error, ide_jsonrpc::RpcError::Server { code, message, .. }
+    if matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR)
+        && {
+            let lower = message.to_ascii_lowercase();
+            lower.contains("unknown session")
+                || lower.contains("session not found")
+                || lower.contains("session is not resumable")
+        })
 }
 
 fn discovery_error(error: ide_jsonrpc::RpcError) -> String {
