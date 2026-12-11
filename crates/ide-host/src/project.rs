@@ -99,6 +99,8 @@ pub struct Project {
     pub db: Arc<ide_db::DbManager>,
     /// HTTP Client responses (IDEA's `.idea/httpRequests`), in the app data dir.
     pub http_history: Arc<ide_http::History>,
+    /// Session variables from `client.global.set` in `.http` response handlers.
+    pub http_globals: Arc<Mutex<std::collections::HashMap<String, String>>>,
     /// Coding agent tasks (Agents tool window).
     pub agents: Arc<ide_agent::AgentManager>,
     /// Native notebooks and owned kernels, scoped to this project incarnation.
@@ -342,6 +344,10 @@ impl Host {
             &build_cache,
             &settings.effective().languages.java.maven,
             trusted.load(Ordering::Acquire),
+        ));
+        lsp.set_linked_build_roots(ide_build::maven::internal_pom_dirs(
+            &root,
+            &settings.effective().languages.java.maven.linked_projects,
         ));
         lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
         let settings = Arc::new(settings);
@@ -1093,6 +1099,7 @@ impl Host {
             completion_session: Mutex::default(),
             db,
             http_history,
+            http_globals: Arc::default(),
             agents,
             notebooks,
             kotlin_bridge: Some(kotlin_bridge),
@@ -1533,6 +1540,7 @@ impl Host {
             completion_session: Mutex::default(),
             db,
             http_history,
+            http_globals: Arc::default(),
             agents,
             notebooks,
             kotlin_bridge: None,
@@ -2503,6 +2511,10 @@ impl Project {
             &self.build_cache_dir(),
             &self.settings.effective().languages.java.maven,
             self.is_trusted(),
+        ));
+        self.lsp.set_linked_build_roots(ide_build::maven::internal_pom_dirs(
+            &self.root,
+            &self.settings.effective().languages.java.maven.linked_projects,
         ));
         let settings = self.settings.effective();
         self.index.set_scope(

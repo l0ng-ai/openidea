@@ -69,10 +69,10 @@ impl Mode {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ContextTierChoice {
-    pub id: &'static str,
+    pub id: String,
     pub label: String,
     pub tokens: u32,
-    pub description: &'static str,
+    pub description: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,26 +108,30 @@ impl ModelEntry {
 
     /// Copilot's default context-window tier for this model: user setting (`contextTier`) when
     /// supported, otherwise `"default"` (`200K`), or first listed.
-    pub fn default_context_tier(&self, user_default: Option<&str>) -> Option<&'static str> {
+    pub fn default_context_tier(&self, user_default: Option<&str>) -> Option<&str> {
         if let Some(wanted) = user_default
             && let Some(found) = self.context_tiers.iter().find(|t| t.id == wanted)
         {
-            return Some(found.id);
-        }
-        self.context_tiers.iter().find(|t| t.id == "default").or_else(|| self.context_tiers.first()).map(|t| t.id)
-    }
-
-    /// Active context window capacity in tokens for `tier`.
-    pub fn context_tokens(&self, tier: Option<&str>) -> Option<u32> {
-        if let Some(tier) = tier
-            && let Some(found) = self.context_tiers.iter().find(|t| t.id == tier)
-        {
-            return Some(found.tokens);
+            return Some(found.id.as_str());
         }
         self.context_tiers
             .iter()
             .find(|t| t.id == "default")
             .or_else(|| self.context_tiers.first())
+            .map(|t| t.id.as_str())
+    }
+
+    /// Active context window capacity in tokens for `tier`.
+    pub fn context_tokens(&self, tier: Option<&str>) -> Option<u32> {
+        if let Some(tier) = tier
+            && let Some(found) = self.context_tiers.iter().find(|t| t.id == tier && t.tokens > 0)
+        {
+            return Some(found.tokens);
+        }
+        self.context_tiers
+            .iter()
+            .find(|t| t.id == "default" && t.tokens > 0)
+            .or_else(|| self.context_tiers.iter().find(|t| t.tokens > 0))
             .map(|t| t.tokens)
             .or(self.default_context_tokens)
             .or(self.max_context_tokens)
@@ -306,9 +310,184 @@ impl Settings {
         Ok(())
     }
 
+    /// Adopts the model/effort/context tier reported by `session.model.getCurrent` on resume.
+    /// Returns `true` when any reported value was absent from `models` (so a stale cached
+    /// catalog should be refreshed asynchronously without blocking `session/load`).
+    ///
+    /// When a reported value is missing from the stale catalog, we also mirror it into
+    /// `explicit_*` so `fit_to_model` preserves the resumed session's active effort/tier across
+    /// unrelated setting edits (`mode`/`allow_all`) until the fresh catalog arrives and
+    /// `refresh_catalog_in_background` re-runs `adopt_resumed(&fresh, ...)` to validate it.
+    pub fn adopt_resumed(
+        &mut self,
+        models: &[ModelEntry],
+        model_id: Option<&str>,
+        effort: Option<&str>,
+        tier: Option<&str>,
+    ) -> bool {
+        let mut missing = false;
+        if let Some(model_id) = model_id
+            && self.set(models, MODEL, model_id).is_err()
+        {
+            self.model = model_id.to_owned();
+            self.effort = effort.map(str::to_owned);
+            self.explicit_effort = self.effort.clone();
+            self.context_tier = tier.map(str::to_owned);
+            self.explicit_context_tier = self.context_tier.clone();
+            return true;
+        }
+        if let Some(effort) = effort
+            && self.set(models, EFFORT, effort).is_err()
+        {
+            self.effort = Some(effort.to_owned());
+            self.explicit_effort = Some(effort.to_owned());
+            missing = true;
+        }
+        if let Some(tier) = tier
+            && self.set(models, CONTEXT_TIER, tier).is_err()
+        {
+            self.context_tier = Some(tier.to_owned());
+            self.explicit_context_tier = Some(tier.to_owned());
+            missing = true;
+        }
+        missing
+    }
+
     pub fn active_context_tokens(&self, models: &[ModelEntry]) -> Option<u32> {
         models.iter().find(|m| m.id == self.model).and_then(|m| m.context_tokens(self.context_tier.as_deref()))
     }
+}
+
+/// Reconstructs `ModelEntry` items from a persisted OpenIDEA `CatalogData` snapshot
+/// (e.g. `models.json`) so cold-start `session/load` does not block on a remote `models.list`
+/// RPC before resuming a local Copilot session.
+pub(super) fn entries_from_catalog_data(catalog: &crate::catalogs::CatalogData) -> Vec<ModelEntry> {
+    let Some(model_opt) = catalog.model_option() else {
+        return Vec::new();
+    };
+    model_opt
+        .values
+        .iter()
+        .map(|val| {
+            let id = val.value.clone();
+            let name = if val.name.is_empty() { id.clone() } else { val.name.clone() };
+            let is_default = model_opt.current.as_deref() == Some(id.as_str());
+            let opts = catalog
+                .thought_levels
+                .get(&id)
+                .map(Vec::as_slice)
+                .or_else(|| is_default.then_some(catalog.config.as_slice()));
+            let effort_opt = opts.and_then(|list| {
+                list.iter().find(|o| o.id == EFFORT || o.category.as_deref() == Some("thought_level"))
+            });
+            let efforts =
+                effort_opt.map(|o| o.values.iter().map(|c| c.value.clone()).collect::<Vec<_>>()).unwrap_or_default();
+            let default_effort = effort_opt.and_then(|o| o.current.clone());
+
+            let pricing = val.pricing.as_deref().cloned();
+            let tier_opt = opts.and_then(|list| list.iter().find(|o| o.id == CONTEXT_TIER));
+            let mut context_tiers = Vec::new();
+            if let Some(tier_opt) = tier_opt {
+                for choice in &tier_opt.values {
+                    if choice.value.is_empty() {
+                        continue;
+                    }
+                    let tier_id = choice.value.clone();
+                    let fallback_desc = match tier_id.as_str() {
+                        "default" => "Default recommended context size",
+                        "long_context" => "Maximum context window for longer sessions",
+                        _ => "",
+                    };
+                    let description =
+                        choice.description.as_deref().filter(|s| !s.is_empty()).unwrap_or(fallback_desc).to_owned();
+                    let tokens = pricing
+                        .as_ref()
+                        .and_then(|p| p.tiers.get(&tier_id))
+                        .and_then(|t| t.context_tokens)
+                        .or_else(|| parse_token_label(&choice.name))
+                        .unwrap_or(0);
+                    let label = if !choice.name.is_empty() {
+                        choice.name.clone()
+                    } else if tokens > 0 {
+                        format_tokens(tokens)
+                    } else {
+                        tier_id.clone()
+                    };
+                    context_tiers.push(ContextTierChoice { id: tier_id, label, tokens, description });
+                }
+            }
+            let default_context_tokens = pricing
+                .as_ref()
+                .and_then(|p| p.tiers.get("default"))
+                .and_then(|t| t.context_tokens)
+                .or_else(|| context_tiers.iter().find(|t| t.id == "default" && t.tokens > 0).map(|t| t.tokens));
+            let max_context_tokens = pricing
+                .as_ref()
+                .and_then(|p| p.tiers.get("long_context"))
+                .and_then(|t| t.context_tokens)
+                .or_else(|| context_tiers.iter().find(|t| t.id == "long_context" && t.tokens > 0).map(|t| t.tokens))
+                .or(default_context_tokens);
+
+            ModelEntry {
+                id,
+                name,
+                description: val.description.clone(),
+                is_default,
+                default_effort,
+                efforts,
+                context_tiers,
+                default_context_tokens,
+                max_context_tokens,
+                pricing,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn parse_token_label(label: &str) -> Option<u32> {
+    let bytes = label.as_bytes();
+    let mut i = 0;
+    let mut last_suffixed = None;
+    let mut last_plain = None;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let mut num = String::new();
+        let mut seen_dot = false;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'0'..=b'9' => num.push(bytes[i] as char),
+                b',' => {}
+                b'.' if !seen_dot => {
+                    seen_dot = true;
+                    num.push('.');
+                }
+                _ => break,
+            }
+            i += 1;
+        }
+        let rest = label[i..].trim_start();
+        let unit = rest.as_bytes().first().copied().map(|b| b.to_ascii_uppercase());
+        let (factor, has_suffix) = match unit {
+            Some(b'M') => (1_000_000.0, true),
+            Some(b'K') => (1_000.0, true),
+            _ => (1.0, false),
+        };
+        if let Ok(v) = num.parse::<f64>() {
+            let scaled = (v * factor).round();
+            if scaled.is_finite() && scaled >= 1.0 && scaled <= f64::from(u32::MAX) {
+                let parsed = scaled as u32;
+                if has_suffix {
+                    last_suffixed = Some(parsed);
+                } else {
+                    last_plain = Some(parsed);
+                }
+            }
+        }
+    }
+    last_suffixed.or(last_plain)
 }
 
 /// Parses `models.list` + optional `models.listTokenPriceUnits` into catalog entries,
@@ -399,16 +578,16 @@ fn parse_model(m: &Value, units: &HashMap<String, PriceUnit>) -> Option<ModelEnt
         && def_tokens < long_tokens
     {
         context_tiers.push(ContextTierChoice {
-            id: "default",
+            id: "default".into(),
             label: format_tokens(def_tokens),
             tokens: def_tokens,
-            description: "Default recommended context size",
+            description: "Default recommended context size".into(),
         });
         context_tiers.push(ContextTierChoice {
-            id: "long_context",
+            id: "long_context".into(),
             label: format_tokens(long_tokens),
             tokens: long_tokens,
-            description: "Maximum context window for longer sessions",
+            description: "Maximum context window for longer sessions".into(),
         });
     }
 

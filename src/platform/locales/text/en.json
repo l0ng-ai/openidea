@@ -5959,6 +5959,9 @@
   "Handler": "Handler",
   "HTTP Client": "HTTP Client",
   "HTTP request": "HTTP request",
+  "Response handler error": "Response handler error",
+  "HTTP test failed": "HTTP test failed",
+  "{count} HTTP tests failed": "{count} HTTP tests failed",
   "Method": "Method",
   "Module": "Module",
   "Module…": "Module…",
@@ -6557,5 +6560,10 @@
   "{failedQueries} statement failed.": "{failedQueries} statement failed.",
   "{failedQueries} statements failed.": "{failedQueries} statements failed.",
   "Project changed": "Project changed",
-  "Select two or three files to compare": "Select two or three files to compare"
+  "Select two or three files to compare": "Select two or three files to compare",
+  "Set defaults with {host::localhost} or {port::5432}.": "Set defaults with {host::localhost} or {port::5432}.",
+  "Size project tabs to their names": "Size project tabs to their names",
+  "Project tabs of a window group no longer share the row equally": "Project tabs of a window group no longer share the row equally",
+  "Tests ({passed}/{total})": "Tests ({passed}/{total})",
+  "Passed": "Passed"
 }

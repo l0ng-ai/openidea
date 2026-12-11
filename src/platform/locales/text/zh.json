@@ -12861,6 +12861,9 @@
   "Endpoints unavailable": "端点不可用",
   "Group by File": "按文件分组",
   "HTTP request": "HTTP 请求",
+  "Response handler error": "响应处理脚本出错",
+  "HTTP test failed": "HTTP 测试失败",
+  "{count} HTTP tests failed": "{count} 项 HTTP 测试失败",
   "No endpoints found": "未找到端点",
   "No endpoints match the filters": "没有符合过滤条件的端点",
   "Reading endpoints…": "正在读取端点…",
@@ -13443,5 +13446,9 @@
   "{failedQueries} statement failed.": "{failedQueries} 条语句失败。",
   "{failedQueries} statements failed.": "{failedQueries} 条语句失败。",
   "Project changed": "项目已切换",
-  "Select two or three files to compare": "选择两个或三个要比较的文件"
+  "Select two or three files to compare": "选择两个或三个要比较的文件",
+  "Set defaults with {host::localhost} or {port::5432}.": "使用 {host::localhost} 或 {port::5432} 设置默认值。",
+  "Size project tabs to their names": "按项目名调整项目标签宽度",
+  "Project tabs of a window group no longer share the row equally": "窗口组的项目标签不再平分整行宽度",
+  "Tests ({passed}/{total})": "测试 ({passed}/{total})"
 }
