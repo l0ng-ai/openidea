@@ -1,4 +1,5 @@
 {
+  "Spring request mappings": "Spring request mappings",
   "The program is no longer paused at the evaluation frame": "The program is no longer paused at the evaluation frame",
   "java-analyzer can assign fields and array elements only in the stopped thread's top frame": "java-analyzer can assign fields and array elements only in the stopped thread's top frame",
   "Cannot find writable variable `{name}` in this frame": "Cannot find writable variable `{name}` in this frame",
@@ -1299,6 +1300,7 @@
   "Could not open comparison": "Could not open comparison",
   "Editor Panels": "Editor Panels",
   "Overlays": "Overlays",
+  "Progress Bars": "Progress Bars",
   "Dialogs": "Dialogs",
   "Web Tabs": "Web Tabs",
   "This plugin tab is no longer available": "This plugin tab is no longer available",
