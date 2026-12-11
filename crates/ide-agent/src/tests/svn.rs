@@ -40,7 +40,7 @@ fn svn_manager(base: &Path) -> AgentManager {
     let config_dir = Some(base.join("svn-config"));
     let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings { config_dir, ..Default::default() }));
     let provider = ide_svn::Provider::new(ctx);
-    mgr.set_working_copy_hook(Arc::new(move |folder| provider.discover(folder).unwrap()));
+    mgr.set_working_copy_hook(Arc::new(move |folder| provider.discover(folder)));
     mgr
 }
 
@@ -209,14 +209,14 @@ fn a_folder_in_a_git_repository_is_not_asked_about() {
         let asked = asked.clone();
         move |_| {
             asked.fetch_add(1, Ordering::SeqCst);
-            None
+            Ok(None)
         }
     });
     run(tmp.path(), "git", &["init", "-q"]);
-    assert!(crate::backend_changes::find(&hook, true, tmp.path()).is_none());
+    assert!(crate::backend_changes::find(&hook, true, tmp.path()).unwrap().is_none());
     assert_eq!(asked.load(Ordering::SeqCst), 0);
     // With Git integration off the folder may be a working copy of another system.
-    assert!(crate::backend_changes::find(&hook, false, tmp.path()).is_none());
+    assert!(crate::backend_changes::find(&hook, false, tmp.path()).unwrap().is_none());
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
@@ -323,36 +323,100 @@ async fn rolling_back_a_selected_move_restores_both_names() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_task_does_not_start_when_the_changes_already_there_cannot_be_read() {
+async fn a_task_that_could_not_read_the_changes_there_does_not_roll_back_to_its_start() {
     if !have_svn() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
-    let wc = checkout(&base);
-    let data = base.join("data");
-    std::fs::create_dir_all(&data).unwrap();
-    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
-        config_dir: Some(base.join("svn-config")),
-        ..Default::default()
-    }));
-    let found = ide_svn::Provider::new(ctx).discover(&wc).unwrap().unwrap();
-    // `status` fails from here on, the working copy having been found.
-    std::fs::write(wc.join(".svn/wc.db"), "broken").unwrap();
-    for git_enabled in [true, false] {
+    // As the task starts: the working copy can't be looked for, or its status can't be read.
+    for (git_enabled, lookup_fails) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("git {git_enabled}, lookup fails {lookup_fails}");
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let wc = checkout(&base);
+        std::fs::write(wc.join("a.txt"), "base\nuser\n").unwrap();
+        let data = base.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+            config_dir: Some(base.join("svn-config")),
+            ..Default::default()
+        }));
+        let provider = ide_svn::Provider::new(ctx);
+        // Another checkout, found and then broken: its `status` fails.
+        let other = base.join("other");
+        run(&base, "svn", &["checkout", "-q", &format!("file://{}", base.join("repository").display()), "other"]);
+        let broken = provider.discover(&other).unwrap().unwrap();
+        std::fs::write(other.join(".svn/wc.db"), "broken").unwrap();
+
         let mgr = manager(&data, Arc::new(FakeAgent::default()));
-        let found = found.clone();
-        mgr.set_working_copy_hook(Arc::new(move |_| Some(found.clone())));
+        let asked = AtomicU32::new(0);
+        mgr.set_working_copy_hook(Arc::new(move |folder| match asked.fetch_add(1, Ordering::SeqCst) {
+            0 if lookup_fails => Err(IdeError::internal("svn is not there")),
+            0 => Ok(Some(broken.clone())),
+            _ => provider.discover(folder),
+        }));
         mgr.set_git_enabled_hook(Arc::new(move || git_enabled));
-        let created = mgr
+        let task = mgr
             .create(NewAgentTask {
                 project_root: Some(IpcPath(wc.clone())),
                 prompt: text("Hello"),
                 provider: "claude".into(),
                 ..Default::default()
             })
-            .await;
-        assert!(created.is_err(), "git {git_enabled}: an unread checkout is no clean start");
+            .await
+            .unwrap();
+        let id = task.id.as_str();
+        one_turn(&mgr, id, None, || std::fs::write(wc.join("a.txt"), "base\nuser\nagent\n").unwrap()).await;
+
+        let refused = mgr.rollback_changes(id, None, AgentChangesView::SinceStart).await.unwrap_err();
+        assert!(refused.message.contains("couldn't be read"), "{case}: {}", refused.message);
+        assert_eq!(std::fs::read_to_string(wc.join("a.txt")).unwrap(), "base\nuser\nagent\n", "{case}");
+        // The turn was recorded as it started, so it rolls back.
+        mgr.rollback_changes(id, None, AgentChangesView::LastTurn).await.unwrap();
+        assert_eq!(std::fs::read_to_string(wc.join("a.txt")).unwrap(), "base\nuser\n", "{case}");
+        mgr.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_turn_lists_a_copied_or_moved_folder() {
+    use ChangeKind::{Added, Renamed};
+    if !have_svn() {
+        return;
+    }
+    type Work = fn(&Path);
+    let cases: [(Work, (&str, ChangeKind)); 2] = [
+        (|wc| run(wc, "svn", &["cp", "-q", "lib", "copy"]), ("copy", Added)),
+        (|wc| run(wc, "svn", &["mv", "-q", "lib", "moved"]), ("moved", Renamed)),
+    ];
+    for (work, (folder, kind)) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (mgr, id, _wc) = after_a_turn(&base, work).await;
+        let listed = rows(mgr.turn_changes(&id).await.unwrap());
+        // Beside it: the file inside that already had the user's edit.
+        assert!(listed.contains(&(folder.to_owned(), kind, 0, 0)), "{listed:?}");
+        mgr.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_one_file_of_a_removed_folder_changes_nothing() {
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (mgr, id, wc) = after_a_turn(&base, |wc| run(wc, "svn", &["rm", "-q", "--force", "lib"])).await;
+        let removed = status(&wc);
+        let one = Some(vec!["lib/x.txt".to_owned()]);
+        let refused = mgr.rollback_changes(&id, one, view).await.unwrap_err();
+        assert!(refused.message.contains("lib/y.txt"), "{view:?}: {}", refused.message);
+        assert_eq!(status(&wc), removed, "{view:?}");
+        // All of them together come back.
+        let all = Some(vec!["lib/x.txt".to_owned(), "lib/y.txt".to_owned()]);
+        mgr.rollback_changes(&id, all, view).await.unwrap();
+        assert_as_before(&wc, &format!("{view:?}"));
         mgr.shutdown();
     }
 }

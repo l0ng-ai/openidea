@@ -1411,14 +1411,17 @@ impl Host {
         let (settings, trust) = (settings.clone(), self.trust.clone());
         agents.set_working_copy_hook(Arc::new(move |folder| {
             if !trust.window_trusted(folder).unwrap_or(false) {
-                return None;
+                return Ok(None);
             }
             if let Some(ctx) = &svn {
                 ctx.set_settings(crate::svn::settings(&settings.read_effective(|s| s.vcs.svn.clone())));
             }
-            let mut found = Vec::new();
-            ask_providers(folder, &providers, &mut found);
-            found.pop()
+            for provider in &providers {
+                if let Some(found) = provider.discover(folder)? {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
         }));
     }
 

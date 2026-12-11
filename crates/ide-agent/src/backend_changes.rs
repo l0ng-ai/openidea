@@ -11,15 +11,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The working copy a folder is in, if it is another version control system's.
-pub type WorkingCopyHook = Arc<dyn Fn(&Path) -> Option<Arc<dyn Backend>> + Send + Sync>;
+/// The working copy a folder is in, if it is another version control system's. An error means
+/// it couldn't be told, which is not the same as there being none.
+pub type WorkingCopyHook = Arc<dyn Fn(&Path) -> IdeResult<Option<Arc<dyn Backend>>> + Send + Sync>;
 
 /// A folder in a Git repository (with Git integration on) is Git's.
-pub(crate) fn find(hook: &WorkingCopyHook, git: bool, cwd: &Path) -> Option<Arc<dyn Backend>> {
+pub(crate) fn find(hook: &WorkingCopyHook, git: bool, cwd: &Path) -> IdeResult<Option<Arc<dyn Backend>>> {
     if git && Repo::discover(cwd).is_ok_and(|repo| repo.is_some()) {
-        return None;
+        return Ok(None);
     }
     hook(cwd)
+}
+
+/// The entry of a task's `before` saying that the changes already there couldn't be read as it
+/// started: what the task changed can't be told from what was there, so none of it is put back.
+const UNREAD: &str = "";
+
+pub(crate) fn unread() -> BTreeMap<String, Stamp> {
+    BTreeMap::from([(UNREAD.to_owned(), None)])
 }
 
 /// The working copy's status as files, the way Git lists them. A folder row stands for no file
@@ -154,7 +163,24 @@ pub(crate) fn turn_changes(
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
     let moved = move_targets(wc)?;
-    Ok(worktree::compare_turn(wc.root(), changed, |rel| at_turn_start(wc, rel, start, dir, &moved)))
+    let mut out = worktree::compare_turn(wc.root(), changed, |rel| at_turn_start(wc, rel, start, dir, &moved));
+    // A folder copied or moved there has no content to compare: it is one row, as in the whole
+    // task's list.
+    for status in status_files(wc)? {
+        let new = status.dir && changed.contains(&status.rel_path) && !start.before.contains_key(&status.rel_path);
+        let Some(kind) = status.unstaged.filter(|_| new) else { continue };
+        out.push(AgentChange {
+            path: status.path,
+            rel_path: status.rel_path,
+            kind,
+            added: 0,
+            removed: 0,
+            old_path: status.renamed_from,
+            repo: None,
+        });
+    }
+    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(out)
 }
 
 pub(crate) fn turn_text(wc: &dyn Backend, path: &Path, start: &TurnStart, dir: &Path) -> IdeResult<Option<String>> {
@@ -227,6 +253,11 @@ pub(crate) fn plan_restore(
     touched: Option<&BTreeSet<String>>,
     selected: Option<&[String]>,
 ) -> IdeResult<Vec<PutBack>> {
+    if before.contains_key(UNREAD) {
+        return Err(IdeError::invalid(
+            "the changes already there when the task started couldn't be read; roll back in the Commit view instead",
+        ));
+    }
     let then = |rel: &str| match before.get(rel) {
         Some(None) => Ok(None),
         Some(Some(_)) => saved.and_then(|dir| worktree::saved_copy(dir, rel)).map(Some).ok_or_else(|| {
@@ -272,9 +303,10 @@ struct Revert {
 fn scheduled(wc: &dyn Backend, planned: &[PutBack], before: &BTreeMap<String, Stamp>) -> IdeResult<Vec<Revert>> {
     let wanted: BTreeMap<&str, &PutBack> = planned.iter().map(|file| (file.rel.as_str(), file)).collect();
     let comes_back = |name: &str| planned.iter().any(|f| f.content.is_some() && within(&f.rel, name));
+    let statuses = status_files(wc)?;
     let mut out = Vec::new();
-    for status in status_files(wc)? {
-        let path = status.path.0;
+    for status in &statuses {
+        let path = status.path.0.clone();
         let asked = wanted.get(status.rel_path.as_str());
         match status.unstaged {
             // New here: taken away when there was nothing at the start, or when what it was
@@ -283,8 +315,8 @@ fn scheduled(wc: &dyn Backend, planned: &[PutBack], before: &BTreeMap<String, St
                 if asked.is_some_and(|file| file.content.is_none())
                     || status.renamed_from.as_deref().is_some_and(comes_back) =>
             {
-                let removes = path.is_dir().then_some(status.rel_path);
-                out.push(Revert { path, restores: status.renamed_from, removes });
+                let removes = path.is_dir().then(|| status.rel_path.clone());
+                out.push(Revert { path, restores: status.renamed_from.clone(), removes });
             }
             Some(ChangeKind::Deleted) => {
                 let Some(content) = asked.and_then(|file| file.content.as_ref()) else { continue };
@@ -292,8 +324,22 @@ fn scheduled(wc: &dyn Backend, planned: &[PutBack], before: &BTreeMap<String, St
                     // A file of a folder that is gone too can't be reverted alone.
                     let top = path.ancestors().take_while(|p| *p != wc.root() && !p.exists()).last();
                     let top = top.unwrap_or(&path).to_path_buf();
-                    let restores = Some(worktree::rel_in(wc.root(), &top)?);
-                    out.push(Revert { path: top, restores, removes: None });
+                    let name = worktree::rel_in(wc.root(), &top)?;
+                    // Reverting the folder would bring back more than was asked for.
+                    let left = statuses.iter().find(|other| {
+                        top != path
+                            && other.unstaged == Some(ChangeKind::Deleted)
+                            && within(&other.rel_path, &name)
+                            && !wanted.contains_key(other.rel_path.as_str())
+                            && before.get(&other.rel_path) != Some(&None)
+                    });
+                    if let Some(left) = left {
+                        return Err(IdeError::invalid(format!(
+                            "{} was removed with the folder {name}: roll back all of its files together",
+                            left.rel_path
+                        )));
+                    }
+                    out.push(Revert { path: top, restores: Some(name), removes: None });
                 } else if !before.contains_key(&status.rel_path) && base_bytes(wc, &path)?.as_ref() == Some(content) {
                     // Scheduled for deletion with the file kept.
                     out.push(Revert { path, restores: None, removes: None });

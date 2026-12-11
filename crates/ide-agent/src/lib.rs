@@ -9843,24 +9843,16 @@ async fn checkout<T: Send + 'static>(
     cwd: PathBuf,
     f: impl FnOnce(Option<&dyn ide_vcs::Backend>) -> IdeResult<T> + Send + 'static,
 ) -> IdeResult<T> {
-    let disabled = || Err(IdeError::unavailable("Git integration is disabled"));
-    checkout_or(shared, cwd, disabled, f).await
-}
-
-/// [`checkout`], with `no_git` for a folder that is neither: Git integration is off.
-async fn checkout_or<T: Send + 'static>(
-    shared: &Shared,
-    cwd: PathBuf,
-    no_git: impl FnOnce() -> IdeResult<T> + Send + 'static,
-    f: impl FnOnce(Option<&dyn ide_vcs::Backend>) -> IdeResult<T> + Send + 'static,
-) -> IdeResult<T> {
     let hook = shared.working_copy.read().clone();
     let enabled = git_enabled(shared);
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
     blocking(move || {
-        let wc = hook.and_then(|hook| backend_changes::find(&hook, enabled, &cwd));
+        let wc = match hook {
+            Some(hook) => backend_changes::find(&hook, enabled, &cwd)?,
+            None => None,
+        };
         if wc.is_none() && !enabled {
-            return no_git();
+            return Err(IdeError::unavailable("Git integration is disabled"));
         }
         ide_vcs::with_git_executable(git.as_deref(), || f(wc.as_deref()))
     })
@@ -9872,18 +9864,29 @@ async fn local_baseline(
     shared: &Shared,
     root: PathBuf,
 ) -> IdeResult<(Option<(String, String)>, BTreeMap<String, worktree::Stamp>)> {
-    checkout_or(
-        shared,
-        root.clone(),
-        || Ok((None, BTreeMap::new())),
-        move |wc| {
-            Ok(match wc {
-                // Unread, the user's own changes would pass for the task's: the task doesn't start.
-                Some(wc) => (None, backend_changes::snapshot(wc)?),
-                None => (worktree::head_of(&root).ok(), worktree::snapshot(&root).unwrap_or_default()),
-            })
-        },
-    )
+    let hook = shared.working_copy.read().clone();
+    let enabled = git_enabled(shared);
+    let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    blocking(move || {
+        Ok(match hook.map(|hook| backend_changes::find(&hook, enabled, &root)) {
+            // The task starts all the same; what it can't do is roll back to here.
+            Some(Err(e)) => {
+                tracing::warn!("reading the working copy as an agent task starts: {e}");
+                (None, backend_changes::unread())
+            }
+            Some(Ok(Some(wc))) => {
+                let before = backend_changes::snapshot(&*wc).unwrap_or_else(|e| {
+                    tracing::warn!("reading the changes there as an agent task starts: {e}");
+                    backend_changes::unread()
+                });
+                (None, before)
+            }
+            _ if enabled => ide_vcs::with_git_executable(git.as_deref(), || {
+                (worktree::head_of(&root).ok(), worktree::snapshot(&root).unwrap_or_default())
+            }),
+            _ => (None, BTreeMap::new()),
+        })
+    })
     .await
 }
 
