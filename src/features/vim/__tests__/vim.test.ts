@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StreamLanguage } from "@codemirror/language";
+import { go } from "@codemirror/legacy-modes/mode/go";
 import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { history, selectAll } from "@codemirror/commands";
@@ -102,6 +104,33 @@ describe("Vim engine", () => {
   afterEach(() => {
     disposers.forEach((d) => d());
     Vim.mapclear();
+  });
+
+  it.each(["", "  "])("matches the function body braces from Visual Line mode (trailing space %j)", (space) => {
+    const doc = `func check() {${space}\n\tif ready() {\n\t\trun()\n\t}\n}`;
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc, extensions: [StreamLanguage.define(go), vimExtension()] }),
+    });
+    const press = (key: string, code: string) =>
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", { key, code, shiftKey: true, bubbles: true, cancelable: true }),
+      );
+    const vimState = getCM(view)!.state.vim!;
+    try {
+      press("V", "KeyV");
+      expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+
+      press("%", "Digit5");
+      expect(vimState).toMatchObject({ visualLine: true, sel: { head: { line: 4, ch: 0 } } });
+      expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.length });
+
+      press("%", "Digit5");
+      expect(vimState.sel.head).toMatchObject({ line: 0, ch: doc.indexOf("{") });
+      expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+    } finally {
+      view.destroy();
+    }
   });
 
   it("leaves IDE overrides to the editor for Select All and paste without a selection", () => {
