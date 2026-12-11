@@ -6,21 +6,24 @@ test("a plugin skin replaces only the status-bar progress indicator", async ({ w
   const path = "/progress-bar-probe/index.html";
   const fixture = await readFile("crates/ide-plugin/tests/fixtures/progress-bar/web/index.html", "utf8");
   const bridge = (await readFile("src/features/plugins/views/frame-bridge.js", "utf8")).trim().replace(/;$/, "");
-  const image = Promise.withResolvers<void>();
-  await page.route("**/progress-bar-probe/slow.svg", async (route) => {
-    await image.promise;
-    await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
-  });
+  const images = { early: Promise.withResolvers<void>(), silent: Promise.withResolvers<void>() };
+  for (const [mode, image] of Object.entries(images)) {
+    await page.route(`**/progress-bar-probe/slow-${mode}.svg`, async (route) => {
+      await image.promise;
+      await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+    });
+  }
   await page.route(`**${path}?openidea=progress*`, (route) => {
     const reload = new URL(route.request().url()).searchParams.get("reload");
     let body = fixture.replace("<body>", `<body><script>(${bridge})(null);</script>`);
+    if (reload === "early" || reload === "silent") {
+      body = body.replace("</body>", `<img hidden src="slow-${reload}.svg"></body>`);
+    }
     if (reload === "early") {
-      body = body
-        .replace("</body>", '<img hidden src="slow.svg"></body>')
-        .replace(
-          "return openidea.progress.ready();",
-          'return openidea.progress.ready().then(() => { document.body.dataset.readyRequested = "true"; });',
-        );
+      body = body.replace(
+        "return openidea.progress.ready();",
+        'return openidea.progress.ready().then(() => { document.body.dataset.readyRequested = "true"; });',
+      );
     } else if (reload === "silent") {
       body = body.replace("return openidea.progress.ready();", "");
     }
@@ -88,13 +91,22 @@ test("a plugin skin replaces only the status-bar progress indicator", async ({ w
   try {
     await expect(frame.contentFrame().locator("body")).toHaveAttribute("data-ready-requested", "true");
     await expect(frame).toHaveAttribute("data-test-loaded", "false");
+    await expect(bar.locator("iframe")).toHaveCount(0);
   } finally {
-    image.resolve();
+    images.early.resolve();
   }
   await expect(frame).toHaveAttribute("data-test-loaded", "true");
   await expect(bar.locator("iframe")).toBeAttached();
 
   await reload("silent");
+  try {
+    await expect(frame.contentFrame().locator('img[src="slow-silent.svg"]')).toBeAttached();
+    await expect(frame).toHaveAttribute("data-test-loaded", "false");
+    await expect(bar.locator("iframe")).toHaveCount(0);
+    await expect(bar).toHaveAttribute("aria-valuenow", "42");
+  } finally {
+    images.silent.resolve();
+  }
   await expect(frame).toHaveAttribute("data-test-loaded", "true");
   await expect(bar.locator("iframe")).toHaveCount(0);
   await expect(bar).toHaveAttribute("aria-valuenow", "42");

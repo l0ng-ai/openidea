@@ -42,6 +42,7 @@ function ProgressFrame({
   const schedule = useRef<(() => void) | undefined>(undefined);
   const onLoad = useRef<(() => void) | undefined>(undefined);
   const documentVersion = useRef(0);
+  const documentPort = useRef<MessagePort | null>(null);
   const [ready, setReady] = useState(false);
   const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const postTheme = useCallback(() => {
@@ -50,6 +51,7 @@ function ProgressFrame({
     frame.current?.contentWindow?.postMessage(frameThemeMessage(t), "*", []);
   }, []);
   useEffect(postTheme, [theme, postTheme]);
+  useLayoutEffect(() => () => documentPort.current?.close(), []);
 
   useLayoutEffect(() => {
     latest.current = snapshot;
@@ -58,7 +60,8 @@ function ProgressFrame({
 
   useLayoutEffect(() => {
     const node = frame.current!;
-    const post = (message: object) => node.contentWindow?.postMessage({ tag: FRAME_TAG, ...message }, "*", []);
+    const post = (message: object, transfer: Transferable[] = []) =>
+      node.contentWindow?.postMessage({ tag: FRAME_TAG, ...message }, "*", transfer);
     const get = () => (source ? source.get() : latest.current);
     let previous: ProgressSnapshot | null | undefined;
     let tick: number | undefined;
@@ -89,11 +92,20 @@ function ProgressFrame({
       { frame: true },
     );
     onLoad.current = () => {
-      // The WindowProxy survives navigation. Ask the loaded document for its own readiness.
-      documentVersion.current++;
+      const version = ++documentVersion.current;
       setReady(false);
       previous = undefined;
-      post({ progressDocument: documentVersion.current });
+      // The iframe's WindowProxy can change before the outgoing document's message arrives.
+      const { port1, port2 } = new MessageChannel();
+      documentPort.current?.close();
+      documentPort.current = port1;
+      port1.onmessage = () => {
+        port1.close();
+        if (documentVersion.current !== version) return;
+        documentVersion.current++;
+        setReady(false);
+      };
+      post({ progressDocument: version }, [port2]);
       postTheme();
       for (const text of pending.splice(0)) post({ text });
       queueProgress();

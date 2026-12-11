@@ -50,6 +50,7 @@
   let applied = [];
   let nextCall = 1;
   let progressDocument;
+  let progressPort;
   let progressReady;
 
   const safely = (fn, value) => {
@@ -83,6 +84,9 @@
       window.parent.postMessage({ tag: TAG, call: id, op, args }, "*", transfer || []);
     });
   const sendProgressReady = () => call("progress.ready", { ready: progressReady, documentVersion: progressDocument });
+  if (progressFrame) {
+    window.addEventListener("pagehide", () => progressPort?.postMessage(null));
+  }
 
   const bytesOf = async (data) => {
     if (typeof data === "string") return new TextEncoder().encode(data);
@@ -156,6 +160,7 @@
       for (const l of tabListeners) safely(l, m.webTab);
     } else if (progressFrame && typeof m.progressDocument === "number") {
       progressDocument = m.progressDocument;
+      progressPort = e.ports[0];
       if (progressReady !== undefined) void sendProgressReady();
     } else if (progressFrame && "progress" in m && typeof m.progress === "object") {
       for (const l of [...progressListeners]) safely(l, m.progress);
