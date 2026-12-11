@@ -14,21 +14,34 @@ pub const SETTINGS_FILES: &[&str] = &["settings.gradle.kts", "settings.gradle"];
 pub const BUILD_FILES: &[&str] = &["build.gradle.kts", "build.gradle"];
 const ISOLATED_PROJECTS: [&str; 2] = ["org.gradle.isolated-projects", "org.gradle.unsafe.isolated-projects"];
 
-/// Arguments turning Isolated Projects off for the IDE's own model reads of the build at `dir`, when
-/// the build enables it: Gradle refuses them without the configuration cache, and their init scripts
-/// read projects across the build. Other builds keep their command line. Gradle 9 still reads the
-/// Gradle 8 name.
+/// Tells the IDE's model-reading init scripts that the build enables Isolated Projects: each project
+/// then adds itself instead of being read from the root, and a task reports, which a reused
+/// configuration cache still runs.
+pub(crate) const ISOLATED_PROJECTS_ARG: &str = "-Popenidea.isolated=true";
+
+/// Appended to those scripts for such a build.
+pub(crate) const CANONICAL_PATHS_SCRIPT: &str = include_str!("gradle-canonical-paths.gradle");
+
+/// Arguments turning Isolated Projects off for the IDE build step of the build at `dir`, when the
+/// build enables it: Gradle refuses the step without the configuration cache, and its init script
+/// reads projects across the build. Other builds keep their command line.
 pub(crate) fn no_isolated_projects(dir: &Path, env: &BTreeMap<String, String>) -> Vec<String> {
+    if !enables_isolated_projects(dir, env) {
+        return Vec::new();
+    }
+    ISOLATED_PROJECTS.iter().map(|key| format!("-D{key}=false")).collect()
+}
+
+/// Whether the build at `dir` enables Isolated Projects, which Gradle refuses to run without the
+/// configuration cache. Gradle 9 still reads the Gradle 8 name.
+pub(crate) fn enables_isolated_projects(dir: &Path, env: &BTreeMap<String, String>) -> bool {
     // The variable as the Gradle process gets it: the project's and the login shell's environment too.
     let inherited = ide_core::process::host_vars_in(dir)
         .chain(ide_core::process::shell_env_in(dir))
         .find(|(key, _)| key == "GRADLE_USER_HOME")
         .map(|(_, value)| value);
     let home = user_home(dir, env, inherited, dirs::home_dir());
-    if !isolated_projects(dir, home.as_deref()) {
-        return Vec::new();
-    }
-    ISOLATED_PROJECTS.iter().map(|key| format!("-D{key}=false")).collect()
+    isolated_projects(dir, home.as_deref())
 }
 
 fn user_home(
