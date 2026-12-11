@@ -2,7 +2,8 @@
 //! (idle-lightweight iroh P2P host daemon: zero projects or LSPs started until a client connects).
 
 use ide_core::{IdeError, IdeResult};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -10,7 +11,7 @@ pub const SERVER_SERVICE_LABEL: &str = "ai.l0ng.openidea.server";
 pub const SERVER_SYSTEMD_UNIT: &str = "openidea-server.service";
 const SERVER_WINDOWS_SCRIPT: &str = "openidea-server.cmd";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ServerPlatform {
     Macos,
@@ -33,7 +34,7 @@ impl ServerPlatform {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerServiceStatus {
     pub platform: ServerPlatform,

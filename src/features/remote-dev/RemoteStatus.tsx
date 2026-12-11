@@ -90,6 +90,7 @@ export function RemoteStatus() {
         e.preventDefault();
         showContextMenu(e, [
           { kind: "action", action: "remote.connect" },
+          { kind: "action", action: "remote.settings" },
           ...(canMonitorRemoteHost(session) ? [{ kind: "action" as const, action: "remote.showResources" }] : []),
           { kind: "action", action: "remote.reloadEnvironment" },
           { kind: "separator" },
