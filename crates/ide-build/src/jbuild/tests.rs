@@ -1621,13 +1621,8 @@ fn a_launch_keeps_the_jar_of_another_version_than_the_workspace_project() {
     assert_eq!(run_app(&built.class_paths), "jar");
 }
 
-#[test]
-fn a_launch_keeps_the_installed_artifact_when_the_linked_pom_adds_a_dependency() {
-    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
-    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
-    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
-    assert_eq!(run_app(&f.launch(false).class_paths), "workspace");
-
+/// Puts `t:helper:1` (`helpers.Helper.name()` returns "helper dependency") into the fixture's repository.
+fn install_helper(f: &Fixture) {
     let helper = f.root.join(".repo/t/helper/1");
     f.write(".repo/t/helper/1/helper-1.pom", &standalone_pom("helper", "1", &[]));
     f.write(
@@ -1637,42 +1632,67 @@ fn a_launch_keeps_the_installed_artifact_when_the_linked_pom_adds_a_dependency()
     let (home, _) = tools().unwrap();
     let classes = f.root.join(".helper/classes");
     fs::create_dir_all(&classes).unwrap();
-    assert!(
-        std::process::Command::new(home.join("bin/javac"))
-            .arg("-d")
-            .arg(&classes)
-            .arg(f.root.join(".helper/Helper.java"))
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        std::process::Command::new(home.join("bin/jar"))
-            .arg("cf")
-            .arg(helper.join("helper-1.jar"))
-            .arg("-C")
-            .arg(classes)
-            .arg(".")
-            .status()
-            .unwrap()
-            .success()
-    );
-    f.write("core/pom.xml", &standalone_pom("core", "1.0-SNAPSHOT", &["helper:1"]));
-    f.write(
-        "core/src/main/java/c/C.java",
-        "package c; public class C { public static String name() { return helpers.Helper.name(); } }",
-    );
+    let javac = std::process::Command::new(home.join("bin/javac"))
+        .arg("-d")
+        .arg(&classes)
+        .arg(f.root.join(".helper/Helper.java"))
+        .status();
+    assert!(javac.unwrap().success());
+    let jar = std::process::Command::new(home.join("bin/jar"))
+        .arg("cf")
+        .arg(helper.join("helper-1.jar"))
+        .arg("-C")
+        .arg(classes)
+        .arg(".")
+        .status();
+    assert!(jar.unwrap().success());
+}
 
-    let recorded = f.java_build(&[]).recorded_launch(&f.root.join("app"), false).unwrap();
+const CORE_HELPER_SRC: &str =
+    "package c; public class C { public static String name() { return helpers.Helper.name(); } }";
+
+/// The launch runs with the classpath Maven resolves from the linked project's POM, and so does
+/// a launch that doesn't build.
+fn assert_runs_with_helper(f: &Fixture) {
     let built = f.launch(false);
     assert!(built.failure.is_none(), "{:?}", built.messages);
-    assert_eq!(run_app(&built.class_paths), "jar", "{:?}", built.class_paths);
-    assert!(recorded.iter().any(|path| is_installed_core(path)));
-    assert!(
-        built.messages.iter().any(|m| m.text.contains("workspace POM differs from the installed POM")),
-        "{:?}",
-        built.messages
+    assert_eq!(run_app(&built.class_paths), "helper dependency", "{:?}", built.class_paths);
+    assert!(built.class_paths.iter().any(|p| p.ends_with("t/helper/1/helper-1.jar")), "{:?}", built.class_paths);
+    assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+}
+
+#[test]
+fn a_launch_resolves_a_dependency_the_linked_pom_adds_to_the_installed_one() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    assert_eq!(run_app(&f.launch(false).class_paths), "workspace");
+
+    install_helper(&f);
+    f.write("core/pom.xml", &standalone_pom("core", "1.0-SNAPSHOT", &["helper:1"]));
+    f.write("core/src/main/java/c/C.java", CORE_HELPER_SRC);
+    assert_runs_with_helper(&f);
+}
+
+#[test]
+fn a_launch_resolves_a_dependency_of_a_profile_active_only_in_the_linked_reactor() {
+    // The installed POM is the workspace POM, byte for byte; its profile is active only where
+    // the linked project builds (`core/.mvn/maven.config`).
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]).replace(
+        "</project>",
+        "<profiles><profile><id>with-helper</id><dependencies><dependency><groupId>t</groupId>\
+         <artifactId>helper</artifactId><version>1</version></dependency></dependencies></profile></profiles></project>",
     );
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let files = [
+        ("core/src/main/java/c/C.java", CORE_HELPER_SRC),
+        ("core/.mvn/maven.config", "-Pwith-helper\n"),
+        ("app/src/main/java/a/A.java", APP_SRC),
+    ];
+    let Some(f) = workspace(&projects, &[core], &files) else { return };
+    install_helper(&f);
+    assert_runs_with_helper(&f);
 }
 
 #[test]

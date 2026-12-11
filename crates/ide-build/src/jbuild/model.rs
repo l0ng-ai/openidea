@@ -171,7 +171,7 @@ pub(super) struct PrepareRecord {
 const MODEL_VERSION: u32 = 1;
 
 /// Files the model depends on: the POM chains, settings, toolchains, the Maven launcher,
-/// and generator inputs (any `src/<set>/<dir>` that isn't Java sources or resources:
+/// `linked` (what other reactors' projects resolve to) and generator inputs (any `src/<set>/<dir>` that isn't Java sources or resources:
 /// `proto`, `antlr4`, `avro`…), but not the Java sources and resources themselves.
 pub(super) fn prepare_fingerprint(
     root: &Path,
@@ -179,9 +179,11 @@ pub(super) fn prepare_fingerprint(
     step: &BuildStep,
     local_repo: Option<PathBuf>,
     jar_version: &str,
+    linked: Vec<PathBuf>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<LaunchFingerprint>> {
     let Some(mut inputs) = maven::model_inputs(root, reactor, local_repo) else { return Ok(None) };
+    inputs.extend(linked);
     for project in reactor {
         let src = subdir(root, &project.dir).join("src");
         for set in fs::read_dir(&src).into_iter().flatten().flatten() {
