@@ -819,7 +819,7 @@ impl Documents {
                     // place (read-only, no room for the save's copy), is replaced as below.
                     let before = fs::read(backup)?;
                     if fs::read(&saved.path).is_ok_and(|now| now == before)
-                        || ide_vfs::save_file(&saved.path, &before).is_ok()
+                        || ide_vfs::save_file_strict(&saved.path, &before).is_ok()
                     {
                         return Ok(());
                     }

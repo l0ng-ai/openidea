@@ -150,6 +150,37 @@ fn undo_does_not_write_into_a_file_moved_onto_the_path() {
     assert_eq!(std::fs::read_to_string(&link).unwrap(), "ccc\n");
 }
 
+/// Undo in a folder that allows no new file has no room for the save's copy, so it must not
+/// write the shared file without one: it fails and leaves the file as it was.
+#[cfg(unix)]
+#[test]
+fn undo_in_a_read_only_folder_does_not_write_without_a_copy() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("dir");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("a.txt");
+    let link = tmp.path().join("b.txt");
+    std::fs::write(&file, "old\n").unwrap();
+    std::fs::hard_link(&file, &link).unwrap();
+    let (docs, events) = recorded_documents();
+    docs.apply_workspace_edit(&WorkspaceEdit { files: vec![edit(&file, "new")], ..Default::default() }).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Privileged test runners can bypass directory permissions.
+    if std::fs::File::create(dir.join("probe")).is_ok() {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let undone = docs.undo_workspace_edit(undo_id(&events));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(undone.is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+    assert_eq!(std::fs::read_to_string(&link).unwrap(), "new\n");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no copy left behind");
+}
+
 #[test]
 fn later_failure_preserves_disk_and_unsaved_buffer() {
     let tmp = tempfile::tempdir().unwrap();
