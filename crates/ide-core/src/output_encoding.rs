@@ -52,25 +52,43 @@ pub fn strip_ansi(s: &str) -> String {
 /// Callers must buffer incomplete lines so multibyte characters are never split.
 /// Run consoles and protocol streams have their own encoding contracts.
 pub fn decode_tool_output(bytes: &[u8]) -> String {
-    #[cfg(windows)]
-    // SAFETY: GetACP is an argument-less query with no preconditions.
-    let code_page = unsafe { windows_sys::Win32::Globalization::GetACP() };
-    #[cfg(not(windows))]
-    let code_page = 65001;
-    decode_tool_output_with_code_page(bytes, code_page)
+    decode_tool_output_with_code_pages(bytes, ansi_code_page(), None)
 }
 
-fn decode_tool_output_with_code_page(bytes: &[u8], code_page: u32) -> String {
+/// Decodes tool diagnostics that can come from a console launcher such as `cmd.exe`.
+/// Prefers UTF-8, then the OEM code page Windows console programs use, then ANSI.
+pub fn decode_console_tool_output(bytes: &[u8]) -> String {
+    decode_tool_output_with_code_pages(bytes, ansi_code_page(), console_code_page())
+}
+
+fn ansi_code_page() -> u32 {
+    #[cfg(windows)]
+    // SAFETY: GetACP is an argument-less query with no preconditions.
+    return unsafe { windows_sys::Win32::Globalization::GetACP() };
+    #[cfg(not(windows))]
+    65001
+}
+
+fn decode_tool_output_with_code_pages(bytes: &[u8], code_page: u32, console_page: Option<u32>) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_owned();
     }
     let encoding = encoding_for_code_page(code_page).unwrap_or(encoding_rs::UTF_8);
+    let console_encoding = console_page.filter(|&page| page != code_page).and_then(encoding_for_code_page);
     // Collected output can mix UTF-8 JVM lines with native launcher diagnostics.
     let mut text = String::new();
     for line in bytes.split_inclusive(|b| *b == b'\n') {
         match std::str::from_utf8(line) {
             Ok(line) => text.push_str(line),
-            Err(_) => text.push_str(&encoding.decode_without_bom_handling(line).0),
+            Err(_) => {
+                if let Some((decoded, false)) =
+                    console_encoding.map(|encoding| encoding.decode_without_bom_handling(line))
+                {
+                    text.push_str(&decoded);
+                } else {
+                    text.push_str(&encoding.decode_without_bom_handling(line).0);
+                }
+            }
         }
     }
     text
@@ -497,7 +515,7 @@ mod tests {
     fn tool_output_prefers_utf8() {
         for cp in [936, 1252, 65001, 0] {
             for text in ["", "plain ASCII\r\n", "中文 café 🦀\n"] {
-                assert_eq!(decode_tool_output_with_code_page(text.as_bytes(), cp), text);
+                assert_eq!(decode_tool_output_with_code_pages(text.as_bytes(), cp, None), text);
             }
         }
     }
@@ -505,15 +523,25 @@ mod tests {
     #[test]
     fn tool_output_decodes_native_diagnostics_and_mixed_lines() {
         const GBK: &[u8] = b"\xcf\xb5\xcd\xb3\xd5\xd2\xb2\xbb\xb5\xbd\xd6\xb8\xb6\xa8\xb5\xc4\xc2\xb7\xbe\xb6\xa1\xa3";
-        assert_eq!(decode_tool_output_with_code_page(GBK, 936), "系统找不到指定的路径。");
+        assert_eq!(decode_tool_output_with_code_pages(GBK, 936, None), "系统找不到指定的路径。");
         let mut mixed = "JVM: 中文\r\n".as_bytes().to_vec();
         mixed.extend_from_slice(GBK);
         mixed.extend_from_slice(b"\r\nlast");
-        assert_eq!(decode_tool_output_with_code_page(&mixed, 936), "JVM: 中文\r\n系统找不到指定的路径。\r\nlast");
-        assert_eq!(decode_tool_output_with_code_page(b"caf\xe9", 1252), "café");
+        assert_eq!(
+            decode_tool_output_with_code_pages(&mixed, 936, None),
+            "JVM: 中文\r\n系统找不到指定的路径。\r\nlast"
+        );
+        assert_eq!(decode_tool_output_with_code_pages(b"caf\xe9", 1252, None), "café");
         for cp in [65001, 0] {
-            assert_eq!(decode_tool_output_with_code_page(b"a\xffb", cp), "a�b");
+            assert_eq!(decode_tool_output_with_code_pages(b"a\xffb", cp, None), "a�b");
         }
+    }
+
+    #[test]
+    fn console_diagnostics_keep_utf8_and_fall_back_to_oem_then_ansi() {
+        let mut mixed = "Prettier: UTF-8 输出\r\n".as_bytes().to_vec();
+        mixed.extend_from_slice(b"\xd6\xd0\xce\xc4\r\ncaf\xe9");
+        assert_eq!(decode_tool_output_with_code_pages(&mixed, 1252, Some(936)), "Prettier: UTF-8 输出\r\n中文\r\ncafé",);
     }
 
     const STD_UTF8: [&str; 4] = [

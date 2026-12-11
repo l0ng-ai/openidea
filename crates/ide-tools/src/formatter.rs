@@ -429,10 +429,40 @@ mod tests {
     #[test]
     fn stderr_is_preserved_verbatim_even_when_longer_than_four_thousand_characters() {
         let mut command = Command::new("sh");
-        command.args(["-c", "i=0; while [ $i -lt 1000 ]; do printf 'error\\n' >&2; i=$((i+1)); done; exit 1"]);
+        command.args(["-c", "i=0; while [ $i -lt 1000 ]; do printf '错误\\n' >&2; i=$((i+1)); done; exit 1"]);
         let failure = run("prettier", command, "", &Default::default()).unwrap_err();
-        assert_eq!(failure.message, "error\n".repeat(1000));
+        assert_eq!(failure.message, "错误\n".repeat(1000));
         assert_eq!(failure.data, Some(ide_core::error::ErrorData::Tool { tool: "prettier".into(), missing: false }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn formatter_failure_decodes_windows_launcher_stderr() {
+        use ide_core::output_encoding::{console_code_page, encoding_for_code_page};
+        use std::os::windows::process::CommandExt;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetACP() -> u32;
+        }
+        let page = console_code_page().filter(|&page| encoding_for_code_page(page).is_some()).unwrap_or_else(|| {
+            // SAFETY: GetACP queries the process's code page and has no preconditions.
+            unsafe { GetACP() }
+        });
+        let (native, expected): (&[u8], &str) = match page {
+            936 => (b"\xd6\xd0\xce\xc4", "中文"),
+            1252 => (b"caf\xe9", "café"),
+            _ => return,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut stderr = "Prettier: UTF-8 输出\r\n".as_bytes().to_vec();
+        stderr.extend_from_slice(native);
+        std::fs::write(dir.path().join("diagnostic.txt"), stderr).unwrap();
+        let mut command = Command::new("cmd.exe");
+        command.current_dir(dir.path()).args(["/d", "/c"]).raw_arg("type diagnostic.txt 1>&2 & exit /b 1");
+
+        let failure = run("prettier", command, "", &Default::default()).unwrap_err();
+        assert_eq!(failure.message, format!("Prettier: UTF-8 输出\r\n{expected}"));
     }
 
     #[test]
