@@ -25,6 +25,7 @@ const task: RowTask = {
 } as const;
 
 const base = {
+  index: 0,
   task,
   turn: 0,
   turnCount: 1,
