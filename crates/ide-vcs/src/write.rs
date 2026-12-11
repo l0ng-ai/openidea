@@ -560,8 +560,9 @@ pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()>
 /// have: an added file stays added (also intent-to-add), a committed one shows as renamed, and
 /// staged content stays staged. Left as they were: paths Git does not track, entries whose new
 /// path the index already has (or has a file above or below), conflicted entries (`git mv` refuses
-/// those), entries whose file was already gone from disk or is now a folder, what lies behind a
-/// symlink or inside another repository, and submodules (their `.gitmodules` would need moving).
+/// those), entries whose file was already gone from disk or is now a folder, entries marked
+/// skip-worktree or assume-unchanged, what lies behind a symlink or inside another repository,
+/// and submodules (their `.gitmodules` would need moving).
 /// With `only`, just the entries at those paths move. Returns where the moved entries went.
 pub(crate) fn move_index_entries(
     r: &Repo,
@@ -594,9 +595,9 @@ pub(crate) fn move_index_entries(
         }
         staying.insert(path);
     }
-    // Below the moved folder, a symlink or another repository is not where the entry's file went.
+    // A folder on the way that is a symlink or another repository is not where the entry's file went.
     let crossed = |new_rel: &str| {
-        Path::new(new_rel).ancestors().skip(1).take_while(|p| p.starts_with(&to) && *p != Path::new(&to)).any(|p| {
+        Path::new(new_rel).ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()).any(|p| {
             let abs = r.abs_path(&p.to_string_lossy());
             abs.join(".git").exists() || std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink())
         })
@@ -622,7 +623,14 @@ pub(crate) fn move_index_entries(
                 .filter(|p| !p.as_os_str().is_empty())
                 .any(|p| staying.contains(&key(p.to_string_lossy().as_bytes())));
         let Ok(meta) = std::fs::symlink_metadata(r.abs_path(&new_rel)) else { continue };
-        if taken || entry.mode == Mode::COMMIT || meta.is_dir() || (moved_link && !rest.is_empty()) || crossed(&new_rel)
+        // `git mv` keeps skip-worktree and assume-unchanged; --index-info would drop them.
+        let hidden = entry.flags.intersects(Flags::SKIP_WORKTREE | Flags::ASSUME_VALID);
+        if taken
+            || hidden
+            || entry.mode == Mode::COMMIT
+            || meta.is_dir()
+            || (moved_link && !rest.is_empty())
+            || crossed(&new_rel)
         {
             continue;
         }

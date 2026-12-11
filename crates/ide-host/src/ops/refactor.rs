@@ -23,18 +23,22 @@ fn pairs(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
 /// Tells the version control backend of each destination about the moves: a checkout
 /// (Subversion) records them so history follows the files, Git moves their index entries when
 /// both ends are in the same repository (a nested one owns its files, not the enclosing one).
-/// With `only`, Git moves just the entries at those paths. Returns where Git's entries went.
+/// `companions` (a Unity asset's `.meta`) reach Git only. With `only`, Git moves just the entries
+/// at those paths. Returns where Git's entries went.
 pub(crate) fn record_moves(
     project: &crate::Project,
     moves: &[(PathBuf, PathBuf)],
+    companions: &[(PathBuf, PathBuf)],
     only: Option<&HashSet<PathBuf>>,
 ) -> HashSet<PathBuf> {
     let mut moved = HashSet::new();
-    for (from, to) in moves {
+    let all = moves.iter().map(|m| (m, false)).chain(companions.iter().map(|m| (m, true)));
+    for ((from, to), companion) in all {
         let source = project.with_backend_of(from, |r| Ok(r.root().to_path_buf())).ok();
         let recorded = project.with_backend_of(to, |r| match r.as_git() {
             Some(git) if source.as_deref() == Some(r.root()) => git.move_index_entries(from, to, only),
             Some(_) => Ok(Vec::new()),
+            None if companion => Ok(Vec::new()),
             None => r.file_moved(from, to).map(|()| Vec::new()),
         });
         match recorded {
@@ -45,9 +49,11 @@ pub(crate) fn record_moves(
     moved
 }
 
-/// `moves` with the files that go along with them (a Unity asset's `.meta`), read before the move.
-pub(crate) fn with_companions(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
-    pairs(&ide_workspace::file_ops::expand_moves(moves).unwrap_or_else(|_| moves.to_vec()))
+/// The files that go along with `moves` (a Unity asset's `.meta`), read before the move.
+pub(crate) fn companions(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
+    let expanded = ide_workspace::file_ops::expand_moves(moves).unwrap_or_default();
+    let primary = pairs(moves);
+    pairs(&expanded).into_iter().filter(|m| !primary.iter().any(|o| o.0 == m.0)).collect()
 }
 
 /// `workspace/willRenameFiles` on every interested server (before the move), plus the
@@ -243,7 +249,8 @@ pub async fn refactor_move_files(
     let project = host.project(window)?;
     let p = project.clone();
     let moved = moves.clone();
-    let done = with_companions(&moves);
+    let primary = pairs(&moves);
+    let companions = companions(&moves);
     let id = blocking(move || {
         let apply = |e: &WorkspaceEdit| p.documents.apply_file_move_edits(e);
         p.moves.perform(&p.documents, Some(&p.history), &moved, &edit, &label, &apply)
@@ -251,8 +258,10 @@ pub async fn refactor_move_files(
     .await?;
     let p = project.clone();
     blocking(move || {
-        let moved = record_moves(&p, &done, None);
-        p.index_moves.lock().insert(id, moved);
+        let moved = record_moves(&p, &primary, &companions, None);
+        let mut index_moves = p.index_moves.lock();
+        index_moves.insert(id, moved);
+        index_moves.retain(|id, _| p.moves.can_undo(*id));
         Ok(())
     })
     .await?;
@@ -270,7 +279,7 @@ pub async fn refactor_undo_file_move(host: &Host, window: &str, id: u32) -> IdeR
         // The moves made to take them back (`from` is where the refactoring put the file). Only
         // the index entries the refactoring carried go back: one already at `from` stays.
         let carried = p.index_moves.lock().remove(&id).unwrap_or_default();
-        record_moves(&p, &pairs(&outcome.moves), Some(&carried));
+        record_moves(&p, &pairs(&outcome.moves), &[], Some(&carried));
         Ok(outcome)
     })
     .await?;

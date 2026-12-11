@@ -203,3 +203,26 @@ async fn renamed_files_commit_as_renames_and_leave_no_changes_behind() {
     assert_eq!(status.iter().map(|f| f.rel_path.as_str()).collect::<Vec<_>>(), ["renamed.txt"]);
     host.close_project("main");
 }
+
+/// Moving behind a symlink Git does not track leaves the index alone, as on main.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moving_behind_an_untracked_symlink_leaves_the_index_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    init(&root);
+    std::fs::create_dir(root.join("real")).unwrap();
+    std::fs::write(root.join("real/keep.txt"), "keep\n").unwrap();
+    std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "base"]);
+    std::os::unix::fs::symlink("real", root.join("link")).unwrap();
+    let (host, _project) = open(&base, &root, 1).await;
+    let moves = vec![ide_core::FileMove { from: root.join("a.txt").into(), to: root.join("link/a.txt").into() }];
+    ide_host::ops::refactor::refactor_move_files(&host, "main", moves, Default::default(), "Move".into())
+        .await
+        .unwrap();
+    assert_eq!(git(&root, &["status", "--porcelain", "-uall"]), " D a.txt\n?? link\n?? real/a.txt");
+    host.close_project("main");
+}

@@ -4316,3 +4316,67 @@ fn moving_a_conflicted_file_in_the_ide_leaves_the_index_alone() {
     move_in_ide(&fx, "c.txt", "d.txt");
     assert_eq!(fx.git(&["ls-files", "-s"]), before);
 }
+
+const MOVE_TEXT: &str =
+    "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n";
+
+/// A destination behind a symlink Git does not track: Git refuses paths beyond a symlink.
+#[cfg(unix)]
+#[test]
+fn moving_behind_an_untracked_symlink_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("a.txt", MOVE_TEXT);
+    fx.write("real/keep.txt", "keep\n");
+    fx.commit_all("base");
+    std::os::unix::fs::symlink("real", fx.path("link")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "a.txt", "link/a.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before, "status: {}", status_all(&fx));
+}
+
+/// A moved folder that is itself another repository's root (its files still in the outer index).
+#[test]
+fn moving_a_folder_that_is_another_repository_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("nested/n.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    git_in(&fx.path("nested"), &["init", "-q"]);
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "nested", "moved");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
+}
+
+/// Folder move and move back with an intent-to-add file inside; then a case-only folder rename.
+#[test]
+fn moving_a_folder_with_an_intent_to_add_file_in_the_ide_and_back() {
+    let fx = Fixture::new();
+    fx.write("Dir/a.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.write("Dir/i.txt", "intent\n");
+    fx.git(&["add", "--intent-to-add", "Dir/i.txt"]);
+    let before = status_all(&fx);
+    move_in_ide(&fx, "Dir", "lib/Dir");
+    assert_eq!(status_all(&fx), "R  Dir/a.txt -> lib/Dir/a.txt\n A lib/Dir/i.txt");
+    move_in_ide(&fx, "lib/Dir", "Dir");
+    assert_eq!(status_all(&fx), before);
+    fx.git(&["config", "core.ignorecase", "true"]);
+    move_in_ide(&fx, "Dir", "dir");
+    assert_eq!(fx.git(&["ls-files"]), "dir/a.txt\ndir/i.txt");
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only", "--", "dir/i.txt"]), "");
+}
+
+/// Entries hidden with skip-worktree or assume-unchanged stay where they are, as on main;
+/// re-adding them under the new name would drop the flag and stage the hidden edits.
+#[test]
+fn moving_a_skip_worktree_file_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("cfg.txt", MOVE_TEXT);
+    fx.write("cfg2.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.git(&["update-index", "--skip-worktree", "cfg.txt"]);
+    fx.git(&["update-index", "--assume-unchanged", "cfg2.txt"]);
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "cfg.txt", "moved.txt");
+    move_in_ide(&fx, "cfg2.txt", "moved2.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
+}
