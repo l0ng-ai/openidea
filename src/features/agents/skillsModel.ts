@@ -61,6 +61,13 @@ export function isDiscoveredSource(source: AgentSkillSource): boolean {
   return source !== "workspace" && source !== "user" && source !== "plugin";
 }
 
+/** Path to `SKILL.md` inside the slash-separated skill directory returned by the host. */
+export function skillMarkdownPath(skillDir: string): string {
+  if (!skillDir.trim()) return "";
+  const separator = skillDir.endsWith("/") ? "" : "/";
+  return `${skillDir}${separator}SKILL.md`;
+}
+
 export interface SessionSkillItem {
   name: string;
   state: AgentSkillState;

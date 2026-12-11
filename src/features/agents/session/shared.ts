@@ -23,17 +23,30 @@ export type UserEntry = Extract<AgentEntry, { type: "user" }>;
 /** The fields conversation rows read: usage, queue and settings updates must not render every row again. */
 export type RowTask = Pick<
   AgentTask,
-  "id" | "provider" | "cwd" | "status" | "error" | "isolation" | "branch" | "base"
+  "id" | "provider" | "cwd" | "status" | "error" | "isolation" | "branch" | "base" | "expiredCheckpoints"
 > & {
   capabilities?: Pick<AgentCapabilities, "fork" | "rollback">;
 };
 
 export function useRowTask(task: AgentTask): RowTask {
   const { id, provider, cwd, status, error, isolation, branch, base } = task;
+  const expiredTurns = task.expiredCheckpoints?.turns;
+  const expiredBaseline = task.expiredCheckpoints?.baseline;
   const { fork, rollback } = task.capabilities ?? {};
   return useMemo(
-    () => ({ id, provider, cwd, status, error, isolation, branch, base, capabilities: { fork, rollback } }),
-    [id, provider, cwd, status, error, isolation, branch, base, fork, rollback],
+    () => ({
+      id,
+      provider,
+      cwd,
+      status,
+      error,
+      isolation,
+      branch,
+      base,
+      expiredCheckpoints: expiredTurns === undefined ? undefined : { turns: expiredTurns, baseline: !!expiredBaseline },
+      capabilities: { fork, rollback },
+    }),
+    [id, provider, cwd, status, error, isolation, branch, base, expiredTurns, expiredBaseline, fork, rollback],
   );
 }
 
