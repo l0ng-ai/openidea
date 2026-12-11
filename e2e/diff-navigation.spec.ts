@@ -187,9 +187,7 @@ for (const { name, from, to, long } of recheckCases) {
   });
 }
 
-test("caret redraws when a new visible hunk widens the gutter and another hunk is offscreen", async ({
-  workbench: page,
-}) => {
+test("keeps the gutter width and caret when an existing hunk is offscreen", async ({ workbench: page }) => {
   await stubDesktop(page);
   await page.evaluate(async () => {
     localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", collapse: false }));
@@ -227,11 +225,15 @@ test("caret redraws when a new visible hunk widens the gutter and another hunk i
   const marker = right.locator(".cm-include-hunk");
   const gutter = right.locator(".cm-include-gutter");
   await expect(right.locator(".cm-content")).toBeVisible();
+  await expect(marker).toHaveCount(1);
+  await right.locator(".cm-content").evaluate((content) => {
+    const view = (content as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).to }, scrollIntoView: true });
+    view.focus();
+  });
   await expect(marker).toHaveCount(0);
   await expect.poll(async () => (await gutter.boundingBox())?.width ?? 0).toBeGreaterThan(0);
   const width = (await gutter.boundingBox())!.width;
-  await right.locator(".cm-line").nth(2).click();
-  await page.keyboard.press("End");
   await page.keyboard.type("md");
   await expect(marker).toBeEnabled();
   expect((await gutter.boundingBox())!.width).toBe(width);
