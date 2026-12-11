@@ -160,5 +160,9 @@ it("labels the status bar with the transport and where the project runs", () => 
   expect(remoteBadge({ target: wsl("Ubuntu"), host: "Ubuntu" })).toBe("WSL: Ubuntu");
   expect(remoteBadge({ target: ssh("a"), host: "me@a:22" })).toBe("SSH: me@a:22");
   expect(remoteBadge({ target: iroh("abc123endpoint"), host: "home-box" })).toBe("P2P: home-box");
+  expect(remoteBadge({ target: iroh("abc123endpoint"), host: "home-box" }, { direct: true })).toBe("P2P: home-box");
+  expect(remoteBadge({ target: iroh("abc123endpoint"), host: "home-box" }, { direct: false })).toBe(
+    "P2P (Relay): home-box",
+  );
   expect(remoteBadge({ target: container("/w/app"), host: "app" })).toBe("Dev Container: app");
 });

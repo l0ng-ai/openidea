@@ -58,9 +58,11 @@ You can set up a P2P host through either of two paths:
 
   </Step>
   <Step title="Switch between SSH and P2P live">
-    Click the bottom-left **`SSH: <host>`** status bar badge and choose **Switch to P2P (`<host>`)**. Both transports
-    attach to the same running `openidea-server` host daemon, preserving open editor tabs, terminals, language servers,
-    and agent sessions.
+    Click the bottom-left **`SSH: <host>`** status bar badge and choose **Switch to P2P (`<host>`)**. OpenIDEA probes
+    whether direct UDP hole punching succeeds while keeping your SSH session live: if direct P2P connects, it switches
+    immediately; if NAT or firewall rules require a relay, OpenIDEA prompts you to **Keep SSH** or **Continue over
+    Relay**. Both transports attach to the same running `openidea-server` host daemon, preserving open editor tabs,
+    terminals, language servers, and agent sessions.
 
     <Frame caption="Status bar remote menu on an SSH window offering 1-click Switch to P2P">
       <img
@@ -161,8 +163,10 @@ window back to SSH without losing your open project state:
   />
 </Frame>
 
-Hovering over the **`P2P: <host>`** status bar badge displays whether the active transport is **Direct P2P** or
-**Relayed P2P**, along with the current round-trip time (RTT).
+When a P2P connection falls back to a relay instead of direct UDP, the bottom-left badge shows **`P2P (Relay): <host>`**
+with a warning tint (and switches automatically back to **`P2P: <host>`** if direct UDP hole punching succeeds).
+Hovering over the badge displays whether the active transport is **Direct P2P**, **Custom relay**, or **Public relay**,
+along with the current round-trip time (RTT).
 
 ## Port forwarding & custom relays
 
