@@ -587,7 +587,7 @@ fn retrying(attempts: u32, pause: Duration, mut op: impl FnMut() -> std::io::Res
 /// Files under `cwd` that differ from `base` (untracked files included), with line counts.
 /// Outside a repository there is nothing to compare against: no changes.
 pub(crate) fn changes(cwd: &Path, base: &str) -> IdeResult<Vec<AgentChange>> {
-    let Some(repo) = discover(cwd)? else { return Ok(Vec::new()) };
+    let Some(repo) = discover(cwd)? else { return subversion_changes(cwd) };
     let root = repo.root().to_path_buf();
     let stats: std::collections::HashMap<String, (u32, u32)> =
         repo.numstat_with_worktree(base)?.into_iter().map(|(p, a, r)| (p, (a, r))).collect();
@@ -648,6 +648,126 @@ pub(crate) fn rename_sources(cwd: &Path, rev: &str) -> IdeResult<BTreeMap<String
 fn added(path: IpcPath, rel_path: String) -> AgentChange {
     let added = std::fs::read_to_string(&*path).map_or(0, |t| t.lines().count() as u32);
     AgentChange { path, rel_path, kind: ChangeKind::Added, added, removed: 0, old_path: None, repo: None }
+}
+/// Whether `cwd` is inside a Subversion working copy. svn 1.7 and later keep a `.svn` folder in
+/// every folder of the checkout, so one anywhere above says there is a working copy to read.
+fn in_working_copy(cwd: &Path) -> bool {
+    cwd.ancestors().any(|folder| folder.join(".svn").exists())
+}
+
+/// The root of the working copy holding `cwd`: the topmost folder with a `.svn`, since svn 1.7
+/// and later keep one in every folder of the checkout.
+fn working_copy_root(cwd: &Path) -> Option<PathBuf> {
+    cwd.ancestors().filter(|folder| folder.join(".svn").exists()).last().map(Path::to_path_buf)
+}
+
+/// The working copy holding `cwd`, with the svn executable detected for it.
+fn svn_working_copy(cwd: &Path) -> IdeResult<Option<ide_svn::WorkingCopy>> {
+    let mut settings = ide_svn::Settings::default();
+    if settings.executable.is_none() {
+        settings.executable = ide_svn::detected_executable();
+    }
+    ide_svn::WorkingCopy::discover(cwd, std::sync::Arc::new(ide_svn::SvnContext::new(settings)))
+}
+
+/// The `BASE` content of `path` in an SVN working copy: the pristine copy the working file is
+/// compared with. `None` outside one, or for a path that is not versioned.
+pub(crate) fn subversion_base_text(cwd: &Path, path: &Path) -> IdeResult<Option<String>> {
+    let Some(wc) = svn_working_copy(cwd)? else { return Ok(None) };
+    let Some(bytes) = wc.file_bytes_at(path, Some("BASE"))? else { return Ok(None) };
+    let encoding = ide_vfs::detect_encoding(&bytes, None);
+    let base = encoding.decode(&bytes).0;
+    // The working file's line endings: an LF pristine against a CRLF file would otherwise
+    // differ on every line and read as the whole file rewritten.
+    let working_crlf = std::fs::read(path).is_ok_and(|w| w.windows(2).any(|pair| pair == b"\r\n"));
+    let base_crlf = base.contains("\r\n");
+    Ok(Some(if working_crlf && !base_crlf {
+        base.replace('\n', "\r\n")
+    } else if !working_crlf && base_crlf {
+        base.replace("\r\n", "\n")
+    } else {
+        base.into_owned()
+    }))
+}
+
+/// Lines an svn diff added and removed, its file headers left out.
+fn diff_counts(diff: &str) -> (u32, u32) {
+    let mut added = 0;
+    let mut removed = 0;
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+/// The uncommitted files of the Subversion working copy holding `cwd`: against `BASE`, untracked
+/// files included, with line counts — what the git path lists as its uncommitted changes.
+///
+/// [`Repo::discover`] only finds git repositories, so without this a working copy lists nothing
+/// in the change views and its turns record no changed files at all.
+fn subversion_changes(cwd: &Path) -> IdeResult<Vec<AgentChange>> {
+    use ide_vcs::Backend as _;
+
+    if !in_working_copy(cwd) {
+        return Ok(Vec::new());
+    }
+    let Some(working_copy) = svn_working_copy(cwd)? else { return Ok(Vec::new()) };
+    let mut out: Vec<AgentChange> = Vec::new();
+    for entry in working_copy.status()? {
+        if entry.dir {
+            continue;
+        }
+        let Some(kind) = entry.unstaged.or(entry.staged) else { continue };
+        if kind == ChangeKind::Ignored {
+            continue;
+        }
+        let change = match kind {
+            ChangeKind::Added | ChangeKind::Untracked => added(entry.path, entry.rel_path),
+            _ => {
+                let diff = working_copy
+                    .diff_text(&entry.path, false, ide_vcs::TextEncoding::from(encoding_rs::UTF_8))
+                    .unwrap_or_default();
+                let (added, removed) = diff_counts(&diff);
+                AgentChange {
+                    path: entry.path,
+                    rel_path: entry.rel_path,
+                    kind,
+                    added,
+                    removed,
+                    old_path: entry.renamed_from,
+                    repo: None,
+                }
+            }
+        };
+        out.push(change);
+    }
+    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(out)
+}
+
+/// The working copy's uncommitted files, stamped, as [`snapshot`] does for git.
+fn subversion_snapshot(cwd: &Path) -> IdeResult<BTreeMap<String, Stamp>> {
+    use ide_vcs::Backend as _;
+
+    let mut out = BTreeMap::new();
+    if !in_working_copy(cwd) {
+        return Ok(out);
+    }
+    let Some(working_copy) = svn_working_copy(cwd)? else { return Ok(out) };
+    for entry in working_copy.status()? {
+        out.insert(entry.rel_path.clone(), stamp(&entry.path));
+        if let Some(old) = &entry.renamed_from {
+            out.entry(old.clone()).or_insert(None);
+        }
+    }
+    Ok(out)
 }
 
 /// The commits from `base` (exclusive) to `head` (inclusive) in `cwd`, newest first, each
@@ -771,7 +891,9 @@ impl TaskBase {
                 (cwd, start.as_deref())
             }
         };
-        let Some(repo) = discover(cwd)? else { return Ok(Vec::new()) };
+        let Some(repo) = discover(cwd)? else {
+            return Ok(without_untouched(subversion_changes(cwd)?, before));
+        };
         // What is uncommitted, as the Commit tool window lists it: commits made since the task
         // started drop out.
         let head = repo.branch_info()?.head_commit;
@@ -830,7 +952,10 @@ impl TaskBase {
         if spans_repos(cwd) {
             return Ok(AgentChanges { uncommitted: self.changes(before, None)?, commits: Vec::new() });
         }
-        let Some(repo) = discover(cwd)? else { return Ok(AgentChanges::default()) };
+        let Some(repo) = discover(cwd)? else {
+            let uncommitted = without_untouched(subversion_changes(cwd)?, before);
+            return Ok(AgentChanges { uncommitted, ..AgentChanges::default() });
+        };
         let head = repo.head()?.1;
         let uncommitted = match &head {
             Some(head) => without_untouched(changes(cwd, head)?, before),
@@ -1070,7 +1195,7 @@ pub(crate) fn snapshot(cwd: &Path) -> IdeResult<BTreeMap<String, Stamp>> {
         }
         return Ok(out);
     }
-    let Some(repo) = Repo::discover(cwd)? else { return Ok(BTreeMap::new()) };
+    let Some(repo) = Repo::discover(cwd)? else { return subversion_snapshot(cwd) };
     let mut out = BTreeMap::new();
     for s in repo.status()? {
         out.insert(s.rel_path, stamp(&s.path));
@@ -1291,7 +1416,15 @@ impl TurnStart {
 /// A copy an earlier turn saved of a file unchanged since is used rather than made again, so
 /// starting a turn copies little more than what the turn before it changed.
 pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
-    let Some(at) = TurnRepos::of(cwd)? else { return Ok(TurnStart { stamped: true, ..Default::default() }) };
+    let Some(at) = TurnRepos::of(cwd)? else {
+        // Not a git repository: an SVN working copy still has its changed files copied, so
+        // each turn's diff has the content it started from to compare with.
+        return if in_working_copy(cwd) {
+            start_turn_in_working_copy(cwd, dir)
+        } else {
+            Ok(TurnStart { stamped: true, ..Default::default() })
+        };
+    };
     let mut heads = BTreeMap::new();
     let head = if at.nested {
         for repo in &at.repos {
@@ -1321,6 +1454,30 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
         }
     }
     Ok(TurnStart { head, heads, before, saved, changed: None, stamped: true })
+}
+
+/// [`start_turn`] for an SVN working copy: no `HEAD` to record, and the copies named by the
+/// working copy's own root.
+fn start_turn_in_working_copy(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
+    let root = working_copy_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let before = snapshot(cwd)?;
+    let mut saved = BTreeSet::new();
+    for (rel, stamp) in &before {
+        let path = root.join(rel);
+        if stamp.is_none() || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SAVED_MAX) {
+            continue;
+        }
+        let copy = dir.join(turn_copy_name(rel, stamp));
+        if copy.is_file() {
+            saved.insert(rel.clone());
+            continue;
+        }
+        std::fs::create_dir_all(dir)?;
+        if std::fs::copy(&path, &copy).is_ok() {
+            saved.insert(rel.clone());
+        }
+    }
+    Ok(TurnStart { head: None, heads: BTreeMap::new(), before, saved, changed: None, stamped: true })
 }
 
 /// Removes the copies in `dir` that none of `turns` uses any more.
@@ -1461,7 +1618,10 @@ pub(crate) fn turn_changes(
     dir: &Path,
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
-    let Some(at) = TurnRepos::of(cwd)? else { return Ok(Vec::new()) };
+    let Some(at) = TurnRepos::of(cwd)? else {
+        let listed = subversion_changes(cwd)?;
+        return Ok(listed.into_iter().filter(|change| changed.contains(&change.rel_path)).collect());
+    };
     let mut out = Vec::new();
     for rel in changed {
         let path = at.base.join(rel);
@@ -1495,7 +1655,18 @@ pub(crate) fn turn_changes(
 
 /// The text of `path` as the turn `start` began, `None` when there was no file.
 pub(crate) fn turn_text(cwd: &Path, path: &Path, start: &TurnStart, dir: &Path) -> IdeResult<Option<String>> {
-    let Some(at) = TurnRepos::of(cwd)? else { return Ok(None) };
+    let Some(at) = TurnRepos::of(cwd)? else {
+        // A working copy that is not a git repository: the copy saved as the turn began, and
+        // otherwise the version the working file is compared with.
+        let rel = rel_in(cwd, path)?;
+        let bytes = start.copy_name(&rel).and_then(|name| std::fs::read(dir.join(name)).ok());
+        let Some(bytes) = bytes else { return subversion_base_text(cwd, path) };
+        let encoding = match ide_vfs::load_text(path) {
+            Ok(loaded) => encoding_rs::Encoding::for_label(loaded.encoding.as_bytes()).unwrap_or(encoding_rs::UTF_8),
+            Err(_) => ide_vfs::detect_encoding(&bytes, None),
+        };
+        return Ok(Some(encoding.decode(&bytes).0.into_owned()));
+    };
     let rel = rel_in(&at.base, path)?;
     if !start.before.contains_key(&rel)
         && let Some(head) = at.owner(&at.base.join(&rel)).and_then(|repo| at.head_then(start, repo))
