@@ -79,10 +79,18 @@ fn string_literals(script: &str) -> Vec<&str> {
         } else if let Some(after) = tail.strip_prefix('/') {
             rest = after;
         } else {
-            let quote = &tail[..1];
-            let Some(end) = tail[1..].find(quote) else { break };
-            out.push(&tail[1..1 + end]);
-            rest = &tail[end + 2..];
+            // The closing quote: the first unescaped one (`"\""` is one literal).
+            let quote = tail.as_bytes()[0];
+            let body = &tail.as_bytes()[1..];
+            let mut i = 0;
+            while i < body.len() && body[i] != quote {
+                i += if body[i] == b'\\' { 2 } else { 1 };
+            }
+            if i >= body.len() {
+                break;
+            }
+            out.push(&tail[1..1 + i]);
+            rest = &tail[i + 2..];
         }
     }
     out
@@ -174,7 +182,10 @@ fn effective_sdk(resolved: Option<(PathBuf, SdkSource)>, root: &Path) -> Option<
 pub fn apply(project: &Project) -> bool {
     let trusted = project.is_trusted() && !project.light;
     let settings = project.settings.effective();
+    // The effective SDK, so agents in worktrees (which have no `.envrc` of their own) get the
+    // `.envrc` SDK the project root does.
     let sdk = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings)
+        .and_then(|resolved| effective_sdk(Some(resolved), &project.root))
         .map(|(dir, source)| AndroidSdk { dir: dir.into_os_string(), explicit: source == SdkSource::Setting });
     let root = ide_core::project_env::set_android_sdk(&project.root, sdk.clone());
     let worktrees = ide_core::project_env::set_android_sdk(project.agents.worktrees_dir(), sdk);
@@ -395,6 +406,9 @@ mod tests {
             included_dirs(commented).collect::<Vec<_>>(),
             [PathBuf::from("feature/app"), PathBuf::from("lib/x")]
         );
+        // An escaped quote doesn't close its literal.
+        let escaped = "val quote = \"\\\"\"\ninclude(\":feature:app\")";
+        assert_eq!(included_dirs(escaped).collect::<Vec<_>>(), [PathBuf::from("feature/app")]);
     }
 
     #[test]
@@ -471,7 +485,8 @@ mod tests {
         let (title, body) = problem(Some(dir.path()), &["android-36".into()]).unwrap();
         assert_eq!(title, "Android SDK components missing");
         assert!(body.contains("lacks platform-tools, platforms;android-36"), "{body}");
-        assert!(body.contains("\"platforms;android-36\""), "{body}");
+        let q = if cfg!(windows) { '\'' } else { '"' };
+        assert!(body.contains(&format!("{q}platforms;android-36{q}")), "{body}");
         std::fs::create_dir_all(dir.path().join("platform-tools")).unwrap();
         let adb = if cfg!(windows) { "adb.exe" } else { "adb" };
         std::fs::write(dir.path().join("platform-tools").join(adb), "").unwrap();
