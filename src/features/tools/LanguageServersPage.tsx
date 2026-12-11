@@ -51,7 +51,7 @@ import {
   type InstallJob,
 } from "./store";
 import styles from "./LanguageServersPage.module.css";
-import { LOCALES, tx, useI18n } from "@/platform/i18n";
+import { LOCALES, resolveLocale, tx, useI18n } from "@/platform/i18n";
 
 const STATUS_TONE: Record<ToolInfo["status"], "success" | "accent" | "warning"> = {
   installed: "success",
@@ -685,7 +685,7 @@ export function LanguageServersPage() {
   }, [tools, servers, applied, known]);
 
   const locale = useI18n((s) => s.locale);
-  const languages = useMemo(() => groupByLanguage(all, LOCALES[locale].tag), [all, locale]);
+  const languages = useMemo(() => groupByLanguage(all, LOCALES[resolveLocale(locale)].tag), [all, locale]);
   const shown = useMemo(() => filterLanguages(languages, query, needsSetup), [languages, query, needsSetup]);
   // A tool picked outside the list (a server just added) brings its language along.
   const current = shown.find((l) => l.name === selectedLanguage);
