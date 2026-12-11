@@ -1686,7 +1686,9 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
     canCommit:
       hasAvailableRepo &&
       hasRepository &&
-      hasCommittable &&
+      // A message-only amend or an empty-tree merge completion is a real commit even
+      // with no included files; only those bypass the committable-repository check.
+      (hasCommittable || amend || merging) &&
       (included > 0 || amend || merging) &&
       !busy &&
       !loadingAmend &&
