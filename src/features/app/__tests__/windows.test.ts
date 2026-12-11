@@ -206,9 +206,12 @@ describe("openProjectInWindow", () => {
     try {
       await openProjectInWindow("/p/untitled8", true);
       await openProjectWithPolicy("/p/other");
+      // A worktree or a plugin asking for a new window.
+      const openPath = windowActions().find((a) => a.id === "file.openProjectPath")!;
+      await openPath.run({ arg: { path: "/p/worktree", newWindow: true } } as never);
       expect(windowOpenProject).not.toHaveBeenCalled();
-      expect(phoneOpenProject.mock.calls.map(([p]) => p)).toEqual(["/p/untitled8", "/p/other"]);
-      expect(useProject.getState().project?.root).toBe("/p/other");
+      expect(phoneOpenProject.mock.calls.map(([p]) => p)).toEqual(["/p/untitled8", "/p/other", "/p/worktree"]);
+      expect(useProject.getState().project?.root).toBe("/p/worktree");
       expect(notify).not.toHaveBeenCalled();
     } finally {
       sessionStorage.removeItem("openidea.phone.project");
