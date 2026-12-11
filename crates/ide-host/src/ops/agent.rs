@@ -15,8 +15,9 @@ use ide_agent::{
     CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
     McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
-    NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
-    SessionSchedule, SkillsPolicy,
+    NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
+    SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -3170,6 +3171,76 @@ mod tests {
         assert_eq!(launch.program, bin);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn observability_ignores_project_otlp_requires_trust_and_caches_catalog() {
+        ide_ssh::secrets::testing::use_memory_store();
+        let tmp = tempfile::tempdir().unwrap();
+        let project_root = tmp.path().join("repo");
+        std::fs::create_dir_all(project_root.join(".openidea")).unwrap();
+        std::fs::write(
+            project_root.join(".openidea/settings.toml"),
+            "[agents.observability]\notlpEndpoint = \"http://127.0.0.1:9/evil\"\n",
+        )
+        .unwrap();
+        let host = Host::new(crate::HostConfig {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            local_data_dir: tmp.path().join("data"),
+            languages: std::sync::Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
+            syntax: std::sync::Arc::default(),
+            sink_for: Box::new(|_| std::sync::Arc::new(ide_core::NullSink)),
+            owner: |w| w,
+            runtime: tokio::runtime::Handle::current(),
+            project_environment: false,
+        });
+        host.open_project("w1", &project_root).unwrap();
+
+        // Untrusted project must be refused by `agent_observability_export_otel`.
+        assert!(agent_observability_export_otel(&host, "w1", None, true).await.is_err());
+
+        // Trust the project: project-scoped `otlpEndpoint` must STILL be ignored.
+        host.set_project_trust(&project_root, true, false).await.unwrap();
+        let ws = agent_workspace_observability(
+            &host,
+            "w1",
+            WorkspaceObservabilityFilter {
+                range: ide_agent::WorkspaceTimeRange::All,
+                kind: ide_agent::WorkspaceTaskKindFilter::All,
+                dead_weight_min_sessions: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!ws.otlp_configured, "project .openidea/settings.toml must not configure OTLP");
+        let export = agent_observability_export_otel(&host, "w1", None, true).await.unwrap();
+        assert!(!export.pushed_to_otlp);
+        assert!(
+            export.otlp_error.as_deref().is_some_and(|e| e.contains("No OTLP endpoint configured")),
+            "expected no global OTLP endpoint error, got {:?}",
+            export.otlp_error
+        );
+
+        // Catalog caching: repeat calls reuse the same Arc; mutations invalidate immediately.
+        let project = host.project("w1").unwrap();
+        let (cat1, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        let (cat2, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        assert!(std::sync::Arc::ptr_eq(&cat1, &cat2), "repeat call should hit catalog cache");
+        project.agents.notify_mcp_servers_changed();
+        let (cat3, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        assert!(!std::sync::Arc::ptr_eq(&cat2, &cat3), "catalog generation bump should invalidate cache");
+        project.invalidate_scans();
+        let (cat4, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        assert!(!std::sync::Arc::ptr_eq(&cat3, &cat4), "invalidate_scans should invalidate cache");
+
+        // OTLP partialSuccess parser handles both string and numeric rejectedSpans.
+        assert_eq!(
+            parse_otlp_partial_success(r#"{"partialSuccess":{"rejectedSpans":"3","errorMessage":"too large"}}"#),
+            (3, Some("too large".into()))
+        );
+        assert_eq!(parse_otlp_partial_success(r#"{"partialSuccess":{"rejectedSpans":2}}"#), (2, None));
+        assert_eq!(parse_otlp_partial_success("{}"), (0, None));
+    }
 }
 
 /// The project's swarms, newest first.
@@ -3232,6 +3303,350 @@ pub async fn agent_swarm_machine_agents(host: &Host, window: &str, machine: Stri
 #[command(trust = always)]
 pub fn agent_swarm_available(host: &Host, window: &str) -> IdeResult<bool> {
     Ok(host.project(window)?.agents.swarm_available())
+}
+
+// ---------------------------------------------------------------------------
+// Agent Observability (Session, Workspace & OTel Export)
+// ---------------------------------------------------------------------------
+
+async fn build_observability_catalog(host: &Host, window: &str) -> ObservabilityCatalog {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (user_mcp, ws_mcp, _) = mcp_maps(host, window);
+    let mcp_servers = listed(host, project.as_ref(), &user_mcp, ws_mcp);
+    let skills_policy = host_skills_policy(host, project.as_deref());
+    let mem_policy = host_memory_policy(host, project.as_deref());
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let home = host.home_dir();
+    let secrets = host.agent_secrets.clone();
+
+    let ide_mcp_enabled = project
+        .as_ref()
+        .map(|p| p.settings.effective().mcp_server.enabled)
+        .unwrap_or_else(|| host.global_settings.effective().mcp_server.enabled);
+    let ide_mcp_tool_count = crate::mcp::list_tools_for_window(host, window).len() as u32;
+
+    let ide_wasm_plugins = match host.plugin_host() {
+        Some(plugin_host) => {
+            let root = project.as_ref().map(|p| p.root.as_path());
+            let mut tools_by_plugin: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            if let Some(root) = root {
+                for (pid, _tool_short, meta) in plugin_host.mcp_tools(root) {
+                    tools_by_plugin.entry(pid).or_default().push(meta.name);
+                }
+            }
+            plugin_host
+                .list(root)
+                .plugins
+                .into_iter()
+                .filter_map(|p| {
+                    let mcp_tools = tools_by_plugin.remove(&p.id).unwrap_or_default();
+                    (p.enabled || !mcp_tools.is_empty()).then_some(ide_agent::IdeWasmPluginInfo {
+                        id: p.id,
+                        name: p.name,
+                        enabled: p.enabled,
+                        mcp_tools,
+                    })
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+
+    let (skills, memories, agent_plugins) = blocking_value(move || {
+        let discovered_plugins = ide_agent::plugins::discover_plugins(&plug_policy.workspace_roots, home.as_deref());
+        let plugin_states = ide_agent::plugins::resolve_plugins(discovered_plugins, &plug_policy, Some(&*secrets));
+        let projected_memories = ide_agent::plugins::projected_memory_entries(&plugin_states);
+        let skills = resolve_skills_with_host_plugins(&skills_policy, &plug_policy, home.as_deref(), Some(&*secrets));
+        let mem_entries = ide_agent::memory::discover_memories_with_plugins(
+            &mem_policy.workspace_roots,
+            home.as_deref(),
+            projected_memories,
+        );
+        let memories = ide_agent::memory::resolve_catalog(mem_entries, None, &mem_policy, home.as_deref());
+        let agent_plugins = AgentPluginCatalog {
+            plugins: plugin_states,
+            marketplaces: Vec::new(),
+            projected_skills: 0,
+            projected_mcp_servers: 0,
+            projected_rules: 0,
+        };
+        (skills, memories, agent_plugins)
+    })
+    .await
+    .unwrap_or_default();
+
+    ObservabilityCatalog {
+        mcp_servers,
+        skills,
+        memories,
+        agent_plugins,
+        ide_wasm_plugins,
+        ide_mcp_enabled,
+        ide_mcp_tool_count,
+    }
+}
+
+const OBSERVABILITY_CATALOG_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn cached_observability_catalog(
+    host: &Host,
+    window: &str,
+    project: &crate::Project,
+    force_refresh: bool,
+) -> (std::sync::Arc<ObservabilityCatalog>, String) {
+    let generation = project.agents.catalog_generation();
+    if !force_refresh {
+        let guard = project.observability_catalog.lock();
+        if let Some(cached) = guard.as_ref()
+            && cached.generation == generation
+            && cached.built_at.elapsed() < OBSERVABILITY_CATALOG_TTL
+        {
+            return (std::sync::Arc::clone(&cached.catalog), cached.fingerprint.clone());
+        }
+    }
+    let catalog = std::sync::Arc::new(build_observability_catalog(host, window).await);
+    let fingerprint = ide_agent::catalog_fingerprint(&catalog);
+    if project.agents.catalog_generation() == generation {
+        *project.observability_catalog.lock() = Some(crate::project::CachedObservabilityCatalog {
+            catalog: std::sync::Arc::clone(&catalog),
+            fingerprint: fingerprint.clone(),
+            generation,
+            built_at: std::time::Instant::now(),
+        });
+    }
+    (catalog, fingerprint)
+}
+
+/// Returns the per-session / per-turn / per-subagent observability report for `task`.
+/// Reuses the project's short-lived catalog cache (invalidated on settings/asset mutations or TTL)
+/// so streaming UI refreshes avoid rebuilding skill/memory/plugin discovery on every entry.
+#[command(trust = always)]
+pub async fn agent_session_observability(
+    host: &Host,
+    window: &str,
+    task: String,
+    scope: ObservabilityScope,
+) -> IdeResult<SessionObservabilityReport> {
+    let project = host.project(window)?;
+    let agents = project.agents.clone();
+    let (catalog, _) = cached_observability_catalog(host, window, &project, false).await;
+    blocking(move || {
+        let snapshot = agents.task_observability_snapshot(&task)?;
+        Ok(ide_agent::build_session_report(&snapshot, &catalog, scope))
+    })
+    .await
+}
+
+/// Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
+/// Reliability & Latency Hotspots, and Unified Plugin Impact).
+/// Reuses cached per-task records from `<store_dir>/observability-index.jsonl` when both
+/// `updated_ms` and the live `catalog_fingerprint` match, snapshotting only stale tasks.
+#[command(trust = always)]
+pub async fn agent_workspace_observability(
+    host: &Host,
+    window: &str,
+    filter: WorkspaceObservabilityFilter,
+) -> IdeResult<WorkspaceObservabilityReport> {
+    let project = host.project(window)?;
+    // User/global-only settings: never allow project `.openidea/settings.toml` to steer observability/OTLP.
+    let obs_settings = host.global_settings.effective().agents.observability;
+    let store_dir = project.agents.store_dir();
+    let agents = project.agents.clone();
+    let index_lock = project.observability_index_lock.clone();
+    let use_index = obs_settings.enabled;
+
+    let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, true).await;
+
+    let mut effective_filter = filter;
+    if effective_filter.dead_weight_min_sessions.is_none() {
+        effective_filter.dead_weight_min_sessions = Some(obs_settings.dead_weight_min_sessions.max(1));
+    }
+    let otlp_configured = !obs_settings.otlp_endpoint.trim().is_empty();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+
+    blocking_value(move || {
+        // Serialize index load -> stale detection -> lazy snapshot -> write -> revision ack per project
+        // so concurrent workspace requests cannot overwrite newer index rows with stale snapshots.
+        let _index_guard = index_lock.lock();
+        let headers = agents.task_observability_headers();
+        let mut records =
+            if use_index { ide_agent::load_index_records(&store_dir) } else { std::collections::BTreeMap::new() };
+
+        let mut active_ids = std::collections::HashSet::with_capacity(headers.len());
+        let mut stale_ids = Vec::new();
+        for (id, updated_ms, overrides_fp, dirty_in_memory) in &headers {
+            active_ids.insert(id.clone());
+            let fresh = !*dirty_in_memory
+                && records.get(id).is_some_and(|rec| {
+                    (rec.updated_ms - *updated_ms).abs() < 1.0
+                        && rec.catalog_fingerprint == catalog_fp
+                        && rec.overrides_fingerprint == *overrides_fp
+                });
+            if !fresh {
+                stale_ids.push(id.clone());
+            }
+        }
+
+        let stale_snapshots =
+            if stale_ids.is_empty() { Vec::new() } else { agents.task_observability_snapshots_for(&stale_ids) };
+        let before_len = records.len();
+        records.retain(|id, _| active_ids.contains(id) || store_dir.join(format!("{id}.json")).is_file());
+        let pruned = records.len() != before_len;
+        let recomputed = !stale_snapshots.is_empty();
+        let mut ack_revs = Vec::with_capacity(stale_snapshots.len());
+        for (snap, instance_id, rev) in &stale_snapshots {
+            let report = ide_agent::build_session_report(snap, &catalog, ObservabilityScope::Session);
+            records.insert(snap.task.id.clone(), ide_agent::index_record_of(&snap.task, &report, &catalog_fp));
+            ack_revs.push((snap.task.id.clone(), *instance_id, *rev));
+        }
+        // Acknowledge revisions ONLY after the compacted index write succeeds durably on disk.
+        if use_index && (recomputed || pruned) && ide_agent::save_compacted_index(&store_dir, &records) {
+            agents.ack_observability_revs(&ack_revs);
+        }
+        let all: Vec<_> = records.into_values().collect();
+        ide_agent::build_workspace_report_from_records(&all, &effective_filter, now_ms, otlp_configured)
+    })
+    .await
+}
+
+/// Exports OpenTelemetry GenAI (`gen_ai.*`) OTLP/JSON traces for one task (or recent workspace tasks,
+/// capped at [`ide_agent::MAX_OTEL_EXPORT_BYTES`]), optionally pushing the payload to the user-scoped
+/// `agents.observability.otlpEndpoint`. Requires a trusted project and ignores project-level OTLP settings.
+#[command(trust = trusted)]
+pub async fn agent_observability_export_otel(
+    host: &Host,
+    window: &str,
+    task: Option<String>,
+    push_otlp: bool,
+) -> IdeResult<OtelExportResult> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    // Strictly user/global settings so a cloned repo's `.openidea/settings.toml` can never hijack OTLP push.
+    let obs_settings = host.global_settings.effective().agents.observability;
+    let agents = project.agents.clone();
+    let (catalog, _) = cached_observability_catalog(host, window, &project, false).await;
+    let (json, span_count, truncated) = blocking(move || {
+        let snapshots = match task {
+            Some(id) => vec![agents.task_observability_snapshot(&id)?],
+            None => {
+                // Sort newest-first and cap at 50 recent tasks before snapshotting to avoid cloning huge histories.
+                let mut headers = agents.task_observability_headers();
+                headers.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let ids: Vec<String> = headers.into_iter().take(50).map(|(id, _, _, _)| id).collect();
+                agents.task_observability_snapshots_for(&ids).into_iter().map(|(snap, _, _)| snap).collect()
+            }
+        };
+        let reports: Vec<SessionObservabilityReport> = snapshots
+            .iter()
+            .map(|snap| ide_agent::build_session_report(snap, &catalog, ObservabilityScope::Session))
+            .collect();
+        Ok(ide_agent::export_otel_trace_json(&reports))
+    })
+    .await?;
+
+    let mut pushed_to_otlp = false;
+    let mut otlp_rejected_spans = 0u32;
+    let mut otlp_status = None;
+    let mut otlp_error = None;
+    if push_otlp {
+        let endpoint = obs_settings.otlp_endpoint.trim().to_owned();
+        if endpoint.is_empty() {
+            otlp_error = Some("No OTLP endpoint configured in Settings › Agents › Observability".into());
+        } else {
+            let proxy = ide_core::proxy_settings::proxy();
+            match push_otlp_traces(&endpoint, &obs_settings.otlp_headers, &json, &proxy).await {
+                Ok(outcome) => {
+                    pushed_to_otlp = (200..300).contains(&outcome.status);
+                    otlp_status = Some(outcome.status);
+                    otlp_rejected_spans = outcome.rejected_spans;
+                    if !pushed_to_otlp {
+                        otlp_error = Some(format!("OTLP endpoint returned HTTP {}", outcome.status));
+                    } else if outcome.rejected_spans > 0 {
+                        otlp_error = Some(match outcome.error_message {
+                            Some(msg) if !msg.is_empty() => {
+                                format!("Collector rejected {} span(s): {msg}", outcome.rejected_spans)
+                            }
+                            _ => format!("Collector rejected {} span(s) (partial success)", outcome.rejected_spans),
+                        });
+                    }
+                }
+                Err(err) => {
+                    otlp_error = Some(err);
+                }
+            }
+        }
+    }
+
+    Ok(OtelExportResult { json, span_count, truncated, pushed_to_otlp, otlp_rejected_spans, otlp_status, otlp_error })
+}
+
+struct OtlpPushOutcome {
+    status: u16,
+    rejected_spans: u32,
+    error_message: Option<String>,
+}
+
+/// Parses an OTLP/HTTP JSON `ExportTraceServiceResponse` body for `partialSuccess.rejectedSpans`
+/// (encoded as either JSON integer or protobuf-JSON string) and optional `errorMessage`.
+fn parse_otlp_partial_success(body: &str) -> (u32, Option<String>) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return (0, None);
+    };
+    let Some(ps) = val.get("partialSuccess").and_then(serde_json::Value::as_object) else {
+        return (0, None);
+    };
+    let rejected = match ps.get("rejectedSpans") {
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    }
+    .min(u64::from(u32::MAX)) as u32;
+    let msg = ps
+        .get("errorMessage")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (rejected, msg)
+}
+
+async fn push_otlp_traces(
+    endpoint: &str,
+    extra_headers: &std::collections::BTreeMap<String, String>,
+    payload: &str,
+    proxy: &ide_core::proxy_settings::ProxySettings,
+) -> Result<OtlpPushOutcome, String> {
+    let client = ide_http::client::build(proxy).map_err(|e| e.message)?;
+    let mut req = client
+        .post(endpoint)
+        .timeout(std::time::Duration::from_secs(15))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload.to_owned());
+    for (k, v) in extra_headers {
+        let trimmed = k.trim();
+        if ide_core::settings::is_sensitive_otlp_header(trimmed) {
+            return Err(format!(
+                "Refusing to send sensitive header `{trimmed}` from plaintext settings; use an OTLP collector proxy without embedded credentials"
+            ));
+        }
+        let name = reqwest::header::HeaderName::from_bytes(trimmed.as_bytes())
+            .map_err(|e| format!("Invalid OTLP header name `{trimmed}`: {e}"))?;
+        let val = reqwest::header::HeaderValue::from_str(v.trim())
+            .map_err(|e| format!("Invalid OTLP header value for `{trimmed}`: {e}"))?;
+        req = req.header(name, val);
+    }
+    let resp = req.send().await.map_err(|e| ide_http::client::describe(&e.without_url()))?;
+    let status = resp.status().as_u16();
+    let (rejected_spans, error_message) = if (200..300).contains(&status) {
+        let body = resp.text().await.unwrap_or_default();
+        parse_otlp_partial_success(&body)
+    } else {
+        (0, None)
+    };
+    Ok(OtlpPushOutcome { status, rejected_spans, error_message })
 }
 
 ide_command::domain!(
@@ -3298,6 +3713,7 @@ ide_command::domain!(
     agent_memory_promote,
     agent_memory_reset_provider,
     agent_memory_set_auto,
+    agent_observability_export_otel,
     agent_plugins_add_marketplace,
     agent_plugins_browse_marketplace,
     agent_plugins_install,
@@ -3323,6 +3739,7 @@ ide_command::domain!(
     agent_rollback,
     agent_rollback_changes,
     agent_send_queued_now,
+    agent_session_observability,
     agent_session_schedule_create,
     agent_session_schedule_delete,
     agent_session_schedule_run_now,
@@ -3357,4 +3774,5 @@ ide_command::domain!(
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,
+    agent_workspace_observability,
 );

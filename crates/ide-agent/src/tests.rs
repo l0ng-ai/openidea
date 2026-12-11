@@ -6153,6 +6153,7 @@ fn a_running_tools_output_is_sent_as_appends() {
         ended_ms: None,
         command: None,
         description: None,
+        attribution: None,
     };
     let running = |output| call(AgentToolStatus::Running, output);
     let event = |streamed: &mut Streamed, session: Session, i, entry: &AgentEntry| {

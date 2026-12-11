@@ -343,11 +343,23 @@ impl ToolRegistry for Registry {
         }
         let tool = match found {
             Found::Plugin { plugins, plugin, tool, metadata } => {
-                return self.call_plugin(window, project, plugins, plugin, tool, metadata, arguments, cancel, client);
+                return self.call_plugin(
+                    window,
+                    project,
+                    plugins,
+                    plugin,
+                    tool,
+                    metadata,
+                    arguments,
+                    cancel,
+                    client,
+                    caller_session.as_ref(),
+                );
             }
             Found::Builtin(tool) => tool,
         };
         let args = serde_json::from_str(arguments).map_err(|e| ToolCallError::Failed(e.to_string()))?;
+        let task_id_for_ledger = caller_session.as_ref().map(|c| c.task_id.clone());
         let call = tool::Call {
             host: self.0.clone(),
             project,
@@ -361,11 +373,45 @@ impl ToolRegistry for Registry {
         if cancel.is_cancelled() {
             return Err(ToolCallError::Failed(IdeError::cancelled().message));
         }
+        let started_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+        let started = std::time::Instant::now();
         let result = self.0.runtime.block_on((tool.handler)(call));
+        let duration_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         if cancel.is_cancelled() {
             return Err(ToolCallError::Failed(IdeError::cancelled().message));
         }
-        result.map(|out| out.0).map_err(|e| ToolCallError::Failed(e.message))
+        let mapped = result.map(|out| out.0).map_err(|e| ToolCallError::Failed(e.message));
+        if let Some(task_id) = task_id_for_ledger {
+            let (ok, error, result_bytes) = match &mapped {
+                Ok(out) => (true, None, u32::try_from(out.len()).unwrap_or(u32::MAX)),
+                Err(ToolCallError::Failed(msg) | ToolCallError::UnknownTool(msg)) => {
+                    (false, Some(msg.chars().take(160).collect()), 0)
+                }
+            };
+            self.0.automations.record_ide_mcp_invocation(
+                &self.0,
+                &task_id,
+                ide_agent::McpInvocationRecord {
+                    tool_name: name.to_owned(),
+                    plugin: Some(ide_agent::AgentPluginRef {
+                        ecosystem: ide_agent::AgentPluginEcosystem::IdeCore,
+                        id: "openidea".into(),
+                        name: "OpenIDEA Core MCP".into(),
+                    }),
+                    started_ms,
+                    duration_ms,
+                    confirm_wait_ms: 0,
+                    ok,
+                    error,
+                    result_bytes,
+                    turn_index: 0,
+                },
+            );
+        }
+        mapped
     }
 }
 
@@ -391,7 +437,22 @@ impl Registry {
         arguments: &str,
         cancel: CancellationToken,
         client: &str,
+        caller_session: Option<&ide_agent::McpCallerSession>,
     ) -> Result<String, ToolCallError> {
+        let started_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+        let started = std::time::Instant::now();
+        let mut confirm_wait_ms = 0u32;
+        let full_tool_name = metadata.name.clone();
+        let plugin_name = plugins
+            .list(Some(&project.root))
+            .plugins
+            .into_iter()
+            .find(|p| p.id == plugin)
+            .map(|p| p.name)
+            .unwrap_or_else(|| plugin.clone());
         let run = || -> ide_core::IdeResult<String> {
             let args = serde_json::from_str(arguments).map_err(|e| IdeError::invalid(e.to_string()))?;
             let call = tool::Call {
@@ -401,14 +462,17 @@ impl Registry {
                 args,
                 cancel: cancel.clone(),
                 client: client.into(),
-                caller_session: None,
+                caller_session: caller_session.cloned(),
                 tool: metadata.name,
             };
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
             if metadata.destructive {
-                self.0.runtime.block_on(call.confirm(&metadata.description, None))?;
+                let confirm_started = std::time::Instant::now();
+                let res = self.0.runtime.block_on(call.confirm(&metadata.description, None));
+                confirm_wait_ms = u32::try_from(confirm_started.elapsed().as_millis()).unwrap_or(u32::MAX);
+                res?;
             }
             if !metadata.read_only {
                 project.require_trust()?;
@@ -420,7 +484,36 @@ impl Registry {
             };
             plugins.call_mcp_tool(&plugin, &tool, arguments, invocation, &cancel)
         };
-        run().map_err(|e| ToolCallError::Failed(e.message))
+        let mapped = run().map_err(|e| ToolCallError::Failed(e.message));
+        let duration_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        if let Some(caller) = caller_session {
+            let (ok, error, result_bytes) = match &mapped {
+                Ok(out) => (true, None, u32::try_from(out.len()).unwrap_or(u32::MAX)),
+                Err(ToolCallError::Failed(msg) | ToolCallError::UnknownTool(msg)) => {
+                    (false, Some(msg.chars().take(160).collect()), 0)
+                }
+            };
+            self.0.automations.record_ide_mcp_invocation(
+                &self.0,
+                &caller.task_id,
+                ide_agent::McpInvocationRecord {
+                    tool_name: full_tool_name,
+                    plugin: Some(ide_agent::AgentPluginRef {
+                        ecosystem: ide_agent::AgentPluginEcosystem::IdeWasm,
+                        id: plugin,
+                        name: plugin_name,
+                    }),
+                    started_ms,
+                    duration_ms,
+                    confirm_wait_ms,
+                    ok,
+                    error,
+                    result_bytes,
+                    turn_index: 0,
+                },
+            );
+        }
+        mapped
     }
 }
 

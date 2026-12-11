@@ -34,6 +34,7 @@ import { ComposerConfigPickers } from "../ConfigPickers";
 import { HermesProfilePicker } from "../HermesProfilePicker";
 import { McpPicker } from "../McpPicker";
 import { MemoryPicker } from "../MemoryPicker";
+import { summarizeEntriesUsage, type ObservabilityFacet } from "../observabilityModel";
 import type { PickerAnchor } from "../SessionPicker";
 import { SkillsPicker } from "../SkillsPicker";
 import styles from "../Session.module.css";
@@ -532,6 +533,7 @@ export function SessionComposer({
   commits,
   onOpenChanges,
   onOpenSubagent,
+  onOpenUsageFacet,
 }: {
   task: AgentTask;
   focusRequest: number;
@@ -541,7 +543,9 @@ export function SessionComposer({
   commits: readonly AgentCommit[];
   onOpenChanges: () => void;
   onOpenSubagent: (id: string) => void;
+  onOpenUsageFacet?: (facet: ObservabilityFacet) => void;
 }) {
+  const entryUsage = useMemo(() => summarizeEntriesUsage(entries), [entries]);
   const { sendWith, whileRunning } = useAgentSettings();
   const project = useProject((s) => s.project);
   const composer = useAgents((s) => s.composers.get(task.id)) ?? emptyDraft();
@@ -934,6 +938,7 @@ export function SessionComposer({
               swarm={!!task.swarm}
               provider={task.provider}
               overrides={task.mcpOverrides}
+              usageByServer={entryUsage.mcpByServer}
               disabled={task.status === "archived"}
               busy={busy}
               openRequest={mcpOpenRequest}
@@ -951,6 +956,7 @@ export function SessionComposer({
             <SkillsPicker
               provider={task.provider}
               overrides={task.skillOverrides}
+              usageBySkill={entryUsage.skillsByName}
               disabled={task.status === "archived"}
               busy={busy}
               openRequest={skillsOpenRequest}
@@ -968,6 +974,7 @@ export function SessionComposer({
             <MemoryPicker
               provider={task.provider}
               overrides={task.memoryOverrides}
+              usageByPath={entryUsage.memoryPaths}
               disabled={task.status === "archived"}
               busy={busy}
               openRequest={memoryRequest?.count ?? 0}
@@ -991,6 +998,7 @@ export function SessionComposer({
               onOpenMemory={
                 task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "bottom-end" })
               }
+              onOpenUsageFacet={onOpenUsageFacet}
             />
             {showSubmitButton && (
               <SubmitButton
@@ -1177,9 +1185,11 @@ function QueueRow({ task, item, text }: { task: string; item: AgentQueued; text:
 function ComposerContextMeter({
   task,
   onOpenMemory,
+  onOpenUsageFacet,
 }: {
   task: AgentTask;
   onOpenMemory?: (button: RefObject<HTMLButtonElement | null>) => void;
+  onOpenUsageFacet?: (facet: ObservabilityFacet) => void;
 }) {
   const show = useProject((s) => s.settings?.agents);
   const busy = isBusy(task.status);
@@ -1203,6 +1213,7 @@ function ComposerContextMeter({
         turnTokens={turnTokens}
         now={now}
         onOpenMemory={onOpenMemory}
+        onOpenUsageFacet={onOpenUsageFacet}
       />
     </span>
   );

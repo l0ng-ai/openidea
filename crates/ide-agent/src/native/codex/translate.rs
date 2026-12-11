@@ -543,7 +543,42 @@ pub(super) fn tool_call(item: &Value, done: bool, cwd: Option<&str>, output: Opt
     call.insert("title".into(), json!(title));
     call.insert("kind".into(), json!(kind));
     call.insert("status".into(), json!(tool_status(item, done)));
+    if let Some(attribution) = codex_tool_attribution(ty, item) {
+        call.insert("_meta".into(), json!({ "openidea": { "attribution": attribution } }));
+    }
     Some(Value::Object(call))
+}
+
+fn codex_tool_attribution(ty: &str, item: &Value) -> Option<Value> {
+    match ty {
+        "mcpToolCall" => {
+            let server = item.get("server").and_then(Value::as_str).unwrap_or_default();
+            let tool = item.get("tool").and_then(Value::as_str).unwrap_or_default();
+            Some(json!({
+                "rawName": format!("mcp__{server}__{tool}"),
+                "category": "mcp",
+                "mcpServer": server,
+                "mcpTool": tool,
+                "confidence": "observed",
+            }))
+        }
+        "commandExecution" | "fileChange" | "webSearch" | "imageView" | "imageGeneration" => Some(json!({
+            "rawName": ty,
+            "category": "builtin",
+            "confidence": "observed",
+        })),
+        "collabAgentToolCall" => Some(json!({
+            "rawName": item.get("tool").and_then(Value::as_str).unwrap_or(ty),
+            "category": "subagent",
+            "confidence": "observed",
+        })),
+        "dynamicToolCall" => Some(json!({
+            "rawName": item.get("tool").and_then(Value::as_str).unwrap_or(ty),
+            "category": "other",
+            "confidence": "observed",
+        })),
+        _ => None,
+    }
 }
 
 fn image_content(image: &crate::model::AgentImage) -> Value {

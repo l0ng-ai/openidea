@@ -52,7 +52,12 @@ pub(super) fn call_fields(name: &str, input: &Value, cwd: &Path) -> Value {
         "Skill" => (s("skill").map_or_else(|| "Load skill".into(), |k| format!("Load skill: {k}")), "other"),
         _ => (mcp_title(name), "other"),
     };
-    let mut out = json!({ "title": title, "kind": kind, "rawInput": input });
+    let mut out = json!({
+        "title": title,
+        "kind": kind,
+        "rawInput": input,
+        "_meta": { "openidea": { "attribution": tool_attribution(name, input) } },
+    });
     if let Some(p) = path
         && matches!(kind, "read" | "edit" | "search")
     {
@@ -67,6 +72,56 @@ pub(super) fn call_fields(name: &str, input: &Value, cwd: &Path) -> Value {
         out["content"] = Value::Array(content);
     }
     out
+}
+
+fn tool_attribution(name: &str, input: &Value) -> Value {
+    if let Some((server, tool)) = name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+        return json!({
+            "rawName": name,
+            "category": "mcp",
+            "mcpServer": server,
+            "mcpTool": tool,
+            "confidence": "observed",
+        });
+    }
+    if name == "Skill" {
+        let mut attr = json!({
+            "rawName": name,
+            "category": "skill",
+            "confidence": "observed",
+        });
+        if let Some(skill) = input.get("skill").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+            attr["skillName"] = json!(skill);
+        }
+        return attr;
+    }
+    let category = if is_agent(name) {
+        "subagent"
+    } else if matches!(
+        name,
+        "Bash"
+            | "PowerShell"
+            | "Read"
+            | "Write"
+            | "Edit"
+            | "MultiEdit"
+            | "NotebookEdit"
+            | "Glob"
+            | "Grep"
+            | "WebFetch"
+            | "WebSearch"
+            | "ExitPlanMode"
+            | "EnterPlanMode"
+    ) {
+        "builtin"
+    } else {
+        "other"
+    };
+    json!({
+        "rawName": name,
+        "category": category,
+        "confidence": "observed",
+    })
 }
 
 /// What the input itself shows: an edit's change, a fetch prompt, a plan.

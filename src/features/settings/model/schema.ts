@@ -422,6 +422,39 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
   };
 }
 
+// Keep in sync with `is_sensitive_otlp_header` in `crates/ide-core/src/settings.rs`.
+function isSensitiveOtlpHeader(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return (
+    lower === "authorization" ||
+    lower === "proxy-authorization" ||
+    lower === "cookie" ||
+    lower === "set-cookie" ||
+    lower.includes("token") ||
+    lower.includes("secret") ||
+    lower.includes("password") ||
+    lower.includes("api-key") ||
+    lower.includes("apikey") ||
+    lower.includes("credential")
+  );
+}
+
+function agentObservabilitySettings(v: unknown): Required<Required<AgentSettings>["observability"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.observability;
+  const otlpHeaders: Record<string, string> = {};
+  for (const [k, raw] of Object.entries(obj(a.otlpHeaders))) {
+    const trimmed = k.trim();
+    if (trimmed && typeof raw === "string" && !isSensitiveOtlpHeader(trimmed)) otlpHeaders[trimmed] = raw;
+  }
+  return {
+    enabled: bool(a.enabled, d.enabled ?? true),
+    deadWeightMinSessions: num(a.deadWeightMinSessions, d.deadWeightMinSessions ?? 3, { min: 1, max: 50 }, true),
+    otlpEndpoint: typeof a.otlpEndpoint === "string" ? a.otlpEndpoint.trim() : (d.otlpEndpoint ?? ""),
+    otlpHeaders,
+  };
+}
+
 function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm"]> {
   const a = obj(v);
   const machines: Record<string, SwarmMachineSettings> = {};
@@ -633,6 +666,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       plugins: agentPluginSettings(agents.plugins),
       automations: agentAutomationSettings(agents.automations),
       swarm: agentSwarmSettings(agents.swarm),
+      observability: agentObservabilitySettings(agents.observability),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

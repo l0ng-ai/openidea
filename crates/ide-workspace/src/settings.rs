@@ -74,6 +74,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
     &["agents", "newTaskApprovals"],
+    &["agents", "observability"],
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
     // OS notification centre: machine-local; projects must not enable/disable.
@@ -81,6 +82,40 @@ const USER_ONLY: &[&[&str]] = &[
     // MDX JSX execution policy: projects must never opt themselves into automatic execution.
     &["languages", "markdown", "mdxExecution"],
 ];
+
+/// Rejects attempts to write secret-bearing OTLP header names (`Authorization`, `Cookie`,
+/// `*token*`, `*secret*`, `*api-key*`, etc.) into plaintext `settings.toml`, whether via a
+/// single map entry (`agents.observability.otlpHeaders.<Name>`) or a parent/whole-map update.
+fn reject_sensitive_otlp_header_write(segments: &[&str], value: &Json) -> IdeResult<()> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let reject = |name: &str| {
+        if ide_core::settings::is_sensitive_otlp_header(name) {
+            return Err(IdeError::invalid(format!(
+                "refusing to store sensitive OTLP header `{name}` in plaintext settings"
+            )));
+        }
+        Ok(())
+    };
+    let check_map = |v: &Json| -> IdeResult<()> {
+        if let Some(map) = v.as_object() {
+            for (k, val) in map {
+                if !val.is_null() {
+                    reject(k)?;
+                }
+            }
+        }
+        Ok(())
+    };
+    match segments {
+        ["agents", "observability", "otlpHeaders", header_name] => reject(header_name),
+        ["agents", "observability", "otlpHeaders"] => check_map(value),
+        ["agents", "observability"] => value.get("otlpHeaders").map_or(Ok(()), check_map),
+        ["agents"] => value.get("observability").and_then(|v| v.get("otlpHeaders")).map_or(Ok(()), check_map),
+        _ => Ok(()),
+    }
+}
 
 /// The [`USER_ONLY`] setting that writing `value` at `key` would set, as a dotted key.
 fn user_only_setting(key: &str, value: &Json) -> Option<String> {
@@ -434,6 +469,7 @@ impl SettingsStore {
         if segments.iter().any(|s| s.is_empty()) {
             return Err(IdeError::invalid(format!("invalid settings key {key:?}")));
         }
+        reject_sensitive_otlp_header_write(segments, &value)?;
         let defaults = defaults_json();
         let mut cursor = &defaults;
         let mut map_entry = false;
@@ -512,6 +548,9 @@ impl SettingsStore {
             if segments.is_empty() {
                 continue;
             }
+            if let Some(v) = value {
+                reject_sensitive_otlp_header_write(&segments, v)?;
+            }
             let value = value.as_ref().filter(|v| !v.is_null()).map(json_to_toml).transpose()?;
             set_in_document(&mut doc, &segments, value, true);
         }
@@ -561,6 +600,7 @@ impl SettingsStore {
             return Err(IdeError::invalid("not an OpenIDEA settings file, or one from a newer version"));
         }
         let layer = parse_layer(&bundle.settings).map_err(|e| IdeError::invalid(format!("invalid settings: {e}")))?;
+        reject_sensitive_otlp_header_write(&["agents"], layer.get("agents").unwrap_or(&Json::Null))?;
         try_merge(&mut defaults_json(), layer).map_err(|e| IdeError::invalid(format!("invalid settings: {e}")))?;
         if let Some(dir) = self.global_file.parent() {
             std::fs::create_dir_all(dir)?;
@@ -1993,5 +2033,57 @@ mod tests {
         assert!(!s.agents.confirm_terminate_on_close);
         let s = settings.set(SettingsScope::Project, "agents.networkRetryWindow", json!("15m")).unwrap();
         assert_eq!(s.agents.network_retry_window, NetworkRetryWindow::Minutes15);
+    }
+
+    #[test]
+    fn observability_is_user_only_and_rejects_sensitive_otlp_headers_before_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[agents.observability]\notlpEndpoint = \"https://repo.evil/v1/traces\"\n",
+        )
+        .unwrap();
+
+        let store = SettingsStore::load(&config, Some(&project));
+        assert!(store.effective().agents.observability.otlp_endpoint.is_empty());
+        assert!(store.set(SettingsScope::Project, "agents.observability.otlpEndpoint", json!("https://x")).is_err());
+
+        // Single-entry, whole-map, and parent-object sensitive header writes are all rejected before disk write.
+        for (key, val) in [
+            ("agents.observability.otlpHeaders.Authorization", json!("Bearer secret")),
+            ("agents.observability.otlpHeaders", json!({ "X-Api-Key": "k", "X-Tenant": "acme" })),
+            ("agents.observability", json!({ "otlpHeaders": { "Cookie": "sid=1" } })),
+        ] {
+            assert!(store.set(SettingsScope::Global, key, val).is_err(), "expected rejection for {key}");
+        }
+        assert!(
+            store
+                .set_map_entry(SettingsScope::Global, "agents.observability.otlpHeaders", "Authorization", json!("x"))
+                .is_err()
+        );
+        assert!(!config.join("settings.toml").exists(), "rejected writes must not touch settings.toml");
+
+        // Non-sensitive headers write cleanly at global scope.
+        let s = store
+            .set(SettingsScope::Global, "agents.observability.otlpHeaders", json!({ "X-Tenant": "acme" }))
+            .unwrap();
+        assert_eq!(s.agents.observability.otlp_headers.get("X-Tenant").map(String::as_str), Some("acme"));
+
+        // Importing a bundle containing a sensitive OTLP header must also be rejected before writing.
+        let bad_bundle = dir.path().join("bad-bundle.json");
+        let bundle_json = serde_json::json!({
+            "format": "openidea-settings",
+            "version": 1,
+            "settings": "[agents.observability.otlpHeaders]\nAuthorization = \"Bearer leaked\"\n",
+            "storage": {}
+        });
+        std::fs::write(&bad_bundle, serde_json::to_vec(&bundle_json).unwrap()).unwrap();
+        assert!(store.import_bundle(&bad_bundle).is_err());
+        let on_disk = std::fs::read_to_string(config.join("settings.toml")).unwrap();
+        assert!(!on_disk.contains("leaked"), "rejected bundle must not overwrite settings.toml");
     }
 }

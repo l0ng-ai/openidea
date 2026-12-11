@@ -28,6 +28,7 @@ pub mod memory;
 mod model;
 mod native;
 mod node_runtime;
+pub mod observability;
 pub mod plugins;
 mod provider;
 pub mod registry;
@@ -49,6 +50,7 @@ pub use mcp_registry::{
     McpRegistryServer, OFFICIAL_MCP_REGISTRY_URL,
 };
 pub use model::*;
+pub use observability::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
 pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
@@ -234,6 +236,7 @@ pub struct AgentManager {
     shared: Arc<Shared>,
     tasks: Arc<RwLock<HashMap<String, Arc<Task>>>>,
     swarms: swarm::Swarms,
+    catalog_generation: AtomicU64,
 }
 
 pub struct AgentPaths {
@@ -738,6 +741,13 @@ struct TaskFile {
     /// Pre-configured Judge target waiting for all parallel attempts in this batch to finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_judge: Option<NewAgentBatchTarget>,
+    /// Authoritative built-in `ide-mcp` invocations recorded server-side for this task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ide_mcp_invocations: Vec<McpInvocationRecord>,
+    /// Instruction memory entry IDs discovered when the task first launched a session, so files
+    /// created after a historical task finished are never falsely labeled `LoadedOnly`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    startup_memory_ids: Option<Vec<String>>,
 }
 
 /// A task file with its history left unread: what is decoded for every task at startup.
@@ -996,6 +1006,10 @@ struct TaskState {
     applied_files: BTreeMap<String, worktree::AppliedFileRecord>,
     /// See `TaskFile::pending_judge`.
     pending_judge: Option<NewAgentBatchTarget>,
+    /// See `TaskFile::ide_mcp_invocations`.
+    ide_mcp_invocations: Vec<McpInvocationRecord>,
+    /// See `TaskFile::startup_memory_ids`.
+    startup_memory_ids: Option<Vec<String>>,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
     /// `busy` is an autonomous turn the agent started itself (a background task woke it),
@@ -1074,6 +1088,8 @@ impl Drop for DiscoveringModel<'_> {
 /// Verified caller identity resolved from a live per-session MCP capability nonce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpCallerSession {
+    /// Task id of the live agent session owning this capability nonce.
+    pub task_id: String,
     pub is_automation_session: bool,
     /// `true` while the task is actively executing an unattended scheduled turn
     /// (`AgentAutomation`, `Send Later`, or `/loop`).
@@ -1129,8 +1145,11 @@ struct Live {
     _swarm_session: Option<Arc<swarm_mcp::SwarmSession>>,
 }
 
+static NEXT_TASK_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
 struct Task {
     id: String,
+    instance_id: u64,
     shared: Arc<Shared>,
     state: Mutex<TaskState>,
     live: Mutex<Option<Live>>,
@@ -1176,6 +1195,11 @@ struct Task {
     turn_started: AtomicBool,
     /// Turns sent so far: an idle release scheduled before the latest one is void.
     turns: AtomicU64,
+    /// Bumped whenever timeline entries (including late subagent updates) change in-memory so
+    /// workspace observability invalidates cached rows without mutating `task.updated_ms`.
+    observability_rev: AtomicU64,
+    /// Value of `observability_rev` last captured by `task_observability_snapshots_for`.
+    last_indexed_rev: AtomicU64,
     /// Bumped when the agent's last background task finishes: an idle release scheduled
     /// before that is void, the usual delay starts over from the report.
     idle_epoch: AtomicU64,
@@ -1366,7 +1390,7 @@ impl AgentManager {
         let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
         let tasks = Arc::new(RwLock::new(tasks));
         let _ = shared.all_tasks.set(Arc::downgrade(&tasks));
-        Self { shared, tasks, swarms }
+        Self { shared, tasks, swarms, catalog_generation: AtomicU64::new(0) }
     }
 
     /// Routes events to `sink`, replacing only the sink `subscriber` (a view of the project) had;
@@ -2006,6 +2030,8 @@ impl AgentManager {
             needs_handoff: false,
             applied_files: BTreeMap::new(),
             pending_judge: None,
+            ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -2114,6 +2140,8 @@ impl AgentManager {
             needs_handoff: false,
             applied_files: BTreeMap::new(),
             pending_judge: None,
+            ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -2369,6 +2397,8 @@ impl AgentManager {
             needs_handoff: false,
             applied_files: BTreeMap::new(),
             pending_judge: None,
+            ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
         };
         let handle = Task::restore(file, self.shared.clone());
         {
@@ -2654,6 +2684,8 @@ impl AgentManager {
                 needs_handoff: false,
                 applied_files: BTreeMap::new(),
                 pending_judge: pending_judge.clone(),
+                ide_mcp_invocations: Vec::new(),
+                startup_memory_ids: None,
             };
             let handle = Task::restore(file, self.shared.clone());
             {
@@ -3181,6 +3213,8 @@ impl AgentManager {
                 }),
                 applied_files: BTreeMap::new(),
                 pending_judge: None,
+                ide_mcp_invocations: Vec::new(),
+                startup_memory_ids: None,
             }
         };
         // Copying may have started the source's agent: it stops again once idle.
@@ -3195,7 +3229,15 @@ impl AgentManager {
             task.ensure_session(epoch).await.map_err(IdeError::internal)?;
             task.release_when_idle();
         }
-        self.tasks.write().insert(task.id.clone(), task.clone());
+        {
+            let mut tasks = self.tasks.write();
+            if self.shared.shut_down_since(epoch) {
+                drop(tasks);
+                task.kill();
+                return Err(IdeError::invalid("The agent manager shut down."));
+            }
+            tasks.insert(task.id.clone(), task.clone());
+        }
         task.persist();
         task.emit_task();
         let copy = task.state.lock().task.clone();
@@ -3241,10 +3283,12 @@ impl AgentManager {
                 s.discovering_model = None;
                 let dirty = if turns == 0 {
                     s.history.conversation = Conversation::default();
+                    s.ide_mcp_invocations.clear();
                     s.task.previous_agents.clear();
                     Vec::new()
                 } else {
                     s.history.conversation.truncate(cut);
+                    s.ide_mcp_invocations.retain(|r| r.turn_index > 0 && r.turn_index <= turns);
                     let current = s.task.provider.clone();
                     handoff::retain_history(&mut s.task.previous_agents, &current, cut);
                     s.history.conversation.archive_session()
@@ -3287,6 +3331,7 @@ impl AgentManager {
                 _ => None,
             };
             s.history.conversation.truncate(cut);
+            s.ide_mcp_invocations.retain(|r| r.turn_index > 0 && r.turn_index <= turns);
             s.task.prompt_suggestions.clear();
             s.task.updated_ms = now_ms();
             Self::finish_rewind(&mut s, turns as usize, restamped);
@@ -3492,6 +3537,7 @@ impl AgentManager {
                 let (prompt, recovery, truncated) = if unsent_initial {
                     let popped = s.history.conversation.main.entries.pop();
                     s.history.conversation.truncate(0);
+                    s.ide_mcp_invocations.clear();
                     Self::finish_rewind(&mut s, 0, Vec::new());
                     match popped {
                         Some(AgentEntry::User { text, images, .. }) => {
@@ -4086,7 +4132,98 @@ impl AgentManager {
         let in_scheduled_turn = s.active_scheduled_turn.is_some();
         let active_automation_id =
             if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
-        Some(McpCallerSession { is_automation_session, in_scheduled_turn, active_automation_id })
+        Some(McpCallerSession { task_id, is_automation_session, in_scheduled_turn, active_automation_id })
+    }
+
+    /// Returns the store directory holding persisted task files and local observability summaries.
+    pub fn store_dir(&self) -> PathBuf {
+        self.shared.paths.store_dir.clone()
+    }
+
+    /// Records a server-verified built-in `ide-mcp` tool invocation onto task `task_id`.
+    /// Uses debounced persistence and caps retained records per task so high-volume MCP sessions
+    /// never block tool return paths or grow task files unboundedly.
+    pub fn record_ide_mcp_invocation(&self, task_id: &str, mut record: McpInvocationRecord) -> bool {
+        const MAX_IDE_MCP_INVOCATIONS: usize = 1000;
+        let Some(task) = self.tasks.read().get(task_id).cloned() else {
+            return false;
+        };
+        {
+            let mut s = task.state.lock();
+            if record.turn_index == 0 {
+                let turns = s
+                    .history
+                    .conversation
+                    .main
+                    .entries
+                    .iter()
+                    .filter(|e| matches!(e, AgentEntry::User { steered: false, .. }))
+                    .count() as u32;
+                record.turn_index = turns;
+            }
+            s.ide_mcp_invocations.push(record);
+            if s.ide_mcp_invocations.len() > MAX_IDE_MCP_INVOCATIONS {
+                let drop_count = s.ide_mcp_invocations.len() - MAX_IDE_MCP_INVOCATIONS;
+                s.ide_mcp_invocations.drain(..drop_count);
+            }
+            s.task.updated_ms = now_ms();
+        }
+        task.observability_rev.fetch_add(1, Ordering::Release);
+        task.persist_soon_for_epoch(self.shared.shutdown_epoch());
+        true
+    }
+
+    /// Lightweight `(task_id, updated_ms, overrides_fingerprint, dirty_in_memory)` headers for every
+    /// task in this project, used by workspace observability to skip cloning full histories for
+    /// unchanged tasks while invalidating cached rows immediately whenever per-task MCP/skill
+    /// overrides or late subagent tool calls mutate state without changing `updated_ms`.
+    pub fn task_observability_headers(&self) -> Vec<(String, f64, String, bool)> {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        tasks
+            .into_iter()
+            .map(|t| {
+                let dirty_in_memory =
+                    t.observability_rev.load(Ordering::Acquire) != t.last_indexed_rev.load(Ordering::Acquire);
+                let s = t.state.lock();
+                (t.id.clone(), s.task.updated_ms, observability::task_overrides_fingerprint(&s.task), dirty_in_memory)
+            })
+            .collect()
+    }
+
+    /// Builds a complete observability snapshot of task `id` (loading lazy history if needed).
+    pub fn task_observability_snapshot(&self, id: &str) -> IdeResult<TaskObservabilitySnapshot> {
+        let task = self.task(id)?;
+        Ok(snapshot_of_task(&task).0)
+    }
+
+    /// Builds observability snapshots only for the requested `ids` (skipping missing tasks),
+    /// returning each snapshot paired with `(instance_id, observability_rev)` captured before reading state.
+    pub fn task_observability_snapshots_for(&self, ids: &[String]) -> Vec<(TaskObservabilitySnapshot, u64, u64)> {
+        let tasks: Vec<Arc<Task>> = {
+            let map = self.tasks.read();
+            ids.iter().filter_map(|id| map.get(id).cloned()).collect()
+        };
+        tasks.into_iter().map(|t| snapshot_of_task(&t)).collect()
+    }
+
+    /// Acknowledges that `observability-index.jsonl` has durably persisted the given
+    /// `(task_id, instance_id, rev)` snapshots, advancing `last_indexed_rev` monotonically
+    /// only when the map still holds the exact `Task` instance that was snapshotted.
+    pub fn ack_observability_revs(&self, revs: &[(String, u64, u64)]) {
+        let map = self.tasks.read();
+        for (id, instance_id, rev) in revs {
+            if let Some(task) = map.get(id)
+                && task.instance_id == *instance_id
+            {
+                task.last_indexed_rev.fetch_max(*rev, Ordering::AcqRel);
+            }
+        }
+    }
+
+    /// Builds observability snapshots for every task in this project (for workspace analytics).
+    pub fn all_task_observability_snapshots(&self) -> Vec<TaskObservabilitySnapshot> {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        tasks.into_iter().map(|t| snapshot_of_task(&t).0).collect()
     }
 
     /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
@@ -5088,9 +5225,16 @@ impl AgentManager {
         Ok(out)
     }
 
+    /// Monotonically increasing generation bumped whenever MCP servers, skills, memories,
+    /// or plugins change so host-side observability catalog caches can invalidate immediately.
+    pub fn catalog_generation(&self) -> u64 {
+        self.catalog_generation.load(Ordering::Acquire)
+    }
+
     /// Recycles idle resumable live sessions (or schedules reload after the running turn) when
     /// global, workspace, or built-in IDE MCP server settings change.
     pub fn notify_mcp_servers_changed(&self) {
+        self.catalog_generation.fetch_add(1, Ordering::Release);
         let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
         for task in tasks {
             let (archived, busy, has_bg) = {
@@ -5322,6 +5466,7 @@ impl Task {
         task.applied = !applied_files.is_empty();
         Arc::new(Self {
             id: task.id.clone(),
+            instance_id: NEXT_TASK_INSTANCE.fetch_add(1, Ordering::Relaxed),
             shared,
             state: Mutex::new(TaskState {
                 task,
@@ -5342,6 +5487,8 @@ impl Task {
                 needs_handoff: file.needs_handoff,
                 applied_files,
                 pending_judge: file.pending_judge,
+                ide_mcp_invocations: file.ide_mcp_invocations,
+                startup_memory_ids: file.startup_memory_ids,
                 busy: false,
                 autonomous: false,
                 pending_prompt: None,
@@ -5369,6 +5516,8 @@ impl Task {
             auto_resume_times: Mutex::new(VecDeque::new()),
             turn_started: AtomicBool::new(false),
             turns: AtomicU64::new(0),
+            observability_rev: AtomicU64::new(0),
+            last_indexed_rev: AtomicU64::new(0),
             idle_epoch: AtomicU64::new(0),
             mcp_reload_pending: AtomicBool::new(false),
             skills_reload_pending: AtomicBool::new(false),
@@ -5793,6 +5942,8 @@ impl Task {
                 needs_handoff: s.needs_handoff,
                 applied_files: s.applied_files.clone(),
                 pending_judge: s.pending_judge.clone(),
+                ide_mcp_invocations: s.ide_mcp_invocations.clone(),
+                startup_memory_ids: s.startup_memory_ids.clone(),
             }
         };
         let bytes = serde_json::to_vec(&copy);
@@ -5837,6 +5988,7 @@ impl Task {
                         steered: false,
                         recovery: None,
                         retry_attempt: None,
+                        turn_tokens: None,
                     });
                 }
                 if in_flight {
@@ -5874,6 +6026,7 @@ impl Task {
     }
 
     fn mark_dirty(self: &Arc<Self>, indices: impl IntoIterator<Item = (Session, usize)>) {
+        self.observability_rev.fetch_add(1, Ordering::Release);
         self.dirty.lock().extend(indices);
         if !self.flush_scheduled.swap(true, Ordering::AcqRel) {
             let task = self.clone();
@@ -5936,6 +6089,7 @@ impl Task {
             let mut s = self.state.lock();
             let entries = s.history.conversation.main.entries.clone();
             s.history.conversation.truncate(0);
+            s.ide_mcp_invocations.clear();
             entries
         };
         self.streamed.lock().clear();
@@ -6966,6 +7120,7 @@ impl Task {
             steered: true,
             recovery: None,
             retry_attempt: None,
+            turn_tokens: None,
         });
         Ok(())
     }
@@ -7002,6 +7157,7 @@ impl Task {
                 steered: false,
                 recovery,
                 retry_attempt,
+                turn_tokens: None,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -7093,7 +7249,14 @@ impl Task {
             Ok(v) => {
                 self.state.lock().needs_handoff = false;
                 if let Some(tokens) = config::tokens_of(&v) {
-                    self.state.lock().task.stats.tokens = Some(tokens);
+                    let changed = {
+                        let mut s = self.state.lock();
+                        s.task.stats.tokens = Some(tokens.clone());
+                        s.history.conversation.main.record_turn_tokens(tokens)
+                    };
+                    if let Some(index) = changed {
+                        self.mark_dirty([(None, index)]);
+                    }
                     self.emit_task();
                 }
                 Ok(v.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn").to_owned())
@@ -7246,6 +7409,7 @@ impl Task {
             let s = self.state.lock();
             (s.task.provider.clone(), s.session_id.clone(), s.pending_model.clone())
         };
+        let is_fresh_session = saved.is_none();
         let pending_model = pending.as_ref();
         let raw_spec = self.shared.spec(&provider_id).ok_or_else(|| format!("unknown agent {provider_id}"))?;
         let can_fallback = !force_copilot_acp
@@ -7294,15 +7458,36 @@ impl Task {
                 return Err(err.message);
             }
         };
-        let mut slot = self.live.lock();
-        if self.shared.shut_down_since(epoch) || live.peer.is_closed() {
-            drop(slot);
-            *self.connecting_peer.lock() = None;
-            live.peer.kill();
-            return Err("The agent manager shut down.".into());
+        // For genuinely new sessions (not replays/imports of an existing session), capture which
+        // instruction memory files existed at startup BEFORE the final shutdown check & publication.
+        let needs_startup_memories = is_fresh_session && self.state.lock().startup_memory_ids.is_none();
+        if needs_startup_memories {
+            let roots = vec![self.shared.paths.project_root.clone()];
+            let home = self.shared.paths.home_dir.clone();
+            let ids: Vec<String> = tokio::task::spawn_blocking(move || {
+                memory::discover_memories(&roots, home.as_deref())
+                    .into_iter()
+                    .filter(|m| m.kind == AgentMemoryKind::Instruction)
+                    .map(|m| m.id)
+                    .collect()
+            })
+            .await
+            .unwrap_or_default();
+            let mut s = self.state.lock();
+            if s.startup_memory_ids.is_none() {
+                s.startup_memory_ids = Some(ids);
+            }
         }
-        *slot = Some(live.clone());
-        drop(slot);
+        {
+            let mut slot = self.live.lock();
+            if self.shared.shut_down_since(epoch) || live.peer.is_closed() {
+                drop(slot);
+                *self.connecting_peer.lock() = None;
+                live.peer.kill();
+                return Err("The agent manager shut down.".into());
+            }
+            *slot = Some(live.clone());
+        }
         *self.connecting_peer.lock() = None;
         Ok(live)
     }
@@ -8182,6 +8367,7 @@ impl Task {
                     steered: false,
                     recovery: None,
                     retry_attempt: None,
+                    turn_tokens: None,
                 })
             }
         };
@@ -8336,7 +8522,9 @@ impl Task {
         self.approve_pending();
         self.emit_attention_if_input_pending(epoch);
 
+        let wait_started = std::time::Instant::now();
         let answer = rx.recv().ok().flatten();
+        let wait_ms = u32::try_from(wait_started.elapsed().as_millis()).unwrap_or(u32::MAX);
         if self.shared.shut_down_since(epoch) {
             return json!({ "outcome": { "outcome": "cancelled" } });
         }
@@ -8359,7 +8547,15 @@ impl Task {
                 .and_then(|reply| options.iter().find(|option| &option.id == reply))
                 .map_or_else(|| "Cancelled".to_owned(), |option| option.name.clone()),
         };
+        let wait_dirty = params.pointer("/toolCall/toolCallId").and_then(Value::as_str).and_then(|tool_call_id| {
+            let mut s = self.state.lock();
+            let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
+            s.history.conversation.record_permission_wait(&session, tool_call_id, wait_ms).map(|i| (session, i))
+        });
         self.settle(entry, name, epoch);
+        if let Some(dirty) = wait_dirty {
+            self.mark_dirty([dirty]);
+        }
         // An agent that answers by index reads the answers beside the outcome, keyed by
         // question index, with its Submit option chosen; anything less cancels the request.
         if by_index {
@@ -9734,6 +9930,8 @@ async fn start_judge_task(
         needs_handoff: false,
         applied_files: BTreeMap::new(),
         pending_judge: None,
+        ide_mcp_invocations: Vec::new(),
+        startup_memory_ids: None,
     };
     let handle = Task::restore(file, shared.clone());
     {
@@ -10034,6 +10232,23 @@ fn entry_event(
     }
 }
 
+/// Captures a complete observability snapshot of `task` (entries, subagents, IDE MCP calls)
+/// together with `(instance_id, observability_rev)` observed before locking `state`.
+fn snapshot_of_task(task: &Arc<Task>) -> (TaskObservabilitySnapshot, u64, u64) {
+    let rev = task.observability_rev.load(Ordering::Acquire);
+    let s = task.state.lock();
+    let subagents =
+        s.history.conversation.saved_subagents().into_iter().map(|sub| (sub.id, sub.parent, sub.entries)).collect();
+    let snap = TaskObservabilitySnapshot {
+        task: s.task.clone(),
+        entries: s.history.conversation.main.entries.clone(),
+        subagents,
+        ide_mcp_invocations: s.ide_mcp_invocations.clone(),
+        startup_memory_ids: s.startup_memory_ids.clone(),
+    };
+    (snap, task.instance_id, rev)
+}
+
 /// [`entry_event`] for a tool call: the output it grew by while the rest of it is unchanged.
 fn tool_event(
     task: &str,
@@ -10055,6 +10270,7 @@ fn tool_event(
         ended_ms,
         command,
         description,
+        attribution,
     } = entry
     else {
         return None;
@@ -10072,6 +10288,11 @@ fn tool_event(
         ended_ms: *ended_ms,
         command: command.clone(),
         description: description.clone(),
+        attribution: attribution.as_ref().map(|a| {
+            let mut stripped = (**a).clone();
+            stripped.result_bytes = None;
+            Box::new(stripped)
+        }),
     };
     let text = output.as_deref().unwrap_or_default();
     let key = (subagent, i);

@@ -38,6 +38,8 @@ import {
 export interface SkillsPickerProps {
   provider: string;
   overrides: Readonly<Record<string, AgentSkillMode>> | undefined;
+  /** Optional Level 0 invocation counts per skill name (lowercase key). */
+  usageBySkill?: ReadonlyMap<string, number>;
   onChange: (nextOverrides: Record<string, AgentSkillMode>) => void;
   disabled?: boolean;
   /** True while the session is actively running a turn (changes apply on the next turn). */
@@ -62,6 +64,7 @@ function ModePill({ mode }: { mode: AgentSkillMode }) {
 export function SkillsPicker({
   provider,
   overrides,
+  usageBySkill,
   onChange,
   disabled = false,
   busy = false,
@@ -135,6 +138,7 @@ export function SkillsPicker({
                 key={group.source}
                 source={group.source}
                 items={group.items}
+                usageBySkill={usageBySkill}
                 onToggle={handleToggleItem}
                 onOpen={(path) => openFile(path, controls.close)}
               />
@@ -154,11 +158,13 @@ export function SkillsPicker({
 function GroupRows({
   source,
   items,
+  usageBySkill,
   onToggle,
   onOpen,
 }: {
   source: ResolvedSessionSkills["groups"][number]["source"];
   items: readonly SessionSkillItem[];
+  usageBySkill?: ReadonlyMap<string, number>;
   onToggle: (item: SessionSkillItem, enabled: boolean) => void;
   onOpen: (filePath: string) => void;
 }) {
@@ -168,7 +174,13 @@ function GroupRows({
     <>
       <PickerGroupLabel title={group.paths}>{tx(group.label)}</PickerGroupLabel>
       {items.map((item) => (
-        <SessionSkillRow key={item.name} item={item} onToggle={(on) => onToggle(item, on)} onOpen={onOpen} />
+        <SessionSkillRow
+          key={item.name}
+          item={item}
+          uses={usageBySkill?.get(item.name.toLowerCase())}
+          onToggle={(on) => onToggle(item, on)}
+          onOpen={onOpen}
+        />
       ))}
     </>
   );
@@ -176,10 +188,12 @@ function GroupRows({
 
 function SessionSkillRow({
   item,
+  uses,
   onToggle,
   onOpen,
 }: {
   item: SessionSkillItem;
+  uses?: number;
   onToggle: (enabled: boolean) => void;
   onOpen: (filePath: string) => void;
 }) {
@@ -193,6 +207,7 @@ function SessionSkillRow({
       pills={
         <>
           <ModePill mode={item.mode} />
+          {uses != null && uses > 0 && <PickerPill>{`${uses}×`}</PickerPill>}
           {item.overridden && <PickerSessionPill />}
           {skill.contextFork && <PickerPill>fork</PickerPill>}
           {(skill.paths?.length ?? 0) > 0 && <PickerPill>paths</PickerPill>}

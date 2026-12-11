@@ -300,6 +300,7 @@ interface StreamProps {
   subagent: SubagentEntry | null;
   rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
+  onInspectTurn?: (turn: number) => void;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
   findFocus: number;
@@ -388,6 +389,7 @@ export function Stream({
   subagent,
   rootCardIndex,
   onOpenSubagent,
+  onInspectTurn,
   finding: findOpen,
   findFocus,
   fontZoom,
@@ -1018,15 +1020,28 @@ export function Stream({
     ),
     [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
   );
-  // Latest plan progress for each process row's turn, shown as `done/total steps` on the fold summary.
-  const runPlans = useMemo(() => {
-    const map = new Map<number, { done: number; total: number }>();
-    if (!entries?.length) return map;
+  // Latest plan progress and 1-based turn index for each process row.
+  const { runPlans, runTurns } = useMemo(() => {
+    const plans = new Map<number, { done: number; total: number }>();
+    const turnMap = new Map<number, number>();
+    if (!entries?.length) return { runPlans: plans, runTurns: turnMap };
     let latestPlan: { done: number; total: number } | null = null;
     const pendingRuns: number[] = [];
+    // Seed currentTurn from the latest non-steered prompt before the rendered slice so a
+    // ProcessRun whose prompt is scrolled out of the initial window still maps to its real turn.
+    let currentTurn = 0;
+    const firstRowIndex = rows[0]?.index ?? 0;
+    for (let i = firstRowIndex - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e?.type === "user" && !e.steered) {
+        const zeroBasedTurn = turns?.get(i);
+        currentTurn = zeroBasedTurn !== undefined ? zeroBasedTurn + 1 : 1;
+        break;
+      }
+    }
     const flushTurn = () => {
       if (latestPlan) {
-        for (const idx of pendingRuns) map.set(idx, latestPlan);
+        for (const idx of pendingRuns) plans.set(idx, latestPlan);
       }
       latestPlan = null;
       pendingRuns.length = 0;
@@ -1034,16 +1049,19 @@ export function Stream({
     for (const row of rows) {
       if (row.kind === "entry" && row.entry.type === "user" && !row.entry.steered) {
         flushTurn();
+        const zeroBasedTurn = turns?.get(row.index);
+        currentTurn = zeroBasedTurn !== undefined ? zeroBasedTurn + 1 : currentTurn + 1;
       } else if (row.kind === "entry" && row.entry.type === "plan" && row.entry.items.length > 0) {
         const done = row.entry.items.filter((i) => i.status === "completed").length;
         latestPlan = { done, total: row.entry.items.length };
       } else if (row.kind === "process") {
         pendingRuns.push(row.index);
+        turnMap.set(row.index, Math.max(1, currentTurn));
       }
     }
     flushTurn();
-    return map;
-  }, [entries, rows]);
+    return { runPlans: plans, runTurns: turnMap };
+  }, [entries, rows, turns]);
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
       row.kind === "process" ? (
@@ -1054,12 +1072,14 @@ export function Stream({
           busy={busy}
           thinking={thinking}
           planSteps={runPlans.get(row.index) ?? null}
+          turnIndex={runTurns.get(row.index) ?? 1}
+          onInspectTurn={onInspectTurn}
           onDiagramDrawn={onDiagramDrawn}
         />
       ) : (
         renderRow(row)
       ),
-    [rowTask, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
+    [rowTask, lastIndex, busy, thinking, runPlans, runTurns, onInspectTurn, onDiagramDrawn, renderRow],
   );
   const providers = useAgents((s) => s.providers);
   // Build markers from all entries so the turn rail still represents the whole conversation
@@ -1163,6 +1183,8 @@ export function Stream({
           <div
             key={row.index}
             className={styles.conversationRow}
+            data-entry-index={row.index}
+            data-entry-end={row.kind === "process" ? row.entries[row.entries.length - 1]?.index : undefined}
             data-turn-row={isUserTurn ? row.index : undefined}
             data-message={
               (row.kind === "entry" && (row.entry.type === "user" || row.entry.type === "agent")) || undefined

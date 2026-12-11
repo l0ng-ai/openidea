@@ -38,6 +38,7 @@ import {
   COMPARE_KIND,
   HOME_KIND,
   MCP_PAGE,
+  OBSERVABILITY_KIND,
   REGISTRY_PAGE,
   SESSION_KIND,
   SWARM_KIND,
@@ -54,6 +55,7 @@ import {
   setAutomatedRunFilter,
   useAutomations,
 } from "./automationsModel";
+import { openWorkspaceObservability, useObservabilityUi } from "./observabilityModel";
 import { sendPaths, sendSelection, trackEditorCopies } from "./references";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
@@ -204,6 +206,16 @@ export function activate(): () => void {
       component: lazyComponent(() => import("./AutomationsEditor").then((m) => m.AutomationsEditor)),
       title: () => "Agent Automations",
       icon: () => "clock",
+      restorable: true,
+      keepAlive: true,
+    }),
+    registerEditorKind({
+      kind: OBSERVABILITY_KIND,
+      component: lazyComponent(() =>
+        import("./WorkspaceObservabilityEditor").then((m) => m.WorkspaceObservabilityEditor),
+      ),
+      title: () => "Agent Observability",
+      icon: () => "toolwindow-profiler",
       restorable: true,
       keepAlive: true,
     }),
@@ -444,6 +456,40 @@ export function activate(): () => void {
         when: "agentEffortAvailable",
         keyWhen: "agentEffortAvailable && !popupOpen",
         run: cycleFocusedEffort,
+      },
+      {
+        id: "agents.showUsage",
+        title: "Show Agent Session Usage",
+        description: "Toggles the Session Usage & Trace Inspector for the active agent task.",
+        category: "Agents",
+        icon: "toolwindow-profiler",
+        when: "projectOpen",
+        keywords: ["observability", "usage", "trace", "waterfall", "mcp", "skills", "memory", "plugins"],
+        enabled: ({ arg }) =>
+          typeof arg === "string" ||
+          maybeEditorService()?.activeInput?.()?.kind === SESSION_KIND ||
+          !!useAgents.getState().docked,
+        run: ({ arg }) => {
+          const input = maybeEditorService()?.activeInput?.();
+          const task =
+            typeof arg === "string"
+              ? arg
+              : input?.kind === SESSION_KIND
+                ? (input.data as { task: string }).task
+                : useAgents.getState().docked;
+          if (task) useObservabilityUi.getState().toggleInspector(task);
+        },
+      },
+      {
+        id: "agents.openObservability",
+        title: "Open Agent Observability",
+        description:
+          "Opens the Workspace Agent Observability tab (Dead-Weight Report, Hotspots, Plugin Impact, OTel Export).",
+        category: "Agents",
+        icon: "toolwindow-profiler",
+        when: "projectOpen",
+        keywords: ["observability", "analytics", "telemetry", "otel", "mcp", "skills", "memory", "plugins"],
+        run: () => openWorkspaceObservability(),
       },
       {
         id: "agents.newTask",
