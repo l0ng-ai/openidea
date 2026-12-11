@@ -347,8 +347,10 @@ const WHEEL_GESTURE_MS = 150;
 
 /** Keeps a double- or triple-click selection within the message it was made in. */
 function clampMultiClick(target: EventTarget) {
-  const row = target instanceof Element ? target.closest(`.${styles.conversationRow}`) : null;
-  if (row) clampSelectionToRow(document.getSelection(), row);
+  if (!(target instanceof Element)) return;
+  // A reply shares its row with the timestamp, actions and optional Swarm button.
+  const boundary = target.closest(`.${styles.agentCard}, .${styles.conversationRow}`);
+  if (boundary) clampSelectionToRow(document.getSelection(), boundary);
 }
 
 /** Interactive controls inside a row handle clicks of their own, not a scrollbar or selection drag. */
