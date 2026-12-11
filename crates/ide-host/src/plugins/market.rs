@@ -16,6 +16,7 @@ use ide_tools::mirror;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The default marketplace: the index the release workflow publishes with the app.
@@ -251,7 +252,8 @@ impl PluginHost {
     /// The marketplace's plugins: read again when `refresh`, else the last index
     /// read. Reads it when none has been read yet (first run, nothing cached).
     pub fn market_listing(&self, refresh: bool) -> IdeResult<Vec<MarketPlugin>> {
-        if refresh || (self.market.read().is_none() && self.market_url().is_some()) {
+        let has_index = self.market.read().is_some();
+        if refresh || (!has_index && self.market_url().is_some()) {
             self.refresh_market()
         } else {
             Ok(self.market_plugins())
@@ -262,12 +264,26 @@ impl PluginHost {
     /// updates of installed plugins it hasn't announced yet.
     pub fn refresh_market(&self) -> IdeResult<Vec<MarketPlugin>> {
         let url = self.market_url().ok_or_else(|| IdeError::unavailable("no plugin marketplace is configured"))?;
-        let index = read_index(&url)?;
-        if let Ok(json) = serde_json::to_string(&index) {
-            let _ = std::fs::write(self.plugins_dir.join(INDEX_FILE), json);
-        }
+        self.refresh_market_at(&url).map(|(_, plugins)| plugins)
+    }
+
+    fn refresh_market_at(&self, url: &str) -> IdeResult<(Arc<Index>, Vec<MarketPlugin>)> {
+        let index = read_index(url)?;
+        let json = serde_json::to_string(&index);
         let newer = index.is_newer().then_some(index.format);
-        *self.market.write() = Some(pinned(index, &self.official_keys.read()));
+        let index = Arc::new(pinned(index, &self.official_keys.read()));
+        // Keep the source stable while publishing the index to disk and memory.
+        {
+            let state = self.state.lock();
+            let default_url = self.default_market_url.read();
+            if state.market_url.as_deref().or(default_url.as_deref()) != Some(url) {
+                return Err(IdeError::unavailable("the plugin marketplace changed during refresh"));
+            }
+            if let Ok(json) = json {
+                let _ = std::fs::write(self.plugins_dir.join(INDEX_FILE), json);
+            }
+            *self.market.write() = Some(index.clone());
+        }
         // Trust may have changed: who signed what, what is revoked.
         let installed: Vec<_> =
             self.plugins.read().values().filter(|p| p.source == PluginSource::Installed).cloned().collect();
@@ -283,7 +299,7 @@ impl PluginHost {
         }
         let plugins = self.market_plugins();
         self.announce_updates(&plugins);
-        Ok(plugins)
+        Ok((index, plugins))
     }
 
     /// Tells the windows about updates once per set of versions: a later
@@ -310,7 +326,7 @@ impl PluginHost {
     pub(super) fn signer_changed(&self, id: &str, src: &Path) -> bool {
         let Some(current) = install::active_dir(&self.plugins_dir.join(id)) else { return false };
         let market = self.market.read();
-        !package::signer_continues(market.as_ref(), read_signature(&current).as_ref(), read_signature(src).as_ref())
+        !package::signer_continues(market.as_deref(), read_signature(&current).as_ref(), read_signature(src).as_ref())
     }
 
     /// The plugins of the last index read.
@@ -341,23 +357,24 @@ impl PluginHost {
     /// again and tries once more from the fresh entry.
     pub fn download_market_plugin(&self, id: &str) -> IdeResult<PathBuf> {
         let url = self.market_url().ok_or_else(|| IdeError::unavailable("no plugin marketplace is configured"))?;
-        let kept = self.market_download_entry(id)?;
-        let error = match self.download_market_entry(&url, &kept) {
+        let index = self.market.read().clone().ok_or_else(|| IdeError::unavailable("refresh the marketplace first"))?;
+        let kept = Self::market_download_entry(&index, id)?;
+        let error = match self.download_market_entry(&url, kept) {
             Err(e) if e.kind == ErrorKind::Unavailable => e,
             result => return result,
         };
-        if self.refresh_market().is_ok()
-            && let Ok(fresh) = self.market_download_entry(id)
+        if self.market_url().as_deref() == Some(url.as_str())
+            && let Ok((refreshed, _)) = self.refresh_market_at(&url)
+            && let Ok(fresh) = Self::market_download_entry(&refreshed, id)
             && (fresh.version != kept.version || fresh.download != kept.download)
+            && self.market_url().as_deref() == Some(url.as_str())
         {
-            return self.download_market_entry(&url, &fresh);
+            return self.download_market_entry(&url, fresh);
         }
         Err(error)
     }
 
-    fn market_download_entry(&self, id: &str) -> IdeResult<IndexEntry> {
-        let kept = self.market.read();
-        let index = kept.as_ref().ok_or_else(|| IdeError::unavailable("refresh the marketplace first"))?;
+    fn market_download_entry<'a>(index: &'a Index, id: &str) -> IdeResult<&'a IndexEntry> {
         let (entry, compatible) = index
             .offered()
             .into_iter()
@@ -369,7 +386,7 @@ impl PluginHost {
                 entry.name, entry.version, entry.engine
             )));
         }
-        Ok(entry.clone())
+        Ok(entry)
     }
 
     fn download_market_entry(&self, url: &str, entry: &IndexEntry) -> IdeResult<PathBuf> {

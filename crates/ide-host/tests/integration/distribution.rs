@@ -472,6 +472,46 @@ fn a_failing_download_still_names_its_source_when_refresh_removes_the_offer() {
     assert!(f.host.market_plugins().is_empty());
 }
 
+#[test]
+fn a_failing_download_does_not_switch_to_another_marketplace() {
+    use std::io::Write;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let f = fixture();
+    let original = f.work.join("original");
+    let replacement = f.work.join("replacement");
+    std::fs::create_dir_all(&original).unwrap();
+    std::fs::create_dir_all(&replacement).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (_, mut old) = signed_hello(&original, "1.0.0", &key, &f.host);
+    let (_, fresh) = signed_hello(&replacement, "1.1.0", &key, &f.host);
+    let (requested, received) = channel();
+    let (respond, ready) = channel();
+    let failed_url = serve_with(move |stream| {
+        requested.send(()).unwrap();
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    old.download = failed_url.clone();
+    f.host.set_market_url(Some(write_index(&original, &key, vec![old], vec![], false)));
+    f.host.refresh_market().unwrap();
+    let replacement_url = write_index(&replacement, &key, vec![fresh], vec![], false);
+
+    std::thread::scope(|scope| {
+        let download = scope.spawn(|| f.host.download_market_plugin("acme.hello"));
+        received.recv_timeout(Duration::from_secs(10)).unwrap();
+        f.host.set_market_url(Some(replacement_url));
+        f.host.refresh_market().unwrap();
+        respond.send(()).unwrap();
+
+        let error = download.join().unwrap().unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
+        assert_eq!(error.message, format!("{failed_url}: HTTP 404 Not Found"));
+        assert_eq!(f.host.market_plugins()[0].entry.version, "1.1.0");
+    });
+}
+
 /// A loopback HTTP server whose answer to every request `respond` writes; the URL of its index.
 fn serve_with(respond: impl Fn(&mut std::net::TcpStream) + Send + 'static) -> String {
     use std::io::{BufRead, BufReader};

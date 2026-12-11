@@ -450,7 +450,7 @@ pub struct PluginHost {
     /// language store's policy (plugin language servers and debug adapters).
     pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
     /// The last marketplace index read: trust root for signatures, revocations.
-    market: RwLock<Option<ide_extension::package::Index>>,
+    market: RwLock<Option<Arc<ide_extension::package::Index>>>,
     /// The official publisher's keys the index is pinned to (none: as listed).
     official_keys: RwLock<Vec<String>>,
     /// `id@version` of the updates last announced.
@@ -538,7 +538,7 @@ impl PluginHost {
             registry.clone(),
         );
         let official_keys = market::built_in_official_keys();
-        let market = RwLock::new(Self::load_market_index(&plugins_dir, &official_keys));
+        let market = RwLock::new(Self::load_market_index(&plugins_dir, &official_keys).map(Arc::new));
         let host = Self {
             market,
             official_keys: RwLock::new(official_keys),
