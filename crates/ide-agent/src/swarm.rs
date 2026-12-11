@@ -1053,6 +1053,18 @@ impl AgentManager {
         Ok(())
     }
 
+    /// Whether `name` belongs to a member already. A name is free again when its member never
+    /// started (left by a failed start).
+    fn name_taken(swarm: &AgentSwarm, name: &str) -> bool {
+        swarm.member(name).is_some_and(|x| x.task.is_some() || !x.removed)
+    }
+
+    fn roster_full() -> IdeError {
+        IdeError::invalid(format!(
+            "a swarm runs at most {MAX_WORKERS} members at a time: remove members that are done first"
+        ))
+    }
+
     fn validate_members(&self, id: &str, adder: &str, members: &[NewMember]) -> IdeResult<()> {
         let runs = self.swarms.runs.lock();
         let run = runs.get(id).ok_or_else(|| IdeError::not_found(format!("no swarm {id}")))?;
@@ -1060,9 +1072,7 @@ impl AgentManager {
             return Err(IdeError::invalid("`members` is empty"));
         }
         if run.swarm.workers().count() + members.len() > MAX_WORKERS {
-            return Err(IdeError::invalid(format!(
-                "a swarm runs at most {MAX_WORKERS} members at a time: remove members that are done first"
-            )));
+            return Err(Self::roster_full());
         }
         let mut seen: Vec<&str> = Vec::new();
         for m in members {
@@ -1072,9 +1082,7 @@ impl AgentManager {
                     m.name
                 )));
             }
-            // A name is free again when its member never started (left by a failed start).
-            let taken = run.swarm.member(&m.name).is_some_and(|x| x.task.is_some() || !x.removed);
-            if seen.contains(&m.name.as_str()) || taken {
+            if seen.contains(&m.name.as_str()) || Self::name_taken(&run.swarm, &m.name) {
                 return Err(IdeError::invalid(format!("the swarm already has a member named {}", m.name)));
             }
             seen.push(&m.name);
@@ -1238,6 +1246,14 @@ impl AgentManager {
         {
             let mut runs = self.swarms.runs.lock();
             let run = runs.get_mut(id).ok_or_else(|| IdeError::not_found(format!("no swarm {id}")))?;
+            // Checked again: another add may have taken the name or the last place while this one
+            // looked for a machine.
+            if Self::name_taken(&run.swarm, &m.name) {
+                return Err(IdeError::invalid(format!("the swarm already has a member named {}", m.name)));
+            }
+            if run.swarm.workers().count() >= MAX_WORKERS {
+                return Err(Self::roster_full());
+            }
             run.swarm.members.retain(|x| !(x.name == m.name && x.task.is_none() && x.removed));
             run.swarm.members.push(SwarmMember {
                 name: m.name.clone(),
@@ -1731,6 +1747,18 @@ impl AgentManager {
             return Ok(());
         }
         let handle = self.task(&task_id)?;
+        // A move that can't happen leaves its turn alone: what it takes along is checked first.
+        if target.is_some() && member.workspace != SwarmWorkspace::Scratch {
+            if member.workspace == SwarmWorkspace::Shared && member.machine.is_none() {
+                return Err(IdeError::invalid(format!(
+                    "{name} works in {}'s folder, not on a branch of its own: it can't move to another machine",
+                    member.boss()
+                )));
+            }
+            if handle.state.lock().task.branch.is_none() {
+                return Err(IdeError::invalid(format!("{name} has no branch of its own to take along")));
+            }
+        }
         // Its turn ends first: a commit made after the pull below would stay behind there, or,
         // made on this computer, be dropped when its commits from the new machine come here.
         self.stop_turn_for_move(id, name, &task_id).await?;
@@ -2128,9 +2156,23 @@ impl AgentManager {
         lines.join("\n")
     }
 
-    /// Drops the swarm a coordinator task held, with its board.
+    /// Drops the swarm a deleted coordinator task held, with its board, or takes a deleted
+    /// member off its swarm as [`Self::swarm_remove_member`] does.
     pub(crate) fn forget_swarm_of(&self, task: &AgentTask) {
-        let Some(seat) = task.swarm.as_deref().filter(|s| s.is_coordinator()) else { return };
+        let Some(seat) = task.swarm.as_deref() else { return };
+        if !seat.is_coordinator() {
+            let holds_seat = self
+                .swarms
+                .runs
+                .lock()
+                .get(&seat.swarm_id)
+                .and_then(|r| r.swarm.member(&seat.member))
+                .is_some_and(|m| !m.removed && m.task.as_deref() == Some(task.id.as_str()));
+            if holds_seat && let Err(e) = self.swarm_remove_member(&seat.swarm_id, &seat.member) {
+                tracing::debug!("taking deleted swarm member {} off: {e}", seat.member);
+            }
+            return;
+        }
         if self.swarms.runs.lock().remove(&seat.swarm_id).is_some() {
             let _ = std::fs::remove_dir_all(self.swarms.folder(&seat.swarm_id));
             self.shared.emit(crate::AgentEvent::SwarmRemoved { swarm: seat.swarm_id.clone() });
