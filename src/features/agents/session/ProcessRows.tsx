@@ -109,6 +109,7 @@ export const ProcessRun = memo(function ProcessRun({
   const summaryLabel = durationLabel ? `${durationLabel} · ${parts.join(" · ")}` : parts.join(" · ");
   const hasTelemetryChips =
     attrSummary.mcpCalls > 0 || attrSummary.skills.length > 0 || attrSummary.memoryOps > 0 || attrSummary.failures > 0;
+  const showTraceBtn = !working && !!onInspectTurn && tools.length > 0;
   return (
     <Fold
       id={`run:${row.index}`}
@@ -149,7 +150,8 @@ export const ProcessRun = memo(function ProcessRun({
           )}
           {added > 0 && <span className={styles.added}>+{added}</span>}
           {removed > 0 && <span className={styles.removed}>−{removed}</span>}
-          {!working && onInspectTurn && tools.length > 0 && (
+          {current && <span className={clsx(styles.processCurrent, styles.shimmer)}>{current}</span>}
+          {showTraceBtn && (
             <button
               type="button"
               className={obsStyles.processTraceBtn}
@@ -164,7 +166,6 @@ export const ProcessRun = memo(function ProcessRun({
               <T>Trace</T>
             </button>
           )}
-          {current && <span className={clsx(styles.processCurrent, styles.shimmer)}>{current}</span>}
         </summary>
       }
     >

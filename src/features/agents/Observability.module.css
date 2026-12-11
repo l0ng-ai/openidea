@@ -245,7 +245,7 @@
 }
 
 .monoCell {
-  font-family: var(--font-code);
+  font-family: var(--agent-font-code, var(--font-mono));
   font-size: 11.5px;
   max-width: 240px;
   overflow: hidden;
@@ -673,6 +673,8 @@
 }
 
 .processTraceBtn {
+  margin-left: auto;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: var(--space-0-5);
