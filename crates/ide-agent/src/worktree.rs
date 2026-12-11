@@ -1555,7 +1555,8 @@ pub(crate) fn plan_restore(
                 continue;
             }
             let content = restore_content(at.cwd(), rev.as_deref(), change, before, saved)?;
-            out.push(PutBack { rel: change.rel_path.clone(), path: change.path.0.clone(), content });
+            let path = change.path.0.clone();
+            out.push(PutBack { rel: change.rel_path.clone(), path, content, missing: false });
         }
     }
     Ok(out)
@@ -1601,6 +1602,10 @@ pub(crate) struct TurnStart {
     /// The files among `before` with a copy in the task's turn folder.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub saved: BTreeSet<String>,
+    /// The files only gone from disk then, in a working copy that tells them from the ones
+    /// scheduled for deletion (`svn`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub missing: BTreeSet<String>,
     /// The files that changed while the turn ran, recorded as it ended (`None` while it runs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<BTreeSet<String>>,
@@ -1655,7 +1660,7 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
     // As the turn's end is read, so the two compare.
     let before = snapshot(cwd)?;
     let saved = copy_for_turn(&at.base, &before, dir)?;
-    Ok(TurnStart { head, heads, before, saved, changed: None, stamped: true })
+    Ok(TurnStart { head, heads, before, saved, missing: BTreeSet::new(), changed: None, stamped: true })
 }
 
 /// Copies the files of `before`, named from `base`, into `dir` as a turn starts; those copied.
@@ -1699,6 +1704,9 @@ pub(crate) struct PutBack {
     pub path: PathBuf,
     /// `None`: there was no file.
     pub content: Option<Vec<u8>>,
+    /// There was no file and nothing scheduled (`svn`): if reverting a folder brings it back,
+    /// it is not scheduled for deletion.
+    pub missing: bool,
 }
 
 /// The files among `rels` that differ from how they were as the turn `start` began, with what
@@ -1723,7 +1731,7 @@ pub(crate) fn rewind(cwd: &Path, start: &TurnStart, dir: &Path, rels: &BTreeSet<
         if !case_collision && existing(&path).is_some_and(|now| now == then) {
             continue;
         }
-        out.push(PutBack { rel: rel.clone(), path, content: then });
+        out.push(PutBack { rel: rel.clone(), path, content: then, missing: false });
     }
     Ok(out)
 }

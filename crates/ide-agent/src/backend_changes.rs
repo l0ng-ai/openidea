@@ -37,6 +37,11 @@ pub(crate) fn unread() -> BTreeMap<String, Stamp> {
 /// of its own unless the folder itself was copied or moved (an empty or very large unversioned
 /// folder and a property change are left out), and what was deleted is listed by its files.
 fn status_files(wc: &dyn Backend) -> IdeResult<Vec<FileStatus>> {
+    Ok(read_status(wc)?.0)
+}
+
+/// [`status_files`], and which of the deleted files are only gone from disk.
+fn read_status(wc: &dyn Backend) -> IdeResult<(Vec<FileStatus>, BTreeSet<String>)> {
     let mut out = Vec::new();
     let mut deleted = Vec::new();
     for status in wc.status()? {
@@ -47,10 +52,15 @@ fn status_files(wc: &dyn Backend) -> IdeResult<Vec<FileStatus>> {
             out.push(status);
         }
     }
+    let mut missing = BTreeSet::new();
     if !deleted.is_empty() {
-        for path in wc.deleted_files(&deleted)? {
+        for (path, only_gone) in wc.deleted_files(&deleted)? {
+            let rel_path = worktree::rel_in(wc.root(), &path)?;
+            if only_gone {
+                missing.insert(rel_path.clone());
+            }
             out.push(FileStatus {
-                rel_path: worktree::rel_in(wc.root(), &path)?,
+                rel_path,
                 path: IpcPath(path),
                 staged: None,
                 unstaged: Some(ChangeKind::Deleted),
@@ -59,20 +69,36 @@ fn status_files(wc: &dyn Backend) -> IdeResult<Vec<FileStatus>> {
             });
         }
     }
-    Ok(out)
+    Ok((out, missing))
 }
 
 /// The files already changed, stamped. One `status` and no file contents: a turn reads this
 /// as it starts and as it ends.
 pub(crate) fn snapshot(wc: &dyn Backend) -> IdeResult<BTreeMap<String, Stamp>> {
+    Ok(stamped(status_files(wc)?))
+}
+
+fn stamped(files: Vec<FileStatus>) -> BTreeMap<String, Stamp> {
     let mut out = BTreeMap::new();
-    for status in status_files(wc)? {
+    for status in files {
         out.insert(status.rel_path, worktree::stamp(&status.path.0));
         if let Some(old) = status.renamed_from {
             out.entry(old).or_insert(None);
         }
     }
-    Ok(out)
+    out
+}
+
+/// Marks the entries of a task's `before` that name a file only gone from disk as it started:
+/// no path holds this character.
+const MISSING: char = '\0';
+
+/// A task's baseline as it starts: its [`snapshot`], and which files were gone from disk.
+pub(crate) fn task_start(wc: &dyn Backend) -> IdeResult<BTreeMap<String, Stamp>> {
+    let (files, missing) = read_status(wc)?;
+    let mut before = stamped(files);
+    before.extend(missing.into_iter().map(|rel| (format!("{MISSING}{rel}"), None)));
+    Ok(before)
 }
 
 /// The bytes of `path` as committed; `None` when it isn't (new, or unversioned).
@@ -134,7 +160,9 @@ pub(crate) fn changes(
     let new = new_here(&statuses);
     let rels: BTreeSet<&String> = match touched {
         Some(touched) => touched.iter().collect(),
-        None => statuses.keys().chain(before.keys().filter(|rel| *rel != UNREAD)).collect(),
+        None => {
+            statuses.keys().chain(before.keys().filter(|rel| *rel != UNREAD && !rel.starts_with(MISSING))).collect()
+        }
     };
     let mut out = Vec::new();
     for rel in rels {
@@ -252,9 +280,10 @@ pub(crate) fn keep_task_start(
 
 /// Records the working copy as a turn starts, with copies of its changed files in `dir`.
 pub(crate) fn start_turn(wc: &dyn Backend, dir: &Path) -> IdeResult<TurnStart> {
-    let before = snapshot(wc)?;
+    let (files, missing) = read_status(wc)?;
+    let before = stamped(files);
     let saved = worktree::copy_for_turn(wc.root(), &before, dir)?;
-    Ok(TurnStart { before, saved, stamped: true, ..Default::default() })
+    Ok(TurnStart { before, saved, missing, stamped: true, ..Default::default() })
 }
 
 /// The files that changed since the turn `start` began.
@@ -331,9 +360,9 @@ pub(crate) fn rewind(
             true => None,
             false => then(rel)?,
         };
-        out.push(PutBack { rel: rel.clone(), path, content });
+        out.push(PutBack { rel: rel.clone(), path, content, missing: false });
     }
-    complete(wc, out, &start.before, then)
+    complete(wc, out, &start.before, &start.missing, then)
 }
 
 /// Removes the folders left empty by taking away `removed`, unless the system has them: a new
@@ -362,7 +391,7 @@ pub(crate) fn put_back(
     // Reverting a folder also brings back what had been deleted in it before: deleted again.
     let deleted: Vec<PathBuf> = planned
         .iter()
-        .filter(|f| f.content.is_none() && f.path.is_file())
+        .filter(|f| f.content.is_none() && !f.missing && f.path.is_file())
         .filter(|f| reverts.iter().any(|r| r.restores.as_ref().is_some_and(|name| within(&f.rel, name))))
         .map(|f| f.path.clone())
         .collect();
@@ -407,10 +436,11 @@ pub(crate) fn plan_restore(
                 true => None,
                 false => then(rel)?,
             };
-            out.push(PutBack { rel: rel.clone(), path, content });
+            out.push(PutBack { rel: rel.clone(), path, content, missing: false });
         }
     }
-    complete(wc, out, before, then)
+    let missing = before.keys().filter_map(|key| key.strip_prefix(MISSING)).map(str::to_owned).collect();
+    complete(wc, out, before, &missing, then)
 }
 
 /// A path to `svn revert` before writing: writing files alone would leave them scheduled.
@@ -481,11 +511,13 @@ fn within(rel: &str, name: &str) -> bool {
 }
 
 /// Fits `planned` to what reverting will do: files below a folder that is going away go with it,
-/// and files that had changes of their own in what is coming back are written again.
+/// and files that had changes of their own in what is coming back are written again. Those among
+/// `missing` were only gone from disk, and are left so.
 fn complete(
     wc: &dyn Backend,
     mut planned: Vec<PutBack>,
     before: &BTreeMap<String, Stamp>,
+    missing: &BTreeSet<String>,
     then: impl Fn(&str) -> IdeResult<Option<Vec<u8>>>,
 ) -> IdeResult<Vec<PutBack>> {
     let reverts = scheduled(wc, &planned, before)?;
@@ -493,9 +525,13 @@ fn complete(
         if reverts.iter().any(|r| r.restores.as_ref().is_some_and(|name| within(rel, name)))
             && !planned.iter().any(|f| &f.rel == rel)
         {
-            planned.push(PutBack { rel: rel.clone(), path: wc.root().join(rel), content: then(rel)? });
+            let path = wc.root().join(rel);
+            planned.push(PutBack { rel: rel.clone(), path, content: then(rel)?, missing: false });
         }
     }
     planned.retain(|f| !reverts.iter().any(|r| r.removes.as_ref().is_some_and(|d| &f.rel != d && within(&f.rel, d))));
+    for file in &mut planned {
+        file.missing = missing.contains(&file.rel);
+    }
     Ok(planned)
 }

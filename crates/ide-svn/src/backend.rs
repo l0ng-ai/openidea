@@ -1408,14 +1408,14 @@ impl Backend for WorkingCopy {
             .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned))
     }
 
-    fn deleted_files(&self, paths: &[PathBuf]) -> IdeResult<Vec<PathBuf>> {
+    fn deleted_files(&self, paths: &[PathBuf]) -> IdeResult<Vec<(PathBuf, bool)>> {
         // `status` names what `svn rm` took in a deleted folder only when verbose.
         let entries = self.entries_at(paths, &["--verbose"])?;
         let parents = parents(&entries);
         Ok(entries
             .iter()
             .filter(|e| matches!(e.item.as_str(), "missing" | "deleted") && !parents.contains(Path::new(&e.path)))
-            .map(|e| PathBuf::from(&e.path))
+            .map(|e| (PathBuf::from(&e.path), e.item == "missing"))
             .collect())
     }
 

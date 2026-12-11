@@ -433,27 +433,46 @@ async fn rolling_back_one_file_of_a_removed_folder_changes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_deletion_from_before_the_task_stays_when_its_folder_comes_back() {
+async fn rolling_back_the_task_leaves_a_file_gone_before_it_as_it_was() {
+    check_gone_before(AgentChangesView::SinceStart).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_the_turn_leaves_a_file_gone_before_it_as_it_was() {
+    check_gone_before(AgentChangesView::LastTurn).await;
+}
+
+/// The user removed `lib/y.txt` before the task, with `svn rm` or only from disk, and the agent
+/// then removed or moved its folder: rolled back in `view`, the file is gone the same way.
+async fn check_gone_before(view: AgentChangesView) {
     if !have_svn() {
         return;
     }
     type Work = fn(&Path);
-    let cases: [(&str, Work); 2] = [
+    let states: [(&str, Work, &str); 2] = [
+        ("svn rm", |wc| run(wc, "svn", &["rm", "-q", "lib/y.txt"]), "D       lib/y.txt"),
+        ("missing", |wc| std::fs::remove_file(wc.join("lib/y.txt")).unwrap(), "!       lib/y.txt"),
+    ];
+    let agent: [(&str, Work); 2] = [
         ("removed folder", |wc| run(wc, "svn", &["rm", "-q", "--force", "lib"])),
         ("moved folder", |wc| run(wc, "svn", &["mv", "-q", "lib", "moved"])),
     ];
-    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
-        for (name, work) in cases {
+    let mut failed = Vec::new();
+    for (state, user, left) in states {
+        for (name, work) in agent {
             let tmp = tempfile::tempdir().unwrap();
             let base = dunce::canonicalize(tmp.path()).unwrap();
-            let removed = |wc: &Path| run(wc, "svn", &["rm", "-q", "lib/y.txt"]);
-            let (mgr, id, wc) = after_a_turn_with(&base, removed, work).await;
-            mgr.rollback_changes(&id, None, view).await.unwrap();
-            let wanted = ["D       lib/y.txt", "M       a.txt", "M       lib/x.txt"];
-            assert_eq!(status(&wc), wanted, "{name}, {view:?}");
+            let (mgr, id, wc) = after_a_turn_with(&base, user, work).await;
+            let rolled = mgr.rollback_changes(&id, None, view).await;
+            let mut wanted = vec![left.to_owned(), "M       a.txt".into(), "M       lib/x.txt".into()];
+            wanted.sort();
+            if rolled.is_err() || status(&wc) != wanted {
+                failed.push(format!("{state}, {name}: {:?} {:?}", rolled.err().map(|e| e.message), status(&wc)));
+            }
             mgr.shutdown();
         }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

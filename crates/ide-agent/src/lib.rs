@@ -9903,7 +9903,7 @@ async fn local_baseline(
                 (None, backend_changes::unread())
             }
             Some(Ok(Some(wc))) => {
-                let before = backend_changes::snapshot(&*wc).unwrap_or_else(|e| {
+                let before = backend_changes::task_start(&*wc).unwrap_or_else(|e| {
                     tracing::warn!("reading the changes there as an agent task starts: {e}");
                     backend_changes::unread()
                 });
