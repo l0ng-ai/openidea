@@ -834,6 +834,16 @@ enum Change {
     Vcs,
 }
 
+impl crate::PathChanges {
+    fn push_change(&mut self, change: Change, path: PathBuf) {
+        match change {
+            Change::Created => self.created.push(path),
+            Change::Removed => self.removed.push(path),
+            _ => self.modified.push(path),
+        }
+    }
+}
+
 fn merge(prev: Option<Change>, next: Change) -> Change {
     use Change::*;
     match (prev, next) {
@@ -1099,12 +1109,18 @@ impl EventFilter {
                         }
                     }
                     if ignored {
+                        if !is_dir {
+                            batch.ignored_changes.push_change(change, path.clone());
+                        }
                         batch.ignored.push(path);
                     }
                     continue;
                 }
                 if ignored {
                     // Also report the directory itself for subtree arrivals/removals.
+                    if !is_dir {
+                        batch.ignored_changes.push_change(change, path.clone());
+                    }
                     batch.ignored.push(path.clone());
                 }
             }

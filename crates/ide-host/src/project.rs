@@ -3236,22 +3236,28 @@ fn agent_worktree_globs() -> impl Iterator<Item = String> {
     AGENT_WORKTREE_DIRS.iter().map(|dir| format!("/{dir}"))
 }
 
-/// Tells the language servers of `batch`, generated sources in excluded build output included
-/// (`target/generated-sources/…`): a server that watches `**/*.java` picks up what a code
-/// generator wrote without a restart.
+/// Tells the language servers of `batch`, generated sources in excluded build output and
+/// git-ignored files included (`target/generated-sources/…`, `.svelte-kit/**`): a server
+/// that watches those globs picks up what a generator wrote without a restart.
 fn watched_files_changed(lsp: &ide_lsp::LspManager, batch: &ide_vfs::FsBatch) {
     lsp.java_build_files_changed(batch.created.iter().chain(&batch.removed));
-    let generated = &batch.generated;
-    if generated.is_empty() {
+    if batch.generated.is_empty() && batch.ignored_changes.is_empty() {
         lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
         return;
     }
-    lsp.watched_files_changed(
-        &[&batch.created[..], &generated.created].concat(),
-        &[&batch.modified[..], &generated.modified].concat(),
-        &[&batch.removed[..], &generated.removed].concat(),
-        &batch.excluded_dirs,
-    );
+    let (created, modified, removed) = watched_changes(batch);
+    lsp.watched_files_changed(&created, &modified, &removed, &batch.excluded_dirs);
+}
+
+/// The created, modified and removed paths a language server hears of: worktree changes,
+/// generated sources in excluded build output, and git-ignored files.
+fn watched_changes(batch: &ide_vfs::FsBatch) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    let (generated, ignored) = (&batch.generated, &batch.ignored_changes);
+    (
+        [&batch.created[..], &generated.created, &ignored.created].concat(),
+        [&batch.modified[..], &generated.modified, &ignored.modified].concat(),
+        [&batch.removed[..], &generated.removed, &ignored.removed].concat(),
+    )
 }
 
 fn exclude_globs(
@@ -4588,5 +4594,34 @@ mod repository_scan_tests {
         assert!(!found.contains(&clone) && !found.contains(&lib), "repositories in an excluded folder: {found:?}");
         assert!(!repository_searched(&root, &clone, &settings), "the watcher's rescan looks in excluded folders");
         assert!(repository_searched(&root, &sibling, &settings));
+    }
+}
+
+#[cfg(test)]
+mod watched_changes_tests {
+    use super::watched_changes;
+    use ide_vfs::{FsBatch, PathChanges};
+    use std::path::PathBuf;
+
+    /// A generated type file that is git-ignored (`.svelte-kit/**`) must still reach the
+    /// language server that watches it, or SvelteKit's `$app/types` stay stale until restart.
+    #[test]
+    fn ignored_files_reach_language_servers() {
+        let created = PathBuf::from("/p/.svelte-kit/types/src/routes/blog/$types.d.ts");
+        let modified = PathBuf::from("/p/.svelte-kit/non-ambient.d.ts");
+        let batch = FsBatch {
+            created: vec![PathBuf::from("/p/src/routes/+page.svelte")],
+            ignored: vec![created.clone(), modified.clone()],
+            ignored_changes: PathChanges {
+                created: vec![created.clone()],
+                modified: vec![modified.clone()],
+                removed: Vec::new(),
+            },
+            ..Default::default()
+        };
+        let (created_out, modified_out, removed_out) = watched_changes(&batch);
+        assert_eq!(created_out, vec![PathBuf::from("/p/src/routes/+page.svelte"), created]);
+        assert_eq!(modified_out, vec![modified]);
+        assert!(removed_out.is_empty());
     }
 }
