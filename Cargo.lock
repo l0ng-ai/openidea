@@ -5158,6 +5158,7 @@ version = "0.1.59"
 dependencies = [
  "dunce",
  "encoding_rs",
+ "globset",
  "ide-core",
  "ide-vcs",
  "parking_lot 0.12.5",
