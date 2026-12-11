@@ -41,6 +41,7 @@ type SelectableEntry = Exclude<ScrollEntry, { kind: "header" }> | FooterEntry;
 
 const MAX_SCROLL_HEIGHT = 320;
 const MIN_SCROLL_HEIGHT = 96;
+/** Popup's gap to its anchor and its margin to the window edge. */
 const POPUP_MARGINS = 4 + 6;
 
 export interface PathsFilterPopupProps {
@@ -166,7 +167,7 @@ export function PathsFilterPopup({
     updateHeight();
     window.addEventListener("resize", updateHeight);
     return () => window.removeEventListener("resize", updateHeight);
-  }, [anchor, hasFilter, cleared]);
+  }, [anchor, hasFilter, cleared, selectable.length]);
 
   const scrollIntoView = (idx: number) => {
     const el = itemRefs.current[idx];
@@ -340,10 +341,13 @@ export function PathsFilterPopup({
           onKeyDown={onSearchKeyDown}
           placeholder="Search repositories"
           aria-label="Search repositories"
+          aria-controls={menuId}
+          aria-owns={menuId}
           aria-activedescendant={activeIndex >= 0 ? `${menuId}-item-${activeIndex}` : undefined}
         />
       </div>
       <div
+        id={menuId}
         role="menu"
         aria-label={tx("Filter by Paths")}
         className={styles.pathsFilterMenu}

@@ -928,6 +928,7 @@
 }
 .pathsFilterItem:focus-visible {
   outline: none;
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
 .pathsFilterItemActive {
   background: var(--bg-tree-selected);
