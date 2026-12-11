@@ -540,6 +540,7 @@ pub(crate) fn stamp(files: &[PathBuf]) -> Stamp {
 
 /// `detect()` unless the last result for `(root, ecosystem)` was computed with
 /// the same `key` and unchanged `manifests`.
+#[cfg(test)]
 pub(crate) fn cached(
     root: &Path,
     ecosystem: &'static str,
@@ -1010,9 +1011,19 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
     let gradle_home = crate::apply::setting_path(root, &s.languages.java.gradle.user_home).or_else(gradle_user_home);
     let files: Vec<PathBuf> = JAVA_MANIFESTS.iter().map(|n| root.join(n)).collect();
     let key = format!("{maven_repo:?}\n{gradle_home:?}\n{deps:?}");
-    cached(root, "buildDependencies", key, &files, || {
-        dependency_libraries(deps, maven_repo.as_deref(), gradle_home.as_deref())
+    let wanted = deps.iter().collect::<std::collections::BTreeSet<_>>().len();
+    let mut incomplete = None;
+    // A jar a sync downloads later changes no manifest, so a listing that misses one isn't kept.
+    cached_optional(root, "buildDependencies", key, &files, || {
+        let groups = dependency_libraries(deps, maven_repo.as_deref(), gradle_home.as_deref());
+        if groups.len() == wanted {
+            return Some(groups);
+        }
+        incomplete = Some(groups);
+        None
     })
+    .or(incomplete)
+    .unwrap_or_default()
 }
 
 /// `$GRADLE_USER_HOME`, else `~/.gradle`: what Gradle uses when Settings › Gradle ›
@@ -1910,6 +1921,36 @@ mod go_cache_tests {
         assert_eq!(groups[0].name, "Gradle: com.acme:lib:1.0");
         assert_eq!(groups[0].roots[0].name, "lib-1.0.jar");
     }
+
+    #[test]
+    fn a_dependency_jar_downloaded_after_the_listing_shows_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.gradle"), "").unwrap();
+        let mut s = Settings::default();
+        s.languages.java.gradle.user_home = root.join("gradle").to_string_lossy().into_owned();
+        let jar = |artifact: &str| {
+            let jar =
+                root.join(format!("gradle/caches/modules-2/files-2.1/com.acme/{artifact}/1.0/abc/{artifact}-1.0.jar"));
+            std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+            std::fs::write(&jar, b"jar").unwrap();
+        };
+        let dep = |artifact: &str| BuildDependency {
+            gradle: true,
+            group: "com.acme".into(),
+            artifact: artifact.into(),
+            version: "1.0".into(),
+        };
+        let deps = [dep("lib"), dep("added")];
+        jar("lib");
+        let names = || dependency_groups(root, &s, &deps).into_iter().map(|g| g.name).collect::<Vec<_>>();
+        assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
+        // A sync downloads the jar of a dependency just added to a subproject's build script:
+        // no manifest at the root changes.
+        jar("added");
+        assert_eq!(names(), ["Gradle: com.acme:added:1.0", "Gradle: com.acme:lib:1.0"]);
+    }
+
     #[test]
     fn vendor_roots_include_local_replacements_once() {
         let dir = tempfile::tempdir().unwrap();
