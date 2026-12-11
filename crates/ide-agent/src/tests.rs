@@ -9695,6 +9695,8 @@ struct FakeMachines {
     /// Per pull: whether a turn had been cancelled by then.
     pulled_after_cancel: Mutex<Vec<bool>>,
     launches: Mutex<Vec<(String, String)>>,
+    /// How long checking for a program takes, as over SSH.
+    probe_ms: AtomicU64,
 }
 
 impl crate::machines::Machines for FakeMachines {
@@ -9705,7 +9707,11 @@ impl crate::machines::Machines for FakeMachines {
         self.settings.lock().clone()
     }
     fn has_program<'a>(&'a self, _: &'a str, program: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<bool>> {
-        Box::pin(async move { Ok(program == "gemini") })
+        let delay = Duration::from_millis(self.probe_ms.load(Ordering::Acquire));
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Ok(program == "gemini")
+        })
     }
     fn scratch_dir<'a>(&'a self, machine: &'a str, task: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<String>> {
         Box::pin(async move { Ok(format!("/srv/{machine}/scratch/{task}")) })
@@ -9792,6 +9798,7 @@ fn swarm_with_machine(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>) {
         pulls: Mutex::default(),
         pulled_after_cancel: Mutex::default(),
         launches: Mutex::default(),
+        probe_ms: AtomicU64::new(0),
     });
     mgr.set_machines(machines.clone());
     (mgr, machines)
@@ -10143,4 +10150,105 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
     assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "importing loads the session");
     assert!(mgr.listed_sessions().await.iter().all(|s| s.session_id != "p1"), "an imported session is not listed");
     assert!(mgr.import_session("gemini", "p3").is_err());
+}
+
+/// A swarm in a fresh Git repository, with Build 01 reachable; its coordinator has finished its
+/// first turn.
+async fn swarm_in_repo(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>, AgentTask, String) {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, machines) = swarm_with_machine(root);
+    machines.fail_checkout.store(false, Ordering::Release);
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    (mgr, machines, coordinator, swarm)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_cannot_move_keeps_working() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mgr, machines, coordinator, swarm) = swarm_in_repo(tmp.path()).await;
+    // A reader in the coordinator's folder has no branch of its own to take to Build 01.
+    let add = json!({ "action": "add", "members": [
+        { "name": "reader", "brief": "wait", "agent": "gemini", "workspace": "shared", "machine": "this-computer" }
+    ]});
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let reader = mgr.swarm(&swarm).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &reader, AgentStatus::Running).await;
+
+    let moved = mgr.swarm_move_member(&swarm, "reader", Some("build-01")).await;
+    let status = mgr.task_snapshot(&reader).unwrap().status;
+    // `reader` works until stopped: stop it before asserting, so a failure doesn't hang the test.
+    mgr.swarm_stop(&swarm).unwrap();
+    wait_for(&mgr, &reader, AgentStatus::Ready).await;
+    assert!(moved.is_err(), "{moved:?}");
+    assert_eq!(status, AgentStatus::Running, "the failed move left its turn alone: {moved:?}");
+    assert!(machines.checkouts.lock().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_adds_of_one_name_at_once_start_one_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mgr, machines, coordinator, swarm) = swarm_in_repo(tmp.path()).await;
+    // Checking Build 01 for the agent takes a while, as over SSH: both adds are checked first.
+    machines.probe_ms.store(300, Ordering::Release);
+    let add = || {
+        let (mgr, coordinator) = (mgr.clone(), coordinator.id.clone());
+        let args = json!({ "action": "add", "members": [{ "name": "api", "brief": "again" }] });
+        tokio::spawn(async move { mgr.swarm_tool(&coordinator, "swarm", args).await })
+    };
+    let (a, b) = tokio::join!(add(), add());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let roster = mgr.swarm(&swarm).unwrap().swarm.members;
+    let apis: Vec<_> = roster.iter().filter(|m| m.name == "api").collect();
+    assert_eq!(apis.len(), 1, "{roster:?}");
+    assert!(apis[0].task.is_some(), "{roster:?}");
+    assert!(a.is_ok() != b.is_ok(), "one add starts it, the other is told: {a:?} {b:?}");
+    let refused = a.err().or(b.err()).unwrap();
+    assert!(refused.message.contains("already has a member named api"), "{refused:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_working_members_task_takes_it_off_the_swarm() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mgr, _machines, coordinator, swarm) = swarm_in_repo(tmp.path()).await;
+    let add = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "wait" },
+        { "name": "web", "brief": "again", "agent": "gemini", "machine": "build-01" }
+    ]});
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let members = mgr.swarm(&swarm).unwrap().swarm.members;
+    let (api, web) = (members[1].task.clone().unwrap(), members[2].task.clone().unwrap());
+    wait_for(&mgr, &api, AgentStatus::Running).await;
+    wait_for(&mgr, &web, AgentStatus::Ready).await;
+    // `web` ended without posting: the coordinator hears about it and answers.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+
+    mgr.delete(&api, true, false).await.unwrap();
+    let roster = mgr.swarm(&swarm).unwrap().swarm.members;
+    assert!(roster.iter().any(|m| m.name == "api" && m.removed), "{roster:?}");
+    // With everyone idle, a post nobody is asked to act on still reaches the coordinator.
+    mgr.swarm_tool(&web, "post_message", json!({ "text": "a note nobody is asked to act on" })).await.unwrap();
+    let idle_wake = |mgr: &AgentManager| {
+        mgr.entries(&coordinator.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::User { text, .. } if text.contains("Every member has stopped")))
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !idle_wake(&mgr) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the coordinator is woken once everyone is idle");
 }
