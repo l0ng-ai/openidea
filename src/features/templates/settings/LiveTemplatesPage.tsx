@@ -55,6 +55,13 @@ export function LiveTemplatesPage() {
       return next;
     });
   };
+  const unfold = (group: string) =>
+    setFolded((prev) => {
+      if (!prev.has(group)) return prev;
+      const next = new Set(prev);
+      next.delete(group);
+      return next;
+    });
 
   // Opened as `editor.liveTemplates#<id>` (Save as Live Template): select that template
   // and reveal its group even if it was folded before.
@@ -92,6 +99,9 @@ export function LiveTemplatesPage() {
       contexts: selected?.contexts ?? ["any"],
     };
     saveTemplate(t);
+    // The new row must be rendered for the selection scroll to reach it.
+    setFilter("");
+    unfold(t.group);
     setSelectedId(t.id);
   };
 
@@ -100,6 +110,7 @@ export function LiveTemplatesPage() {
     const copy = duplicateTemplate(selected);
     saveTemplate(copy);
     setFilter("");
+    unfold(copy.group);
     setSelectedId(copy.id);
   };
 

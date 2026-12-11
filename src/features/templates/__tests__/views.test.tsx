@@ -146,6 +146,52 @@ describe("settings pages", () => {
     }
   });
 
+  it("unfolds the destination group when adding or duplicating a template", () => {
+    saveTemplate({
+      id: "user.fold-source",
+      group: "Fold group",
+      abbrev: "foldme",
+      description: "",
+      body: "$END$",
+      contexts: ["any"],
+    });
+    const previousIds = new Set(useLiveTemplates.getState().templates.map((t) => t.id));
+    const created: string[] = [];
+    const view = render(<LiveTemplatesPage />);
+    try {
+      fireEvent.click(screen.getByText("foldme"));
+      const group = screen.getByRole("group", { name: "Fold group" });
+      fireEvent.click(within(group).getByRole("button"));
+      expect(within(group).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+
+      // Duplicate into a folded group: it unfolds and the copy is rendered/selected.
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
+      let unfolded = screen.getByRole("group", { name: "Fold group" });
+      expect(within(unfolded).getByRole("button")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("ABBREVIATION");
+
+      // Fold again, then add: the new row is likewise revealed in the same group.
+      unfolded = screen.getByRole("group", { name: "Fold group" });
+      fireEvent.click(within(unfolded).getByRole("button"));
+      expect(within(unfolded).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(screen.getByRole("button", { name: "Add Template" }));
+      unfolded = screen.getByRole("group", { name: "Fold group" });
+      expect(within(unfolded).getByRole("button")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("abbr");
+
+      created.push(
+        ...useLiveTemplates
+          .getState()
+          .templates.filter((t) => !previousIds.has(t.id))
+          .map((t) => t.id),
+      );
+    } finally {
+      view.unmount();
+      removeTemplate("user.fold-source");
+      for (const id of created) removeTemplate(id);
+    }
+  });
+
   it("selects the template it was opened on (Save as Live Template)", async () => {
     saveTemplate({
       id: "user.saved",
