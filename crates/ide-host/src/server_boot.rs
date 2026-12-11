@@ -244,7 +244,6 @@ pub fn install(exe: &Path, base_dir: &Path, home: &Path, start_now: bool) -> Ide
 
     let mut st = status(exe, home)?;
     if !can_start_now {
-        st.running = !start_now || st.running;
         let deferred = format!(
             "Boot service registered at {}. An active openidea-server session is currently running in standby; the OS service will take over automatically after the next restart or reboot.",
             unit_path.display()
@@ -257,7 +256,7 @@ pub fn install(exe: &Path, base_dir: &Path, home: &Path, start_now: bool) -> Ide
     Ok(st)
 }
 
-pub fn uninstall(home: &Path) -> IdeResult<ServerServiceStatus> {
+pub fn uninstall(exe: &Path, home: &Path) -> IdeResult<ServerServiceStatus> {
     let platform = ServerPlatform::host();
     let Some(unit_path) = service_file_path(platform, home) else {
         return Ok(ServerServiceStatus {
@@ -273,30 +272,40 @@ pub fn uninstall(home: &Path) -> IdeResult<ServerServiceStatus> {
 
     match platform {
         ServerPlatform::Linux if linux_has_systemd() => {
-            let _ = run_cmd("systemctl", &["--user", "disable", "--now", SERVER_SYSTEMD_UNIT]);
-            let _ = std::fs::remove_file(&unit_path);
-            let _ = run_cmd("systemctl", &["--user", "daemon-reload"]);
+            if unit_path.exists() {
+                let (code, _, err) = run_cmd("systemctl", &["--user", "disable", "--now", SERVER_SYSTEMD_UNIT])?;
+                let lower = err.to_ascii_lowercase();
+                let missing = lower.contains("does not exist") || lower.contains("not loaded");
+                if code != 0 && !missing {
+                    return Err(IdeError::unavailable(format!("systemctl disable --now failed: {}", err.trim())));
+                }
+                std::fs::remove_file(&unit_path).map_err(|e| {
+                    IdeError::new(ide_core::error::ErrorKind::Io, format!("cannot remove {}: {e}", unit_path.display()))
+                })?;
+                let _ = run_cmd("systemctl", &["--user", "daemon-reload"]);
+            }
         }
         #[cfg(target_os = "macos")]
         ServerPlatform::Macos => {
-            let target = format!("{}/{SERVER_SERVICE_LABEL}", launchd_domain());
-            let _ = run_cmd("launchctl", &["bootout", &target]);
-            let _ = std::fs::remove_file(&unit_path);
+            if unit_path.exists() {
+                let target = format!("{}/{SERVER_SERVICE_LABEL}", launchd_domain());
+                let (code, _, err) = run_cmd("launchctl", &["bootout", &target])?;
+                let lower = err.to_ascii_lowercase();
+                let missing = lower.contains("could not find service") || lower.contains("no such process");
+                if code != 0 && !missing {
+                    return Err(IdeError::unavailable(format!("launchctl bootout failed: {}", err.trim())));
+                }
+                std::fs::remove_file(&unit_path).map_err(|e| {
+                    IdeError::new(ide_core::error::ErrorKind::Io, format!("cannot remove {}: {e}", unit_path.display()))
+                })?;
+            }
         }
         _ => {
             let _ = std::fs::remove_file(&unit_path);
         }
     }
 
-    Ok(ServerServiceStatus {
-        platform,
-        supported: platform != ServerPlatform::Linux || linux_has_systemd(),
-        installed: unit_path.exists(),
-        running: false,
-        unit_path: Some(unit_path.to_string_lossy().into_owned()),
-        linux_linger_enabled: (platform == ServerPlatform::Linux && linux_has_systemd()).then(linux_linger_enabled),
-        hint: None,
-    })
+    status(exe, home)
 }
 
 pub fn status(exe: &Path, home: &Path) -> IdeResult<ServerServiceStatus> {

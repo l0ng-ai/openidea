@@ -1,0 +1,138 @@
+---
+title: "P2P (iroh)"
+description: "通过加密的点对点 QUIC（iroh）将 OpenIDEA 桌面端直接连接到远程 openidea-server，无需暴露 SSH 端口或配置 VPN。"
+---
+
+OpenIDEA 支持 **P2P (iroh)** 远程开发（`iroh://`），让桌面端无需暴露 SSH 或安装 Tailscale/VPN，即可直接连接位于家庭 NAT、防火墙或私网后的远程 Linux / macOS 主机。
+
+所有连接均基于 Ed25519 端点密钥双向认证，并通过 QUIC 进行端到端加密：可达时自动通过 UDP 打洞建立直连，不可直连时自动降级到加密中继（可通过 `OPENIDEA_IROH_RELAY_URL` 指定自建中继）。单个多路复用 QUIC 连接即可承载多个项目窗口、远程目录浏览以及 TCP 端口转发。
+
+## 两种首次配置路径
+
+你可以根据网络环境选择任意一种首次配对路径：
+
+- **路径 A（当前已可通过 SSH 访问，例如在同一家庭局域网内）：** 直接在已打开的 SSH 窗口中一键配对，全程无需敲终端命令或复制配对码。
+- **路径 B（未暴露 SSH，例如家庭 NAT 后主机或 Coder 容器）：** 直接在远程主机运行 `openidea-server pair`，将一次性 `openidea-pair:…` 配对码粘贴到 OpenIDEA 桌面端即可。
+
+---
+
+## 路径 A：从 SSH 开始（零终端配置）
+
+<Steps>
+  <Step title="通过 SSH 连接远程主机">
+    打开 **文件 › 远程开发…**，选择 **SSH**，选取 SSH 配置并打开项目目录。OpenIDEA 会按 [SSH](/zh/guide/remote/ssh) 指南自动在远程主机安装 `openidea-server`。
+  </Step>
+  <Step title="一键为当前主机配对 P2P">
+    点击左下角状态栏的 **`SSH: <主机>`** 徽章，选择 **配对 P2P 主机…**（或在 **设置 › 工具 › 远程开发 › P2P (iroh) 配对** 中点击 **配对此主机**）。
+
+    OpenIDEA 会通过当前活跃的 SSH 会话自动交换一次性配对票据、登记本机桌面端密钥，并将该 P2P 主机自动关联到当前 SSH 配置。
+
+  </Step>
+  <Step title="可选：启用主机开机空闲待机服务">
+    如果希望远程主机重启后无需手动登录即可通过 P2P 直连，点击 **`SSH: <主机>` → 远程开发设置…**，在 **主机开机时启动后端** 右侧点击 **安装开机服务**。待机服务启动时不加载任何项目或语言服务器，内存占用极低。
+
+    <Frame caption="设置 › 工具 › 远程开发：可选开机服务与 P2P 配对管理">
+      <img
+        className="block dark:hidden"
+        src="/images/remote-p2p/settings-boot-service-light.webp"
+        alt="Islands Light 主题下的远程开发设置页：安装开机服务与 P2P 配对"
+      />
+      <img
+        className="hidden dark:block"
+        src="/images/remote-p2p/settings-boot-service-dark.webp"
+        alt="Islands Dark 主题下的远程开发设置页：开机服务运行中与关联 SSH 主机"
+      />
+    </Frame>
+
+  </Step>
+  <Step title="实时在 SSH 与 P2P 之间切换">
+    点击左下角 **`SSH: <主机>`** 状态栏徽章，选择 **切换到 P2P（`<主机>`）**。两种传输方式连接到同一个正在运行的 `openidea-server` 守护进程，已打开的编辑器标签页、终端、LSP 和智能体会话都会无缝保留。
+
+    <Frame caption="SSH 窗口左下角状态栏菜单：一键切换到 P2P">
+      <img
+        src="/images/remote-p2p/statusbar-ssh-to-p2p-light.webp"
+        alt="SSH 状态栏菜单中的切换到 P2P 选项"
+      />
+    </Frame>
+
+  </Step>
+</Steps>
+
+---
+
+## 路径 B：纯 P2P 首次配置（无需 SSH）
+
+当远程主机未暴露 SSH 端口时（如家庭私网主机、云容器），使用此路径：
+
+<Steps>
+  <Step title="在远程主机安装并启动空闲待机服务">
+    运行以下命令注册当前用户的开机待机服务（`openidea-server --serve`，在客户端连接前不加载任何项目或 LSP）：
+
+    ```bash
+    openidea-server service install
+    ```
+
+    - **Linux（`systemd --user`）：** 无头服务器请额外执行 `sudo loginctl enable-linger $USER`，确保开机后在未登录 SSH 前即可自动拉起服务。
+    - **macOS（`launchd`）：** 自动写入 `~/Library/LaunchAgents/ai.l0ng.openidea.server.plist`。
+    - **无 systemd 的容器（如 Coder）：** 在容器启动脚本中直接运行 `openidea-server --serve`。
+
+  </Step>
+  <Step title="生成一次性配对码">
+    在远程主机执行：
+
+    ```bash
+    openidea-server pair
+    ```
+
+    终端会打印紧凑的 UTF-8 二维码以及一次性 `openidea-pair:…` 配对码（默认 5 分钟有效，可用 `--timeout <秒>` 调整，或加 `--no-qr` 仅输出文本）。
+
+  </Step>
+  <Step title="在 OpenIDEA 桌面端配对并打开项目">
+    在本地电脑打开 **文件 › 远程开发…**，将 **连接方式** 选为 **点对点 (iroh)**，点击 **配对主机…**，粘贴 `openidea-pair:…` 配对码并点击 **配对**。随后点击 **浏览** 选择远程项目目录并点击 **打开**。
+
+    <Frame caption="远程开发对话框的点对点 (iroh) 模式：内联配对与远程目录浏览">
+      <img
+        className="block dark:hidden"
+        src="/images/remote-p2p/connect-p2p-light.webp"
+        alt="Islands Light 主题下的远程开发点对点 (iroh) 对话框"
+      />
+      <img
+        className="hidden dark:block"
+        src="/images/remote-p2p/connect-p2p-dark.webp"
+        alt="Islands Dark 主题下的远程开发点对点 (iroh) 对话框"
+      />
+    </Frame>
+
+  </Step>
+</Steps>
+
+---
+
+## 从 P2P 切换回 SSH
+
+当你回到局域网、连上公司 VPN 或需要使用 SFTP 上传下载文件时，可以将当前活跃的 P2P 窗口直接切回 SSH 且不丢失任何状态：
+
+1. 点击左下角状态栏的 **`P2P: <主机>`** 徽章。
+2. 如果已关联 SSH 配置（通过路径 A 或 **设置 › 工具 › 远程开发 › 关联的 SSH 主机**），直接点击 **切换到 SSH（`<配置名>`）**；否则在 **切换到 SSH** 子菜单中任选一个本地 SSH 配置即可一步完成关联并切换。
+
+<Frame caption="P2P 窗口左下角状态栏菜单：一键切换回 SSH">
+  <img src="/images/remote-p2p/statusbar-p2p-to-ssh-dark.webp" alt="P2P 状态栏菜单中的切换到 SSH 选项" />
+</Frame>
+
+将鼠标悬停在 **`P2P: <主机>`** 状态栏徽章上，可以实时查看当前是 **直连 P2P** 还是 **中继 P2P** 以及当前往返延迟（RTT）。
+
+## 端口转发与自建中继
+
+- **端口转发：** **端口**工具窗口以及内置 Web 预览地址都会通过已有的加密 QUIC 连接直接多路复用 TCP 流，无需额外建立 SSH 隧道。
+- **自建中继：** 在 `openidea-server` 与 OpenIDEA 桌面端同时设置环境变量 `OPENIDEA_IROH_RELAY_URL=https://relay.example.com`，即可将中继兜底流量路由至自建 iroh relay。
+
+## 管理已配对设备与开机服务
+
+在远程主机上可通过以下子命令查看或吊销访问权限：
+
+```bash
+openidea-server devices list              # 列出已配对的桌面/移动设备及在线状态
+openidea-server devices revoke <id>       # 立即断开连接并移除设备授权
+openidea-server service status            # 查看 systemd/launchd 注册状态与 linger 配置
+openidea-server service uninstall         # 停止并卸载开机服务
+```

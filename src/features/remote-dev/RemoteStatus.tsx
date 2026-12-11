@@ -1,11 +1,10 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { call, commands, type IrohHostInfo, type IrohLinkInfo, type RemoteSession } from "@/platform/ipc";
-import { localGlobalSettings, switchRemoteTransport, useRemote } from "@/platform/remote";
+import { commands, type IrohHostInfo, type IrohLinkInfo, type RemoteSession } from "@/platform/ipc";
+import { localGlobalSettings, useRemote } from "@/platform/remote";
 import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
 import { BarButton, Icon, showContextMenu, Spinner, type MenuItem } from "@/ui";
-import { notifications } from "@/workbench/contributions";
 import { canMonitorRemoteHost } from "./resources";
 import styles from "./RemoteDev.module.css";
 
@@ -55,13 +54,13 @@ export function RemoteStatus() {
 
   const openRemoteMenu = (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
-    const anchor = { clientX: e.clientX, clientY: e.clientY, target: e.currentTarget };
-    const notifyError = (title: string, err: unknown) =>
-      notifications().notify({
-        level: "error",
-        title,
-        body: err instanceof Error ? err.message : String(err),
-      });
+    // Keyboard activation (Enter/Space) fires click with detail === 0 and clientX/Y === (0, 0).
+    const rect = e.detail === 0 ? e.currentTarget.getBoundingClientRect() : null;
+    const anchor = {
+      clientX: rect ? rect.left : e.clientX,
+      clientY: rect ? rect.top : e.clientY,
+      target: e.currentTarget,
+    };
 
     void (async () => {
       const transportItems: MenuItem[] = [];
@@ -71,29 +70,18 @@ export function RemoteStatus() {
         const linked = hosts.find((h) => h.sshConfig === sshId) ?? null;
         if (linked) {
           transportItems.push({
+            kind: "action",
+            action: "remote.switchToP2p",
+            arg: linked.id,
             label: tx`Switch to P2P (${linked.name})`,
             disabled: reconnecting,
-            run: () => {
-              void switchRemoteTransport({ kind: "iroh", host: linked.id }).catch((err: unknown) =>
-                notifyError(tx("Switch to P2P"), err),
-              );
-            },
           });
         } else {
           transportItems.push({
+            kind: "action",
+            action: "remote.pairP2p",
             label: tx("Pair Host for P2P…"),
             disabled: reconnecting,
-            run: () => {
-              void call(commands.irohPairCurrentSsh())
-                .then((paired) => {
-                  notifications().notify({
-                    level: "info",
-                    title: tx("P2P Host Paired"),
-                    body: tx`Paired ${paired.name}. You can now switch to P2P from the status bar.`,
-                  });
-                })
-                .catch((err: unknown) => notifyError(tx("P2P Pairing"), err));
-            },
           });
         }
       } else if (session.target.kind === "iroh") {
@@ -107,27 +95,25 @@ export function RemoteStatus() {
         const linkedSsh = currentHost?.sshConfig
           ? (sshConfigs.find((c) => c.id === currentHost.sshConfig) ?? null)
           : null;
-        const switchToSsh = (cfg: SshConfigValid) => {
-          void call(commands.irohLinkSsh(hostId, cfg.id))
-            .catch(() => {})
-            .then(() => switchRemoteTransport({ kind: "ssh", config: cfg.id }))
-            .catch((err: unknown) => notifyError(tx("Switch to SSH"), err));
-        };
         if (linkedSsh) {
           const sshName = linkedSsh.name.trim() || sshLabel(linkedSsh);
           transportItems.push({
+            kind: "action",
+            action: "remote.switchToSsh",
+            arg: linkedSsh.id,
             label: tx`Switch to SSH (${sshName})`,
             disabled: reconnecting,
-            run: () => switchToSsh(linkedSsh),
           });
         } else if (sshConfigs.length > 0) {
           transportItems.push({
             label: tx("Switch to SSH"),
             disabled: reconnecting,
             submenu: sshConfigs.map((cfg) => ({
+              kind: "action" as const,
+              action: "remote.switchToSsh",
+              arg: cfg.id,
               label: cfg.name.trim() || sshLabel(cfg),
               verbatim: true,
-              run: () => switchToSsh(cfg),
             })),
           });
         }

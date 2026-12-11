@@ -84,10 +84,11 @@ The server reads your login shell's environment when it starts, because an SSH c
 So `PATH` and other variables from your shell profile apply to terminals, runs and language servers. After changing
 them, use **File › Reload Environment** in the remote window instead of reconnecting.
 
-| Variable               | Effect                                                                                                                                                                                         |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OPENIDEA_SERVER_HOME` | Use this folder instead of `~/.openidea` for `config/` and `data/`. It must be set in the environment the server process starts with. The installed binaries stay under `~/.openidea/server/`. |
-| `OPENIDEA_LOG`         | Log filter for the server's log on stderr, for example `debug` or `ide_lsp=debug`. Default: `info`.                                                                                            |
+| Variable                  | Effect                                                                                                                                                                                         |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENIDEA_SERVER_HOME`    | Use this folder instead of `~/.openidea` for `config/` and `data/`. It must be set in the environment the server process starts with. The installed binaries stay under `~/.openidea/server/`. |
+| `OPENIDEA_IROH_RELAY_URL` | Optional custom iroh relay URL for [P2P (iroh)](/en/guide/remote/p2p) connections when direct UDP hole punching is unavailable.                                                                |
+| `OPENIDEA_LOG`            | Log filter for the server's log on stderr, for example `debug` or `ide_lsp=debug`. Default: `info`.                                                                                            |
 
 ## Offline installation
 
@@ -121,13 +122,17 @@ Build on, or cross-compile for, the host's platform, then point `OPENIDEA_SERVER
 
 The flags are meant for the desktop app, but `--version` is handy for checking an installed build.
 
-| Flag                            | Meaning                                                                                                        |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `--version`                     | Print the server version and protocol version, then exit.                                                      |
-| `--attach <project>`            | Start or attach to the host's persistent daemon and bridge stdin / stdout to its Unix socket.                  |
-| `--stdio`                       | Serve a single desktop client directly over stdin / stdout and exit on EOF. Logs go to stderr.                 |
-| `--mcp-stdio [--project <dir>]` | Relay stdio MCP traffic to the running `openidea-server` MCP server on this host.                              |
-| `--connect <host> <port>`       | Relay one TCP connection to `<host>:<port>` over stdin / stdout. Used for port forwarding into dev containers. |
+| Flag / Subcommand                      | Meaning                                                                                                                          |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `--version`                            | Print the server version and protocol version, then exit.                                                                        |
+| `--serve [--replace]`                  | Run the shared host daemon in idle foreground standby for [P2P (iroh)](/en/guide/remote/p2p) connections (zero projects loaded). |
+| `pair [--timeout <sec>] [--no-qr]`     | Print a one-time `openidea-pair:…` code and terminal QR code to pair a desktop or mobile peer, then wait until paired.           |
+| `devices [list \| revoke <id>]`        | List paired P2P devices (with role and online status) or revoke a device immediately.                                            |
+| `service <install\|uninstall\|status>` | Install, uninstall, or inspect the per-user OS boot service (`systemd --user` on Linux, `launchd` LaunchAgent on macOS).         |
+| `--attach <project>`                   | Start or attach to the host's persistent daemon and bridge stdin / stdout to its Unix socket.                                    |
+| `--stdio`                              | Serve a single desktop client directly over stdin / stdout and exit on EOF. Logs go to stderr.                                   |
+| `--mcp-stdio [--project <dir>]`        | Relay stdio MCP traffic to the running `openidea-server` MCP server on this host.                                                |
+| `--connect <host> <port>`              | Relay one TCP connection to `<host>:<port>` over stdin / stdout. Used for port forwarding into dev containers.                   |
 
 ```bash
 ls ~/.openidea/server/*/*/openidea-server
