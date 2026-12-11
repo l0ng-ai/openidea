@@ -24,6 +24,8 @@ export const intellijClassicMacos: Record<string, string[]> = {
   "editor.codeBlockStart": ["Meta+["],
   "editor.codeBlockStartWithSelection": ["Shift+Meta+["],
   "editor.decreaseFontSizeAll": ["Alt+Shift+,"],
+  "editor.resetFontSize": [],
+  "editor.resetFontSizeAll": [],
   "editor.increaseFontSizeAll": ["Alt+Shift+."],
   "editor.matchBrace": ["Shift+Meta+M"],
   "editor.nextTab": ["Ctrl+Right"],

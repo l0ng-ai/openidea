@@ -453,6 +453,8 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.increaseFontSizeAll": ["Ctrl+Shift+."],
   "editor.decreaseFontSizeAll": ["Ctrl+Shift+,"],
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 / ⌘↓ there win while a diff is focused)
+  "editor.resetFontSize": [],
+  "editor.resetFontSizeAll": [],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": ["F4", "Meta+Down"],
