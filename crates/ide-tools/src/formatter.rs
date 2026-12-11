@@ -438,31 +438,33 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn formatter_failure_decodes_windows_launcher_stderr() {
-        use ide_core::output_encoding::{console_code_page, encoding_for_code_page};
+        use ide_core::output_encoding::console_code_page;
         use std::os::windows::process::CommandExt;
 
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn GetACP() -> u32;
         }
-        let page = console_code_page().filter(|&page| encoding_for_code_page(page).is_some()).unwrap_or_else(|| {
-            // SAFETY: GetACP queries the process's code page and has no preconditions.
-            unsafe { GetACP() }
-        });
-        let (native, expected): (&[u8], &str) = match page {
-            936 => (b"\xd6\xd0\xce\xc4", "中文"),
-            1252 => (b"caf\xe9", "café"),
-            _ => return,
+        let Some(page @ (437 | 850)) = console_code_page() else {
+            return;
         };
-        let dir = tempfile::tempdir().unwrap();
-        let mut stderr = "Prettier: UTF-8 输出\r\n".as_bytes().to_vec();
-        stderr.extend_from_slice(native);
-        std::fs::write(dir.path().join("diagnostic.txt"), stderr).unwrap();
+        // SAFETY: GetACP reads the system ANSI code page and has no preconditions.
+        if page == unsafe { GetACP() } {
+            return;
+        }
+        // Give cmd its own console so chcp only changes this launcher's output.
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         let mut command = Command::new("cmd.exe");
-        command.current_dir(dir.path()).args(["/d", "/c"]).raw_arg("type diagnostic.txt 1>&2 & exit /b 1");
+        command
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .args(["/d", "/c"])
+            .raw_arg(format!("chcp {page} >nul && 1>&2 echo café& exit /b 1"));
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stderr, b"caf\x82\r\n");
 
         let failure = run("prettier", command, "", &Default::default()).unwrap_err();
-        assert_eq!(failure.message, format!("Prettier: UTF-8 输出\r\n{expected}"));
+        assert_eq!(failure.message, "café\r\n");
     }
 
     #[test]
