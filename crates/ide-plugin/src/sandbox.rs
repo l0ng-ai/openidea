@@ -499,7 +499,7 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
     let real = match wanted {
         Wanted::Read => dunce::canonicalize(&asked).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Refusal::NotFound(format!("{path}: no such file")),
-            _ => Refusal::Invalid(format!("{path}: no such file")),
+            _ => Refusal::Invalid(format!("{path}: {e}")),
         })?,
         Wanted::Write => dunce::canonicalize(&asked)
             .or_else(|_| resolve_unsaved(&asked))
@@ -1053,8 +1053,16 @@ mod tests {
         let cap = grant_for(tmp.path());
         let err = resolve_granted(std::slice::from_ref(&cap), "app.properties").unwrap_err();
         assert!(matches!(err, Refusal::Invalid(ref m) if m.contains("absolute")), "{err:?}");
-        let err = resolve_granted(&[cap], tmp.path().join("missing").to_str().unwrap()).unwrap_err();
+        let err =
+            resolve_granted(std::slice::from_ref(&cap), tmp.path().join("missing").to_str().unwrap()).unwrap_err();
         assert!(matches!(err, Refusal::NotFound(ref m) if m.contains("no such file")), "{err:?}");
+        // Any other failure says what the system said, not that the file is missing.
+        #[cfg(unix)]
+        {
+            std::fs::write(tmp.path().join("plain"), "").unwrap();
+            let err = resolve_granted(&[cap], tmp.path().join("plain/below").to_str().unwrap()).unwrap_err();
+            assert!(matches!(err, Refusal::Invalid(ref m) if !m.contains("no such file")), "{err:?}");
+        }
     }
 
     #[test]
