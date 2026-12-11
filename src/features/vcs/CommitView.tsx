@@ -1649,6 +1649,7 @@ export interface CommitRunner {
  */
 export function useCommitRunner(included: number, onCommitted?: () => void): CommitRunner {
   const amend = useCommit((s) => s.amend);
+  const git = useCommitTargetsGit();
   const merging = useVcs((s) => s.branch?.operation === "merge");
   const [emptyError, setEmptyError] = useState(false);
   const busy = useCommit((s) => !!s.operation);
@@ -1669,7 +1670,13 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   return {
     emptyError,
     clearEmptyError: () => setEmptyError(false),
-    canCommit: hasAvailableRepo && hasRepository && (included > 0 || amend || merging) && !busy && !loadingAmend,
+    canCommit:
+      hasAvailableRepo &&
+      hasRepository &&
+      (included > 0 || amend || merging) &&
+      !busy &&
+      !loadingAmend &&
+      (!amend || git),
     run,
   };
 }
@@ -1744,7 +1751,7 @@ export function CommitMessageField({
   return (
     <>
       <div className={styles.commitBar}>
-        {git && (
+        {(git || amend) && (
           <Checkbox checked={amend} disabled={!hasAvailableRepo} onChange={(v) => void setAmend(v)} label="Amend" />
         )}
         {git && chooseAmendTarget && amendRoot && <AmendTargetMenu root={amendRoot} />}

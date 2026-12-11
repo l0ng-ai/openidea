@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Selecting a repository loads its status and branches over IPC; here it only selects.
@@ -33,7 +33,7 @@ import type { ChangeNode } from "../changes";
 import { commitTargetsGit, currentPlan, installDraftRevision, useCommitTargetsGit } from "../commitSelection";
 import { buildChangeTree } from "../changes";
 import { useProject } from "@/platform/project";
-import { nodeMenu, useIncludedFiles } from "../CommitView";
+import { CommitToolWindow, nodeMenu, useIncludedFiles } from "../CommitView";
 import { stashTabs } from "../gitTabs";
 import { toggleBlock } from "../hunkInclusion";
 import { useCommit } from "../commitStore";
@@ -101,6 +101,30 @@ describe("a project with Git and Subversion roots", () => {
       act(() => useProject.setState({ settings: settings(true) }));
       expect(included.result.current).toEqual([svnFile]);
       expect(git.result.current).toBe(false);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
+  it("lets the user turn Amend off when settings retarget the commit to Subversion", () => {
+    const settings = (includeChangesByDefault: boolean) =>
+      ({ vcs: { git: { stagingArea: true }, commit: { nonModal: true, includeChangesByDefault } } }) as never;
+    useProject.setState({ settings: settings(false) });
+    useCommit.setState({ amend: true });
+    try {
+      render(<CommitToolWindow />);
+      expect(screen.getByRole("button", { name: "Amend Commit", exact: true })).toBeEnabled();
+      act(() => useProject.setState({ settings: settings(true) }));
+      expect(screen.getByRole("checkbox", { name: "Amend", exact: true })).toBeChecked();
+      expect(screen.getByRole("button", { name: "Amend Commit", exact: true })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Amend and Push…" })).toBeNull();
+
+      act(() => useProject.setState({ settings: settings(false) }));
+      expect(screen.getByRole("button", { name: "Amend Commit", exact: true })).toBeEnabled();
+      act(() => useProject.setState({ settings: settings(true) }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Amend", exact: true }));
+      expect(screen.queryByRole("checkbox", { name: "Amend", exact: true })).toBeNull();
+      expect(screen.getByRole("button", { name: "Commit", exact: true })).toBeEnabled();
     } finally {
       useProject.setState({ settings: null });
     }
