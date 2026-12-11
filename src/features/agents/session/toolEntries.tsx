@@ -7,7 +7,7 @@ import clsx from "clsx";
 import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
@@ -326,7 +326,12 @@ export const ToolEntry = memo(function ToolEntry({
               <IconButton
                 size="small"
                 icon="revert"
-                title="Rollback Changes"
+                title={
+                  task.expiredCheckpoints?.baseline
+                    ? "File rollback is unavailable because this checkpoint expired."
+                    : "Rollback Changes"
+                }
+                disabled={task.expiredCheckpoints?.baseline}
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();

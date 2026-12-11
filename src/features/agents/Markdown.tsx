@@ -45,6 +45,7 @@ import {
   type RemoteItemMeta,
 } from "./sessionAssetsModel";
 import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
+import { originRemoteUrl } from "./originRemote";
 import styles from "./Session.module.css";
 
 const escapeHtml = (s: string) =>
@@ -248,6 +249,53 @@ const choices = new WeakMap<Element, DeclarationChoice[]>();
 /** How long a reply's text stays unchanged before its symbols are looked up. */
 const SETTLE_MS = 400;
 
+/**
+ * Shared IntersectionObserver for Markdown symbol resolution: observes each `<Markdown>`
+ * block container rather than every inline `<code>` span so long conversations do not create
+ * hundreds of observers or tens of thousands of `RenderInline` rect walks per frame.
+ */
+type SharedSymbolObserver = {
+  ctor: typeof IntersectionObserver;
+  observer: IntersectionObserver;
+  callbacks: Map<Element, () => void>;
+};
+let sharedSymbolObserver: SharedSymbolObserver | null = null;
+
+function observeMarkdownSymbols(el: Element, onVisible: () => void): () => void {
+  const Ctor = globalThis.IntersectionObserver;
+  if (!sharedSymbolObserver || sharedSymbolObserver.ctor !== Ctor) {
+    sharedSymbolObserver?.observer.disconnect();
+    const callbacks = new Map<Element, () => void>();
+    const observer = new Ctor((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const cb = callbacks.get(entry.target);
+        if (!cb) continue;
+        callbacks.delete(entry.target);
+        observer.unobserve(entry.target);
+        cb();
+      }
+      if (callbacks.size === 0 && sharedSymbolObserver?.observer === observer) {
+        observer.disconnect();
+        sharedSymbolObserver = null;
+      }
+    });
+    sharedSymbolObserver = { ctor: Ctor, observer, callbacks };
+  }
+  const state = sharedSymbolObserver;
+  state.callbacks.set(el, onVisible);
+  state.observer.observe(el);
+  return () => {
+    if (state.callbacks.delete(el)) {
+      state.observer.unobserve(el);
+      if (state.callbacks.size === 0 && sharedSymbolObserver === state) {
+        state.observer.disconnect();
+        sharedSymbolObserver = null;
+      }
+    }
+  };
+}
+
 function mentionedPaths(root: HTMLElement): string[] {
   const codePaths = [...root.querySelectorAll("code")].map((code) => pathLink(code.textContent ?? "", "")?.path);
   const linkPaths = [...root.querySelectorAll("a[href]")].map(
@@ -264,13 +312,10 @@ function currentGithubRepo(repoRoot: string | null): Promise<string | null> {
   const key = repoRoot ?? "";
   let cached = repoOwnerCache.get(key);
   if (!cached) {
-    cached = call(commands.vcsRemotes(repoRoot))
-      .then((remotes) => {
-        const origin = remotes.find((r) => r.name === "origin");
-        const parsed = parseRemoteCoordinates(origin ? (origin.resolvedUrl ?? origin.url) : null);
-        return parsed?.kind === "github" ? parsed.repo : null;
-      })
-      .catch(() => null);
+    cached = originRemoteUrl(repoRoot).then((url) => {
+      const parsed = parseRemoteCoordinates(url);
+      return parsed?.kind === "github" ? parsed.repo : null;
+    });
     repoOwnerCache.set(key, cached);
   }
   return cached;
@@ -609,11 +654,11 @@ export function Markdown({
   /** Symbol spans already looked up (or being looked up). */
   const looked = useRef(new WeakSet<Element>());
   // Symbols: once the text stops changing (a streamed reply changes its last block on every
-  // chunk), the spans not looked up yet, as they come into view.
+  // chunk), resolve its un-looked-up spans when the Markdown block comes into view.
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
-    let observer: IntersectionObserver | null = null;
+    let unobserve: (() => void) | null = null;
     const lookUp = (spans: HTMLElement[]) => {
       spans.forEach((span) => looked.current.add(span));
       if (spans.length) void linkSymbols(root, spans, cwd);
@@ -627,16 +672,16 @@ export function Markdown({
         lookUp(spans);
         return;
       }
-      observer = new IntersectionObserver((entries) => {
-        const shown = entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target as HTMLElement);
-        shown.forEach((span) => observer!.unobserve(span));
-        lookUp(shown);
+      unobserve = observeMarkdownSymbols(root, () => {
+        const pending = [...root.querySelectorAll<HTMLElement>("code")].filter(
+          (code) => symbolRefs.has(code) && !looked.current.has(code),
+        );
+        lookUp(pending);
       });
-      spans.forEach((span) => observer!.observe(span));
     }, SETTLE_MS);
     return () => {
       clearTimeout(timer);
-      observer?.disconnect();
+      unobserve?.();
     };
   }, [text, cwd]);
   // Mermaid diagrams: before paint, so cached ones don't flash their source. Only a

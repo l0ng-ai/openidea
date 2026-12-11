@@ -1,12 +1,12 @@
 /** Three-pane merge editor: Yours | Result | Theirs, after IntelliJ's merge tool. */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { LanguageSupport } from "@codemirror/language";
-import { Transaction, type EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
+import { Compartment, Transaction, type EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { history, historyKeymap, undoDepth } from "@codemirror/commands";
-import { unifiedMergeView } from "@codemirror/merge";
 import type { MergeSides } from "@/bindings";
 import { embeddedEditorExtensions } from "@/editor/api";
+import { formatAsFile } from "@/editor/lsp/format";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { tx, useTxTemplate } from "@/platform/i18n";
@@ -15,10 +15,13 @@ import { copyText } from "@/ui/selectableText";
 import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { blameSlot, toggleAnnotations } from "./blame";
-import { unifiedChunkRows } from "./chunkRows";
 import { firstLineOf, languageFor, viewerBase } from "./cm";
 import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
-import { ideaDiffConfig } from "./diffOptions";
+import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
+import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
+import { editorPrefs } from "@/platform/editorSettings";
+import { useProject } from "@/platform/project";
+import { registerSoftWrapSurface } from "@/workbench/softWrap";
 import { confirmDialog } from "./dialogs";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { bindDividerWheel } from "./diffScroll";
@@ -30,9 +33,11 @@ import {
   mergeChanged,
   mergeStripe,
   mergeTheme,
+  mergeWords,
   resultControls,
   resultMarks,
   sideControls,
+  sideMarks,
   syncSide,
   type MergeControls,
 } from "./mergeGutters";
@@ -118,9 +123,6 @@ const writeResolveImports = (on: boolean) => {
   }
 };
 
-// Each side against the base is compared line by line, as in the diff viewer. The default diff
-// gives up on long files and marks the whole file as one changed block.
-const SIDE_DIFF = ideaDiffConfig("none", "words");
 /** A file without a language; one value, so finding none again doesn't rebuild the panes. */
 const NO_LANGUAGE: Extension = [];
 
@@ -162,6 +164,21 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const resultView = useRef<EditorView | null>(null);
   const oursView = useRef<EditorView | null>(null);
   const theirsView = useRef<EditorView | null>(null);
+  // Shared with the diff viewer's "Use Soft Wraps"; unset follows the editor's soft-wrap setting.
+  const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
+  const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
+  const [savedSoftWrap, setSavedSoftWrap] = useState(() => loadDiffOptions().softWrap);
+  const softWrap = savedSoftWrap ?? editorSoftWrap;
+  const wrapRef = useRef({ on: softWrap, indent: softWrapIndent });
+  useEffect(() => {
+    wrapRef.current = { on: softWrap, indent: softWrapIndent };
+  }, [softWrap, softWrapIndent]);
+  const [wrapSlot] = useState(() => new Compartment());
+  const toggleSoftWrap = useCallback(() => {
+    const next = !wrapRef.current.on;
+    saveDiffOptions({ ...loadDiffOptions(), softWrap: next });
+    setSavedSoftWrap(next);
+  }, []);
   const autoApplyRef = useRef(autoApply);
   useEffect(() => {
     autoApplyRef.current = autoApply;
@@ -214,6 +231,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     if (!state || lang === null || !oursRef.current || !resultRef.current || !theirsRef.current) return;
     // Like IntelliJ, the result starts as the base, with every change waiting to be decided.
     const start = startMerge(state.ours, state.base ?? "", state.theirs);
+    // Each side against the base, line by line and then by words, as in the diff viewer.
+    const words = state.base === null ? null : mergeWords(state.base, state.ours, state.theirs);
     const change = (index: number, action: MergeAction) => {
       setFocusedMergeEditor(actionHost);
       void executeAction("merge.change", { indexes: [index], action });
@@ -223,25 +242,22 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       ignore: (index, side, resolve) => change(index, { type: "ignore", side: resolve ? null : side }),
       resolveAutomatically: (index) => change(index, { type: "auto", side: "base" }),
     };
+    const wrap = () => wrapSlot.of(codeSoftWraps(wrapRef.current.on, wrapRef.current.indent));
     const side = (which: MergeSide): Extension[] => [
-      viewerBase({ readOnly: true, path, fontZoom: currentDiffSurfaceFontZoom(fontZoomKey) }),
+      // The left pane's gutter is on its right, by the divider, as in the side-by-side diff.
+      viewerBase({
+        readOnly: true,
+        path,
+        fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
+        lineNumbers: which === "left" ? "after" : true,
+      }),
+      wrap(),
       lang,
       blameSlot(),
       EditorView.updateListener.of((u) => {
         if (u.selectionSet) refreshMergeActions(actionHost);
       }),
-      state.base !== null
-        ? [
-            unifiedChunkRows(false, true),
-            unifiedMergeView({
-              original: state.base,
-              mergeControls: false,
-              gutter: false,
-              syntaxHighlightDeletions: false,
-              diffConfig: SIDE_DIFF,
-            }),
-          ]
-        : [],
+      sideMarks(which, words),
       sideControls(which, controls),
       mergeStripe(which),
       mergeTheme,
@@ -253,13 +269,15 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       parent: resultRef.current,
       extensions: [
         viewerBase({ readOnly: false, path, fontZoom: currentDiffSurfaceFontZoom(fontZoomKey) }),
+        wrap(),
         history(),
         keymap.of(historyKeymap),
         mergeField.init(() => start.changes),
         mergeHistory,
         embeddedEditorExtensions(path),
+        formatAsFile.of(path),
         lang,
-        resultMarks,
+        resultMarks(words),
         mergeStripe("result"),
         resultControls(controls),
         mergeTheme,
@@ -307,7 +325,20 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       oursView.current = null;
       theirsView.current = null;
     };
-  }, [state, lang, path, actionHost, supportsImportResolve, fontZoomKey]);
+  }, [state, lang, path, actionHost, supportsImportResolve, fontZoomKey, wrapSlot]);
+
+  useEffect(() => {
+    for (const view of [oursView.current, resultView.current, theirsView.current]) {
+      view?.dispatch({ effects: wrapSlot.reconfigure(codeSoftWraps(softWrap, softWrapIndent)) });
+    }
+  }, [softWrap, softWrapIndent, wrapSlot]);
+
+  // View › Soft-Wrap (and the panes' context menus) toggle the merge tool's soft wraps.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !state) return;
+    return registerSoftWrapSurface(root, { enabled: () => wrapRef.current.on, toggle: toggleSoftWrap });
+  }, [state, toggleSoftWrap]);
 
   useEffect(() => {
     applyDiffFontZoom([oursView.current, resultView.current, theirsView.current], fontZoom);
@@ -563,7 +594,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       case "compare":
         return showCompareMenu(menuPosition("compare"));
       case "settings":
-        return showSettingsMenu(menuPosition("settings"));
+        return showSettingsMenu(menuPosition("settings"), { softWrap, toggleSoftWrap });
       case "autoApply":
         return setAutoApplyNonConflicting(!autoApply);
       case "resolveImportConflicts":

@@ -47,7 +47,7 @@ Windows 安装包目前还没有代码签名，Microsoft Defender SmartScreen �
 
 ## Linux 上窗口空白或无响应
 
-在部分 Wayland 环境中，WebKitGTK 的 DMA-BUF 渲染器会出错。在使用 NVIDIA 驱动的 Wayland 会话中，OpenIDEA 会为自身关闭驱动的显式同步（`__NV_DISABLE_EXPLICIT_SYNC=1`），这样既能避开问题，又能保留该渲染器。如果在其他环境下窗口一片空白、显示异常，或启动几秒后键盘和鼠标都没有反应，先退出 OpenIDEA，再在终端中通过 XWayland 启动：
+在部分 Wayland 环境中，WebKitGTK 的 DMA-BUF 渲染器会出错。在使用 NVIDIA 驱动的 Wayland 会话中，OpenIDEA 会为自身关闭驱动的显式同步（`__NV_DISABLE_EXPLICIT_SYNC=1`），这样既能避开问题，又能保留该渲染器。在使用 NVIDIA 驱动的 X11 会话中，该渲染器可能让窗口卡死，OpenIDEA 会为自身关闭 DMA-BUF 渲染器（`WEBKIT_DISABLE_DMABUF_RENDERER=1`）。如果在其他环境下窗口一片空白、显示异常，或启动几秒后键盘和鼠标都没有反应，先退出 OpenIDEA，再在终端中通过 XWayland 启动：
 
 ```sh
 GDK_BACKEND=x11 ./OpenIDEA_<version>_amd64.AppImage

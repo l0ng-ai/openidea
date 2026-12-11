@@ -98,6 +98,8 @@ pub struct NewMember {
     pub provider: Option<String>,
     /// The model's value; the agent's default when absent.
     pub model: Option<String>,
+    /// The thinking effort's value (`low`, `high`…); the agent's default when absent.
+    pub effort: Option<String>,
     pub workspace: SwarmWorkspace,
     /// Where it runs: [`LOCAL_HANDLE`], a machine's handle, or anywhere with room (`None`).
     pub machine: Option<String>,
@@ -115,6 +117,8 @@ pub struct SwarmMember {
     pub provider: String,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     #[serde(default)]
     pub workspace: SwarmWorkspace,
     #[serde(default)]
@@ -362,7 +366,7 @@ back to the author by name; the author fixes them.
 4. A member's `agent` and `model` default to yours, and it runs on this computer, or where there \
 is room when this one is full (`machine` \"auto\"): this computer, or another machine the user turned on for swarms. When the user names an \
 agent, a model or a machine for a piece (\"@codex\", \"on Sonnet\", \"@build-01\"), set `agent`, \
-`model` or `machine` on that member; `swarm{action:\"agents\"}` lists what you can use. A machine \
+`model`, `effort` or `machine` on that member; `swarm{action:\"agents\"}` lists what you can use. A machine \
 specified by the user must be respected. If starting there fails, report why and ask before changing machines. Each machine runs only so many members at once: the others wait for a free place and start by themselves.
 5. Use swarm{action:\"track\",items:[...]} to record the assignments. Give each outcome a stable id, a thread (workstream), an owner, title and state. Update these same ids on handoffs, reviews, blockers and verified completion. For blocked work, name the dependency in waitingOn if a member can unblock it; leave waitingOn empty when only the user or an external event can help. Tell the user in one or two lines who is doing what, then end your turn.
 
@@ -911,6 +915,7 @@ impl AgentManager {
                 task: None,
                 provider: req.provider.clone(),
                 model: None,
+                effort: None,
                 workspace: SwarmWorkspace::Shared,
                 owns: String::new(),
                 brief_seq: None,
@@ -975,6 +980,10 @@ impl AgentManager {
             let mut runs = self.swarms.runs.lock();
             let run = runs.get_mut(id).ok_or_else(|| IdeError::not_found(format!("no swarm {id}")))?;
             run.swarm.state = SwarmState::Stopped;
+            // Stopped by the user, not silent: their bosses aren't told the turns ended without a post.
+            for seen in run.seen.values_mut().filter(|s| s.busy) {
+                seen.broadcast = true;
+            }
             self.swarms.save_state(&run.swarm);
             self.emit_swarm(&run.swarm);
             run.swarm.workers().filter_map(|m| m.task.clone()).collect()
@@ -1044,6 +1053,18 @@ impl AgentManager {
         Ok(())
     }
 
+    /// Whether `name` belongs to a member already. A name is free again when its member never
+    /// started (left by a failed start).
+    fn name_taken(swarm: &AgentSwarm, name: &str) -> bool {
+        swarm.member(name).is_some_and(|x| x.task.is_some() || !x.removed)
+    }
+
+    fn roster_full() -> IdeError {
+        IdeError::invalid(format!(
+            "a swarm runs at most {MAX_WORKERS} members at a time: remove members that are done first"
+        ))
+    }
+
     fn validate_members(&self, id: &str, adder: &str, members: &[NewMember]) -> IdeResult<()> {
         let runs = self.swarms.runs.lock();
         let run = runs.get(id).ok_or_else(|| IdeError::not_found(format!("no swarm {id}")))?;
@@ -1051,9 +1072,7 @@ impl AgentManager {
             return Err(IdeError::invalid("`members` is empty"));
         }
         if run.swarm.workers().count() + members.len() > MAX_WORKERS {
-            return Err(IdeError::invalid(format!(
-                "a swarm runs at most {MAX_WORKERS} members at a time: remove members that are done first"
-            )));
+            return Err(Self::roster_full());
         }
         let mut seen: Vec<&str> = Vec::new();
         for m in members {
@@ -1063,9 +1082,7 @@ impl AgentManager {
                     m.name
                 )));
             }
-            // A name is free again when its member never started (left by a failed start).
-            let taken = run.swarm.member(&m.name).is_some_and(|x| x.task.is_some() || !x.removed);
-            if seen.contains(&m.name.as_str()) || taken {
+            if seen.contains(&m.name.as_str()) || Self::name_taken(&run.swarm, &m.name) {
                 return Err(IdeError::invalid(format!("the swarm already has a member named {}", m.name)));
             }
             seen.push(&m.name);
@@ -1151,7 +1168,13 @@ impl AgentManager {
 
     /// The settings a new member starts with: its model, and the coordinator's approvals, so
     /// members work unattended exactly as far as the user let the coordinator.
-    fn member_config(&self, provider: &str, model: Option<&str>, coordinator: &AgentTask) -> Vec<AgentConfigChoice> {
+    fn member_config(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        coordinator: &AgentTask,
+    ) -> Vec<AgentConfigChoice> {
         let known = self.shared.known_config(provider);
         // Settings › Agents › Swarm may name the model members of this agent start with.
         let preset = self.swarm_settings().member_models.get(provider).cloned();
@@ -1165,6 +1188,14 @@ impl AgentManager {
             })
             .into_iter()
             .collect();
+        // Efforts are per model: look in the settings the chosen model brings.
+        let preset_effort = self.swarm_settings().member_efforts.get(provider).cloned();
+        if let Some(effort) = effort.or(preset_effort.as_deref()).map(str::trim).filter(|v| !v.is_empty())
+            && let Some(option) = self.shared.session_config(provider, &choices).iter().find(|o| is_effort_option(o))
+            && option.values.iter().any(|v| v.value == effort)
+        {
+            choices.push(AgentConfigChoice { id: option.id.clone(), value: effort.to_owned() });
+        }
         if provider == coordinator.provider {
             for option in coordinator.config.iter().filter(|o| crate::config::is_approval_option(o)) {
                 if let Some(value) = &option.current {
@@ -1215,12 +1246,21 @@ impl AgentManager {
         {
             let mut runs = self.swarms.runs.lock();
             let run = runs.get_mut(id).ok_or_else(|| IdeError::not_found(format!("no swarm {id}")))?;
+            // Checked again: another add may have taken the name or the last place while this one
+            // looked for a machine.
+            if Self::name_taken(&run.swarm, &m.name) {
+                return Err(IdeError::invalid(format!("the swarm already has a member named {}", m.name)));
+            }
+            if run.swarm.workers().count() >= MAX_WORKERS {
+                return Err(Self::roster_full());
+            }
             run.swarm.members.retain(|x| !(x.name == m.name && x.task.is_none() && x.removed));
             run.swarm.members.push(SwarmMember {
                 name: m.name.clone(),
                 task: None,
                 provider: provider.clone(),
                 model: m.model.clone(),
+                effort: m.effort.clone(),
                 workspace: m.workspace,
                 owns: m.owns.clone(),
                 brief_seq: None,
@@ -1293,18 +1333,19 @@ impl AgentManager {
                 Ok(())
             }
             Err(e) => {
-                // It never started: it leaves the roster, and the name can be used again.
-                run.swarm.members.retain(|m| m.name != name);
-                run.seen.remove(name);
                 let place = machine.as_ref().map(|m| format!(" on {}", m.label)).unwrap_or_default();
-                self.post_locked(
-                    run,
-                    SYSTEM_AUTHOR,
-                    &format!("@{author} [error] {name} could not start{place}: {}", e.message),
-                );
+                self.drop_unstarted(run, name, &author, &format!("{place}: {}", e.message));
                 Err(e)
             }
         }
+    }
+
+    /// Member `name` never started: it leaves the roster, the name can be used again, and its boss
+    /// hears why.
+    fn drop_unstarted(&self, run: &mut Run, name: &str, boss: &str, why: &str) {
+        run.swarm.members.retain(|m| m.name != name);
+        run.seen.remove(name);
+        self.post_locked(run, SYSTEM_AUTHOR, &format!("@{boss} [error] {name} could not start{why}"));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1318,7 +1359,8 @@ impl AgentManager {
         title: String,
         machine: Option<crate::machines::Machine>,
     ) -> IdeResult<AgentTask> {
-        let config = self.member_config(&member.provider, member.model.as_deref(), coordinator);
+        let config =
+            self.member_config(&member.provider, member.model.as_deref(), member.effort.as_deref(), coordinator);
         let in_worktree = adder.isolation == Isolation::Worktree;
         let root = coordinator.project_root.clone().map_or_else(|| self.shared.paths.project_root.clone(), |p| p.0);
         // Without Git every member shares the project's folder.
@@ -1537,7 +1579,20 @@ impl AgentManager {
         let Ok(coordinator) = self.task(&coordinator_id).map(|t| t.state.lock().task.clone()) else { return };
         for member in waiting {
             let slots = self.slots(&member.provider, member.want.as_deref()).await;
-            let Ok(Some(slot)) = place(member.want.as_deref(), &slots) else { continue };
+            let slot = match place(member.want.as_deref(), &slots) {
+                Ok(Some(slot)) => slot,
+                Ok(None) => continue,
+                // Its machine was turned off, or its agent is gone: waiting would never end.
+                Err(why) => {
+                    let mut runs = self.swarms.runs.lock();
+                    if let Some(run) = runs.get_mut(id)
+                        && run.swarm.member(&member.name).is_some_and(|m| m.queued && !m.removed && m.task.is_none())
+                    {
+                        self.drop_unstarted(run, &member.name, member.boss(), &format!(": {why}"));
+                    }
+                    continue;
+                }
+            };
             let adder = {
                 let runs = self.swarms.runs.lock();
                 runs.get(id)
@@ -1692,15 +1747,27 @@ impl AgentManager {
             return Ok(());
         }
         let handle = self.task(&task_id)?;
+        // A move that can't happen leaves its turn alone: what it takes along is checked first.
+        if target.is_some() && member.workspace != SwarmWorkspace::Scratch {
+            if member.workspace == SwarmWorkspace::Shared && member.machine.is_none() {
+                return Err(IdeError::invalid(format!(
+                    "{name} works in {}'s folder, not on a branch of its own: it can't move to another machine",
+                    member.boss()
+                )));
+            }
+            if handle.state.lock().task.branch.is_none() {
+                return Err(IdeError::invalid(format!("{name} has no branch of its own to take along")));
+            }
+        }
         // Its turn ends first: a commit made after the pull below would stay behind there, or,
         // made on this computer, be dropped when its commits from the new machine come here.
         self.stop_turn_for_move(id, name, &task_id).await?;
         if let Some(machines) = self.machines() {
             self.pull_member(&machines, &task_id).await;
         }
-        let (cwd, branch) = {
+        let (cwd, branch, old_remote) = {
             let s = handle.state.lock();
-            (s.task.cwd.0.clone(), s.task.branch.clone())
+            (s.task.cwd.0.clone(), s.task.branch.clone(), s.task.remote.as_deref().cloned())
         };
         let remote = match &target {
             Some(machine) => {
@@ -1723,6 +1790,13 @@ impl AgentManager {
             None => None,
         };
         handle.move_to(remote);
+        if member.workspace != SwarmWorkspace::Scratch
+            && let Some(old) = old_remote
+            && let Some(machines) = self.machines()
+            && let Err(e) = machines.remove_dir(&old.machine, &old.cwd).await
+        {
+            tracing::debug!("removing previous remote swarm worktree on {}: {e}", old.label);
+        }
         let label = target.as_ref().map_or_else(|| "this computer".to_owned(), |m| m.label.clone());
         let mut runs = self.swarms.runs.lock();
         let run = runs.get_mut(id).ok_or_else(|| IdeError::not_found(format!("no swarm {id}")))?;
@@ -2011,10 +2085,11 @@ impl AgentManager {
                 branch.push_str(&format!(", on {label}"));
             }
             lines.push(format!(
-                "- {} ({}{}{}): {state}; read up to #{}, last post #{}",
+                "- {} ({}{}{}{}): {state}; read up to #{}, last post #{}",
                 m.name,
                 m.provider,
                 m.model.as_deref().map(|x| format!(" · {x}")).unwrap_or_default(),
+                m.effort.as_deref().map(|x| format!(" · effort {x}")).unwrap_or_default(),
                 branch,
                 m.read_seq,
                 m.post_seq
@@ -2041,7 +2116,15 @@ impl AgentManager {
                 .map(|o| o.values.iter().map(|v| v.value.clone()).collect())
                 .unwrap_or_default();
             let models = if models.is_empty() { String::new() } else { format!("; models: {}", models.join(", ")) };
-            lines.push(format!("- {} ({}){models}", p.id, p.name));
+            let efforts: Vec<String> = self
+                .shared
+                .session_config(&p.id, &[])
+                .iter()
+                .find(|o| is_effort_option(o))
+                .map(|o| o.values.iter().map(|v| v.value.clone()).collect())
+                .unwrap_or_default();
+            let efforts = if efforts.is_empty() { String::new() } else { format!("; efforts: {}", efforts.join(", ")) };
+            lines.push(format!("- {} ({}){models}{efforts}", p.id, p.name));
         }
         let settings = self.swarm_settings();
         let busy = self.busy_by_machine();
@@ -2073,9 +2156,23 @@ impl AgentManager {
         lines.join("\n")
     }
 
-    /// Drops the swarm a coordinator task held, with its board.
+    /// Drops the swarm a deleted coordinator task held, with its board, or takes a deleted
+    /// member off its swarm as [`Self::swarm_remove_member`] does.
     pub(crate) fn forget_swarm_of(&self, task: &AgentTask) {
-        let Some(seat) = task.swarm.as_deref().filter(|s| s.is_coordinator()) else { return };
+        let Some(seat) = task.swarm.as_deref() else { return };
+        if !seat.is_coordinator() {
+            let holds_seat = self
+                .swarms
+                .runs
+                .lock()
+                .get(&seat.swarm_id)
+                .and_then(|r| r.swarm.member(&seat.member))
+                .is_some_and(|m| !m.removed && m.task.as_deref() == Some(task.id.as_str()));
+            if holds_seat && let Err(e) = self.swarm_remove_member(&seat.swarm_id, &seat.member) {
+                tracing::debug!("taking deleted swarm member {} off: {e}", seat.member);
+            }
+            return;
+        }
         if self.swarms.runs.lock().remove(&seat.swarm_id).is_some() {
             let _ = std::fs::remove_dir_all(self.swarms.folder(&seat.swarm_id));
             self.shared.emit(crate::AgentEvent::SwarmRemoved { swarm: seat.swarm_id.clone() });
@@ -2159,11 +2256,15 @@ pub(crate) fn fill_branch(preface: &str, branch: Option<&str>) -> String {
     preface.replace(BRANCH_PLACEHOLDER, branch.unwrap_or("your branch"))
 }
 
+/// The option that sets how hard the agent thinks.
+fn is_effort_option(o: &crate::AgentConfigOption) -> bool {
+    o.category.as_deref() == Some("thought_level") || matches!(o.id.as_str(), "effort" | "reasoning_effort")
+}
+
 fn parse_members(args: &Value) -> IdeResult<Vec<NewMember>> {
-    let list = args
-        .get("members")
-        .and_then(Value::as_array)
-        .ok_or_else(|| IdeError::invalid("`members` is required: [{name, owns, brief, agent?, model?, workspace?}]"))?;
+    let list = args.get("members").and_then(Value::as_array).ok_or_else(|| {
+        IdeError::invalid("`members` is required: [{name, owns, brief, agent?, model?, effort?, workspace?}]")
+    })?;
     list.iter()
         .map(|m| {
             let s = |k: &str| m.get(k).and_then(Value::as_str).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
@@ -2181,6 +2282,7 @@ fn parse_members(args: &Value) -> IdeResult<Vec<NewMember>> {
                 brief: s("brief").unwrap_or_default(),
                 provider: s("agent").or_else(|| s("provider")),
                 model: s("model"),
+                effort: s("effort"),
                 workspace,
                 machine: s("machine"),
             })
@@ -2198,6 +2300,7 @@ pub fn tool_schemas() -> Vec<(&'static str, &'static str, Value, bool)> {
             "brief": { "type": "string", "description": "Everything the member knows about its job: what it owns, what it must not touch, the facts it needs, what done means and whom to tell" },
             "agent": { "type": "string", "description": "Agent id from swarm{action:\"agents\"}; your own agent when omitted" },
             "model": { "type": "string", "description": "Model for that agent; its default when omitted" },
+            "effort": { "type": "string", "description": "Thinking effort for that agent, such as low, medium, high; its default when omitted. Set it only when the user asks for one" },
             "workspace": { "type": "string", "enum": ["own", "shared", "scratch"], "description": "scratch: a private folder with no Git transfer for web research and tasks independent of the project; own: a worktree on its own branch (members who change files, the default); shared: the coordinator's folder (readers and reviewers)" },
             "machine": { "type": "string", "description": "Where it runs: this-computer, a machine from swarm{action:\"agents\"}, or auto (the default: this computer while it has room, else the machine with the most room)" }
         },
@@ -2272,6 +2375,7 @@ mod tests {
             task: Some(format!("task-{name}")),
             provider: "claude".into(),
             model: None,
+            effort: None,
             workspace: SwarmWorkspace::Own,
             owns: String::new(),
             brief_seq: None,
@@ -2400,7 +2504,7 @@ mod tests {
     fn members_parse_from_the_tool_arguments() {
         let args = json!({ "members": [
             { "name": "API", "brief": "build", "agent": "codex", "workspace": "worktree" },
-            { "name": "reviewer", "brief": "review", "workspace": "shared", "model": "opus" }
+            { "name": "reviewer", "brief": "review", "workspace": "shared", "model": "opus", "effort": "high" }
         ]});
         let members = parse_members(&args).unwrap();
         assert_eq!(members[0].name, "api");
@@ -2408,6 +2512,8 @@ mod tests {
         assert_eq!(members[0].workspace, SwarmWorkspace::Own);
         assert_eq!(members[1].workspace, SwarmWorkspace::Shared);
         assert_eq!(members[1].model.as_deref(), Some("opus"));
+        assert_eq!(members[1].effort.as_deref(), Some("high"));
+        assert_eq!(members[0].effort, None);
         assert!(parse_members(&json!({ "members": [{ "name": "a", "brief": "b", "workspace": "cloud" }] })).is_err());
     }
 

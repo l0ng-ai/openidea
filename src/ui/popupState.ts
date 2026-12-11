@@ -78,18 +78,18 @@ export function acquirePopup(): () => void {
  * Calls `fn` when the app window is deactivated (IDEA cancels popups then).
  * Focus moving into one of our own frames also blurs the window: ignored.
  */
-export function onWindowDeactivate(fn: () => void): () => void {
+export function onWindowDeactivate(fn: () => void, target: Window = window): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onBlur = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      if (!document.hasFocus()) fn();
+      if (!target.document.hasFocus()) fn();
     }, 0);
   };
-  window.addEventListener("blur", onBlur);
+  target.addEventListener("blur", onBlur);
   return () => {
     clearTimeout(timer);
-    window.removeEventListener("blur", onBlur);
+    target.removeEventListener("blur", onBlur);
   };
 }
 

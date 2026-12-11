@@ -92,6 +92,17 @@ describe("Select", () => {
     query("beam");
     expect(labels()).toEqual(["Beam", "Beta amber"]);
   });
+  // #9327: a loose subsequence ran over the detail and provider text too, so "neon" also matched
+  // models whose description merely contains n…e…o…n in order.
+  it("fuzzily matches the model name only, not its description or provider", () => {
+    setup(true, [
+      { value: "acme", label: "Acme", section: true },
+      { value: "acme/nano", label: "Nano Editor", detail: "open-beta", keywords: "acme" },
+      { value: "acme/neon", label: "Gemini 4 Neon", detail: "gemini-4-neon", keywords: "acme" },
+    ]);
+    query("neon");
+    expect(labels()).toEqual(["Gemini 4 Neongemini-4-neon"]);
+  });
   it("keeps non-searchable type-ahead prefix-only and shows every option", () => {
     const changed = setup(false);
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();

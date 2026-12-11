@@ -331,6 +331,28 @@ pub async fn docker_pull(
     .await
 }
 
+/// `docker push`, tagging the image as `target` first when it differs from `source`, and logging
+/// in first when a saved registry with a password serves `target`.
+#[command(trust = trusted)]
+pub async fn docker_push(
+    host: &Host,
+    request: RequestId,
+    endpoint: DockerEndpoint,
+    source: String,
+    target: String,
+    on_output: Channel<String>,
+) -> IdeResult<()> {
+    let endpoint = resolve(host, endpoint).await?;
+    let data_dir = host.data_dir.clone();
+    cancellable(host, request, move |cancel| {
+        let auth = ide_docker::auth_for(&data_dir, &target);
+        ide_docker::push(&endpoint, &source, &target, auth.as_ref(), cancel, &|line| {
+            let _ = on_output.send(line);
+        })
+    })
+    .await
+}
+
 #[command(trust = trusted)]
 pub async fn docker_prune(
     host: &Host,
@@ -436,6 +458,7 @@ ide_command::domain!(
     docker_logs,
     docker_prune,
     docker_pull,
+    docker_push,
     docker_registry_login,
     docker_remove,
     docker_run_env,

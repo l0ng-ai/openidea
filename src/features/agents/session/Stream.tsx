@@ -25,8 +25,9 @@ import {
   useState,
   type ReactNode,
   type RefObject,
+  type WheelEvent as ReactWheelEvent,
 } from "react";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
 import { ImageStrip } from "../ImageStrip";
 import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
@@ -36,6 +37,7 @@ import { agentIcon, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
+import { AgentReply } from "../AgentReply";
 import { FindBar } from "./FindBar";
 import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry, UserMessage } from "./messages";
@@ -309,6 +311,13 @@ interface StreamProps {
 
 /** Entries rendered at a time when a conversation opens at its end. */
 const ENTRY_BATCH = 40;
+/**
+ * Ceiling on background history preloading while following the end. Larger multi-thousand-entry
+ * conversations stop once this tail budget is mounted (provided the viewport is already filled)
+ * and load earlier batches on demand when scrolling up, jumping via the turn rail, or searching.
+ */
+const BACKGROUND_LOAD_MAX_ENTRIES = 600;
+const BACKGROUND_LOAD_MAX_ROWS = 240;
 /** How long a conversation stays behind other tabs before it drops the entries painted above its tail. */
 const HIDDEN_TRIM_MS = 30_000;
 
@@ -339,8 +348,10 @@ const WHEEL_GESTURE_MS = 150;
 
 /** Keeps a double- or triple-click selection within the message it was made in. */
 function clampMultiClick(target: EventTarget) {
-  const row = target instanceof Element ? target.closest(`.${styles.conversationRow}`) : null;
-  if (row) clampSelectionToRow(document.getSelection(), row);
+  if (!(target instanceof Element)) return;
+  // A reply shares its row with the timestamp, actions and optional Swarm button.
+  const boundary = target.closest(`.${styles.agentCard}, .${styles.conversationRow}`);
+  if (boundary) clampSelectionToRow(document.getSelection(), boundary);
 }
 
 /** Interactive controls inside a row handle clicks of their own, not a scrollbar or selection drag. */
@@ -390,11 +401,17 @@ export function Stream({
   useSelectionBoundary(ref);
   const [openFolds] = useState(() => new Map<string, boolean>());
   const key = entriesKey(task.id, subagent?.id ?? null);
+  const preview = useAgents((s) => s.entryLoads.get(key)?.preview);
   const positions = useAgents.getState().scrollPositions;
   const position = useRef(positions.get(key) ?? { top: 0, stick: true });
   const restored = useRef(false);
   const pending = useAgents((s) => (subagent ? undefined : s.pendingPrompts.get(task.id)));
   const previousPending = useRef(pending);
+  useLayoutEffect(() => {
+    if (preview && !entries && visible && ref.current && position.current.stick) {
+      ref.current.scrollTop = ref.current.scrollHeight;
+    }
+  }, [preview, entries, visible]);
   const previousLength = useRef(entries?.length ?? 0);
   /** Scrolled away from the end: offer one click back to the latest message. */
   const [away, setAway] = useState(false);
@@ -402,14 +419,24 @@ export function Stream({
   // reopening a long conversation paints at once. A kept offset needs them all.
   const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
   const start = finding || !entries ? 0 : historyStart(entries, shown);
-  // A send requests the latest reply until the reader navigates the conversation again.
+  // A cold open or send requests the latest reply until the reader navigates the conversation.
   // WebKit can clamp the offset and restore the content height before delivering a scroll event.
-  const followingSend = useRef(false);
+  const followRequest = useRef<"open" | "send" | null>(entries === null && position.current.stick ? "open" : null);
   const latest = useRef({ entries, start, visible, finding });
+  const paintedRowCount = useRef(0);
   useLayoutEffect(() => {
     latest.current = { entries, start, visible, finding };
-    if (finding || !visible) followingSend.current = false;
+    if (finding || !visible) followRequest.current = null;
   });
+  const canAutoLoadMore = useCallback(() => {
+    const el = ref.current;
+    const { entries: list, start: currentStart } = latest.current;
+    if (!list || currentStart <= 0) return false;
+    if (el && el.clientHeight > 0 && el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) return true;
+    return (
+      list.length - currentStart < BACKGROUND_LOAD_MAX_ENTRIES && paintedRowCount.current < BACKGROUND_LOAD_MAX_ROWS
+    );
+  }, []);
   const dragging = useRef(false);
   /** True only when the pointer went down on the scroll container itself (e.g. its scrollbar), not message text. */
   const scrollbarDragging = useRef(false);
@@ -418,7 +445,7 @@ export function Stream({
   const userScrolled = useRef(-Infinity);
   const seenHeight = useRef({ content: 0, view: 0 });
   const markUserScroll = useCallback(() => {
-    followingSend.current = false;
+    followRequest.current = null;
     userScrolled.current = performance.now();
   }, []);
   const touchY = useRef<number | null>(null);
@@ -487,7 +514,9 @@ export function Stream({
       scrollbarDragging.current = false;
       if (
         ref.current &&
-        (position.current.stick || ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)
+        ((position.current.stick && canAutoLoadMore()) ||
+          ref.current.scrollHeight <= ref.current.clientHeight ||
+          ref.current.scrollTop < 120)
       )
         loadWhenStill();
     };
@@ -505,19 +534,19 @@ export function Stream({
         loadTimer.current = null;
       }
     };
-  }, [loadWhenStill]);
+  }, [canAutoLoadMore, loadWhenStill]);
   useEffect(() => {
-    // Following the end, paint the rest in the background. A user who scrolled away
-    // gets them only after stopping near the top (`loadWhenStill`), or when folded rows
-    // do not yet fill the viewport, so the scrollbar is not resized mid-drag. A hidden
-    // tab paints nothing more.
+    // Following the end, paint earlier batches in the background up to the tail budget (or
+    // until folded rows fill the viewport). A user who scrolled away gets earlier entries only
+    // after stopping near the top (`loadWhenStill`), or when folded rows do not yet fill the
+    // viewport, so the scrollbar is not resized mid-drag. A hidden tab paints nothing more.
     if (!visible || start <= 0 || dragging.current) return;
     if (position.current.stick) {
-      loadEarlier();
+      if (canAutoLoadMore()) loadEarlier();
     } else if (ref.current && (ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)) {
       loadWhenStill();
     }
-  }, [loadEarlier, loadWhenStill, start, visible]);
+  }, [canAutoLoadMore, loadEarlier, loadWhenStill, start, visible]);
   useEffect(() => {
     // A conversation read to its end gives back the history painted above its recent entries
     // once it stays behind other tabs: a few kept-alive tabs would otherwise hold every turn
@@ -668,6 +697,7 @@ export function Stream({
     const el = ref.current;
     if (!el || entries === null || !visible) return;
     const truncated = entries.length < previousLength.current;
+    const appended = entries.length - previousLength.current;
     // A message the user just sent: back to the end, where it shows, wherever they had scrolled.
     const sent =
       (pending && pending !== previousPending.current) ||
@@ -678,7 +708,7 @@ export function Stream({
     previousPending.current = pending;
     previousLength.current = entries.length;
     if (sent) {
-      followingSend.current = !latest.current.finding;
+      followRequest.current = latest.current.finding ? null : "send";
       scrollingUp.current = false;
       if (slack.current !== 0) setSlack(0);
       if (!position.current.stick) {
@@ -687,6 +717,9 @@ export function Stream({
         setAway(false);
       }
       return;
+    }
+    if (appended > 0 && !position.current.stick && latest.current.start > 0) {
+      setShown((n) => (Number.isFinite(n) ? n + appended : n));
     }
     if ((truncated || entries.length === 0) && el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
       scrollingUp.current = false;
@@ -773,7 +806,7 @@ export function Stream({
     if (!el || !isVisible || el.ownerDocument.visibilityState === "hidden" || isFinding || !position.current.stick)
       return;
     if (dragging.current || scrollingUp.current || slack.current !== 0) return;
-    if (!followingSend.current && el.scrollTop !== position.current.top) return;
+    if (followRequest.current !== "send" && el.scrollTop !== position.current.top) return;
     if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) return;
     scrollStreamTo(el, el.scrollHeight);
     position.current = { top: el.scrollTop, stick: true };
@@ -952,6 +985,7 @@ export function Stream({
     return conversationRows(entries, start, toolCalls === "grouped");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
   }, [entries, revision, start, toolCalls]);
+  paintedRowCount.current = rows.length;
   const authorHeaders = useMemo(() => {
     const headers = new Set<number>();
     const byAgent = (row: ConversationRow) =>
@@ -1028,21 +1062,27 @@ export function Stream({
     [rowTask, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
   );
   const providers = useAgents((s) => s.providers);
+  // Build markers from all entries so the turn rail still represents the whole conversation
+  // when background preloading stops before entry 0.
   const userTurns = useMemo<TurnMarker[]>(() => {
+    if (!entries) return [];
     const list: TurnMarker[] = [];
-    for (const row of rows) {
-      if (row.kind === "entry" && row.entry.type === "user" && !row.entry.steered) {
-        const clean = row.entry.text.trim().replace(/\s+/g, " ");
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      if (entry.type === "user" && !entry.steered) {
+        const clean = entry.text.trim().replace(/\s+/g, " ");
         list.push({
-          rowIndex: row.index,
+          rowIndex: i,
           turnNumber: list.length + 1,
           preview: clean.length > 80 ? `${clean.slice(0, 79)}…` : clean,
         });
       }
     }
     return list;
-  }, [rows]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
+  }, [entries, revision]);
   const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
+  const pendingTurnJump = useRef<number | null>(null);
   const effectiveActiveTurn =
     activeTurnRow !== null && userTurns.some((t) => t.rowIndex === activeTurnRow)
       ? activeTurnRow
@@ -1056,8 +1096,10 @@ export function Stream({
         return;
       }
       const threshold = el.scrollTop + 64;
-      let current = userTurns[0]!.rowIndex;
-      for (const node of el.querySelectorAll<HTMLElement>(":scope > [data-turn-row]")) {
+      const nodes = el.querySelectorAll<HTMLElement>(":scope > [data-turn-row]");
+      const firstPainted = nodes[0] ? Number(nodes[0].getAttribute("data-turn-row")) : NaN;
+      let current = Number.isFinite(firstPainted) ? firstPainted : userTurns[0]!.rowIndex;
+      for (const node of nodes) {
         const top = node.offsetParent === el ? node.offsetTop : node.offsetTop - el.offsetTop;
         if (top <= threshold) {
           const idx = Number(node.getAttribute("data-turn-row"));
@@ -1075,7 +1117,19 @@ export function Stream({
       const el = ref.current;
       if (!el) return;
       const node = el.querySelector<HTMLElement>(`:scope > [data-turn-row="${rowIndex}"]`);
-      if (!node) return;
+      if (!node) {
+        const total = latest.current.entries?.length ?? 0;
+        if (rowIndex < 0 || rowIndex >= total) return;
+        markUserScroll();
+        scrollingUp.current = false;
+        pendingTurnJump.current = rowIndex;
+        position.current = { top: el.scrollTop, stick: false };
+        positions.set(key, position.current);
+        shownRow.current = null;
+        setShown((n) => Math.max(n, total - rowIndex + ENTRY_BATCH));
+        return;
+      }
+      pendingTurnJump.current = null;
       markUserScroll();
       scrollingUp.current = false;
       const top = node.offsetParent === el ? node.offsetTop : node.offsetTop - el.offsetTop;
@@ -1089,6 +1143,13 @@ export function Stream({
     },
     [key, markUserScroll, positions, updateJumpVisibility],
   );
+  useLayoutEffect(() => {
+    const target = pendingTurnJump.current;
+    if (target === null) return;
+    if (ref.current?.querySelector(`:scope > [data-turn-row="${target}"]`)) {
+      jumpToTurn(target);
+    }
+  }, [jumpToTurn, start]);
   // Switching tabs changes visibility without changing the conversation rows.
   const renderedRows = useMemo(
     () =>
@@ -1152,7 +1213,7 @@ export function Stream({
             className={clsx(styles.stream, selectableText)}
             tabIndex={-1}
             onFocusCapture={() => {
-              followingSend.current = false;
+              followRequest.current = null;
             }}
             onTouchStart={(e) => {
               touchY.current = e.touches.length === 1 ? e.touches[0]!.clientY : null;
@@ -1213,7 +1274,7 @@ export function Stream({
               };
               const byUser =
                 scrollbarDragging.current ||
-                (!followingSend.current && (performance.now() - userScrolled.current < 500 || !laidOut));
+                (!followRequest.current && (performance.now() - userScrolled.current < 500 || !laidOut));
               const wasStick = position.current.stick;
               const movedDown = el.scrollTop > position.current.top;
               const stayedAtEnd =
@@ -1239,7 +1300,8 @@ export function Stream({
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
               if (!position.current.stick && el.scrollTop < 120 && !dragging.current) loadWhenStill();
-              else if (position.current.stick && !wasStick && start > 0 && !dragging.current) loadWhenStill();
+              else if (position.current.stick && !wasStick && start > 0 && !dragging.current && canAutoLoadMore())
+                loadWhenStill();
               if (!position.current.stick && shownRow.current === null) takeShownRow();
             }}
             // Copy, plus Quote for a selection: replies to it in the composer.
@@ -1279,7 +1341,21 @@ export function Stream({
               </div>
             )}
             {entries === null ? (
-              !loadError && <Spinner />
+              !loadError &&
+              (preview?.length ? (
+                preview.map(({ user, text }, index) => (
+                  // oxlint-disable-next-line react/no-array-index-key -- a preview is a fixed snapshot and messages can repeat.
+                  <div key={index} className={styles.conversationRow} data-message>
+                    {user ? (
+                      <div className={styles.user}>{text}</div>
+                    ) : (
+                      <AgentReply text={text} cwd={task.cwd} actions={false} />
+                    )}
+                  </div>
+                ))
+              ) : (
+                <Spinner />
+              ))
             ) : entries.length === 0 && !busy && !loadError && !pending ? (
               <EmptyState title="No conversation history" />
             ) : (
@@ -1306,7 +1382,31 @@ interface TurnMarker {
   preview: string;
 }
 
-/** Minimal right-edge turn navigation ticks for long multi-turn conversations. */
+/** Most ticks the turn rail shows at once; longer conversations scroll a window over them. */
+const RAIL_WINDOW = 24;
+/** Ticks kept between the active turn and a window edge while the window follows it. */
+const RAIL_MARGIN = 2;
+/** Wheel distance that moves the rail window by one tick. */
+const RAIL_WHEEL_STEP = 24;
+
+function clampRailStart(start: number, count: number) {
+  return Math.max(0, Math.min(start, count - RAIL_WINDOW));
+}
+
+/** The window start that keeps `active` at least {@link RAIL_MARGIN} ticks inside it. */
+function railStartShowing(start: number, active: number, count: number) {
+  if (active < 0) return clampRailStart(start, count);
+  if (active < start + RAIL_MARGIN) return clampRailStart(active - RAIL_MARGIN, count);
+  if (active > start + RAIL_WINDOW - 1 - RAIL_MARGIN)
+    return clampRailStart(active - RAIL_WINDOW + 1 + RAIL_MARGIN, count);
+  return clampRailStart(start, count);
+}
+
+/**
+ * Minimal right-edge turn navigation ticks for long multi-turn conversations. Past
+ * {@link RAIL_WINDOW} turns it shows a window that follows the active turn, scrolls
+ * with the wheel, and counts the turns hidden above and below.
+ */
 function TurnRail({
   turns,
   activeRow,
@@ -1318,17 +1418,59 @@ function TurnRail({
 }) {
   const tx = useTx();
   const [previewRow, setPreviewRow] = useState<number | null>(null);
+  const count = turns.length;
+  const activeIndex = turns.findIndex((t) => t.rowIndex === activeRow);
+  const [start, setStart] = useState(() => railStartShowing(count, activeIndex, count));
+  const [followed, setFollowed] = useState({ activeIndex, count });
+  const wheel = useRef(0);
+  // The window follows the conversation: scrolling the stream to another turn, or a new
+  // turn arriving, brings the active tick back into view after the rail was scrolled away.
+  if (followed.activeIndex !== activeIndex || followed.count !== count) {
+    setFollowed({ activeIndex, count });
+    setStart(railStartShowing(start, activeIndex, count));
+  }
+  const first = clampRailStart(start, count);
+  const visible = turns.slice(first, first + RAIL_WINDOW);
+  const above = first;
+  const below = count - first - visible.length;
+  const shift = (by: number) => setStart((s) => clampRailStart(clampRailStart(s, count) + by, count));
+  const onWheel = (event: ReactWheelEvent) => {
+    if (count <= RAIL_WINDOW) return;
+    wheel.current += event.deltaY;
+    const steps = Math.trunc(wheel.current / RAIL_WHEEL_STEP);
+    if (!steps) return;
+    wheel.current -= steps * RAIL_WHEEL_STEP;
+    shift(steps);
+  };
+  const page = RAIL_WINDOW - RAIL_MARGIN;
   return (
-    <nav className={styles.turnRail} aria-label={tx("Conversation turns")}>
-      {turns.map((turn) => {
+    <nav className={styles.turnRail} aria-label={tx("Conversation turns")} onWheel={onWheel}>
+      {above > 0 && (
+        <button
+          type="button"
+          className={styles.turnRailMore}
+          aria-label={tx`${above} more above`}
+          title={tx`${above} more above`}
+          onClick={() => shift(-page)}
+        >
+          +{above}
+        </button>
+      )}
+      {visible.map((turn, i) => {
         const active = turn.rowIndex === activeRow;
         const showingPreview = turn.rowIndex === previewRow;
         const label = turn.preview ? `#${turn.turnNumber} ${turn.preview}` : tx`Turn ${turn.turnNumber}`;
+        // The ticks next to a hidden stretch fade out so the window reads as continuing.
+        const edge =
+          (above > 0 && i < RAIL_MARGIN) || (below > 0 && i >= visible.length - RAIL_MARGIN)
+            ? Math.min(i, visible.length - 1 - i) + 1
+            : undefined;
         return (
           <button
             key={turn.rowIndex}
             type="button"
             className={clsx(styles.turnRailTick, active && styles.turnRailTickActive)}
+            data-edge={edge}
             aria-label={label}
             aria-current={active ? "location" : undefined}
             onClick={() => onJump(turn.rowIndex)}
@@ -1347,6 +1489,17 @@ function TurnRail({
           </button>
         );
       })}
+      {below > 0 && (
+        <button
+          type="button"
+          className={styles.turnRailMore}
+          aria-label={tx`${below} more below`}
+          title={tx`${below} more below`}
+          onClick={() => shift(page)}
+        >
+          +{below}
+        </button>
+      )}
     </nav>
   );
 }

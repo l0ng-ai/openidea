@@ -25,6 +25,17 @@ describe("Generate action filter", () => {
   });
 
   it.each([
+    ["生成构造器", "source.generate"],
+    ["生成 getter 和 setter", "source.generate.accessors"],
+  ])("accepts %s by its %s kind", (title, kind) => {
+    expect(isGenerateAction(action(title, kind))).toBe(true);
+  });
+
+  it("excludes a localized quick fix", () => {
+    expect(isGenerateAction(action("添加缺少的 import", "quickfix"))).toBe(false);
+  });
+
+  it.each([
     "Browse documentation for type T",
     "Extract declarations to new file",
     "Add import",

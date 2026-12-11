@@ -231,13 +231,20 @@ fn branch_push_target(
         repo.branch_remote_ref_name(source, gix::remote::Direction::Fetch).transpose().map_err(crate::repo::gx)?;
     let remote_name = remote.to_str_lossy().into_owned();
     let specs = configured.refspecs(gix::remote::Direction::Push);
+    // A rename carries the previous upstream over to the new branch name. Follow it only
+    // while a remote branch is still behind it: once that branch is gone (deleting it also
+    // prunes the remote-tracking ref), the stale config would push the renamed branch back
+    // under its old name instead of its own (#9486).
+    let upstream_target = (upstream_remote.as_ref().map(|upstream| upstream.as_bstr()) == Some(remote))
+        .then_some(upstream.as_ref())
+        .flatten()
+        .map(|name| name.as_bstr().to_str_lossy().into_owned())
+        .filter(|name| {
+            let short = name.strip_prefix("refs/heads/").unwrap_or(name.as_str());
+            push_tracking_tip(configured, short).is_some()
+        });
     let target = configured_destination(repo, source, &branch, specs)
-        .or_else(|| {
-            (upstream_remote.as_ref().map(|upstream| upstream.as_bstr()) == Some(remote))
-                .then_some(upstream.as_ref())
-                .flatten()
-                .map(|name| name.as_bstr().to_str_lossy().into_owned())
-        })
+        .or(upstream_target)
         .unwrap_or_else(|| source.as_bstr().to_str_lossy().into_owned());
     let tracking_prefix = format!("refs/remotes/{remote_name}/");
     let (target, special_ref) =

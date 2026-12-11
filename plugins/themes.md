@@ -337,7 +337,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-281 themeable tokens: 130 in the UI theme file, 151 in the editor colour scheme file.
+286 themeable tokens: 133 in the UI theme file, 153 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -421,6 +421,7 @@ a token.
 | `--diff-modified` | `#385570` | `#c2d8f2` |
 | `--diff-inserted` | `#294436` | `#bee6be` |
 | `--diff-deleted` | `#484a4a` | `#d6d6d6` |
+| `--diff-conflict` | `#45302b` | `#ffd5cc` |
 | `--diff-modified-stripe` | `#43698d` | `#b6d2f2` |
 | `--diff-inserted-stripe` | `#447152` | `#aadeaa` |
 | `--diff-deleted-stripe` | `#656e76` | `#c8c8c8` |
@@ -541,6 +542,8 @@ a token.
 | `--fg-deprecated` | `#8c8f95` | `#6c707e` |
 | `--bg-identifier-under-caret` | `#373b39` | `#edebfc` |
 | `--bg-identifier-under-caret-write` | `#402f33` | `#fce8f4` |
+| `--identifier-under-caret-stripe` | `#5b786a` | `#d0a1ff` |
+| `--identifier-under-caret-write-stripe` | `#ba6387` | `#f0a8d2` |
 | `--fg-identifier-under-caret` | `inherit` | `inherit` |
 | `--fg-identifier-under-caret-write` | `inherit` | `inherit` |
 | `--fg-inlay` | `#868a91` | `#73767c` |
@@ -676,6 +679,8 @@ a token.
 | `--bg-list-match` | `#ba9752` | `#fee6b1` |
 | `--fg-list-match` | `#191a1c` | `#000000` |
 | `--bg-dialog` | `#191a1c` | `#f7f8f9` |
+| `--bg-message-dialog` | `var(--bg-popup)` | `var(--bg-dialog)` |
+| `--bg-message-dialog-primary` | `#3871e1` | `#3871e1` |
 | `--bg-popup-inline` | `#26282c` | `#f7f8f9` |
 | `--bg-popup-advertiser` | `#26282c` | `#f7f8f9` |
 | `--bg-feedback-info` | `#233558` | `#f7f8ff` |

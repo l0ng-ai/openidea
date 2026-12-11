@@ -18,7 +18,6 @@ import {
   T,
   showContextMenu,
   type DialogButton,
-  type SelectOption,
 } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
@@ -27,18 +26,11 @@ import { errorMessage, logConsole, runOp } from "./ops";
 import { askSvnCheckout, SvnRepositoryTree, type SvnTreeSelection } from "./svnCheckout";
 import { discardSvnLocation } from "./svnLocations";
 import clsx from "clsx";
-import { joinSvnUrl, normalizeSvnUrl, validateSvnRevision } from "./svnUrls";
+import { joinSvnUrl, normalizeSvnUrl, SVN_DEPTH_OPTIONS, validateSvnRevision } from "./svnUrls";
 import commonStyles from "./common.module.css";
 
 export { joinSvnUrl, normalizeSvnUrl, validateSvnRevision };
 import styles from "./svn.module.css";
-
-export const SVN_DEPTH_OPTIONS: readonly SelectOption[] = [
-  { value: "infinity", label: "Infinity (full recursion)" },
-  { value: "immediates", label: "Immediates (direct children)" },
-  { value: "files", label: "Files (direct file children)" },
-  { value: "empty", label: "Empty (target only)" },
-];
 
 function parentUrl(url: string): string {
   const clean = normalizeSvnUrl(url);

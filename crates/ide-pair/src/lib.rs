@@ -15,8 +15,9 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+pub use iroh::EndpointAddr;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr, SecretKey};
+use iroh::{Endpoint, SecretKey};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -32,6 +33,21 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const ALPN: &[u8] = b"openidea/mobile/1";
 /// What a pairing QR code holds before the encoded ticket.
 pub const TICKET_PREFIX: &str = "openidea-pair:";
+/// Every phone window's label starts with this, then the device's scope.
+pub const WINDOW_PREFIX: &str = "mobile-";
+
+/// The prefix of a device's windows: `mobile-<first 12 characters of its id>-`.
+pub fn scope_for(device_id: &str) -> String {
+    let short: String = device_id.chars().take(12).collect();
+    format!("{WINDOW_PREFIX}{short}-")
+}
+
+/// The device scope of a phone's window, `None` for the desktop's own windows.
+pub fn scope_of(window: &str) -> Option<&str> {
+    let rest = window.strip_prefix(WINDOW_PREFIX)?;
+    let end = rest.find('-')?;
+    Some(&window[..WINDOW_PREFIX.len() + end + 1])
+}
 const PROTOCOL: u32 = 1;
 /// Longest handshake line either side accepts.
 const LINE_MAX: usize = 4096;
@@ -188,6 +204,21 @@ pub async fn bind_desktop(key_file: &Path) -> Result<Endpoint, PairError> {
         tracing::warn!("could not remember mobile pairing ports: {e}");
     }
     Ok(endpoint)
+}
+
+/// Like [`bind_desktop`], on the loopback interface only and without relays or address lookup:
+/// for a server under test on one machine.
+pub async fn bind_desktop_loopback(key_file: &Path) -> Result<Endpoint, PairError> {
+    let key = load_or_create_key(key_file)?;
+    Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(key)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .alpns(vec![ALPN.to_vec()])
+        .bind_addr("127.0.0.1:0")
+        .map_err(|e| PairError::Connect(e.to_string()))?
+        .bind()
+        .await
+        .map_err(|e| PairError::Connect(e.to_string()))
 }
 
 /// An endpoint on the loopback interface without relays or address lookup; `accept` makes it
@@ -391,6 +422,20 @@ impl Listener {
             .collect()
     }
 
+    /// Accepts device `device` from now on without a pairing code: a phone paired with a desktop
+    /// that lets it connect here directly.
+    pub fn allow(&self, device: Device) -> std::io::Result<()> {
+        self.shared.store.add(device)?;
+        (self.shared.on_change)();
+        Ok(())
+    }
+
+    /// This endpoint's address for a phone to save: its relay once online, and direct addresses.
+    pub async fn addr(&self) -> EndpointAddr {
+        let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
+        self.endpoint.addr()
+    }
+
     /// Forgets a device and drops its connection.
     pub fn remove(&self, id: &str) -> std::io::Result<bool> {
         let removed = self.shared.store.remove(id)?;
@@ -472,6 +517,15 @@ pub async fn connect(
     code: Option<&str>,
 ) -> Result<(Connection, Welcome, SendStream, RecvStream), PairError> {
     let connection = endpoint.connect(addr, ALPN).await.map_err(|e| PairError::Connect(e.to_string()))?;
+    hello(connection, name, code).await
+}
+
+/// Pairs or resumes a phone session on an already authenticated transport.
+pub async fn hello(
+    connection: Connection,
+    name: &str,
+    code: Option<&str>,
+) -> Result<(Connection, Welcome, SendStream, RecvStream), PairError> {
     let (mut send, mut recv) = connection.open_bi().await.map_err(|e| PairError::Connect(e.to_string()))?;
     let hello = Hello { v: PROTOCOL, name: name.into(), code: code.map(str::to_owned) };
     write_line(&mut send, &hello).await?;

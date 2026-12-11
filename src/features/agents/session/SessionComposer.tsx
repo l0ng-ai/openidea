@@ -1,4 +1,5 @@
 import type {
+  AgentBackgroundTask,
   AgentChange,
   AgentCommand,
   AgentCommit,
@@ -29,7 +30,7 @@ import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Composer } from "../Composer";
-import { ConfigPickers } from "../ConfigPickers";
+import { ComposerConfigPickers } from "../ConfigPickers";
 import { HermesProfilePicker } from "../HermesProfilePicker";
 import { McpPicker } from "../McpPicker";
 import { MemoryPicker } from "../MemoryPicker";
@@ -38,7 +39,7 @@ import { SkillsPicker } from "../SkillsPicker";
 import styles from "../Session.module.css";
 import autoStyles from "../Automations.module.css";
 import { SubmitButton } from "../SubmitButton";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import {
   defaultAutomationsBackend,
   formatLoopInterval,
@@ -49,7 +50,14 @@ import {
   useAutomations,
   useAutomationsSync,
 } from "../automationsModel";
-import { canSend, emptyDraft, isPerModelOption, retryParts, type ComposerDraft } from "../composerModel";
+import {
+  canSend,
+  emptyDraft,
+  isPerModelOption,
+  queuedPromptText,
+  retryParts,
+  type ComposerDraft,
+} from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerIcon } from "../model";
@@ -308,10 +316,15 @@ function ActivityBar({
   const workingSubagents = (entries ?? []).some(
     (e) => e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
   );
-  const hasBackground = (task.background ?? []).some((b) => b.kind !== "local_agent");
+  const background = (task.background ?? []).filter((b) => b.kind !== "local_agent");
   const hasSummaryRow = planShown || hasEdits;
   const hasAnything =
-    !!pending || hasSummaryRow || workingSubagents || hasBackground || schedules.length > 0 || task.queue.length > 0;
+    !!pending ||
+    hasSummaryRow ||
+    workingSubagents ||
+    background.length > 0 ||
+    schedules.length > 0 ||
+    task.queue.length > 0;
 
   if (!hasAnything) return null;
 
@@ -446,7 +459,12 @@ function ActivityBar({
                   <IconButton
                     size="small"
                     icon="revert"
-                    title="Rollback Changes"
+                    title={
+                      task.expiredCheckpoints?.baseline
+                        ? "File rollback is unavailable because this checkpoint expired."
+                        : "Rollback Changes"
+                    }
+                    disabled={task.expiredCheckpoints?.baseline}
                     onClick={() => void rollbackTaskFile(task, c.relPath)}
                   />
                 </span>
@@ -456,7 +474,7 @@ function ActivityBar({
         </div>
       )}
       <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
-      <BackgroundTasks task={task} />
+      {background.length > 0 && <BackgroundTasks key={task.id} task={task} running={background} />}
       {schedules.length > 0 && <SessionScheduleStrip schedules={schedules} />}
       {task.queue.length > 0 && <Queue task={task} />}
     </div>
@@ -592,7 +610,7 @@ export function SessionComposer({
   const configChange = useRef<{ loadingModel: boolean } | null>(null);
   const [configuring, setConfiguring] = useState<typeof configChange.current>(null);
   const addContextRef = useRef<HTMLButtonElement>(null);
-  const addAnchor: PickerAnchor = { button: addContextRef, placement: "top-start" };
+  const addAnchor: PickerAnchor = { button: addContextRef, placement: "bottom-start" };
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryRequest, setMemoryRequest] = useState<{ count: number; anchor: PickerAnchor } | null>(null);
@@ -644,17 +662,19 @@ export function SessionComposer({
   );
   // Only a running turn of an agent that takes messages mid-turn can be steered: otherwise
   // "now" would cancel the turn, so the message waits for it instead.
-  const steers =
+  const canSteer =
     !changingAgent &&
-    whileRunning === "steer" &&
     !!task.capabilities?.steer &&
     task.status === "running" &&
     (composer.images.length === 0 || !!task.capabilities.images);
+  const steers = canSteer && whileRunning === "steer";
   const canAlternate = busy && !changingAgent && (whileRunning === "queue" || steers);
   const altHeld = useAlternateModifier(canAlternate && hasDraft, sendWith);
   const defaultNow = steers;
   const effectiveNow = busy && canAlternate ? defaultNow !== altHeld : false;
-  const submitLabel = !busy ? "Send" : effectiveNow ? (steers ? "Steer" : "Send now") : "Queue";
+  // Sending now steers whenever the agent can take the message mid-turn (the backend tries
+  // that first), so the alternate action of queue mode is named after what it does.
+  const submitLabel = !busy ? "Send" : effectiveNow ? (canSteer ? "Steer" : "Send now") : "Queue";
   const primaryKey = sendWith === "enter" ? "↵" : isMacHost() ? "⌘↵" : "Ctrl+↵";
   const alternateKey = sendWith === "enter" ? (isMacHost() ? "⌘↵" : "Ctrl+↵") : isMacHost() ? "⌘⇧↵" : "Ctrl+Shift+↵";
   // When holding the alternate modifier, the other action is triggered by releasing back to the primary shortcut.
@@ -664,10 +684,10 @@ export function SessionComposer({
     : !canAlternate
       ? tx("Queue")
       : effectiveNow
-        ? steers
+        ? canSteer
           ? tx`Steer (${altShortcut} to queue)`
           : tx`Send now (${altShortcut} to queue)`
-        : steers
+        : canSteer
           ? tx`Queue (${altShortcut} to steer)`
           : tx`Queue (${altShortcut} to send now)`;
   const onStop = () => {
@@ -821,9 +841,13 @@ export function SessionComposer({
                 ? "Send into the agent's turn"
                 : whileRunning === "steer"
                   ? "Queue a message for when the agent is done"
-                  : sendWith === "enter"
-                    ? "Queue a message for when the agent is done (⌘↵ sends it now)"
-                    : "Queue a message for when the agent is done (⌘⇧↵ sends it now)"
+                  : canSteer
+                    ? sendWith === "enter"
+                      ? "Queue a message for when the agent is done (⌘↵ sends it into the turn)"
+                      : "Queue a message for when the agent is done (⌘⇧↵ sends it into the turn)"
+                    : sendWith === "enter"
+                      ? "Queue a message for when the agent is done (⌘↵ sends it now)"
+                      : "Queue a message for when the agent is done (⌘⇧↵ sends it now)"
         }
         root={task.cwd}
         projectRoot={task.projectRoot ?? project?.root ?? task.cwd}
@@ -854,22 +878,30 @@ export function SessionComposer({
         ]}
         toolbar={
           <>
-            {agentOptions.length > 1 && (
-              <Select
-                variant="ghost"
-                aria-label="Choose Agent for Next Message"
-                aria-description={provider?.name ?? replyProvider}
-                title={provider?.name ?? replyProvider}
-                value={replyProvider}
-                options={agentOptions}
-                disabled={task.status === "archived" || sending}
-                renderValue={(option) => <Icon name={option?.icon ?? providerIcon(replyProvider)} size={14} />}
-                onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}
-              />
-            )}
-            <HermesProfilePicker provider={replyProvider} />
-            <ConfigPickers
-              key={replyProvider}
+            <ComposerConfigPickers
+              agentName={provider?.name ?? replyProvider}
+              agentPicker={(phone) =>
+                agentOptions.length > 1 && (
+                  <Select
+                    variant="ghost"
+                    aria-label="Choose Agent for Next Message"
+                    aria-description={provider?.name ?? replyProvider}
+                    title={provider?.name ?? replyProvider}
+                    value={replyProvider}
+                    options={agentOptions}
+                    disabled={task.status === "archived" || sending}
+                    renderValue={(option) =>
+                      phone ? (
+                        (option?.label ?? replyProvider)
+                      ) : (
+                        <Icon name={option?.icon ?? providerIcon(replyProvider)} size={14} />
+                      )
+                    }
+                    onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}
+                  />
+                )
+              }
+              extraControls={(phone) => <HermesProfilePicker phone={phone} provider={replyProvider} />}
               config={config}
               provider={replyProvider}
               onChange={setOption}
@@ -957,7 +989,7 @@ export function SessionComposer({
             <ComposerContextMeter
               task={task}
               onOpenMemory={
-                task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "top-end" })
+                task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "bottom-end" })
               }
             />
             {showSubmitButton && (
@@ -965,7 +997,7 @@ export function SessionComposer({
                 label={submitLabel}
                 tooltip={submitTooltip}
                 pending={sending}
-                variant={busy && !effectiveNow ? "secondary" : "primary"}
+                variant={submitLabel === "Queue" ? "ghost" : "primary"}
                 disabled={submitDisabled}
                 onClick={() => {
                   if (stopPhase === "landed") return;
@@ -999,44 +1031,73 @@ const BACKGROUND_ICON: Record<string, IconName> = {
 };
 
 /** What the agent runs in the background; its subagents show as chips of their own. */
-function BackgroundTasks({ task }: { task: AgentTask }) {
+function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBackgroundTask[] }) {
   const tx = useTx();
-  const running = (task.background ?? []).filter((background) => background.kind !== "local_agent");
-  if (!running.length) return null;
+  const [expanded, setExpanded] = useState(false);
+  const grouped = running.length > 1;
   const fail = (e: unknown) =>
     notifications().notify({
       level: "error",
       title: "Couldn't stop the background task",
       body: String(e),
     });
+  const rows =
+    (!grouped || expanded) &&
+    running.map((background) => (
+      <div key={background.id} className={styles.backgroundTask}>
+        <Icon name={BACKGROUND_ICON[background.kind] ?? "clock"} size={12} className={styles.muted} />
+        <span className={styles.backgroundText} title={background.description}>
+          {background.description || background.kind}
+        </span>
+        {background.startedMs != null && <Elapsed since={background.startedMs} />}
+        {task.capabilities?.backgroundTasks && (
+          <IconButton
+            icon="stop"
+            title="Stop"
+            size="small"
+            onClick={() => void stopBackgroundTask(task.id, background.id).catch(fail)}
+          />
+        )}
+      </div>
+    ));
+  if (!grouped) return <div aria-label={tx("Running in the background")}>{rows}</div>;
+
+  const label = tx("Background tasks · {count} running").replace("{count}", String(running.length));
   return (
-    <div className={styles.background} aria-label={tx("Running in the background")}>
-      {running.map((background) => (
-        <div key={background.id} className={styles.backgroundTask}>
-          <Icon name={BACKGROUND_ICON[background.kind] ?? "clock"} size={12} className={styles.muted} />
-          <span className={styles.backgroundText} title={background.description}>
-            {background.description || background.kind}
-          </span>
-          {background.startedMs != null && <Elapsed since={background.startedMs} />}
-          {task.capabilities?.backgroundTasks && (
-            <IconButton
-              icon="stop"
-              title="Stop"
-              size="small"
-              onClick={() => void stopBackgroundTask(task.id, background.id).catch(fail)}
-            />
-          )}
-        </div>
-      ))}
+    <div className={styles.background}>
+      <div className={styles.activityStrip}>
+        <button
+          type="button"
+          className={styles.activityChip}
+          aria-expanded={expanded}
+          title={label}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <Icon
+            name="chevron-right"
+            size={11}
+            className={clsx(styles.activityChevron, expanded && styles.activityChevronOpen)}
+          />
+          <Icon name="terminal" size={12} />
+          <span className={styles.activityChipText}>{label}</span>
+        </button>
+      </div>
+      {expanded && <div className={styles.activityDrawer}>{rows}</div>}
     </div>
   );
 }
 
 function Queue({ task }: { task: AgentTask }) {
+  const project = useProject((s) => s.project);
+  const roots = {
+    root: task.cwd,
+    projectRoot: task.projectRoot ?? project?.root ?? task.cwd,
+    members: project?.workspace?.projects,
+  };
   return (
     <div className={styles.queue} aria-label={tx("Queued messages")}>
       {task.queue.map((q) => (
-        <QueueRow key={q.id} task={task.id} item={q} />
+        <QueueRow key={q.id} task={task.id} item={q} text={queuedPromptText(q.prompt, roots)} />
       ))}
     </div>
   );
@@ -1075,15 +1136,11 @@ function QueuedEditBanner({ taskId, hasStashed }: { taskId: string; hasStashed: 
   );
 }
 
-function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
-  const tx = useTx();
+function QueueRow({ task, item, text }: { task: string; item: AgentQueued; text: string }) {
   const [pending, setPending] = useState(false);
   const target = useAgents(
     (s) => s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider,
   );
-  const fileCount = item.prompt.files.length;
-  const imageCount = item.prompt.images.length;
-  const attachmentCount = fileCount + imageCount;
   async function run(action: (task: string, queued: string) => Promise<unknown>) {
     if (pending) return;
     setPending(true);
@@ -1100,20 +1157,9 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
   return (
     <div className={styles.queued}>
       <Icon name="pause" size={12} className={clsx(styles.muted, styles.queuedIcon)} />
-      <span className={styles.queuedBody}>
-        <span className={styles.queuedText} title={item.prompt.text}>
-          {target && <strong>{target} · </strong>}
-          {item.prompt.text || <T>Image</T>}
-        </span>
-        {attachmentCount > 0 && (
-          <span
-            className={styles.queuedAttachments}
-            aria-label={attachmentCount === 1 ? tx("1 attachment") : tx`${attachmentCount} attachments`}
-          >
-            <Icon name="paperclip" size={11} />
-            {attachmentCount}
-          </span>
-        )}
+      <span className={styles.queuedText} title={text || undefined}>
+        {target && <strong>{text ? `${target} · ` : target}</strong>}
+        {text || (!target && <T>Queued</T>)}
       </span>
       <span className={styles.queuedActions}>
         <IconButton icon="arrow-up" title="Send now" disabled={pending} onClick={() => void run(sendQueuedNow)} />

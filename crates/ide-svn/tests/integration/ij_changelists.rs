@@ -279,7 +279,8 @@ fn a_new_tree_added_then_unstaged() {
     assert_eq!(rows(&t.wc), added);
     t.wc.unstage(&t.shown()).unwrap();
     assert_eq!(t.files(), ALL_FILES);
-    assert_eq!(rows(&t.wc), ["tree:Untracked"], "the new tree is unversioned again");
+    let unversioned: Vec<String> = ALL_FILES.iter().map(|f| format!("{f}:Untracked")).collect();
+    assert_eq!(rows(&t.wc), unversioned, "the new tree is unversioned again, listed by its files");
     assert!(svn_status(&repo, &t.wc).starts_with("?       tree"), "{}", svn_status(&repo, &t.wc));
 }
 

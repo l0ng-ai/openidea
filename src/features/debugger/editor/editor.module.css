@@ -131,6 +131,27 @@
   --openidea-line-bg: var(--bg-debug-line);
 }
 
+/* The execution point's arrow in the line-number column, over a breakpoint there. */
+:global(.cm-lineNumbers) .execArrow {
+  position: relative;
+  color: transparent !important;
+}
+:global(.cm-lineNumbers) .execArrow::after {
+  content: "";
+  position: absolute;
+  left: calc(100% - var(--space-1) - 0.5em);
+  top: 50%;
+  font-size: var(--openidea-editor-font-size, var(--fs-code));
+  width: 1em;
+  height: 1em;
+  transform: translate(-50%, -50%);
+  background: url("../../../ui/expui/debugger/nextStatement.svg") center / contain no-repeat;
+  pointer-events: none;
+}
+:global(:root[data-theme^="dark"]) :global(.cm-lineNumbers) .execArrow::after {
+  background-image: url("../../../ui/expui/debugger/nextStatement_dark.svg");
+}
+
 .inlineValue {
   margin-left: 24px;
   color: var(--syn-inline-value);
