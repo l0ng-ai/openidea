@@ -219,3 +219,140 @@ fn a_folder_in_a_git_repository_is_not_asked_about() {
     assert!(crate::backend_changes::find(&hook, false, tmp.path()).is_none());
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
+
+/// `a.txt`, `lib/x.txt` and `lib/y.txt` committed, the user's own edits in `a.txt` and
+/// `lib/x.txt`, and one turn of a task in which the agent ran `work`.
+async fn after_a_turn(base: &Path, work: impl FnOnce(&Path)) -> (AgentManager, String, PathBuf) {
+    let wc = checkout(base);
+    std::fs::create_dir_all(wc.join("lib")).unwrap();
+    std::fs::write(wc.join("lib/x.txt"), "x\n").unwrap();
+    std::fs::write(wc.join("lib/y.txt"), "y\n").unwrap();
+    run(&wc, "svn", &["add", "-q", "lib"]);
+    run(&wc, "svn", &["commit", "-q", "-m", "add lib"]);
+    run(&wc, "svn", &["update", "-q"]);
+    std::fs::write(wc.join("a.txt"), "base\nuser\n").unwrap();
+    std::fs::write(wc.join("lib/x.txt"), "x\nuser\n").unwrap();
+
+    let mgr = svn_manager(base);
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: Some(IpcPath(wc.clone())),
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || work(&wc)).await;
+    (mgr, task.id, wc)
+}
+
+fn status(wc: &Path) -> Vec<String> {
+    let out = Command::new("svn").arg("status").current_dir(wc).output().unwrap().stdout;
+    let mut lines: Vec<String> = String::from_utf8_lossy(&out).lines().map(str::to_owned).collect();
+    lines.sort();
+    lines
+}
+
+/// The checkout as the task found it: only the user's two edits.
+fn assert_as_before(wc: &Path, case: &str) {
+    assert_eq!(status(wc), ["M       a.txt", "M       lib/x.txt"], "{case}");
+    assert_eq!(std::fs::read_to_string(wc.join("a.txt")).unwrap(), "base\nuser\n", "{case}");
+    assert_eq!(std::fs::read_to_string(wc.join("lib/x.txt")).unwrap(), "x\nuser\n", "{case}");
+    assert_eq!(std::fs::read_to_string(wc.join("lib/y.txt")).unwrap(), "y\n", "{case}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_the_task_takes_back_what_svn_scheduled() {
+    check_rollbacks(AgentChangesView::SinceStart).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_the_turn_takes_back_what_svn_scheduled() {
+    check_rollbacks(AgentChangesView::LastTurn).await;
+}
+
+/// Each way of scheduling something, rolled back in `view`: the user's own edits stay.
+async fn check_rollbacks(view: AgentChangesView) {
+    if !have_svn() {
+        return;
+    }
+    type Work = fn(&Path);
+    let cases: [(&str, Work); 6] = [
+        ("moved folder", |wc| run(wc, "svn", &["mv", "-q", "lib", "moved"])),
+        ("moved folder, edited after", |wc| {
+            run(wc, "svn", &["mv", "-q", "lib", "moved"]);
+            std::fs::write(wc.join("moved/y.txt"), "agent\n").unwrap();
+        }),
+        ("copied folder", |wc| run(wc, "svn", &["cp", "-q", "lib", "copy"])),
+        ("removed edited file", |wc| run(wc, "svn", &["rm", "-q", "--force", "a.txt"])),
+        ("removed folder", |wc| run(wc, "svn", &["rm", "-q", "--force", "lib"])),
+        ("moved edited file", |wc| run(wc, "svn", &["mv", "-q", "a.txt", "b.txt"])),
+    ];
+    let mut failed = Vec::new();
+    for (name, work) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (mgr, id, wc) = after_a_turn(&base, work).await;
+        let case = name;
+        let rolled = mgr.rollback_changes(&id, None, view).await;
+        let content = |file: &str| std::fs::read_to_string(wc.join(file)).unwrap_or_default();
+        let left = (status(&wc), content("a.txt"), content("lib/x.txt"), content("lib/y.txt"));
+        let wanted = ["M       a.txt", "M       lib/x.txt"].map(str::to_owned).to_vec();
+        if rolled.is_err() || left != (wanted, "base\nuser\n".into(), "x\nuser\n".into(), "y\n".into()) {
+            failed.push(format!("{case}: {:?} {left:?}", rolled.err().map(|e| e.message)));
+        }
+        mgr.shutdown();
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_a_selected_move_restores_both_names() {
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (mgr, id, wc) = after_a_turn(&base, |wc| run(wc, "svn", &["mv", "-q", "a.txt", "b.txt"])).await;
+        mgr.rollback_changes(&id, Some(vec!["b.txt".into()]), view).await.unwrap();
+        assert_as_before(&wc, &format!("{view:?}"));
+        mgr.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_does_not_start_when_the_changes_already_there_cannot_be_read() {
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let wc = checkout(&base);
+    let data = base.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+        config_dir: Some(base.join("svn-config")),
+        ..Default::default()
+    }));
+    let found = ide_svn::Provider::new(ctx).discover(&wc).unwrap().unwrap();
+    // `status` fails from here on, the working copy having been found.
+    std::fs::write(wc.join(".svn/wc.db"), "broken").unwrap();
+    for git_enabled in [true, false] {
+        let mgr = manager(&data, Arc::new(FakeAgent::default()));
+        let found = found.clone();
+        mgr.set_working_copy_hook(Arc::new(move |_| Some(found.clone())));
+        mgr.set_git_enabled_hook(Arc::new(move || git_enabled));
+        let created = mgr
+            .create(NewAgentTask {
+                project_root: Some(IpcPath(wc.clone())),
+                prompt: text("Hello"),
+                provider: "claude".into(),
+                ..Default::default()
+            })
+            .await;
+        assert!(created.is_err(), "git {git_enabled}: an unread checkout is no clean start");
+        mgr.shutdown();
+    }
+}

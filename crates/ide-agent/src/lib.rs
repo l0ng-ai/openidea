@@ -4648,7 +4648,7 @@ impl AgentManager {
             if turn == 0 {
                 let at = task.base();
                 return checkout(&self.shared, at.cwd().to_path_buf(), move |wc| match wc {
-                    Some(wc) => backend_changes::plan_restore(wc, &before, saved.as_deref(), touched.as_deref()),
+                    Some(wc) => backend_changes::plan_restore(wc, &before, saved.as_deref(), touched.as_deref(), None),
                     None => worktree::plan_restore(&at, &before, saved.as_deref(), touched.as_deref()),
                 })
                 .await;
@@ -4745,8 +4745,8 @@ impl AgentManager {
         };
         let (restamped, restored) = checkout(&self.shared, at.cwd().to_path_buf(), move |wc| {
             if let Some(wc) = wc {
-                let mut planned = backend_changes::plan_restore(wc, &before, saved.as_deref(), touched.as_deref())?;
-                planned.retain(|file| rel_paths.as_ref().is_none_or(|p| p.contains(&file.rel)));
+                let (touched, selected) = (touched.as_deref(), rel_paths.as_deref());
+                let planned = backend_changes::plan_restore(wc, &before, saved.as_deref(), touched, selected)?;
                 let restored: Vec<String> = planned.iter().map(|file| file.rel.clone()).collect();
                 return Ok((backend_changes::put_back(wc, planned, &before, saved.as_deref())?, restored));
             }
@@ -9843,13 +9843,24 @@ async fn checkout<T: Send + 'static>(
     cwd: PathBuf,
     f: impl FnOnce(Option<&dyn ide_vcs::Backend>) -> IdeResult<T> + Send + 'static,
 ) -> IdeResult<T> {
+    let disabled = || Err(IdeError::unavailable("Git integration is disabled"));
+    checkout_or(shared, cwd, disabled, f).await
+}
+
+/// [`checkout`], with `no_git` for a folder that is neither: Git integration is off.
+async fn checkout_or<T: Send + 'static>(
+    shared: &Shared,
+    cwd: PathBuf,
+    no_git: impl FnOnce() -> IdeResult<T> + Send + 'static,
+    f: impl FnOnce(Option<&dyn ide_vcs::Backend>) -> IdeResult<T> + Send + 'static,
+) -> IdeResult<T> {
     let hook = shared.working_copy.read().clone();
     let enabled = git_enabled(shared);
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
     blocking(move || {
         let wc = hook.and_then(|hook| backend_changes::find(&hook, enabled, &cwd));
         if wc.is_none() && !enabled {
-            return Err(IdeError::unavailable("Git integration is disabled"));
+            return no_git();
         }
         ide_vcs::with_git_executable(git.as_deref(), || f(wc.as_deref()))
     })
@@ -9861,16 +9872,19 @@ async fn local_baseline(
     shared: &Shared,
     root: PathBuf,
 ) -> IdeResult<(Option<(String, String)>, BTreeMap<String, worktree::Stamp>)> {
-    let read = checkout(shared, root.clone(), move |wc| {
-        Ok(match wc {
-            Some(wc) => (None, backend_changes::snapshot(wc).unwrap_or_default()),
-            None => (worktree::head_of(&root).ok(), worktree::snapshot(&root).unwrap_or_default()),
-        })
-    });
-    match read.await {
-        Err(_) if !git_enabled(shared) => Ok((None, BTreeMap::new())),
-        read => read,
-    }
+    checkout_or(
+        shared,
+        root.clone(),
+        || Ok((None, BTreeMap::new())),
+        move |wc| {
+            Ok(match wc {
+                // Unread, the user's own changes would pass for the task's: the task doesn't start.
+                Some(wc) => (None, backend_changes::snapshot(wc)?),
+                None => (worktree::head_of(&root).ok(), worktree::snapshot(&root).unwrap_or_default()),
+            })
+        },
+    )
+    .await
 }
 
 /// Copies the files a task finds changed as it starts into `dir`; whether anything was saved.

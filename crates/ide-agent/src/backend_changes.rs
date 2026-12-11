@@ -24,25 +24,28 @@ pub(crate) fn find(hook: &WorkingCopyHook, git: bool, cwd: &Path) -> Option<Arc<
 
 /// The working copy's status as files, the way Git lists them. A folder row stands for no file
 /// of its own unless the folder itself was copied or moved (an empty or very large unversioned
-/// folder and a property change are left out), and a deleted folder is listed by its files.
+/// folder and a property change are left out), and what was deleted is listed by its files.
 fn status_files(wc: &dyn Backend) -> IdeResult<Vec<FileStatus>> {
     let mut out = Vec::new();
+    let mut deleted = Vec::new();
     for status in wc.status()? {
-        if !status.dir {
+        // A folder `svn rm` took can come as a plain entry: it is only gone from disk.
+        if status.unstaged == Some(ChangeKind::Deleted) && (status.dir || !status.path.0.exists()) {
+            deleted.push(status.path.0);
+        } else if !status.dir || matches!(status.unstaged, Some(ChangeKind::Added | ChangeKind::Renamed)) {
             out.push(status);
-        } else if status.unstaged == Some(ChangeKind::Deleted) {
-            for path in wc.deleted_files(&status.path.0)? {
-                out.push(FileStatus {
-                    rel_path: worktree::rel_in(wc.root(), &path)?,
-                    path: IpcPath(path),
-                    staged: None,
-                    unstaged: Some(ChangeKind::Deleted),
-                    renamed_from: None,
-                    dir: false,
-                });
-            }
-        } else if matches!(status.unstaged, Some(ChangeKind::Added | ChangeKind::Renamed)) {
-            out.push(status);
+        }
+    }
+    if !deleted.is_empty() {
+        for path in wc.deleted_files(&deleted)? {
+            out.push(FileStatus {
+                rel_path: worktree::rel_in(wc.root(), &path)?,
+                path: IpcPath(path),
+                staged: None,
+                unstaged: Some(ChangeKind::Deleted),
+                renamed_from: None,
+                dir: false,
+            });
         }
     }
     Ok(out)
@@ -168,16 +171,19 @@ pub(crate) fn rewind(
     rels: &BTreeSet<String>,
 ) -> IdeResult<Vec<PutBack>> {
     let moved = move_targets(wc)?;
+    let then = |rel: &str| at_turn_start(wc, rel, start, dir, &moved);
     let mut out = Vec::new();
     for rel in rels {
         let path = wc.root().join(rel);
-        if path.is_dir() {
-            continue;
-        }
-        let content = at_turn_start(wc, rel, start, dir, &moved)?;
+        // A folder is only here when it was copied or moved to: not one to write.
+        let content = match path.is_dir() {
+            true if start.before.contains_key(rel) => continue,
+            true => None,
+            false => then(rel)?,
+        };
         out.push(PutBack { rel: rel.clone(), path, content });
     }
-    Ok(out)
+    complete(wc, out, &start.before, then)
 }
 
 /// Removes the folders left empty by taking away `removed`, unless the system has them: a new
@@ -192,71 +198,134 @@ fn prune_new_folders(wc: &dyn Backend, removed: &[PathBuf]) {
     }
 }
 
-/// Writes what was planned, taking back what was scheduled since (see [`unschedule`]).
+/// Writes what was planned, first reverting what was scheduled since.
 pub(crate) fn put_back(
     wc: &dyn Backend,
-    planned: Vec<PutBack>,
+    mut planned: Vec<PutBack>,
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<Vec<(String, Stamp)>> {
-    unschedule(wc, &planned)?;
+    let reverts: Vec<PathBuf> = scheduled(wc, &planned, before)?.into_iter().map(|r| r.path).collect();
+    if !reverts.is_empty() {
+        wc.discard(&reverts)?;
+    }
+    // A folder that is there now is not written over.
+    planned.retain(|f| !f.path.is_dir());
     let removed: Vec<PathBuf> = planned.iter().filter(|f| f.content.is_none()).map(|f| f.path.clone()).collect();
     let restamped = worktree::put_back(planned, before, saved)?;
     prune_new_folders(wc, &removed);
     Ok(restamped)
 }
 
-/// What to put back to undo the task's changes: each file's copy saved as the task started, or
-/// the committed content. Fails, changing nothing, when one can't be put back.
+/// What to put back to undo the task's changes among `selected` (all with `None`): each file's
+/// copy saved as the task started, or the committed content. Fails, changing nothing, when one
+/// can't be put back.
 pub(crate) fn plan_restore(
     wc: &dyn Backend,
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
     touched: Option<&BTreeSet<String>>,
+    selected: Option<&[String]>,
 ) -> IdeResult<Vec<PutBack>> {
+    let then = |rel: &str| match before.get(rel) {
+        Some(None) => Ok(None),
+        Some(Some(_)) => saved.and_then(|dir| worktree::saved_copy(dir, rel)).map(Some).ok_or_else(|| {
+            IdeError::invalid(format!(
+                "{rel} had changes of yours when the task started that weren't saved; roll it back in the Commit \
+                 view instead"
+            ))
+        }),
+        None => base_bytes(wc, &wc.root().join(rel)),
+    };
     let mut out = Vec::new();
     for change in changes(wc, before, touched)? {
+        if selected.is_some_and(|paths| !paths.contains(&change.rel_path)) {
+            continue;
+        }
         // A moved file goes back to its old name too.
         for rel in std::iter::once(&change.rel_path).chain(&change.old_path) {
             let path = wc.root().join(rel);
-            if path.is_dir() {
-                continue;
-            }
-            let content = match before.get(rel) {
-                Some(None) => None,
-                Some(Some(_)) => Some(saved.and_then(|dir| worktree::saved_copy(dir, rel)).ok_or_else(|| {
-                    IdeError::invalid(format!(
-                        "{rel} had changes of yours when the task started that weren't saved; roll it back in the \
-                         Commit view instead"
-                    ))
-                })?),
-                None if change.old_path.is_some() && *rel == change.rel_path => None,
-                None => base_bytes(wc, &path)?,
+            let content = match path.is_dir() {
+                true if before.contains_key(rel) => continue,
+                true => None,
+                // Moved here: `BASE` is the source's text, but there was nothing here.
+                false if change.old_path.is_some() && *rel == change.rel_path && !before.contains_key(rel) => None,
+                false => then(rel)?,
             };
             out.push(PutBack { rel: rel.clone(), path, content });
+        }
+    }
+    complete(wc, out, before, then)
+}
+
+/// A path to `svn revert` before writing: writing files alone would leave them scheduled.
+struct Revert {
+    path: PathBuf,
+    /// The file or folder that reverting brings back, whatever of it was asked for.
+    restores: Option<String>,
+    /// The folder that reverting takes away.
+    removes: Option<String>,
+}
+
+/// What `svn add`, `cp`, `mv` and `rm` scheduled that stands in the way of `planned`, and what
+/// is gone from disk with its folder.
+fn scheduled(wc: &dyn Backend, planned: &[PutBack], before: &BTreeMap<String, Stamp>) -> IdeResult<Vec<Revert>> {
+    let wanted: BTreeMap<&str, &PutBack> = planned.iter().map(|file| (file.rel.as_str(), file)).collect();
+    let comes_back = |name: &str| planned.iter().any(|f| f.content.is_some() && within(&f.rel, name));
+    let mut out = Vec::new();
+    for status in status_files(wc)? {
+        let path = status.path.0;
+        let asked = wanted.get(status.rel_path.as_str());
+        match status.unstaged {
+            // New here: taken away when there was nothing at the start, or when what it was
+            // moved from is coming back.
+            Some(ChangeKind::Added | ChangeKind::Renamed)
+                if asked.is_some_and(|file| file.content.is_none())
+                    || status.renamed_from.as_deref().is_some_and(comes_back) =>
+            {
+                let removes = path.is_dir().then_some(status.rel_path);
+                out.push(Revert { path, restores: status.renamed_from, removes });
+            }
+            Some(ChangeKind::Deleted) => {
+                let Some(content) = asked.and_then(|file| file.content.as_ref()) else { continue };
+                if !path.exists() {
+                    // A file of a folder that is gone too can't be reverted alone.
+                    let top = path.ancestors().take_while(|p| *p != wc.root() && !p.exists()).last();
+                    let top = top.unwrap_or(&path).to_path_buf();
+                    let restores = Some(worktree::rel_in(wc.root(), &top)?);
+                    out.push(Revert { path: top, restores, removes: None });
+                } else if !before.contains_key(&status.rel_path) && base_bytes(wc, &path)?.as_ref() == Some(content) {
+                    // Scheduled for deletion with the file kept.
+                    out.push(Revert { path, restores: None, removes: None });
+                }
+            }
+            _ => {}
         }
     }
     Ok(out)
 }
 
-/// Takes back what `svn add`, `mv` and `rm` scheduled for files that are going back to not
-/// being there, or to the committed content: writing the files alone would leave them scheduled.
-fn unschedule(wc: &dyn Backend, planned: &[PutBack]) -> IdeResult<()> {
-    let status: BTreeMap<String, Option<ChangeKind>> =
-        status_files(wc)?.into_iter().map(|s| (s.rel_path, s.unstaged)).collect();
-    let mut paths = Vec::new();
-    for file in planned {
-        let scheduled = match status.get(&file.rel).copied().flatten() {
-            Some(ChangeKind::Added | ChangeKind::Renamed) => file.content.is_none(),
-            Some(ChangeKind::Deleted) => file.content.is_some() && file.content == base_bytes(wc, &file.path)?,
-            _ => false,
-        };
-        if scheduled {
-            paths.push(file.path.clone());
+/// `rel` is `name`, or below the folder `name`.
+fn within(rel: &str, name: &str) -> bool {
+    rel.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Fits `planned` to what reverting will do: files below a folder that is going away go with it,
+/// and files that had changes of their own in what is coming back are written again.
+fn complete(
+    wc: &dyn Backend,
+    mut planned: Vec<PutBack>,
+    before: &BTreeMap<String, Stamp>,
+    then: impl Fn(&str) -> IdeResult<Option<Vec<u8>>>,
+) -> IdeResult<Vec<PutBack>> {
+    let reverts = scheduled(wc, &planned, before)?;
+    planned.retain(|f| !reverts.iter().any(|r| r.removes.as_ref().is_some_and(|d| &f.rel != d && within(&f.rel, d))));
+    for rel in before.keys() {
+        if reverts.iter().any(|r| r.restores.as_ref().is_some_and(|name| within(rel, name)))
+            && !planned.iter().any(|f| &f.rel == rel)
+        {
+            planned.push(PutBack { rel: rel.clone(), path: wc.root().join(rel), content: then(rel)? });
         }
     }
-    if !paths.is_empty() {
-        wc.discard(&paths)?;
-    }
-    Ok(())
+    Ok(planned)
 }
