@@ -28,7 +28,9 @@ vi.mock("@/platform/webBridge", () => ({
 }));
 vi.mock("@/platform/remote", async (original) => ({
   ...(await original<typeof import("@/platform/remote")>()),
-  isRemoteWindow: () => remoteWindow.value,
+  // Like the real one: a remote session makes this a remote window (the flag stays for the
+  // tests that force it off, mirroring an unset session).
+  isRemoteWindow: () => useRemote.getState().session !== null || remoteWindow.value,
   connectRemote: vi.fn(),
 }));
 vi.mock("@/platform/ipc", () => ({
@@ -108,7 +110,8 @@ describe("attaching a remote project", () => {
         workspace: { projects: ["/a", "/b"] },
       };
       projectCurrent.mockResolvedValue(project);
-      vi.mocked(ask).mockResolvedValue({ button: "attach", checked: true });
+      // This open only: the Don't-ask-again checkbox stays for the remember-attach test above.
+      vi.mocked(ask).mockResolvedValue({ button: "attach", checked: false });
       const here = vi.fn();
 
       expect(await openRemoteProject(target, "/b", here)).toBe(true);
