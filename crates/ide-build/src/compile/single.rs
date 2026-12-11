@@ -9,8 +9,9 @@ use std::fs;
 
 /// Output file of the `dependency:build-classpath` probe, relative to each module.
 const CP_FILE: &str = "target/ide-compile-cp.txt";
-// Older records include undeclared reactor test outputs even in runtime classpaths.
-const CLASSPATH_CACHE_VERSION: u32 = 1;
+// Older records include undeclared reactor test outputs even in runtime classpaths, and
+// reactor modules a module only needs as `provided` (#9537).
+const CLASSPATH_CACHE_VERSION: u32 = 2;
 const GRADLE_COMPILE_CP_INIT_SCRIPT: &str = include_str!("../gradle-compile-cp.init.gradle");
 
 pub(super) fn is_java_file(file: &Path) -> IdeResult<String> {
@@ -445,12 +446,12 @@ fn classpaths(
         let tail = tail.iter().rev().take(5).rev().cloned().collect::<Vec<_>>().join("\n");
         return Err(IdeError::internal(format!("cannot resolve the compile classpath:\n{tail}")));
     }
-    targets.iter().map(|target| target_classpath(root, model, target)).collect()
+    targets.iter().map(|target| target_classpath(root, model, target, scope)).collect()
 }
 
 /// The classpath of `target` after a probe: its reactor class directories, then
 /// the dependencies Maven wrote to the module's probe file.
-fn target_classpath(root: &Path, model: &BuildModel, target: &SingleFileTarget) -> IdeResult<String> {
+fn target_classpath(root: &Path, model: &BuildModel, target: &SingleFileTarget, scope: &str) -> IdeResult<String> {
     let mut entries: Vec<String> = Vec::new();
     // The module's own classes first: the file almost always uses classes next to it.
     let own: &[&str] = if target.test { &["target/test-classes", "target/classes"] } else { &["target/classes"] };
@@ -462,8 +463,14 @@ fn target_classpath(root: &Path, model: &BuildModel, target: &SingleFileTarget) 
     }
     if let Some(m) = &model.maven {
         // Upstream reactor modules first: their freshly built classes shadow
-        // installed snapshots of the same artifacts.
-        for project in maven_launch_projects(root, m, &target.module, target.test) {
+        // installed snapshots of the same artifacts. A runtime classpath leaves the
+        // `provided` ones out, as `dependency:build-classpath` would.
+        let projects: Vec<_> = if scope == "runtime" {
+            maven_classpath_projects(root, m, &target.module, target.test)
+        } else {
+            maven_launch_projects(root, m, &target.module, target.test)
+        };
+        for project in projects {
             let dir = subdir(root, &project.dir);
             if dir == target.module {
                 continue;
