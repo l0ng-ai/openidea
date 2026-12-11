@@ -70,15 +70,9 @@ async fn run_once(
         let negotiated = conn.initialize(&client_info()).await.map_err(discovery_error)?;
         let cwd_s = cwd.to_string_lossy().into_owned();
         // No project MCP during discovery: Cursor can spend a long time spawning servers.
-        // `ephemeral` asks agents that persist at `session/new` to drop the discovery session.
-        let new: Value = conn
-            .request(
-                "session/new",
-                json!({ "cwd": cwd_s, "mcpServers": [], "_meta": { "openidea": { "ephemeral": true } } }),
-                None,
-            )
-            .await
-            .map_err(discovery_error)?;
+        let mut params = json!({ "cwd": cwd_s, "mcpServers": [] });
+        crate::mark_ephemeral(&mut params);
+        let new: Value = conn.request("session/new", params, None).await.map_err(discovery_error)?;
         let session_id = new.get("sessionId").and_then(Value::as_str);
         if negotiated.session("close") {
             session_to_close = session_id.map(str::to_owned);
@@ -138,9 +132,7 @@ async fn run_once(
     };
     let result = tokio::time::timeout(DISCOVER_TIMEOUT, work).await;
     // Close frees the resources of the active session. The ephemeral hint above controls persistence.
-    if let Ok(Ok(_)) = &result
-        && let Some(session_id) = session_to_close
-    {
+    if let Some(session_id) = session_to_close {
         let close = conn.request::<_, Value>("session/close", json!({ "sessionId": session_id }), None);
         let _ = tokio::time::timeout(CONFIG_UPDATE_TIMEOUT, close).await;
     }

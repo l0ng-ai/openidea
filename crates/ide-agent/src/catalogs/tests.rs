@@ -318,7 +318,7 @@ async fn discovery_skips_close_when_the_agent_does_not_advertise_it() {
 }
 
 #[tokio::test]
-async fn failed_discovery_does_not_send_session_close() {
+async fn failed_session_creation_does_not_send_session_close() {
     let tmp = tempfile::tempdir().unwrap();
     configure(tmp.path(), "one");
     let catalogs = Arc::new(AgentCatalogs::default());
@@ -336,6 +336,29 @@ async fn failed_discovery_does_not_send_session_close() {
     assert!(failed.error.is_some());
     stopped(&harness).await;
     assert!(harness.closes.lock().is_empty());
+}
+
+#[tokio::test]
+async fn a_rejected_model_switch_closes_the_session_discovery_already_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let catalogs = Arc::new(AgentCatalogs::default());
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {} } },
+    }));
+    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let mut events = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, false, Some("second")).unwrap().refreshing);
+    harness.next().await.reply.send(Ok(response(&["first", "second"], &["low"]))).unwrap();
+    let select_model = harness.next().await;
+    assert_eq!(select_model.method, "session/set_config_option");
+    select_model.reply.send(Err("model selection rejected".into())).unwrap();
+    assert!(completed(&mut events).await.error.unwrap().contains("model selection rejected"));
+    stopped(&harness).await;
+    let closes = harness.closes.lock();
+    assert_eq!(closes.len(), 1);
+    assert_eq!(closes[0]["params"], json!({ "sessionId": "discovery-only" }));
 }
 
 #[tokio::test]
