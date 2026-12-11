@@ -459,7 +459,7 @@ fn discarding_a_moved_folder_puts_unversioned_files_back() {
     assert_eq!(read(&wc, "app/lib/inner/local.txt"), "deeper\n");
     assert_eq!(
         rows(&wc),
-        ["app/lib/inner/local.txt:Untracked", "app/lib/notes.txt:Untracked", "app/lib/scratch:Untracked"]
+        ["app/lib/inner/local.txt:Untracked", "app/lib/notes.txt:Untracked", "app/lib/scratch/draft.txt:Untracked"]
     );
 }
 

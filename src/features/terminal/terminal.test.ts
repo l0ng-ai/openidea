@@ -157,6 +157,12 @@ describe("terminal keys", () => {
     expect(terminalKeyAction(key({ key: "C", code: "KeyC", ctrlKey: true, shiftKey: true }), true)).toEqual({
       kind: "copy",
     });
+    // Without a selection it reaches the shell as nothing, but a program tracking the mouse
+    // (Claude Code) keeps its own selection and copies it on ^C.
+    const ctrlShiftC = key({ key: "C", code: "KeyC", ctrlKey: true, shiftKey: true });
+    expect(terminalKeyAction(ctrlShiftC, false)).toEqual({ kind: "pass" });
+    expect(terminalKeyAction(ctrlShiftC, false, true)).toEqual({ kind: "send", data: "\x03" });
+    expect(terminalKeyAction(ctrlShiftC, true, true)).toEqual({ kind: "copy" });
     expect(terminalKeyAction(key({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true }), false)).toEqual({
       kind: "paste",
     });

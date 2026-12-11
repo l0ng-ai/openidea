@@ -129,7 +129,12 @@ impl KotlinBridge {
 
     pub(crate) fn files_changed<'a>(&self, mut paths: impl Iterator<Item = &'a PathBuf>) {
         let settings = self.settings.effective();
-        if paths.any(|path| relevant_change(&self.root, path, &settings)) {
+        // Compiled once per batch: a checkout reports thousands of paths.
+        let excludes = std::cell::OnceCell::new();
+        let excluded = |relative: &Path| {
+            excludes.get_or_init(|| ide_vfs::ExcludeMatcher::new(&settings.exclude_globs())).is_excluded(relative)
+        };
+        if paths.any(|path| relevant_change(&self.root, path, &excluded)) {
             self.schedule();
         }
     }
@@ -416,7 +421,7 @@ fn failed_build(outcome: &Outcome) -> (String, bool) {
     (text, !errors.iter().any(|m| m.path.is_some()))
 }
 
-fn relevant_change(root: &Path, path: &Path, settings: &ide_core::settings::Settings) -> bool {
+fn relevant_change(root: &Path, path: &Path, excluded: &dyn Fn(&Path) -> bool) -> bool {
     let input = path.extension().is_some_and(|e| e == "kt")
         || path.file_name().is_some_and(|n| n == "pom.xml" || n == "mvnw" || n == "mvnw.cmd")
         || path.components().any(|c| c.as_os_str() == ".mvn");
@@ -431,7 +436,7 @@ fn relevant_change(root: &Path, path: &Path, settings: &ide_core::settings::Sett
             c.as_os_str().to_str(),
             Some("target" | "build" | "out" | "bin" | ".git" | "node_modules" | ".openidea")
         )
-    }) || ide_vfs::ExcludeMatcher::new(&settings.exclude_globs()).is_excluded(relative)
+    }) || excluded(relative)
     {
         return false;
     }
@@ -506,6 +511,40 @@ mod tests {
                 (None, None, true, false),
             ]
         );
+    }
+
+    fn relevant_change(root: &Path, path: &Path, settings: &ide_core::settings::Settings) -> bool {
+        let excludes = ide_vfs::ExcludeMatcher::new(&settings.exclude_globs());
+        super::relevant_change(root, path, &|relative| excludes.is_excluded(relative))
+    }
+
+    #[test]
+    fn inputs_trigger_unless_excluded() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("module")).unwrap();
+        std::fs::write(root.join("module/pom.xml"), "").unwrap();
+        let mut settings = ide_core::settings::Settings::default();
+        settings.project_structure.excluded.push("module/src/gen".into());
+        let cases = [
+            ("module/src/main/kotlin/A.kt", true),
+            ("module/src/main/kotlin/A.KT", false),
+            ("module/src/main/java/A.java", false),
+            ("module/pom.xml", true),
+            ("mvnw", true),
+            (".mvn/wrapper/maven-wrapper.properties", true),
+            ("module/src/main/kotlin/pkg", true),
+            ("module/src/gen/B.kt", false),
+            ("module/src/gen/pom.xml", false),
+            ("module/src/gen/pkg", false),
+            ("node_modules/lib/A.kt", false),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(relevant_change(root, &root.join(path), &settings), expected, "{path}");
+        }
+        let elsewhere = root.parent().unwrap().join("elsewhere");
+        assert!(relevant_change(root, &elsewhere.join("A.kt"), &settings));
+        assert!(!relevant_change(root, &elsewhere.join("pom.xml"), &settings));
     }
 
     #[test]

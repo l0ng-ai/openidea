@@ -363,12 +363,6 @@
   overflow-y: hidden;
   text-align: var(--mermaid-align, center);
 }
-.preview :global(.mermaid-output svg[data-natural-width]) {
-  display: block;
-  margin: 0 var(--mermaid-margin-right, auto) 0 var(--mermaid-margin-left, auto);
-  width: calc(min(var(--diagram-width), 100%) * var(--markdown-zoom-scale, 1));
-  height: auto;
-}
 .preview :global(.mermaid-output[data-zoomed="true"]) {
   overflow: hidden;
   cursor: grab;

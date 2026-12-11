@@ -387,6 +387,16 @@ function ProjectColorsOption() {
   );
 }
 
+/** The project window switchers side by side: the top tab row and the left sidebar rail. */
+function ProjectWindowToggles() {
+  return (
+    <Grid
+      left={<BoundToggle k="appearance.showProjectTabs" label="Show project window tabs" />}
+      right={<BoundToggle k="appearance.showProjectWindowRail" label="Show open project windows in the sidebar" />}
+    />
+  );
+}
+
 function UiOptionsGrid() {
   return (
     <Grid
@@ -394,6 +404,11 @@ function UiOptionsGrid() {
         <>
           <BoundToggle k="appearance.compactMode" label="Compact mode" hint="UI elements take up less screen space" />
           <BoundToggle k="appearance.fullPathInTitle" label="Always show full path in window header" />
+          <BoundToggle
+            k="appearance.projectTabsFitNames"
+            label="Size project tabs to their names"
+            hint="Project tabs of a window group no longer share the row equally"
+          />
           <ProjectColorsOption />
         </>
       }
@@ -1031,6 +1046,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         options: [
           { kind: "toggle", key: "appearance.showMainToolbar", label: "Show main toolbar" },
           { kind: "toggle", key: "appearance.showStatusBar", label: "Show status bar" },
+          {
+            kind: "custom",
+            label: "Show project window tabs",
+            keywords: ["Show open project windows in the sidebar"],
+            component: ProjectWindowToggles,
+          },
           { kind: "select", key: "appearance.navigationBar", label: "Navigation bar", options: NAV_BAR_OPTIONS },
           {
             kind: "custom",

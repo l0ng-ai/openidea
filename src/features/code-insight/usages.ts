@@ -26,7 +26,11 @@ import {
   withDocument,
   type CaretContext,
 } from "./ipc";
+import { currentRoots } from "@/platform/projectRoots";
+import { currentUsageFileSet, filterUsageAccess } from "./UsageAccessFilter";
 import { syntaxUsages } from "./syntaxUsages";
+
+const ALL_ACCESS = { read: true, write: true, imports: true };
 
 export interface Usage {
   kind?: ReferenceKind;
@@ -121,6 +125,8 @@ export interface UsageSearch {
   scope?: UsageScope | null;
   /** Runs it again in Project and Libraries. */
   searchLibraries?: (() => void) | null;
+  /** Runs it again in Project Files. */
+  searchProject?: (() => void) | null;
   /** Kept when a new search runs (Pin Tab). */
   pinned?: boolean;
 }
@@ -440,8 +446,10 @@ async function searchUsages(
       symbol: c.word,
       rerun: () => void run(id, libraries, widenable),
       searchLibraries: () => void run(id, true, true),
+      searchProject: () => void run(id, false, true),
     };
-    const loading = { ...base, loading: true, groups: [], error: null, note: null };
+    const scope: UsageScope | null = libraries ? "libraries" : widenable ? "project" : null;
+    const loading = { ...base, loading: true, groups: [], error: null, note: null, scope };
     if (prev !== null) cancelSearch(prev);
     if (prev === null || !replaceUsageTab(prev, loading)) openUsageTab(loading);
     toolWindowService().show("usages");
@@ -598,7 +606,15 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     if (popupRequest !== request) return;
     const scope = searchedScope(libraries, librariesSkipped, widenable);
     popupTarget = { c, widenable: widenable || scope !== null, hintUntil: 0 };
-    const total = usageCount(groups);
+    const fileSet = currentUsageFileSet(scope);
+    const roots = currentRoots();
+    const inSet =
+      fileSet === "all"
+        ? groups
+        : groups
+            .map((g) => ({ ...g, usages: filterUsageAccess(g.usages, ALL_ACCESS, fileSet, roots) }))
+            .filter((g) => g.usages.length > 0);
+    const total = usageCount(inSet);
     if (shown || reopened || total > 1) {
       if (!early && !reopened)
         useUsagesPopup.setState({ open: true, anchor: caretPoint(true, c.view ?? undefined), symbol: c.word });
@@ -607,12 +623,14 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     }
     if (early) useUsagesPopup.setState({ open: false, loading: false });
     // As in IDEA, the hint offers to widen the search, which Show Usages does while it shows.
-    const widen = scope === "project" && again !== "";
+    const widen = scope === "project" && again !== "" && fileSet === "all";
     if (widen) popupTarget.hintUntil = Date.now() + HINT_MS;
     // The count and scope, for tests: the hint is the whole answer.
     const counted: Record<string, string> = scope ? { usages: String(total), scope } : { usages: String(total) };
     if (!total) {
-      if (widen)
+      if (fileSet === "production") hint("No usages found in Project Production Files", "info", counted, c.view);
+      else if (fileSet === "test") hint("No usages found in Project Test Files", "info", counted, c.view);
+      else if (widen)
         hint(
           `No usages found in Project Files. Press ${again} again to search in 'Project and Libraries'`,
           "info",
@@ -627,9 +645,11 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
       return;
     }
     // IDEA jumps to the only usage and says so in the target editor.
-    const u = groups[0]!.usages[0]!;
+    const u = inSet[0]!.usages[0]!;
     await openLocation(u.path, u.line, u.col);
-    if (widen)
+    if (fileSet === "production") hint("Only one usage in Project Production Files", "info", counted);
+    else if (fileSet === "test") hint("Only one usage in Project Test Files", "info", counted);
+    else if (widen)
       hint(
         `Only one usage in Project Files. Press ${again} again to search in 'Project and Libraries'`,
         "info",

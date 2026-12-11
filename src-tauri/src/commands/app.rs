@@ -108,6 +108,9 @@ pub(crate) async fn open_project(window: Window, path: PathBuf) -> IdeResult<Pro
         .map_err(|e| IdeError::internal(e.to_string()))??;
     let info = project_info(&project);
     let _ = window.set_title(&info.display_name);
+    if let Err(error) = crate::window_groups::ensure_merged_into_existing(window.app_handle(), window.label()) {
+        tracing::warn!(%error, "cannot merge project window into existing window");
+    }
     window.state::<AppState>().sink.emit(ide_core::IdeEvent::WindowGroupsChanged);
     // Every project window is part of the session reopened at the next start.
     crate::window_groups::persist(window.app_handle()).await?;
@@ -248,6 +251,24 @@ fn settings_set_now(
         let port = state.host.global_settings.effective().debugger.built_in_server_port;
         state.built_in_server.apply(state.app.clone(), state.host.clone(), port);
     }
+    if !applied.project_scope
+        && (key == "general" || key == "general.openProjectIn")
+        && state.host.global_settings.effective().general.open_project_in == "tab"
+    {
+        let app = state.app.clone();
+        let caller = window.to_owned();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = crate::window_groups::merge_all_if_needed(&app, Some(&caller)).await {
+                tracing::warn!(%error, "cannot merge open project windows after enabling setting");
+                return;
+            }
+            if crate::windows::auxiliary_parent(&caller).is_some()
+                && let Some(aux) = app.get_webview_window(&caller)
+            {
+                let _ = aux.set_focus();
+            }
+        });
+    }
     if !applied.project_scope {
         state.updates.wake.notify_one();
     }
@@ -361,6 +382,18 @@ pub async fn settings_sync_now(
 pub async fn settings_sync_has_local_changes(state: State<'_, AppState>, storage: SyncStorage) -> IdeResult<bool> {
     let host = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || ide_host::ops::settings_sync::has_local_changes(&host, &storage))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Settings › Settings Sync › Test Connection: reads the configured repository with the
+/// saved credentials, without writing anything.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_sync_test_connection(state: State<'_, AppState>) -> IdeResult<()> {
+    let host = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || ide_host::ops::settings_sync::test_connection(&host))
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
 }
@@ -518,6 +551,7 @@ ide_command::desktop_domain!(
     settings_import,
     settings_sync_now,
     settings_sync_has_local_changes,
+    settings_sync_test_connection,
     settings_list_jetbrains_ides,
     settings_read_jetbrains,
     xcode_app_icon,

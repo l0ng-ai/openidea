@@ -10,6 +10,7 @@ import type {
 import { isIconName, type IconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
+export const COMPARE_KIND = "agent-compare";
 export const HOME_KIND = "agent-home";
 export const HOME_KEY = "agent:new";
 export const AUTOMATIONS_KIND = "agent-automations";
@@ -43,6 +44,7 @@ export const SWARM_PAGE = "agents.swarm";
 export const POLICY_PAGE = "agents.policy";
 
 export const sessionKey = (task: string) => `agent:${task}`;
+export const compareKey = (batchId: string) => `agent-compare:${batchId}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
 export const CHANGES_KIND = "agent-changes";
 export const changesKey = (task: string) => `agent-changes:${task}`;
@@ -444,7 +446,11 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
-type ForkTask = Pick<AgentTask, "status" | "capabilities">;
+type ForkTask = Pick<AgentTask, "status" | "capabilities" | "expiredCheckpoints">;
+
+export function fileCheckpointExpired(task: Pick<AgentTask, "expiredCheckpoints">, turn: number): boolean {
+  return turn < (task.expiredCheckpoints?.turns ?? 0);
+}
 
 /** Whether the task can be copied now: while a turn runs, the copy drops it, which needs rollback. */
 export function canForkTask(task: ForkTask): boolean {
@@ -470,6 +476,7 @@ export function replyOperations(task: ForkTask, reply: ReplyTurn | undefined, tu
       idle &&
       latest &&
       rollback &&
+      !fileCheckpointExpired(task, reply.turn) &&
       !reply.steered &&
       !!reply.prompt.text.trim() &&
       reply.prompt.attachments.length === (reply.prompt.images?.length ?? 0),

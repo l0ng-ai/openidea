@@ -1,4 +1,5 @@
 /** Background task progress (from `task` / `indexState` backend events). */
+import type { IndexScan } from "@/bindings";
 import { create } from "zustand";
 import { commands, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -12,6 +13,7 @@ export interface BackgroundTask {
   fraction: number | null;
   done: boolean;
   startedAt: number;
+  scan?: IndexScan;
   /** Stops the task (shown as a cancel button in the Background Tasks popup). Call it through `cancelTask`. */
   cancel?: () => void;
   /** Why the task can't be stopped (a disabled cancel button with this tooltip), when it has no `cancel`. */
@@ -101,8 +103,11 @@ export function cancelTask(id: BackgroundTask["id"]) {
   t.cancel!();
 }
 
-export function setIndexing(indexing: boolean, files: number, symbols: number) {
+export function setIndexing(indexing: boolean, files: number, symbols: number, scan?: IndexScan) {
   if (!indexing) indexBackendTask = null;
+  else if (scan && scan.id !== indexBackendTask?.id) {
+    indexBackendTask = { id: scan.id, message: null, fraction: null };
+  }
   useTasks.setState({ indexing: indexing ? { files, symbols } : null });
   if (!indexing && useTasks.getState().tasks.some((t) => t.id === INDEX_TASK_ID && t.done)) return;
   upsertTask({
@@ -111,6 +116,7 @@ export function setIndexing(indexing: boolean, files: number, symbols: number) {
     message: indexing ? (indexBackendTask?.message ?? indexCountsMessage(files, symbols)) : null,
     fraction: indexing ? (indexBackendTask?.fraction ?? null) : null,
     done: !indexing,
+    scan,
     uncancellable: indexUncancellable(),
   });
 }
@@ -125,6 +131,7 @@ function applyBackendIndexTask(e: { id: number; message: string | null; fraction
       message: null,
       fraction: e.fraction,
       done: true,
+      scan: undefined,
       uncancellable: indexUncancellable(),
     });
     return;
@@ -268,7 +275,7 @@ export function installTaskEvents(): () => void {
       uncancellable: e.cancellable ? undefined : notCancellable,
     });
   });
-  const b = onIdeEvent("indexState", (e) => setIndexing(e.indexing, e.files, e.symbols));
+  const b = onIdeEvent("indexState", (e) => setIndexing(e.indexing, e.files, e.symbols, e.scan ?? undefined));
   if (isTauri()) {
     void commands
       .activeTasks()
