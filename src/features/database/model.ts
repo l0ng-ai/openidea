@@ -37,7 +37,7 @@ export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, literal: (v: Cell
 export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const field = (v: Cell) => {
     const s = v ?? "";
-    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return /[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lines = rows.map((r) => r.map(field).join(","));
   if (header) lines.unshift(header.map(field).join(","));
@@ -46,6 +46,10 @@ export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<read
 
 /** Rows of RFC 4180 text with separator `sep` (quoted fields, `""`, CR LF); a trailing newline adds no row. */
 export function parseDelimited(text: string, sep: string): string[][] {
+  return readDelimited(text, sep, false)!;
+}
+
+function readDelimited(text: string, sep: string, clipboardCsv: boolean): string[][] | null {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -58,8 +62,13 @@ export function parseDelimited(text: string, sep: string): string[][] {
       else if (text[i + 1] === '"') {
         field += '"';
         i++;
-      } else quoted = false;
+      } else {
+        const next = text[i + 1];
+        if (clipboardCsv && next !== sep && next !== "\r" && next !== "\n" && next !== undefined) return null;
+        quoted = false;
+      }
     } else if (ch === '"' && field === "") quoted = true;
+    else if (clipboardCsv && (ch === "\t" || ch === '"')) return null;
     else if (ch === sep) {
       row.push(field);
       field = "";
@@ -71,11 +80,22 @@ export function parseDelimited(text: string, sep: string): string[][] {
       field = "";
     } else field += ch;
   }
+  if (clipboardCsv && quoted) return null;
   if (field !== "" || row.length) {
     row.push(field);
     rows.push(row);
   }
   return rows;
+}
+
+/** Infer CSV for a selected rectangle. Tabs outside CSV quotes indicate TSV. */
+export function parseGridPaste(text: string, selectedColumns: number): string[][] {
+  if (selectedColumns > 1 && text.includes(",")) {
+    const csv = readDelimited(text, ",", true);
+    const width = csv?.[0]?.length ?? 0;
+    if (csv && width > 1 && width <= selectedColumns && csv.every((row) => row.length === width)) return csv;
+  }
+  return parseDelimited(text, "\t");
 }
 
 /** The separator of delimited text: tab when its first line has more tabs than commas or semicolons. */
