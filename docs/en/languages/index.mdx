@@ -38,7 +38,7 @@ A language can list more than one server:
 
 ## Installing language servers and debuggers
 
-OpenIDEA does not bundle language servers. When you open a file whose server is missing, a notification says that the server is not installed and offers **Install**, which installs it and restarts code insight for that language. You can also manage every tool on one page:
+OpenIDEA does not bundle language servers. When you open a file whose server is missing, a notification offers **Install** if the IDE can install it. After installation, the IDE restarts code insight for that language. You can also manage every tool on one page:
 
 <Steps>
   <Step title="Open the Language Servers page">
@@ -50,7 +50,7 @@ OpenIDEA does not bundle language servers. When you open a file whose server is 
     a custom executable, or missing.
   </Step>
   <Step title="Install or point to your own copy">
-    Click **Install** (or **Reinstall**) to let the IDE install it, or set **Executable** to a binary you installed
+    Click **Install** (or **Reinstall**) where available, or set **Executable › Path** to a program you installed
     yourself.
   </Step>
 </Steps>
@@ -95,6 +95,7 @@ The table lists every built-in language definition. Server and debugger names in
 | ------------------- | ------------------ | ----------------------------------------------------------- | ------------ | ----------- | ------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | .env                | `dotenv`           | `.env`                                                      | Yes          | —           | —                                                                                                 | —                                     |
 | Arduino             | `arduino`          | `.ino`                                                      | Yes          | Yes         | arduino-language-server                                                                           | —                                     |
+| ArkTS               | `arkts`            | `.ets`                                                      | Yes          | Yes         | arkts (set **Executable › Path** in Language Servers)                                             | —                                     |
 | AsciiDoc            | `asciidoc`         | `.adoc`, `.asciidoc`                                        | Yes          | —           | —                                                                                                 | —                                     |
 | Assembly            | `asm`              | `.asm`, `.s`                                                | —            | —           | asm-lsp                                                                                           | —                                     |
 | Astro               | `astro`            | `.astro`                                                    | Yes          | —           | **astro-ls** + **oxlint**                                                                         | —                                     |

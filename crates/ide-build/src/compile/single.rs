@@ -7,10 +7,9 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
 
-/// Output file of the `dependency:build-classpath` probe, relative to each module.
-const CP_FILE: &str = "target/ide-compile-cp.txt";
-// Older records include undeclared reactor test outputs even in runtime classpaths.
-const CLASSPATH_CACHE_VERSION: u32 = 1;
+// Older records include undeclared reactor test outputs even in runtime classpaths, and
+// reactor modules a module only needs as `provided` (#9537).
+const CLASSPATH_CACHE_VERSION: u32 = 2;
 const GRADLE_COMPILE_CP_INIT_SCRIPT: &str = include_str!("../gradle-compile-cp.init.gradle");
 
 pub(super) fn is_java_file(file: &Path) -> IdeResult<String> {
@@ -401,7 +400,8 @@ fn classpaths(
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<String>> {
     let top = &targets[0].top;
-    let probe = CP_FILE;
+    // Each module writes its own result. Concurrent probes for different scopes need distinct files.
+    let probe = format!("target/ide-{scope}-cp.txt");
     let mut args = vec!["-B", "-Dstyle.color=never", maven::LOCAL_REPO_TRACKING_ARG];
     args.extend(top.options.iter().map(String::as_str));
     // The reactor root among them builds every module.
@@ -417,7 +417,7 @@ fn classpaths(
         args.extend(["-pl", selection.as_str(), "-am"]);
     }
     let output_arg = format!("-Dmdep.outputFile={probe}");
-    let scope_arg = format!("-Dmdep.includeScope={scope}");
+    let scope_arg = format!("-DincludeScope={scope}");
     // A launch build may only have reached `compile`. Running `compile` in this
     // same Maven session lets the dependency plugin resolve Reactor siblings from
     // their target/classes without paying for package-phase plugins.
@@ -445,12 +445,18 @@ fn classpaths(
         let tail = tail.iter().rev().take(5).rev().cloned().collect::<Vec<_>>().join("\n");
         return Err(IdeError::internal(format!("cannot resolve the compile classpath:\n{tail}")));
     }
-    targets.iter().map(|target| target_classpath(root, model, target)).collect()
+    targets.iter().map(|target| target_classpath(root, model, target, scope, &probe)).collect()
 }
 
 /// The classpath of `target` after a probe: its reactor class directories, then
 /// the dependencies Maven wrote to the module's probe file.
-fn target_classpath(root: &Path, model: &BuildModel, target: &SingleFileTarget) -> IdeResult<String> {
+fn target_classpath(
+    root: &Path,
+    model: &BuildModel,
+    target: &SingleFileTarget,
+    scope: &str,
+    probe: &str,
+) -> IdeResult<String> {
     let mut entries: Vec<String> = Vec::new();
     // The module's own classes first: the file almost always uses classes next to it.
     let own: &[&str] = if target.test { &["target/test-classes", "target/classes"] } else { &["target/classes"] };
@@ -462,8 +468,14 @@ fn target_classpath(root: &Path, model: &BuildModel, target: &SingleFileTarget) 
     }
     if let Some(m) = &model.maven {
         // Upstream reactor modules first: their freshly built classes shadow
-        // installed snapshots of the same artifacts.
-        for project in maven_launch_projects(root, m, &target.module, target.test) {
+        // installed snapshots of the same artifacts. A runtime classpath leaves the
+        // `provided` ones out, as `dependency:build-classpath` would.
+        let projects = if scope == "runtime" {
+            maven_classpath_projects(root, m, &target.module, target.test)
+        } else {
+            maven_launch_projects(root, m, &target.module, target.test)
+        };
+        for project in projects {
             let dir = subdir(root, &project.dir);
             if dir == target.module {
                 continue;
@@ -477,7 +489,7 @@ fn target_classpath(root: &Path, model: &BuildModel, target: &SingleFileTarget) 
         }
     }
     // With `-am` every visited module writes its own file; only this module's counts.
-    let cp_file = target.module.join(CP_FILE);
+    let cp_file = target.module.join(probe);
     let content = fs::read_to_string(&cp_file).map_err(|e| {
         IdeError::internal(format!("cannot resolve the compile classpath: {} ({e})", cp_file.display()))
     })?;
@@ -693,6 +705,19 @@ pub fn gradle_compile_file_plan(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    fn probe_script(body: &str) -> String {
+        [
+            r#"#!/bin/sh
+for arg in "$@"; do
+    case "$arg" in -Dmdep.outputFile=*) probe="${arg#*=}";; esac
+done
+"#,
+            body,
+        ]
+        .concat()
+    }
+
     fn write(root: &Path, rel: &str, value: &str) {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -799,7 +824,9 @@ mod tests {
         write(
             &root,
             "mvnw",
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > args.txt\nmkdir -p app/target\nprintf '/repo/runtime.jar' > app/target/ide-compile-cp.txt\n",
+            &probe_script(
+                "printf '%s\\n' \"$@\" > args.txt\nmkdir -p app/target\nprintf '/repo/runtime.jar' > \"app/$probe\"\n",
+            ),
         );
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let model = crate::load(&root, &root.join("cache"), None);
@@ -813,7 +840,7 @@ mod tests {
         assert!(!paths.contains(&root.join("app/target/classes")), "{cp}");
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(!args.lines().any(|a| matches!(a, "compile" | "package" | "test-compile")), "{args}");
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=runtime"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=runtime"), "{args}");
 
         module_classpath(&root, &model, &root.join("app"), false, None, &root.join("cache"), &cancel).unwrap();
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
@@ -837,7 +864,9 @@ mod tests {
         write(
             &root,
             "mvnw",
-            "#!/bin/sh\necho called >> calls.txt\nprintf '%s\\n' \"$@\" > args.txt\nmkdir -p app/target repo\ntouch repo/runtime.jar repo/runtime-v2.jar\nif grep -q changed app/pom.xml; then printf \"$PWD/repo/runtime-v2.jar\" > app/target/ide-compile-cp.txt; else printf \"$PWD/repo/runtime.jar\" > app/target/ide-compile-cp.txt; fi\n",
+            &probe_script(
+                "echo called >> calls.txt\nprintf '%s\\n' \"$@\" > args.txt\nmkdir -p app/target repo\ntouch repo/runtime.jar repo/runtime-v2.jar\nif grep -q changed app/pom.xml; then printf \"$PWD/repo/runtime-v2.jar\" > \"app/$probe\"; else printf \"$PWD/repo/runtime.jar\" > \"app/$probe\"; fi\n",
+            ),
         );
         fs::set_permissions(root.join("mvnw"), fs::Permissions::from_mode(0o755)).unwrap();
         let model = crate::load(&root, &root.join("cache"), None);
@@ -902,7 +931,7 @@ mod tests {
         let script = root.join("mvnw");
         fs::write(
             &script,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > args.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target\"\nprintf '/repo/a.jar:/repo/b.jar' > \"$pl/target/ide-compile-cp.txt\"\n",
+            probe_script("printf '%s\\n' \"$@\" > args.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target\"\nprintf '/repo/a.jar:/repo/b.jar' > \"$pl/$probe\"\n"),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -928,7 +957,7 @@ mod tests {
         assert!(cp.split(separator).count() >= 3, "{cp}");
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(!args.lines().any(|a| a == "compile" || a == "package"), "{args}");
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=compile"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=compile"), "{args}");
         fs::create_dir_all(root.join("app/target/test-classes")).unwrap();
         let target = single_file_target(root, &model, &root.join("app/src/test/java/demo/MainTest.java")).unwrap();
         let cp = single_file_classpath(root, &model, &target).unwrap();
@@ -937,7 +966,7 @@ mod tests {
         assert!(paths.contains(&root.join("app/target/classes")), "{cp}");
         assert!(!paths.contains(&root.join("lib/target/test-classes")), "{cp}");
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=test"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=test"), "{args}");
     }
 
     /// Launches request Maven's matching scope without adding reactor test outputs.
@@ -953,7 +982,7 @@ mod tests {
         let script = root.join("mvnw");
         fs::write(
             &script,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > args.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target\"\nprintf '/repo/runtime.jar:/repo/fixture-tests.jar:/repo/fixture/target/test-classes' > \"$pl/target/ide-compile-cp.txt\"\n",
+            probe_script("printf '%s\\n' \"$@\" > args.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target\"\nprintf '/repo/runtime.jar:/repo/fixture-tests.jar:/repo/fixture/target/test-classes' > \"$pl/$probe\"\n"),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -980,7 +1009,8 @@ mod tests {
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(args.lines().any(|a| a == "compile"), "{args}");
         assert!(!args.lines().any(|a| a == "package"), "{args}");
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=runtime"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=runtime"), "{args}");
+        let runtime_probe = args.lines().find_map(|a| a.strip_prefix("-Dmdep.outputFile=")).unwrap();
 
         let test =
             module_classpath(root, &model, &root.join("app"), true, None, &cache, &CancellationToken::new()).unwrap();
@@ -993,8 +1023,10 @@ mod tests {
         assert!(paths.contains(&root.join("shared/target/classes")), "{test}");
         assert!(!paths.contains(&root.join("shared/target/test-classes")), "{test}");
         assert!(paths.contains(&PathBuf::from("/repo/fixture/target/test-classes")), "{test}");
-        let args = fs::read_to_string(root.join("args.txt")).unwrap();
-        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=test"), "{args}");
+        let test_args = fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(test_args.lines().any(|a| a == "-DincludeScope=test"), "{test_args}");
+        let test_probe = test_args.lines().find_map(|a| a.strip_prefix("-Dmdep.outputFile=")).unwrap();
+        assert_ne!(runtime_probe, test_probe);
     }
 
     #[cfg(unix)]
@@ -1030,7 +1062,7 @@ mod tests {
         write(&root, &format!("{jars}/offline.jar"), "");
         write(&root, "app/src/main/java/demo/Main.java", "class Main {}");
         // The scope-filtered Maven classpath can contain no dependencies.
-        write(&root, "mvnw", "#!/bin/sh\nmkdir -p app/target\n: > app/target/ide-compile-cp.txt\n");
+        write(&root, "mvnw", &probe_script("mkdir -p app/target\n: > \"app/$probe\"\n"));
         fs::set_permissions(root.join("mvnw"), fs::Permissions::from_mode(0o755)).unwrap();
 
         let cache = root.join("cache");
@@ -1070,7 +1102,7 @@ mod tests {
         let script = root.join("mvnw");
         fs::write(
             &script,
-            "#!/bin/sh\necho \"$@\" >> calls.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\ncase \"$pl\" in *lib*) [ -f lib/broken ] && exit 1;; esac\nfor m in $(echo \"$pl\" | tr ',' ' '); do mkdir -p \"$m/target\" repo; touch \"repo/$m.jar\"; printf \"$PWD/repo/$m.jar\" > \"$m/target/ide-compile-cp.txt\"; done\n",
+            probe_script("echo \"$@\" >> calls.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\ncase \"$pl\" in *lib*) [ -f lib/broken ] && exit 1;; esac\nfor m in $(echo \"$pl\" | tr ',' ' '); do mkdir -p \"$m/target\" repo; touch \"repo/$m.jar\"; printf \"$PWD/repo/$m.jar\" > \"$m/$probe\"; done\n"),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1113,7 +1145,7 @@ mod tests {
         // the fake probe faithful so the cache's existence check sees the output.
         fs::write(
             &script,
-            "#!/bin/sh\nprintf x >> calls.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target/classes\" \"$JAVA_HOME/classpath\"\n: > \"$JAVA_HOME/classpath/jdk.jar\"\nprintf '%s/classpath/jdk.jar:%s/%s/target/classes:%s/empty/target/classes' \"$JAVA_HOME\" \"$(pwd)\" \"$pl\" \"$(pwd)\" > \"$pl/target/ide-compile-cp.txt\"\n",
+            probe_script("printf x >> calls.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target/classes\" \"$JAVA_HOME/classpath\"\n: > \"$JAVA_HOME/classpath/jdk.jar\"\nprintf '%s/classpath/jdk.jar:%s/%s/target/classes:%s/empty/target/classes' \"$JAVA_HOME\" \"$(pwd)\" \"$pl\" \"$(pwd)\" > \"$pl/$probe\"\n"),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1246,5 +1278,97 @@ mod tests {
         assert!(
             test_step.args.windows(2).any(|w| w == ["-d", &root.join("app/build/classes/java/test").to_string_lossy()])
         );
+    }
+
+    /// A launch runs Maven's runtime classpath, which leaves `provided` out: the container
+    /// supplies those. `-am` still builds a `provided` reactor module so the app compiles
+    /// against it, and the modules of the reactor it built must not reach the launch (#9537).
+    #[cfg(unix)]
+    #[test]
+    fn launch_runtime_classpath_leaves_out_provided_and_test_reactor_modules() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root = root_buf.as_path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version>
+            <packaging>pom</packaging><modules><module>lib</module><module>license</module><module>app</module></modules></project>"#,
+        );
+        write(
+            root,
+            "lib/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>lib</artifactId><dependencies>
+            <dependency><groupId>demo</groupId><artifactId>license</artifactId><version>1</version></dependency>
+            </dependencies></project>"#,
+        );
+        write(
+            root,
+            "license/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>license</artifactId></project>"#,
+        );
+        write(
+            root,
+            "app/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>app</artifactId><dependencies>
+            <dependency><groupId>demo</groupId><artifactId>lib</artifactId><version>1</version></dependency>
+            <dependency><groupId>demo</groupId><artifactId>license</artifactId><version>1</version>
+            <scope>provided</scope></dependency></dependencies></project>"#,
+        );
+        write(root, "app/src/main/java/demo/Main.java", "class Main {}");
+        let script = root.join("mvnw");
+        fs::write(
+            &script,
+            probe_script("printf '%s\\n' \"$@\" > args.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target\"\nprintf '/repo/runtime.jar' > \"$pl/$probe\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let model = crate::load(root, &root.join("cache"), None);
+        for dir in ["app/target/classes", "lib/target/classes", "license/target/classes"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        let app = root.join("app");
+        let provided = root.join("license/target/classes");
+        let runtime: Vec<PathBuf> =
+            std::env::split_paths(&module_classpath(root, &model, &app, false, None, &cache, &cancel).unwrap())
+                .collect();
+        let test: Vec<PathBuf> =
+            std::env::split_paths(&module_classpath(root, &model, &app, true, None, &cache, &cancel).unwrap())
+                .collect();
+        let file = root.join("app/src/main/java/demo/Main.java");
+        let target = single_file_target(root, &model, &file).unwrap();
+        let compile: Vec<PathBuf> =
+            std::env::split_paths(&single_file_classpath(root, &model, &target).unwrap()).collect();
+        println!(
+            "{{\"provided_on_runtime_classpath\":{},\"provided_on_test_classpath\":{},\"provided_on_compile_classpath\":{},\"compile_scope_module_on_runtime_classpath\":{},\"runtime_jar_on_runtime_classpath\":{}}}",
+            runtime.contains(&provided),
+            test.contains(&provided),
+            compile.contains(&provided),
+            runtime.contains(&root.join("lib/target/classes")),
+            runtime.iter().any(|p| p.ends_with("runtime.jar")),
+        );
+        assert!(!runtime.contains(&provided), "the launch runs a provided module's classes: {runtime:?}");
+        assert!(runtime.iter().any(|p| p.ends_with("runtime.jar")), "{runtime:?}");
+        // A compile-scoped reactor module still shadows its installed snapshot.
+        assert!(runtime.contains(&root.join("lib/target/classes")), "{runtime:?}");
+        // Maven's test classpath and javac's compile classpath do include `provided`.
+        assert!(test.contains(&provided), "{test:?}");
+        assert!(compile.contains(&provided), "{compile:?}");
+
+        let pom = app.join("pom.xml");
+        let text = fs::read_to_string(&pom).unwrap().replace("<scope>provided</scope>", "<scope>test</scope>");
+        fs::write(pom, text).unwrap();
+        let model = crate::load(root, &cache, None);
+        let runtime_cp = module_classpath(root, &model, &app, false, None, &cache, &cancel).unwrap();
+        assert!(!std::env::split_paths(&runtime_cp).any(|p| p == provided), "{runtime_cp}");
+        let test_cp = module_classpath(root, &model, &app, true, None, &cache, &cancel).unwrap();
+        assert!(std::env::split_paths(&test_cp).any(|p| p == provided), "{test_cp}");
     }
 }
