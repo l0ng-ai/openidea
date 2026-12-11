@@ -73,7 +73,14 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
         .map(PathBuf::from);
     let mut trust_project = true;
     let mut no_auth = env_truthy("OPENIDEA_WEB_NO_AUTH");
-    let mut auth_token = std::env::var("OPENIDEA_WEB_TOKEN").ok().filter(|s| !s.trim().is_empty());
+    // `--no-auth` (or `OPENIDEA_WEB_NO_AUTH`) turns token auth off entirely: a token supplied
+    // through the environment must not silently turn it back on, so it is only read when
+    // auth is on. A later `--token` still re-enables it.
+    let mut auth_token = if no_auth {
+        None
+    } else {
+        std::env::var("OPENIDEA_WEB_TOKEN").ok().filter(|s| !s.trim().is_empty())
+    };
     let mut home_override: Option<PathBuf> = None;
 
     let mut i = 0;
