@@ -387,7 +387,6 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
       ))}
       {open !== null && menus[open] && bar?.children[open] && (
         <Popup
-          key={menus[open].id}
           open
           anchor={bar.children[open]}
           placement="bottom-start"
@@ -399,6 +398,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
           className={menuStyles.popup}
         >
           <MenuList
+            key={menus[open].id}
             items={menuItems(menus[open].children)}
             onDone={closeForAction}
             aria-label={label(menus[open].id, menus[open].label)}

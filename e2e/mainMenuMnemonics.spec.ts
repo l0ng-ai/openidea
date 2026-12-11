@@ -86,5 +86,34 @@ for (const theme of ["light", "dark"]) {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(editor.locator(".cm-content")).toBeFocused();
+
+    await page.evaluate(async () => {
+      const path = "/src/platform/project.ts";
+      const { useProject } = await import(/* @vite-ignore */ path);
+      useProject.setState((s: { settings: { appearance: object } }) => ({
+        settings: { ...s.settings, appearance: { ...s.settings.appearance, mainMenuStyle: "hamburger" } },
+      }));
+    });
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await expect(page.getByRole("button", { name: "Main Menu", exact: true })).toBeVisible();
+    await editor.locator(".cm-content").click();
+    await page.keyboard.press("Alt+f");
+    await expect(page.getByRole("menu", { name: "File", exact: true })).toBeVisible();
+    await page.keyboard.press("Alt+e");
+    const editMenu = page.getByRole("menu", { name: "Edit", exact: true });
+    await expect(editMenu).toBeVisible();
+    await expect(editMenu.getByRole("menuitem", { name: "Select All", exact: true })).toBeFocused();
+    const editTitle = titles.getByRole("menuitem", { name: "Edit", exact: true });
+    await expect
+      .poll(async () => {
+        const title = await editTitle.boundingBox();
+        const menu = await editMenu.boundingBox();
+        return Math.abs(menu!.x - title!.x);
+      })
+      .toBeLessThan(2);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(editor.locator(".cm-content")).toBeFocused();
+    await testInfo.attach("04-focus-returned", { body: await page.screenshot(), contentType: "image/png" });
   });
 }

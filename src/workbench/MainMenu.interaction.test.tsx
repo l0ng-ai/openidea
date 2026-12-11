@@ -118,6 +118,47 @@ describe("main menu mnemonics", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it.each([
+    { style: "hamburger", narrow: false, row: false },
+    { style: "merged", narrow: false, row: false },
+    { style: "merged", narrow: true, row: false },
+    { style: "toolbar", narrow: false, row: true },
+  ])("returns to the invoking field after switching menus ($style, narrow=$narrow)", async ({ style, narrow, row }) => {
+    if (narrow) available = 100;
+    const editor = await mount(style, row);
+    press("f");
+    expect(await screen.findByRole("menuitem", { name: "Open" })).toHaveFocus();
+    press("e");
+    expect(await screen.findByRole("menuitem", { name: "Undo" })).toHaveFocus();
+    fireEvent.keyUp(document.activeElement!, { key: "Alt" });
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    if (row || (style === "merged" && !narrow)) {
+      expect(titles().getByRole("menuitem", { name: "Edit" })).toHaveFocus();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    }
+    expect(editor).toHaveFocus();
+  });
+
+  it("focuses the first item when switching away from an open submenu", async () => {
+    const model = await commands.menuModel();
+    const file = model[0];
+    if (file?.kind === "submenu")
+      file.children.push({ kind: "submenu", id: "more", label: "More", children: [...file.children], current: null });
+    await mount("hamburger");
+    press("f");
+    await screen.findByRole("menu", { name: "File" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(screen.getAllByRole("menu")).toHaveLength(2);
+    press("e");
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.getByRole("menu", { name: "Edit" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Undo" })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.getByRole("textbox", { name: "Editor field" })).toHaveFocus();
+  });
+
   it("does not close the mnemonic menu on Alt release when lone Alt is enabled", async () => {
     await mount("hamburger", false, true);
     fireEvent.keyDown(document.activeElement!, { key: "Alt", altKey: true });
