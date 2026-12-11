@@ -559,9 +559,9 @@ pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()>
 /// A file or folder the IDE moved keeps its index entries under the new name, as `git mv` would
 /// have: an added file stays added (also intent-to-add), a committed one shows as renamed, and
 /// staged content stays staged. Left as they were: paths Git does not track, entries whose new
-/// path the index already has (or has a file above), conflicted entries (`git mv` refuses those),
-/// entries whose file was already gone from disk, what lies behind a moved symlink, and
-/// submodules (their `.gitmodules` mapping would need moving too).
+/// path the index already has (or has a file above or below), conflicted entries (`git mv` refuses
+/// those), entries whose file was already gone from disk or is now a folder, what lies behind a
+/// symlink or inside another repository, and submodules (their `.gitmodules` would need moving).
 pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<()> {
     use gix::index::entry::{Flags, Mode, Stage};
     fn under<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
@@ -578,14 +578,23 @@ pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<
     let fold = crate::repo::ignores_case(&repo);
     let key = |path: &[u8]| if fold { path.to_ascii_lowercase() } else { path.to_vec() };
     let index = repo.index_or_empty().map_err(gx)?;
-    // What stays in the index: the entries that are not moving.
-    let staying: std::collections::HashSet<Vec<u8>> = index
-        .entries()
-        .iter()
-        .map(|e| e.path(&index))
-        .filter(|path| under(path, from.as_bytes()).is_none())
-        .map(|path| key(path))
-        .collect();
+    // What stays in the index: the entries that are not moving, and the folders above them.
+    let mut staying = std::collections::HashSet::new();
+    let mut staying_dirs = std::collections::HashSet::new();
+    for path in index.entries().iter().map(|e| e.path(&index)).filter(|path| under(path, from.as_bytes()).is_none()) {
+        let path = key(path);
+        for (i, _) in path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+            staying_dirs.insert(path[..i].to_vec());
+        }
+        staying.insert(path);
+    }
+    // Below the moved folder, a symlink or another repository is not where the entry's file went.
+    let crossed = |new_rel: &str| {
+        Path::new(new_rel).ancestors().skip(1).take_while(|p| p.starts_with(&to) && *p != Path::new(&to)).any(|p| {
+            let abs = r.abs_path(&p.to_string_lossy());
+            abs.join(".git").exists() || std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink())
+        })
+    };
     let mut info = Vec::new();
     let mut intent = Vec::new();
     let mut intent_after = Vec::new();
@@ -597,14 +606,13 @@ pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<
         }
         let new = [to.as_bytes(), rest].concat();
         let new_rel = String::from_utf8_lossy(&new).into_owned();
-        let taken = Path::new(&new_rel)
-            .ancestors()
-            .filter(|p| !p.as_os_str().is_empty())
-            .any(|p| staying.contains(&key(p.to_string_lossy().as_bytes())));
-        if taken
-            || entry.mode == Mode::COMMIT
-            || (moved_link && !rest.is_empty())
-            || std::fs::symlink_metadata(r.abs_path(&new_rel)).is_err()
+        let taken = staying_dirs.contains(&key(&new))
+            || Path::new(&new_rel)
+                .ancestors()
+                .filter(|p| !p.as_os_str().is_empty())
+                .any(|p| staying.contains(&key(p.to_string_lossy().as_bytes())));
+        let Ok(meta) = std::fs::symlink_metadata(r.abs_path(&new_rel)) else { continue };
+        if taken || entry.mode == Mode::COMMIT || meta.is_dir() || (moved_link && !rest.is_empty()) || crossed(&new_rel)
         {
             continue;
         }

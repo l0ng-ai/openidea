@@ -4208,6 +4208,55 @@ fn renaming_a_symlink_in_the_ide_moves_no_entry_behind_it() {
     assert_eq!(fx.git(&["ls-files"]), "dir/a.txt\nother/a.txt");
 }
 
+/// Below a moved folder: a tracked folder since replaced by a symlink, a repository of its own
+/// that the enclosing one still tracks, and a destination folder whose staged files are only in
+/// the index. None of their entries move.
+#[cfg(unix)]
+#[test]
+fn moving_a_folder_in_the_ide_leaves_entries_behind_symlinks_and_nested_repositories() {
+    let fx = Fixture::new();
+    fx.write(
+        "top/kept.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "top/dir/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\na\n",
+    );
+    fx.write(
+        "top/other/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\na\n",
+    );
+    fx.write(
+        "top/nested/n.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nn\n",
+    );
+    fx.write(
+        "a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nsingle\n",
+    );
+    fx.write(
+        "b/staged.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nb\n",
+    );
+    fx.commit_all("base");
+    std::fs::remove_dir_all(fx.path("top/dir")).unwrap();
+    std::os::unix::fs::symlink("other", fx.path("top/dir")).unwrap();
+    git_in(&fx.path("top/nested"), &["init", "-q"]);
+    fx.write(
+        "b/staged.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nb staged\n",
+    );
+    fx.git(&["add", "b/staged.txt"]);
+    std::fs::remove_dir_all(fx.path("b")).unwrap();
+    move_in_ide(&fx, "top", "moved");
+    move_in_ide(&fx, "a.txt", "b");
+    assert_eq!(
+        fx.git(&["ls-files"]),
+        "a.txt\nb/staged.txt\nmoved/kept.txt\nmoved/other/a.txt\ntop/dir/a.txt\ntop/nested/n.txt"
+    );
+}
+
 /// The index already has the destination (staged, then deleted from disk) or a submodule is
 /// moved: the index stays as it was rather than losing an entry or a `.gitmodules` mapping.
 #[test]
