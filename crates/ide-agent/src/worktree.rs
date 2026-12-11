@@ -1444,7 +1444,7 @@ pub(crate) fn without_untouched(changes: Vec<AgentChange>, before: &BTreeMap<Str
 /// Files larger than this that were changed before the task keep no copy: they can't be rolled back.
 const SAVED_MAX: u64 = 8 * 1024 * 1024;
 
-fn saved_name(rel: &str) -> String {
+pub(crate) fn saved_name(rel: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     rel.hash(&mut hash);
@@ -1620,7 +1620,7 @@ fn is_false(b: &bool) -> bool {
 }
 
 /// The name of the copy of `rel` as stamped `stamp`: the same while the file is unchanged.
-fn turn_copy_name(rel: &str, stamp: &Stamp) -> String {
+pub(crate) fn turn_copy_name(rel: &str, stamp: &Stamp) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(rel.as_bytes());
     hasher.update(&[0]);
@@ -1834,7 +1834,7 @@ pub(crate) fn turn_changes(
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
     let Some(at) = TurnRepos::of(cwd)? else { return Ok(Vec::new()) };
-    let mut out = compare_turn(&at.base, changed, |rel| at_turn_start(&at, rel, start, dir));
+    let mut out = compare_turn(&at.base, changed, existing, |rel| at_turn_start(&at, rel, start, dir));
     if at.nested {
         for change in &mut out {
             change.repo = at.owner(&change.path.0).map(|r| IpcPath(r.root().to_path_buf()));
@@ -1843,17 +1843,19 @@ pub(crate) fn turn_changes(
     Ok(out)
 }
 
-/// The files among `changed`, named from `base`, that differ from what `then` says they were.
+/// The files among `changed`, named from `base`, that differ from what `then` says they were;
+/// `now` reads what is there.
 pub(crate) fn compare_turn(
     base: &Path,
     changed: &BTreeSet<String>,
+    now: impl Fn(&Path) -> Option<Option<Vec<u8>>>,
     then: impl Fn(&str) -> IdeResult<Option<Vec<u8>>>,
 ) -> Vec<AgentChange> {
     let mut out = Vec::new();
     for rel in changed {
         let path = base.join(rel);
         // A folder (a submodule, say) or a file that can't be read has nothing to compare.
-        let Some(now) = existing(&path) else { continue };
+        let Some(now) = now(&path) else { continue };
         let (kind, (added, removed)) = match then(rel) {
             Ok(then) if then == now => continue,
             Ok(then) => {

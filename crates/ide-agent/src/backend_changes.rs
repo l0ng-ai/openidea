@@ -33,6 +33,128 @@ pub(crate) fn unread() -> BTreeMap<String, Stamp> {
     BTreeMap::from([(UNREAD.to_owned(), None)])
 }
 
+/// The text svn keeps for a symbolic link: `link <target>`.
+fn link_text(path: &Path) -> Option<Vec<u8>> {
+    let target = std::fs::read_link(path).ok()?;
+    Some([b"link ", target.as_os_str().as_encoded_bytes()].concat())
+}
+
+/// What is at `path` as svn keeps it: a link is its [`link_text`], never what it points to.
+fn on_disk(path: &Path) -> Option<Option<Vec<u8>>> {
+    link_text(path).map_or_else(|| worktree::existing(path), |text| Some(Some(text)))
+}
+
+/// A folder itself, not a link to one.
+fn is_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+}
+
+/// Something is at `path`, if only a link to nowhere.
+fn is_there(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// A link is stamped itself: what it points to may be anywhere, or nowhere.
+fn stamp(path: &Path) -> Stamp {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => {
+            let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some((meta.len(), modified.as_nanos()))
+        }
+        _ => worktree::stamp(path),
+    }
+}
+
+/// Writes the links among `planned` as links, and takes away one standing where a file goes, so
+/// nothing is written through a link. What is left to write stays in `planned`.
+#[cfg(unix)]
+fn put_links(wc: &dyn Backend, planned: &mut Vec<PutBack>) -> IdeResult<()> {
+    let mut rest = Vec::with_capacity(planned.len());
+    for file in planned.drain(..) {
+        let linked = file.path.is_symlink();
+        let target = file.content.as_deref().and_then(|content| content.strip_prefix(b"link "));
+        // A file that is gone can only be told to have been a link by what is to be written.
+        let target = match target.filter(|t| !t.contains(&b'\n')) {
+            Some(target) if linked => Some(target),
+            Some(target) if !is_there(&file.path) => {
+                let mode = wc.file_mode_at(&file.path, Some("BASE")).ok().flatten();
+                (!matches!(mode.as_deref(), Some("100644" | "100755"))).then_some(target)
+            }
+            _ => None,
+        };
+        match target {
+            Some(target) => {
+                use std::os::unix::ffi::OsStrExt;
+                let target = Path::new(std::ffi::OsStr::from_bytes(target));
+                if std::fs::read_link(&file.path).is_ok_and(|now| now == target) {
+                    continue;
+                }
+                if linked {
+                    std::fs::remove_file(&file.path)?;
+                }
+                if let Some(parent) = file.path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::os::unix::fs::symlink(target, &file.path)?;
+            }
+            None => {
+                if linked && file.content.is_some() {
+                    std::fs::remove_file(&file.path)?;
+                }
+                rest.push(file);
+            }
+        }
+    }
+    *planned = rest;
+    Ok(())
+}
+
+/// svn checks a link out as a plain file here: it is written like one.
+#[cfg(not(unix))]
+fn put_links(_wc: &dyn Backend, _planned: &mut Vec<PutBack>) -> IdeResult<()> {
+    Ok(())
+}
+
+/// Makes the copies in `dir` of the links among `before` hold the links, not what they point to.
+/// `name` is the copy's file name. The links it saved.
+fn save_links(
+    root: &Path,
+    before: &BTreeMap<String, Stamp>,
+    dir: &Path,
+    name: impl Fn(&str, &Stamp) -> String,
+) -> IdeResult<Vec<String>> {
+    let mut saved = Vec::new();
+    for (rel, stamp) in before {
+        let Some(text) = stamp.and_then(|_| link_text(&root.join(rel))) else { continue };
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join(name(rel, stamp)), text)?;
+        saved.push(rel.clone());
+    }
+    Ok(saved)
+}
+
+/// Copies the files a task finds changed as it starts into `dir`; whether anything was saved.
+pub(crate) fn save_before(wc: &dyn Backend, before: &BTreeMap<String, Stamp>, dir: &Path) -> IdeResult<bool> {
+    let files = worktree::save_files(wc.root(), before, dir)?;
+    let links = save_links(wc.root(), before, dir, |rel, _| worktree::saved_name(rel))?;
+    Ok(files || !links.is_empty())
+}
+
+/// Gives a fork its own copy of the baseline it was handed, before it adds to it.
+pub(crate) fn own_copies(inherited: &Path, own: &Path) -> IdeResult<()> {
+    std::fs::create_dir_all(own)?;
+    let entries = match std::fs::read_dir(inherited) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        std::fs::copy(entry.path(), own.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
 /// The working copy's status as files, the way Git lists them. A folder row stands for no file
 /// of its own unless the folder itself was copied or moved (an empty or very large unversioned
 /// folder and a property change are left out), and what was deleted is listed by its files.
@@ -46,7 +168,7 @@ fn read_status(wc: &dyn Backend) -> IdeResult<(Vec<FileStatus>, BTreeSet<String>
     let mut deleted = Vec::new();
     for status in wc.status()? {
         // A folder `svn rm` took can come as a plain entry: it is only gone from disk.
-        if status.unstaged == Some(ChangeKind::Deleted) && (status.dir || !status.path.0.exists()) {
+        if status.unstaged == Some(ChangeKind::Deleted) && (status.dir || !is_there(&status.path.0)) {
             deleted.push(status.path.0);
         } else if !status.dir || matches!(status.unstaged, Some(ChangeKind::Added | ChangeKind::Renamed)) {
             out.push(status);
@@ -81,7 +203,7 @@ pub(crate) fn snapshot(wc: &dyn Backend) -> IdeResult<BTreeMap<String, Stamp>> {
 fn stamped(files: Vec<FileStatus>) -> BTreeMap<String, Stamp> {
     let mut out = BTreeMap::new();
     for status in files {
-        out.insert(status.rel_path, worktree::stamp(&status.path.0));
+        out.insert(status.rel_path, stamp(&status.path.0));
         if let Some(old) = status.renamed_from {
             out.entry(old).or_insert(None);
         }
@@ -113,9 +235,14 @@ fn statuses_by_file(wc: &dyn Backend) -> IdeResult<BTreeMap<String, FileStatus>>
 
 /// The files scheduled as new here (added, copied or moved, and all that is below such a
 /// folder): `BASE` of a copy or a move is its source's text, but there was no file here before.
-fn new_here(statuses: &BTreeMap<String, FileStatus>) -> BTreeSet<String> {
+/// A folder that `since` has already was there then, with what it held.
+fn new_here(statuses: &BTreeMap<String, FileStatus>, since: &BTreeMap<String, Stamp>) -> BTreeSet<String> {
     let new = |s: &FileStatus| matches!(s.unstaged, Some(ChangeKind::Added | ChangeKind::Renamed));
-    let folders: Vec<&str> = statuses.values().filter(|s| s.dir && new(s)).map(|s| s.rel_path.as_str()).collect();
+    let folders: Vec<&str> = statuses
+        .values()
+        .filter(|s| s.dir && new(s) && !matches!(since.get(&s.rel_path), Some(Some(_))))
+        .map(|s| s.rel_path.as_str())
+        .collect();
     statuses
         .values()
         .filter(|s| new(s) || folders.iter().any(|dir| *dir != s.rel_path && within(&s.rel_path, dir)))
@@ -136,8 +263,7 @@ fn at_task_start(
         Some(None) => Ok(None),
         Some(Some(_)) => saved.and_then(|dir| worktree::saved_copy(dir, rel)).map(Some).ok_or_else(|| {
             IdeError::invalid(format!(
-                "{rel} had changes of yours when the task started that weren't saved; roll it back in the Commit \
-                 view instead"
+                "{rel} as the task found it wasn't saved; roll it back in the Commit view instead"
             ))
         }),
         None if new.contains(rel) => Ok(None),
@@ -157,7 +283,7 @@ pub(crate) fn changes(
         return Ok(Vec::new());
     }
     let statuses = statuses_by_file(wc)?;
-    let new = new_here(&statuses);
+    let new = new_here(&statuses, before);
     let rels: BTreeSet<&String> = match touched {
         Some(touched) => touched.iter().collect(),
         None => {
@@ -184,14 +310,14 @@ pub(crate) fn changes(
             old_path,
             repo: None,
         };
-        if path.is_dir() {
+        if is_folder(&path) {
             // A folder copied or moved here is one row.
             if let Some(kind) = status.and_then(|s| s.unstaged) {
                 out.push(change(kind, (0, 0), moved_from));
             }
             continue;
         }
-        let Some(now) = worktree::existing(&path) else { continue };
+        let Some(now) = on_disk(&path) else { continue };
         let Ok(then) = at_task_start(wc, rel, before, saved, &new) else {
             // Its start wasn't saved: listed, without counts.
             out.push(change(ChangeKind::Modified, (0, 0), moved_from));
@@ -235,7 +361,7 @@ pub(crate) fn base_text(
     {
         rel = from;
     }
-    let then = at_task_start(wc, &rel, before, saved, &new_here(&statuses))?;
+    let then = at_task_start(wc, &rel, before, saved, &new_here(&statuses, before))?;
     Ok(then.map(|bytes| worktree::decode(path, &bytes)))
 }
 
@@ -253,22 +379,22 @@ pub(crate) fn keep_task_start(
     if before.contains_key(UNREAD) {
         return Ok(out);
     }
-    let new = new_here(&statuses_by_file(wc)?);
+    let statuses = statuses_by_file(wc)?;
+    let (new_in_turn, new_in_task) = (new_here(&statuses, &start.before), new_here(&statuses, before));
     for rel in changed.iter().filter(|rel| !before.contains_key(*rel)) {
         let path = wc.root().join(rel);
-        let (false, Some(now), Ok(then)) =
-            (path.is_dir(), worktree::existing(&path), at_turn_start(wc, rel, start, turn_dir, &new))
-        else {
-            continue;
-        };
+        // Below a folder the task made there was nothing at its start, whatever a later turn found.
+        let then =
+            if new_in_task.contains(rel) { Ok(None) } else { at_turn_start(wc, rel, start, turn_dir, &new_in_turn) };
+        let (false, Some(now), Ok(then)) = (is_folder(&path), on_disk(&path), then) else { continue };
         if then == now {
             continue;
         }
         let stamp = match then {
+            // Too large to copy, it is recorded all the same: with no copy, the file is refused
+            // rather than taken from a later `BASE`.
             Some(bytes) => {
-                if !worktree::save_copy(into, rel, &bytes)? {
-                    continue;
-                }
+                worktree::save_copy(into, rel, &bytes)?;
                 Some((bytes.len() as u64, 0))
             }
             None => None,
@@ -282,7 +408,8 @@ pub(crate) fn keep_task_start(
 pub(crate) fn start_turn(wc: &dyn Backend, dir: &Path) -> IdeResult<TurnStart> {
     let (files, missing) = read_status(wc)?;
     let before = stamped(files);
-    let saved = worktree::copy_for_turn(wc.root(), &before, dir)?;
+    let mut saved = worktree::copy_for_turn(wc.root(), &before, dir)?;
+    saved.extend(save_links(wc.root(), &before, dir, worktree::turn_copy_name)?);
     Ok(TurnStart { before, saved, missing, stamped: true, ..Default::default() })
 }
 
@@ -315,8 +442,9 @@ pub(crate) fn turn_changes(
     dir: &Path,
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
-    let new = new_here(&statuses_by_file(wc)?);
-    let mut out = worktree::compare_turn(wc.root(), changed, |rel| at_turn_start(wc, rel, start, dir, &new));
+    let new = new_here(&statuses_by_file(wc)?, &start.before);
+    let then = |rel: &str| at_turn_start(wc, rel, start, dir, &new);
+    let mut out = worktree::compare_turn(wc.root(), changed, on_disk, then);
     // A folder copied or moved there has no content to compare: it is one row, as in the whole
     // task's list.
     for status in status_files(wc)? {
@@ -338,7 +466,7 @@ pub(crate) fn turn_changes(
 
 pub(crate) fn turn_text(wc: &dyn Backend, path: &Path, start: &TurnStart, dir: &Path) -> IdeResult<Option<String>> {
     let rel = worktree::rel_in(wc.root(), path)?;
-    let then = at_turn_start(wc, &rel, start, dir, &new_here(&statuses_by_file(wc)?))?;
+    let then = at_turn_start(wc, &rel, start, dir, &new_here(&statuses_by_file(wc)?, &start.before))?;
     Ok(then.map(|bytes| worktree::decode(path, &bytes)))
 }
 
@@ -349,13 +477,13 @@ pub(crate) fn rewind(
     dir: &Path,
     rels: &BTreeSet<String>,
 ) -> IdeResult<Vec<PutBack>> {
-    let new = new_here(&statuses_by_file(wc)?);
+    let new = new_here(&statuses_by_file(wc)?, &start.before);
     let then = |rel: &str| at_turn_start(wc, rel, start, dir, &new);
     let mut out = Vec::new();
     for rel in rels {
         let path = wc.root().join(rel);
         // A folder is only here when it was copied or moved to: not one to write.
-        let content = match path.is_dir() {
+        let content = match is_folder(&path) {
             true if start.before.contains_key(rel) => continue,
             true => None,
             false => then(rel)?,
@@ -391,12 +519,13 @@ pub(crate) fn put_back(
     // Reverting a folder also brings back what had been deleted in it before: deleted again.
     let deleted: Vec<PathBuf> = planned
         .iter()
-        .filter(|f| f.content.is_none() && !f.missing && f.path.is_file())
+        .filter(|f| f.content.is_none() && !f.missing && is_there(&f.path) && !is_folder(&f.path))
         .filter(|f| reverts.iter().any(|r| r.restores.as_ref().is_some_and(|name| within(&f.rel, name))))
         .map(|f| f.path.clone())
         .collect();
     // A folder that is there now is not written over.
-    planned.retain(|f| !f.path.is_dir());
+    planned.retain(|f| !is_folder(&f.path));
+    put_links(wc, &mut planned)?;
     let removed: Vec<PathBuf> = planned.iter().filter(|f| f.content.is_none()).map(|f| f.path.clone()).collect();
     let restamped = worktree::put_back(planned, before, saved)?;
     if !deleted.is_empty() {
@@ -421,7 +550,7 @@ pub(crate) fn plan_restore(
             "the changes already there when the task started couldn't be read; roll back in the Commit view instead",
         ));
     }
-    let new = new_here(&statuses_by_file(wc)?);
+    let new = new_here(&statuses_by_file(wc)?, before);
     let then = |rel: &str| at_task_start(wc, rel, before, saved, &new);
     let mut out = Vec::new();
     for change in changes(wc, before, saved, touched)? {
@@ -431,7 +560,7 @@ pub(crate) fn plan_restore(
         // A moved file goes back to its old name too.
         for rel in std::iter::once(&change.rel_path).chain(&change.old_path) {
             let path = wc.root().join(rel);
-            let content = match path.is_dir() {
+            let content = match is_folder(&path) {
                 true if before.contains_key(rel) => continue,
                 true => None,
                 false => then(rel)?,
@@ -469,14 +598,14 @@ fn scheduled(wc: &dyn Backend, planned: &[PutBack], before: &BTreeMap<String, St
                 if asked.is_some_and(|file| file.content.is_none())
                     || status.renamed_from.as_deref().is_some_and(comes_back) =>
             {
-                let removes = path.is_dir().then(|| status.rel_path.clone());
+                let removes = is_folder(&path).then(|| status.rel_path.clone());
                 out.push(Revert { path, restores: status.renamed_from.clone(), removes });
             }
             Some(ChangeKind::Deleted) => {
                 let Some(content) = asked.and_then(|file| file.content.as_ref()) else { continue };
-                if !path.exists() {
+                if !is_there(&path) {
                     // A file of a folder that is gone too can't be reverted alone.
-                    let top = path.ancestors().take_while(|p| *p != wc.root() && !p.exists()).last();
+                    let top = path.ancestors().take_while(|p| *p != wc.root() && !is_there(p)).last();
                     let top = top.unwrap_or(&path).to_path_buf();
                     let name = worktree::rel_in(wc.root(), &top)?;
                     // Reverting the folder would bring back more than was asked for.

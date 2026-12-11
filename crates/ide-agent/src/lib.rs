@@ -5497,16 +5497,27 @@ impl Task {
         let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
-        let before = self.state.lock().before.clone();
+        let (before, handed) = {
+            let s = self.state.lock();
+            (s.before.clone(), s.saved.clone())
+        };
         let kept_in = format!("{}.before", self.id);
         let into = self.shared.paths.store_dir.join(&kept_in);
+        // A fork reads its source's copies until it has some of its own to add.
+        let handed = handed.filter(|name| *name != kept_in).map(|name| self.shared.paths.store_dir.join(name));
+        let forked = handed.is_some();
         let read = checkout(&self.shared, cwd.clone(), move |wc| {
             let Some(wc) = wc else {
                 let (in_worktree, all) = worktree::changed_in_turn(&cwd, &start)?;
                 return Ok((in_worktree, all, Vec::new()));
             };
             let (in_worktree, all) = backend_changes::changed_in_turn(wc, &start)?;
-            let kept = backend_changes::keep_task_start(wc, &start, &dir, &all, &before, &into).unwrap_or_else(|e| {
+            let kept = match &handed {
+                Some(handed) => backend_changes::own_copies(handed, &into),
+                None => Ok(()),
+            }
+            .and_then(|()| backend_changes::keep_task_start(wc, &start, &dir, &all, &before, &into));
+            let kept = kept.unwrap_or_else(|e| {
                 tracing::warn!("keeping the files as an agent task found them: {e}");
                 Vec::new()
             });
@@ -5526,7 +5537,7 @@ impl Task {
                 s.touched = Some(Arc::new(touched));
             }
             if !kept.is_empty() {
-                if s.saved.is_none() && kept.iter().any(|(_, stamp)| stamp.is_some()) {
+                if forked || (s.saved.is_none() && kept.iter().any(|(_, stamp)| stamp.is_some())) {
                     s.saved = Some(kept_in);
                 }
                 let mut before = (*s.before).clone();
@@ -9926,7 +9937,7 @@ async fn save_before(
     dir: PathBuf,
 ) -> IdeResult<bool> {
     checkout(shared, cwd.clone(), move |wc| match wc {
-        Some(wc) => worktree::save_files(wc.root(), &files, &dir),
+        Some(wc) => backend_changes::save_before(wc, &files, &dir),
         None => worktree::save_before(&cwd, &files, &dir),
     })
     .await

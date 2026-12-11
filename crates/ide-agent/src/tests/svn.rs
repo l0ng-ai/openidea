@@ -519,3 +519,142 @@ async fn the_whole_task_compares_with_the_files_as_the_task_found_them() {
     assert!(mgr.changes(&id).await.unwrap().is_empty());
     mgr.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_too_large_to_keep_is_refused_rather_than_taken_from_a_later_commit() {
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let large = "x".repeat(8 * 1024 * 1024) + "\n";
+    let add = |wc: &Path| {
+        std::fs::write(wc.join("large.txt"), &large).unwrap();
+        run(wc, "svn", &["add", "-q", "large.txt"]);
+        run(wc, "svn", &["commit", "-q", "-m", "add large", "large.txt"]);
+    };
+    let edited = large.clone() + "agent\n";
+    let (mgr, id, wc) =
+        after_a_turn_with(&base, add, |wc| std::fs::write(wc.join("large.txt"), &edited).unwrap()).await;
+    run(&wc, "svn", &["commit", "-q", "-m", "agent's line", "large.txt"]);
+
+    assert!(rows(mgr.changes(&id).await.unwrap()).iter().any(|row| row.0 == "large.txt"));
+    let refused = mgr.rollback_changes(&id, None, AgentChangesView::SinceStart).await.unwrap_err();
+    assert!(refused.message.contains("large.txt"), "{}", refused.message);
+    assert_eq!(std::fs::read_to_string(wc.join("large.txt")).unwrap().len(), edited.len());
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_a_folder_copied_before_the_turn_rolls_back_to_what_it_was() {
+    if !have_svn() {
+        return;
+    }
+    let copy = |wc: &Path| run(wc, "svn", &["cp", "-q", "lib", "copy"]);
+    let edit = |wc: &Path| std::fs::write(wc.join("copy/y.txt"), "agent\n").unwrap();
+    let read = |wc: &Path| std::fs::read_to_string(wc.join("copy/y.txt")).unwrap_or_else(|e| e.to_string());
+    // Copied by the user before the task, rolled back in both views.
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (mgr, id, wc) = after_a_turn_with(&base, copy, edit).await;
+        mgr.rollback_changes(&id, None, view).await.unwrap();
+        assert_eq!(read(&wc), "y\n", "{view:?}");
+        mgr.shutdown();
+    }
+    // Copied by the agent in an earlier turn.
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let (mgr, id, wc) = after_a_turn(&base, copy).await;
+    one_turn(&mgr, &id, Some("more"), || edit(&wc)).await;
+    mgr.rollback_changes(&id, None, AgentChangesView::LastTurn).await.unwrap();
+    assert_eq!(read(&wc), "y\n");
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_a_symbolic_link_never_writes_through_it() {
+    use std::os::unix::fs::symlink;
+    if !have_svn() {
+        return;
+    }
+    let link = |wc: &Path| {
+        std::fs::write(wc.join("target.txt"), "target\n").unwrap();
+        symlink("target.txt", wc.join("link")).unwrap();
+        run(wc, "svn", &["add", "-q", "target.txt", "link"]);
+        run(wc, "svn", &["commit", "-q", "-m", "add link", "target.txt", "link"]);
+    };
+    type Work = fn(&Path);
+    let cases: [(&str, Work); 3] = [
+        ("removed", |wc| std::fs::remove_file(wc.join("link")).unwrap()),
+        ("removed with svn", |wc| run(wc, "svn", &["rm", "-q", "link"])),
+        ("retargeted", |wc| {
+            std::fs::remove_file(wc.join("link")).unwrap();
+            std::os::unix::fs::symlink("a.txt", wc.join("link")).unwrap();
+        }),
+    ];
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        for (name, work) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = dunce::canonicalize(tmp.path()).unwrap();
+            let (mgr, id, wc) = after_a_turn_with(&base, link, work).await;
+            mgr.rollback_changes(&id, None, view).await.unwrap();
+            let case = format!("{name}, {view:?}");
+            assert_eq!(std::fs::read_link(wc.join("link")).ok(), Some("target.txt".into()), "{case}");
+            assert_eq!(std::fs::read_to_string(wc.join("target.txt")).unwrap(), "target\n", "{case}");
+            assert_eq!(std::fs::read_to_string(wc.join("a.txt")).unwrap(), "base\nuser\n", "{case}");
+            assert_eq!(status(&wc), ["M       a.txt", "M       lib/x.txt"], "{case}");
+            mgr.shutdown();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_the_user_had_retargeted_rolls_back_to_their_target() {
+    use std::os::unix::fs::symlink;
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let retarget = |wc: &Path| {
+            symlink("lib/y.txt", wc.join("link")).unwrap();
+            run(wc, "svn", &["add", "-q", "link"]);
+            run(wc, "svn", &["commit", "-q", "-m", "add link", "link"]);
+            std::fs::remove_file(wc.join("link")).unwrap();
+            symlink("a.txt", wc.join("link")).unwrap();
+        };
+        let (mgr, id, wc) =
+            after_a_turn_with(&base, retarget, |wc| std::fs::remove_file(wc.join("link")).unwrap()).await;
+        mgr.rollback_changes(&id, None, view).await.unwrap();
+        assert_eq!(std::fs::read_link(wc.join("link")).ok(), Some("a.txt".into()), "{view:?}");
+        assert_eq!(std::fs::read_to_string(wc.join("a.txt")).unwrap(), "base\nuser\n", "{view:?}");
+        mgr.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_keeps_the_files_it_changes_first_beside_the_ones_it_was_given() {
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let (mgr, id, wc) =
+        after_a_turn(&base, |wc| std::fs::write(wc.join("a.txt"), "base\nuser\nagent\n").unwrap()).await;
+    let fork = mgr.fork(&id, None).await.unwrap();
+    one_turn(&mgr, &fork.id, Some("more"), || std::fs::write(wc.join("lib/y.txt"), "fork\n").unwrap()).await;
+    for (rel, was) in [("a.txt", "base\nuser\n"), ("lib/y.txt", "y\n")] {
+        let text = mgr.base_text(&fork.id, wc.join(rel), AgentChangesView::SinceStart).await.unwrap();
+        assert_eq!(text.as_deref(), Some(was), "{rel}");
+    }
+    // The task forked from keeps its own.
+    let text = mgr.base_text(&id, wc.join("a.txt"), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(text.as_deref(), Some("base\nuser\n"));
+    mgr.rollback_changes(&fork.id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_as_before(&wc, "fork");
+    mgr.shutdown();
+}
