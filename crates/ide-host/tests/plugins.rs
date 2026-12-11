@@ -4267,6 +4267,25 @@ path = "templates/new.draw"
 }
 
 #[test]
+fn a_progress_skin_is_projected_and_served_without_a_capability() {
+    let f = fixture(Limits::default());
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/progress-bar");
+    let info = f.install(&package);
+    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
+    assert!(info.capabilities.is_empty());
+    let items = f.host.ui_items("progressBar");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "probe");
+    let page = f.host.web_page("progress-bar", "probe").unwrap();
+    let path = page.path.strip_prefix("progress-bar/").unwrap();
+    let file = f.host.web_file("progress-bar", path).unwrap();
+    assert!(file.mime.starts_with("text/html"));
+    assert!(std::str::from_utf8(&file.bytes).unwrap().contains("openidea.progress"));
+    f.host.set_enabled("progress-bar", false).unwrap();
+    assert!(f.host.web_page("progress-bar", "probe").is_err());
+}
+
+#[test]
 fn web_pages_embed_only_declared_and_granted_frames() {
     let f = fixture(Limits::default());
     let tmp = tempfile::tempdir().unwrap();

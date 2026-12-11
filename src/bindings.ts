@@ -5664,6 +5664,8 @@ export type AgentTask_Deserialize = {
 	error: string | null,
 	createdMs: number | null,
 	updatedMs: number | null,
+	/**  Which file rollback points were removed by checkpoint retention. */
+	expiredCheckpoints?: ExpiredCheckpoints | null,
 	/**
 	 *  The session's settings (model, mode, thinking effort…) as last reported, with the
 	 *  user's choices applied.
@@ -5744,6 +5746,8 @@ export type AgentTask_Serialize = {
 	error: string | null,
 	createdMs: number | null,
 	updatedMs: number | null,
+	/**  Which file rollback points were removed by checkpoint retention. */
+	expiredCheckpoints?: ExpiredCheckpoints | null,
 	/**
 	 *  The session's settings (model, mode, thinking effort…) as last reported, with the
 	 *  user's choices applied.
@@ -10399,6 +10403,13 @@ export type ExceptionFilter = {
 };
 
 export type ExecutionEvent = { type: "started"; index: number } | { type: "completed"; index: number; outcome: DbStatementOutcome } | { type: "done"; error: IdeError | null };
+
+/**  File copies removed by checkpoint retention. Turn indices are zero-based. */
+export type ExpiredCheckpoints = {
+	baseline: boolean,
+	/**  The number of expired turns at the start of the conversation. */
+	turns: number,
+};
 
 /**  Result of `expression_at` (Extract Variable / Introduce … fallback). */
 export type ExpressionAt = {

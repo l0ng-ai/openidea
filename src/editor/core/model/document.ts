@@ -636,7 +636,7 @@ export class DocModel {
       compartments.wrap.reconfigure(wrapExtension(editor, this.path, this.softWrapOverride)),
       compartments.sticky.reconfigure(stickyExtension(editor, this.meta.language)),
       compartments.font.reconfigure(fontExtension(editor)),
-      compartments.comments.reconfigure(commentTokens(this.info, this.meta.language)),
+      compartments.comments.reconfigure(commentTokens(this.info, this.meta.language, this.path)),
       compartments.folding.reconfigure(foldingFor(editor)),
       compartments.caret.reconfigure(caretFor(editor)),
       compartments.distractionFree.reconfigure(distractionFreeExtension(editor)),
