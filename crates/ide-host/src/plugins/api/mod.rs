@@ -381,6 +381,7 @@ fn fill_secrets_with(
     transform: impl Fn(&str) -> String,
 ) -> Result<String, HostError> {
     let mut out = String::with_capacity(value.len().min(max_len.unwrap_or(usize::MAX)));
+    let mut cache: HashMap<String, String> = HashMap::new();
     let push_bounded = |buf: &mut String, piece: &str| -> Result<(), HostError> {
         if let Some(limit) = max_len
             && buf.len().saturating_add(piece.len()) > limit
@@ -399,17 +400,22 @@ fn fill_secrets_with(
         let after = &rest[i + SECRET_PLACEHOLDER_PREFIX.len()..];
         let end = after.find("}}").ok_or_else(|| HostError::Invalid("unterminated {{secret:…}}".into()))?;
         let name = &after[..end];
-        let secret = lookup(name).ok_or_else(|| HostError::NotFound(format!("secret {name:?} is not set")))?;
-        if let Some(limit) = max_len
-            && out.len().saturating_add(secret.len()) > limit
-        {
-            return Err(HostError::Invalid(format!(
-                "request body larger than {} MiB after secret expansion",
-                limit >> 20
-            )));
-        }
-        let encoded = transform(&secret);
-        push_bounded(&mut out, &encoded)?;
+        let encoded = if let Some(cached) = cache.get(name) {
+            cached.as_str()
+        } else {
+            let secret = lookup(name).ok_or_else(|| HostError::NotFound(format!("secret {name:?} is not set")))?;
+            if let Some(limit) = max_len
+                && out.len().saturating_add(secret.len()) > limit
+            {
+                return Err(HostError::Invalid(format!(
+                    "request body larger than {} MiB after secret expansion",
+                    limit >> 20
+                )));
+            }
+            let transformed = transform(&secret);
+            cache.entry(name.to_owned()).or_insert(transformed).as_str()
+        };
+        push_bounded(&mut out, encoded)?;
         rest = &after[end + 2..];
     }
     push_bounded(&mut out, rest)?;

@@ -1148,6 +1148,21 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
         &CancellationToken::new(),
     );
     assert!(matches!(too_big, Err(HostError::Invalid(ref msg)) if msg.contains("8 MiB")), "{too_big:?}");
+
+    // 6. Repeated placeholders look up each secret name only once per expansion.
+    let lookups = std::cell::Cell::new(0usize);
+    let expanded = fill_secrets_with(
+        "a={{secret:k}}&b={{secret:k}}&c={{secret:k}}",
+        Some(MAX_REQUEST_BODY),
+        |name| {
+            lookups.set(lookups.get() + 1);
+            (name == "k").then(|| "x+y=z".into())
+        },
+        percent_encode_form_value,
+    )
+    .unwrap();
+    assert_eq!(expanded, "a=x%2By%3Dz&b=x%2By%3Dz&c=x%2By%3Dz");
+    assert_eq!(lookups.get(), 1);
 }
 
 #[test]
