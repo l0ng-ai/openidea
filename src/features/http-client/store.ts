@@ -25,21 +25,16 @@ const ENV_KEY = "openidea.httpClient.environments";
 function notifyScriptResult(script: HttpScriptResult | null | undefined) {
   if (!script) return;
   const failed = script.tests.filter((t) => !t.passed);
-  if (script.error) {
-    notifications().notify({
-      level: "warning",
-      title: tx("Response handler error"),
-      body: script.error,
-      key: "http-script",
-    });
-    return;
-  }
   const count = failed.length;
-  if (!count) return;
+  if (!script.error && !count) return;
+  const lines = failed.map((t) => (t.message ? `${t.name}: ${t.message}` : t.name));
+  // A later handler can break after an earlier one's tests failed: report both.
+  if (script.error) lines.unshift(script.error);
+  const failedTitle = count === 1 ? tx("HTTP test failed") : tx`${count} HTTP tests failed`;
   notifications().notify({
     level: "warning",
-    title: count === 1 ? tx("HTTP test failed") : tx`${count} HTTP tests failed`,
-    body: failed.map((t) => (t.message ? `${t.name}: ${t.message}` : t.name)).join("\n"),
+    title: script.error ? tx("Response handler error") : failedTitle,
+    body: lines.join("\n"),
     key: "http-script",
   });
 }

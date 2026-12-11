@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IpcError, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { findJavaModule, prepareJavaLaunch, prepareJavaModule } from "@/platform/javaLaunch";
+import { findJavaModule, prepareJavaLaunch, prepareJavaModule, SERVER_LOG_VM_ARGS } from "@/platform/javaLaunch";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { provideNotificationService } from "@/workbench/contributions";
 import { applicationConfig } from "./application";
@@ -215,7 +215,7 @@ it.each([["-cp", "lib/*"], []])("colours Spring Boot runs without classpath reso
   const session = await startRun(boot);
   expect(session?.status).toBe("running");
   expect(ipc.runStart).toHaveBeenCalledWith(
-    expect.objectContaining({ args: ["-Dspring.output.ansi.enabled=always", ...args] }),
+    expect.objectContaining({ args: ["-Dspring.output.ansi.enabled=always", ...SERVER_LOG_VM_ARGS, ...args] }),
     expect.anything(),
     expect.any(Number),
   );
@@ -234,7 +234,11 @@ it.each([["-cp", "lib/*"], []])("colours Spring Boot runs without classpath reso
 it.each(["never", "detect", "always"])("preserves an explicit Spring Boot console setting (%s)", async (value) => {
   const args = [`-Dspring.output.ansi.enabled=${value}`, "-cp", "lib/*", "a.Main"];
   await startRun({ ...config, kind: "spring-boot", args });
-  expect(ipc.runStart).toHaveBeenCalledWith(expect.objectContaining({ args }), expect.anything(), expect.any(Number));
+  expect(ipc.runStart).toHaveBeenCalledWith(
+    expect.objectContaining({ args: [...SERVER_LOG_VM_ARGS, ...args] }),
+    expect.anything(),
+    expect.any(Number),
+  );
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     "app",
     false,
@@ -263,7 +267,7 @@ it("adds the Spring Boot console option once when resolving the module classpath
   await startRun({ ...config, kind: "spring-boot", module: "app" });
   expect(ipc.runStart).toHaveBeenCalledWith(
     expect.objectContaining({
-      args: ["-Dspring.output.ansi.enabled=always", "-cp", "/p/app/target/classes", "a.Main"],
+      args: ["-Dspring.output.ansi.enabled=always", ...SERVER_LOG_VM_ARGS, "-cp", "/p/app/target/classes", "a.Main"],
     }),
     expect.anything(),
     expect.any(Number),

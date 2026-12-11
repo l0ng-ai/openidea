@@ -181,6 +181,21 @@ describe("Static MDX safe preprocessor", () => {
 });
 
 describe("Sandboxed MDX bundler and guest evaluation", () => {
+  it("reserves literal and generated heading anchors in document order", async () => {
+    const bundle = await resolveAndBundleMdx({
+      sourceText: "## Setup\n\n## Setup-1\n\n## Setup",
+      entryPath: "/repo/guide.mdx",
+      fs: createMemMdxFs(["/repo"], {}),
+    });
+    const Component = evaluateMdxBundle(bundle, document).Component!;
+    const { container } = render(<Component />);
+    expect([...container.querySelectorAll("h2")].map((heading) => heading.id)).toEqual([
+      "user-content-setup",
+      "user-content-setup-1",
+      "user-content-setup-2",
+    ]);
+  });
+
   it("resolves relative TSX, MDX transclusion, docs root `/...`, tsconfig paths, node_modules, CSS, JSON, and custom Layout", async () => {
     const fs = createMemMdxFs(
       ["/repo"],
