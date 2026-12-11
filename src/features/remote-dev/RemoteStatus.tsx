@@ -188,7 +188,11 @@ export function RemoteStatus() {
       onContextMenu={openRemoteMenu}
     >
       <span className={relayed ? styles.relayed : styles.statusContent}>
-        {reconnecting ? <Spinner size={10} /> : <Icon name="remote" size={13} />}
+        {reconnecting ? (
+          <Spinner size={10} />
+        ) : (
+          <Icon name={session.target.kind === "iroh" ? "p2p" : "remote"} size={13} />
+        )}
         <span className={styles.statusLabel}>{label}</span>
       </span>
     </BarButton>

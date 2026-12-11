@@ -53,6 +53,16 @@ describe("filterRecent", () => {
   it("ignores scattered path subsequences", () => {
     expect(filterRecent([p("x", "/a/bcdefghijklmnopqrstuvwxyz/o/z")], "az")).toEqual([]);
   });
+
+  it("matches remote projects by transport label (P2P / SSH)", () => {
+    const mixed = [
+      p("openidea_all", "ssh://workstation/home/dev/openidea_all"),
+      p("openidea_all", "iroh://abcd1234/home/dev/openidea_all"),
+      p("openidea_all", "/Users/me/git/openidea_all"),
+    ];
+    expect(filterRecent(mixed, "p2p").map((m) => m.remote?.kind)).toEqual(["iroh"]);
+    expect(filterRecent(mixed, "ssh").map((m) => m.remote?.kind)).toEqual(["ssh"]);
+  });
 });
 
 describe("helpers", () => {
