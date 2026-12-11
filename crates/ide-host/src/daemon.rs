@@ -149,6 +149,25 @@ pub fn current_build_id() -> Result<(BuildId, String), String> {
     Ok((build, build_str))
 }
 
+/// Retires an idle host daemon (no active clients or live work) so an OS boot service (`--serve`)
+/// can take over the socket cleanly. Returns `Ok(true)` when no daemon is left serving the socket,
+/// `Ok(false)` when a daemon is actively serving clients/projects and was left untouched.
+pub fn handoff_idle_host(base: &Path) -> Result<bool, String> {
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    if !paths.socket.exists() {
+        return Ok(true);
+    }
+    let _lock = lock(&paths)?;
+    // 16-byte non-hex sentinel guaranteed never to equal any blake3 hex build id: triggers the
+    // daemon's built-in idle-retirement path while leaving busy daemons untouched.
+    match existing_daemon(&paths, "service-handoff!") {
+        Ok(None) => Ok(true),
+        Ok(Some(_)) => Ok(false),
+        Err(e) if e.contains(rpc::OTHER_BUILD_BUSY) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Connects to the host's running daemon if one is alive for this build; returns `Ok(None)` if not running.
 pub fn connect_existing_host(base: &Path) -> Result<Option<UnixStream>, String> {
     let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;

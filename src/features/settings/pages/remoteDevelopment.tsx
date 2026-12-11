@@ -1,5 +1,4 @@
 import { useEffect, useId, useState } from "react";
-import { requestTransportSwitch } from "@/features/remote-dev/connectWindow";
 import { tx, useTx } from "@/platform/i18n";
 import { call, commands, type IrohHostInfo, type ServerServiceStatus } from "@/platform/ipc";
 import { localGlobalSettings, useRemote } from "@/platform/remote";
@@ -222,11 +221,10 @@ function BootService() {
   );
 }
 
-function TransportSwitch() {
+function P2pPairing() {
   const tr = useTx();
   const session = useRemote((s) => s.session);
   const disconnected = useRemote((s) => s.lost !== null);
-  const reconnecting = useRemote((s) => s.reconnecting);
   const isSsh = Boolean(session && !disconnected && session.target.kind === "ssh");
   const isIroh = Boolean(session && !disconnected && session.target.kind === "iroh");
   const eligible = isSsh || isIroh;
@@ -235,7 +233,6 @@ function TransportSwitch() {
 
   const [hosts, setHosts] = useState<IrohHostInfo[]>([]);
   const [sshConfigs, setSshConfigs] = useState<SshConfigValid[]>([]);
-  const [pickedSsh, setPickedSsh] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -260,11 +257,6 @@ function TransportSwitch() {
 
   const linkedIroh = isSsh && sshConfigId ? (hosts.find((h) => h.sshConfig === sshConfigId) ?? null) : null;
   const currentIroh = isIroh && irohHostId ? (hosts.find((h) => h.id === irohHostId) ?? null) : null;
-  const defaultSsh =
-    (currentIroh?.sshConfig && sshConfigs.some((c) => c.id === currentIroh.sshConfig) ? currentIroh.sshConfig : null) ??
-    sshConfigs[0]?.id ??
-    "";
-  const selectedSsh = sshConfigs.some((c) => c.id === pickedSsh) ? pickedSsh : defaultSsh;
 
   const pairCurrentSsh = async () => {
     setBusy(true);
@@ -279,36 +271,7 @@ function TransportSwitch() {
     }
   };
 
-  const switchToP2p = async () => {
-    if (!linkedIroh) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await requestTransportSwitch({ kind: "iroh", host: linkedIroh.id });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const switchToSsh = async () => {
-    if (!selectedSsh) return;
-    setBusy(true);
-    setError(null);
-    try {
-      if (irohHostId) {
-        await call(commands.irohLinkSsh(irohHostId, selectedSsh)).catch(() => {});
-      }
-      await requestTransportSwitch({ kind: "ssh", config: selectedSsh });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const forgetP2p = async () => {
+  const unpair = async () => {
     if (!linkedIroh) return;
     setBusy(true);
     setError(null);
@@ -322,80 +285,80 @@ function TransportSwitch() {
     }
   };
 
+  const saveSshFallback = async (next: string) => {
+    if (!irohHostId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await call(commands.irohLinkSsh(irohHostId, next || null));
+      setHosts(await commands.irohHosts());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!eligible) {
     const hint = !session
-      ? tr("Open Settings in an SSH or P2P remote window to pair for P2P or switch transports live.")
+      ? tr("Open Settings in an SSH or P2P remote window to configure P2P (iroh) pairing.")
       : disconnected
-        ? tr("Reconnect to the remote host to pair or switch transports.")
-        : tr("SSH and P2P transport switching applies only to SSH and P2P remote hosts.");
+        ? tr("Reconnect to the remote host to configure P2P (iroh) pairing.")
+        : tr("P2P (iroh) pairing applies only to SSH and P2P remote hosts.");
     return (
-      <Row label="P2P (iroh) and transport" hint={hint} disabled>
+      <Row label="P2P (iroh) pairing" hint={hint} disabled>
         <span>{tr("Unavailable")}</span>
       </Row>
     );
   }
 
-  const disabled = busy || reconnecting;
   if (isSsh) {
     const hint = error
       ? error
       : linkedIroh
-        ? tr`Paired as ${linkedIroh.name}. Switching to P2P reuses the same running host daemon and keeps terminals, LSPs, and agent sessions alive.`
-        : tr("Pairs this SSH host for encrypted P2P (iroh) access in one click without copying a pairing code.");
+        ? tr`Paired as ${linkedIroh.name}. Use the status bar remote indicator to switch between SSH and P2P live.`
+        : tr("Pair this SSH host for encrypted P2P (iroh) access in one click without copying a pairing code.");
     return (
-      <Row label="P2P (iroh) and transport" hint={hint}>
+      <Row label="P2P (iroh) pairing" hint={hint}>
+        <span>{linkedIroh ? tr`Paired (${linkedIroh.name})` : tr("Not paired")}</span>
         {linkedIroh ? (
-          <>
-            <span>{tr`Paired (${linkedIroh.name})`}</span>
-            <Button disabled={disabled} onClick={() => void switchToP2p()}>
-              {tr("Switch to P2P")}
-            </Button>
-            <Button disabled={disabled} onClick={() => void forgetP2p()}>
-              {tr("Forget")}
-            </Button>
-          </>
+          <Button disabled={busy} onClick={() => void unpair()}>
+            {tr("Unpair")}
+          </Button>
         ) : (
-          <Button disabled={disabled} onClick={() => void pairCurrentSsh()}>
-            {busy ? tr("Pairing…") : tr("Pair This Host for P2P")}
+          <Button disabled={busy} onClick={() => void pairCurrentSsh()}>
+            {busy ? tr("Pairing…") : tr("Pair This Host")}
           </Button>
         )}
       </Row>
     );
   }
 
-  const sshOptions = sshConfigs.map((c) => ({
-    value: c.id,
-    verbatim: true,
-    verbatimDetail: true,
-    label: c.name.trim() || sshLabel(c),
-    detail: sshLabel(c),
-  }));
+  const linkedSshValue =
+    currentIroh?.sshConfig && sshConfigs.some((c) => c.id === currentIroh.sshConfig) ? currentIroh.sshConfig : "";
+  const sshOptions = [
+    { value: "", label: "None" },
+    ...sshConfigs.map((c) => ({
+      value: c.id,
+      verbatim: true,
+      verbatimDetail: true,
+      label: c.name.trim() || sshLabel(c),
+      detail: sshLabel(c),
+    })),
+  ];
   const hint = error
     ? error
-    : sshConfigs.length === 0
-      ? tr("Add an SSH configuration in Tools › SSH Configurations to switch this P2P window back to SSH.")
-      : tr(
-          "Switch this window back to SSH on the same running host daemon (for example on LAN or when SFTP file transfers are needed).",
-        );
+    : tr("Linked SSH configuration used when switching back to SSH from the status bar remote indicator.");
 
   return (
-    <Row label="P2P (iroh) and transport" hint={hint}>
-      {sshConfigs.length > 0 ? (
-        <>
-          <Select
-            aria-label={tr("SSH configuration for transport switch")}
-            value={selectedSsh || null}
-            options={sshOptions}
-            disabled={disabled}
-            onChange={setPickedSsh}
-          />
-          <Button disabled={disabled || !selectedSsh} onClick={() => void switchToSsh()}>
-            {tr("Switch to SSH")}
-          </Button>
-        </>
-      ) : (
-        <span>{tr("Connected via P2P (iroh)")}</span>
-      )}
+    <Row label="Linked SSH host" hint={hint}>
+      <Select
+        aria-label={tr("Linked SSH host")}
+        value={linkedSshValue}
+        options={sshOptions}
+        disabled={busy}
+        onChange={(next) => void saveSshFallback(next)}
+      />
     </Row>
   );
 }
@@ -412,7 +375,7 @@ export const REMOTE_DEVELOPMENT_PAGE: PageSpec = {
     "P2P",
     "iroh",
     "boot service",
-    "switch transport",
+    "pairing",
     "disconnect",
     "shutdown",
     "idle timeout",
@@ -445,9 +408,9 @@ export const REMOTE_DEVELOPMENT_PAGE: PageSpec = {
         },
         {
           kind: "custom",
-          label: "P2P (iroh) and transport",
-          keywords: ["P2P", "iroh", "Switch to P2P", "Switch to SSH", "Pair This Host for P2P"],
-          component: TransportSwitch,
+          label: "P2P (iroh) pairing",
+          keywords: ["P2P", "iroh", "Pair This Host", "Linked SSH host", "Unpair"],
+          component: P2pPairing,
         },
       ],
     },
