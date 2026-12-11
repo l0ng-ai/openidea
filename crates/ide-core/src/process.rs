@@ -12,7 +12,7 @@ pub const ASKPASS_SILENT_ENV: &str = "OPENIDEA_ASKPASS_SILENT";
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-/// Gives the workbench and its child processes the descriptor budget allowed by the OS.
+/// Raises the workbench's soft descriptor limit before it starts child processes.
 pub fn raise_open_file_limit() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     match raise_nofile() {
@@ -55,14 +55,24 @@ fn macos_nofile_cap() -> std::io::Result<libc::rlim_t> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t, cap: libc::rlim_t) -> libc::rlim_t {
+    soft.max(hard.min(cap))
+}
+
+// Children inherit the limit. Avoid handing them an enormous value if they scan the full range.
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+const LINUX_NOFILE_CAP: libc::rlim_t = 65_536;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn raise_nofile() -> std::io::Result<(libc::rlim_t, libc::rlim_t)> {
     let mut limit = nofile_limit()?;
     let old = limit.rlim_cur;
     #[cfg(target_os = "linux")]
-    let target = limit.rlim_max;
+    let cap = LINUX_NOFILE_CAP;
     // Darwin can report an unlimited hard limit but rejects an unlimited soft limit.
     #[cfg(target_os = "macos")]
-    let target = limit.rlim_max.min(macos_nofile_cap()?);
+    let cap = macos_nofile_cap()?;
+    let target = nofile_target(old, limit.rlim_max, cap);
     if target > old {
         limit.rlim_cur = target;
         // SAFETY: limit is initialized and retains the current hard limit.
@@ -1508,7 +1518,7 @@ mod tests {
         let before = nofile_limit().unwrap();
         assert_eq!(before.rlim_cur, 64);
         #[cfg(target_os = "linux")]
-        let target = before.rlim_max;
+        let target = before.rlim_max.min(65_536);
         #[cfg(target_os = "macos")]
         let target = before.rlim_max.min(macos_nofile_cap().unwrap());
         assert!(target > before.rlim_cur);
@@ -1517,6 +1527,14 @@ mod tests {
         let after = nofile_limit().unwrap();
         assert_eq!(after.rlim_cur, target);
         assert_eq!(after.rlim_max, before.rlim_max);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn linux_file_limit_raise_respects_the_cap_and_inherited_limits() {
+        assert_eq!(nofile_target(64, 524_288, LINUX_NOFILE_CAP), 65_536);
+        assert_eq!(nofile_target(64, 8_192, LINUX_NOFILE_CAP), 8_192);
+        assert_eq!(nofile_target(131_072, 524_288, LINUX_NOFILE_CAP), 131_072);
     }
 
     #[cfg(unix)]
