@@ -14,7 +14,6 @@ export function ObservabilitySettingsPage() {
   const [enabled, setEnabled] = useSetting<boolean>("agents.observability.enabled");
   const [minSessions, setMinSessions] = useSetting<number>("agents.observability.deadWeightMinSessions");
   const [otlpEndpoint, setOtlpEndpoint] = useSetting<string>("agents.observability.otlpEndpoint");
-  const [otlpAutoExport, setOtlpAutoExport] = useSetting<boolean>("agents.observability.otlpAutoExport");
 
   return (
     <div className={clsx(page.page)} data-testid="observability-settings-page">
@@ -57,13 +56,6 @@ export function ObservabilitySettingsPage() {
               onChange={(e) => setOtlpEndpoint(e.target.value)}
             />
           </Row>
-          <Toggle
-            label="Auto-export finished turns"
-            hint="Push OpenTelemetry gen_ai.* trace spans to the configured OTLP endpoint automatically."
-            checked={otlpAutoExport ?? false}
-            disabled={!otlpEndpoint?.trim()}
-            onChange={(v) => setOtlpAutoExport(v)}
-          />
         </Section>
       </FormGroup>
 

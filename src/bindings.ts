@@ -180,8 +180,8 @@ export const commands = {
 	agentMemorySetAuto: (scope: McpScope, provider: string, mode: AutoMemoryMode) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_auto", { scope, provider, mode })),
 	/**
 	 *  Exports OpenTelemetry GenAI (`gen_ai.*`) OTLP/JSON traces for one task (or recent workspace tasks,
-	 *  capped at [`ide_agent::MAX_OTEL_EXPORT_BYTES`]), optionally pushing the payload to the configured
-	 *  `agents.observability.otlpEndpoint`.
+	 *  capped at [`ide_agent::MAX_OTEL_EXPORT_BYTES`]), optionally pushing the payload to the user-scoped
+	 *  `agents.observability.otlpEndpoint`. Requires a trusted project and ignores project-level OTLP settings.
 	 */
 	agentObservabilityExportOtel: (task: string | null, pushOtlp: boolean) => typedError<OtelExportResult_Serialize, IdeError>(__TAURI_INVOKE("agent_observability_export_otel", { task, pushOtlp })),
 	/**  Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`. */
@@ -275,7 +275,11 @@ export const commands = {
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
-	/**  Returns the per-session / per-turn / per-subagent observability report for `task`. */
+	/**
+	 *  Returns the per-session / per-turn / per-subagent observability report for `task`.
+	 *  Reuses the project's short-lived catalog cache (invalidated on settings/asset mutations or TTL)
+	 *  so streaming UI refreshes avoid rebuilding skill/memory/plugin discovery on every entry.
+	 */
 	agentSessionObservability: (task: string, scope: ObservabilityScope) => typedError<SessionObservabilityReport_Serialize, IdeError>(__TAURI_INVOKE("agent_session_observability", { task, scope })),
 	/**  Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session. */
 	agentSessionScheduleCreate: (input: CreateSessionScheduleInput_Deserialize) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
@@ -4536,12 +4540,16 @@ export type AgentModelPricing = {
 /**
  *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
  *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
+ *  Always read from user/global settings (`~/.config/openidea/settings.toml`); project-scoped
+ *  `.openidea/settings.toml` overrides are ignored so repositories cannot redirect trace export.
  */
 export type AgentObservabilitySettings = AgentObservabilitySettings_Serialize | AgentObservabilitySettings_Deserialize;
 
 /**
  *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
  *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
+ *  Always read from user/global settings (`~/.config/openidea/settings.toml`); project-scoped
+ *  `.openidea/settings.toml` overrides are ignored so repositories cannot redirect trace export.
  */
 export type AgentObservabilitySettings_Deserialize = {
 	/**  Persist compact local per-task summaries for cross-task workspace analytics. */
@@ -4556,13 +4564,13 @@ export type AgentObservabilitySettings_Deserialize = {
 	 *  load and refused if passed to `push_otlp_traces`.
 	 */
 	otlpHeaders?: { [key in string]: string },
-	/**  Automatically push finished task turns to `otlp_endpoint` when configured. */
-	otlpAutoExport?: boolean,
 };
 
 /**
  *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
  *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
+ *  Always read from user/global settings (`~/.config/openidea/settings.toml`); project-scoped
+ *  `.openidea/settings.toml` overrides are ignored so repositories cannot redirect trace export.
  */
 export type AgentObservabilitySettings_Serialize = {
 	/**  Persist compact local per-task summaries for cross-task workspace analytics. */
@@ -4577,8 +4585,6 @@ export type AgentObservabilitySettings_Serialize = {
 	 *  load and refused if passed to `push_otlp_traces`.
 	 */
 	otlpHeaders: { [key in string]: string },
-	/**  Automatically push finished task turns to `otlp_endpoint` when configured. */
-	otlpAutoExport: boolean,
 };
 
 export type AgentPermissionOption = {
@@ -21478,7 +21484,6 @@ export type WorkspaceObservabilityReport_Deserialize = {
 	hotspots: ToolHotspot_Deserialize[],
 	plugins: WorkspacePluginImpact[],
 	otlpConfigured: boolean,
-	otlpAutoExport: boolean,
 };
 
 export type WorkspaceObservabilityReport_Serialize = {
@@ -21500,7 +21505,6 @@ export type WorkspaceObservabilityReport_Serialize = {
 	hotspots: ToolHotspot_Serialize[],
 	plugins: WorkspacePluginImpact[],
 	otlpConfigured: boolean,
-	otlpAutoExport: boolean,
 };
 
 export type WorkspacePluginImpact = {

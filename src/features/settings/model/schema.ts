@@ -452,7 +452,6 @@ function agentObservabilitySettings(v: unknown): Required<Required<AgentSettings
     deadWeightMinSessions: num(a.deadWeightMinSessions, d.deadWeightMinSessions ?? 3, { min: 1, max: 50 }, true),
     otlpEndpoint: typeof a.otlpEndpoint === "string" ? a.otlpEndpoint.trim() : (d.otlpEndpoint ?? ""),
     otlpHeaders,
-    otlpAutoExport: bool(a.otlpAutoExport, d.otlpAutoExport ?? false),
   };
 }
 

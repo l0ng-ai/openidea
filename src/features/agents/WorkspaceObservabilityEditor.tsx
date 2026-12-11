@@ -325,11 +325,7 @@ export function WorkspaceObservabilityEditor({
                 <T>Local JSON ready</T>
               </span>
               <span className={styles.kpiSub}>
-                {report.otlpConfigured
-                  ? report.otlpAutoExport
-                    ? tx("OTLP push: Auto")
-                    : tx("OTLP push: Manual")
-                  : tx("OTLP push: Off (opt-in)")}
+                {report.otlpConfigured ? tx("OTLP push: Manual") : tx("OTLP push: Off (opt-in)")}
               </span>
             </div>
           </div>

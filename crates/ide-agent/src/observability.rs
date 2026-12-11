@@ -119,6 +119,10 @@ pub struct ToolUsageRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub last_error: Option<String>,
+    /// Bounded sorted call durations (ms) retained in-memory for accurate cross-task workspace p95
+    /// indexing; omitted from IPC serialization.
+    #[serde(skip)]
+    pub(crate) durations_ms: Vec<u32>,
 }
 
 /// Aggregated usage for one MCP server (built-in `openidea` or external).
@@ -467,13 +471,16 @@ pub struct WorkspaceObservabilityReport {
     pub hotspots: Vec<ToolHotspot>,
     pub plugins: Vec<WorkspacePluginImpact>,
     pub otlp_configured: bool,
-    pub otlp_auto_export: bool,
 }
 
 /// Soft byte budget for an OTLP JSON export returned over IPC (2 MiB).
 /// Note: the first root span is always emitted for valid OTLP structure, and per-span sizes are
 /// estimated before wrapping the outer envelope, so single-task payloads may slightly exceed this cap.
 pub const MAX_OTEL_EXPORT_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum per-tool raw call durations stored per task in `observability-index.jsonl` for
+/// call-level workspace p95 aggregation (evenly quantile-sampled when a tool has more calls).
+const MAX_INDEXED_TOOL_DURATIONS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -502,6 +509,10 @@ pub struct IndexedToolSummary {
     pub failures: u32,
     pub total_ms: u64,
     pub p95_ms: u32,
+    /// Bounded per-call durations (ms) so cross-task workspace p95 reflects true call durations
+    /// rather than a percentile of per-task p95s.
+    #[serde(default)]
+    pub durations_ms: Vec<u32>,
     pub permission_wait_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<AgentPluginRef>,
@@ -586,7 +597,7 @@ pub struct ObservabilityIndexRecord {
 /// invalidate whenever workspace assets are added, removed, or toggled.
 pub fn catalog_fingerprint(catalog: &ObservabilityCatalog) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(b"openidea-obs-catalog-v1\0");
+    h.update(b"openidea-obs-catalog-v2\0");
     h.update(&[u8::from(catalog.ide_mcp_enabled)]);
     h.update(&catalog.ide_mcp_tool_count.to_le_bytes());
 
@@ -703,6 +714,7 @@ pub fn index_record_of(
                         failures: t.failures,
                         total_ms: t.total_ms,
                         p95_ms: t.p95_ms,
+                        durations_ms: t.durations_ms.clone(),
                         permission_wait_ms: t.permission_wait_ms,
                         plugin: t.plugin.clone(),
                     })
@@ -720,6 +732,7 @@ pub fn index_record_of(
                 failures: t.failures,
                 total_ms: t.total_ms,
                 p95_ms: t.p95_ms,
+                durations_ms: t.durations_ms.clone(),
                 permission_wait_ms: t.permission_wait_ms,
                 plugin: t.plugin.clone(),
             })
@@ -856,6 +869,7 @@ impl ToolAgg {
         let avg_ms =
             if self.calls > 0 { (self.total_ms / u64::from(self.calls)).min(u64::from(u32::MAX)) as u32 } else { 0 };
         let p95_ms = percentile_ms(&self.durations, 95);
+        let durations_ms = sample_sorted_durations(&self.durations, MAX_INDEXED_TOOL_DURATIONS);
         ToolUsageRow {
             name: self.name,
             display_name: self.display_name,
@@ -874,8 +888,24 @@ impl ToolAgg {
             first_entry_index: self.first_entry_index,
             turns_used: self.turns.into_iter().collect(),
             last_error: self.last_error,
+            durations_ms,
         }
     }
+}
+
+fn sample_sorted_durations(sorted: &[u64], cap: usize) -> Vec<u32> {
+    if sorted.len() <= cap || cap == 0 {
+        return sorted.iter().map(|&d| d.min(u64::from(u32::MAX)) as u32).collect();
+    }
+    if cap == 1 {
+        return vec![sorted[sorted.len() - 1].min(u64::from(u32::MAX)) as u32];
+    }
+    (0..cap)
+        .map(|i| {
+            let idx = (i * (sorted.len() - 1)) / (cap - 1);
+            sorted[idx].min(u64::from(u32::MAX)) as u32
+        })
+        .collect()
 }
 
 fn percentile_ms(sorted: &[u64], pct: usize) -> u32 {
@@ -2189,7 +2219,6 @@ pub fn build_workspace_report(
     filter: &WorkspaceObservabilityFilter,
     now_ms: f64,
     otlp_configured: bool,
-    otlp_auto_export: bool,
 ) -> WorkspaceObservabilityReport {
     let fp = catalog_fingerprint(catalog);
     let records: Vec<ObservabilityIndexRecord> = snapshots
@@ -2199,7 +2228,7 @@ pub fn build_workspace_report(
             index_record_of(&snap.task, &report, &fp)
         })
         .collect();
-    build_workspace_report_from_records(&records, filter, now_ms, otlp_configured, otlp_auto_export)
+    build_workspace_report_from_records(&records, filter, now_ms, otlp_configured)
 }
 
 /// Aggregates workspace analytics directly from cached/compacted [`ObservabilityIndexRecord`]s
@@ -2209,7 +2238,6 @@ pub fn build_workspace_report_from_records(
     filter: &WorkspaceObservabilityFilter,
     now_ms: f64,
     otlp_configured: bool,
-    otlp_auto_export: bool,
 ) -> WorkspaceObservabilityReport {
     let cutoff_ms = match filter.range {
         WorkspaceTimeRange::Days7 => Some(now_ms - 7.0 * 86_400_000.0),
@@ -2332,7 +2360,13 @@ pub fn build_workspace_report_from_records(
                 agg.calls += tool.calls;
                 agg.failures += tool.failures;
                 agg.total_ms += tool.total_ms;
-                agg.durations.push(u64::from(tool.p95_ms));
+                if tool.durations_ms.is_empty() {
+                    if tool.calls > 0 {
+                        agg.durations.push(u64::from(tool.p95_ms));
+                    }
+                } else {
+                    agg.durations.extend(tool.durations_ms.iter().map(|&d| u64::from(d)));
+                }
                 agg.total_wait_ms += tool.permission_wait_ms;
             }
         }
@@ -2353,7 +2387,13 @@ pub fn build_workspace_report_from_records(
             agg.calls += tool.calls;
             agg.failures += tool.failures;
             agg.total_ms += tool.total_ms;
-            agg.durations.push(u64::from(tool.p95_ms));
+            if tool.durations_ms.is_empty() {
+                if tool.calls > 0 {
+                    agg.durations.push(u64::from(tool.p95_ms));
+                }
+            } else {
+                agg.durations.extend(tool.durations_ms.iter().map(|&d| u64::from(d)));
+            }
             agg.total_wait_ms += tool.permission_wait_ms;
         }
 
@@ -2420,7 +2460,7 @@ pub fn build_workspace_report_from_records(
         }
     }
 
-    let min_sessions = filter.dead_weight_min_sessions.unwrap_or(3).min(total_tasks.max(1));
+    let min_sessions = filter.dead_weight_min_sessions.unwrap_or(3).max(1);
     let mut dead_weight: Vec<DeadWeightAsset> = dw_map
         .into_values()
         .filter(|t| t.invoked_tasks == 0 && t.attached_tasks >= min_sessions)
@@ -2524,7 +2564,6 @@ pub fn build_workspace_report_from_records(
         hotspots,
         plugins,
         otlp_configured,
-        otlp_auto_export,
     }
 }
 
@@ -3075,6 +3114,20 @@ mod tests {
         assert!(small_truncated);
         assert!(small_count < span_count);
 
+        // Single-task workspace must NOT report dead weight under the default min_sessions = 3.
+        let ws_default = build_workspace_report(
+            std::slice::from_ref(&snap),
+            &catalog,
+            &WorkspaceObservabilityFilter {
+                range: WorkspaceTimeRange::All,
+                kind: WorkspaceTaskKindFilter::All,
+                dead_weight_min_sessions: None,
+            },
+            1_020_000.0,
+            false,
+        );
+        assert!(ws_default.dead_weight.is_empty(), "single task must not collapse min_sessions to 1");
+
         // Workspace rollup identifies `linear` and `unused-skill` as dead weight when threshold is 1.
         let ws = build_workspace_report(
             std::slice::from_ref(&snap),
@@ -3085,7 +3138,6 @@ mod tests {
                 dead_weight_min_sessions: Some(1),
             },
             1_020_000.0,
-            false,
             false,
         );
         assert_eq!(ws.total_tasks, 1);
@@ -3122,9 +3174,112 @@ mod tests {
             },
             1_020_000.0,
             false,
-            false,
         );
         assert_eq!(cached_ws, ws);
+    }
+
+    #[test]
+    fn workspace_hotspot_p95_uses_call_durations_not_p95_of_p95s() {
+        let catalog = sample_catalog();
+        // Task A: 20 fast Read calls (10ms each) -> per-task p95 = 10ms.
+        let mut entries_a = vec![AgentEntry::User {
+            text: "Fast batch".into(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            sent_ms: Some(1_000.0),
+            done_ms: Some(2_000.0),
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_tokens: None,
+        }];
+        for i in 0..20 {
+            entries_a.push(AgentEntry::Tool {
+                id: format!("a_{i}"),
+                title: "Read".into(),
+                kind: "read".into(),
+                status: AgentToolStatus::Completed,
+                locations: Vec::new(),
+                images: Vec::new(),
+                output: None,
+                diffs: Vec::new(),
+                started_ms: Some(1_000.0 + f64::from(i) * 20.0),
+                ended_ms: Some(1_010.0 + f64::from(i) * 20.0),
+                command: None,
+                description: None,
+                attribution: Some(Box::new(AgentToolAttribution {
+                    raw_name: "Read".into(),
+                    category: AgentToolCategory::Builtin,
+                    confidence: AttributionConfidence::Observed,
+                    ..Default::default()
+                })),
+            });
+        }
+        // Task B: 1 slow Read call (500ms) -> per-task p95 = 500ms.
+        // Across all 21 calls (twenty 10ms + one 500ms), call-level p95 = sorted[19] = 10ms,
+        // whereas p95-of-p95s over [10, 500] would have been skewed by the single-call task.
+        let entries_b = vec![
+            AgentEntry::User {
+                text: "Single slow call".into(),
+                attachments: Vec::new(),
+                images: Vec::new(),
+                sent_ms: Some(3_000.0),
+                done_ms: Some(4_000.0),
+                steered: false,
+                recovery: None,
+                retry_attempt: None,
+                turn_tokens: None,
+            },
+            AgentEntry::Tool {
+                id: "b_0".into(),
+                title: "Read".into(),
+                kind: "read".into(),
+                status: AgentToolStatus::Completed,
+                locations: Vec::new(),
+                images: Vec::new(),
+                output: None,
+                diffs: Vec::new(),
+                started_ms: Some(3_000.0),
+                ended_ms: Some(3_500.0),
+                command: None,
+                description: None,
+                attribution: Some(Box::new(AgentToolAttribution {
+                    raw_name: "Read".into(),
+                    category: AgentToolCategory::Builtin,
+                    confidence: AttributionConfidence::Observed,
+                    ..Default::default()
+                })),
+            },
+        ];
+
+        let snap_a = TaskObservabilitySnapshot {
+            task: sample_task("ta", "claude"),
+            entries: entries_a,
+            subagents: Vec::new(),
+            ide_mcp_invocations: Vec::new(),
+        };
+        let snap_b = TaskObservabilitySnapshot {
+            task: sample_task("tb", "claude"),
+            entries: entries_b,
+            subagents: Vec::new(),
+            ide_mcp_invocations: Vec::new(),
+        };
+        let ws = build_workspace_report(
+            &[snap_a, snap_b],
+            &catalog,
+            &WorkspaceObservabilityFilter {
+                range: WorkspaceTimeRange::All,
+                kind: WorkspaceTaskKindFilter::All,
+                dead_weight_min_sessions: Some(3),
+            },
+            1_020_000.0,
+            false,
+        );
+        let read_hotspot = ws.hotspots.iter().find(|h| h.key == "builtin:Read").unwrap();
+        assert_eq!(read_hotspot.calls, 21);
+        assert_eq!(read_hotspot.p95_ms, 10, "call-level p95 across twenty 10ms calls + one 500ms call must be 10ms");
+        // Also verify dead_weight stays empty with 2 tasks when threshold is 3.
+        assert!(ws.dead_weight.is_empty());
     }
 
     #[test]

@@ -272,6 +272,8 @@ fn non_secret_otlp_headers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTr
 
 /// Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
 /// and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
+/// Always read from user/global settings (`~/.config/openidea/settings.toml`); project-scoped
+/// `.openidea/settings.toml` overrides are ignored so repositories cannot redirect trace export.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AgentObservabilitySettings {
@@ -287,19 +289,11 @@ pub struct AgentObservabilitySettings {
     #[serde(deserialize_with = "non_secret_otlp_headers")]
     #[specta(type = BTreeMap<String, String>)]
     pub otlp_headers: BTreeMap<String, String>,
-    /// Automatically push finished task turns to `otlp_endpoint` when configured.
-    pub otlp_auto_export: bool,
 }
 
 impl Default for AgentObservabilitySettings {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            dead_weight_min_sessions: 3,
-            otlp_endpoint: String::new(),
-            otlp_headers: BTreeMap::new(),
-            otlp_auto_export: false,
-        }
+        Self { enabled: true, dead_weight_min_sessions: 3, otlp_endpoint: String::new(), otlp_headers: BTreeMap::new() }
     }
 }
 

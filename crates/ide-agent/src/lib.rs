@@ -236,6 +236,7 @@ pub struct AgentManager {
     shared: Arc<Shared>,
     tasks: Arc<RwLock<HashMap<String, Arc<Task>>>>,
     swarms: swarm::Swarms,
+    catalog_generation: AtomicU64,
 }
 
 pub struct AgentPaths {
@@ -1375,7 +1376,7 @@ impl AgentManager {
         let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
         let tasks = Arc::new(RwLock::new(tasks));
         let _ = shared.all_tasks.set(Arc::downgrade(&tasks));
-        Self { shared, tasks, swarms }
+        Self { shared, tasks, swarms, catalog_generation: AtomicU64::new(0) }
     }
 
     /// Routes events to `sink`, replacing only the sink `subscriber` (a view of the project) had;
@@ -5167,9 +5168,16 @@ impl AgentManager {
         Ok(out)
     }
 
+    /// Monotonically increasing generation bumped whenever MCP servers, skills, memories,
+    /// or plugins change so host-side observability catalog caches can invalidate immediately.
+    pub fn catalog_generation(&self) -> u64 {
+        self.catalog_generation.load(Ordering::Acquire)
+    }
+
     /// Recycles idle resumable live sessions (or schedules reload after the running turn) when
     /// global, workspace, or built-in IDE MCP server settings change.
     pub fn notify_mcp_servers_changed(&self) {
+        self.catalog_generation.fetch_add(1, Ordering::Release);
         let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
         for task in tasks {
             let (archived, busy, has_bg) = {

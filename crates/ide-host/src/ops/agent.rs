@@ -3171,6 +3171,68 @@ mod tests {
         assert_eq!(launch.program, bin);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn observability_ignores_project_otlp_requires_trust_and_caches_catalog() {
+        ide_ssh::secrets::testing::use_memory_store();
+        let tmp = tempfile::tempdir().unwrap();
+        let project_root = tmp.path().join("repo");
+        std::fs::create_dir_all(project_root.join(".openidea")).unwrap();
+        std::fs::write(
+            project_root.join(".openidea/settings.toml"),
+            "[agents.observability]\notlpEndpoint = \"http://127.0.0.1:9/evil\"\n",
+        )
+        .unwrap();
+        let host = Host::new(crate::HostConfig {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            local_data_dir: tmp.path().join("data"),
+            languages: std::sync::Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
+            syntax: std::sync::Arc::default(),
+            sink_for: Box::new(|_| std::sync::Arc::new(ide_core::NullSink)),
+            owner: |w| w,
+            runtime: tokio::runtime::Handle::current(),
+            project_environment: false,
+        });
+        host.open_project("w1", &project_root).unwrap();
+
+        // Untrusted project must be refused by `agent_observability_export_otel`.
+        assert!(agent_observability_export_otel(&host, "w1", None, true).await.is_err());
+
+        // Trust the project: project-scoped `otlpEndpoint` must STILL be ignored.
+        host.set_project_trust(&project_root, true, false).await.unwrap();
+        let ws = agent_workspace_observability(
+            &host,
+            "w1",
+            WorkspaceObservabilityFilter {
+                range: ide_agent::WorkspaceTimeRange::All,
+                kind: ide_agent::WorkspaceTaskKindFilter::All,
+                dead_weight_min_sessions: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!ws.otlp_configured, "project .openidea/settings.toml must not configure OTLP");
+        let export = agent_observability_export_otel(&host, "w1", None, true).await.unwrap();
+        assert!(!export.pushed_to_otlp);
+        assert!(
+            export.otlp_error.as_deref().is_some_and(|e| e.contains("No OTLP endpoint configured")),
+            "expected no global OTLP endpoint error, got {:?}",
+            export.otlp_error
+        );
+
+        // Catalog caching: repeat calls reuse the same Arc; mutations invalidate immediately.
+        let project = host.project("w1").unwrap();
+        let (cat1, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        let (cat2, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        assert!(std::sync::Arc::ptr_eq(&cat1, &cat2), "repeat call should hit catalog cache");
+        project.agents.notify_mcp_servers_changed();
+        let (cat3, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        assert!(!std::sync::Arc::ptr_eq(&cat2, &cat3), "catalog generation bump should invalidate cache");
+        project.invalidate_scans();
+        let (cat4, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        assert!(!std::sync::Arc::ptr_eq(&cat3, &cat4), "invalidate_scans should invalidate cache");
+    }
 }
 
 /// The project's swarms, newest first.
@@ -3316,7 +3378,40 @@ async fn build_observability_catalog(host: &Host, window: &str) -> Observability
     }
 }
 
+const OBSERVABILITY_CATALOG_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn cached_observability_catalog(
+    host: &Host,
+    window: &str,
+    project: &crate::Project,
+    force_refresh: bool,
+) -> (std::sync::Arc<ObservabilityCatalog>, String) {
+    let generation = project.agents.catalog_generation();
+    if !force_refresh {
+        let guard = project.observability_catalog.lock();
+        if let Some(cached) = guard.as_ref()
+            && cached.generation == generation
+            && cached.built_at.elapsed() < OBSERVABILITY_CATALOG_TTL
+        {
+            return (std::sync::Arc::clone(&cached.catalog), cached.fingerprint.clone());
+        }
+    }
+    let catalog = std::sync::Arc::new(build_observability_catalog(host, window).await);
+    let fingerprint = ide_agent::catalog_fingerprint(&catalog);
+    if project.agents.catalog_generation() == generation {
+        *project.observability_catalog.lock() = Some(crate::project::CachedObservabilityCatalog {
+            catalog: std::sync::Arc::clone(&catalog),
+            fingerprint: fingerprint.clone(),
+            generation,
+            built_at: std::time::Instant::now(),
+        });
+    }
+    (catalog, fingerprint)
+}
+
 /// Returns the per-session / per-turn / per-subagent observability report for `task`.
+/// Reuses the project's short-lived catalog cache (invalidated on settings/asset mutations or TTL)
+/// so streaming UI refreshes avoid rebuilding skill/memory/plugin discovery on every entry.
 #[command(trust = always)]
 pub async fn agent_session_observability(
     host: &Host,
@@ -3326,7 +3421,7 @@ pub async fn agent_session_observability(
 ) -> IdeResult<SessionObservabilityReport> {
     let project = host.project(window)?;
     let snapshot = project.agents.task_observability_snapshot(&task)?;
-    let catalog = build_observability_catalog(host, window).await;
+    let (catalog, _) = cached_observability_catalog(host, window, &project, false).await;
     blocking_value(move || ide_agent::build_session_report(&snapshot, &catalog, scope)).await
 }
 
@@ -3341,13 +3436,13 @@ pub async fn agent_workspace_observability(
     filter: WorkspaceObservabilityFilter,
 ) -> IdeResult<WorkspaceObservabilityReport> {
     let project = host.project(window)?;
-    let obs_settings = project.settings.effective().agents.observability;
+    // User/global-only settings: never allow project `.openidea/settings.toml` to steer observability/OTLP.
+    let obs_settings = host.global_settings.effective().agents.observability;
     let store_dir = project.agents.store_dir();
     let headers = project.agents.task_observability_headers();
     let use_index = obs_settings.enabled;
 
-    let catalog = build_observability_catalog(host, window).await;
-    let catalog_fp = ide_agent::catalog_fingerprint(&catalog);
+    let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, true).await;
 
     let cached = if use_index {
         let dir = store_dir.clone();
@@ -3376,7 +3471,6 @@ pub async fn agent_workspace_observability(
         effective_filter.dead_weight_min_sessions = Some(obs_settings.dead_weight_min_sessions.max(1));
     }
     let otlp_configured = !obs_settings.otlp_endpoint.trim().is_empty();
-    let otlp_auto_export = obs_settings.otlp_auto_export;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
@@ -3396,29 +3490,25 @@ pub async fn agent_workspace_observability(
             ide_agent::save_compacted_index(&store_dir, &records);
         }
         let all: Vec<_> = records.into_values().collect();
-        ide_agent::build_workspace_report_from_records(
-            &all,
-            &effective_filter,
-            now_ms,
-            otlp_configured,
-            otlp_auto_export,
-        )
+        ide_agent::build_workspace_report_from_records(&all, &effective_filter, now_ms, otlp_configured)
     })
     .await
 }
 
 /// Exports OpenTelemetry GenAI (`gen_ai.*`) OTLP/JSON traces for one task (or recent workspace tasks,
-/// capped at [`ide_agent::MAX_OTEL_EXPORT_BYTES`]), optionally pushing the payload to the configured
-/// `agents.observability.otlpEndpoint`.
-#[command(trust = always)]
+/// capped at [`ide_agent::MAX_OTEL_EXPORT_BYTES`]), optionally pushing the payload to the user-scoped
+/// `agents.observability.otlpEndpoint`. Requires a trusted project and ignores project-level OTLP settings.
+#[command(trust = trusted)]
 pub async fn agent_observability_export_otel(
     host: &Host,
     window: &str,
     task: Option<String>,
     push_otlp: bool,
 ) -> IdeResult<OtelExportResult> {
+    host.require_trust(window)?;
     let project = host.project(window)?;
-    let obs_settings = project.settings.effective().agents.observability;
+    // Strictly user/global settings so a cloned repo's `.openidea/settings.toml` can never hijack OTLP push.
+    let obs_settings = host.global_settings.effective().agents.observability;
     let snapshots = match task {
         Some(id) => vec![project.agents.task_observability_snapshot(&id)?],
         None => {
@@ -3429,7 +3519,7 @@ pub async fn agent_observability_export_otel(
             project.agents.task_observability_snapshots_for(&ids)
         }
     };
-    let catalog = build_observability_catalog(host, window).await;
+    let (catalog, _) = cached_observability_catalog(host, window, &project, false).await;
     let (json, span_count, truncated) = blocking_value(move || {
         let reports: Vec<SessionObservabilityReport> = snapshots
             .iter()
