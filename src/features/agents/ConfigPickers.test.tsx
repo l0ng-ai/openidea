@@ -27,6 +27,17 @@ const config = (values: AgentConfigOption["values"], category = "model"): AgentC
 const value = (id: string, name = id, description: string | null = null) => ({ value: id, name, description });
 
 describe("configPickerOptions", () => {
+  it("localizes OpenIDEA approvals while preserving agent-supplied labels and details", () => {
+    const approval = config(
+      [value("bypass", "Bypass approvals", "Automatically approve tool requests in this conversation")],
+      "approval",
+    );
+    const owned = configPickerOptions({ ...approval, id: "openidea.approval" });
+    const reported = configPickerOptions({ ...approval, id: "vendor-approval" });
+    expect(owned[0]).toMatchObject({ verbatim: false, verbatimDetail: false });
+    expect(reported[0]).toMatchObject({ verbatim: true, verbatimDetail: true });
+  });
+
   it("groups nested paths by their first provider and preserves the full value and description", () => {
     expect(configPickerOptions(config([value("9router/cmc/Beam", "Beam display", "Fast")]))).toEqual([
       { value: "9router", label: "9router", verbatim: true, section: true },

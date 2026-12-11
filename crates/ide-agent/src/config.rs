@@ -622,8 +622,23 @@ pub(crate) fn merge_update(config: &mut Vec<AgentConfigOption>, options: &Value)
     config.extend(fresh);
     config.extend(legacy);
     config.retain(|o| !o.values.is_empty());
-    if agent_can_bypass(config) {
-        config.retain(|o| o.id != CLIENT_APPROVAL);
+}
+
+pub(crate) fn merge_session_update(
+    spec: &crate::provider::ProviderSpec,
+    config: &mut Vec<AgentConfigOption>,
+    options: &Value,
+    wanted: &[crate::AgentConfigChoice],
+) {
+    let had_client_option = config.iter().any(|o| is_client_approval(&o.id));
+    merge_update(config, options);
+    add_client_options(spec, config);
+    if !had_client_option
+        && let Some(option) = config.iter_mut().find(|o| is_client_approval(&o.id))
+        && let Some(value) = wanted.iter().find(|choice| choice.id == option.id)
+        && option.values.iter().any(|allowed| allowed.value == value.value)
+    {
+        option.current = Some(value.value.clone());
     }
 }
 

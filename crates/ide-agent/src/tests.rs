@@ -10497,3 +10497,40 @@ async fn deleting_a_working_members_task_takes_it_off_the_swarm() {
     .await
     .expect("the coordinator is woken once everyone is idle");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_client_approval_returns_when_model_stops_offering_native_bypass() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    agent.model_options.lock().insert(
+        "big".into(),
+        vec![json!({
+            "id": "mode", "category": "mode", "type": "select", "currentValue": "ask",
+            "options": [{"value": "ask", "name": "Ask"}, {"value": "yolo", "name": "YOLO"}]
+        })],
+    );
+    agent.model_options.lock().insert("small".into(), vec![]);
+    let mgr = manager(tmp.path(), agent);
+    mgr.set_new_task_approvals_hook(Arc::new(|| ide_core::settings::NewTaskApprovals::Ask));
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let before = mgr.task_snapshot(&task.id).unwrap();
+    assert!(!before.config.iter().any(|option| option.id == config::CLIENT_APPROVAL));
+    mgr.set_config(&task.id, "model", "small".into()).await.unwrap();
+    let after = mgr.task_snapshot(&task.id).unwrap();
+    assert_eq!(after.model.as_deref(), Some("small"));
+    assert_eq!(
+        after
+            .config
+            .iter()
+            .find(|option| option.id == config::CLIENT_APPROVAL)
+            .and_then(|option| option.current.as_deref()),
+        Some("ask"),
+        "{:?}",
+        after.config,
+    );
+    mgr.shutdown();
+}

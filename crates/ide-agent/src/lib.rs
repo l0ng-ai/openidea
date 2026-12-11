@@ -3006,7 +3006,7 @@ impl AgentManager {
                 return Ok(());
             }
             if let Some(options) = reply.get("configOptions") {
-                config::merge_update(&mut task.state.lock().task.config, options);
+                task.merge_session_config(&mut task.state.lock(), options, Some(live.driver));
                 model_options = true;
                 fresh_reported = true;
             } else if target.category.as_deref() == Some("model") {
@@ -6074,7 +6074,7 @@ impl Task {
                     Ok(reply) => {
                         let mut s = self.state.lock();
                         if let Some(options) = reply.get("configOptions") {
-                            config::merge_update(&mut s.task.config, options);
+                            self.merge_session_config(&mut s, options, Some(live.driver));
                         } else {
                             if target_opt.category.as_deref() == Some("model")
                                 && target_opt.current.as_deref() != Some(choice.value.as_str())
@@ -6140,7 +6140,7 @@ impl Task {
                     ))
                 })?;
                 if let Some(options) = reply.get("configOptions") {
-                    config::merge_update(&mut self.state.lock().task.config, options);
+                    self.merge_session_config(&mut self.state.lock(), options, Some(live.driver));
                 } else if let Some(o) = self.state.lock().task.config.iter_mut().find(|o| o.id == opt_id) {
                     o.current = Some(val);
                 }
@@ -6667,7 +6667,7 @@ impl Task {
                         return Err(IdeError::invalid("the task is archived"));
                     }
                     if let Some(options) = reply.get("configOptions") {
-                        config::merge_update(&mut s.task.config, options);
+                        self.merge_session_config(&mut s, options, live.as_ref().map(|live| live.driver));
                     } else if s.task.model.as_deref() != Some(value.as_str()) {
                         s.task.config.retain(|o| !config::is_per_model_option(o));
                     }
@@ -7809,7 +7809,7 @@ impl Task {
                         )));
                     }
                     if let Some(fresh) = report.get("configOptions") {
-                        config::merge_update(&mut options, fresh);
+                        config::merge_session_update(&spec, &mut options, fresh, &[]);
                         if explicit
                             && !options.iter().any(|option| {
                                 option.id == choice.id && option.current.as_deref() == Some(choice.value.as_str())
@@ -7880,7 +7880,7 @@ impl Task {
                     && let Some(update) = opening.as_mut().and_then(|o| o.options.take())
                     && let Some(fresh) = update.get("configOptions")
                 {
-                    config::merge_update(&mut options, fresh);
+                    config::merge_session_update(&spec, &mut options, fresh, &[]);
                 }
                 *opening = None;
             }
@@ -7971,7 +7971,7 @@ impl Task {
                             return;
                         }
                         if let Some(fresh) = reply.get("configOptions") {
-                            config::merge_update(&mut s.task.config, fresh);
+                            task.merge_session_config(&mut s, fresh, Some(live.driver));
                         } else if option.category.as_deref() == Some("model") {
                             s.task.config.retain(|o| !config::is_per_model_option(o));
                         }
@@ -8028,6 +8028,21 @@ impl Task {
             }
             RpcError::Timeout => "The agent timed out. Try again in a moment.".into(),
             e => e.to_string(),
+        }
+    }
+
+    fn merge_session_config(&self, state: &mut TaskState, options: &Value, driver: Option<provider::Driver>) {
+        if let Some(mut spec) = self.shared.spec(&state.task.provider) {
+            if let Some(driver) = driver {
+                spec.driver = driver;
+            }
+            let interactive = state.active_scheduled_turn.is_none()
+                && state.task.automation.is_none()
+                && !state.task.batch.as_deref().is_some_and(|batch| batch.role == AgentBatchRole::Judge);
+            let wanted = if interactive { state.wanted.as_slice() } else { &[] };
+            config::merge_session_update(&spec, &mut state.task.config, options, wanted);
+        } else {
+            config::merge_update(&mut state.task.config, options);
         }
     }
 
@@ -8125,12 +8140,13 @@ impl Task {
         // Session state (also while `session/load` replays history).
         let provider = self.state.lock().task.provider.clone();
         let base = self.shared.base_id(&provider);
+        let driver = self.live.lock().as_ref().map(|live| live.driver);
         let task_changed = {
             let mut s = self.state.lock();
             match kind {
                 "config_option_update" => {
                     if let Some(options) = update.get("configOptions") {
-                        config::merge_update(&mut s.task.config, options);
+                        self.merge_session_config(&mut s, options, driver);
                         s.task.model = model_of(&s.task.config).or(s.task.model.take());
                     }
                     true
