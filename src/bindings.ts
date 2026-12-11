@@ -15529,6 +15529,7 @@ export type OtelExportResult_Deserialize = {
 	spanCount: number,
 	truncated?: boolean,
 	pushedToOtlp: boolean,
+	otlpRejectedSpans?: number,
 	otlpStatus?: number | null,
 	otlpError?: string | null,
 };
@@ -15538,6 +15539,7 @@ export type OtelExportResult_Serialize = {
 	spanCount: number,
 	truncated: boolean,
 	pushedToOtlp: boolean,
+	otlpRejectedSpans: number,
 	otlpStatus?: number | null,
 	otlpError?: string | null,
 };

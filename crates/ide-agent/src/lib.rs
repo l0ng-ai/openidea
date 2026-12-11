@@ -752,6 +752,10 @@ struct TaskFile {
     /// Authoritative built-in `ide-mcp` invocations recorded server-side for this task.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ide_mcp_invocations: Vec<McpInvocationRecord>,
+    /// Instruction memory entry IDs discovered when the task first launched a session, so files
+    /// created after a historical task finished are never falsely labeled `LoadedOnly`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    startup_memory_ids: Option<Vec<String>>,
 }
 
 /// A task file with its history left unread: what is decoded for every task at startup.
@@ -1012,6 +1016,8 @@ struct TaskState {
     pending_judge: Option<NewAgentBatchTarget>,
     /// See `TaskFile::ide_mcp_invocations`.
     ide_mcp_invocations: Vec<McpInvocationRecord>,
+    /// See `TaskFile::startup_memory_ids`.
+    startup_memory_ids: Option<Vec<String>>,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
     /// `busy` is an autonomous turn the agent started itself (a background task woke it),
@@ -2058,6 +2064,7 @@ impl AgentManager {
             applied_files: BTreeMap::new(),
             pending_judge: None,
             ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -2167,6 +2174,7 @@ impl AgentManager {
             applied_files: BTreeMap::new(),
             pending_judge: None,
             ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -2426,6 +2434,7 @@ impl AgentManager {
             applied_files: BTreeMap::new(),
             pending_judge: None,
             ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
         };
         let handle = Task::restore(file, self.shared.clone());
         {
@@ -2724,6 +2733,7 @@ impl AgentManager {
                 applied_files: BTreeMap::new(),
                 pending_judge: pending_judge.clone(),
                 ide_mcp_invocations: Vec::new(),
+                startup_memory_ids: None,
             };
             let handle = Task::restore(file, self.shared.clone());
             {
@@ -3258,6 +3268,7 @@ impl AgentManager {
                 applied_files: BTreeMap::new(),
                 pending_judge: None,
                 ide_mcp_invocations: Vec::new(),
+                startup_memory_ids: None,
             }
         };
         // Copying may have started the source's agent: it stops again once idle.
@@ -3318,10 +3329,12 @@ impl AgentManager {
                 s.discovering_model = None;
                 let dirty = if turns == 0 {
                     s.history.conversation = Conversation::default();
+                    s.ide_mcp_invocations.clear();
                     s.task.previous_agents.clear();
                     Vec::new()
                 } else {
                     s.history.conversation.truncate(cut);
+                    s.ide_mcp_invocations.retain(|r| r.turn_index > 0 && r.turn_index <= turns);
                     let current = s.task.provider.clone();
                     handoff::retain_history(&mut s.task.previous_agents, &current, cut);
                     s.history.conversation.archive_session()
@@ -3364,6 +3377,7 @@ impl AgentManager {
                 _ => None,
             };
             s.history.conversation.truncate(cut);
+            s.ide_mcp_invocations.retain(|r| r.turn_index > 0 && r.turn_index <= turns);
             s.task.prompt_suggestions.clear();
             s.task.updated_ms = now_ms();
             Self::finish_rewind(&mut s, turns as usize, restamped);
@@ -3584,6 +3598,7 @@ impl AgentManager {
                 let (prompt, recovery, truncated) = if unsent_initial {
                     let popped = s.history.conversation.main.entries.pop();
                     s.history.conversation.truncate(0);
+                    s.ide_mcp_invocations.clear();
                     Self::finish_rewind(&mut s, 0, Vec::new());
                     match popped {
                         Some(AgentEntry::User { text, images, .. }) => {
@@ -4218,11 +4233,18 @@ impl AgentManager {
         true
     }
 
-    /// Lightweight `(task_id, updated_ms)` headers for every task in this project, used by
-    /// workspace observability to skip cloning full histories for cached tasks.
-    pub fn task_observability_headers(&self) -> Vec<(String, f64)> {
+    /// Lightweight `(task_id, updated_ms, overrides_fingerprint)` headers for every task in this
+    /// project, used by workspace observability to skip cloning full histories for unchanged tasks
+    /// while invalidating cached rows immediately whenever per-task MCP/skill overrides change.
+    pub fn task_observability_headers(&self) -> Vec<(String, f64, String)> {
         let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-        tasks.into_iter().map(|t| (t.id.clone(), t.state.lock().task.updated_ms)).collect()
+        tasks
+            .into_iter()
+            .map(|t| {
+                let s = t.state.lock();
+                (t.id.clone(), s.task.updated_ms, observability::task_overrides_fingerprint(&s.task))
+            })
+            .collect()
     }
 
     /// Builds a complete observability snapshot of task `id` (loading lazy history if needed).
@@ -5495,6 +5517,7 @@ impl Task {
                 applied_files,
                 pending_judge: file.pending_judge,
                 ide_mcp_invocations: file.ide_mcp_invocations,
+                startup_memory_ids: file.startup_memory_ids,
                 busy: false,
                 autonomous: false,
                 pending_prompt: None,
@@ -5947,6 +5970,7 @@ impl Task {
                 applied_files: s.applied_files.clone(),
                 pending_judge: s.pending_judge.clone(),
                 ide_mcp_invocations: s.ide_mcp_invocations.clone(),
+                startup_memory_ids: s.startup_memory_ids.clone(),
             }
         };
         let bytes = serde_json::to_vec(&copy);
@@ -6091,6 +6115,7 @@ impl Task {
             let mut s = self.state.lock();
             let entries = s.history.conversation.main.entries.clone();
             s.history.conversation.truncate(0);
+            s.ide_mcp_invocations.clear();
             entries
         };
         self.streamed.lock().clear();
@@ -7461,23 +7486,44 @@ impl Task {
                 return Err(err.message);
             }
         };
-        let mut slot = self.live.lock();
-        if self.shared.shut_down_since(epoch) || live.peer.is_closed() {
-            drop(slot);
-            *self.connecting_peer.lock() = None;
-            live.peer.kill();
-            return Err("The agent manager shut down.".into());
+        {
+            let mut slot = self.live.lock();
+            if self.shared.shut_down_since(epoch) || live.peer.is_closed() {
+                drop(slot);
+                *self.connecting_peer.lock() = None;
+                live.peer.kill();
+                return Err("The agent manager shut down.".into());
+            }
+            // Turned off while the agent started.
+            if !agents_enabled(&self.shared) {
+                drop(slot);
+                *self.connecting_peer.lock() = None;
+                live.peer.kill();
+                return Err(AGENTS_DISABLED.into());
+            }
+            *slot = Some(live.clone());
         }
-        // Turned off while the agent started.
-        if !agents_enabled(&self.shared) {
-            drop(slot);
-            *self.connecting_peer.lock() = None;
-            live.peer.kill();
-            return Err(AGENTS_DISABLED.into());
-        }
-        *slot = Some(live.clone());
-        drop(slot);
         *self.connecting_peer.lock() = None;
+        // Record which instruction memory files existed at first session start so files added
+        // after a task finishes are not retrospectively reported as LoadedOnly.
+        let needs_startup_memories = self.state.lock().startup_memory_ids.is_none();
+        if needs_startup_memories {
+            let roots = vec![self.shared.paths.project_root.clone()];
+            let home = self.shared.paths.home_dir.clone();
+            let ids: Vec<String> = tokio::task::spawn_blocking(move || {
+                memory::discover_memories(&roots, home.as_deref())
+                    .into_iter()
+                    .filter(|m| m.kind == AgentMemoryKind::Instruction)
+                    .map(|m| m.id)
+                    .collect()
+            })
+            .await
+            .unwrap_or_default();
+            let mut s = self.state.lock();
+            if s.startup_memory_ids.is_none() {
+                s.startup_memory_ids = Some(ids);
+            }
+        }
         Ok(live)
     }
 
@@ -9984,6 +10030,7 @@ async fn start_judge_task(
         applied_files: BTreeMap::new(),
         pending_judge: None,
         ide_mcp_invocations: Vec::new(),
+        startup_memory_ids: None,
     };
     let handle = Task::restore(file, shared.clone());
     {
@@ -10308,6 +10355,7 @@ fn snapshot_of_task(task: &Arc<Task>) -> TaskObservabilitySnapshot {
         entries: s.history.conversation.main.entries.clone(),
         subagents,
         ide_mcp_invocations: s.ide_mcp_invocations.clone(),
+        startup_memory_ids: s.startup_memory_ids.clone(),
     }
 }
 

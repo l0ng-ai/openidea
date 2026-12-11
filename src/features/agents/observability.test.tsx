@@ -355,7 +355,9 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
     const backend: ObservabilityBackend = {
       sessionReport: vi.fn(),
       workspaceReport: vi.fn().mockResolvedValue(wsReport),
-      exportOtel: vi.fn().mockResolvedValue({ json: "{}", spanCount: 12, truncated: false, pushedToOtlp: false }),
+      exportOtel: vi
+        .fn()
+        .mockResolvedValue({ json: "{}", spanCount: 12, truncated: false, pushedToOtlp: false, otlpRejectedSpans: 0 }),
     };
 
     render(<WorkspaceObservabilityEditor backend={backend} />);
