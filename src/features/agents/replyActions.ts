@@ -3,7 +3,7 @@ import type { Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { confirm } from "@/workbench/messages";
 import { notifications } from "@/workbench/contributions";
-import { replyOperations, replyTurns, turnNumbers } from "./model";
+import { fileCheckpointExpired, replyOperations, replyTurns, turnNumbers } from "./model";
 import { toggleReadAloud } from "./readAloud";
 import { forkTask, quoteInComposer, rerunFrom, rollBackTo, useAgents } from "./store";
 
@@ -99,6 +99,7 @@ export const replyActions: Action[] = [
       const task = useAgents.getState().tasks.get(target.task);
       const entries = useAgents.getState().entries.get(target.task);
       if (!task || !entries || task.status === "archived" || !task.capabilities?.rollback) return;
+      if (fileCheckpointExpired(task, target.turn)) return;
       const turns = turnNumbers(entries);
       const index = [...turns].find(([, turn]) => turn === target.turn)?.[0];
       const prompt = index === undefined ? undefined : entries[index];

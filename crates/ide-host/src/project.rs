@@ -351,6 +351,7 @@ impl Host {
             &root,
             &settings.effective().languages.java.maven.linked_projects,
         ));
+        lsp.set_java_workspace_projects(workspace_projects(&root));
         lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
         let settings = Arc::new(settings);
         {
@@ -2518,6 +2519,7 @@ impl Project {
             &self.root,
             &self.settings.effective().languages.java.maven.linked_projects,
         ));
+        self.lsp.set_java_workspace_projects(workspace_projects(&self.root));
         let settings = self.settings.effective();
         self.index.set_scope(
             index_roots(&self.root, roots.clone(), &settings, &self.member_excludes.read()),
@@ -2733,6 +2735,15 @@ fn content_roots(
         return roots;
     }
     extra_content_roots(settings, root, build_cache, trusted)
+}
+
+/// The projects of the workspace window at `root`, whether it is a container or the opened
+/// project with others attached; none for a single project.
+fn workspace_projects(root: &Path) -> Vec<PathBuf> {
+    match ide_workspace::workspace::Workspace::load(root) {
+        Ok(Some(workspace)) if workspace.projects.len() >= 2 => workspace.projects,
+        _ => Vec::new(),
+    }
 }
 
 /// The content roots plus the projects attached inside this one. The index covers those
@@ -3225,20 +3236,30 @@ fn agent_worktree_globs() -> impl Iterator<Item = String> {
     AGENT_WORKTREE_DIRS.iter().map(|dir| format!("/{dir}"))
 }
 
-/// Tells the language servers of `batch`, generated sources in excluded build output included
-/// (`target/generated-sources/…`): a server that watches `**/*.java` picks up what a code
-/// generator wrote without a restart.
+/// Tells the language servers of `batch`, generated sources in excluded build output and
+/// git-ignored files included (`target/generated-sources/…`, `.svelte-kit/**`): a server
+/// that watches those globs picks up what a generator wrote without a restart.
 fn watched_files_changed(lsp: &ide_lsp::LspManager, batch: &ide_vfs::FsBatch) {
+    lsp.java_build_files_changed(batch.created.iter().chain(&batch.removed));
     let generated = &batch.generated;
+    let ignored = &batch.ignored_changes;
+    let ignored = [&ignored.created[..], &ignored.modified, &ignored.removed];
     if generated.is_empty() {
-        lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
+        lsp.watched_files_changed_with_ignored(
+            &batch.created,
+            &batch.modified,
+            &batch.removed,
+            &batch.excluded_dirs,
+            ignored,
+        );
         return;
     }
-    lsp.watched_files_changed(
+    lsp.watched_files_changed_with_ignored(
         &[&batch.created[..], &generated.created].concat(),
         &[&batch.modified[..], &generated.modified].concat(),
         &[&batch.removed[..], &generated.removed].concat(),
         &batch.excluded_dirs,
+        ignored,
     );
 }
 
@@ -3844,6 +3865,24 @@ fn vcs_path_changed(path: &Path) -> bool {
 #[cfg(test)]
 mod gradle_roots_tests {
     use super::*;
+
+    #[test]
+    fn workspace_projects_of_a_container_and_an_attached_workspace() {
+        // #8224: both shapes of a workspace window hand their projects to the Java language server.
+        use ide_workspace::workspace::Workspace;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (app, lib, ws) = (base.join("app"), base.join("lib"), base.join("ws"));
+        for dir in [&app, &lib, &ws] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(app.join("pom.xml"), "<project/>").unwrap();
+        assert_eq!(workspace_projects(&app), Vec::<PathBuf>::new());
+        Workspace::save(&ws, "ws", vec![app.clone(), lib.clone()], true).unwrap();
+        assert_eq!(workspace_projects(&ws), [app.clone(), lib.clone()]);
+        Workspace::attach(&app, "app", vec![app.clone(), lib.clone()]).unwrap();
+        assert_eq!(workspace_projects(&app), [app.clone(), lib.clone()]);
+    }
     use ide_workspace::RootKind;
 
     #[test]

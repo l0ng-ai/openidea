@@ -3642,13 +3642,24 @@ fn status_paths_reads_only_the_named_paths() {
     // The dirty-scope refresh: a watcher batch names a few paths, and git's pathspec
     // filtering keeps the answer proportional to the batch instead of the whole tree.
     let fx = Fixture::new();
+    fx.git(&["config", "core.checkStat", "minimal"]);
+    fx.git(&["config", "core.trustctime", "false"]);
+    let same_tick = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let set_mtime =
+        |path| std::fs::File::options().write(true).open(fx.path(path)).unwrap().set_modified(same_tick).unwrap();
     fx.write("a.txt", "a\n");
     fx.write("b.txt", "a\n");
     fx.write("dir/c.txt", "a\n");
+    for path in ["a.txt", "b.txt", "dir/c.txt"] {
+        set_mtime(path);
+    }
     fx.commit_all("base");
-    fx.write("a.txt", "b\n");
-    fx.write("b.txt", "b\n");
-    fx.write("dir/c.txt", "b\n");
+    // Same-size edits on the index's clock tick still need content checks on later batches.
+    for path in ["a.txt", "b.txt", "dir/c.txt"] {
+        fx.write(path, "b\n");
+        set_mtime(path);
+    }
+    set_mtime(".git/index");
     fx.write("new.txt", "n\n");
     let repo = fx.repo();
     repo.set_ignored_names(ide_core::settings::Settings::default().ignored_names());
@@ -3666,6 +3677,7 @@ fn status_paths_reads_only_the_named_paths() {
     // needs `/` whatever the platform's separator is.
     let nested = repo.status_paths(&[fx.path("dir").join("c.txt")]).unwrap();
     assert_eq!(nested.iter().map(|s| s.rel_path.as_str()).collect::<Vec<_>>(), ["dir/c.txt"]);
+    assert_eq!(std::fs::metadata(fx.path(".git/index")).unwrap().modified().unwrap(), same_tick);
 
     // The repository root itself names everything, not a path called "".
     assert_eq!(repo.status_paths(&[fx.path("")]).unwrap().len(), 4);

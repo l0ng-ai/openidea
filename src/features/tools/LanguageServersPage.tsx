@@ -20,6 +20,9 @@ import {
   Radio,
   SearchField,
   Spinner,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
   T,
 } from "@/ui";
 import { sampleFileName } from "@/platform/fileTypes";
@@ -744,92 +747,97 @@ export function LanguageServersPage() {
           {error}
         </div>
       )}
-      <div className={styles.body}>
-        <div className={styles.side}>
-          <div className={styles.toolbar}>
-            <IconButton icon="plus" size="small" title="Add Language Server…" onClick={() => setAdding(true)} />
-            <IconButton
-              icon="minus"
-              size="small"
-              title="Remove Language Server"
-              disabled={!removable}
-              onClick={() => tool && form.set(serverKey(tool.name), null)}
-            />
-            <span className={styles.toolbarSep} aria-hidden />
-            {loading || checkingUpdates ? (
-              <Spinner size={14} label="Checking tools" />
-            ) : (
+      <SplitGroup className={styles.body}>
+        <SplitPanel id="languages" defaultSize="220px" minSize="168px" groupResizeBehavior="preserve-pixel-size">
+          <div className={styles.side}>
+            <div className={styles.toolbar}>
+              <IconButton icon="plus" size="small" title="Add Language Server…" onClick={() => setAdding(true)} />
               <IconButton
-                icon="refresh"
+                icon="minus"
                 size="small"
-                title="Re-check installed tools"
-                onClick={() => {
-                  void refreshTools();
-                  void checkToolUpdates();
-                }}
+                title="Remove Language Server"
+                disabled={!removable}
+                onClick={() => tool && form.set(serverKey(tool.name), null)}
               />
-            )}
-            <IconButton
-              icon="filter"
-              size="small"
-              title="Show Only Languages Missing Tools"
-              pressed={needsSetup}
-              onClick={() => setNeedsSetup(!needsSetup)}
+              <span className={styles.toolbarSep} aria-hidden />
+              {loading || checkingUpdates ? (
+                <Spinner size={14} label="Checking tools" />
+              ) : (
+                <IconButton
+                  icon="refresh"
+                  size="small"
+                  title="Re-check installed tools"
+                  onClick={() => {
+                    void refreshTools();
+                    void checkToolUpdates();
+                  }}
+                />
+              )}
+              <IconButton
+                icon="filter"
+                size="small"
+                title="Show Only Languages Missing Tools"
+                pressed={needsSetup}
+                onClick={() => setNeedsSetup(!needsSetup)}
+              />
+            </div>
+            <SearchField
+              className={styles.search}
+              value={query}
+              onChange={setQuery}
+              placeholder="Language or tool"
+              aria-label="Filter languages"
             />
+            <ul ref={list} className={styles.list} aria-label={tx("Languages")} onKeyDown={onListKey}>
+              {shown.map((l) => (
+                <li key={l.name} className={clsx(styles.row, l === selected && styles.rowSelected)}>
+                  <button
+                    type="button"
+                    className={styles.rowMain}
+                    aria-current={l === selected || undefined}
+                    data-language={l.name}
+                    onClick={() => selectLanguage(l.name)}
+                  >
+                    <LanguageIcon name={l.name} known={known} />
+                    <span className={styles.rowName}>{l.name === OTHER ? tx(OTHER) : l.name}</span>
+                    {l.missing.length > 0 && (
+                      <span className={styles.rowHint}>
+                        {l.state === "none" ? tx("Not set up") : tx`${l.missing.length} missing`}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+              {loaded && shown.length === 0 && (
+                <li className={styles.listEmpty}>
+                  <T>No languages match.</T>
+                </li>
+              )}
+              {!loaded && !error && (
+                <li className={styles.listEmpty}>
+                  <T>Checking installed tools…</T>
+                </li>
+              )}
+            </ul>
           </div>
-          <SearchField
-            className={styles.search}
-            value={query}
-            onChange={setQuery}
-            placeholder="Language or tool"
-            aria-label="Filter languages"
-          />
-          <ul ref={list} className={styles.list} aria-label={tx("Languages")} onKeyDown={onListKey}>
-            {shown.map((l) => (
-              <li key={l.name} className={clsx(styles.row, l === selected && styles.rowSelected)}>
-                <button
-                  type="button"
-                  className={styles.rowMain}
-                  aria-current={l === selected || undefined}
-                  data-language={l.name}
-                  onClick={() => selectLanguage(l.name)}
-                >
-                  <LanguageIcon name={l.name} known={known} />
-                  <span className={styles.rowName}>{l.name === OTHER ? tx(OTHER) : l.name}</span>
-                  {l.missing.length > 0 && (
-                    <span className={styles.rowHint}>
-                      {l.state === "none" ? tx("Not set up") : tx`${l.missing.length} missing`}
-                    </span>
-                  )}
-                </button>
-              </li>
-            ))}
-            {loaded && shown.length === 0 && (
-              <li className={styles.listEmpty}>
-                <T>No languages match.</T>
-              </li>
-            )}
-            {!loaded && !error && (
-              <li className={styles.listEmpty}>
-                <T>Checking installed tools…</T>
-              </li>
-            )}
-          </ul>
-        </div>
-        {selected ? (
-          <LanguageDetails
-            key={selected.name}
-            language={selected}
-            selectedTool={selectedTool}
-            pending={pending}
-            servers={servers}
-            known={known}
-            onSelectTool={setSelectedTool}
-          />
-        ) : (
-          <EmptyState className={styles.detailsEmpty} title={loaded ? "No language selected" : "Loading…"} />
-        )}
-      </div>
+        </SplitPanel>
+        <SplitHandle aria-label={tx("Resize language server panes")} />
+        <SplitPanel id="details" minSize="240px">
+          {selected ? (
+            <LanguageDetails
+              key={selected.name}
+              language={selected}
+              selectedTool={selectedTool}
+              pending={pending}
+              servers={servers}
+              known={known}
+              onSelectTool={setSelectedTool}
+            />
+          ) : (
+            <EmptyState className={styles.detailsEmpty} title={loaded ? "No language selected" : "Loading…"} />
+          )}
+        </SplitPanel>
+      </SplitGroup>
       {adding && (
         <NewServerDialog
           existing={all.map((t) => t.name)}
