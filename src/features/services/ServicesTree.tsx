@@ -25,7 +25,7 @@ import {
 import {
   SERVICES_WINDOW,
   useServiceProviders,
-  useToolWindowShown,
+  usePaneShown,
   serviceProviders,
   type ServiceProviderContribution,
   type ServiceTreeItem,
@@ -102,6 +102,7 @@ function Row({
               iconSize={13}
               tone={a.tone}
               title={a.title}
+              shortcut={a.shortcut}
               disabled={a.disabled}
               tabIndex={-1}
               className={styles.rowActionBtn}
@@ -191,7 +192,7 @@ export function ServicesTreeView() {
 
   const Detail = owner?.detail;
   // A hidden tool window stays mounted: drop the pane so a log it follows stops.
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   const add = shortcutLabel("services.addService");
 
   return (
@@ -247,6 +248,7 @@ export function ServicesTreeView() {
             iconSize={16}
             tone={a.tone}
             title={a.title}
+            shortcut={a.shortcut}
             disabled={a.disabled}
             onClick={a.run}
           />

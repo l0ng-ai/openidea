@@ -44,6 +44,11 @@ describe("pathLink", () => {
     expect(pathLink("a/b.ts:3:5", cwd)).toEqual({ path: "/repo/a/b.ts", line: 2, col: 4 });
     expect(pathLink("Cargo.toml", cwd)).toEqual({ path: "/repo/Cargo.toml" });
     expect(pathLink("/abs/x.py#L7", cwd)).toEqual({ path: "/abs/x.py", line: 6 });
+    expect(pathLink("~/.freehand/skills/demo/SKILL.md:4", cwd, "/Users/alice")).toEqual({
+      path: "/Users/alice/.freehand/skills/demo/SKILL.md",
+      line: 3,
+    });
+    expect(pathLink("~/.freehand/skills/demo/SKILL.md", cwd)).toBeNull();
   });
   it("ignores code that isn't a path", () => {
     for (const t of [
@@ -145,6 +150,18 @@ describe("fileHref", () => {
   });
   it("follows links in a task that is on a share", () => {
     expect(fileHref("docs/a.md", "//nas/work/app")).toEqual({ path: "//nas/work/app/docs/a.md" });
+  });
+  it("expands tilde-prefixed paths against home instead of joining onto cwd", () => {
+    expect(fileHref("~/.freehand/skills/demo/SKILL.md:5:2", cwd, "/Users/alice")).toEqual({
+      path: "/Users/alice/.freehand/skills/demo/SKILL.md",
+      line: 4,
+      col: 1,
+    });
+    expect(fileHref("~/notes.md", cwd, "C:\\Users\\alice")).toEqual({
+      path: "C:/Users/alice/notes.md",
+    });
+    expect(fileHref("~/.freehand/skills/demo/SKILL.md", cwd)).toBeNull();
+    expect(fileHref("~/", cwd, "/Users/alice")).toBeNull();
   });
 });
 

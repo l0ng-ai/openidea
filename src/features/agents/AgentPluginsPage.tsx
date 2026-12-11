@@ -1006,6 +1006,7 @@ function CapabilityConsentDialog({
   return (
     <Dialog
       open
+      width={520}
       title={formatMessage(tx("Approve Plugin Capabilities — {name}"), { name: state.plugin.displayName })}
       onClose={onClose}
       footer={
@@ -1022,8 +1023,8 @@ function CapabilityConsentDialog({
       <div className={styles.dialogBody}>
         <span className={styles.hint}>
           <T>
-            This agent plugin declares local MCP processes or lifecycle hooks that execute commands when active. Review
-            its capabilities before enabling:
+            This agent plugin declares local MCP processes, language servers or lifecycle hooks that execute commands
+            when active. Review its capabilities before enabling:
           </T>
         </span>
 
@@ -1033,6 +1034,16 @@ function CapabilityConsentDialog({
               <div>
                 <strong>
                   <T>Stdio MCP Process</T>
+                </strong>
+              </div>
+              <div className={styles.codeLine}>{cmd}</div>
+            </div>
+          ))}
+          {(cap.lspCommands ?? []).map((cmd) => (
+            <div key={`lsp:${cmd}`}>
+              <div>
+                <strong>
+                  <T>Language Server Process</T>
                 </strong>
               </div>
               <div className={styles.codeLine}>{cmd}</div>
@@ -1118,6 +1129,7 @@ function MarketplacesDialog({
   return (
     <Dialog
       open
+      width={520}
       title={tx("Plugin Marketplaces")}
       onClose={onClose}
       footer={
@@ -1416,6 +1428,7 @@ function InstallPluginDialog({
   return (
     <Dialog
       open
+      width={520}
       title={tx("Install Agent Plugin")}
       onClose={onClose}
       footer={
@@ -1564,6 +1577,11 @@ function InstallPluginDialog({
                   MCP: {cmd}
                 </div>
               ))}
+              {(preview.capabilities.lspCommands ?? []).map((cmd) => (
+                <div key={`lsp:${cmd}`} className={styles.codeLine}>
+                  LSP: {cmd}
+                </div>
+              ))}
               {(preview.capabilities.hookFiles ?? []).map((hf) => (
                 <div key={hf} className={styles.codeLine}>
                   Hook: {hf}
@@ -1580,7 +1598,7 @@ function InstallPluginDialog({
               <Checkbox
                 checked={approveCaps}
                 onChange={setApproveCaps}
-                label={tx("Approve bundled MCP server and lifecycle hook execution")}
+                label={tx("Approve bundled MCP server, language server and lifecycle hook execution")}
               />
             )}
             {hasScanWarnings && (

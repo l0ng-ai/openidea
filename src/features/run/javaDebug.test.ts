@@ -4,6 +4,7 @@ import type { RunConfig } from "@/platform/ipc";
 const h = vi.hoisted(() => ({
   attached: [] as number[],
   onLine: null as ((line: string) => void) | null,
+  launch: null as RunConfig | null,
   ready: true,
   retry: null as (() => void) | null,
 }));
@@ -11,8 +12,12 @@ vi.mock("@/platform/ipc", async (orig) => {
   const ipc = await orig<typeof import("@/platform/ipc")>();
   return {
     ...ipc,
-    commands: { ...ipc.commands, debugFreePort: () => Promise.resolve({ status: "ok", data: 50123 }) },
-    call: async () => 50123,
+    commands: {
+      ...ipc.commands,
+      debugFreePort: () => Promise.resolve({ status: "ok", data: 50123 }),
+      runGradleJvmArgsScript: (args: string[]) => Promise.resolve({ status: "ok", data: `/tmp/${args.length}.gradle` }),
+    },
+    call: async (p: Promise<{ data: unknown }>) => (await p).data,
   };
 });
 vi.mock("@/platform/actions", async (orig) => ({
@@ -28,8 +33,14 @@ vi.mock("@/platform/actions", async (orig) => ({
 }));
 vi.mock("./store", async (orig) => ({
   ...(await orig<typeof import("./store")>()),
-  startRun: async (_config: RunConfig, _reuse: unknown, _base: unknown, options: { onLine: (l: string) => void }) => {
+  startRun: async (
+    _config: RunConfig,
+    _reuse: unknown,
+    _base: unknown,
+    options: { onLine: (l: string) => void; launch: RunConfig },
+  ) => {
     h.onLine = options.onLine;
+    h.launch = options.launch;
     return { id: "s1" };
   },
 }));
@@ -50,6 +61,7 @@ const mavenTest: RunConfig = {
 beforeEach(() => {
   h.attached = [];
   h.onLine = null;
+  h.launch = null;
   h.ready = true;
   h.retry = null;
 });
@@ -82,5 +94,33 @@ describe("Maven test debugging", () => {
     h.ready = true;
     h.retry!();
     await vi.waitFor(() => expect(h.onLine).not.toBeNull());
+  });
+});
+
+describe("Gradle task debugging", () => {
+  const gradle = (args: string[]) =>
+    ({
+      id: "g",
+      name: "runServer",
+      kind: "gradle",
+      command: "./gradlew",
+      args,
+      cwd: "",
+      env: {},
+    }) as unknown as RunConfig;
+
+  it("gives every forked JVM of any other task the agent through an init script, and attaches to it", async () => {
+    // A custom JavaExec task (#8824): no name OpenIDEA knows, so not `--debug-jvm`.
+    expect(await debugWithAgent(gradle([":app:runServer"]))).toBe(true);
+    expect(h.launch!.args[0]).toBe("--init-script");
+    expect(h.launch!.args.slice(2)).toEqual([":app:runServer"]);
+    h.onLine!("Listening for transport dt_socket at address: 50501");
+    expect(h.attached).toEqual([50501]);
+  });
+
+  it("keeps --debug-jvm for the tasks that take it", async () => {
+    await debugWithAgent(gradle(["run"]));
+    expect(h.launch!.args.at(-1)).toBe("--debug-jvm");
+    expect(h.launch!.args.filter((a) => a === "--init-script").length).toBeLessThanOrEqual(1);
   });
 });

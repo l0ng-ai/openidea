@@ -26,15 +26,22 @@ const MAX_ENTRIES = 100;
 const sameTarget = (a: Omit<NavigationLocation, "time">, b: Omit<NavigationLocation, "time">) =>
   a.path === b.path && a.input?.key === b.input?.key && a.paneId === b.paneId;
 
-const samePlace = (a: Omit<NavigationLocation, "time">, b: Omit<NavigationLocation, "time">) =>
-  sameTarget(a, b) && (Boolean(a.input) || Math.abs(a.line - b.line) < MERGE_LINES);
-
 export class NavigationHistory {
   entries: NavigationLocation[] = [];
   index = -1;
   private listeners = new Set<() => void>();
 
-  constructor(private now: () => number = Date.now) {}
+  constructor(
+    private now: () => number = Date.now,
+    private exact = false,
+  ) {}
+
+  private samePlace(left: NavigationLocation, right: NavigationLocation) {
+    if (!sameTarget(left, right)) return false;
+    if (left.input) return true;
+    if (this.exact) return left.line === right.line && left.col === right.col;
+    return Math.abs(left.line - right.line) < MERGE_LINES;
+  }
 
   get current(): NavigationLocation | null {
     return this.entries[this.index] ?? null;
@@ -62,14 +69,14 @@ export class NavigationHistory {
       return;
     }
     const switched = !sameTarget(cur, loc);
-    if (!switched && (!navigation || cur.line === loc.line)) {
+    if (!switched && (!navigation || (cur.line === loc.line && (!this.exact || cur.col === loc.col)))) {
       this.entries[this.index] = entry;
       return;
     }
     // The place we leave becomes a back entry, merged with a close one before it.
     this.entries = this.entries.slice(0, this.index + 1);
     const prev = this.entries[this.index - 1];
-    if (prev && samePlace(prev, cur)) this.entries.splice(this.index - 1, 1);
+    if (!this.exact && prev && this.samePlace(prev, cur)) this.entries.splice(this.index - 1, 1);
     this.entries.push(entry);
     if (this.entries.length > MAX_ENTRIES) this.entries.splice(0, this.entries.length - MAX_ENTRIES);
     this.index = this.entries.length - 1;
@@ -86,7 +93,7 @@ export class NavigationHistory {
         skipped = true;
         continue;
       }
-      if (skipped && cur && samePlace(candidate, cur)) continue;
+      if (skipped && cur && this.samePlace(candidate, cur)) continue;
       this.index = i;
       this.emit();
       return candidate;
@@ -104,7 +111,7 @@ export class NavigationHistory {
         skipped = true;
         continue;
       }
-      if (skipped && cur && samePlace(candidate, cur)) continue;
+      if (skipped && cur && this.samePlace(candidate, cur)) continue;
       this.index = i;
       this.emit();
       return candidate;
@@ -123,7 +130,7 @@ export class NavigationHistory {
       const entry = this.entries[i]!;
       if (entry.path === path) continue;
       const prev = kept[kept.length - 1];
-      if (prev && samePlace(prev, entry)) {
+      if (prev && this.samePlace(prev, entry)) {
         kept[kept.length - 1] = entry;
         if (entry === cur || i <= this.index) nextIndex = kept.length - 1;
       } else {

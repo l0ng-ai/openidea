@@ -8,6 +8,7 @@ import { MSSQL, MySQL, PLSQL, PostgreSQL, SQLite, StandardSQL, type SQLDialect }
 import { highlightingFor } from "@codemirror/language";
 import { EditorState, RangeSetBuilder, StateEffect, type Extension, type Text } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
+import type { Tree } from "@lezer/common";
 import { highlightTree } from "@lezer/highlight";
 import type { EditorDocContext } from "@/editor/api";
 import type { DbDriver } from "@/platform/ipc";
@@ -17,6 +18,8 @@ import { sqlSupport, type SqlText } from "./sqlSupport";
 import { consoleSource, sourceById, useDatabase } from "./store";
 
 const cache = new WeakMap<Text, MapperSql | null>();
+/** The parsed statements of a document version, so scrolling only colours the newly visible lines. */
+const trees = new WeakMap<MapperSql, { dialect: SQLDialect; tree: Tree }>();
 /** The file's data source (and so its dialect) changed: colour the statements again. */
 const recolour = StateEffect.define<null>();
 
@@ -62,7 +65,11 @@ function sqlColours(path: string): Extension {
     const sql = mapperOf(view.state.doc);
     if (!sql?.segments.length) return Decoration.none;
     const driver = sourceById(consoleSource(path))?.driver ?? "sqlite";
-    const tree = dialectOf(driver).language.parser.parse(sql.text);
+    const dialect = dialectOf(driver);
+    let parsed = trees.get(sql);
+    if (parsed?.dialect !== dialect)
+      trees.set(sql, (parsed = { dialect, tree: dialect.language.parser.parse(sql.text) }));
+    const { tree } = parsed;
     const builder = new RangeSetBuilder<Decoration>();
     const marks = new Map<string, Decoration>();
     const style = { style: (tags: Parameters<typeof highlightingFor>[1]) => highlightingFor(view.state, tags) };

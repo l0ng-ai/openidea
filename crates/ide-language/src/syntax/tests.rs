@@ -1,6 +1,6 @@
 use super::*;
 use crate::FoldKind;
-use ide_core::{OutlineItem, Pos, SymbolKind, Visibility};
+use ide_core::{OutlineItem, Pos, SymbolKind, TypeFlavor, Visibility};
 
 fn syntax() -> &'static Syntax {
     static S: OnceLock<Syntax> = OnceLock::new();
@@ -460,6 +460,129 @@ fun top() = 1
         Function top
         ",
     );
+}
+
+#[test]
+fn kotlin_class_flavors_set_objects_annotations_and_abstract_classes_apart() {
+    use ide_core::{SymbolKind as K, TypeFlavor as F};
+    let src = r#"class Plain {}
+
+object Single {
+  fun f() {}
+}
+
+class Host {
+  companion object Inner {
+    val k = 1
+  }
+}
+
+class Anon {
+  companion object {
+    val k = 1
+  }
+}
+
+annotation class Tag
+
+@Target(AnnotationTarget.CLASS)
+annotation class Marker(val v: String = "")
+
+abstract class Base {
+  abstract fun run()
+}
+
+abstract class Impl2 : Base() {}
+
+data class P(val x: Int)
+
+enum class E { A }
+
+interface I {
+  fun m()
+}
+"#;
+    let flavors = |items: &[OutlineItem]| {
+        fn walk(items: &[OutlineItem], out: &mut Vec<(String, SymbolKind, Option<TypeFlavor>)>) {
+            for i in items {
+                out.push((i.name.clone(), i.kind, i.flavor));
+                walk(&i.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(items, &mut out);
+        out
+    };
+    let items = syntax().outline(&lang("kotlin"), src);
+    let got = flavors(&items);
+    let expect = |name: &str, kind: SymbolKind, flavor: Option<TypeFlavor>| {
+        assert!(got.contains(&(name.to_owned(), kind, flavor)), "{name}: {kind:?} {flavor:?} in {got:?}");
+    };
+    expect("Plain", K::Class, None);
+    expect("Single", K::Class, Some(F::Object));
+    expect("Inner", K::Class, Some(F::Object));
+    expect("companion", K::Class, Some(F::Object));
+    expect("Host", K::Class, None);
+    expect("Tag", K::Class, Some(F::Annotation));
+    expect("Marker", K::Class, Some(F::Annotation));
+    expect("Base", K::Class, Some(F::Abstract));
+    expect("Impl2", K::Class, Some(F::Abstract));
+    expect("P", K::Class, None);
+    expect("E", K::Enum, None);
+    expect("I", K::Interface, None);
+
+    // The symbol index gets the same flavors.
+    let tags = syntax().tags(&lang("kotlin"), src);
+    let tag = |name: &str| tags.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("tag {name}"));
+    assert_eq!((tag("Single").kind, tag("Single").flavor), (K::Class, Some(F::Object)));
+    assert_eq!((tag("Base").kind, tag("Base").flavor), (K::Class, Some(F::Abstract)));
+    assert_eq!((tag("Plain").kind, tag("Plain").flavor), (K::Class, None));
+
+    // A server that reports an object as a value keeps its own kinds for the rest.
+    let mut lsp = items.clone();
+    for i in &mut lsp {
+        i.flavor = None;
+        if i.name == "Single" {
+            i.kind = K::Variable;
+        }
+    }
+    crate::merge_flavors(&mut lsp, &items);
+    let single = lsp.iter().find(|i| i.name == "Single").unwrap();
+    assert_eq!((single.kind, single.flavor), (K::Class, Some(F::Object)));
+    assert_eq!(lsp.iter().find(|i| i.name == "Plain").unwrap().flavor, None);
+    assert_eq!(lsp.iter().find(|i| i.name == "Base").unwrap().flavor, Some(F::Abstract));
+}
+
+#[test]
+fn merge_flavors_matches_the_identifier_whatever_the_server_reports() {
+    use SymbolKind as K;
+    use TypeFlavor as F;
+    let src = "class Host {\n  companion object {}\n}\nannotation class Tag\nfun plain() {}\n";
+    let items = syntax().outline(&lang("kotlin"), src);
+    let mut lsp = items.clone();
+    fn walk(items: &mut [OutlineItem]) {
+        for i in items {
+            i.flavor = None;
+            match i.name.as_str() {
+                "companion" => (i.name, i.kind) = ("Companion".into(), K::Variable),
+                "Tag" => i.kind = K::Interface,
+                _ => {}
+            }
+            walk(&mut i.children);
+        }
+    }
+    walk(&mut lsp);
+    crate::merge_flavors(&mut lsp, &items);
+    let companion = &lsp[0].children[0];
+    assert_eq!((companion.name.as_str(), companion.kind, companion.flavor), ("Companion", K::Class, Some(F::Object)));
+    assert_eq!((lsp[1].kind, lsp[1].flavor), (K::Class, Some(F::Annotation)));
+    assert_eq!((lsp[2].kind, lsp[2].flavor), (K::Function, None));
+
+    let mut moved = lsp.clone();
+    moved[1].selection_range.start.line += 5;
+    moved[1].flavor = None;
+    crate::merge_flavors(&mut moved, &items);
+    assert_eq!(moved[1].flavor, None);
 }
 
 #[test]
@@ -1661,6 +1784,33 @@ fn outline_visibility_java_ts_python() {
 }
 
 #[test]
+fn outline_visibility_php_explicit_modifiers() {
+    // #8488: PHP `public` must not be treated as Rust `pub(...)` package visibility.
+    let src = r#"<?php
+class Demo
+{
+    const C = 1;
+
+    private $hiddenProp;
+    public $publicProp;
+
+    function implicit() {}
+    public function explicitPublic() {}
+    private function explicitPrivate() {}
+    protected function explicitProtected() {}
+}
+"#;
+    let v = visibilities("php", src);
+    assert_eq!(vis_of(&v, "C"), None);
+    assert_eq!(vis_of(&v, "$hiddenProp"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "$publicProp"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "implicit"), None);
+    assert_eq!(vis_of(&v, "explicitPublic"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "explicitPrivate"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "explicitProtected"), Some(Visibility::Protected));
+}
+
+#[test]
 fn merge_visibility_matches_by_name_and_position() {
     fn clear(items: &mut [OutlineItem]) {
         for i in items {
@@ -2033,9 +2183,9 @@ fn cached_outline_matches_syntax_outline_for_web_documents() {
     let id = DocId::next();
     let src = "<template><div/></template>\n<script lang=\"ts\">\nconst app = 1;\n</script>\n";
     cache.open(id, &lang("vue"), 0);
-    assert_eq!(cache.outline(id, &lang("vue"), 0, src), syntax().outline(&lang("vue"), src));
+    assert_eq!(cache.outline(id, &lang("vue"), 0, src).as_ref(), &syntax().outline(&lang("vue"), src));
     cache.open(id, &lang("html"), 0);
-    assert_eq!(cache.outline(id, &lang("html"), 0, src), syntax().outline(&lang("html"), src));
+    assert_eq!(cache.outline(id, &lang("html"), 0, src).as_ref(), &syntax().outline(&lang("html"), src));
 }
 
 #[test]
@@ -2137,7 +2287,7 @@ fn outline_restructuredtext_unicode_crlf_and_cached_edits() {
     let cache = SyntaxCache::new(Arc::new(Syntax::new()));
     cache.open(id, &language, 0);
     let items = cache.outline(id, &language, 0, src);
-    assert_eq!(items, syntax().outline(&language, src));
+    assert_eq!(items.as_ref(), &syntax().outline(&language, src));
     assert_eq!(items[0].name, "中文😀");
     assert_eq!(items[0].selection_range, Range::new(Pos::new(1, 1), Pos::new(1, 5)));
     assert_eq!(items[0].children[0].name, "子章节");
@@ -2146,7 +2296,7 @@ fn outline_restructuredtext_unicode_crlf_and_cached_edits() {
     assert_eq!(items[0].children[1].name, "Other");
     let edited = src.replace("子章节", "新章节😀");
     let updated = cache.outline(id, &language, 1, &edited);
-    assert_eq!(updated, syntax().outline(&language, &edited));
+    assert_eq!(updated.as_ref(), &syntax().outline(&language, &edited));
     assert_eq!(updated[0].children[0].selection_range.end, Pos::new(4, 5));
     assert_ne!(items, updated);
 }

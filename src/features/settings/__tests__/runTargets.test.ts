@@ -50,3 +50,35 @@ describe("Run Targets page", () => {
     expect(parentPath("/")).toBeNull();
   });
 });
+
+describe("Compose services for a Compose run target", () => {
+  it("lists the keys under the top-level services mapping", async () => {
+    const { composeServices } = await import("../pages/runTargetsPaths");
+    const text = [
+      "# dev stack",
+      'version: "3.9"',
+      "services:",
+      "  web:",
+      "    image: nginx",
+      "    ports:",
+      '      - "80:80"',
+      "  'worker-1':",
+      "    build: .",
+      "",
+      "  db: # postgres",
+      "    image: postgres",
+      "volumes:",
+      "  data:",
+    ].join("\n");
+    expect(composeServices(text)).toEqual(["web", "worker-1", "db"]);
+    expect(composeServices("services: {}\n")).toEqual([]);
+    expect(composeServices("")).toEqual([]);
+  });
+
+  it("makes a chosen file relative to the project", async () => {
+    const { relativeToRoot } = await import("../pages/runTargetsPaths");
+    expect(relativeToRoot("/p/app/deploy/compose.yaml", "/p/app")).toBe("deploy/compose.yaml");
+    expect(relativeToRoot("C:\\p\\app\\compose.yml", "C:\\p\\app\\")).toBe("compose.yml");
+    expect(relativeToRoot("/elsewhere/compose.yaml", "/p/app")).toBe("/elsewhere/compose.yaml");
+  });
+});

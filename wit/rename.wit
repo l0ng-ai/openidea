@@ -1,4 +1,4 @@
-package openidea:plugin@1.21.0;
+package openidea:plugin@1.23.0;
 
 /// Optional export (world `plugin-rename`, API 1.21): prepare-rename and
 /// cross-file workspace rename edits alongside native language servers.

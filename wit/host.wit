@@ -1,4 +1,4 @@
-package openidea:plugin@1.21.0;
+package openidea:plugin@1.23.0;
 
 /// Writes to the IDE log, tagged with the plugin id.
 interface log {
@@ -179,6 +179,13 @@ interface ui {
     /// or file action in its editor's window; `invalid` otherwise.
     /// Needs no capability. Waiting doesn't count against the call's budget.
     pick: func(title: string, items: list<pick-item>) -> result<option<string>, error>;
+    /// `pick`, shown as the native list popup at `line` (0-based) of `path` when
+    /// that file's editor is visible in the call's window (API 1.22); elsewhere it
+    /// falls back to the centred `pick`. Same rules as `pick`: the chosen key is
+    /// returned (or `none` when dismissed), waiting doesn't count against the
+    /// call's budget, and it is `invalid` outside a window. An out-of-range line
+    /// also falls back to the centred `pick`.
+    pick-at: func(title: string, path: string, line: u32, items: list<pick-item>) -> result<option<string>, error>;
     /// Native folder chooser; an absolute path, or `none` when dismissed.
     /// Only from a command or event of a window; waiting is excluded from the budget.
     pick-directory: func(title: string, initial: option<string>) -> result<option<string>, error>;
@@ -206,6 +213,9 @@ interface ui {
     /// Asks for confirmation with OK and Cancel: `true` on OK, `false` on
     /// Cancel or Escape. Same rules as `pick`.
     confirm: func(title: string, body: string) -> result<bool, error>;
+    /// Shows an info, warning or error dialog with one OK button (API 1.23).
+    /// Waits until dismissed, including Escape. Same rules as `confirm`.
+    message: func(kind: notification-level, title: string, body: string) -> result<_, error>;
     /// The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`, …); it
     /// follows a change of language. For the text the plugin builds itself:
     /// the strings of its manifest and views are translated from

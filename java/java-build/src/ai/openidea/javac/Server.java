@@ -4,9 +4,11 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.io.Writer;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -18,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticListener;
 import javax.tools.FileObject;
+import javax.tools.ForwardingFileObject;
 import javax.tools.ForwardingJavaFileManager;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileManager;
@@ -170,10 +173,15 @@ public final class Server {
         StringWriter printed = new StringWriter();
         boolean success = false;
         boolean cancelled = false;
+        Origins.Setup origins = null;
         try {
             JavaCompiler.CompilationTask task =
                 compiler.getTask(printed, manager, diagnostics, request.options, null, units);
             stopWhenCancelled(task, request);
+            if (Origins.needed()) {
+                origins = Origins.processors(request.options, manager);
+                if (origins != null) task.setProcessors(origins.processors);
+            }
             success = Boolean.TRUE.equals(task.call()) && errors[0] == 0;
         } catch (RuntimeException e) {
             if (isCancelled(e)) {
@@ -186,6 +194,10 @@ public final class Server {
                 throw e;
             }
         } finally {
+            try {
+                if (origins != null) origins.close();
+            } catch (IOException ignored) {
+            }
             try {
                 manager.close();
             } catch (IOException ignored) {
@@ -291,27 +303,71 @@ public final class Server {
         @Override
         public JavaFileObject getJavaFileForOutput(Location location, String className, JavaFileObject.Kind kind,
                                                    FileObject sibling) throws IOException {
-            JavaFileObject file = super.getJavaFileForOutput(location, className, kind, sibling);
-            report(location, file, sibling, kind == JavaFileObject.Kind.SOURCE);
+            JavaFileObject file = super.getJavaFileForOutput(location, className, kind, delegate(sibling));
+            report(location, file, origin(sibling), kind == JavaFileObject.Kind.SOURCE);
             return file;
         }
 
         @Override
         public FileObject getFileForOutput(Location location, String packageName, String relativeName,
                                            FileObject sibling) throws IOException {
-            FileObject file = super.getFileForOutput(location, packageName, relativeName, sibling);
-            report(location, file, sibling, location == StandardLocation.SOURCE_OUTPUT);
-            return file;
+            FileObject file = super.getFileForOutput(location, packageName, relativeName, delegate(sibling));
+            FileObject source = origin(sibling);
+            // javac uses this lookup for Filer.getResource on an output location, too. Report
+            // writes when Filer opens the result for output, retaining the origin from creation.
+            return new WrittenResource(file, () -> report(location, file, source, location == StandardLocation.SOURCE_OUTPUT));
         }
 
-        private void report(Location location, FileObject file, FileObject sibling, boolean generatedSource) {
+        @Override
+        public boolean isSameFile(FileObject a, FileObject b) {
+            return super.isSameFile(delegate(a), delegate(b));
+        }
+
+        private static FileObject delegate(FileObject file) {
+            return file instanceof WrittenResource ? ((WrittenResource) file).delegate() : file;
+        }
+
+        private static FileObject origin(FileObject sibling) {
+            // javac before 18 passes no sibling for an annotation processor's generated output.
+            Origins.Creating creating = Origins.CURRENT.get();
+            return creating != null ? creating.source : sibling;
+        }
+
+        private void report(Location location, FileObject file, FileObject source, boolean generatedSource) {
             StringBuilder json = new StringBuilder("{\"id\":").append(id).append(",\"kind\":")
                 .append(Json.quote(generatedSource ? "generated" : "output"))
                 .append(",\"path\":").append(Json.quote(path(file.toUri())));
-            if (sibling != null && sibling.toUri().getScheme() != null)
-                json.append(",\"source\":").append(Json.quote(path(sibling.toUri())));
+            if (source != null && source.toUri().getScheme() != null)
+                json.append(",\"source\":").append(Json.quote(path(source.toUri())));
             json.append(",\"location\":").append(Json.quote(location.getName()));
             send(json.append('}').toString());
+        }
+    }
+
+    private static final class WrittenResource extends ForwardingFileObject<FileObject> {
+        private final Runnable openedForWrite;
+
+        WrittenResource(FileObject delegate, Runnable openedForWrite) {
+            super(delegate);
+            this.openedForWrite = openedForWrite;
+        }
+
+        FileObject delegate() {
+            return fileObject;
+        }
+
+        @Override
+        public OutputStream openOutputStream() throws IOException {
+            OutputStream output = super.openOutputStream();
+            openedForWrite.run();
+            return output;
+        }
+
+        @Override
+        public Writer openWriter() throws IOException {
+            Writer writer = super.openWriter();
+            openedForWrite.run();
+            return writer;
         }
     }
 

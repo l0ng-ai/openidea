@@ -271,8 +271,11 @@ fn shorten_java(inv: &mut Invocation, config: &RunConfig, cwd: &Path) -> IdeResu
     } else {
         inv.program.clone()
     };
-    let dir = crate::java_cmdline::default_temp_dir();
-    let shortened = crate::java_cmdline::shorten(&java, &inv.args, cwd, cfg!(windows), &dir)
+    let dir = crate::java_cmdline::default_temp_dir()
+        .map_err(|e| IdeError::internal(format!("cannot shorten the command line: {e}")))?;
+    let requested =
+        config.extras.params.get("shortenCommandLine").and_then(|v| crate::java_cmdline::Shortening::parse(v));
+    let shortened = crate::java_cmdline::shorten_as(&java, &inv.args, cwd, cfg!(windows), &dir, requested)
         .map_err(|e| IdeError::internal(format!("cannot shorten the command line: {e}")))?;
     let Some(s) = shortened else { return Ok(TempFile(None)) };
     tracing::debug!(how = s.how.as_str(), file = %s.file.display(), "java command line shortened");
@@ -307,11 +310,9 @@ fn match_console_encoding(
     env.vars.extend(fix.env);
     let mut prepend = fix.java_args;
     if fix.gradle_init_script {
-        match crate::gradle_jvm::write_script(
-            &crate::gradle_jvm::default_dir(),
-            "file-encoding",
-            output_encoding::GRADLE_FILE_ENCODING_SCRIPT,
-        ) {
+        match crate::gradle_jvm::default_dir().and_then(|dir| {
+            crate::gradle_jvm::write_script(&dir, "file-encoding", output_encoding::GRADLE_FILE_ENCODING_SCRIPT)
+        }) {
             Ok(script) => prepend.extend(["--init-script".to_owned(), script.to_string_lossy().into_owned()]),
             Err(e) => tracing::warn!("cannot write the Gradle file.encoding init script: {e}"),
         }

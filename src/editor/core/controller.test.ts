@@ -1,14 +1,25 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
-import { EditorController, openFilePaths, useEditorStatus, useTabErrors, useTabs } from "./controller";
+import { getCM, Vim } from "@replit/codemirror-vim";
+import {
+  EditorController,
+  fileKey,
+  openFilePaths,
+  useEditorStatus,
+  useTabErrors,
+  useTabRename,
+  useTabs,
+} from "./controller";
 import { createMemoryBackend } from "./backend";
-import { initialTabsState } from "./model/tabs";
+import * as light from "./openLightweightEditor";
+import { findTab, initialTabsState } from "./model/tabs";
 import { useDocMeta } from "./model/document";
 import { storeSession } from "./model/session";
 import { resetDistractionFree, setDistractionFree } from "@/workbench/distractionFree";
 import * as contributions from "@/workbench/contributions";
 import {
   registerEditorKind,
+  registerFileEditorProvider,
   registerMenuGroup,
   registerTextEditorWrapper,
   setProjectViewLead,
@@ -23,7 +34,8 @@ import { evaluateWhen, getContext, setContext } from "@/platform/context";
 import { installKeyboardDispatcher } from "@/platform/keymap";
 import { TEXT_WHEN } from "./actions";
 import { EDITOR_WHEN } from "@/editor/lsp/actions";
-import { setShownLine } from "@/editor/api";
+import { registerEditorContribution, setShownLine } from "@/editor/api";
+import { vimExtension } from "@/features/vim/engine";
 import { registerProjectActions } from "@/features/project-tree/actions";
 
 /** `isTauri` is a spy (File Color writes need it true); the settings commands stand in for the backend. */
@@ -47,6 +59,7 @@ afterEach(() => {
   ctrl?.stop();
   ctrl = null;
   useTabs.setState(initialTabsState(), true);
+  useTabRename.setState({ target: null });
   useEditorStatus.setState({ status: null });
 });
 
@@ -145,6 +158,95 @@ describe("EditorController disk conflict notification", () => {
     expect(n.actions.map((a) => a.label)).toContain("Load Changes from Disk");
   });
 
+  /** An open, edited a.ts whose file changed on disk; `load` presses that notification's Load Changes from Disk. */
+  async function editedConflict() {
+    const notify = vi.fn();
+    const expire = vi.fn();
+    vi.spyOn(contributions, "notifications").mockReturnValue({ notify, expire });
+    useProject.setState({
+      project: { root: "/p", workspace: { projects: ["/p"] } } as never,
+      settings: { files: { autoSave: false } } as never,
+    });
+    onTestFinished(() => useProject.setState({ project: null, settings: null }));
+    const backend = createMemoryBackend({ "/p/a.ts": "a" });
+    let handler: ((e: { doc: number; path: string; deleted: boolean }) => void) | undefined;
+    backend.onDiskConflict = (h) => {
+      handler = h;
+      return () => {};
+    };
+    backend.reloadDiscarding = vi.fn(async () => {});
+    const editor = (ctrl = new EditorController(backend));
+    editor.start();
+    await editor.openFile("/p/a.ts", { focus: false });
+    const slot = async () => {
+      const state = useTabs.getState();
+      return (await editor.ensureSlot(state.panes[state.activePane]!.active!))!;
+    };
+    const type = async (insert: string) => {
+      const s = await slot();
+      const end = s.currentState().doc.length;
+      s.dispatchLocal({ changes: { from: end, to: end, insert }, userEvent: "input.type" });
+      await vi.waitFor(() => expect(editor.manager.get("/p/a.ts")?.getMeta().dirty).toBe(true));
+    };
+    const doc = () => editor.manager.get("/p/a.ts")!.getMeta().doc;
+    const conflict = () => {
+      handler!({ doc: doc(), path: "/p/a.ts", deleted: false });
+      const n = notify.mock.calls.at(-1)![0] as { key: string; actions: { label: string; run: () => void }[] };
+      return () => n.actions.find((a) => a.label === "Load Changes from Disk")!.run();
+    };
+    await type("1");
+    return { backend, editor, slot, type, doc, conflict, expire };
+  }
+
+  it("ignores a Load Changes from Disk left from a conflict that a save resolved", async () => {
+    const { backend, editor, type, conflict, expire } = await editedConflict();
+    const load = conflict();
+    // Saving over the changed file resolves the conflict; the user keeps typing.
+    await editor.saveAll();
+    await type("2");
+    // The notification stays in the Notifications tool window, its button still clickable.
+    load();
+    expect(backend.reloadDiscarding).not.toHaveBeenCalled();
+    expect(expire).toHaveBeenCalledWith("disk-conflict:/p/a.ts");
+
+    // A new conflict's button still loads the disk version, also after an autosave that refused to overwrite it.
+    const again = conflict();
+    backend.autosave = vi.fn(async () => false);
+    await editor.manager.saveAll("auto");
+    expect(backend.autosave).toHaveBeenCalled();
+    again();
+    expect(backend.reloadDiscarding).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a Load Changes from Disk after another window saved the document", async () => {
+    const { backend, editor, type, doc, conflict } = await editedConflict();
+    const load = conflict();
+    // A lightweight editor window on the same document saves it.
+    await editor.manager.get("/p/a.ts")!.sync.whenIdle();
+    await backend.save(doc());
+    await type("2");
+    load();
+    expect(backend.reloadDiscarding).not.toHaveBeenCalled();
+  });
+
+  it("keeps Load Changes from Disk working after the tab moved to another window and came back", async () => {
+    const { backend, editor, slot, doc, conflict } = await editedConflict();
+    ipc.isTauri.mockReturnValue(true);
+    onTestFinished(() => void ipc.isTauri.mockReturnValue(false));
+    vi.spyOn(light, "openLightweightEditor").mockResolvedValue("editor-main-1");
+    const load = conflict();
+    const id = doc();
+    // The lightweight editor window opens the same document before this window lets go of it.
+    await backend.open("/p/a.ts");
+    const state = useTabs.getState();
+    expect(await editor.detachTab(state.activePane, state.panes[state.activePane]!.active!)).toBe(true);
+    await vi.waitFor(() => expect(editor.manager.get("/p/a.ts")).toBeUndefined());
+    await editor.openFile("/p/a.ts", { focus: false });
+    expect((await slot()).model.getMeta()).toMatchObject({ doc: id, dirty: true });
+    load();
+    expect(backend.reloadDiscarding).toHaveBeenCalledWith(id);
+  });
+
   it("reports a deleted file without a load action", () => {
     const n = conflict(true);
     expect(n.title).toBe("a.ts was deleted on disk");
@@ -156,6 +258,87 @@ describe("EditorController disk conflict notification", () => {
 });
 
 describe("EditorController", () => {
+  it("adopts a document a comparison window hands over and shows it in a text tab", async () => {
+    const backend = createMemoryBackend({ "/p/n.ipynb": "{}\n" });
+    const handed = await backend.open("/p/n.ipynb");
+    await backend.edit(handed.id, handed.version, [{ from: 0, to: 0, insert: "mine " }]);
+    // A notebook editor keeps its own document, loaded from disk, so it would not show the changes.
+    const lifecycle = {
+      isDirty: () => false,
+      flush: async () => {},
+      save: async () => {},
+      prepareClose: async () => {},
+      cancelClose: () => {},
+      discard: async () => {},
+      close: async () => {},
+    };
+    const stopKind = registerEditorKind({
+      kind: "adopt-test-notebook",
+      component: () => null,
+      title: (i) => i.key,
+      document: lifecycle as never,
+    });
+    const stopProvider = registerFileEditorProvider({
+      id: "adopt-test-notebook",
+      resolve: (path) => ({ kind: "adopt-test-notebook", key: `notebook:${path}`, path }),
+    });
+    const stop = () => {
+      stopProvider();
+      stopKind();
+    };
+    try {
+      ctrl = new EditorController(backend);
+      ctrl.start();
+      expect(await ctrl.adoptDocument("/p/n.ipynb", handed.id)).toBe(handed.id);
+      await backend.close(handed.id);
+      expect(ctrl.manager.get("/p/n.ipynb")?.getMeta().dirty).toBe(true);
+      await vi.waitFor(() => expect(findTab(useTabs.getState(), fileKey("/p/n.ipynb"))).not.toBeNull());
+      expect(findTab(useTabs.getState(), "notebook:/p/n.ipynb")).toBeNull();
+    } finally {
+      stop();
+    }
+  });
+
+  it("reuses the model and tab it holds for a handed-over document, without switching tabs", async () => {
+    const backend = createMemoryBackend({ "/p/link.ts": "one\n", "/p/b.ts": "two\n" });
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile("/p/link.ts", { focus: false });
+    await ctrl.openFile("/p/b.ts", { focus: false });
+    const held = ctrl.manager.get("/p/link.ts")!;
+    const open = vi.spyOn(backend, "open");
+    // The comparison window opened the file under another path (a symlink to it).
+    expect(await ctrl.adoptDocument("/p/a.ts", held.doc)).toBe(held.doc);
+    expect(open).not.toHaveBeenCalled();
+    expect(ctrl.manager.get("/p/a.ts")).toBeUndefined();
+    expect(findTab(useTabs.getState(), fileKey("/p/a.ts"))).toBeNull();
+    expect(ctrl.activePath()).toBe("/p/b.ts");
+  });
+
+  it("drops a handed-over document when the project changes while it opens", async () => {
+    const backend = createMemoryBackend({ "/p/a.ts": "one\n" });
+    // The comparison window's reference, with changes.
+    const handed = await backend.open("/p/a.ts");
+    await backend.edit(handed.id, handed.version, [{ from: 0, to: 0, insert: "mine " }]);
+    const open = backend.open.bind(backend);
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => (resume = resolve));
+    vi.spyOn(backend, "open").mockImplementation(async (path) => {
+      await paused;
+      return open(path);
+    });
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    const adopting = ctrl.adoptDocument("/p/a.ts", handed.id);
+    useProject.setState({ project: { root: "/next", name: "next", settings: {} } as never });
+    resume();
+    await expect(adopting).rejects.toThrow("project changed");
+    await vi.waitFor(() => expect(backend.docs.get(handed.id)?.refs).toBe(1));
+    expect(ctrl.manager.get("/p/a.ts")).toBeUndefined();
+    expect(findTab(useTabs.getState(), fileKey("/p/a.ts"))).toBeNull();
+    useProject.setState({ project: null });
+  });
+
   it("returns navigation context to the editor when activating a non-text tab", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
     ctrl.start();
@@ -561,6 +744,31 @@ describe("EditorController", () => {
     await ctrl.closeTab(pane().id, pane().tabs[1]!.id);
     await ctrl.openFile("/p/b.ts", { focus: false });
     expect(reopen()?.disabled).toBe(true);
+  });
+
+  it("offers Rename on a renamable tab and not on a file tab", async () => {
+    const dispose = registerEditorKind({
+      kind: "renamable",
+      component: () => null,
+      title: () => "Alpha",
+      rename: () => undefined,
+    });
+    try {
+      ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "" }));
+      ctrl.start();
+      await ctrl.openFile("/p/a.ts", { focus: false });
+      await ctrl.openInput({ kind: "renamable", key: "k" }, { focus: false });
+      const pane = () => useTabs.getState().panes[useTabs.getState().activePane]!;
+      const session = pane().tabs.find((t) => t.input.kind === "renamable")!;
+      const file = pane().tabs.find((t) => t.input.kind === "file")!;
+      expect(ctrl!.tabMenu(pane().id, file).some((i) => "label" in i && i.label === "Rename…")).toBe(false);
+      const item = ctrl!.tabMenu(pane().id, session).find((i) => "label" in i && i.label === "Rename…");
+      if (!item || !("run" in item) || !item.run) throw new Error("Rename is missing");
+      item.run();
+      expect(useTabRename.getState().target).toMatchObject({ paneId: pane().id, tabId: session.id });
+    } finally {
+      dispose();
+    }
   });
 
   it("offers the project view's File Color submenu through actions", async () => {
@@ -1093,9 +1301,142 @@ describe("editor action when clauses", () => {
   ])("%s leaves keys to a tool window's speed search, e.g. ⌘⌫ to Delete Line", (_, when) => {
     expect(evaluateWhen(when, { ...editorBehind, toolWindowFocus: true })).toBe(false);
   });
+
+  it.each([
+    ["TEXT_WHEN", TEXT_WHEN],
+    ["EDITOR_WHEN", EDITOR_WHEN],
+  ])("%s leaves keys to a focused preview, e.g. ⌥⌘L in Find in Files", (_, when) => {
+    expect(evaluateWhen(when, { ...editorBehind, toolWindowFocus: false, embeddedEditorFocus: true })).toBe(false);
+  });
 });
 
 describe("non-file tabs and split panes in Back / Forward", () => {
+  it("keeps the restored caret when a Vim editor regains focus", async () => {
+    const from = "/p/caller.ts";
+    const to = "/p/callee.ts";
+    const source = "import { callee } from './callee';\n\n    callee(123);\n    callee(456);\n";
+    const controller = (ctrl = new EditorController(
+      createMemoryBackend({ [from]: source, [to]: "export function callee(arg: number) {}" }),
+    ));
+    controller.start();
+    onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+    const mount = () => {
+      const slot = controller.activeSlot!;
+      const view = slot.mount(host);
+      controller.onMounted(slot);
+      view.focus();
+      return { slot, view };
+    };
+    const nextFrame = () => new Promise(requestAnimationFrame);
+
+    await controller.openFile(from);
+    const { slot: caller, view } = mount();
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).from + 7 }, userEvent: "select.pointer" });
+    view.dispatch({ selection: { anchor: view.state.doc.line(4).from + 8 }, userEvent: "select.pointer" });
+    await controller.openFile(to, { selection: { line: 0, col: 16 } });
+    caller.unmount();
+    const { slot: callee } = mount();
+    await nextFrame();
+
+    await controller.back();
+    callee.unmount();
+    mount();
+    await nextFrame();
+    await nextFrame();
+    expect(controller.activePath()).toBe(from);
+    expect(caller.caret()).toMatchObject({ line: 3, col: 8 });
+  });
+
+  it("skips Vim-only motion when walking IDE Back and Forward", async () => {
+    const text = Array.from({ length: 8 }, (_, index) => `line ${index}`).join("\n");
+    const controller = (ctrl = new EditorController(createMemoryBackend({ "/p/a.txt": text, "/p/b.txt": text })));
+    controller.start();
+    onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+
+    await controller.openFile("/p/a.txt", { selection: { line: 2, col: 4 }, focus: false });
+    await controller.openFile("/p/b.txt", { selection: { line: 1, col: 5 }, focus: false });
+    const slot = controller.activeSlot!;
+    const view = slot.mount(host);
+    controller.onMounted(slot);
+    Vim.handleKey(getCM(view)!, "G", "user");
+    expect(slot.caret()).toMatchObject({ line: 7, col: 0 });
+
+    await controller.back();
+    expect(controller.activePath()).toBe("/p/a.txt");
+    expect(controller.activeSlot?.caret()).toMatchObject({ line: 2, col: 4 });
+    await controller.forward();
+    expect(controller.activePath()).toBe("/p/b.txt");
+  });
+
+  it("walks IDE and Vim jumps together with Ctrl+O, Ctrl+I, and Vim counts", async () => {
+    const text = Array.from({ length: 8 }, (_, i) => `line ${i}`).join("\n");
+    const controller = (ctrl = new EditorController(createMemoryBackend({ "/p/a.txt": text, "/p/b.txt": text })));
+    controller.start();
+    onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
+    onTestFinished(
+      registerActions([
+        { id: "vim.jumpBack", title: "Back", run: ({ arg }) => controller.walkVimJumps("back", arg) },
+        { id: "vim.jumpForward", title: "Forward", run: ({ arg }) => controller.walkVimJumps("forward", arg) },
+      ]),
+    );
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+    const mount = () => {
+      const slot = controller.activeSlot!;
+      const view = slot.mount(host);
+      controller.onMounted(slot);
+      view.focus();
+      return getCM(view)!;
+    };
+    const place = () => ({ path: controller.activePath(), ...controller.activeSlot?.caret() });
+    const waitForPlace = (path: string, line: number, col: number) =>
+      vi.waitFor(() => expect(place()).toMatchObject({ path, line, col }));
+
+    await controller.openFile("/p/a.txt", { selection: { line: 1, col: 5 }, focus: false });
+    const a = mount();
+    Vim.handleKey(a, "G", "user");
+    expect(place()).toMatchObject({ path: "/p/a.txt", line: 7, col: 0 });
+    Vim.handleKey(a, "2", "user");
+    Vim.handleKey(a, "G", "user");
+    expect(place()).toMatchObject({ path: "/p/a.txt", line: 1, col: 0 });
+
+    await controller.openFile("/p/b.txt", { selection: { line: 2, col: 3 }, focus: false });
+    const b = mount();
+    Vim.handleKey(b, "<C-o>", "user");
+    await waitForPlace("/p/a.txt", 1, 0);
+    Vim.handleKey(a, "2", "user");
+    Vim.handleKey(a, "<C-o>", "user");
+    await waitForPlace("/p/a.txt", 1, 5);
+    Vim.handleKey(a, "3", "user");
+    Vim.handleKey(a, "<C-i>", "user");
+    await waitForPlace("/p/b.txt", 2, 3);
+
+    let releaseNavigation!: () => void;
+    const navigationGate = new Promise<void>((resolve) => {
+      releaseNavigation = resolve;
+    });
+    const openFile = controller.openFile.bind(controller);
+    const delayed = vi.spyOn(controller, "openFile").mockImplementationOnce(async (...args) => {
+      await navigationGate;
+      return openFile(...args);
+    });
+    onTestFinished(releaseNavigation);
+    Vim.handleKey(b, "<C-o>", "user");
+    Vim.handleKey(b, "<C-o>", "user");
+    await vi.waitFor(() => expect(delayed).toHaveBeenCalledTimes(1));
+    releaseNavigation();
+    await waitForPlace("/p/a.txt", 7, 0);
+    expect(controller.nav.snapshot().entries.map(({ path }) => path)).toEqual(["/p/a.txt", "/p/b.txt"]);
+  });
+
   it("navigates back and forward across text files and non-path custom tabs while keeping Recent Locations text-only", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\ntwo\n", "/p/b.ts": "three\n" }));
     ctrl.start();

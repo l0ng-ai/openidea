@@ -277,7 +277,7 @@ impl Phpstan {
 }
 
 impl DocumentObserver for Phpstan {
-    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str) {
+    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str, _bytes: &[u8]) {
         self.files_saved([path.to_path_buf()]);
     }
 
@@ -894,22 +894,31 @@ exit(1);
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failing_run_is_reported_once_and_projects_without_phpstan_stay_quiet() {
         let f = Fixture::new();
-        let a = f.file("A.php");
-        f.report(&a, &["constant.notFound"]);
-        f.checker.files_saved([a.clone()]);
-        f.until("the first check", |f| f.diagnostics().len() == 1).await;
+        let (a, b) = (f.file("A.php"), f.file("B.php"));
+        let errors = serde_json::json!({"errors": 1, "messages": [
+            {"message": "Bad", "line": 2, "identifier": "constant.notFound", "ignorable": true}]});
+        let files = serde_json::json!({a.to_string_lossy(): errors, b.to_string_lossy(): errors});
+        std::fs::write(f.root.join("report"), serde_json::json!({"files": files, "errors": []}).to_string()).unwrap();
+        f.checker.files_saved([a.clone(), b.clone()]);
+        f.until("the first check", |f| f.diagnostics().len() == 2).await;
 
+        // A run is logged before it ends, and a save cancels the run in progress: each failing run
+        // is awaited by the errors it clears, A's for the first, B's for the second.
         std::fs::write(f.root.join("report"), "").unwrap();
-        for run in 2..=3 {
-            f.checker.files_saved([a.clone()]);
-            f.until("the failing check", |f| f.runs().len() == run).await;
-        }
+        f.checker.files_saved([a.clone()]);
+        f.until("the failing check", |f| f.diagnostics().len() == 3).await;
+        f.checker.files_saved([b.clone()]);
+        f.until("the second failing check", |f| f.diagnostics().len() == 4).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         let notes = f.notifications();
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("PHPStan check failed") && notes[0].contains("no report"), "{notes:?}");
-        // The failed check leaves no stale errors.
-        assert_eq!(f.diagnostics(), [(a.clone(), vec![Some("constant.notFound".to_string())]), (a.clone(), vec![])]);
+        // The failed checks leave no stale errors.
+        let shown = vec![Some("constant.notFound".to_string())];
+        assert_eq!(
+            f.diagnostics(),
+            [(a.clone(), shown.clone()), (b.clone(), shown), (a.clone(), vec![]), (b.clone(), vec![])]
+        );
 
         std::fs::remove_file(f.root.join("vendor/bin/phpstan")).unwrap();
         let events = f.events.lock().len();

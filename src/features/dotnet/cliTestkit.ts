@@ -40,7 +40,7 @@ export interface Sandbox {
   dispose(): void;
 }
 
-export function sandbox(sdk: string): Sandbox {
+export function sandbox(sdk: string, extraEnv: (home: string) => Record<string, string> = () => ({})): Sandbox {
   // realpath: the CLI prints resolved paths (macOS /var -> /private/var).
   const base = realpathSync(mkdtempSync(join(tmpdir(), "oi-nuget-")));
   const root = join(base, "ws");
@@ -61,6 +61,7 @@ export function sandbox(sdk: string): Sandbox {
     DOTNET_CLI_TELEMETRY_OPTOUT: "1",
     DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1",
     MSBUILDDISABLENODEREUSE: "1",
+    ...extraEnv(home),
   };
   const run = (args: string[], cwd = root) => {
     const r = spawnSync("dotnet", args, { cwd, env, encoding: "utf8", timeout: 180_000 });

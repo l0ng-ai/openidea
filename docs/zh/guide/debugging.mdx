@@ -164,7 +164,7 @@ C 和 C++ 的配置也可以改用 GDB 14 及以上版本（`gdb -i dap`）：�
 
 ## 各语言的特有功能
 
-- **Java HotSwap**：**运行 › 调试操作 › 重新加载已更改的类** 编译改动，并把变化的类重新加载到正在运行的 Java 调试会话中。已经在执行的帧要等返回后才会用上新代码。保存后 JDT LS 自动完成构建时，IDE 也会提示是否重新加载。
+- **Java HotSwap**：**运行 › 调试操作 › 重新加载已更改的类** 编译改动，并把变化的类重新加载到正在运行的 Java 调试会话中。已经在执行的帧要等返回后才会用上新代码。保存后 JDT LS 自动完成构建时，IDE 也会提示是否重新加载。JDT LS 不提供服务的模块由 java-analyzer 调试，保存 Java 文件后同样会提示重新加载；只有确认后才用 IDE 的 Java 构建编译该模块。
 - **浏览器中的 JavaScript**：**JavaScript 调试** 配置在 Chrome 或 Edge 中打开一个 URL，通过 source map 在源码中调试页面脚本。见 [JavaScript 与 TypeScript](/zh/languages/javascript)。
 - **Maven 和 Gradle**：调试 Maven 或 Gradle 配置时，IDE 会让 JVM 带上 JDWP agent 启动，再用 java-debug 附加上去。
 - **Dart / Flutter**：**设置 › 语言和框架 › Flutter › Flutter SDK 路径** 选择 Flutter SDK，语言服务器、调试器、运行配置、pub 命令、设备列表和 **构建 › Flutter** 都使用它的 `flutter` 和 Dart；留空则使用 `PATH` 中的。Dart 会话运行时可以用 **热重载** 和 **热重启**。在 Flutter 项目中，运行配置旁边的设备选择器决定运行和调试在哪台设备上启动应用；运行配置的 **设备** 字段可以固定使用某台设备。Flutter 配置还可以设置 **构建模式**（调试、性能分析或发布；后两者不带调试器，也不能热重载）、**构建 flavor** 和 **附加 run 参数**（例如 `--dart-define=KEY=value`）；**运行 › Flutter 附加** 把调试器附加到所选 Flutter 配置在别处启动的应用（例如 add-to-app 的宿主应用），并把 **附加 attach 参数** 传给 `flutter attach`。保存正在运行的 Flutter 调试会话里的 Dart 文件时也会自动热重载，文件有错误时跳过。可在 **设置 › 构建、执行、部署 › 调试器** 中关闭 **保存时热重载**。
@@ -178,7 +178,7 @@ C 和 C++ 的配置也可以改用 GDB 14 及以上版本（`gdb -i dap`）：�
 - **命中断点时显示调试窗口**、**在断点处聚焦应用程序**、**进程终止时隐藏调试窗口**。
 - **断点**：**允许在任意文件中设置断点**、**显示内嵌的“运行到光标处”按钮**。
 - **数据视图**：**内联显示值**、**按字母顺序对值排序**、**鼠标悬停时显示值工具提示**、**选中代码时显示值提示**、**值工具提示延迟（毫秒）**。
-- **单步执行**：**不要步入库脚本**（Python 只调试自己的代码；JavaScript 跳过 `node_modules` 和 Node.js 内部代码）。
+- **单步执行**：**不要步入库脚本**（Python 只调试自己的代码；JavaScript 跳过 `node_modules` 和 Node.js 内部代码；.NET 即“仅我的代码”，见 [C# 外部代码](/zh/languages/csharp#外部代码)）。
 
 ## 快捷键
 

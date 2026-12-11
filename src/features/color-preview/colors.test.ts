@@ -22,6 +22,11 @@ describe("findColors", () => {
     expect(texts("@media screen { }", "css")).toEqual([]);
     expect(texts("  color: $white; background: var(--off-white) off-white;", "scss")).toEqual([]);
     expect(texts("  color: #12345;", "css")).toEqual([]);
+    // A property name after an earlier declaration on the line (WebKit takes `background` as a system color).
+    expect(texts(".one { color: var(--brand); white: 0; }", "css")).toEqual([]);
+    expect(texts('<p style="color: var(--a); white: 0">', "html")).toEqual([]);
+    expect(texts("a:hover { white: 0 }", "css")).toEqual([]);
+    expect(texts(".one { color: var(--brand); border: 1px solid white; }", "css")).toEqual(["white"]);
   });
 
   it("takes only quoted hex values in code, and no names", () => {

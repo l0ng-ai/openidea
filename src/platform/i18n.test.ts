@@ -190,6 +190,13 @@ describe("t / locales", () => {
     ).toBe("语言服务器无法重命名此符号（Ruby 语言）；仅重命名插件索引的名称会导致重命名不完整");
   });
 
+  it("matches a count placeholder only with a number", async () => {
+    await setLocale("zh");
+    expect(txTemplate("12 found")).toBe("找到 12 项");
+    expect(txTemplate("Nothing like this found")).toBe("Nothing like this found");
+    expect(txTemplate("No implementations found")).toBe("未找到实现");
+  });
+
   it("keeps known text a locale lacks in English rather than matching it with a template", async () => {
     await setLocale("zh-TW");
     const rearrange = "Nothing to rearrange: members are in order, or moving them could change the class";
@@ -297,8 +304,12 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    // The feature name, as the agents call it.
+    "Swarm",
     "SCREAMING_SNAKE_CASE",
     "camelCase",
+    // Microsoft's product name, the .NET project menu's EF Core submenu.
+    "Entity Framework Core",
     // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
     // The placeholder of an Xcode run configuration's project or workspace field.
@@ -315,6 +326,7 @@ describe("catalogs", () => {
     "Subversion",
     "svn:ignore",
     "Flutter DevTools",
+    "openidea-pair:…",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -333,6 +345,8 @@ describe("catalogs", () => {
     // The OpenPGP signing format, in Configure GPG Signature.
     "OpenPGP",
     "URL",
+    // The sync protocol's name, kept as written in every locale.
+    "WebDAV",
     // The character set's name, as the Memory View's text column header.
     "ASCII",
     "ID:",
@@ -357,6 +371,8 @@ describe("catalogs", () => {
     "Go",
     "Rust",
     "Kotlin",
+    "Groovy",
+    "Hibernate",
     "Swift",
     "Claude Code",
     "GitHub Copilot",

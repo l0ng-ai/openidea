@@ -224,6 +224,71 @@ describe("parameter info replies", () => {
     await vi.waitFor(() => expect(shown(a)).toBe("f"));
     expect(shown(b)).toBe("g");
   });
+
+  const escape = (view: EditorView) =>
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+
+  it("stays closed after Escape while the refresh for the last keystroke is pending", async () => {
+    lspSignatureHelp.mockResolvedValueOnce(named("f") as never);
+    const view = editor();
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).toBe("f"));
+    typeChar(view, ",");
+    escape(view);
+    expect(shown(view)).toBeNull();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(shown(view)).toBeNull();
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).not.toBeNull());
+  });
+
+  it("stays closed after the editor loses focus while a refresh is pending", async () => {
+    lspSignatureHelp.mockResolvedValueOnce(named("f") as never);
+    const view = editor();
+    view.focus();
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).toBe("f"));
+    typeChar(view, ",");
+    view.contentDOM.blur();
+    await vi.waitFor(() => expect(shown(view)).toBeNull());
+    await new Promise((r) => setTimeout(r, 300));
+    expect(shown(view)).toBeNull();
+  });
+
+  it("doesn't open the auto-popup once the editor lost focus before it showed", async () => {
+    const view = editor("f", 1);
+    view.focus();
+    typeChar(view, "(");
+    view.contentDOM.blur();
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(lspSignatureHelp).not.toHaveBeenCalled();
+    expect(shown(view)).toBeNull();
+  });
+
+  it("doesn't open parameter info after a completed call once Escape was pressed before the reply", async () => {
+    const inside = pending();
+    lspSignatureHelp.mockReturnValueOnce(inside.promise as never);
+    const view = editor();
+    const left = parameterInfoOrLeave(view, 2);
+    escape(view);
+    inside.resolve(named("f"));
+    await left;
+    expect(shown(view)).toBeNull();
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
+  it("stays closed after Escape when an automatic reply was already on its way", async () => {
+    const late = pending();
+    lspSignatureHelp.mockResolvedValueOnce(named("f") as never).mockReturnValueOnce(late.promise as never);
+    const view = editor();
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).toBe("f"));
+    triggerSignatureHelp(view, false);
+    escape(view);
+    late.resolve(named("f2"));
+    await settle();
+    expect(shown(view)).toBeNull();
+  });
 });
 
 describe("C# parameter info", () => {

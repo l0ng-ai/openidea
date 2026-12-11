@@ -43,7 +43,7 @@ test("status bar uses its row height and widget insets in both densities", async
   const encoding = bar.locator('[data-status-item="editor.encoding"]');
   await expect(lineEnding.getByRole("button")).toBeVisible();
   await expect(encoding.getByRole("button")).toBeVisible();
-  await expect(bar).toHaveCSS("height", "30px");
+  await expect(bar).toHaveCSS("height", "32px");
   await expect(encoding.getByRole("button")).toHaveCSS("font-size", "13px");
 
   const widgetGap = async () => {

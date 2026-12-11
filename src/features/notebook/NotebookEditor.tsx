@@ -18,6 +18,7 @@ import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { Button, Dialog, EmptyState, IconButton, Select, Spinner, type SelectOption } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
+import { CellTiming } from "./CellTiming";
 import { debugCell } from "./debugCell";
 import { CONNECT, connectJupyterServer, REMOVE, remoteKernel, removeJupyterServer } from "./jupyterServer";
 import { CellOutputs, MarkdownCell } from "./OutputView";
@@ -350,6 +351,8 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
                       selected={active?.id === cell.id}
                       frozen={disabled}
                       running={state.running}
+                      since={state.executing?.cell === cell.id ? state.executing.since : null}
+                      queued={state.queued.has(cell.id)}
                       doc={state.cellDocs.get(cell.id)}
                       reveal={reveal?.cell === cell.id ? reveal : null}
                       collapsed={session.collapsedCells.has(cell.id)}
@@ -417,6 +420,8 @@ function NotebookCellView({
   selected,
   frozen,
   running,
+  since,
+  queued,
   doc,
   reveal,
   collapsed,
@@ -433,6 +438,9 @@ function NotebookCellView({
   selected: boolean;
   frozen: boolean;
   running: boolean;
+  /** When this cell started running, if it is the one running. */
+  since: number | null;
+  queued: boolean;
   doc?: NotebookCellDoc;
   reveal: CellReveal | null;
   collapsed: boolean;
@@ -597,6 +605,9 @@ function NotebookCellView({
           doc={doc}
           reveal={reveal?.target === "cell" ? null : reveal}
         />
+      )}
+      {cell.cellType === "code" && !collapsed && (
+        <CellTiming cell={cell} since={since} queued={queued} reply={session.replies.get(cell.id)} />
       )}
       {collapsed || cell.cellType !== "code" ? null : outputsHidden && cell.outputs.length > 0 ? (
         <button type="button" className={styles.hiddenOutputs} onClick={onToggleOutputs}>

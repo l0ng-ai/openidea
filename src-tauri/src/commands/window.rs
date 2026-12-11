@@ -8,7 +8,7 @@ use ide_core::{IdeError, IdeResult, RequestId};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State, WebviewWindow, Window};
@@ -31,7 +31,9 @@ pub async fn window_open_project(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor)?;
-    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+    if (tab_anchor.is_some() || crate::window_groups::open_in_tab_enabled(&app))
+        && !matches!(outcome, OpenOutcome::Current)
+    {
         crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)
@@ -81,7 +83,9 @@ pub async fn window_open_remote(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_remote_window(&app, &target, &path, new_window, tab_anchor)?;
-    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+    if (tab_anchor.is_some() || crate::window_groups::open_in_tab_enabled(&app))
+        && !matches!(outcome, OpenOutcome::Current)
+    {
         crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)
@@ -219,6 +223,15 @@ pub fn window_toggle_fullscreen(window: WebviewWindow) -> IdeResult<bool> {
     crate::window_groups::toggle_fullscreen(&window)
 }
 
+/// Starts the system's dictation in this window's focused text field (macOS Dictation, Windows
+/// voice typing). Unavailable on other systems.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_start_dictation(window: WebviewWindow) -> IdeResult<()> {
+    crate::dictation::start(&window)
+}
+
 /// Fills the work area without the platform zoom animation. Returns whether it is filled now.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -249,7 +262,6 @@ pub fn window_flash_taskbar(window: WebviewWindow, flash: bool) -> IdeResult<()>
 #[specta::specta]
 pub fn window_set_smooth_scrolling(window: WebviewWindow, enabled: bool) -> IdeResult<()> {
     #[cfg(target_os = "linux")]
-    #[allow(clippy::disallowed_methods)]
     window
         .with_webview(move |platform| crate::linux_webkit::set_smooth_scrolling(&platform, enabled))
         .map_err(|e| IdeError::internal(e.to_string()))?;
@@ -317,7 +329,9 @@ pub fn window_take_settings_init(
         launch,
         remote,
         project,
-        global_settings: state.host.with_proxy_password(state.global_settings.effective()),
+        global_settings: state
+            .host
+            .with_settings_sync_password(state.host.with_proxy_password(state.global_settings.effective())),
         updates: updates_configured(&app),
     }
 }
@@ -533,6 +547,7 @@ pub fn menu_set_remote_recent(
     projects: Vec<menu::RemoteRecent>,
 ) {
     if menu::store_remote_recent(&menu_state, projects) {
+        state.mobile.recent_projects_changed();
         menu::install(&app, &menu_state, &state.recent.list());
     }
 }
@@ -755,7 +770,7 @@ pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeRe
     let update = tokio::time::timeout(std::time::Duration::from_secs(60), updater.check())
         .await
         .map_err(|e| IdeError::unavailable(e.to_string()))?
-        .map_err(|e| IdeError::unavailable(e.to_string()))?;
+        .map_err(|e| IdeError::unavailable(ide_http::client::describe(&e)))?;
     Ok(UpdateCheck {
         enabled: true,
         update: update.map(|u| UpdateInfo {
@@ -845,6 +860,15 @@ impl Drop for InstallingGuard {
     }
 }
 
+/// Runs the platform installer on a verified package, dropping its download checkpoint
+/// first. On Windows the NSIS installer replaces this process and ends it, so the code
+/// after `install` — including a later `remove_file` — never runs there, and the package
+/// (about 64 MB) would stay in the update cache for good.
+fn install_verified(path: &Path, bytes: Vec<u8>, install: impl FnOnce(Vec<u8>) -> IdeResult<()>) -> IdeResult<()> {
+    let _ = std::fs::remove_file(path);
+    install(bytes)
+}
+
 /// Downloads and installs the available update, streaming progress to `on_progress`.
 /// Cancellable through `request` until the download completes; the UI then restarts
 /// with `app_restart`. One install runs at a time.
@@ -877,26 +901,24 @@ pub async fn app_install_update(
             return Err(IdeError::cancelled());
         }
         let _ = on_progress.send(UpdateProgress::Installing);
-        let installed = tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(windows)]
-            if update.target.ends_with("-portable") {
-                let exe = tauri::utils::platform::current_exe()?;
-                return ide_tools::portable_update::install(&exe, &bytes);
-            }
-            if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
-                return crate::updates::install_rpm(&bytes);
-            }
-            update.install(bytes).map_err(|e| {
-                tracing::error!(target = %update.target, error = %e, "update install failed");
-                IdeError::internal(e.to_string())
+        tauri::async_runtime::spawn_blocking(move || {
+            install_verified(&path, bytes, |bytes| {
+                #[cfg(windows)]
+                if update.target.ends_with("-portable") {
+                    let exe = tauri::utils::platform::current_exe()?;
+                    return ide_tools::portable_update::install(&exe, &bytes);
+                }
+                if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
+                    return crate::updates::install_rpm(&bytes);
+                }
+                update.install(bytes).map_err(|e| {
+                    tracing::error!(target = %update.target, error = %e, "update install failed");
+                    IdeError::internal(e.to_string())
+                })
             })
         })
         .await
-        .map_err(|e| IdeError::internal(e.to_string()))?;
-        if installed.is_ok() {
-            let _ = tokio::fs::remove_file(path).await;
-        }
-        installed
+        .map_err(|e| IdeError::internal(e.to_string()))?
     }
     .await;
     state.host.end_request(request);
@@ -1029,6 +1051,27 @@ mod tests {
         assert_eq!(downloading(t.report(10, Some(1000))), Some((10.0, Some(1000.0))));
         let reported = (11..=100).filter(|percent| t.report(percent * 10, Some(1000)).is_some()).count();
         assert_eq!(reported, 90);
+    }
+
+    #[test]
+    fn the_update_package_is_dropped_before_the_installer_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0.1.59-windows.part");
+        std::fs::write(&path, b"MZ").unwrap();
+        let installed = install_verified(&path, b"MZ".to_vec(), |bytes| {
+            // The NSIS installer ends this process, so the checkpoint cannot wait for it.
+            assert!(!path.exists(), "the package must be gone before the installer starts");
+            assert_eq!(bytes, b"MZ");
+            Ok(())
+        });
+        assert!(installed.is_ok());
+        assert!(!path.exists());
+
+        // A failed install leaves no package either: the next attempt downloads it again.
+        std::fs::write(&path, b"MZ").unwrap();
+        let failed = install_verified(&path, b"MZ".to_vec(), |_| Err(IdeError::internal("installer failed")));
+        assert!(failed.is_err());
+        assert!(!path.exists());
     }
 
     #[test]
@@ -1190,6 +1233,7 @@ ide_command::desktop_domain!(
     window_ready_to_close,
     window_set_smooth_scrolling,
     window_set_titlebar_height,
+    window_start_dictation,
     window_take_launch,
     window_take_settings_init,
     window_toggle_fullscreen,

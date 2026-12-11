@@ -37,13 +37,16 @@ pub fn prepare(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// cmd.exe drops an inherited variable longer than this outright, and batch files (`.cmd`,
+/// `.bat`) always run through it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CMD_ENV_LIMIT: usize = 8191;
+
 #[cfg(windows)]
 fn compact_batch_path(cmd: &mut Command) {
-    use std::os::windows::ffi::OsStrExt;
     use std::path::{Component, Prefix};
 
-    // Rust runs these files through cmd.exe, which drops inherited variables over this limit.
-    const CMD_ENV_LIMIT: usize = 8191;
+    // Rust runs these files through cmd.exe.
     let extension = Path::new(cmd.get_program()).extension();
     if !extension.is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")) {
         return;
@@ -52,23 +55,78 @@ fn compact_batch_path(cmd: &mut Command) {
         Some((_, path)) => path.map(OsStr::to_owned),
         None => std::env::var_os("PATH"),
     };
-    let Some(path) = path.filter(|p| p.encode_wide().count() > CMD_ENV_LIMIT) else { return };
-
-    // The IDE includes possible locations of as-yet uninstalled tools. Prune paths that are
-    // missing now, keeping search precedence and leaving UNC and relative paths alone.
-    let dirs = std::env::split_paths(&path).filter(|dir| {
+    let Some(path) = path else { return };
+    // The IDE includes possible locations of as-yet uninstalled tools: drop the ones missing
+    // now, leaving UNC and relative paths alone.
+    let present = |dir: &Path| {
         let local = dir.is_absolute()
             && matches!(dir.components().next(), Some(Component::Prefix(p))
                 if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
         !local
             || !std::fs::symlink_metadata(dir)
                 .is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory))
-    });
-    if let Ok(compact) = std::env::join_paths(dirs)
-        && compact.encode_wide().count() <= CMD_ENV_LIMIT
-    {
+    };
+    if let Some(compact) = compact_path_list(&path, CMD_ENV_LIMIT, present, short_path) {
         cmd.env("PATH", compact);
     }
+}
+
+/// The 8.3 form of `dir`, when the volume has one.
+#[cfg(windows)]
+fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buf = vec![0u16; wide.len()];
+    let len = u32::try_from(buf.len()).ok()?;
+    // SAFETY: both buffers are valid for their lengths and `wide` is NUL-terminated.
+    let written = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), len) } as usize;
+    // 0 is an error; a value of at least the buffer's length is the size a longer form needs.
+    if written == 0 || written >= buf.len() {
+        return None;
+    }
+    buf.truncate(written);
+    Some(OsString::from_wide(&buf).into())
+}
+
+/// `path` (a `PATH` list) made to fit `limit` UTF-16 units where it is longer: later
+/// duplicates (without case on Windows) and directories `present` rejects are dropped, keeping
+/// the search order; when that is still too long, directories take `shorten`'s form, longest
+/// first, until it fits. `None` when `path` fits already or nothing got shorter.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn compact_path_list(
+    path: &OsStr,
+    limit: usize,
+    present: impl Fn(&Path) -> bool,
+    shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
+) -> Option<OsString> {
+    let width = |s: &OsStr| s.to_string_lossy().encode_utf16().count();
+    let original = width(path);
+    if original <= limit {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(path)
+        .filter(|d| !d.as_os_str().is_empty() && seen.insert(path_entry_key(d)) && present(d))
+        .collect();
+    let mut joined = std::env::join_paths(&dirs).ok()?;
+    if width(&joined) > limit {
+        let mut longest: Vec<usize> = (0..dirs.len()).collect();
+        longest.sort_by_key(|&i| std::cmp::Reverse(width(dirs[i].as_os_str())));
+        let mut total = width(&joined);
+        for i in longest {
+            if total <= limit {
+                break;
+            }
+            if let Some(short) = shorten(&dirs[i]).filter(|s| width(s.as_os_str()) < width(dirs[i].as_os_str())) {
+                total -= width(dirs[i].as_os_str()) - width(short.as_os_str());
+                dirs[i] = short;
+            }
+        }
+        joined = std::env::join_paths(&dirs).ok()?;
+    }
+    (width(&joined) < original).then_some(joined)
 }
 
 /// Starts the child as the leader of its own process group on Unix, so [`kill_tree`] and
@@ -1142,6 +1200,79 @@ pub fn executable_names(name: &str, windows: bool, pathext: Option<&str>) -> Vec
     exts.iter().map(|e| format!("{name}{}", e.to_ascii_lowercase())).collect()
 }
 
+/// What one [`with_lookup_cache`] scope has learned about the file system.
+#[derive(Default)]
+struct Lookups {
+    /// A path's metadata: whether it is a file, and whether it is executable.
+    files: std::collections::HashMap<std::path::PathBuf, (bool, bool)>,
+    search_paths: std::collections::HashMap<Option<std::path::PathBuf>, OsString>,
+}
+
+thread_local! {
+    static LOOKUPS: std::cell::RefCell<Option<Lookups>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with executable lookups on this thread answered once per path: a caller that
+/// resolves the same programs many times over (every agent's launch, sign-in and install
+/// checks) stats each candidate once. Nothing outlives the call, so a tool installed
+/// afterwards is found by the next one.
+pub fn with_lookup_cache<T>(f: impl FnOnce() -> T) -> T {
+    let outer = LOOKUPS.with(|l| {
+        let mut l = l.borrow_mut();
+        let outer = l.is_some();
+        if !outer {
+            *l = Some(Lookups::default());
+        }
+        outer
+    });
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            if !self.0 {
+                LOOKUPS.with(|l| *l.borrow_mut() = None);
+            }
+        }
+    }
+    let _reset = Reset(outer);
+    f()
+}
+
+/// `path`'s (is a file, is executable), from the [`with_lookup_cache`] scope when one is active.
+pub(crate) fn file_kind(path: &std::path::Path) -> (bool, bool) {
+    let read = || match path.metadata() {
+        Ok(m) => {
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o111 != 0
+            };
+            #[cfg(not(unix))]
+            let executable = true;
+            (m.is_file(), m.is_file() && executable)
+        }
+        Err(_) => (false, false),
+    };
+    LOOKUPS.with(|l| match l.borrow_mut().as_mut() {
+        Some(lookups) => *lookups.files.entry(path.to_path_buf()).or_insert_with(read),
+        None => read(),
+    })
+}
+
+/// `compute`d once per `dir` in a [`with_lookup_cache`] scope.
+pub(crate) fn cached_search_path(dir: Option<&std::path::Path>, compute: impl FnOnce() -> OsString) -> OsString {
+    let key = dir.map(std::path::Path::to_path_buf);
+    if let Some(hit) = LOOKUPS.with(|l| l.borrow().as_ref().and_then(|l| l.search_paths.get(&key).cloned())) {
+        return hit;
+    }
+    let value = compute();
+    LOOKUPS.with(|l| {
+        if let Some(l) = l.borrow_mut().as_mut() {
+            l.search_paths.insert(key, value.clone());
+        }
+    });
+    value
+}
+
 /// First `search` directory holding `name` (see [`executable_names`]).
 pub fn find_executable_in(
     name: &str,
@@ -1152,7 +1283,7 @@ pub fn find_executable_in(
     let names = executable_names(name, windows, pathext);
     std::env::split_paths(search)
         .filter(|d| !d.as_os_str().is_empty())
-        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| p.is_file()))
+        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| file_kind(p).0))
 }
 
 /// Whether `program` is a script to start as `/bin/sh <program>`: on Unix, a `#!` script
@@ -1271,6 +1402,23 @@ fn append_path_entries(path: &OsStr, extra: &OsStr) -> OsString {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lookup_scope_answers_each_path_once_and_forgets_it_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let search = dir.path().as_os_str().to_owned();
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, "").unwrap();
+        super::with_lookup_cache(|| {
+            assert_eq!(super::find_executable_in("tool", &search, false, None), Some(tool.clone()));
+            std::fs::remove_file(&tool).unwrap();
+            // Nested scopes share the outer one.
+            super::with_lookup_cache(|| {
+                assert_eq!(super::find_executable_in("tool", &search, false, None), Some(tool.clone()));
+            });
+        });
+        assert_eq!(super::find_executable_in("tool", &search, false, None), None);
+    }
+
     use super::*;
 
     #[cfg(unix)]
@@ -1293,6 +1441,26 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(session, pid, "the child leads its own session");
+    }
+
+    #[test]
+    fn compacts_a_path_too_long_for_cmd() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let join = |dirs: &[&str]| OsString::from(dirs.join(sep));
+        let long = |name: &str| format!("/tools/{}/{name}", "x".repeat(40));
+        let (a, b, c, gone) = (long("a"), long("b"), long("c"), long("gone"));
+        let present = |d: &Path| !d.ends_with("gone");
+        let never = |_: &Path| None;
+        // Fits already: left alone.
+        assert_eq!(compact_path_list(&join(&[&a, &b]), 200, present, never), None);
+        // Later duplicates and missing directories go, the order stays.
+        let path = join(&[&a, &gone, &b, &a, &format!("{b}/"), "", &c]);
+        assert_eq!(compact_path_list(&path, 160, present, never), Some(join(&[&a, &b, &c])));
+        // Still too long: the longest directories take their short form until it fits.
+        let shorten = |d: &Path| Some(std::path::PathBuf::from(format!("/S/{}", d.file_name()?.to_string_lossy())));
+        let path = join(&[&a, &format!("{b}-longer"), &c]);
+        assert_eq!(compact_path_list(&path, 120, present, shorten), Some(join(&[&a, "/S/b-longer", &c])));
+        assert_eq!(compact_path_list(&path, 60, present, shorten), Some(join(&["/S/a", "/S/b-longer", "/S/c"])));
     }
 
     #[test]

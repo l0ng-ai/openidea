@@ -146,7 +146,7 @@ void m(int k) {
     ).toEqual(["n@2", "n@3", "n@4", "n@5"]);
   });
 
-  it("adds the underline class to jdtls's variable and parameter tokens only", () => {
+  it("adds the reassigned local / parameter class to jdtls's variable and parameter tokens only", () => {
     const source = "class A { void m(int p) { int t = 0; t = p; p = 1; int k = p; } }";
     const doc = Text.of([source]);
     const at = (name: string, nth = 0) => {
@@ -164,8 +164,8 @@ void m(int k) {
       .map((r) => [source.slice(r.from, r.to), r.className])
       .filter(([name]) => name !== "m");
     expect(classes).toEqual([
-      ["t", "cm-sem-declaration cm-sem-mutable"],
-      ["p", "cm-sem-parameter cm-sem-declaration cm-sem-mutable"],
+      ["t", "cm-sem-declaration cm-sem-java-reassigned-local"],
+      ["p", "cm-sem-parameter cm-sem-declaration cm-sem-java-reassigned-parameter"],
       ["k", "cm-sem-declaration"],
     ]);
   });

@@ -207,6 +207,42 @@ impl RemoteFs {
         }
     }
 
+    pub async fn download_cancellable(&self, remote: &str, local: &Path, cancel: &CancellationToken) -> IdeResult<()> {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        match self {
+            Self::Sftp(fs) => fs.download_cancellable(remote, local, cancel).await,
+            Self::Ftp(fs) => {
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(IdeError::cancelled()),
+                    r = fs.download(remote, local) => r,
+                };
+                if result.is_err() {
+                    let _ = tokio::fs::remove_file(local).await;
+                }
+                result
+            }
+            Self::Local => {
+                reject_same_file(Path::new(remote), local).await?;
+                if let Some(parent) = local.parent() {
+                    tokio::fs::create_dir_all(parent).await?;
+                }
+                let mut input = tokio::fs::File::open(remote).await?;
+                let mut output = tokio::fs::File::create(local).await?;
+                let copied = copy_stream(&mut input, &mut output, cancel).await;
+                let closed = tokio::io::AsyncWriteExt::shutdown(&mut output).await.map_err(IdeError::from);
+                drop(output);
+                let result = copied.and(closed);
+                if result.is_err() {
+                    let _ = tokio::fs::remove_file(local).await;
+                }
+                result
+            }
+        }
+    }
+
     pub async fn mkdir_all(&self, path: &str) -> IdeResult<()> {
         match self {
             Self::Sftp(fs) => fs.mkdir_all(path).await,

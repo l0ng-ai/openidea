@@ -15,6 +15,7 @@ const usePrompt = create<{
   scope: ProjectTrustScope;
   requireTrust: boolean;
   folder: boolean;
+  isCurrent?: () => boolean;
   finish: ((open: boolean) => void) | null;
 }>(() => ({
   path: null,
@@ -243,19 +244,33 @@ async function decide(trusted: boolean) {
   const pending = usePrompt.getState();
   const path = pending.path ?? useProject.getState().project?.root;
   if (!path || (pending.requireTrust && !trusted)) return;
+  const stillPending = () => usePrompt.getState().finish === pending.finish;
+  const cancelIfStale = () => {
+    if (pending.isCurrent?.() !== false) return false;
+    if (stillPending()) pending.finish?.(false);
+    return true;
+  };
+  if (cancelIfStale()) return;
   const folder = trusted && pending.folder;
   if (pending.scope === "local") {
     await callDesktop("project_trust_set", { path, trusted, folder });
   } else {
     await call(commands.projectTrustSet(path, trusted, folder));
+    if (cancelIfStale()) return;
     if (isRemoteRoot(path)) await call(commands.remoteTrustSet(trusted, folder));
     const project = await commands.projectCurrent();
+    if (cancelIfStale()) return;
     if (project) useProject.setState({ project, settings: project.settings });
   }
-  pending.finish?.(true);
+  if (stillPending()) pending.finish?.(true);
 }
 
-function promptForTrust(status: TrustStatus, scope: ProjectTrustScope, requireTrust = false): Promise<boolean> {
+function promptForTrust(
+  status: TrustStatus,
+  scope: ProjectTrustScope,
+  requireTrust = false,
+  isCurrent?: () => boolean,
+): Promise<boolean> {
   usePrompt.getState().finish?.(false);
   const answer = new Promise<boolean>((resolve) =>
     usePrompt.setState({
@@ -263,6 +278,7 @@ function promptForTrust(status: TrustStatus, scope: ProjectTrustScope, requireTr
       scope,
       requireTrust,
       folder: false,
+      isCurrent,
       finish: (open) => {
         usePrompt.setState({
           path: null,
@@ -270,6 +286,7 @@ function promptForTrust(status: TrustStatus, scope: ProjectTrustScope, requireTr
           requireTrust: false,
           finish: null,
           folder: false,
+          isCurrent: undefined,
         });
         resolve(open);
       },
@@ -293,19 +310,20 @@ async function trustProject() {
 export function activate(): () => void {
   initializeRemoteTrustMigration();
   const disposers = [
-    provideProjectTrustPrompt(async (path, scope, requireTrust) => {
+    provideProjectTrustPrompt(async (path, scope, requireTrust, isCurrent) => {
       const status = await (scope === "local"
         ? callDesktop<TrustStatus>("project_trust_status", { path })
         : call(commands.projectTrustStatus(path)));
-      if (requireTrust) return status.trusted || promptForTrust(status, scope, true);
+      if (isCurrent?.() === false) return false;
+      if (requireTrust) return status.trusted || promptForTrust(status, scope, true, isCurrent);
       if (scope === "current" && isRemoteRoot(path)) {
         // The server's answer covers what runs there; commands run here need this machine's own.
         const desktop = await call(commands.remoteTrustStatus());
         if (status.decided && desktop.decided && status.trusted === desktop.trusted) return true;
-        return promptForTrust(status, scope);
+        return promptForTrust(status, scope, false, isCurrent);
       }
       if (status.decided) return true;
-      return promptForTrust(status, scope);
+      return promptForTrust(status, scope, false, isCurrent);
     }),
     registerOverlay({ id: "project.trustDialog", component: TrustDialog }),
     registerWorkbenchBanner({
@@ -324,12 +342,15 @@ export function activate(): () => void {
         id: "project.trust",
         title: "Trust Project",
         category: "Project",
+        // A remote open asks while it is already opening.
+        whileProjectOpens: true,
         run: trustProject,
       },
       {
         id: "project.previewRestricted",
         title: "Preview in Restricted Mode",
         category: "Project",
+        whileProjectOpens: true,
         hidden: true,
         run: () => decide(false),
       },
@@ -337,6 +358,7 @@ export function activate(): () => void {
         id: "project.dontOpen",
         title: "Don't Open",
         category: "Project",
+        whileProjectOpens: true,
         hidden: true,
         run: () => usePrompt.getState().finish?.(false),
       },

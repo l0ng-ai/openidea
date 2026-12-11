@@ -610,8 +610,7 @@ impl DirState {
                 self.watch_tree(path, true, &mut discovered);
             }
         }
-        // Ignored paths are index-only, but their directories still need watches
-        // and scans for files that arrived before registration.
+        // Ignored directories still need watches and scans for files that arrived before registration.
         for path in &batch.ignored {
             match path.symlink_metadata() {
                 Ok(meta) if meta.is_dir() => {
@@ -635,9 +634,7 @@ impl DirState {
                 self.watch_tree(path, false, &mut discovered);
             }
         }
-        for path in &batch.removed {
-            self.unwatch_tree(path);
-        }
+        self.unwatch_trees(&batch.removed);
         for dir in rule_dirs {
             self.resync(dir);
         }
@@ -652,6 +649,28 @@ impl DirState {
             batch.ignored.extend(discovered.ignored);
             batch.ignored.sort();
             batch.ignored.dedup();
+        }
+        if !discovered.ignored_changes.created.is_empty() {
+            let ignored = &mut batch.ignored_changes;
+            let known: HashSet<_> = [
+                &batch.created,
+                &batch.modified,
+                &batch.removed,
+                &batch.generated.created,
+                &batch.generated.modified,
+                &batch.generated.removed,
+                &ignored.created,
+                &ignored.modified,
+                &ignored.removed,
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            // Keep an OS transition when the scan finds the same path.
+            discovered.ignored_changes.created.retain(|path| !known.contains(path));
+            ignored.created.extend(discovered.ignored_changes.created);
+            ignored.created.sort();
+            ignored.created.dedup();
         }
     }
 
@@ -779,6 +798,40 @@ impl DirState {
         }
     }
 
+    /// [`Self::unwatch_tree`] for every path in `removed`, in one pass over the watches.
+    fn unwatch_trees(&self, removed: &[PathBuf]) {
+        if removed.is_empty() {
+            return;
+        }
+        let mut sorted: Vec<&Path> = removed.iter().map(PathBuf::as_path).collect();
+        sorted.sort_unstable();
+        // `Path` orders by component, so a path's descendants sort directly after it: dropping
+        // paths below the previous root leaves disjoint roots, and the only root that can hold
+        // a watch is the last one sorting at or before it.
+        let mut roots: Vec<&Path> = Vec::new();
+        for path in sorted {
+            if roots.last().is_none_or(|root| !path.starts_with(root)) {
+                roots.push(path);
+            }
+        }
+        let under: Vec<PathBuf> = self
+            .watched
+            .lock()
+            .iter()
+            .filter(|watch| {
+                #[cfg(test)]
+                tests::ROOT_LOOKUPS.with(|n| n.set(n.get() + 1));
+                // A single root needs only the prefix check.
+                let i = if roots.len() == 1 { 1 } else { roots.partition_point(|root| *root <= watch.as_path()) };
+                i > 0 && watch.starts_with(roots[i - 1])
+            })
+            .cloned()
+            .collect();
+        for p in under {
+            self.remove_watch(&p);
+        }
+    }
+
     /// Re-applies ignore rules below `dir` after a `.gitignore` changed.
     fn resync(&self, dir: &Path) {
         let under: Vec<PathBuf> = self.watched.lock().iter().filter(|p| p.starts_with(dir)).cloned().collect();
@@ -800,6 +853,16 @@ enum Change {
     Transient,
     /// VCS metadata (`.git/HEAD`, …): always reported as modified.
     Vcs,
+}
+
+impl crate::PathChanges {
+    fn push_change(&mut self, change: Change, path: PathBuf) {
+        match change {
+            Change::Created => self.created.push(path),
+            Change::Removed => self.removed.push(path),
+            _ => self.modified.push(path),
+        }
+    }
 }
 
 fn merge(prev: Option<Change>, next: Change) -> Change {
@@ -922,8 +985,7 @@ impl EventFilter {
         if parent_ok { !self.excludes.read().is_match(rel) } else { !self.excludes.read().is_excluded(rel) }
     }
 
-    /// Files found before a new directory gained its watch need the same
-    /// index-only routing as ignored paths reported by the OS.
+    /// Report arrivals that predate their watches, including ignored files for language servers.
     fn report_discovered(&self, path: &Path, is_dir: bool, found: &mut FsBatch) {
         let Ok(rel) = path.strip_prefix(&self.root) else { return };
         if Self::git_internal(rel).is_some()
@@ -934,6 +996,9 @@ impl EventFilter {
         }
         if self.gitignore.is_ignored(path, is_dir) {
             found.ignored.push(path.to_path_buf());
+            if !is_dir {
+                found.ignored_changes.created.push(path.to_path_buf());
+            }
         } else {
             found.created.push(path.to_path_buf());
         }
@@ -1058,21 +1123,24 @@ impl EventFilter {
                     if change != Change::Modified {
                         excluded_dirs.extend(path.parent().map(Path::to_path_buf));
                     }
-                    if !is_dir && crate::is_generated_source(rel) {
-                        let generated = &mut batch.generated;
-                        match change {
-                            Change::Created => generated.created.push(path.clone()),
-                            Change::Removed => generated.removed.push(path.clone()),
-                            _ => generated.modified.push(path.clone()),
-                        }
+                    let generated = !is_dir && crate::is_generated_source(rel);
+                    if generated {
+                        batch.generated.push_change(change, path.clone());
                     }
                     if ignored {
+                        // Generated files already have a transition. Deleted entries lack metadata.
+                        if !is_dir && !generated {
+                            batch.ignored_changes.push_change(change, path.clone());
+                        }
                         batch.ignored.push(path);
                     }
                     continue;
                 }
                 if ignored {
                     // Also report the directory itself for subtree arrivals/removals.
+                    if change == Change::Removed {
+                        batch.ignored_changes.push_change(change, path.clone());
+                    }
                     batch.ignored.push(path.clone());
                 }
             }
@@ -1591,6 +1659,7 @@ mod tests {
         let mut expected = vec![api.join("OwnersApi.java"), test.join("T.java"), gradle.join("G.java")];
         expected.sort();
         assert_eq!(batch.generated.created, expected);
+        assert_eq!(batch.ignored_changes.created, vec![root.join("build/classes/G.class")]);
         // The index still hears of ignored files.
         assert!(batch.ignored.contains(&gradle.join("G.java")));
 
@@ -2119,6 +2188,91 @@ mod tests {
         }
     }
 
+    thread_local! {
+        pub(super) static ROOT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn removed_batch_scans_the_watches_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        for module in 0..4 {
+            for leaf in 0..5 {
+                let dir = root.join(format!("m{module}/s{leaf}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                for file in 0..20 {
+                    std::fs::write(dir.join(format!("F{file}.java")), "x").unwrap();
+                }
+            }
+        }
+        for dir in ["pkg/gen/deep", "deps/dep", ".git/refs/heads"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("pkg/.gitignore"), "gen/\n").unwrap();
+        let state = quiet_directory_state(&root, false);
+        state.watch_tree(&root, false, &mut FsBatch::default());
+        let watched = state.watched.lock().len();
+        assert!(state.watched.lock().contains(&root.join("pkg/gen/deep")));
+
+        ROOT_LOOKUPS.with(|n| n.set(0));
+        let edited = root.join("m3/s0/F0.java");
+        state.update_watches(&mut FsBatch { modified: vec![edited], ..FsBatch::default() }, &[]);
+        assert_eq!(ROOT_LOOKUPS.with(std::cell::Cell::get), 0, "a batch without removals scans nothing");
+
+        // Two whole modules, a leaf whose parent stays, an ignored subtree and an excluded
+        // folder, with every directory and file below them reported.
+        let mut removed = Vec::new();
+        for gone in ["m0", "m1", "m2/s3", "pkg/gen", "deps"] {
+            let gone = root.join(gone);
+            let mut stack = vec![gone.clone()];
+            while let Some(path) = stack.pop() {
+                if path.is_dir() {
+                    stack.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+                }
+                removed.push(path);
+            }
+            std::fs::remove_dir_all(&gone).unwrap();
+        }
+        removed.sort();
+        let expected: HashSet<PathBuf> =
+            state.watched.lock().iter().filter(|p| !removed.iter().any(|r| p.starts_with(r))).cloned().collect();
+
+        ROOT_LOOKUPS.with(|n| n.set(0));
+        state.update_watches(&mut FsBatch { removed: removed.clone(), ..FsBatch::default() }, &[]);
+
+        let lookups = ROOT_LOOKUPS.with(std::cell::Cell::get);
+        assert!(
+            lookups > 0 && lookups <= watched,
+            "{lookups} lookups for {} removed paths and {watched} watches",
+            removed.len()
+        );
+        assert_eq!(*state.watched.lock(), expected);
+    }
+
+    #[test]
+    fn removing_an_unwatched_directory_drops_the_watches_below_it() {
+        for polled in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            for dir in ["sub/.git/refs/heads", "sub/src"] {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            let state = quiet_directory_state(&root, polled);
+            state.watch_tree(&root, false, &mut FsBatch::default());
+            // What `set_excludes(["sub"])` leaves: the nested repository's metadata is watched
+            // regardless of excludes.
+            for dir in ["sub/src", "sub"] {
+                state.remove_watch(&root.join(dir));
+            }
+            assert!(state.watched.lock().contains(&root.join("sub/.git/refs/heads")), "polled={polled}");
+            std::fs::remove_dir_all(root.join("sub")).unwrap();
+
+            state.update_watches(&mut FsBatch { removed: vec![root.join("sub")], ..FsBatch::default() }, &[]);
+
+            assert_eq!(*state.watched.lock(), HashSet::from([root.clone()]), "polled={polled}");
+        }
+    }
+
     fn quiet_directory_state(root: &Path, polled: bool) -> DirState {
         let watcher: Box<dyn notify::Watcher + Send> = if polled {
             Box::new(PollWatcher::new(|_| {}, notify::Config::default().with_manual_polling()).unwrap())
@@ -2172,7 +2326,7 @@ mod tests {
     }
 
     #[test]
-    fn ignored_subtree_arrivals_and_removals_are_index_only() {
+    fn ignored_subtree_arrivals_and_removals_stay_out_of_worktree_events() {
         for polled in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(tmp.path()).unwrap();
@@ -2184,18 +2338,29 @@ mod tests {
             let state = quiet_directory_state(&root, polled);
             state.watch_tree(&root, false, &mut FsBatch::default());
 
-            for dir in ["local/new", "pkg/gen/new"] {
+            let subtrees = [("local/new", false), ("pkg/gen/new", false), ("pkg/gen/generated-sources", true)];
+            for (dir, generated) in subtrees {
                 let subtree = root.join(dir);
                 let inner = subtree.join("inner");
                 let file = inner.join("Widget.rs");
+                let modified = inner.join("Modified.rs");
                 std::fs::create_dir_all(&inner).unwrap();
                 std::fs::write(&file, "struct Widget;").unwrap();
-                // Only the subtree arrival is delivered; its existing files
-                // predate their watches and must be discovered by the scan.
-                let (mut batch, dirs) =
-                    state.filter.batch_detailed(&[ev(EventKind::Create(CreateKind::Folder), vec![subtree.clone()])]);
+                std::fs::write(&modified, "struct Modified;").unwrap();
+                // Widget predates its watch. The OS reported the other file as modified.
+                let (mut batch, dirs) = state.filter.batch_detailed(&[
+                    ev(EventKind::Create(CreateKind::Folder), vec![subtree.clone()]),
+                    ev(EventKind::Modify(ModifyKind::Any), vec![modified.clone()]),
+                ]);
                 state.update_watches(&mut batch, &dirs);
-                assert_eq!(batch.ignored, vec![subtree.clone(), inner.clone(), file.clone()]);
+                assert_eq!(batch.ignored, vec![subtree.clone(), inner.clone(), modified.clone(), file.clone()]);
+                assert_eq!(batch.ignored_changes.created, vec![file]);
+                if generated {
+                    assert_eq!(batch.generated.modified, vec![modified]);
+                    assert!(batch.ignored_changes.modified.is_empty());
+                } else {
+                    assert_eq!(batch.ignored_changes.modified, vec![modified]);
+                }
                 assert!(batch.created.is_empty() && batch.modified.is_empty() && batch.removed.is_empty());
                 assert!(state.watched.lock().contains(&inner), "polled={polled}, {dir}");
 

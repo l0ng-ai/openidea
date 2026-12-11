@@ -10,7 +10,7 @@ import { tx } from "@/platform/i18n";
 import { promptText } from "./dialogs";
 import { useProject } from "@/platform/project";
 import { runOp, runRemoteRound, saveAll } from "./ops";
-import { repoOf, vcsKindOf } from "./store";
+import { notifySvnProjectUpdated, repoOf, vcsKindOf } from "./store";
 import { openSvnCleanupDialog, openSvnPropertiesDiffDialog, openSvnUnlockDialog } from "./svnWcOps";
 
 /** Lines of development New Branch may create: `branches/x`, `tags/x`. */
@@ -58,6 +58,8 @@ export async function svnUpdateFiles(paths: readonly string[]) {
   await saveAll();
   if (project !== useProject.getState().project) return;
   await runRemoteRound([...byRoot].map(([repo, paths]) => ({ repo, op: { op: "updateFiles" as const, paths } })));
+  // Incoming lists what is still to come.
+  notifySvnProjectUpdated();
 }
 
 export function svnCleanup(repo: string | null) {

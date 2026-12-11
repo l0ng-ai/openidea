@@ -1,12 +1,13 @@
 /**
  * Per-session skills picker for the New Task and Session composers: shows every discovered skill
- * grouped by the folder it came from, lets the user turn skills off for this session only, reset
- * session overrides, or jump to Settings › Agents › Skills.
+ * grouped by the folder it came from, lets the user open SKILL.md or turn skills on/off for this
+ * session only, reset session overrides, or jump to Settings › Agents › Skills.
  */
 import { useMemo } from "react";
 import type { AgentSkillMode, AgentSkillState } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { T } from "@/ui";
+import { editorService } from "@/workbench/contributions";
 import { SKILLS_PAGE } from "./model";
 import { normalizeProviderId } from "./mcpModel";
 import {
@@ -15,6 +16,7 @@ import {
   nextSkillOverrides,
   refreshSkillsCatalog,
   resolveSessionSkills,
+  skillMarkdownPath,
   useSkillsCatalog,
   useSkillsCatalogSync,
   type ResolvedSessionSkills,
@@ -24,11 +26,13 @@ import {
 import {
   PickerEmpty,
   PickerGroupLabel,
+  PickerInlineLink,
   PickerPill,
   PickerRow,
   PickerSessionPill,
   PickerToggle,
   SessionPicker,
+  type PickerAnchor,
 } from "./SessionPicker";
 
 export interface SkillsPickerProps {
@@ -40,10 +44,10 @@ export interface SkillsPickerProps {
   busy?: boolean;
   /** Bumped when `/skills` is invoked from the composer to open this popover. */
   openRequest?: number;
-  /** No button of its own: opened only through `openRequest`, above the composer. */
-  hideTrigger?: boolean;
+  externalAnchor?: PickerAnchor;
   /** Optional overrides for unit tests. */
   backend?: SkillsBackend;
+  onOpenFile?: (filePath: string) => void;
   testData?: {
     skills: readonly AgentSkillState[];
   };
@@ -62,18 +66,28 @@ export function SkillsPicker({
   disabled = false,
   busy = false,
   openRequest = 0,
-  hideTrigger = false,
+  externalAnchor,
   backend = defaultSkillsBackend,
+  onOpenFile,
   testData,
 }: SkillsPickerProps) {
   const tx = useTx();
-  useSkillsCatalogSync(!hideTrigger, backend);
+  useSkillsCatalogSync(!externalAnchor, backend);
   const catalogSkills = useSkillsCatalog((s) => s.skills);
   const skills = testData?.skills ?? catalogSkills;
   const resolved = useMemo(() => resolveSessionSkills(skills, overrides ?? {}), [skills, overrides]);
 
   const handleToggleItem = (item: Pick<SessionSkillItem, "name" | "defaultMode">, nextEnabled: boolean) => {
     onChange(nextSkillOverrides(overrides, item, nextEnabled));
+  };
+
+  const openFile = (filePath: string, close: () => void) => {
+    close();
+    if (onOpenFile) {
+      onOpenFile(filePath);
+    } else {
+      void editorService().openFile(filePath, { focus: true });
+    }
   };
 
   return (
@@ -93,7 +107,7 @@ export function SkillsPicker({
       disabled={disabled}
       busy={busy}
       openRequest={openRequest}
-      hideTrigger={hideTrigger}
+      externalAnchor={externalAnchor}
       refresh={testData ? undefined : () => void refreshSkillsCatalog(backend)}
       onReset={() => onChange({})}
       footerNote={
@@ -104,7 +118,7 @@ export function SkillsPicker({
         )
       }
     >
-      {(query) => {
+      {(query, controls) => {
         const q = query.trim().toLowerCase();
         const matchesQuery = (item: SessionSkillItem) =>
           !q ||
@@ -117,7 +131,13 @@ export function SkillsPicker({
         return (
           <>
             {groups.map((group) => (
-              <GroupRows key={group.source} source={group.source} items={group.items} onToggle={handleToggleItem} />
+              <GroupRows
+                key={group.source}
+                source={group.source}
+                items={group.items}
+                onToggle={handleToggleItem}
+                onOpen={(path) => openFile(path, controls.close)}
+              />
             ))}
             {groups.length === 0 && (
               <PickerEmpty>
@@ -135,10 +155,12 @@ function GroupRows({
   source,
   items,
   onToggle,
+  onOpen,
 }: {
   source: ResolvedSessionSkills["groups"][number]["source"];
   items: readonly SessionSkillItem[];
   onToggle: (item: SessionSkillItem, enabled: boolean) => void;
+  onOpen: (filePath: string) => void;
 }) {
   const tx = useTx();
   const group = SKILL_SOURCE_GROUPS[source];
@@ -146,16 +168,25 @@ function GroupRows({
     <>
       <PickerGroupLabel title={group.paths}>{tx(group.label)}</PickerGroupLabel>
       {items.map((item) => (
-        <SessionSkillRow key={item.name} item={item} onToggle={(on) => onToggle(item, on)} />
+        <SessionSkillRow key={item.name} item={item} onToggle={(on) => onToggle(item, on)} onOpen={onOpen} />
       ))}
     </>
   );
 }
 
-function SessionSkillRow({ item, onToggle }: { item: SessionSkillItem; onToggle: (enabled: boolean) => void }) {
+function SessionSkillRow({
+  item,
+  onToggle,
+  onOpen,
+}: {
+  item: SessionSkillItem;
+  onToggle: (enabled: boolean) => void;
+  onOpen: (filePath: string) => void;
+}) {
   const tx = useTx();
   const { skill } = item.state;
   const description = skill.description;
+  const skillFile = skillMarkdownPath(skill.path);
   return (
     <PickerRow
       name={item.name}
@@ -175,11 +206,22 @@ function SessionSkillRow({ item, onToggle }: { item: SessionSkillItem; onToggle:
             <T>Untrusted workspace</T>
           </PickerPill>
         ) : (
-          <PickerToggle
-            enabled={item.mode !== "off"}
-            ariaLabel={formatMessage(tx("Enable {name} for this session"), { name: item.name })}
-            onChange={onToggle}
-          />
+          <>
+            {skillFile && (
+              <PickerInlineLink
+                title={formatMessage(tx("Open {file}"), { file: skillFile })}
+                aria-label={formatMessage(tx("Open {file}"), { file: `${item.name} SKILL.md` })}
+                onClick={() => onOpen(skillFile)}
+              >
+                <T>Open</T>
+              </PickerInlineLink>
+            )}
+            <PickerToggle
+              enabled={item.mode !== "off"}
+              ariaLabel={formatMessage(tx("Enable {name} for this session"), { name: item.name })}
+              onChange={onToggle}
+            />
+          </>
         )
       }
     />

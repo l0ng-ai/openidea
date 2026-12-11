@@ -96,6 +96,7 @@ export function listable(
   roots: readonly string[],
 ) {
   return status.filter((f) => {
+    if (f.dir || f.path.endsWith("/")) return false;
     const root = rootOf(f.path, roots);
     const group = groupOf(f);
     return !!root && kinds[root] !== "git" && (group === "changes" || group === "conflicts");

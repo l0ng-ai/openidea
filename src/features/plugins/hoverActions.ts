@@ -12,7 +12,8 @@
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
-import { call, commands, type HoverAction } from "@/platform/ipc";
+import type { HoverAction } from "@/platform/ipc";
+import { runEditorAction } from "./runEditorAction";
 import type { EditorDocContext } from "@/editor/api";
 import { markerIcon } from "./lineMarkerGutter";
 import { gutterIconMarkup } from "@/ui/icons";
@@ -206,15 +207,16 @@ class HoverActionLayer {
   }
 
   private runAction(plugin: string, action: HoverAction) {
-    // Edited since the plugin placed it: its line may now mean something else.
-    if (this.view.state.doc !== this.text) return;
-    void call(
-      commands.lspExecuteCommand(this.ctx.doc, {
-        title: action.tooltip ?? action.label,
-        command: `openidea.plugin-language:${plugin}:${action.command}`,
-        arguments: [JSON.stringify(action.argument)],
-      }),
-    ).catch(console.warn);
+    const doc = this.view.state.doc;
+    void runEditorAction(this.view, this.ctx, {
+      plugin,
+      command: action.command,
+      argument: action.argument,
+      title: action.tooltip ?? action.label,
+      pos: doc.line(Math.min(action.line + 1, doc.lines)).from,
+      // Edited since the plugin placed it: its line may now mean something else.
+      current: doc === this.text,
+    });
   }
 
   private appendAction({ plugin, action }: PlacedHoverAction) {

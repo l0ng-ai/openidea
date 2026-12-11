@@ -188,10 +188,13 @@ function signatureTooltip(s: SigState): Tooltip {
   };
 }
 
-/** Per view: requests sent, and the tooltip value the newest shown reply set, with the document and caret it was asked at. */
+/**
+ * Per view: requests sent, the newest request sent before the user closed the tooltip,
+ * and the tooltip value the newest shown reply set, with the document and caret it was asked at.
+ */
 const requests = new WeakMap<
   EditorView,
-  { sent: number; shown?: { id: number; value: SigState; doc: Text; head: number } }
+  { sent: number; dismissed?: number; shown?: { id: number; value: SigState; doc: Text; head: number } }
 >();
 
 async function fetchSignature(view: EditorView, explicit: boolean) {
@@ -204,6 +207,8 @@ async function fetchSignature(view: EditorView, explicit: boolean) {
   const head = state.selection.main.head;
   // A late reply asked at another caret never overrides what a newer request still shows for this one.
   const superseded = () => {
+    // The user closed the tooltip after this automatic request was sent: its reply must not reopen it.
+    if (!explicit && id <= (order.dismissed ?? 0)) return true;
     const shown = order.shown;
     return (
       !!shown &&
@@ -244,12 +249,17 @@ async function fetchSignature(view: EditorView, explicit: boolean) {
 export async function parameterInfoOrLeave(view: EditorView, inside: number) {
   const doc = docOf(view);
   const state = view.state;
+  // An automatic request: Escape or leaving the editor before the reply drops it.
+  let order = requests.get(view);
+  if (!order) requests.set(view, (order = { sent: 0 }));
+  const id = ++order.sent;
   let help: SignatureHelp | null = null;
   try {
     if (doc) help = await lspRequest(() => commands.lspSignatureHelp(doc.doc, offsetToPos(state.doc, inside)));
   } catch {
     // No signature help: treated as nothing to fill in.
   }
+  if (id <= (order.dismissed ?? 0)) return;
   if (view.state.doc !== state.doc || view.state.selection.main.head !== inside) return;
   if (help?.signatures.some((sig) => sig.parameters.length))
     view.dispatch({ effects: setSignature.of({ pos: inside, help }) });
@@ -273,7 +283,16 @@ const signaturePlugin = ViewPlugin.fromClass(
       clearTimeout(this.popupTimer);
       this.popupTimer = setTimeout(() => void fetchSignature(this.view, false), Math.max(0, p.parameterInfoDelay));
     }
+    /** The user closed the tooltip: automatic requests already scheduled or sent don't reopen it. */
+    dismiss() {
+      clearTimeout(this.popupTimer);
+      this.refresh.cancel();
+      const order = requests.get(this.view);
+      if (order) order.dismissed = order.sent;
+    }
     update(u: ViewUpdate) {
+      // Leaving the editor closes the tooltip like Escape does (`focusChangeEffect` below), and nothing pending opens it.
+      if (u.focusChanged && !u.view.hasFocus) this.dismiss();
       const active = u.state.field(signatureField, false);
       let typedTrigger = false;
       if (
@@ -409,6 +428,8 @@ export function signatureExtension(): Extension {
         {
           key: "Escape",
           run: (view) => {
+            // Also before the popup shows: an automatic one on its way stays away, and Escape goes on.
+            view.plugin(signaturePlugin)?.dismiss();
             if (!view.state.field(signatureField, false)) return false;
             view.dispatch({ effects: setSignature.of(null) });
             return true;

@@ -30,7 +30,9 @@ describe("NewTaskTitleItem", () => {
     fireEvent.click(main);
     expect(newTask).toHaveBeenCalledOnce();
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose Agent" }));
+    const chooser = screen.getByRole("button", { name: "Choose Agent" });
+    expect(chooser.querySelector("svg")).toHaveAttribute("width", "16");
+    fireEvent.click(chooser);
     expect(screen.queryByText("Gemini")).toBeNull();
     fireEvent.click(screen.getByText("Codex"));
     expect(useAgents.getState().draft.provider).toBe("codex");

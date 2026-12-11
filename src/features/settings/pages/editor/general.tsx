@@ -546,6 +546,7 @@ const FOLDING = editorPage({
           t: "check",
           key: `${P}.folding.showOutline`,
           label: "Show code folding outline",
+          children: [{ t: "check", key: `${P}.folding.showBottomArrows`, label: "Show bottom arrows" }],
           inline: {
             kind: "select",
             key: `${P}.folding.outlineVisibility`,
@@ -754,6 +755,12 @@ const GUTTER_OPTIONS: ReadonlyArray<{ id: string; label: string; icon?: IconName
     keywords: ["Implementing and overriding", "super method", "overrides", "implements"],
   },
   { id: "colors", label: "Color preview", keywords: ["color", "swatch", "colour"] },
+  {
+    id: "springRequests",
+    label: "Spring request mappings",
+    icon: "file-http",
+    keywords: ["Spring", "HTTP", "API"],
+  },
 ];
 
 const GUTTER = editorPage({
@@ -1069,7 +1076,17 @@ const INLAY_HINTS = editorPage({
   id: "editor.inlayHints",
   title: "Inlay Hints",
   order: 33,
-  keywords: ["hints", "code vision", "code lens", "usages", "code author", "parameter hints", "type hints"],
+  keywords: [
+    "hints",
+    "code vision",
+    "code lens",
+    "usages",
+    "inheritors",
+    "implementations",
+    "code author",
+    "parameter hints",
+    "type hints",
+  ],
   sections: [
     {
       items: [
@@ -1103,6 +1120,11 @@ const INLAY_HINTS = editorPage({
                 },
                 { t: "check", key: `${P}.inlay.codeVisionNoUsages`, label: "Show “no usages”" },
               ],
+            },
+            {
+              t: "check",
+              key: `${P}.inlay.codeVisionInheritors`,
+              label: "Inheritors",
             },
             {
               t: "check",

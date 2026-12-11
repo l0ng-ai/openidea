@@ -42,7 +42,7 @@ export function completionSymbolKind(kind: CompletionKind | null): string {
  */
 export function toCmCompletion(item: CompletionItem): Completion {
   const filter = item.filterText && item.filterText !== item.label && !extendsLabel(item) ? item.filterText : null;
-  const c: Completion = {
+  const c: Completion & { distance?: number } = {
     label: filter ?? item.label,
     type: completionSymbolKind(item.kind),
   };
@@ -50,6 +50,8 @@ export function toCmCompletion(item: CompletionItem): Completion {
   const suffix = signatureSuffix(item);
   if (suffix) c.detail = suffix;
   if (item.sortText) c.sortText = item.sortText;
+  // How far the declaration is, for the relevance order (nearest first).
+  if (item.distance != null) c.distance = item.distance;
   if (item.preselect) c.boost = 99;
   else if (item.deprecated) c.boost = -20;
   if (item.commitCharacters.length) c.commitCharacters = item.commitCharacters;
@@ -202,5 +204,7 @@ export function triggerCharacter(before: string, language?: string): string | nu
   // In Java, `(` right after an annotation name asks the server for its attributes, like IDEA;
   // a method call's `(` does not open the popup.
   if (last === "(") return language === "java" && /@[\w$.]+\s*\($/.test(before) ? "(" : null;
+  // IDEA opens the class lookup when `new ` is typed in Java.
+  if (last === " ") return language === "java" && /(?:^|[^\w$.])new $/.test(before) ? " " : null;
   return null;
 }

@@ -50,13 +50,23 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
         (Some(p), SdkKind::Python) => ide_sdk::apply::python_interpreter(&p.root, &p.settings.effective()),
         _ => None,
     };
+    // Explicitly added interpreters belong to the user, not to the project being opened.
+    // Include them in discovery for every selector, even after a different interpreter is chosen.
+    let registered = if kind == SdkKind::Python {
+        host.global_settings.effective().languages.python.interpreters
+    } else {
+        Vec::new()
+    };
     blocking_value(move || {
         let mut sdks = ide_sdk::detect(kind, root.as_deref());
-        if let Some(path) = current
-            && !sdks.iter().any(|s| *s.path == *path)
-            && let Some(sdk) = ide_sdk::python_interpreter_sdk(&path, root.as_deref())
-        {
-            sdks.push(sdk);
+        let registered = registered.into_iter().map(PathBuf::from).filter(|path| path.is_absolute());
+        for path in current.into_iter().chain(registered) {
+            if !sdks.iter().any(|s| *s.path == *path)
+                && let Some(sdk) = ide_sdk::python_interpreter_sdk(&path, root.as_deref())
+                && !sdks.iter().any(|s| s.path == sdk.path)
+            {
+                sdks.push(sdk);
+            }
         }
         sdks
     })
@@ -81,6 +91,13 @@ pub async fn sdk_dotnet_pin(host: &Host, window: &str, version: String) -> IdeRe
         ide_sdk::dotnet::pin(&root, &version).map_err(|e| IdeError::invalid(format!("Cannot write global.json: {e}")))
     })
     .await
+}
+
+/// Manage User Secrets: the `secrets.json` of a `UserSecretsId`, created with `{}` when missing.
+#[command(trust = trusted)]
+pub async fn sdk_dotnet_user_secrets(host: &Host, window: &str, id: String) -> IdeResult<ide_core::IpcPath> {
+    host.require_trust(window)?;
+    blocking(move || ide_sdk::dotnet::user_secrets(&id).map(Into::into).map_err(IdeError::invalid)).await
 }
 
 /// The Python interpreters of the recently opened projects, each with its project.
@@ -408,10 +425,12 @@ pub async fn sdk_locate_tools(
     near: Option<PathBuf>,
 ) -> IdeResult<LocatedTools> {
     host.require_trust_if_project(window)?;
-    blocking_value(move || LocatedTools {
-        tools: ide_sdk::locate::locate_tools(&names, near.as_deref()),
-        compile_dir: ide_sdk::locate::compile_dir().into(),
-        macos_sysroot: ide_sdk::locate::macos_sysroot().map(Into::into),
+    blocking(move || {
+        Ok(LocatedTools {
+            tools: ide_sdk::locate::locate_tools(&names, near.as_deref()),
+            compile_dir: ide_sdk::locate::compile_dir()?.into(),
+            macos_sysroot: ide_sdk::locate::macos_sysroot().map(Into::into),
+        })
     })
     .await
 }
@@ -502,7 +521,12 @@ pub async fn sdk_python_pip(
     on_output: Channel<String>,
 ) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
-    let project_root = host.project(window).ok().map(|p| p.root.clone());
+    let project = host.project(window).ok();
+    let project_root = project.as_ref().map(|p| p.root.clone());
+    let stubs_context = project
+        .filter(|_| !uninstall && !upgrade && !editable && requirement == "django-types")
+        .map(|p| (p.root.clone(), p.settings.effective()));
+    let local_data_dir = host.local_data_dir.clone();
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
         let send = |line: String| {
@@ -510,6 +534,10 @@ pub async fn sdk_python_pip(
         };
         if uninstall {
             ide_sdk::python::uninstall_package(&python, &requirement, &cancel, &send)
+        } else if stubs_context.as_ref().is_some_and(|(root, settings)| {
+            container_python::is_stubs_interpreter(&local_data_dir, root, settings, &python)
+        }) {
+            ide_sdk::python::install_container_django_stubs(&python, &cancel, &send)
         } else {
             ide_sdk::python::install_package(
                 &python,
@@ -527,12 +555,35 @@ pub async fn sdk_python_pip(
     result
 }
 
+/// Installs the lines of a requirements file (options and requirements); output streams through `on_output`.
+#[command(trust = outside_restricted)]
+pub async fn sdk_python_install_requirements(
+    host: &Host,
+    window: &str,
+    python: PathBuf,
+    lines: Vec<String>,
+    request: RequestId,
+    on_output: Channel<String>,
+) -> IdeResult<()> {
+    host.require_trust_if_project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
+        ide_sdk::python::install_requirements(&python, &lines, &cancel, &|line| {
+            let _ = on_output.send(line);
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
 /// are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
 #[command(trust = outside_restricted)]
 pub async fn sdk_jdk_at(path: String) -> IdeResult<Option<Sdk>> {
-    // A macOS bundle too (Add JDK from Disk…).
-    blocking_value(move || ide_sdk::java::jdk_at(std::path::Path::new(&path)).map(|j| ide_sdk::jdk_sdk(&j))).await
+    // A macOS bundle too, or the folder just above the home (Add JDK from Disk…).
+    blocking_value(move || ide_sdk::java::jdk_at_or_inside(std::path::Path::new(&path)).map(|j| ide_sdk::jdk_sdk(&j)))
+        .await
 }
 
 /// `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
@@ -673,6 +724,45 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn registered_python_interpreters_remain_detectable_after_switch_and_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let a = fake_venv(&root, ".venv");
+        let b = fake_venv(&root, ".venv-alt");
+        let missing = root.join("missing/bin/python");
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.global_settings
+            .set(
+                ide_workspace::SettingsScope::Global,
+                "languages.python.interpreters",
+                serde_json::json!([a, b, b, missing]),
+            )
+            .unwrap();
+        host.open_project("main", &root).unwrap();
+        let project = host.project("main").unwrap();
+        for python in [&b, &a] {
+            project
+                .settings
+                .set(
+                    ide_workspace::SettingsScope::Project,
+                    "languages.python.interpreter",
+                    serde_json::to_value(python).unwrap(),
+                )
+                .unwrap();
+        }
+        host.close_project("main");
+        host.open_project("main", &root).unwrap();
+        let detected = sdk_detect(&host, "main", SdkKind::Python).await.unwrap();
+        assert_eq!(detected.iter().filter(|s| *s.path == a).count(), 1);
+        assert_eq!(detected.iter().filter(|s| *s.path == b).count(), 1);
+        assert!(!detected.iter().any(|s| *s.path == missing));
+        assert_eq!(sdk_python_effective(&host, "main", None).await.unwrap(), Some(a.into()));
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn another_projects_interpreter_is_listed_with_its_project() {
         let temp = tempfile::tempdir().unwrap();
         let base = dunce::canonicalize(temp.path()).unwrap();
@@ -771,6 +861,7 @@ ide_command::domain!(
     sdk_detect,
     sdk_dotnet_pin,
     sdk_dotnet_status,
+    sdk_dotnet_user_secrets,
     sdk_flutter_at,
     sdk_jdk_at,
     sdk_locate_tools,
@@ -786,6 +877,7 @@ ide_command::domain!(
     sdk_python_packages,
     sdk_python_package_index,
     sdk_python_pip,
+    sdk_python_install_requirements,
     sdk_python_project_interpreters,
     sdk_python_sys_path,
     sdk_python_user_path_problems,

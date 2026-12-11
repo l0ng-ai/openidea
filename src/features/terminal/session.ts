@@ -7,6 +7,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
 import type { Terminal, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { ImageAddon } from "@xterm/addon-image";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import screenCss from "./sessionScreen.css?inline";
 import { Channel } from "@tauri-apps/api/core";
@@ -26,7 +27,7 @@ import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
 import { isHomePath, terminalHome } from "./home";
 import { installDomRowCache } from "./domRowCache";
-import { installLinkHighlights, xtermLink, type LinkHighlightController } from "./linkHighlights";
+import { installLinkHighlights, xtermLinksAt, type LinkHighlightController } from "./linkHighlights";
 import { installModifierPathLinks, type ModifierPathLinksController } from "./pathLinks";
 import {
   installSmartCommands,
@@ -41,7 +42,7 @@ import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard } from 
 import { ImeCommitGate } from "./imeCommit";
 import { installImeAnchor } from "./imeAnchor";
 import { ownTerminalInput } from "./imeInput";
-import { findTerminalLinks, resolvePath, type TerminalLink } from "./links";
+import { resolvePath, type TerminalLink } from "./links";
 import { parseShellCommand } from "@/platform/commandLine";
 import { useProject } from "@/platform/project";
 import { hostOs, useRemote } from "@/platform/remote";
@@ -273,6 +274,23 @@ export async function resolveStartCwd(cwd: string, fallbackRoot: string | undefi
   return fallbackRoot;
 }
 
+/** The part of xterm's internal decoration list used to flush pending deletions. */
+interface SortedDecorations {
+  _flushCleanupDeleted?(): void;
+}
+
+/**
+ * What disposing a session does to its PTY: `true` ends it, `false` leaves it running (a remote
+ * daemon's, reattached later), `"release"` hands it to the project's other windows when the
+ * project stays open in one (a desktop and a paired phone), else ends it.
+ */
+export type Dispose = boolean | "release";
+
+function endPty(id: number, how: Dispose) {
+  if (how === "release") void commands.termRelease(id);
+  else if (how) void commands.termKill(id);
+}
+
 export class TerminalSession {
   readonly key: string;
   readonly host: HTMLDivElement;
@@ -301,13 +319,21 @@ export class TerminalSession {
   /** Bounds retries when the pane has no box yet, or xterm cannot measure a cell. */
   private fitAttempts = 0;
   private disposed = false;
-  private killOnDispose = true;
+  /** What disposing does to the PTY: end it, leave it running, or release it ([`Dispose`]). */
+  private onDispose: Dispose = true;
   private disposables: IDisposable[] = [];
   private resizeObserver: ResizeObserver | null = null;
   private readonly fitter = fitScheduler(() => this.doFit());
   private readonly ptyResize = settledResize((cols, rows) => this.resizePty(cols, rows));
   /** Keystrokes typed while the PTY is still starting; sent as soon as it exists. */
   private pendingInput = "";
+  /**
+   * Input typed while a write is in flight, sent as one write when it settles: concurrent
+   * writes have no order (the web server runs each request as its own task), so a fast burst
+   * could reach the shell scrambled and run as another command (#9346).
+   */
+  private queuedWrite: { pty: TerminalId; data: string } | null = null;
+  private writing = false;
   private outputTail = "";
   private readonly outputGate = new OutputGate({
     maxFps: () => workflowSettings().terminal.maxFps as TerminalMaxFps,
@@ -390,14 +416,24 @@ export class TerminalSession {
     });
     this.term.loadAddon(this.fit);
     this.term.loadAddon(this.searchAddon);
+    // Inline images (Sixel, iTerm2 and Kitty graphics), as fastfetch, chafa or imgcat print them.
+    this.term.loadAddon(new ImageAddon({ sixelSupport: true, iipSupport: true, kittySupport: true }));
     // Promote active search decorations to the top layer so xterm's DOM renderer
     // keeps activeMatchBackground above `.xterm-selection` when FindBar holds focus.
     const registerDecoration = this.term.registerDecoration.bind(this.term);
+    // xterm deletes decorations lazily from a list sorted by marker line, and the search addon disposes a
+    // decoration's marker right after the decoration: the pending entry's line turns -1, the list is no
+    // longer sorted, and the next deletion before the flush misses, so that match stays painted after
+    // the search is closed (#8547). Flush each deletion while its marker still has its line.
+    const decorations = (
+      this.term as unknown as { _core?: { _decorationService?: { _decorations?: SortedDecorations } } }
+    )._core?._decorationService?._decorations;
     this.term.registerDecoration = (options) => {
       const active = this.searchDecorations?.activeMatchBackground;
       const isActive = !!active && options.backgroundColor?.toLowerCase() === active.toLowerCase();
       const d = registerDecoration(isActive ? { ...options, layer: "top" } : options);
       if (d && isActive) d.onRender((el) => el.classList.add(ACTIVE_SEARCH_DECORATION_CLASS));
+      d?.onDispose(() => decorations?._flushCleanupDeleted?.());
       return d;
     };
     const runSearch =
@@ -642,6 +678,11 @@ export class TerminalSession {
     return this.term.hasSelection();
   }
 
+  /** The program running asked for mouse events. */
+  get tracksMouse(): boolean {
+    return this.term.modes.mouseTrackingMode !== "none";
+  }
+
   get isSearchSelection(): boolean {
     return this.searchSelection;
   }
@@ -697,19 +738,12 @@ export class TerminalSession {
   }
 
   private linksAt(y: number): ILink[] | undefined {
-    const line = this.term.buffer.active.getLine(y - 1);
-    if (!line) return undefined;
-    const text = line.translateToString(true);
-    const found = findTerminalLinks(text);
-    if (found.length === 0) return undefined;
-    return found.map((l) =>
-      xtermLink(this.term, line, y, l, (event) => {
-        // Plain click opens; a click that ends a drag-selection never reaches here.
-        event.preventDefault();
-        if (l.kind === "url") void openExternal(l.url);
-        else void openFileLink(l, this.snapshot.cwd);
-      }),
-    );
+    // Plain click opens; a click that ends a drag-selection never reaches here.
+    return xtermLinksAt(this.term, y, (l, event) => {
+      event.preventDefault();
+      if (l.kind === "url") void openExternal(l.url);
+      else void openFileLink(l, this.snapshot.cwd);
+    });
   }
 
   /** Moves the host into `container` and fits / starts once the pane has a size. */
@@ -912,7 +946,7 @@ export class TerminalSession {
         const attachRows = this.opened ? rows : 0;
         const attached = await call(commands.termAttach(attachId, attachCols, attachRows, channel));
         if (this.disposed || generation !== this.generation) {
-          if (this.disposed && this.killOnDispose && !this.opts.command?.onExit) void commands.termKill(attachId);
+          if (this.disposed && !this.opts.command?.onExit) endPty(attachId, this.onDispose);
           return;
         }
         this.ptyId = attached.session.id;
@@ -962,7 +996,8 @@ export class TerminalSession {
             ),
           );
       if (this.disposed || generation !== this.generation) {
-        if (!this.disposed || this.killOnDispose) void commands.termKill(info.id);
+        if (!this.disposed) void commands.termKill(info.id);
+        else endPty(info.id, this.onDispose);
         return;
       }
       this.ptyId = info.id;
@@ -1053,13 +1088,30 @@ export class TerminalSession {
     // Ctrl-C stops the running command: its D mark must not count as a completion (#3712).
     if (this.snapshot.commandRunning && data.includes("\x03")) this.commandInterrupted = true;
     this.activity.input(Date.now());
-    void call(commands.termWrite(this.ptyId, data)).catch((error) => {
-      notifications().notify({
-        level: "error",
-        title: tx("Cannot write to terminal"),
-        body: error instanceof Error ? tx(error.message) : String(error),
+    this.write(this.ptyId, data);
+  }
+
+  /** One write at a time, in typing order; input for a PTY that has since gone is dropped. */
+  private write(pty: TerminalId, data: string) {
+    if (this.writing) {
+      this.queuedWrite = this.queuedWrite?.pty === pty ? { pty, data: this.queuedWrite.data + data } : { pty, data };
+      return;
+    }
+    this.writing = true;
+    void call(commands.termWrite(pty, data))
+      .catch((error) => {
+        notifications().notify({
+          level: "error",
+          title: tx("Cannot write to terminal"),
+          body: error instanceof Error ? tx(error.message) : String(error),
+        });
+      })
+      .finally(() => {
+        this.writing = false;
+        const next = this.queuedWrite;
+        this.queuedWrite = null;
+        if (next && next.pty === this.ptyId) this.write(next.pty, next.data);
       });
-    });
   }
 
   /** Sends keystrokes buffered while the PTY was starting. */
@@ -1237,10 +1289,10 @@ export class TerminalSession {
     return () => this.searchListeners.delete(listener);
   }
 
-  dispose(kill = true) {
+  dispose(kill: Dispose = true) {
     if (this.disposed) return;
     this.disposed = true;
-    this.killOnDispose = kill;
+    this.onDispose = kill;
     if (kill && (this.snapshot.status === "running" || this.snapshot.status === "starting"))
       this.opts.command?.onExit?.(null, true);
     this.fitter.cancel();
@@ -1252,7 +1304,7 @@ export class TerminalSession {
     this.host.removeEventListener("mousedown", this.onMiddleClick);
     this.host.removeEventListener("wheel", this.onWheelZoom, { capture: true });
     // A session with an owner (`onExit`) is ended by that owner.
-    if (kill && this.ptyId !== null && !this.opts.command?.onExit) void commands.termKill(this.ptyId);
+    if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill);
     this.ptyId = null;
     this.disposables.forEach((d) => d.dispose());
     this.term.dispose();

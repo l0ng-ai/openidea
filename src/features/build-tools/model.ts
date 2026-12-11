@@ -383,17 +383,17 @@ export function nodeLabel(node: BuildNode): string {
     case "goal":
       return `${node.plugin.prefix}:${node.goal}`;
     case "dependencies":
-      return "Dependencies";
+      return tx("Dependencies");
     case "dependency":
       return dependencyLabel(node.dependency);
     case "runConfigs":
-      return "Run Configurations";
+      return tx("Run Configurations");
     case "runConfig":
       return node.config.name;
     case "gradleProject":
       return node.project.name;
     case "tasks":
-      return "Tasks";
+      return tx("Tasks");
     case "taskGroup":
       return node.group;
     case "task":

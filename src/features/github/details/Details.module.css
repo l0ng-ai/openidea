@@ -469,21 +469,25 @@
   align-items: center;
   gap: var(--space-1);
 }
+/* An editor (`src/editor/TextField.tsx`) filling the popup's free height. */
 .submitEditor {
   flex: 1;
   min-height: 40px;
-  padding: var(--space-1) var(--space-2);
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--bg-input);
   color: var(--fg);
-  font: inherit;
   line-height: var(--lh-code);
-  resize: none;
-  outline: none;
 }
-.submitEditor:focus {
+.submitEditor:focus-within {
   border-color: var(--focus-ring);
+}
+.submitEditor :global(.cm-content) {
+  padding: var(--space-1) var(--space-2);
+}
+.submitEditor :global(.cm-editor.cm-focused) {
+  outline: none;
 }
 .submitError {
   flex: 0 1 auto;

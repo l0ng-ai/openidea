@@ -1,9 +1,10 @@
 import { create } from "zustand";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import { useProject } from "@/platform/project";
 import { BarButton, IconButton, Popup, ProgressBar, showContextMenu, T, tooltipAttrs } from "@/ui";
-import { useContributions, useStatusInfo, type StatusItemContribution } from "./contributions";
+import { ProgressSlot, useContributions, useStatusInfo, type StatusItemContribution } from "./contributions";
 import { ErrorBoundary } from "./ErrorBoundary";
 import {
   isStatusItemVisible,
@@ -11,7 +12,7 @@ import {
   useStatusWidgetOverrides,
   useUnavailableStatusWidgets,
 } from "./statusBarWidgets";
-import { cancelTask, canCancel, useTasks, type BackgroundTask } from "./tasks";
+import { cancelTask, canCancel, currentTask, taskProgressSnapshot, useTasks, type BackgroundTask } from "./tasks";
 import styles from "./StatusBar.module.css";
 import { tx, txPart } from "@/platform/i18n";
 
@@ -60,6 +61,7 @@ export function overflowingStatusItems(
 }
 
 const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((x) => b.has(x));
+const StatusItemInPopup = createContext(false);
 
 /** `lightEdit`: a LightEdit window's bar, with the items that apply there only. */
 export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
@@ -70,8 +72,14 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
     [map, lightEdit],
   );
   const unavailable = useUnavailableStatusWidgets();
-  const visible = (i: StatusItemContribution) => !unavailable.has(i.id) && isStatusItemVisible(i, overrides);
-  const shownRight = right.filter(visible);
+  const shownLeft = useMemo(
+    () => left.filter((i) => !unavailable.has(i.id) && isStatusItemVisible(i, overrides)),
+    [left, unavailable, overrides],
+  );
+  const shownRight = useMemo(
+    () => right.filter((i) => !unavailable.has(i.id) && isStatusItemVisible(i, overrides)),
+    [right, unavailable, overrides],
+  );
   const [overflow, setOverflow] = useState<ReadonlySet<string>>(() => new Set());
   const [moreOpen, setMoreOpen] = useState(false);
   const barRef = useRef<HTMLElement>(null);
@@ -85,16 +93,19 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
     popupSlots: new Map<string, HTMLElement>(),
   }));
   const { hosts, barSlots, popupSlots } = dom;
-  const host = (id: string) => {
-    let el = hosts.get(id);
-    if (!el) {
-      el = document.createElement("div");
-      el.className = styles.item!;
-      el.dataset.statusItem = id;
-      hosts.set(id, el);
-    }
-    return el;
-  };
+  const host = useCallback(
+    (id: string) => {
+      let el = hosts.get(id);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = styles.item!;
+        el.dataset.statusItem = id;
+        hosts.set(id, el);
+      }
+      return el;
+    },
+    [hosts],
+  );
   const slot = (slots: Map<string, HTMLElement>, id: string) => (el: HTMLElement | null) => {
     if (el) slots.set(id, el);
   };
@@ -149,7 +160,7 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
     // The spacer changes width whenever an item comes or goes; the bar, when the window resizes.
     for (const el of [spacerRef.current, barRef.current, moreRef.current]) if (el) ro?.observe(el);
     for (const el of leftHosts) ro?.observe(el);
-  });
+  }, [shownLeft, shownRight, overflow, showMore, hosts, barSlots, popupSlots, host]);
 
   const renderLeft = (item: StatusItemContribution) => {
     const C = item.component;
@@ -173,7 +184,7 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
         showContextMenu(e, statusBarMenu([...left, ...right], overrides));
       }}
     >
-      {left.filter(visible).map(renderLeft)}
+      {shownLeft.map(renderLeft)}
       <div ref={spacerRef} className={styles.spacer} />
       {shownRight.map((i) => (
         // A hidden item waits out of the flow at the bar's end, so a popup it opens anchors there.
@@ -213,10 +224,13 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
       </Popup>
       {shownRight.map((i) => {
         const C = i.component;
+        const inPopup = showMore && overflow.has(i.id);
         return createPortal(
-          <ErrorBoundary name={`status item ${i.id}`}>
-            <C />
-          </ErrorBoundary>,
+          <StatusItemInPopup.Provider value={inPopup}>
+            <ErrorBoundary name={`status item ${i.id}`}>
+              <C />
+            </ErrorBoundary>
+          </StatusItemInPopup.Provider>,
           host(i.id),
           i.id,
         );
@@ -236,9 +250,18 @@ export function StatusInfo() {
   );
 }
 
-/** A task's cancel button: working, "Cancelling…", or disabled with the reason it can't be stopped. */
-function TaskCancel({ task: t }: { task: BackgroundTask }) {
+function TaskControl({ task: t }: { task: BackgroundTask }) {
   if (t.done) return null;
+  const scan = t.scan;
+  if (scan)
+    return (
+      <IconButton
+        icon={scan.paused ? "resume" : "pause"}
+        size="small"
+        title={scan.paused ? "Resume Indexing" : "Pause Indexing"}
+        action={scan.paused ? "workbench.resumeIndexing" : "workbench.pauseIndexing"}
+      />
+    );
   if (canCancel(t))
     return (
       <IconButton icon="stop" size="small" title={tx`Cancel ${txPart(t.title)}`} onClick={() => cancelTask(t.id)} />
@@ -297,15 +320,28 @@ export function showBackgroundTasks() {
   useTaskPopup.setState({ open: true });
 }
 
+const taskProgressSource = {
+  get() {
+    const task = currentTask(useTasks.getState().tasks);
+    return task ? taskProgressSnapshot(task) : null;
+  },
+  subscribe: (listener: () => void) =>
+    useTasks.subscribe((s, prev) => {
+      if (s.tasks !== prev.tasks) listener();
+    }),
+};
+
 /** Built-in: background task progress; click lists all running tasks. */
 export function TaskStatus() {
   const tasks = useTasks((s) => s.tasks);
   const open = useTaskPopup((s) => s.open);
-  const running = tasks.filter((t) => !t.done);
-  // A task that is working wins over the queued ones waiting behind it.
-  const current = running.findLast((t) => !t.queued) ?? running[running.length - 1] ?? tasks[tasks.length - 1];
+  const openingProject = useProject((s) => s.openingPath !== null);
+  const inOverflowPopup = useContext(StatusItemInPopup);
+  const current = currentTask(tasks);
   if (!current) return null;
-  const more = running.length - 1;
+  const more = tasks.filter((t) => !t.done).length - 1;
+  const task = taskProgressSnapshot(current);
+  const bar = <ProgressBar value={task.fraction} className={styles.taskBar} aria-label={task.title} />;
   return (
     <>
       <BarButton
@@ -317,13 +353,19 @@ export function TaskStatus() {
         className={styles.task}
       >
         <span className={styles.taskTitle}>
-          <T>{current.title}</T>
+          <T>{current.scan?.paused ? "Indexing Paused" : current.title}</T>
         </span>
-        <ProgressBar
-          value={current.done ? 1 : current.fraction}
-          className={styles.taskBar}
-          aria-label={current.title}
-        />
+        {openingProject ? (
+          bar
+        ) : (
+          // Moving an iframe between slots reloads its document.
+          <ProgressSlot
+            key={inOverflowPopup ? "popup" : "bar"}
+            snapshot={task}
+            source={taskProgressSource}
+            fallback={bar}
+          />
+        )}
         {more > 0 && <span className={styles.taskMore}>+{more}</span>}
       </BarButton>
     </>
@@ -378,14 +420,14 @@ export function BackgroundTasksHost() {
             return (
               <li key={t.id} className={styles.taskRow}>
                 <div className={styles.taskRowTitle}>
-                  <T>{t.title}</T>
+                  <T>{t.scan?.paused ? "Indexing Paused" : t.title}</T>
                 </div>
                 {t.message && <div className={styles.taskMessage}>{t.message}</div>}
                 <div className={styles.taskRowProgress}>
-                  <ProgressBar value={progress} aria-label={t.title} />
+                  <ProgressBar value={progress ?? (t.scan?.paused ? 0 : null)} aria-label={t.title} />
                   {progress != null && <span className={styles.taskPct}>{Math.round(progress * 100)}%</span>}
                   <div className={styles.taskRowAction}>
-                    <TaskCancel task={t} />
+                    <TaskControl task={t} />
                   </div>
                 </div>
               </li>

@@ -5,8 +5,8 @@
  * message below, as IDEA's Commit Changes dialog. Commits through the same pipeline as
  * the Commit tool window.
  */
-import { useEffect } from "react";
-import type { FileStatus } from "@/bindings";
+import { useEffect, useState } from "react";
+import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { Dialog, Select, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { activeList, useChangelists } from "./changelists";
@@ -15,12 +15,13 @@ import { useCommit } from "./commitStore";
 import {
   ChangesTree,
   CommitMessageField,
+  DialogDiffPreview,
   commitAndPushLabel,
   commitLabel,
   useCommitRunner,
   useIncludedFiles,
 } from "./CommitView";
-import { effectiveKind } from "./model";
+import { commitLegend } from "./commitLegend";
 import { openDialog } from "./dialogs";
 import { useVcs } from "./store";
 import { useCommitTargetsGit } from "./commitSelection";
@@ -29,14 +30,35 @@ import styles from "./CommitDialog.module.css";
 
 let open = false;
 
+const SIZE_KEY = "openidea.vcs.commitDialogSize";
+
+/** The Commit dialog's last size, as IDEA remembers a dialog's bounds; null until it is resized. */
+function loadCommitDialogSize(): { w: number; h: number } | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null") as { w?: unknown; h?: unknown } | null;
+    return typeof v?.w === "number" && typeof v.h === "number" ? { w: v.w, h: v.h } : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCommitDialogSize(size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+  } catch {
+    // Private mode etc.: the size just isn't remembered.
+  }
+}
+
 /** Opens the Commit dialog (or focuses the message of the one open). */
-export function showCommitDialog() {
+export function showCommitDialog(preferredList: string | null = null) {
   if (open) {
     useCommit.setState((s) => ({ focusTick: s.focusTick + 1 }));
     return;
   }
-  // The Changelist chooser starts at the active list.
-  useCommit.setState({ tab: "changes", dialogList: activeList(useChangelists.getState().state).id });
+  // The Changelist chooser starts at the list of the files Commit was invoked on (#8540),
+  // or else at the active list.
+  useCommit.setState({ tab: "changes", dialogList: preferredList ?? activeList(useChangelists.getState().state).id });
   open = true;
   openDialog((close) => (
     <CommitDialog
@@ -47,32 +69,6 @@ export function showCommitDialog() {
       }}
     />
   ));
-}
-
-/**
- * The included changes by kind, as IDEA's CommitLegendComponent counts them: added (new
- * files + unversioned ones, "1+2" when both), modified, deleted; only those there are.
- */
-export function commitLegend(
-  included: readonly FileStatus[],
-): { kind: "added" | "modified" | "deleted"; text: string }[] {
-  let created = 0;
-  let unversioned = 0;
-  let modified = 0;
-  let deleted = 0;
-  for (const f of included) {
-    const kind = effectiveKind(f);
-    if (kind === "untracked") unversioned++;
-    else if (kind === "added") created++;
-    else if (kind === "deleted") deleted++;
-    else modified++;
-  }
-  const added = created && unversioned ? `${created}+${unversioned}` : Math.max(created, unversioned);
-  return [
-    ...(added ? [{ kind: "added" as const, text: tx`${added} added` }] : []),
-    ...(modified ? [{ kind: "modified" as const, text: tx`${modified} modified` }] : []),
-    ...(deleted ? [{ kind: "deleted" as const, text: tx`${deleted} deleted` }] : []),
-  ];
 }
 
 /** Changelist: the list the dialog shows and commits, as IDEA's chooser above its changes. */
@@ -109,12 +105,20 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const remoteBusy = useVcs((s) => s.remoteBusy);
   const git = useCommitTargetsGit();
   const runner = useCommitRunner(included, onClose);
+  const diff = useCommit((s) => s.dialogDiffPreview);
+  const [initialSize] = useState(loadCommitDialogSize);
   return (
     <Dialog
       open
       title="Commit Changes"
       onClose={onClose}
-      width={880}
+      width={diff ? 1040 : 880}
+      // Resizable to the whole window (e.g. to review the diff), and reopened at the last size.
+      resizable="both"
+      minWidth={640}
+      minHeight={420}
+      initialSize={initialSize}
+      onResized={saveCommitDialogSize}
       buttons={[
         {
           label: commitLabel(amend, blocked),
@@ -138,45 +142,60 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
         { label: "Cancel", role: "cancel" },
       ]}
     >
-      <div className={styles.body}>
-        <SplitGroup orientation="vertical" className={styles.split} storageKey="openidea.vcs.commitDialogSplit">
-          <SplitPanel id="top" defaultSize="58%" minSize="25%">
-            <SplitGroup
-              orientation="horizontal"
-              className={styles.split}
-              storageKey="openidea.vcs.commitDialogOptionsSplit"
-            >
-              <SplitPanel id="changes" defaultSize="64%" minSize="35%">
-                <div className={styles.changes}>
-                  <ChangelistChooser />
-                  <div className={styles.tree}>
-                    <ChangesTree mode="dialog" />
-                  </div>
-                  {legend.length > 0 && (
-                    <div className={styles.legend} role="status" aria-label={tx("Included changes")}>
-                      {legend.map(({ kind, text }) => (
-                        <span key={kind} className={styles[kind]}>
-                          {text}
-                        </span>
-                      ))}
+      <div className={clsx(styles.body, diff && styles.withDiff)}>
+        <SplitGroup
+          orientation="vertical"
+          className={styles.split}
+          storageKey={diff ? "openidea.vcs.commitDialogDiffSplit" : undefined}
+        >
+          <SplitPanel id="main" defaultSize={diff ? "60%" : "100%"} minSize="45%">
+            {/* IDEA's CommitChangeListDialog: the changes over the message (a splitter, half and half),
+                the commit options in a column of their own width (150–400px) beside both. */}
+            <div className={styles.main}>
+              <SplitGroup
+                orientation="vertical"
+                className={styles.split}
+                storageKey="openidea.vcs.commitDialogMessageSplit"
+              >
+                <SplitPanel id="changes" defaultSize="50%" minSize="25%" className={styles.changesPanel}>
+                  <div className={styles.changes}>
+                    <ChangelistChooser />
+                    <div className={styles.tree}>
+                      <ChangesTree mode="dialog" />
                     </div>
-                  )}
-                </div>
-              </SplitPanel>
-              <SplitHandle />
-              <SplitPanel id="options" defaultSize="36%" minSize="200px">
-                <div className={styles.options} role="group" aria-label={tx("Commit Options")}>
-                  <CommitOptionsBody />
-                </div>
-              </SplitPanel>
-            </SplitGroup>
-          </SplitPanel>
-          <SplitHandle />
-          <SplitPanel id="message" defaultSize="42%" minSize="120px">
-            <div className={viewStyles.commit}>
-              <CommitMessageField runner={runner} onOpenToolWindow={onClose} />
+                    {legend.length > 0 && (
+                      <div className={styles.legend} role="status" aria-label={tx("Included changes")}>
+                        {legend.map(({ kind, text }) => (
+                          <span key={kind} className={styles[kind]}>
+                            {text}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </SplitPanel>
+                <SplitHandle />
+                <SplitPanel id="message" defaultSize="50%" minSize="120px">
+                  <div className={viewStyles.commit}>
+                    <CommitMessageField runner={runner} onOpenToolWindow={onClose} />
+                  </div>
+                </SplitPanel>
+              </SplitGroup>
+              <div className={styles.options} role="group" aria-label={tx("Commit Options")}>
+                <CommitOptionsBody />
+              </div>
             </div>
           </SplitPanel>
+          {diff && (
+            <>
+              <SplitHandle />
+              <SplitPanel id="diff" defaultSize="40%" minSize="120px">
+                <div className={styles.diff} role="region" aria-label={tx("Diff")}>
+                  <DialogDiffPreview />
+                </div>
+              </SplitPanel>
+            </>
+          )}
         </SplitGroup>
       </div>
     </Dialog>

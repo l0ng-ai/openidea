@@ -16,8 +16,9 @@ import {
   PREVIEW_FIND_CURRENT_HIGHLIGHT,
   findMatchesInNode,
   openDetailsContaining,
+  previewSelectionOf,
   revealPreviewRange,
-  setPreviewHighlight,
+  usePreviewHighlights,
 } from "./highlight";
 
 export function PreviewFind({
@@ -29,8 +30,9 @@ export function PreviewFind({
   shown: boolean;
   previewOnly: boolean;
 }) {
-  const available = shown && previewOnly;
+  const available = shown;
   const [open, setOpen] = useState(false);
+  const setPreviewHighlight = usePreviewHighlights(available && open);
   const [search, setSearch] = useState("");
   const [options, setOptions] = useState<FindOptions>(DEFAULT_FIND_OPTIONS);
   const [count, setCount] = useState({ total: 0, current: 0 });
@@ -39,20 +41,23 @@ export function PreviewFind({
   const ranges = useRef<Range[]>([]);
   const index = useRef(0);
 
-  const highlight = useCallback((pane: HTMLElement, reveal: boolean) => {
-    const current = ranges.current[index.current];
-    if (current && reveal) {
-      openDetailsContaining(current, pane);
-      revealPreviewRange(current, pane);
-    }
-    setPreviewHighlight(
-      PREVIEW_FIND_HIGHLIGHT,
-      pane,
-      ranges.current.filter((range) => range !== current),
-    );
-    setPreviewHighlight(PREVIEW_FIND_CURRENT_HIGHLIGHT, pane, current ? [current] : []);
-    setCount({ total: ranges.current.length, current: current ? index.current + 1 : 0 });
-  }, []);
+  const highlight = useCallback(
+    (pane: HTMLElement, reveal: boolean) => {
+      const current = ranges.current[index.current];
+      if (current && reveal) {
+        openDetailsContaining(current, pane);
+        revealPreviewRange(current, pane);
+      }
+      setPreviewHighlight(
+        PREVIEW_FIND_HIGHLIGHT,
+        pane,
+        ranges.current.filter((range) => range !== current),
+      );
+      setPreviewHighlight(PREVIEW_FIND_CURRENT_HIGHLIGHT, pane, current ? [current] : []);
+      setCount({ total: ranges.current.length, current: current ? index.current + 1 : 0 });
+    },
+    [setPreviewHighlight],
+  );
 
   const step = useCallback(
     (pane: HTMLElement | null, delta: number) => {
@@ -89,21 +94,31 @@ export function PreviewFind({
         if (matchesFindBinding("find.next", stroke)) return "next";
         if (matchesFindBinding("find.previous", stroke)) return "previous";
       }
-      if (matchesFindBinding("find.inFile", stroke) && (inPreview || ownsPreviewPane(pane, target))) return "open";
+      if (!inPreview && !(previewOnly && ownsPreviewPane(pane, target))) return;
+      if (matchesFindBinding("find.inFile", stroke)) return "open";
+      if (matchesFindBinding("find.replaceInFile", stroke)) return "ignoreReplace";
     };
-    const off = registerKeyClaim((event, stroke) => !!actionFor(event, stroke));
+    const off = registerKeyClaim((event, stroke) => {
+      const action = actionFor(event, stroke);
+      return !!action && action !== "ignoreReplace";
+    });
     const keydown = (event: KeyboardEvent) => {
       if (keyboardDispatchSuspended() || event.defaultPrevented || event.isComposing) return;
       const action = actionFor(event, strokeOf(event));
       if (!action) return;
       event.preventDefault();
       event.stopPropagation();
+      if (action === "ignoreReplace") return;
       if (action === "close") {
         close(pane);
       } else if (action === "open") {
+        // Like Find in the editor, a single-line selection in the preview becomes the search.
+        const selected = previewSelectionOf(pane)?.text;
+        if (selected) setSearch(selected);
         setOpen(true);
         field.current?.focus();
         field.current?.select();
+        if (selected) requestAnimationFrame(() => field.current?.select());
       } else {
         step(pane, action === "next" ? 1 : -1);
       }
@@ -113,7 +128,7 @@ export function PreviewFind({
       off();
       document.removeEventListener("keydown", keydown, true);
     };
-  }, [available, close, open, root, step]);
+  }, [available, close, open, previewOnly, root, step]);
 
   useEffect(() => {
     const pane = root.current;
@@ -143,8 +158,6 @@ export function PreviewFind({
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      setPreviewHighlight(PREVIEW_FIND_HIGHLIGHT, pane, []);
-      setPreviewHighlight(PREVIEW_FIND_CURRENT_HIGHLIGHT, pane, []);
     };
   }, [available, highlight, options, open, root, search]);
 
@@ -188,6 +201,9 @@ function ownsPreviewPane(host: HTMLElement, target: Node) {
   );
 }
 
-function matchesFindBinding(action: "find.inFile" | "find.next" | "find.previous", stroke: string) {
+function matchesFindBinding(
+  action: "find.inFile" | "find.replaceInFile" | "find.next" | "find.previous",
+  stroke: string,
+) {
   return bindingsFor(action).some((binding) => normalizeBinding(binding) === stroke);
 }

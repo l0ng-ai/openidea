@@ -16,10 +16,11 @@ async function mountMerge(
   versions: [string | null, string | null, string | null] = [BASE, OURS, THEIRS],
   failure: string | null = null,
   binary = false,
+  path = "/project/demo.ts",
 ) {
   await page.goto("/");
   await page.evaluate(
-    async ({ versions: [base, ours, theirs], failure, binary }) => {
+    async ({ versions: [base, ours, theirs], failure, binary, path }) => {
       const reactPath = "/node_modules/.vite/deps/react.js";
       const domPath = "/node_modules/.vite/deps/react-dom_client.js";
       const react = await import(reactPath);
@@ -51,11 +52,9 @@ async function mountMerge(
       host.style.cssText = "position:fixed;inset:0;z-index:500;display:flex;background:white";
       host.id = "merge-host";
       document.body.append(host);
-      createRoot(host).render(
-        createElement(MergeEditor, { input: { key: "merge:demo.ts", data: { path: "/project/demo.ts" } } }),
-      );
+      createRoot(host).render(createElement(MergeEditor, { input: { key: `merge:${path}`, data: { path } } }));
     },
-    { versions, failure, binary },
+    { versions, failure, binary, path },
   );
   if (!failure && !binary)
     await expect(page.getByRole("region", { name: "Result" }).locator(".cm-content")).toBeVisible();
@@ -112,7 +111,7 @@ test("both merge dividers scroll all three panes and redraw their ribbons", asyn
   const positions = () => scrollers.evaluateAll((panes) => panes.map((pane) => pane.scrollTop));
   const left = host.getByRole("separator", { name: "Resize left merge pane" });
   const right = host.getByRole("separator", { name: "Resize right merge pane" });
-  const ribbons = host.locator(".cm-mergeBand");
+  const ribbons = host.locator(".cm-diffBand");
   await expect(ribbons).toHaveCount(2);
   const paths = () => ribbons.evaluateAll((bands) => bands.map((band) => band.getAttribute("d")));
 
@@ -276,17 +275,22 @@ test("accepting a deleted version delegates removal and staging to Git", async (
     .toEqual([{ command: "vcsAcceptConflictSide", args: [["/project/demo.ts"], "theirs"] }]);
 });
 
-test("a long side shows only the lines it changed against the base", async ({ page }) => {
+test("a long side marks only the lines and words it changed, without the base's text", async ({ page }) => {
   // Edits spread over a long file make the default diff give up and mark everything between them.
   const base = Array.from({ length: 2000 }, (_, i) => `"node_modules/pkg-${i}": "1.0.${i}",`);
-  const bump = (at: number) => lines(...base.map((l, i) => (i % 100 === at ? l.replace('"1.0.', '"2.0.') : l)));
+  const bumped = (l: string) => l.replace('"1.0.', '"2.0.');
+  const bump = (at: number) => lines(...base.map((l, i) => (i % 100 === at ? bumped(l) : l)));
   await mountMerge(page, [lines(...base), bump(3), bump(50)]);
   for (const [name, line] of [
     ["Your version", 3],
     ["Their version", 50],
   ] as const) {
-    const deleted = page.getByRole("region", { name }).locator(".cm-deletedChunk").first().locator(".cm-deletedLine");
-    await expect(deleted).toHaveText([base[line]!]);
+    const pane = page.getByRole("region", { name });
+    await expect(pane.locator(".cm-mergeLine").first()).toHaveText(bumped(base[line]!));
+    await expect(pane.locator(".cm-mergeLine").first()).toHaveClass(/cm-mergeLine-modified/);
+    await expect(pane.locator(".cm-mergeWordLayer .cm-mergeWord-modified").first()).toBeVisible();
+    // IDEA shows only the side's own text: no rows of the base in between.
+    await expect(pane.locator(".cm-diffChunkRows, .cm-deletedChunk")).toHaveCount(0);
   }
 });
 
@@ -379,8 +383,46 @@ test("keeps the option to apply the non-conflicting changes on opening in its se
   await page.locator("#merge-host").getByRole("button", { name: "Settings" }).click();
   const option = page.getByRole("menuitemcheckbox", { name: "Automatically Apply Non-Conflicting Changes" });
   await expect(option).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByRole("menuitemcheckbox", { name: "Resolve Conflicts in Import Statements" })).toHaveCount(0);
   await option.click();
   await expect(status(page)).toHaveText("2 changes left, 2 conflicts");
+});
+
+test("resolves Java import conflicts automatically when enabled in settings and reverts them back", async ({
+  page,
+}) => {
+  const javaBase = "package demo;\n\nimport java.util.List;\n\nclass App {}\n";
+  const javaOurs = "package demo;\n\nimport java.util.List;\nimport java.util.Map;\n\nclass App {}\n";
+  const javaTheirs = "package demo;\n\nimport java.util.List;\nimport java.util.Set;\n\nclass App {}\n";
+
+  await mountMerge(page, [javaBase, javaOurs, javaTheirs], null, false, "/project/App.java");
+  await expect(status(page)).toHaveText("1 change left, 1 conflict");
+
+  await page.locator("#merge-host").getByRole("button", { name: "Settings" }).click();
+  const option = page.getByRole("menuitemcheckbox", { name: "Resolve Conflicts in Import Statements" });
+  await expect(option).toHaveAttribute("aria-checked", "false");
+  await option.click();
+
+  await expect(status(page)).toHaveText("All changes processed");
+  const merged = await text(result(page));
+  expect(merged).toContain("import java.util.Map;");
+  expect(merged).toContain("import java.util.Set;");
+
+  await page.locator("#merge-host").getByRole("button", { name: "Revert Conflict Resolution" }).click();
+  await expect(status(page)).toHaveText("1 change left, 1 conflict");
+});
+
+test("resolves Java import conflicts on opening when remembered in localStorage", async ({ page }) => {
+  const javaBase = "package demo;\n\nimport java.util.List;\n\nclass App {}\n";
+  const javaOurs = "package demo;\n\nimport java.util.List;\nimport java.util.Map;\n\nclass App {}\n";
+  const javaTheirs = "package demo;\n\nimport java.util.List;\nimport java.util.Set;\n\nclass App {}\n";
+
+  await page.addInitScript(() => localStorage.setItem("openidea.merge.resolveImportConflicts", "true"));
+  await mountMerge(page, [javaBase, javaOurs, javaTheirs], null, false, "/project/App.java");
+  await expect(status(page)).toHaveText("All changes processed");
+  const merged = await text(result(page));
+  expect(merged).toContain("import java.util.Map;");
+  expect(merged).toContain("import java.util.Set;");
 });
 
 test("the context menus decide the changes under the caret", async ({ page }) => {

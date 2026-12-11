@@ -173,10 +173,13 @@ async function runPod(operation: PodOperation, path: string) {
   });
 }
 
+/** Pod Install is the shared install item (`run.installDependencies`). */
 export function podMenu(ctx: MenuGroupContext) {
   const path = ctx.paths.length === 1 ? ctx.paths[0]! : "";
   if (!path.endsWith(PODFILE)) return [];
-  return Object.values(ACTIONS).map((a) => ({ kind: "action" as const, action: a.id, arg: path }));
+  return Object.values(ACTIONS)
+    .filter((a) => a !== ACTIONS.install)
+    .map((a) => ({ kind: "action" as const, action: a.id, arg: path }));
 }
 
 /** The native Build menu's Xcode submenu (`ide_host::menu::DYNAMIC_XCODE_BUILD`). */

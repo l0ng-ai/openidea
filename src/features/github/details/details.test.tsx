@@ -18,6 +18,7 @@ import { ReviewActions } from "./ReviewActions";
 import { useReviewText } from "./state";
 import { StatusSection } from "./StatusSection";
 import { showSubmitReview } from "./SubmitReviewPopup";
+import { fieldValue, setFieldText } from "@/test/editorField";
 
 const me: GHUser = { __typename: "User", id: "U1", login: "me", url: "", avatarUrl: "", name: null };
 const bob: GHUser = { __typename: "User", id: "U2", login: "bob", url: "", avatarUrl: "", name: "Bob" };
@@ -188,7 +189,7 @@ describe("ReviewActions", () => {
 });
 
 describe("Submit Review draft", () => {
-  const editor = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Review comment" });
+  const editor = () => screen.getByRole("textbox", { name: "Review comment" });
   const close = () => fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
   function open(number: number) {
@@ -217,11 +218,11 @@ describe("Submit Review draft", () => {
     render(<GithubDialogHost />);
 
     open(7);
-    fireEvent.change(editor(), { target: { value: "Draft for org/app #7" } });
+    setFieldText(editor(), "Draft for org/app #7");
     close();
 
     open(8);
-    expect(editor().value).toBe("");
+    expect(fieldValue(editor())).toBe("");
     close();
 
     act(() => {
@@ -234,17 +235,17 @@ describe("Submit Review draft", () => {
       });
     });
     open(7);
-    const otherRepositoryDraft = editor().value;
+    const otherRepositoryDraft = fieldValue(editor());
     close();
 
     act(() => useGhRepository.setState({ connection: { ...connection, currentUser: bob } }));
     open(7);
-    const otherAccountDraft = editor().value;
+    const otherAccountDraft = fieldValue(editor());
     close();
 
     act(() => useGhRepository.setState({ connection }));
     open(7);
-    const restoredDraft = editor().value;
+    const restoredDraft = fieldValue(editor());
     close();
 
     expect(otherRepositoryDraft).toBe("");
@@ -256,7 +257,7 @@ describe("Submit Review draft", () => {
     const connection = useGhRepository.getState().connection!;
     render(<GithubDialogHost />);
     open(7);
-    fireEvent.change(editor(), { target: { value: "Draft for me" } });
+    setFieldText(editor(), "Draft for me");
 
     act(() => useGhRepository.setState({ connection: { ...connection, currentUser: bob } }));
     const remainingEditor = screen.queryByRole("textbox", { name: "Review comment" });

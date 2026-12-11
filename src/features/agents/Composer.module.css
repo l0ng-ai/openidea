@@ -63,11 +63,13 @@
   min-height: min(40vh, 280px);
 }
 .field :global(.cm-editor) {
+  --composer-selection-bg: var(--bg-editor-selection-inactive);
   background: transparent;
   color: var(--fg-strong);
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 .field :global(.cm-editor.cm-focused) {
+  --composer-selection-bg: var(--bg-editor-selection);
   outline: none;
 }
 .field :global(.cm-scroller) {
@@ -126,8 +128,16 @@
 .field :global(.cm-cursor) {
   border-left-color: var(--fg-strong);
 }
-.field ::selection {
-  background: var(--bg-editor-selection);
+.field :global(.cm-content)::selection {
+  background: transparent;
+}
+.field :global(.cm-selectionBackground),
+.field
+  :global(.cm-editor.cm-focused)
+  > :global(.cm-scroller)
+  > :global(.cm-selectionLayer)
+  :global(.cm-selectionBackground) {
+  background: var(--composer-selection-bg);
 }
 /* A dragged file over the box: what dropping does. */
 .dropOverlay {
@@ -356,22 +366,25 @@
 .settingsPopup {
   width: min(320px, calc(100vw - 24px));
   padding: 12px;
+  /* One label column for every row, as wide as the longest label. */
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
 }
 .settingsTitle {
-  margin-bottom: 12px;
+  grid-column: 1 / -1;
+  margin-bottom: 4px;
   font-weight: 600;
 }
 .settingsRow {
-  display: grid;
-  grid-template-columns: minmax(0, 80px) minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-3);
-  margin-top: 8px;
+  display: contents;
 }
 .settingsLabel {
   min-width: 0;
+  max-width: 140px;
   color: var(--fg-muted);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 /* A ghost button showing a value and its detail, like a ghost Select. */
 .chip {
@@ -647,9 +660,8 @@
   color: var(--fg-strong);
 }
 
-/* Attached files and the current-file suggestion: one height, like the chips in the text. */
-.attachment,
-.suggestion {
+/* Attached files: one height, like the chips in the text. */
+.attachment {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -661,31 +673,6 @@
   box-shadow: inset 0 0 0 1px var(--border);
   font-size: var(--fs-small);
   color: var(--fg-strong);
-}
-.suggestion {
-  padding-right: 8px;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  outline: 1px dashed var(--border-strong);
-  outline-offset: -1px;
-  color: var(--fg-muted);
-  transition:
-    color var(--dur-fast) var(--ease),
-    background var(--dur-fast) var(--ease);
-}
-.suggestion:hover {
-  background: var(--bg-hover);
-  color: var(--fg-strong);
-}
-.suggestion:focus-visible {
-  outline: 2px solid var(--focus-ring);
-}
-/* The file name truncates first; the hint stays on one line. */
-.suggestionHint {
-  flex: none;
-  white-space: nowrap;
-  color: var(--fg-faint);
 }
 .removeChip {
   display: grid;
@@ -708,14 +695,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.selectionLines {
-  flex: none;
-  color: var(--fg-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 
-/* `@` / `/` completion; aligned to the composer width so it never jitters or overflows narrow panes. */
+/* `@` / `/` completion; capped to the composer width to fit narrow panes. */
 .popup {
   display: flex;
   flex-direction: column;
@@ -773,4 +754,83 @@
   color: var(--fg-muted);
   font-family: var(--font-keys, inherit);
   font-size: var(--fs-tiny, 11px);
+}
+
+.phoneModel,
+.phoneAccess {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 44px;
+  padding-inline: var(--space-1);
+  color: var(--fg-strong);
+  border-radius: var(--radius-control);
+  font-size: var(--fs-ui);
+}
+.phoneModel > span,
+.phoneAccess > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phoneModel svg,
+.phoneAccess svg {
+  flex: none;
+}
+.toolbar > .phoneAccess {
+  margin-inline-start: auto;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  flex-shrink: 0;
+  max-width: 45%;
+}
+.phoneSettings {
+  padding: 0 var(--space-4) var(--space-2);
+}
+.phoneRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  align-items: center;
+  column-gap: var(--space-3);
+  min-height: 48px;
+  font-size: var(--fs-ui);
+}
+.phoneRow + .phoneRow {
+  border-top: 1px solid var(--border);
+}
+.phoneRow > :last-child {
+  display: flex;
+  min-width: 0;
+  justify-content: flex-end;
+  text-align: end;
+}
+.phoneRow button {
+  width: 100%;
+  min-height: 44px;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-inline: 0;
+  font-size: var(--fs-ui);
+  font-weight: 400;
+  color: var(--fg-secondary);
+}
+.phoneRow button[aria-haspopup] > span {
+  text-align: end;
+}
+.phoneRow button > svg:last-child {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--fg-muted);
+}
+:global(:root[data-form-factor="phone"]) .bar {
+  padding: 0 var(--space-1) var(--space-1);
+}
+:global(:root[data-form-factor="phone"]) .leadingDivider {
+  display: none;
+}
+:global(:root[data-form-factor="phone"]) .composerButton,
+:global(:root[data-form-factor="phone"]) .actions > button {
+  min-width: 44px;
+  min-height: 44px;
 }

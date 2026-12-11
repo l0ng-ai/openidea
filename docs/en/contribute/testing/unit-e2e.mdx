@@ -15,7 +15,7 @@ description: "Running and writing Rust tests with cargo nextest, frontend tests 
 ```sh
 cargo nextest run --workspace              # everything, as CI does
 cargo nextest run -p ide-text              # one crate
-cargo nextest run -p ide-host --test vcs_flow   # one integration test file
+cargo nextest run -p ide-host --test integration vcs_flow::   # one integration test module
 ```
 
 - Unit tests sit next to the code (`#[cfg(test)]` modules or a `tests.rs`); integration tests in `crates/<crate>/tests/`. `ide-host` has the most: opening projects, trust, VCS flows, run configurations, plugins, the remote protocol.
@@ -52,7 +52,7 @@ What to know when writing them:
 `pnpm e2e` runs Playwright against the UI in **plain-browser mode**: Vite serves the frontend (port 1450, or `OPENIDEA_E2E_PORT`), the shell injects a sample project, and features fall back to in-memory backends — no Tauri, no Rust build, no network.
 
 ```sh
-pnpm exec playwright install chromium      # once
+pnpm exec playwright install chromium webkit  # once
 pnpm e2e                                   # all specs
 pnpm e2e e2e/editor.spec.ts                # one file
 pnpm e2e -g "opens a file"                 # by test name

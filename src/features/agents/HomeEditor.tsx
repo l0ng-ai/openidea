@@ -4,20 +4,27 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
-import { useTx, useTxTemplate } from "@/platform/i18n";
+import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
-import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
+import { useRemote } from "@/platform/remote";
+import { Button, Icon, IconButton, Select, Spinner, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
-import { maybeEditorService, useEditorShown, type EditorInput } from "@/workbench/contributions";
+import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { AgentBranchPicker } from "./AgentBranchPicker";
+import { CompareModelsPopup } from "./CompareModelsPopup";
 import { Composer } from "./Composer";
+import { useForwardComposerFocus } from "./sessionFocus";
 import { SubmitButton } from "./SubmitButton";
 import { canSend, emptyDraft } from "./composerModel";
-import { ConfigPickers } from "./ConfigPickers";
+import { ComposerConfigPickers } from "./ConfigPickers";
 import { HermesProfilePicker } from "./HermesProfilePicker";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
+import { SwarmToggle, useSwarmAvailable } from "./SwarmToggle";
+import { stripSwarmCommand } from "./swarm";
+
+const SWARM_HINT = "<task>";
 import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { HOME_KEY, providerIcon } from "./model";
@@ -25,22 +32,28 @@ import { ADD_AGENT, providerOptions as agentOptions } from "./providerOptions";
 import {
   HOME,
   NO_COMMANDS,
+  clearCompareTargets,
   draftConfig,
+  focusComposer,
   refreshProviders,
   refreshModels,
+  setCompareTargets,
   setDraftMcpOverrides,
   setDraftMemoryOverrides,
   setDraftSkillOverrides,
   setDraftOption,
+  startCompareTasks,
   startTask,
+  updateComposer,
   updateDraft,
   useAgentCommands,
   useAgents,
 } from "./store";
 import { useGitEnabled } from "@/platform/gitEnabled";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
+import { useSwarmMentions } from "./swarmMentions";
 
 const NO_WORKTREES: Worktree[] = [];
 
@@ -117,6 +130,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const providers = useAgents((s) => s.providers);
   const history = useAgents((s) => s.history);
   const composer = useAgents((s) => s.composers.get(HOME)) ?? emptyDraft();
+  const remote = useRemote((s) => s.session !== null);
   const project = useProject((s) => s.project);
   const [selected, setSelected] = useState(() =>
     defaultTaskProject(project, maybeEditorService()?.activePath() ?? null, draft.projectRoot),
@@ -146,11 +160,14 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const addContextRef = useRef<HTMLButtonElement>(null);
+  const addAnchor = { button: addContextRef, placement: "bottom-start" } as const;
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
+  const [compareOpen, setCompareOpen] = useState(false);
   // Kept mounted while another tab shows: what changed meanwhile is read again when it shows.
-  const shown = useEditorShown();
+  const shown = usePaneShown();
 
   // Agents installed in Settings (its own window) show up when this one is back in front.
   useEffect(() => {
@@ -254,36 +271,100 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
       !o.values.some((v) => v.value === draft.config[o.id]),
   );
   const effortAnnouncement = useEffortFocus(homeRoot, shown && !starting && !unavailableModel, config, setDraftOption);
-  const agentCommands = useAgentCommands(provider?.id, null, provider?.commands ?? NO_COMMANDS);
+  const rawAgentCommands = useAgentCommands(provider?.id, null, provider?.commands ?? NO_COMMANDS);
+  const agentCommands = useMemo(
+    () =>
+      remote || rawAgentCommands.some((c) => c.name === "swarm")
+        ? rawAgentCommands
+        : [
+            ...rawAgentCommands,
+            {
+              name: "swarm",
+              description: tx("Plan a team of agents that work on this in parallel"),
+              hint: SWARM_HINT,
+            },
+          ],
+    [rawAgentCommands, remote, tx],
+  );
   const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
+
+  // When the editor area focuses this tab's wrapper ([data-editor-focus]), hand focus on to the
+  // Composer so typing goes straight into the prompt box (#8736). The same pattern is used by
+  // CliEditor and DiffEditor to forward focus to their own input.
+  useEffect(() => {
+    if (!shown) return;
+    const el = homeRoot.current;
+    const host = el?.closest<HTMLElement>("[data-editor-focus]");
+    if (!host) return;
+    const onFocus = (e: FocusEvent) => {
+      if (e.target === host) focusComposer(HOME);
+    };
+    host.addEventListener("focus", onFocus);
+    if (document.activeElement === host) focusComposer(HOME);
+    return () => host.removeEventListener("focus", onFocus);
+  }, [shown]);
   // Without git under the project there are no worktrees: force the local checkout.
   const gitOn = useGitEnabled();
   const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
+  const compareTargets = draft.compareTargets ?? [];
+  const compareActive = compareTargets.length >= 2;
   const isolation = isGit ? draft.isolation : "local";
   const base = draft.base ?? current;
   const reusableWorktrees = useMemo(
     () =>
-      isGit && repoLoaded
+      !compareActive && isGit && repoLoaded
         ? selectReusableWorktrees(tasks.values(), worktrees, worktreesLoaded, root, project?.root ?? "")
         : [],
-    [isGit, repoLoaded, tasks, worktrees, worktreesLoaded, root, project?.root],
+    [compareActive, isGit, repoLoaded, tasks, worktrees, worktreesLoaded, root, project?.root],
   );
   const selectedWorktree =
-    isolation === "worktree" && draft.worktreePath
+    !compareActive && isolation === "worktree" && draft.worktreePath
       ? (reusableWorktrees.find((w) => normalizeWorktreePath(w.cwd) === normalizeWorktreePath(draft.worktreePath!)) ??
         null)
       : null;
   const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
+  const swarmPrompt = remote || compareActive ? null : stripSwarmCommand(composer.text);
+  const swarmOn = !remote && !compareActive && (!!draft.swarm || swarmPrompt !== null);
+  const mentions = useSwarmMentions(swarmOn);
+  const swarmAvailable = useSwarmAvailable();
+  const setSwarm = (on: boolean) => {
+    if (on && compareActive) clearCompareTargets();
+    updateDraft({ swarm: on });
+    const rest = stripSwarmCommand(composer.text);
+    if (!on && rest !== null) updateComposer(HOME, { text: rest });
+  };
+  const compareValid =
+    !compareActive ||
+    compareTargets.every((slot) => {
+      const p = providers.find((item) => item.id === slot.provider);
+      return !!p && (p.installed || p.source.kind !== "builtin" || p.commandOverridden);
+    });
   const canStart =
     canSend(composer) &&
-    !!provider?.installed &&
-    !unavailableModel &&
+    (compareActive
+      ? compareValid
+      : (swarmPrompt === null || swarmPrompt.trim() !== "" || composer.images.length > 0) &&
+        !!provider?.installed &&
+        !unavailableModel) &&
     !starting &&
     (!project?.workspace || repoState?.root === root);
 
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
   const openMemory = () => setMemoryOpenRequest((n) => n + 1);
+  const openCompare = () => {
+    if (draft.swarm) updateDraft({ swarm: false });
+    // Seed with current single-agent selection when opening Compare Models for the first time.
+    if (compareTargets.length === 0 && provider?.installed) {
+      const seedConfig: Record<string, string> = { ...draft.config };
+      if (model && selectedModel && seedConfig[model.id] === undefined) {
+        seedConfig[model.id] = selectedModel;
+      }
+      setCompareTargets([{ id: `cmp-seed-${Date.now()}`, provider: provider.id, config: seedConfig }]);
+    }
+    setCompareOpen(true);
+  };
+  useForwardComposerFocus(homeRoot, shown);
   // The agent shows as its icon; its name and version are in the tooltip.
   const agentTitle = [provider?.name ?? tx("Agent"), probe?.version].filter(Boolean).join(" ");
 
@@ -291,9 +372,11 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     if (!canStart) return;
     setStarting(true);
     setError(null);
-    startTask(isolation, project?.workspace ? root : null, selectedWorktree?.cwd ?? null)
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setStarting(false));
+    const projectArg = project?.workspace ? root : null;
+    const run = compareActive
+      ? startCompareTasks(isolation, projectArg)
+      : startTask(isolation, projectArg, selectedWorktree?.cwd ?? null);
+    run.catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setStarting(false));
   };
 
   return (
@@ -318,6 +401,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         )}
         <Composer
           id={HOME}
+          mentions={mentions}
           className={docked ? undefined : styles.composer}
           autoFocus={shown}
           placeholder={docked ? "Describe a task…" : "Describe a task. @ for files, / for commands"}
@@ -328,16 +412,31 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           config={config}
           onConfig={setDraftOption}
           onSubmit={start}
+          addContextRef={addContextRef}
           onOpenMcp={openMcp}
           onOpenSkills={openSkills}
           onOpenMemory={openMemory}
           disabled={!canStart}
           addMenu={[
+            ...(!remote
+              ? [
+                  {
+                    id: "swarm",
+                    label: "Swarm",
+                    icon: "swarm",
+                    checked: swarmOn,
+                    disabled: !swarmAvailable && !swarmOn,
+                    run: () => setSwarm(!swarmOn),
+                  },
+                ]
+              : []),
+            { id: "compare", label: "Compare Models…", icon: "scale", run: openCompare },
+            { kind: "separator" },
             ...(provider
               ? [
                   { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
                   { id: "skills", label: "Skills…", icon: "skills", run: openSkills },
-                  { id: "memory", label: "Memory…", icon: "history", run: openMemory },
+                  { id: "memory", label: "Memory…", icon: "memory", run: openMemory },
                 ]
               : []),
             { kind: "separator" },
@@ -365,49 +464,118 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           ]}
           toolbar={
             <>
-              <span className={styles.agentPicker} {...tooltipAttrs(agentTitle, undefined, true)}>
-                <Select
-                  variant="ghost"
-                  aria-label="Agent"
-                  value={provider?.id ?? null}
-                  options={providerOptions}
-                  renderValue={(o) => (o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>)}
-                  onChange={(id) =>
-                    id === ADD_AGENT ? void executeAction("agents.addAgent") : updateDraft({ provider: id, config: {} })
+              {!compareActive && (
+                <ComposerConfigPickers
+                  agentName={provider?.name ?? tx("Agent")}
+                  agentPicker={(phone) => (
+                    <>
+                      {!remote && !phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
+                      <span
+                        className={styles.agentPicker}
+                        {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
+                      >
+                        <Select
+                          variant="ghost"
+                          aria-label={swarmOn ? tx("Coordinator") : "Agent"}
+                          value={provider?.id ?? null}
+                          options={providerOptions}
+                          renderValue={(o) =>
+                            phone ? (o?.label ?? agentTitle) : o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>
+                          }
+                          onChange={(id) =>
+                            id === ADD_AGENT
+                              ? void executeAction("agents.addAgent")
+                              : updateDraft({ provider: id, config: {} })
+                          }
+                        />
+                      </span>
+                    </>
+                  )}
+                  extraControls={(phone) => (
+                    <>
+                      <HermesProfilePicker
+                        phone={phone}
+                        provider={provider?.id}
+                        onChange={(id) => updateDraft({ provider: id, config: {} })}
+                      />
+                      {!remote && phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
+                    </>
+                  )}
+                  config={config}
+                  provider={provider?.id}
+                  onChange={setDraftOption}
+                  modelRefresh={
+                    provider?.installed
+                      ? {
+                          draft: true,
+                          refreshing: requestingModels || (catalog?.refreshing ?? false),
+                          loadingSettings: unknownModelSettings && (requestingModels || (catalog?.refreshing ?? false)),
+                          retryAtMs:
+                            currentModelRequest || (!unknownModelSettings && !catalog?.error)
+                              ? (catalog?.retryAtMs ?? null)
+                              : null,
+                          error: !requestingModels && currentModelRequest ? (catalog?.error ?? null) : null,
+                          onRefresh: () => void executeAction("agents.refreshModels", null),
+                        }
+                      : undefined
                   }
                 />
+              )}
+              <span className={styles.compareAnchor}>
+                {compareActive ? (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.compareChip}
+                      aria-haspopup="dialog"
+                      aria-expanded={compareOpen}
+                      onClick={() => setCompareOpen((v) => !v)}
+                      title={tx("Configure model comparison")}
+                    >
+                      <Icon name="scale" size={13} />
+                      <span>
+                        {draft.compareJudge
+                          ? tx`${compareTargets.length} models · Judge`
+                          : tx`${compareTargets.length} models`}
+                      </span>
+                    </button>
+                    <IconButton size="small" icon="close" title="Exit model comparison" onClick={clearCompareTargets} />
+                  </>
+                ) : null}
               </span>
-              <HermesProfilePicker
-                provider={provider?.id}
-                onChange={(id) => updateDraft({ provider: id, config: {} })}
-              />
-              <ConfigPickers
-                key={provider?.id}
-                config={config}
-                onChange={setDraftOption}
-                modelRefresh={
-                  provider?.installed
-                    ? {
-                        draft: true,
-                        refreshing: requestingModels || (catalog?.refreshing ?? false),
-                        loadingSettings: unknownModelSettings && (requestingModels || (catalog?.refreshing ?? false)),
-                        retryAtMs:
-                          currentModelRequest || (!unknownModelSettings && !catalog?.error)
-                            ? (catalog?.retryAtMs ?? null)
-                            : null,
-                        error: !requestingModels && currentModelRequest ? (catalog?.error ?? null) : null,
-                        onRefresh: () => void executeAction("agents.refreshModels", null),
-                      }
-                    : undefined
-                }
+              <CompareModelsPopup
+                open={compareOpen}
+                anchor={addContextRef}
+                targets={compareTargets}
+                judge={draft.compareJudge ?? null}
+                onChange={(nextTargets, nextJudge) => setCompareTargets(nextTargets, nextJudge)}
+                onClear={() => {
+                  clearCompareTargets();
+                  setCompareOpen(false);
+                }}
+                onClose={() => {
+                  // If only 1 model was left selected, return cleanly to single-model mode on that model.
+                  if (compareTargets.length === 1) {
+                    const sole = compareTargets[0]!;
+                    updateDraft({
+                      provider: sole.provider,
+                      config: sole.config,
+                      compareTargets: [],
+                      compareJudge: null,
+                      compareIsolationChosen: false,
+                    });
+                  }
+                  setCompareOpen(false);
+                }}
               />
               {provider && (
                 <McpPicker
+                  swarm={swarmOn}
                   provider={provider.id}
                   overrides={draft.mcpOverrides}
                   onChange={setDraftMcpOverrides}
                   openRequest={mcpOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
               {provider && (
@@ -416,7 +584,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.skillOverrides}
                   onChange={setDraftSkillOverrides}
                   openRequest={skillsOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
               {provider && (
@@ -425,18 +593,31 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.memoryOverrides}
                   onChange={setDraftMemoryOverrides}
                   openRequest={memoryOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
             </>
           }
           actions={
-            <SubmitButton
-              label={starting ? "Starting…" : "Start"}
-              pending={starting}
-              disabled={!canStart}
-              onClick={start}
-            />
+            compareActive ? (
+              <Button
+                variant="primary"
+                size="small"
+                icon={starting ? undefined : "arrow-up"}
+                disabled={!canStart}
+                onClick={start}
+              >
+                {starting && <Spinner size={12} />}
+                <span>{starting ? tx("Starting…") : tx`Run ${compareTargets.length} Attempts`}</span>
+              </Button>
+            ) : (
+              <SubmitButton
+                label={starting ? "Starting…" : swarmOn ? "Start Swarm" : "Start"}
+                pending={starting}
+                disabled={!canStart}
+                onClick={start}
+              />
+            )
           }
         />
         {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}
@@ -482,7 +663,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   value: "worktree",
                   label: tx("New worktree"),
                   icon: "branch",
-                  detail: tx("away from your changes"),
+                  detail: compareActive ? tx("one worktree per attempt") : tx("away from your changes"),
                 },
                 ...(reusableWorktrees.length > 0
                   ? [
@@ -511,6 +692,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   updateDraft({
                     isolation: next as "local" | "worktree",
                     isolationChosen: true,
+                    ...(compareActive ? { compareIsolationChosen: true } : {}),
                     worktreePath: null,
                   });
                 }
@@ -544,19 +726,27 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         </div>
         {/* Notes under the box don't take part in centring, so the box stays put as they come and go. */}
         <div className={styles.notes}>
+          {swarmOn && (
+            <p className={styles.note}>
+              <T>The agent adds members as the work needs them, each in its own task. Uses more of your quota.</T>
+            </p>
+          )}
           {effortAnnouncement && (
             <p className={styles.note} role="status" aria-live="polite" aria-atomic="true">
               {tx("Effort: {level}").replace("{level}", effortAnnouncement)}
             </p>
           )}
-          {unavailableModel && (
+          {!compareActive && unavailableModel && (
             <p className={styles.warning} role="alert">
               <T>Choose another model before starting.</T>
             </p>
           )}
           {probe?.error && (
             <p className={styles.warning}>
-              {txTemplate(`${provider?.name ?? probe.provider} didn't start: ${probe.error}`)}
+              {formatMessage(tx("{provider} didn't start: {error}"), {
+                provider: provider?.name ?? probe.provider,
+                error: probe.error,
+              })}
             </p>
           )}
           {(error || (provider && !provider.installed)) && (

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { RemoteSession } from "@/bindings";
 import { useRemote } from "@/platform/remote";
-import { useConsoleRules } from "@/workbench/contributions";
+import { provideAgentsService, useConsoleRules } from "@/workbench/contributions";
 import { MessagesHost } from "@/workbench/messages";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "./backend";
 import { handleRuntimeEvent } from "./runtimeUi";
@@ -167,6 +167,22 @@ describe("clipboard reads for a plugin command", () => {
     act(() => void handleRuntimeEvent({ type: "promptClosed", promptId: "6" }));
     await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(answerClipboard).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent task handoff from a plugin", () => {
+  afterEach(() => provideAgentsService(undefined));
+
+  it("opens the task with its prompt through the agents service", () => {
+    const openTaskWithPrompt = vi.fn();
+    provideAgentsService({ openTaskWithPrompt });
+    expect(handleRuntimeEvent({ type: "openAgentTask", taskId: "t1", prompt: "Summarize the diff" })).toBe(true);
+    expect(openTaskWithPrompt).toHaveBeenCalledWith("t1", "Summarize the diff");
+  });
+
+  it("is handled gracefully when this window has no agents service", () => {
+    provideAgentsService(undefined);
+    expect(handleRuntimeEvent({ type: "openAgentTask", taskId: "t1", prompt: "Summarize the diff" })).toBe(true);
   });
 });
 

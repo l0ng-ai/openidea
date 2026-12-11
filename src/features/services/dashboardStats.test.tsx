@@ -1,12 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DockerContainer, DockerContainerStats, DockerSnapshot, DockerVolume } from "@/platform/ipc";
+import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "@/features/remote-dev/ChangeLimitsDialog";
 import { ToolWindowShownProvider } from "@/workbench/contributions";
 
 const backend = vi.hoisted(() => ({
   stats: vi.fn(),
   volumeSizes: vi.fn(),
   devcontainerStatus: vi.fn(),
+  devcontainerSetLimits: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (original) => {
@@ -19,6 +21,7 @@ vi.mock("@/platform/ipc", async (original) => {
       dockerContainerStats: backend.stats,
       dockerVolumeSizes: backend.volumeSizes,
       dockerDevcontainerStatus: backend.devcontainerStatus,
+      dockerDevcontainerSetLimits: backend.devcontainerSetLimits,
     },
   };
 });
@@ -31,6 +34,7 @@ import {
   VOLUME_SIZES_POLL_MS,
   VolumeDashboard,
 } from "./dashboard";
+import { nodeMenu } from "./ops";
 import { resetContainerStatsStore } from "./containerStats";
 import { resetComposeStatsStore } from "./composeStats";
 
@@ -91,10 +95,12 @@ beforeEach(() => {
   backend.volumeSizes.mockReset();
   backend.volumeSizes.mockResolvedValue(ok({}));
   backend.devcontainerStatus.mockReset();
+  backend.devcontainerSetLimits.mockReset();
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 });
 
 afterEach(() => {
+  closeChangeLimitsDialog();
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -453,6 +459,8 @@ describe("dev container resource limits and OOM reporting in Services", () => {
           source: "devcontainerRunArgs",
           configPath: "/Users/me/app/.devcontainer/devcontainer.json",
         },
+        localOverride: null,
+        pendingLimitRemoval: null,
         usage: null,
         oom: null,
         hostRequirements: {
@@ -504,6 +512,92 @@ describe("dev container resource limits and OOM reporting in Services", () => {
     expect(screen.getByText("Limit: 4 GB · devcontainer.json")).toBeInTheDocument();
     expect(screen.getByText("2 CPUs · 4 GB RAM · 32 GB storage")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open Configuration" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change Limits…" })).toBeInTheDocument();
+
+    // Clicking Change Limits… opens the dialog, submits via dockerDevcontainerSetLimits, and updates the dashboard.
+    const updatedStatus = {
+      configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+      container: {
+        id: devContainer.id,
+        name: devContainer.name,
+        state: "running",
+        status: "Up 10 minutes",
+        running: true,
+      },
+      limits: { cpus: 4, memoryBytes: 6 * GB, memorySwapBytes: 6 * GB },
+      configuredLimits: {
+        cpus: 2,
+        memoryBytes: 4 * GB,
+        source: "devcontainerRunArgs" as const,
+        configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+      },
+      localOverride: { cpus: 4, memoryBytes: 6 * GB },
+      pendingLimitRemoval: null,
+      usage: null,
+      oom: null,
+      hostRequirements: {
+        met: true,
+        configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+        requirements: { cpus: 2, memoryBytes: 4 * GB, storageBytes: 32 * GB },
+        environment: {
+          hostCpus: 12,
+          hostMemoryBytes: 32 * GB,
+          hostStorageAvailableBytes: 100 * GB,
+          dockerCpus: 8,
+          dockerMemoryBytes: 8 * GB,
+          dockerOs: "OrbStack",
+        },
+        shortfalls: [],
+      },
+    };
+    backend.devcontainerSetLimits.mockResolvedValue(ok(updatedStatus));
+    backend.devcontainerStatus.mockResolvedValue(ok(updatedStatus));
+
+    render(<DevContainerLimitsDialogHost />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Change Limits…" }));
+    });
+    const dialog = screen.getByRole("dialog", { name: "Change Limits — app-devcontainer" });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("CPUs"), { target: { value: "4" } });
+    fireEvent.change(within(dialog).getByLabelText("Memory"), { target: { value: "6 GB" } });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Apply" }));
+      await Promise.resolve();
+    });
+
+    expect(backend.devcontainerSetLimits).toHaveBeenCalledWith(
+      { kind: "default" },
+      "/Users/me/app",
+      "/Users/me/app/.devcontainer/devcontainer.json",
+      devContainer.id,
+      4,
+      6 * GB,
+    );
+    expect(screen.getByText("Limit: 4 CPUs")).toBeInTheDocument();
+    expect(screen.getByText("Limit: 6 GB · Local override")).toBeInTheDocument();
+  });
+
+  it("exposes Change Limits… in the Services tree context menu only while the dev container is running", () => {
+    const runningMenu = nodeMenu({
+      conn: "default",
+      node: { kind: "container", key: `container:${devContainer.id}`, container: devContainer },
+    });
+    const runningItem = runningMenu.find((m) => "label" in m && m.label === "Change Limits…");
+    expect(runningItem).toBeDefined();
+    expect(runningItem && "disabled" in runningItem ? runningItem.disabled : undefined).toBe(false);
+
+    const stoppedMenu = nodeMenu({
+      conn: "default",
+      node: {
+        kind: "container",
+        key: `container:${devContainer.id}`,
+        container: { ...devContainer, state: "exited" },
+      },
+    });
+    const stoppedItem = stoppedMenu.find((m) => "label" in m && m.label === "Change Limits…");
+    expect(stoppedItem).toBeDefined();
+    expect(stoppedItem && "disabled" in stoppedItem ? stoppedItem.disabled : undefined).toBe(true);
   });
 
   it("reports an OOM-killed dev container in plain words with an Open Configuration button", async () => {
@@ -529,6 +623,8 @@ describe("dev container resource limits and OOM reporting in Services", () => {
           source: "devcontainerRunArgs",
           configPath: "/Users/me/app/.devcontainer/devcontainer.json",
         },
+        localOverride: null,
+        pendingLimitRemoval: null,
         usage: null,
         oom: {
           oomKilled: true,

@@ -4,18 +4,26 @@
 //! have no source launcher, so the file is compiled with that JDK's `javac` and started
 //! with `java -cp`. A nearby Eclipse project's `.classpath` supplies the source folders,
 //! library jars and encoding, together with the workspace projects it references (legacy
-//! code shares classes between projects); the compiled classes go to a cache directory,
-//! never into the project.
+//! code shares classes between projects); without one, the project's Project Structure
+//! sources and libraries do, as they do for the editor. The compiled classes go to a cache
+//! directory, never into the project.
+//!
+//! `javac` and the launcher are told the sources' encoding: JDK 17 and older otherwise read
+//! them in the system's charset (GBK on a Chinese Windows). The launcher has no `-encoding`
+//! option and `file.encoding` only reliably selects UTF-8, so a file in another encoding is
+//! compiled with `javac` on every JDK.
 use super::Emit;
 use ide_core::settings::Settings;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_run::{OutputChunk, RunConfig};
 use ide_sdk::java::Jdk;
+use ide_workspace::Documents;
 use ide_workspace::roots::eclipse;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A large project can take a while to compile; the run is cancelled with the request.
@@ -100,6 +108,27 @@ fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf, usable: impl Fn(&Path) -
     if usable(&path) && !paths.contains(&path) {
         paths.push(path);
     }
+}
+
+/// The project's own Project Structure sources and libraries, for a project that has no
+/// Eclipse `.classpath`: the editor and the IDE's build resolve a file's classes against
+/// these, so a gutter run of one file compiles against them too (#8911).
+fn structure_module(root: &Path, settings: &Settings) -> Option<JavaFileModule> {
+    use ide_core::settings::DependencyScope;
+    let ps = &settings.project_structure;
+    let mut libraries: Vec<PathBuf> = Vec::new();
+    for lib in
+        ps.libraries.iter().filter(|lib| matches!(lib.scope, DependencyScope::Compile | DependencyScope::Runtime))
+    {
+        for entry in lib.classes.iter().flat_map(|entry| ide_sdk::libraries::library_class_paths(root, entry)) {
+            push_unique(&mut libraries, entry, Path::exists);
+        }
+    }
+    if libraries.is_empty() {
+        return None;
+    }
+    let sources = ps.source_roots.iter().map(|dir| root.join(dir)).filter(|dir| dir.is_dir()).collect();
+    Some(JavaFileModule { dir: root.to_path_buf(), sources, libraries, encoding: None })
 }
 
 /// The JDK the file runs on: the module's, the project's, else one that can compile the
@@ -191,7 +220,7 @@ fn package_name(file: &Path) -> Option<String> {
 }
 
 /// A stable directory per source file, so a rebuild reuses classes of unchanged files.
-fn compile_dir(file: &Path) -> PathBuf {
+fn compile_dir(file: &Path) -> std::io::Result<PathBuf> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     file.hash(&mut hasher);
     let stem: String = file
@@ -201,13 +230,52 @@ fn compile_dir(file: &Path) -> PathBuf {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .collect();
-    std::env::temp_dir().join("openidea-run").join(format!("java-{stem}-{:x}", hasher.finish()))
+    Ok(ide_core::private_temp::dir("run")?.join(format!("java-{stem}-{:x}", hasher.finish())))
+}
+
+fn javac_args(out: &Path, libraries: &[PathBuf], source_path: &[PathBuf], encoding: &str, file: &Path) -> Vec<String> {
+    let mut args: Vec<String> = vec!["-g".into(), "-d".into(), out.to_string_lossy().into_owned()];
+    if !libraries.is_empty() {
+        args.extend(["-cp".into(), join_paths(libraries)]);
+    }
+    if !source_path.is_empty() {
+        args.extend(["-sourcepath".into(), join_paths(source_path)]);
+    }
+    args.extend(["-encoding".into(), encoding.to_owned()]);
+    args.push(file.to_string_lossy().into_owned());
+    args
+}
+
+/// The Java name of the encoding `file` is read in: the Eclipse module's, else the one the
+/// editor uses for it (the open document's, or from File Encodings, the POM,
+/// `.editorconfig` and the file's bytes), else UTF-8.
+fn source_encoding(module: Option<&JavaFileModule>, documents: &Documents, file: &Path) -> String {
+    if let Some(encoding) = module.and_then(|module| module.encoding.clone()) {
+        return encoding;
+    }
+    let label = match documents.by_path(file) {
+        Some(id) => documents.snapshot(id).map(|doc| doc.encoding),
+        None => documents.load_file(file).map(|loaded| loaded.encoding),
+    };
+    let encoding = label.ok().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
+    match encoding.map_or("UTF-8", |encoding| encoding.name()) {
+        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
+        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
+/// Whether the source launcher reads `file` correctly: it is UTF-8, or plain ASCII, which
+/// reads the same in every encoding the launcher might pick.
+fn launcher_can_read(file: &Path, encoding: &str) -> bool {
+    encoding.eq_ignore_ascii_case("UTF-8") || std::fs::read(file).is_ok_and(|bytes| bytes.is_ascii())
 }
 
 /// Replaces `config` with `java -cp <project> <class>` after compiling the file with the
 /// JDK's own `javac`; leaves it alone when the JDK supports the source launcher and the
 /// file needs no project class path.
 pub(super) async fn prepare(
+    documents: Arc<Documents>,
     project_root: &Path,
     root: &Path,
     settings: &ide_core::settings::Settings,
@@ -241,13 +309,20 @@ pub(super) async fn prepare(
         return Ok(());
     }
     // Reading `.classpath` files and the first scan for installed JDKs touch the disk.
-    let (module, jdk) = {
+    let (module, jdk, encoding, launchable) = {
         let (file, project_root, root, settings) =
             (file.clone(), project_root.to_path_buf(), root.to_path_buf(), settings.clone());
         tokio::task::spawn_blocking(move || {
-            let module = JavaFileModule::of(&file, &project_root);
+            let mut module = JavaFileModule::of(&file, &project_root);
+            // A project made in the IDE has no `.classpath`: its Project Structure tells the
+            // file what it compiles against, as it does for the editor and the build.
+            if module.is_none() && file.starts_with(&root) {
+                module = structure_module(&root, &settings);
+            }
             let jdk = java_jdk(&root, module.as_ref().map(|m| m.dir.as_path()), &settings);
-            (module, jdk)
+            let encoding = source_encoding(module.as_ref(), &documents, &file);
+            let launchable = launcher_can_read(&file, &encoding);
+            (module, jdk, encoding, launchable)
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
@@ -258,8 +333,14 @@ pub(super) async fn prepare(
     };
     let java = ide_sdk::java::java_executable(&jdk.home);
     let has_module_classpath = module.as_ref().is_some_and(|m| !m.sources.is_empty() || !m.libraries.is_empty());
-    if jdk.major >= 11 && !has_module_classpath {
+    if jdk.major >= 11 && !has_module_classpath && launchable {
         // A standalone file: the source launcher is enough, on the project's own JDK.
+        // Below JDK 18 the launcher reads the file in the system's charset unless told
+        // otherwise; the user's own `-Dfile.encoding` wins.
+        let chosen = config.args[..at].iter().any(|option| option.starts_with("-Dfile.encoding="));
+        if jdk.major < 18 && !chosen && encoding.eq_ignore_ascii_case("UTF-8") {
+            config.args.insert(at, "-Dfile.encoding=UTF-8".into());
+        }
         config.command = java.to_string_lossy().into_owned();
         return Ok(());
     }
@@ -274,12 +355,8 @@ pub(super) async fn prepare(
     }
     let sources = module.as_ref().map(|m| m.sources.as_slice()).unwrap_or_default();
     let libraries = module.as_ref().map(|m| m.libraries.as_slice()).unwrap_or_default();
-    let out = compile_dir(&file);
+    let out = compile_dir(&file).map_err(|e| IdeError::internal(format!("Cannot create the output folder ({e})")))?;
     std::fs::create_dir_all(&out).map_err(|e| IdeError::internal(format!("Cannot create {} ({e})", out.display())))?;
-    let mut args: Vec<String> = vec!["-g".into(), "-d".into(), out.to_string_lossy().into_owned()];
-    if !libraries.is_empty() {
-        args.extend(["-cp".into(), join_paths(libraries)]);
-    }
     // Sources outside the file's own file are compiled on demand (`-implicit`), so a
     // reference to another class of the project ends up in the same output directory.
     let package = package_name(&file);
@@ -288,23 +365,21 @@ pub(super) async fn prepare(
     } else {
         sources.to_vec()
     };
-    if !source_path.is_empty() {
-        args.extend(["-sourcepath".into(), join_paths(&source_path)]);
-    }
-    if let Some(encoding) = module.as_ref().and_then(|m| m.encoding.as_deref()) {
-        args.extend(["-encoding".into(), encoding.to_owned()]);
-    }
-    args.push(file.to_string_lossy().into_owned());
+    let args = javac_args(&out, libraries, &source_path, &encoding, &file);
 
     let class = class_name(&file, package.as_deref());
-    let cwd = file.parent().map(Path::to_path_buf).unwrap_or(cwd);
-    let javac_args = args;
+    // Windows hands javac its command line in the ANSI code page, which loses characters it
+    // cannot hold (Chinese on an English system). So the arguments go through a UTF-8
+    // argument file, named relative to the working directory, which has no such limit.
+    std::fs::write(out.join(ARG_FILE), arg_file(&args))
+        .map_err(|e| IdeError::internal(format!("Cannot write the javac argument file ({e})")))?;
+    let cwd = out.clone();
     let javac_program = javac.clone();
     let compiled = tokio::time::timeout(
         COMPILE_TIMEOUT,
         tokio::task::spawn_blocking(move || {
             let mut command = Command::new(&javac_program);
-            command.args(&javac_args).current_dir(&cwd).stdin(Stdio::null());
+            command.args(["-J-Dfile.encoding=UTF-8", &format!("@{ARG_FILE}")]).current_dir(&cwd).stdin(Stdio::null());
             // A release build is a GUI process: without CREATE_NO_WINDOW, Windows opens a
             // console window for javac (a dev build shares its launcher's console instead).
             ide_core::process::prepare(&mut command).output()
@@ -357,6 +432,13 @@ pub(super) async fn prepare(
     Ok(())
 }
 
+const ARG_FILE: &str = "javac.args";
+
+/// One quoted argument per line; both javac tokenizers (JDK 8 and 9+) unescape `\` and `\"`.
+fn arg_file(args: &[String]) -> String {
+    args.iter().map(|arg| format!("\"{}\"\n", arg.replace('\\', "\\\\").replace('"', "\\\""))).collect()
+}
+
 fn with_newline(mut text: String) -> String {
     if !text.ends_with('\n') {
         text.push('\n');
@@ -368,7 +450,7 @@ fn with_newline(mut text: String) -> String {
 mod tests {
     use super::*;
     use ide_core::settings::Settings;
-    use std::sync::Arc;
+    use ide_workspace::FileDefaults;
 
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -392,8 +474,110 @@ mod tests {
         }
     }
 
+    fn documents(settings: &Settings, root: &Path) -> Arc<Documents> {
+        let documents =
+            Documents::new(Arc::new(ide_core::NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+        documents.set_file_defaults(FileDefaults::from_settings(settings, Some(root)));
+        Arc::new(documents)
+    }
+
     fn no_output() -> Emit<OutputChunk> {
         Arc::new(|_chunk: OutputChunk| {})
+    }
+
+    #[test]
+    fn javac_is_told_utf8_when_the_module_declares_no_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("中文 目录/Main.java");
+        write(&file, "class Main { String s = \"中文\"; }\n");
+        let encoding = source_encoding(None, &documents(&Settings::default(), dir.path()), &file);
+        let args = javac_args(Path::new("out"), &[], &[], &encoding, &file);
+        assert!(args.windows(2).any(|w| w == ["-encoding", "UTF-8"]), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), file.to_str());
+    }
+
+    #[test]
+    fn the_source_encoding_is_the_one_the_editor_reads_the_file_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // "中文" in GBK and in UTF-8.
+        let gbk = root.join("m/src/Gbk.java");
+        std::fs::create_dir_all(gbk.parent().unwrap()).unwrap();
+        std::fs::write(&gbk, b"// \xd6\xd0\xce\xc4\n").unwrap();
+        let utf8 = root.join("m/src/Utf8.java");
+        write(&utf8, "// 中文\n");
+        let mut settings = Settings::default();
+        settings.editor.encodings.project = "gbk".into();
+        let project = documents(&settings, root);
+        assert_eq!(source_encoding(None, &project, &gbk), "GBK");
+        // A project encoding is only for files that are not UTF-8.
+        assert_eq!(source_encoding(None, &project, &utf8), "UTF-8");
+        // Maven's `project.build.sourceEncoding` reaches the file through the document layer.
+        let maven = documents(&Settings::default(), root);
+        maven.set_pom_encodings(vec![(root.join("m/src"), "iso-8859-15".into())]);
+        assert_eq!(source_encoding(None, &maven, &gbk), "ISO-8859-15");
+        // "Reopen with Encoding" on the open file wins over detection.
+        let defaults = documents(&Settings::default(), root);
+        let id = defaults.open(&utf8).unwrap().id;
+        defaults.set_encoding(id, "windows-1252", true).unwrap();
+        assert_eq!(source_encoding(None, &defaults, &utf8), "windows-1252");
+        // Eclipse's own declaration is kept.
+        let module = JavaFileModule {
+            dir: root.to_path_buf(),
+            sources: Vec::new(),
+            libraries: Vec::new(),
+            encoding: Some("GB2312".into()),
+        };
+        assert_eq!(source_encoding(Some(&module), &project, &utf8), "GB2312");
+    }
+
+    #[test]
+    fn the_source_launcher_only_reads_utf8_and_ascii_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let ascii = dir.path().join("Ascii.java");
+        write(&ascii, "class Ascii {}\n");
+        let chinese = dir.path().join("Chinese.java");
+        write(&chinese, "// 中文\n");
+        assert!(launcher_can_read(&chinese, "UTF-8"));
+        assert!(launcher_can_read(&ascii, "GBK"));
+        assert!(!launcher_can_read(&chinese, "GBK"));
+    }
+
+    /// Standalone files on a real JDK 11+: UTF-8 goes to the source launcher, GBK is compiled
+    /// first, and both print the literal as written. Skipped when no JDK is configured.
+    #[tokio::test]
+    async fn standalone_files_run_with_their_own_encoding() {
+        let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from) else { return };
+        let mut settings = Settings::default();
+        settings.languages.java.jdk = home.to_string_lossy().into_owned();
+        settings.editor.encodings.project = "gbk".into();
+        let dir = tempfile::tempdir().unwrap();
+        let Some(jdk) = java_jdk(dir.path(), None, &settings).filter(|jdk| jdk.major >= 11) else { return };
+        // "中文" in both encodings; the program prints code points, so the console's
+        // encoding plays no part. No ANSI code page holds both scripts of the GBK folder,
+        // so on Windows javac only reads that path from its argument file.
+        let utf8_option = (jdk.major < 18).then_some("-Dfile.encoding=UTF-8");
+        for (folder, literal, option) in
+            [("utf8", "中文".as_bytes(), utf8_option), ("中文 한글 gbk", b"\xd6\xd0\xce\xc4".as_slice(), Some("-cp"))]
+        {
+            let file = dir.path().join(folder).join("Hi.java");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let mut source = b"public class Hi { public static void main(String[] a) { for (char c : \"".to_vec();
+            source.extend(literal);
+            source.extend(b"\".toCharArray()) System.out.print((int) c + \" \"); } }");
+            std::fs::write(&file, source).unwrap();
+            let mut config = file_config(&file, vec![file.to_string_lossy().into_owned()]);
+            let documents = documents(&settings, dir.path());
+            prepare(documents, dir.path(), dir.path(), &settings, &mut config, &no_output(), &CancellationToken::new())
+                .await
+                .unwrap();
+            if let Some(option) = option {
+                assert_eq!(config.args[0], option);
+            }
+            let run = Command::new(&config.command).args(&config.args).output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "20013 25991", "{folder}");
+        }
     }
 
     #[test]
@@ -543,12 +727,78 @@ mod tests {
                 }
             })
         };
-        prepare(&project, &project, &settings, &mut config, &sink, &CancellationToken::new()).await.unwrap();
+        prepare(
+            documents(&settings, &project),
+            &project,
+            &project,
+            &settings,
+            &mut config,
+            &sink,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(config.args.first().map(String::as_str), Some("-cp"));
         assert_eq!(config.args.last().map(String::as_str), Some("p.Hi"));
         let run = Command::new(&config.command).args(&config.args).output().unwrap();
         assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
         assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hi");
+    }
+
+    /// A project made in the IDE has no Eclipse `.classpath`: the library added in Project
+    /// Structure › Libraries is what the file compiles and runs against (#8911). Skipped
+    /// when no JDK is configured.
+    #[tokio::test]
+    async fn project_structure_libraries_reach_a_file_run() {
+        let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from) else { return };
+        if !jdk_bin(&home, "javac").is_file() || !jdk_bin(&home, "java").is_file() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("proj");
+        let file = project.join("src/p/Hi.java");
+        write(
+            &file,
+            "package p; public class Hi { public static void main(String[] a) { System.out.println(q.Helper.text()); } }",
+        );
+        // A class of the library, compiled into a folder the Project Structure names.
+        let helper = dir.path().join("helper/src/q/Helper.java");
+        write(
+            &helper,
+            "package q; public class Helper { public static String text() { return \"from the library\"; } }",
+        );
+        let classes = project.join("lib/classes");
+        std::fs::create_dir_all(&classes).unwrap();
+        let compiled = Command::new(jdk_bin(&home, "javac")).arg("-d").arg(&classes).arg(&helper).output().unwrap();
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+
+        let mut settings = Settings::default();
+        settings.languages.java.jdk = home.to_string_lossy().into_owned();
+        settings.project_structure.source_roots = vec!["src".into()];
+        settings.project_structure.libraries = vec![ide_core::settings::ProjectLibrary {
+            name: "helper".into(),
+            classes: vec!["lib/classes".into()],
+            ..Default::default()
+        }];
+        let mut config = file_config(&file, vec![file.to_string_lossy().into_owned()]);
+        prepare(
+            documents(&settings, &project),
+            &project,
+            &project,
+            &settings,
+            &mut config,
+            &no_output(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        // Compiled first, with the library on the class path, not started as `java Hi.java`.
+        assert_eq!(config.args.first().map(String::as_str), Some("-cp"));
+        let class_path = config.args[1].as_str();
+        assert!(class_path.contains("lib"), "library on the class path: {class_path}");
+        let run = Command::new(&config.command).args(&config.args).output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "from the library");
     }
 
     /// Debugging a file puts the JDWP agent (and the configuration's VM options) before the
@@ -575,7 +825,17 @@ mod tests {
         let args =
             vec![agent.to_owned(), "-Xmx1g".to_owned(), file.to_string_lossy().into_owned(), "argument".to_owned()];
         let mut config = file_config(&file, args);
-        prepare(&project, &project, &settings, &mut config, &no_output(), &CancellationToken::new()).await.unwrap();
+        prepare(
+            documents(&settings, &project),
+            &project,
+            &project,
+            &settings,
+            &mut config,
+            &no_output(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(config.args[..2], [agent, "-Xmx1g"]);
         assert_eq!(config.args[2], "-cp");
         assert_eq!(config.args[4], "p.Hi");
@@ -594,16 +854,32 @@ mod tests {
         let settings = Settings::default();
         let mut config = file_config(Path::new("Hi.java"), Vec::new());
         config.command = "javac -d out Hi.java && java -cp out Hi".into();
-        prepare(Path::new("."), Path::new("."), &settings, &mut config, &no_output(), &CancellationToken::new())
-            .await
-            .unwrap();
+        prepare(
+            documents(&settings, Path::new(".")),
+            Path::new("."),
+            Path::new("."),
+            &settings,
+            &mut config,
+            &no_output(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(config.command, "javac -d out Hi.java && java -cp out Hi");
         assert!(config.args.is_empty());
         // A VM option's value that happens to end in `.java` is not the source file either.
         let mut option = file_config(Path::new("Hi.java"), vec!["-Dscript=run.java".into()]);
-        prepare(Path::new("."), Path::new("."), &settings, &mut option, &no_output(), &CancellationToken::new())
-            .await
-            .unwrap();
+        prepare(
+            documents(&settings, Path::new(".")),
+            Path::new("."),
+            Path::new("."),
+            &settings,
+            &mut option,
+            &no_output(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(option.args, ["-Dscript=run.java"]);
     }
 }

@@ -8,15 +8,21 @@ import {
   baseTheme,
   isBuiltinTheme,
   isThemeChoiceId,
+  parsePluginSchemeRef,
   parsePluginThemeRef,
   previewPluginTheme,
+  schemeGroups,
   themeChoices,
   themeKind,
+  useContributedSchemes,
   useContributedThemes,
   type BuiltinThemeId,
+  type ContributedScheme,
   type ThemeChoice,
   type ThemeChoiceId,
 } from "@/platform/themes";
+import { SCHEMES, customSchemes } from "@/platform/colorScheme";
+import type { CustomColorSchemes } from "@/platform/editorSettings";
 import { resolveTokenColor, toHex } from "@/platform/cssColor";
 import type { SelectOption } from "@/ui";
 
@@ -101,8 +107,13 @@ export function useApplyTheme() {
     applyThemeAttributes(id, root);
     // Each theme ships its own accent; only a deliberate choice overrides it.
     const custom = !!accent && ACCENT_RE.test(accent) && !THEME_ACCENTS.has(accent.toLowerCase());
-    if (custom) root.style.setProperty("--accent", accent);
-    else root.style.removeProperty("--accent");
+    if (custom) {
+      root.style.setProperty("--accent", accent);
+      root.style.setProperty("--bg-message-dialog-primary", accent);
+    } else {
+      root.style.removeProperty("--accent");
+      root.style.removeProperty("--bg-message-dialog-primary");
+    }
     syncWindowBackground();
   }, [pending, id, accent]);
 }
@@ -289,6 +300,48 @@ export function themeSelectOptions(choices: readonly ThemeChoice[], selected?: s
     const heading = options.findIndex((o) => o.section && o.value === `plugin:${missing.pluginId}`);
     if (heading < 0)
       options.push({ value: `plugin:${missing.pluginId}`, label: missing.pluginId, section: true }, option);
+    else {
+      let end = heading + 1;
+      while (end < options.length && !options[end]!.section) end++;
+      options.splice(end, 0, option);
+    }
+  }
+  return options;
+}
+
+/**
+ * Options for an editor colour scheme picker: theme default, the built-in schemes, imported ones,
+ * then each theme plugin's under a heading with the plugin's name. A selected plugin scheme whose
+ * plugin is off stays listed.
+ */
+export function schemeSelectOptions(
+  customs: CustomColorSchemes = {},
+  selected?: string,
+  contributed: readonly ContributedScheme[] = useContributedSchemes.getState().schemes,
+): SelectOption<string>[] {
+  const options: SelectOption<string>[] = [
+    { value: "theme-default", label: "Theme default" },
+    ...SCHEMES.map((s) => ({ value: s.id, label: s.name })),
+    ...Object.entries(customSchemes(customs)).map(([id, s]) => ({ value: id, label: s.name })),
+  ];
+  for (const group of schemeGroups(contributed)) {
+    options.push({
+      value: `plugin-scheme-group:${group.pluginId}`,
+      label: group.origin ?? group.pluginId,
+      section: true,
+    });
+    for (const scheme of group.schemes) options.push({ value: scheme.id, label: scheme.label });
+  }
+  const missing = parsePluginSchemeRef(selected);
+  if (missing && !options.some((o) => o.value === selected)) {
+    // Under its own plugin's heading, not the last one listed.
+    const option = { value: selected!, label: missing.themeId, detail: "Plugin not enabled" };
+    const heading = options.findIndex((o) => o.section && o.value === `plugin-scheme-group:${missing.pluginId}`);
+    if (heading < 0)
+      options.push(
+        { value: `plugin-scheme-group:${missing.pluginId}`, label: missing.pluginId, section: true },
+        option,
+      );
     else {
       let end = heading + 1;
       while (end < options.length && !options[end]!.section) end++;

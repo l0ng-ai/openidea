@@ -9,12 +9,19 @@ import { useShallow } from "zustand/react/shallow";
 import { editorsFor, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
-import { call, commands, IpcError, type OutlineItem, type Pos } from "@/platform/ipc";
+import { call, commands, IpcError, nextRequestId, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import { loadJson, saveJson } from "../common/open";
 import { useTracking } from "../common/tracking";
-import { inheritedMembers, typeKey, typesIn, type InheritedDeps, type InheritedMember } from "./inherited";
+import {
+  inheritedMembers,
+  javaRecordComponents,
+  typeKey,
+  typesIn,
+  type InheritedDeps,
+  type InheritedMember,
+} from "./inherited";
 import { allKeys, applyViewFilter, keyOutline, onlyWidgets, sortOutline, withInherited } from "./outline";
 
 interface OutlineState {
@@ -62,7 +69,7 @@ async function withDoc<T>(path: string, fn: (doc: number) => Promise<T>): Promis
   }
 }
 
-const supertypesOf = (doc: number, pos: Pos) => call(commands.lspTypeHierarchy(doc, pos, "incoming"));
+const supertypesOf = (doc: number, pos: Pos) => call(commands.lspTypeHierarchy(nextRequestId(), doc, pos, "incoming"));
 
 /** Python's supertypes: its servers declare no `typeHierarchyProvider`, the IDE's graph answers instead. */
 async function pythonSupertypesOf(path: string, pos: Pos) {
@@ -109,8 +116,14 @@ async function loadInherited(doc: number, path: string, items: readonly OutlineI
   }
   useOutline.setState({ inheritedSupported: true });
   const deps = inheritedDeps(path, doc, language === "python");
+  const active = useEditorRegistry.getState().active;
+  if (language === "java" && active?.ctx.doc === doc) {
+    deps.recordComponents = javaRecordComponents(active.view.state.doc);
+  }
   const entries = await Promise.all(
-    types.map(async (t) => [typeKey(t), await inheritedMembers(path, t, deps).catch(() => [])] as const),
+    types.map(
+      async (t) => [typeKey(t), await inheritedMembers(path, t, deps, language === "java").catch(() => [])] as const,
+    ),
   );
   if (my === seq) useOutline.setState({ inherited: new Map(entries.filter(([, m]) => m.length)) });
 }

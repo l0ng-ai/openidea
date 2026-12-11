@@ -480,7 +480,8 @@ mod tests {
     #[test]
     fn every_runtime_event_has_a_matching_manifest_activation() {
         for kind in ide_plugin::EventKind::ALL {
-            if kind != ide_plugin::EventKind::Scheduled {
+            // `on-schedule` and `events.schedule` timers activate the plugin themselves.
+            if !matches!(kind, ide_plugin::EventKind::Scheduled | ide_plugin::EventKind::Timer) {
                 assert!(ide_extension::EVENT_KINDS.contains(&kind.name()));
             }
         }

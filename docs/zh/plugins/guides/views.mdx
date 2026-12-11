@@ -68,7 +68,7 @@ when = "plugin.my-plugin.ready"
 注册 `register_plugin!(MyPlugin, views)` 并实现 `openidea_plugin::views::Views`（WIT 导出 `view-provider`）。
 视图就是数据：工具栏、主体和状态行。IDE 用自己的组件绘制（主题、键盘操作、快速搜索），再把用户的操作发回来。
 
-摘自 [TODO Finder](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/todo-finder) 示例：
+例如，一个列出 TODO 注释的工具窗口：
 
 ```rust
 use openidea_plugin::views::{Body, ListItem, View, ViewEvent, Viewport, Views};
@@ -180,7 +180,7 @@ layout = "tab"                  # 或 "split" / "preview"：显示在文本编�
   用 `apply_edits(version, edits)` 修改。同一文件的文本编辑器会同步变化，撤销/重做共用一份历史，
   保存、修改标记和关闭提示都归文档所有。
 
-[CSV Editor](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/csv-editor) 把表格编辑转换成文本编辑：
+CSV 表格编辑器把表格编辑转换成文本编辑：
 
 ```rust
 fn handle(&mut self, _view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
@@ -210,7 +210,6 @@ API 分段读取文件。插件代码收到此编辑器的消息时，编辑器�
 `Body::Html` 在沙箱 frame 中运行：不透明源（opaque origin），CSP 只允许其内联脚本、内联样式和 `data:` 图片，
 没有网络，也没有 IDE API。它只能通过 `openidea.postMessage(text)` 和 `openidea.onMessage(fn)` 与插件通信，
 消息以 `ViewEvent::Message` 送达，插件用 `host::post_view_message(view, text)` 回复。
-[Regex Tester](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/regex-tester) 就是这样工作的。
 重新渲染会重新加载 frame，所以状态应由页面自己保存。
 
 frame 会跟随 IDE 主题变化而无需重新加载。其根元素带有 `data-theme="light|dark"` 以及以下 CSS 变量（均为具体颜色值）：
@@ -290,9 +289,6 @@ frames = ["https://play.example.com"]   # 最多 16 个来源
 的页面不能嵌入任何内容。被嵌入的页面保留框架的沙箱（可运行脚本、不透明源、没有 cookie 和存储），拿不到
 `window.openidea`，插件页面自身仍然没有网络。拒绝被嵌入的站点（`X-Frame-Options`、`frame-ancestors`）会显示为空白。
 
-[Graphviz](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/graphviz) 是完整示例：`web-src/` 中的
-Vite + React 页面由 `plugins/build.sh official/graphviz` 构建到 `web/`，插件代码把 Graphviz 报告的错误发布为问题。
-
 ### 页面协议（API 1.3）
 
 声明 `engines.openidea = "^1.3"` 后，页面可以通过 `openidea.postMessage` 发送 JSON 消息，请 IDE 打开更多东西。
@@ -308,6 +304,12 @@ Vite + React 页面由 `plugins/build.sh official/graphviz` 构建到 `web/`，�
 
 消息字段和限制见 [插件指南](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#web-frame-ptys-api-13)；
 `crates/ide-plugin/tests/fixtures/` 下已构建的 `web-pty`、`web-log`、`web-content` 测试插件演示了这些协议。
+
+## 进度条皮肤
+
+从 API 1.23 起，`[[contributes.progressBar]]` 允许用插件包内的网页绘制状态栏后台任务的进度指示器。省略 `surfaces` 或填写 `surfaces = ["status-bar"]`，IDE 会使用第一个符合条件的皮肤。任务列表、项目打开、启动和设置仍使用原生指示器。
+
+IDE 决定每个指示器何时出现和消失，并处理点击和取消操作。每个皮肤页面通过 `openidea.progress.get()` 读取自身指示器的状态，通过 `onChange(fn)` 订阅变化，每个动画帧最多收到一次更新。绘制完成后调用 `ready()`；在此之前或皮肤无法加载时，IDE 显示原生指示器。调用 `ready(false)` 可以恢复原生指示器。此功能无需声明权限，但受限模式下不会加载皮肤。完整的清单字段和桥接协议见 [进度条皮肤](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#progress-bar-skins)。
 
 ## 服务视图与详情面板
 
@@ -413,5 +415,4 @@ host::set_file_decoration(&path, "status", &FileDecoration {
 - 限制：每个插件最多 50 个编辑器集合和 50 个树集合，每个文件最多 10,000 个编辑器条目，元数据总计 4 MiB。
   禁用、卸载或崩溃时会撤回；空闲回收时保留。
 
-[Blame Annotations](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/blame-annotations)
-把 `Project::vcs_blame` 的结果变成行尾装饰。
+例如，blame 插件可以把 `Project::vcs_blame` 的结果变成行尾装饰。

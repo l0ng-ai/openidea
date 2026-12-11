@@ -355,7 +355,7 @@ impl crate::Host {
             let previous = project.trusted.swap(trusted, std::sync::atomic::Ordering::AcqRel);
             // Notify workspace windows when an attached-only member's trust changes, even if the
             // container window's own `window_trusted` boolean did not flip.
-            if let Ok(Some(workspace)) = ide_workspace::workspace::Workspace::load(&project.root) {
+            if let Ok(Some(workspace)) = Self::in_place(|| ide_workspace::workspace::Workspace::load(&project.root)) {
                 let mut known = project.member_trust.write();
                 let current_members: std::collections::BTreeSet<PathBuf> =
                     workspace.projects.into_iter().filter(|m| m != &project.root).collect();

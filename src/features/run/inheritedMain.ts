@@ -7,7 +7,7 @@
  */
 import { lspRequest } from "@/editor/lsp/lsp";
 import { readFileLines, withDocument } from "@/editor/lsp/files";
-import { commands, type HierarchyItem, type Pos } from "@/platform/ipc";
+import { commands, nextRequestId, type HierarchyItem, type Pos } from "@/platform/ipc";
 import type { RunTarget } from "./targets";
 import { jvmMainCandidates, scanJvmTargets, simpleClassName, type JvmMainCandidate } from "./jvmTargets";
 
@@ -19,7 +19,7 @@ export interface InheritedMainDeps {
 
 export const inheritedMainDeps: InheritedMainDeps = {
   supertypes: (path, pos) =>
-    withDocument(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(doc, pos, "incoming"))),
+    withDocument(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(nextRequestId(), doc, pos, "incoming"))),
   text: async (item) => {
     const lines = await readFileLines(item.uri ?? item.path);
     if (!lines) throw new Error("unreadable");

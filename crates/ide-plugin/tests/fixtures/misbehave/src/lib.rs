@@ -5,10 +5,10 @@ wit_bindgen::generate!({
     inline: "
         package fixture:misbehave;
         world misbehave {
-            include openidea:plugin/plugin-syntax@1.21.0;
-            export openidea:plugin/providers@1.21.0;
-            export openidea:plugin/file-actions@1.21.0;
-            export openidea:plugin/syntax-decorations-provider@1.21.0;
+            include openidea:plugin/plugin-syntax@1.23.0;
+            export openidea:plugin/providers@1.23.0;
+            export openidea:plugin/file-actions@1.23.0;
+            export openidea:plugin/syntax-decorations-provider@1.23.0;
         }
     ",
     path: "../../../../../wit",
@@ -49,6 +49,7 @@ impl commands::Guest for Misbehave {
     fn run(id: String, ctx: &Invocation, arg: Option<String>) -> Result<Option<String>, types::Error> {
         match id.as_str() {
             "echo" => Ok(arg),
+            "message" => action_answer(arg.as_deref().unwrap_or("message-info")).map(Some),
             "panic" => panic!("boom"),
             "spin" => {
                 let mut x: u64 = 0;
@@ -220,6 +221,30 @@ impl commands::Guest for Misbehave {
                 let cwd = parts.next().unwrap_or_default();
                 openidea::plugin::agents::fork_session(agent, session_id, cwd).map(Some)
             }
+            // `agents.start-task`: arg is "provider prompt…", or "fork provider
+            // session-id cwd prompt…" to continue a recorded session. Without the
+            // `agents` grant this is `denied`, not a trap.
+            "start-task" => {
+                use openidea::plugin::agents::{NewTask, RecordedSession};
+                let arg = arg.unwrap_or_default();
+                let (provider, prompt, fork) = if let Some(rest) = arg.strip_prefix("fork ") {
+                    let mut parts = rest.splitn(4, ' ');
+                    let provider = parts.next().unwrap_or_default();
+                    let session_id = parts.next().unwrap_or_default();
+                    let cwd = parts.next().unwrap_or_default();
+                    let prompt = parts.next().unwrap_or_default();
+                    (provider, prompt, Some(RecordedSession { session_id: session_id.into(), cwd: cwd.into() }))
+                } else {
+                    let mut parts = arg.splitn(2, ' ');
+                    (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), None)
+                };
+                openidea::plugin::agents::start_task(&NewTask {
+                    provider: provider.into(),
+                    prompt: prompt.into(),
+                    fork,
+                })
+                .map(Some)
+            }
             // The user gave up: not the plugin failing.
             "cancel" => Err(types::Error::Cancelled),
             // Event kinds are names: one this IDE doesn't know is refused.
@@ -292,6 +317,15 @@ fn action_answer(kind: &str) -> Result<String, types::Error> {
         "pick-many" => ui::pick_many("Choose services", &items)?.map(|keys| keys.join(",")),
         "input" => ui::input("Service name", Some("Service"))?,
         "confirm" => ui::confirm("Rewrite", "Apply this rewrite?")?.then(|| "confirmed".into()),
+        "message-info" | "message-warning" | "message-error" => {
+            let level = match kind {
+                "message-info" => types::NotificationLevel::Info,
+                "message-warning" => types::NotificationLevel::Warning,
+                _ => types::NotificationLevel::Error,
+            };
+            ui::message(level, "Plugin message", "Message body\nSecond line")?;
+            Some("message closed".into())
+        }
         "input-multiline" => ui::input_multiline("Not allowed", None)?,
         "reveal" => {
             views::reveal("missing")?;
@@ -320,6 +354,7 @@ impl providers::Guest for Misbehave {
     fn completion(doc: Document, _at: types::Position, _trigger: Option<String>) -> Vec<CompletionItem> {
         if doc.text == "prompt-provider" {
             assert!(matches!(action_answer("input"), Err(types::Error::Invalid(_))));
+            assert!(matches!(action_answer("message-info"), Err(types::Error::Invalid(_))));
         }
         behave(&doc.text);
         // `rich`: a snippet that also adds an import.
@@ -355,6 +390,9 @@ impl providers::Guest for Misbehave {
                 "pick-many",
                 "input",
                 "confirm",
+                "message-info",
+                "message-warning",
+                "message-error",
                 "input-multiline",
                 "reveal",
                 "open-url",

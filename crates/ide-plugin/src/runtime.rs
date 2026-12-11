@@ -71,7 +71,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.21";
+pub const API_VERSION: &str = "1.23";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -275,6 +275,33 @@ pub trait HostApi: Send + Sync {
     fn build_sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<crate::SdkInfo>, HostError>;
     /// Project Structure › Artifacts definitions of `root` (API 1.21).
     fn build_artifacts(&self, root: &Path) -> Result<Vec<crate::ArtifactInfo>, HostError>;
+    /// Maven modules of `root`, from POMs and last sync (API 1.23).
+    fn build_maven_projects(&self, _root: &Path) -> Result<Vec<crate::MavenProjectInfo>, HostError> {
+        Err(HostError::Failed("Maven project inspection is unavailable on this host".into()))
+    }
+    /// Full Maven dependency tree for `pom` under `root` (API 1.23).
+    fn build_maven_dependencies(&self, _root: &Path, _pom: &str) -> Result<Vec<crate::MavenDependencyNode>, HostError> {
+        Err(HostError::Failed("Maven dependency inspection is unavailable on this host".into()))
+    }
+    /// Triggers a Maven reload/sync in the invoking window (API 1.23).
+    fn build_reload_maven(
+        &self,
+        _client: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::Failed("Maven reload is unavailable on this host".into()))
+    }
+    /// Runs, debugs, or saves a Maven goal configuration in the invoking window (API 1.23).
+    fn build_run_maven(
+        &self,
+        _client: &str,
+        _request: crate::MavenRunRequest,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::Failed("Maven execution is unavailable on this host".into()))
+    }
     /// Stdio argv only; no URL or bearer token.
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>>;
     /// What other plugins contributed to `point`, as (plugin id, JSON). Only the
@@ -419,6 +446,16 @@ pub trait HostApi: Send + Sync {
     /// Fork a recorded native agent session into a new task in the invoking
     /// window's project, returning the new task id (API 1.18).
     fn fork_agent_session(&self, client: &str, agent: &str, session_id: &str, cwd: &Path) -> Result<String, HostError>;
+    /// Start a new agent task in the invoking window's project, unsent, and open it in
+    /// the Agents window for the user to review and send (API 1.21). `fork` (session id,
+    /// cwd) continues a recorded native session exactly like `fork_agent_session`.
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError>;
     /// Trusted repository history.
     fn vcs_log(
         &self,
@@ -474,7 +511,9 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<String>>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
-    fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError>;
+    /// When `allow_dialogs` is `false` (non-interactive MCP presentation), only declared
+    /// tool-window views are allowed.
+    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError>;
     /// Sets (`Some`) or clears (`None`) the stripe badge of the plugin's declared view in `client`'s window (API 1.21).
     fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError>;
     /// Opens Settings in `client`'s window at one of the plugin's own pages
@@ -565,7 +604,15 @@ pub trait HostApi: Send + Sync {
     fn set_commit_message(&self, client: Option<&str>, revision: u64, message: String) -> Result<(), HostError>;
     /// Subscribes to (or unsubscribes from) a kind of workbench event.
     /// Project files matching `glob` (root-relative), at most `limit`.
-    fn find_files(&self, root: &Path, glob: &str, limit: usize) -> Result<Vec<String>, HostError>;
+    /// Stops cooperatively on `cancel` or once `deadline` passes.
+    fn find_files(
+        &self,
+        root: &Path,
+        glob: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<Vec<String>, HostError>;
     /// Replaces the plugin's diagnostics for `path`.
     fn publish_diagnostics(&self, path: &Path, items: Vec<ide_core::Diagnostic>) -> Result<(), HostError>;
     /// Performs `request` (its host is granted), filling in secret placeholders.
@@ -612,9 +659,12 @@ pub trait HostApi: Send + Sync {
     fn secret_set(&self, name: &str, value: Option<&str>) -> Result<(), HostError>;
     /// Creates a desktop loopback listener and returns its handle and redirect URI.
     fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError>;
+    /// Creates a desktop loopback listener on an explicit unprivileged port (`1024..=65535`, or `0` for ephemeral; API 1.23).
+    fn begin_loopback_port(&self, client: &str, path: &str, port: u16) -> Result<(u64, String), HostError>;
     /// Awaits a browser redirect, excluded from the caller's execution budget.
     fn wait_loopback(
         &self,
+        client: &str,
         id: u64,
         timeout: Duration,
         cancel: &CancellationToken,
@@ -683,6 +733,13 @@ pub trait HostApi: Send + Sync {
         Err(HostError::Failed("watching paths is unavailable here".into()))
     }
     fn unsubscribe(&self, kind: &str);
+    /// Wakes this plugin with a `timer` event `id` after `after`, in window `client`
+    /// (API 1.21); replaces a pending timer with the same id. `id` and `after` are checked.
+    fn schedule(&self, _client: Option<&str>, _id: &str, _after: std::time::Duration) -> Result<(), HostError> {
+        Err(HostError::Failed("timers are unavailable here".into()))
+    }
+    /// Cancels this plugin's pending timer `id`, if any (API 1.21).
+    fn cancel_schedule(&self, _id: &str) {}
     /// Starts `cmd` and returns the handle to it without waiting.
     fn start_process(&self, cmd: ProcessCommand, cwd: Option<&Path>, client: Option<&str>) -> Result<u64, HostError>;
     /// Starts `cmd` with streaming options (API 1.15).
@@ -735,8 +792,9 @@ pub trait HostApi: Send + Sync {
         directory: Option<String>,
     ) -> Result<(), HostError>;
     fn select_in_project_view(&self, client: &str, view: &str, path: String, focus: bool) -> Result<(), HostError>;
-    /// A message for the script of the `html` body of `view`.
-    fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError>;
+    /// A message for the script of the `html` body of `view`, delivered to
+    /// `client`'s window (a broadcast without one).
+    fn post_view_message(&self, client: Option<&str>, view: &str, message: String) -> Result<(), HostError>;
     /// Opens a terminal in `client`'s window running the approved file of
     /// `process:<program>` in `cwd`.
     fn open_terminal(
@@ -751,6 +809,21 @@ pub trait HostApi: Send + Sync {
     /// Opens a log tab `key` in `client`'s window following `log` (already
     /// checked against the plugin's grants and limits).
     fn open_log_tab(&self, client: &str, key: String, title: String, log: ServiceLog) -> Result<(), HostError>;
+    /// Opens or focuses a plugin web tab in `client`'s window (API 1.23).
+    fn open_web_tab(&self, client: &str, tab: crate::WebTab) -> Result<(), HostError>;
+    /// Updates an open web tab's title, icon, params, or trailing badge (API 1.23).
+    fn update_web_tab(
+        &self,
+        client: Option<&str>,
+        tab_id: &str,
+        key: &str,
+        patch: crate::WebTabPatch,
+    ) -> Result<(), HostError>;
+    /// Closes an open web tab in `client`'s window (API 1.23).
+    fn close_web_tab(&self, client: &str, tab_id: &str, key: &str) -> Result<(), HostError>;
+    /// Sends a message to a specific web tab instance `(tab_id, key)` (API 1.23).
+    fn post_tab_message(&self, client: Option<&str>, tab_id: &str, key: &str, message: String)
+    -> Result<(), HostError>;
     /// The IDE's UI language as a BCP 47 tag.
     fn locale(&self) -> String;
     /// A setting of the plugin as JSON (project over global over the schema default).
@@ -1016,10 +1089,14 @@ pub struct StoreData {
     pub(crate) invocation: Invocation,
     /// The running call is a command or an event.
     pub(crate) interactive: bool,
+    /// Non-modal UI presentation is permitted (commands, events, or MCP tool calls with an open window).
+    pub(crate) can_present: bool,
+    /// The running call is an MCP tool invocation.
+    pub(crate) in_mcp_call: bool,
     /// The user ran it: a command, or a view action other than a web view message.
     /// Gates what must not happen unattended (`net:ask` prompts, reading the clipboard).
     pub(crate) user_invoked: bool,
-    /// Editor window for pick, pick-many, input and confirm during action resolution.
+    /// Editor window for pick, pick-many, input, confirm and message during action resolution.
     pub(crate) action_prompt_client: Option<String>,
     /// Tasks begun by the running call and not ended yet.
     pub(crate) open_tasks: Vec<u64>,
@@ -1255,6 +1332,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "watched-files-changed".into(),
             data: serde_json::to_string(&batch).expect("file paths serialize"),
         }),
+        WorkbenchEvent::JavaClassesRedefined(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "java-classes-redefined".into(),
+            data: serde_json::to_string(&value).expect("redefined classes serialize"),
+        }),
         WorkbenchEvent::EditorFocused(p) => wit_events::Event::EditorFocused(p),
         WorkbenchEvent::VcsChanged(p) => wit_events::Event::VcsChanged(p),
         WorkbenchEvent::ProblemsChanged => {
@@ -1264,7 +1345,19 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "project-closed".into(),
             data: serde_json::to_string(&p).expect("path serializes"),
         }),
+        WorkbenchEvent::ProjectTreeExpanded(paths) => wit_events::Event::Other(wit_types::Extension {
+            kind: "project-tree-expanded".into(),
+            data: serde_json::to_string(&paths).expect("paths serialize"),
+        }),
+        WorkbenchEvent::BuildSynced { tool, ok } => wit_events::Event::Other(wit_types::Extension {
+            kind: "build-synced".into(),
+            data: serde_json::json!({ "tool": tool, "ok": ok }).to_string(),
+        }),
         WorkbenchEvent::Scheduled => wit_events::Event::Scheduled,
+        WorkbenchEvent::Timer(id) => wit_events::Event::Other(wit_types::Extension {
+            kind: "timer".into(),
+            data: serde_json::to_string(&id).expect("id serializes"),
+        }),
         WorkbenchEvent::ActionPerformed(a) => wit_events::Event::ActionPerformed(wit_events::ActionPerformed {
             action: a.action,
             title: a.title,
@@ -1304,6 +1397,8 @@ impl Runtime {
             host: setup.host,
             invocation: Invocation::default(),
             interactive: false,
+            can_present: false,
+            in_mcp_call: false,
             user_invoked: false,
             action_prompt_client: None,
             open_tasks: Vec::new(),
@@ -2607,6 +2702,8 @@ impl Runtime {
         let data = self.store.data_mut();
         data.invocation = Invocation::default();
         data.interactive = false;
+        data.can_present = false;
+        data.in_mcp_call = false;
         data.user_invoked = false;
         data.action_prompt_client = None;
         // Tasks don't outlive the call that began them.
@@ -3104,6 +3201,18 @@ fn event_to_wit_view(e: ViewEvent) -> wit_vt::ViewEvent {
             data: format!(r#"{{"column":{column},"descending":{descending}}}"#),
         }),
         ViewEvent::Closed => W::Other(wit_types::Extension { kind: "closed".into(), data: "{}".into() }),
+        ViewEvent::TabMessage { key, text } => W::Other(wit_types::Extension {
+            kind: "tab-message".into(),
+            data: serde_json::json!({ "key": key, "text": text }).to_string(),
+        }),
+        ViewEvent::TabVisibility { key, visible } => W::Other(wit_types::Extension {
+            kind: "tab-visibility".into(),
+            data: serde_json::json!({ "key": key, "visible": visible }).to_string(),
+        }),
+        ViewEvent::TabClosed { key } => W::Other(wit_types::Extension {
+            kind: "tab-closed".into(),
+            data: serde_json::json!({ "key": key }).to_string(),
+        }),
     }
 }
 
@@ -3524,8 +3633,11 @@ impl Runtime {
         if self.exports.mcp.is_none() {
             return Err(CallError::missing_export("mcp-provider"));
         }
+        let has_window = invocation.client.is_some();
         let result = self.call(invocation, self.limits.timeout, |e, store| {
             let ctx = store.data_mut().new_invocation()?;
+            store.data_mut().can_present = has_window;
+            store.data_mut().in_mcp_call = true;
             let result = e.mcp.as_ref().unwrap().call_call(
                 &mut *store,
                 tool,
@@ -3551,13 +3663,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.21.0" (instance $types
+            (import "openidea:plugin/types@1.23.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.21.0" (instance
+            (import "openidea:plugin/views@1.23.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)
@@ -3622,6 +3734,59 @@ mod tests {
     }
 
     #[test]
+    fn web_tab_events_leave_as_other_events() {
+        let wit_vt::ViewEvent::Other(msg) =
+            event_to_wit_view(ViewEvent::TabMessage { key: "ch:C123".into(), text: "hi \"there\"\n".into() })
+        else {
+            panic!("other");
+        };
+        assert_eq!(msg.kind, "tab-message");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&msg.data).unwrap(),
+            serde_json::json!({ "key": "ch:C123", "text": "hi \"there\"\n" })
+        );
+
+        let wit_vt::ViewEvent::Other(vis) =
+            event_to_wit_view(ViewEvent::TabVisibility { key: "ch:C123".into(), visible: true })
+        else {
+            panic!("other");
+        };
+        assert_eq!(vis.kind, "tab-visibility");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&vis.data).unwrap(),
+            serde_json::json!({ "key": "ch:C123", "visible": true })
+        );
+
+        let wit_vt::ViewEvent::Other(closed) = event_to_wit_view(ViewEvent::TabClosed { key: "ch:C123".into() }) else {
+            panic!("other");
+        };
+        assert_eq!(closed.kind, "tab-closed");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&closed.data).unwrap(),
+            serde_json::json!({ "key": "ch:C123" })
+        );
+
+        // Validation guards on tab_id, key, title, and patch fields.
+        let bad_id = crate::WebTab {
+            tab_id: "x".repeat(65),
+            key: "ch:1".into(),
+            title: "#a".into(),
+            icon: None,
+            params: None,
+            badge: None,
+            badge_tooltip: None,
+            focus: true,
+            placement: crate::TabPlacement::Active,
+        };
+        assert!(crate::validate_web_tab(&bad_id).unwrap_err().contains("1–64"));
+        assert!(crate::validate_web_tab_key("bad\nkey").is_err());
+        assert!(
+            crate::validate_web_tab_patch(&crate::WebTabPatch { title: Some("  ".into()), ..Default::default() })
+                .is_err()
+        );
+    }
+
+    #[test]
     fn table_row_events_leave_through_released_extension_case() {
         for (event, kind) in [
             (ViewEvent::TableSelect { row: 51 }, "table-select"),
@@ -3631,6 +3796,22 @@ mod tests {
             assert_eq!(extension.kind, kind);
             assert_eq!(extension.data, r#"{"row":51}"#);
         }
+    }
+
+    #[test]
+    fn a_java_classes_redefined_event_leaves_through_other() {
+        let event = WorkbenchEvent::JavaClassesRedefined(crate::JavaClassesRedefined {
+            session: "3".into(),
+            config: Some("orders-service".into()),
+            classes: vec!["com.x.App".into(), "com.x.App$Inner".into()],
+            error: None,
+        });
+        let wit_events::Event::Other(extension) = event_to_wit(event) else { panic!("other") };
+        assert_eq!(extension.kind, "java-classes-redefined");
+        assert_eq!(
+            extension.data,
+            r#"{"session":"3","config":"orders-service","classes":["com.x.App","com.x.App$Inner"],"error":null}"#
+        );
     }
 
     #[cfg(windows)]

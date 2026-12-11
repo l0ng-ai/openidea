@@ -142,6 +142,9 @@ struct HistoryState {
     entries: Vec<HistoryEntry>,
     /// Latest recorded [`HistoryEntry::version`] per path, for deduplication (absent after a deletion).
     last: HashMap<PathBuf, (String, Option<String>)>,
+    /// Blobs the watcher wrote without fsync ([`LocalHistory::record_external`]), in memory
+    /// only. A durable snapshot reusing one, or a "Deleted" entry pointing at one, flushes it.
+    unflushed: HashSet<String>,
 }
 
 impl HistoryState {
@@ -154,7 +157,7 @@ impl HistoryState {
                 last.insert(e.path.to_path_buf(), e.version());
             }
         }
-        Self { entries, last }
+        Self { entries, last, unflushed: HashSet::new() }
     }
 }
 
@@ -299,24 +302,61 @@ impl LocalHistory {
     }
 
     /// Called with the history lock held, so prune cannot remove a blob before its entry exists.
-    fn store_blob(&self, id: &str, bytes: &[u8]) -> IdeResult<()> {
+    /// A blob whose length differs from `bytes` is written again, which repairs one a crash
+    /// left short. Without `durable` the write is temp file + rename only and the id joins
+    /// [`HistoryState::unflushed`]; a durable store of an existing blob flushes it first.
+    fn store_blob(&self, state: &mut HistoryState, id: &str, bytes: &[u8], durable: bool) -> IdeResult<()> {
         let blob = self.blob_path(id);
-        if !blob.exists() {
+        let matches = fs::metadata(&blob).is_ok_and(|m| m.len() == bytes.len() as u64);
+        if !matches {
             fs::create_dir_all(blob.parent().expect("blob has a parent"))?;
-            ide_vfs::write_atomic(&blob, bytes)?;
+            if durable {
+                ide_vfs::write_atomic(&blob, bytes)?;
+                state.unflushed.remove(id);
+            } else {
+                ide_vfs::write_atomic_unsynced(&blob, bytes)?;
+                state.unflushed.insert(id.to_owned());
+            }
+        } else if durable && state.unflushed.remove(id) {
+            ide_vfs::sync_file(&blob)?;
         }
         Ok(())
     }
 
-    /// `bytes`: the file's, when known.
-    fn store(&self, path: &Path, content: &str, label: &str, force: bool, bytes: Option<&[u8]>) -> IdeResult<String> {
+    /// With the history lock held: fsyncs the blob if the watcher left it unflushed. Returns
+    /// `false` when it was already flushed or the flush failed (it stays remembered then).
+    fn flush_blob(&self, state: &mut HistoryState, id: &str) -> bool {
+        if !state.unflushed.remove(id) {
+            return false;
+        }
+        match ide_vfs::sync_file(&self.blob_path(id)) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::debug!("local history: cannot flush blob {id}: {e}");
+                state.unflushed.insert(id.to_owned());
+                false
+            }
+        }
+    }
+
+    /// `bytes`: the file's, when known. `durable`: whether the blobs must be fsynced before
+    /// the call returns.
+    fn store(
+        &self,
+        path: &Path,
+        content: &str,
+        label: &str,
+        force: bool,
+        bytes: Option<&[u8]>,
+        durable: bool,
+    ) -> IdeResult<String> {
         let mut state = self.state.lock();
         let entry = HistoryEntry::snapshot(path, content, label, now_ms());
         let version = (entry.id.clone(), bytes.map(blob_id));
         if !force && state.last.get(path).is_some_and(|last| repeats(last, &version)) {
             return Ok(entry.id);
         }
-        self.store_locked(&mut state, entry, content, bytes)
+        self.store_locked(&mut state, entry, content, bytes, durable)
     }
 
     fn store_locked(
@@ -325,11 +365,12 @@ impl LocalHistory {
         mut entry: HistoryEntry,
         content: &str,
         bytes: Option<&[u8]>,
+        durable: bool,
     ) -> IdeResult<String> {
-        self.store_blob(&entry.id, content.as_bytes())?;
+        self.store_blob(state, &entry.id, content.as_bytes(), durable)?;
         if let Some(bytes) = bytes {
             let id = blob_id(bytes);
-            self.store_blob(&id, bytes)?;
+            self.store_blob(state, &id, bytes, durable)?;
             entry.undo_blob = Some(UndoBlob { id, size: bytes.len() as u64 });
         }
         let undo_id = entry.undo_blob.as_ref().map_or_else(|| entry.id.clone(), |blob| blob.id.clone());
@@ -339,25 +380,41 @@ impl LocalHistory {
 
     /// Records a snapshot unless it equals the latest one recorded for `path`.
     pub fn record(&self, path: &Path, content: &str, label: &str) -> IdeResult<()> {
-        self.store(path, content, label, false, None).map(|_| ())
+        self.store(path, content, label, false, None, true).map(|_| ())
     }
 
     /// [`record`](Self::record) for a document just saved to `path` as `content`, with the bytes
-    /// the save wrote, which Revert writes back if the file is deleted.
-    pub fn record_saved(&self, path: &Path, content: &str, label: &str) -> IdeResult<()> {
-        self.store(path, content, label, false, read_snapshot_bytes(path).as_deref()).map(|_| ())
+    /// the save wrote, which Revert writes back if the file is deleted. They come from the save:
+    /// reading the file back could pick up another program's write that followed it.
+    pub fn record_saved(&self, path: &Path, content: &str, label: &str, bytes: &[u8]) -> IdeResult<()> {
+        let bytes = (bytes.len() as u64 <= AUTO_SNAPSHOT_LIMIT).then_some(bytes);
+        self.store(path, content, label, false, bytes, true).map(|_| ())
     }
 
     /// Records a snapshot even when the content did not change, so the event
     /// ("Deleted", "Before refactoring: Move") shows in the history.
     pub fn record_event(&self, path: &Path, content: &str, label: &str) -> IdeResult<()> {
-        self.store(path, content, label, true, None).map(|_| ())
+        self.store(path, content, label, true, None, true).map(|_| ())
     }
 
     /// Snapshots the file on disk (small text files only); `force` as in [`record_event`](Self::record_event).
     pub fn record_file(&self, path: &Path, label: &str, force: bool) -> IdeResult<bool> {
+        self.snapshot_file(path, label, force, true)
+    }
+
+    /// The watcher saw `path` change outside the IDE: the snapshot of an "External change"
+    /// batch, written without fsync so a 500-file batch costs the writes, not one fsync per
+    /// blob. The blobs are remembered as unflushed and flushed when a durable snapshot or a
+    /// "Deleted" entry points at them, so a crash can only lose the newest watcher snapshots.
+    pub fn record_external(&self, path: &Path) -> IdeResult<bool> {
+        self.snapshot_file(path, "External change", false, false)
+    }
+
+    fn snapshot_file(&self, path: &Path, label: &str, force: bool, durable: bool) -> IdeResult<bool> {
         match read_snapshot_disk_text(path) {
-            Some(raw) => self.store(path, &document_text(&raw), label, force, Some(raw.as_bytes())).map(|_| true),
+            Some(raw) => {
+                self.store(path, &document_text(&raw), label, force, Some(raw.as_bytes()), durable).map(|_| true)
+            }
             None => Ok(false),
         }
     }
@@ -385,7 +442,7 @@ impl LocalHistory {
             _ => now,
         };
         let entry = HistoryEntry::snapshot(path, &text, ORIGINAL, timestamp);
-        self.store_locked(&mut state, entry, &text, Some(raw.as_bytes())).map(|_| true)
+        self.store_locked(&mut state, entry, &text, Some(raw.as_bytes()), true).map(|_| true)
     }
 
     /// Snapshots `path`, or every file below it when it is a folder (at most `limit`
@@ -457,7 +514,7 @@ impl LocalHistory {
                 }
             }
         } else if let Some(id) = read_snapshot_disk_text(path)
-            .and_then(|raw| self.store(path, &document_text(&raw), DELETED, true, Some(raw.as_bytes())).ok())
+            .and_then(|raw| self.store(path, &document_text(&raw), DELETED, true, Some(raw.as_bytes()), true).ok())
         {
             undo.files.push(DeletedFile { path: path.into(), id });
         } else {
@@ -508,6 +565,9 @@ impl LocalHistory {
             .map(|e| HistoryEntry { timestamp_ms: now_ms(), label: DELETED.into(), ..e.clone() })
             .collect();
         for entry in gone {
+            for (id, _) in entry.blobs() {
+                self.flush_blob(&mut state, id);
+            }
             self.append(&mut state, entry)?;
         }
         Ok(())
@@ -651,6 +711,8 @@ impl LocalHistory {
         ide_vfs::write_atomic(&self.index_path(), text.as_bytes())?;
 
         let referenced: HashSet<&str> = kept.iter().flat_map(HistoryEntry::blobs).map(|(id, _)| id).collect();
+        let unflushed: HashSet<String> =
+            state.unflushed.iter().filter(|id| referenced.contains(id.as_str())).cloned().collect();
         for shard in fs::read_dir(self.dir.join("blobs"))?.flatten() {
             let Ok(files) = fs::read_dir(shard.path()) else { continue };
             let mut remaining = 0usize;
@@ -668,6 +730,7 @@ impl LocalHistory {
             }
         }
         *state = HistoryState::from_entries(kept);
+        state.unflushed = unflushed;
         Ok(())
     }
 }
@@ -847,6 +910,20 @@ mod tests {
     }
 
     #[test]
+    fn a_save_over_the_snapshot_limit_keeps_no_bytes_even_when_the_file_shrank() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let a = root.join("a.txt");
+        // Another program emptied the file after the save wrote more than the limit.
+        fs::write(&a, b"").unwrap();
+        let written = vec![b'x'; AUTO_SNAPSHOT_LIMIT as usize + 1];
+        h.record_saved(&a, "x\n", "Saved", &written).unwrap();
+        assert!(h.list(&a).unwrap()[0].undo_blob.is_none());
+    }
+
+    #[test]
     fn a_deleted_file_comes_back_with_the_bytes_it_was_saved_with() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
@@ -854,11 +931,11 @@ mod tests {
         let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
         let a = root.join("a.txt");
         fs::write(&a, b"\xEF\xBB\xBFone\r\n").unwrap();
-        h.record_saved(&a, "one\n", "Saved").unwrap();
+        h.record_saved(&a, "one\n", "Saved", b"\xEF\xBB\xBFone\r\n").unwrap();
         // The same text saved with other line endings is a revision of its own; the watcher
         // seeing that save adds none.
         fs::write(&a, b"\xEF\xBB\xBFone\n").unwrap();
-        h.record_saved(&a, "one\n", "Saved").unwrap();
+        h.record_saved(&a, "one\n", "Saved", b"\xEF\xBB\xBFone\n").unwrap();
         assert!(h.record_file(&a, "External change", false).unwrap());
         assert_eq!(h.list(&a).unwrap().len(), 2);
 
@@ -1158,5 +1235,143 @@ mod tests {
         assert!(original.timestamp_ms >= oldest - 1.0);
         let fresh = h.list(&new).unwrap().into_iter().find(|e| e.label == ORIGINAL).unwrap();
         assert!(fresh.timestamp_ms > label.timestamp_ms);
+    }
+
+    /// One `sync_all` on this filesystem, timed; a test asserting fsync timing is only
+    /// meaningful where fsync costs real time (not on tmpfs, where it costs nothing).
+    fn median_fsync(dir: &Path) -> std::time::Duration {
+        let probe = dir.join("fsync-probe");
+        let mut times = Vec::new();
+        for _ in 0..7 {
+            let mut file = fs::File::create(&probe).unwrap();
+            file.write_all(b"probe").unwrap();
+            let started = std::time::Instant::now();
+            file.sync_all().unwrap();
+            times.push(started.elapsed());
+        }
+        times.sort();
+        times[times.len() / 2]
+    }
+
+    #[test]
+    fn a_500_file_watcher_batch_costs_the_writes_not_an_fsync_per_blob() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let fsync = median_fsync(tmp.path());
+        let mut files = Vec::new();
+        for i in 0..1000 {
+            let path = root.join(format!("f{i:04}.txt"));
+            fs::write(&path, format!("content {i}\n{}", "x".repeat(2048))).unwrap();
+            files.push(path);
+        }
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let (watched, saved) = files.split_at(500);
+
+        let started = std::time::Instant::now();
+        for path in watched {
+            h.record_external(path).unwrap();
+        }
+        let watcher = started.elapsed();
+        assert_eq!(h.state.lock().unflushed.len(), 500, "every blob of the batch waits for its flush");
+        let started = std::time::Instant::now();
+        for path in saved {
+            h.record_file(path, "External change", false).unwrap();
+        }
+        let durable = started.elapsed();
+        for path in watched.iter().step_by(100) {
+            let entries = h.list(path).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert!(h.blob_path(&entries[0].id).exists());
+        }
+
+        println!(
+            "500-file batch: durable {} ms, watcher {} ms (one fsync {} µs)",
+            durable.as_millis(),
+            watcher.as_millis(),
+            fsync.as_micros()
+        );
+        // A ratio shared CI runners hold (macOS measured 3.9x); on Windows the temp-file rename
+        // costs about as much as the fsync it saves (2.0-3.1x).
+        let factor = if cfg!(windows) { 1 } else { 2 };
+        if fsync >= std::time::Duration::from_millis(1) {
+            assert!(
+                watcher * factor < durable,
+                "watcher batch {watcher:?} not clearly cheaper than the fsync-per-blob batch {durable:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_watcher_deleted_entry_flushes_the_blob_it_points_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let a = root.join("a.txt");
+        fs::write(&a, "one").unwrap();
+
+        assert!(h.record_external(&a).unwrap());
+        let id = h.list(&a).unwrap()[0].id.clone();
+        assert_eq!(h.state.lock().unflushed, HashSet::from([id.clone()]));
+
+        fs::remove_file(&a).unwrap();
+        h.note_removed(std::slice::from_ref(&a)).unwrap();
+        assert!(h.state.lock().unflushed.is_empty(), "the Deleted entry flushed the only copy");
+        let deleted = h.list(&a).unwrap()[0].clone();
+        assert_eq!(deleted.label, DELETED);
+        assert!(h.restore_deleted(&a, &deleted.id).unwrap());
+        assert_eq!(fs::read(&a).unwrap(), b"one");
+    }
+
+    #[test]
+    fn a_durable_snapshot_flushes_a_watcher_blob_it_reuses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let a = root.join("a.txt");
+        fs::write(&a, "one").unwrap();
+
+        assert!(h.record_external(&a).unwrap());
+        let id = h.list(&a).unwrap()[0].id.clone();
+        assert_eq!(h.state.lock().unflushed, HashSet::from([id.clone()]));
+        h.apply_retention(Retention::default()).unwrap();
+        assert_eq!(h.state.lock().unflushed, HashSet::from([id.clone()]), "retention keeps the memory");
+
+        h.record_event(&a, "one", "Before refactoring: Move").unwrap();
+        assert!(h.state.lock().unflushed.is_empty(), "the durable snapshot flushed the blob it reused");
+
+        fs::write(&a, "two").unwrap();
+        assert!(h.record_external(&a).unwrap());
+        assert_eq!(h.state.lock().unflushed.len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        h.prune(0).unwrap();
+        assert!(h.state.lock().unflushed.is_empty(), "pruned entries leave no remembered blob");
+    }
+
+    #[test]
+    fn a_short_blob_is_rewritten_on_the_next_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        fs::write(&a, "one").unwrap();
+
+        assert!(h.record_external(&a).unwrap());
+        let id = h.list(&a).unwrap()[0].id.clone();
+        let blob = h.blob_path(&id);
+        fs::write(&blob, b"o").unwrap();
+        assert_eq!(h.content(&id).unwrap(), "o");
+
+        fs::write(&b, "one").unwrap();
+        assert!(h.record_external(&b).unwrap());
+        assert_eq!(fs::metadata(&blob).unwrap().len(), 3, "the watcher rewrote the short blob");
+        assert_eq!(h.state.lock().unflushed, HashSet::from([id.clone()]), "the repair is itself unsynced");
+
+        h.record_event(&a, "one", "Before refactoring: Move").unwrap();
+        assert!(h.state.lock().unflushed.is_empty(), "the durable store flushed the repaired blob");
+        assert_eq!(h.content(&id).unwrap(), "one");
     }
 }

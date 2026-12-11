@@ -213,11 +213,8 @@ impl Scratch {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         config.hash(&mut hash);
-        let dir = std::env::temp_dir().join("openidea-tsc-watch").join(format!(
-            "{}-{:016x}",
-            std::process::id(),
-            hash.finish()
-        ));
+        let dir =
+            ide_core::private_temp::dir("tsc-watch")?.join(format!("{}-{:016x}", std::process::id(), hash.finish()));
         // Fresh: a `.tsbuildinfo` left by an earlier run would make tsc skip unchanged projects.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;

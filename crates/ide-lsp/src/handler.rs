@@ -263,6 +263,8 @@ impl ClientHandler {
         self.server.refresh_busy_status(mgr.sink());
         if ended {
             self.server.progress_ended();
+            // Indexing done: a symbols request sent while it ran may miss what it found.
+            mgr.forget_document_symbols(None);
         } else if kind == Some("begin") {
             self.watch_progress(mgr, token);
         }
@@ -420,6 +422,12 @@ impl ClientHandler {
         else {
             return;
         };
+        // Problems of a Git revision's text the file is swapped to (diff navigation) belong to
+        // no document the user edits: the working copy's come again once it is put back.
+        if mgr.revision_diagnostics(&path, params.version) {
+            return;
+        }
+        mgr.forget_document_symbols(Some(&path));
         if self.server.redirect_transient_diagnostics(&path, self.generation, params.version, &mut params.diagnostics) {
             return;
         }
@@ -441,6 +449,7 @@ impl ClientHandler {
                 params.diagnostics.retain(|d| !crate::xml_comment::false_positive(text, d));
             }
         }
+        mgr.drop_blade_markup_checks(&self.server.name, &path, &mut params.diagnostics);
         if self.server.name == "jdtls"
             && let Some(failure) = crate::jdtls::build_plan_failure(&path, &self.server.root, &params.diagnostics)
         {
@@ -763,6 +772,15 @@ fn show_document_event(params: &Value) -> Option<IdeEvent> {
     Some(IdeEvent::LspShowDocument { uri, path: Some(path.into()), selection, take_focus })
 }
 
+/// Metals' `metals-goto-location` (its "Show logs" after a failed import opens `.metals/metals.log`).
+fn metals_client_command_event(params: &Value) -> Option<IdeEvent> {
+    if params.get("command").and_then(Value::as_str) != Some("metals-goto-location") {
+        return None;
+    }
+    let location = params.get("arguments")?.get(0)?;
+    show_document_event(&json!({ "uri": location.get("uri")?, "selection": location.get("range"), "takeFocus": true }))
+}
+
 impl Handler for ClientHandler {
     fn normalize_incoming(&self, message: &mut Value) {
         crate::uri::encode_loose_file_uris(message);
@@ -783,7 +801,15 @@ impl Handler for ClientHandler {
             crate::spring_beans::CHANGED if self.server.is_live(self.generation) => {
                 mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringBeanMarkers })
             }
+            crate::spring_aop::CHANGED if self.server.is_live(self.generation) => {
+                mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringAopMarkers })
+            }
             "window/showMessage" => self.show_message(&mgr, &params),
+            "metals/executeClientCommand" => {
+                if let Some(event) = metals_client_command_event(&params) {
+                    mgr.sink().emit(event);
+                }
+            }
             "window/logMessage" => {
                 let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
                 self.expired_license(&mgr, text);
@@ -893,10 +919,12 @@ impl Handler for ClientHandler {
                     "workspace/inlayHint/refresh" => LspRefreshKind::InlayHints,
                     _ => LspRefreshKind::CodeLens,
                 };
+                mgr.forget_document_symbols(None);
                 mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind });
                 Ok(Value::Null)
             }
             "workspace/diagnostic/refresh" => {
+                mgr.forget_document_symbols(None);
                 mgr.refresh_pulled_diagnostics(&self.server);
                 Ok(Value::Null)
             }
@@ -1026,6 +1054,24 @@ mod tests {
             Some(IdeEvent::LspShowDocument { path: None, take_focus: false, .. })
         ));
         assert!(show_document_event(&json!({ "uri": uri, "external": true })).is_none());
+    }
+
+    #[test]
+    fn metals_goto_location_opens_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("metals.log");
+        std::fs::write(&log, "a\nb\n").unwrap();
+        let uri = crate::uri::path_to_uri_string(&log);
+        let range = json!({ "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 0 } });
+        let params = json!({ "command": "metals-goto-location", "arguments": [{ "uri": uri, "range": range }] });
+        let Some(IdeEvent::LspShowDocument { path, selection, take_focus, .. }) = metals_client_command_event(&params)
+        else {
+            panic!("expected a show-document event");
+        };
+        assert_eq!(&*path.unwrap(), log.as_path());
+        assert_eq!(selection, Some(ide_core::Range::new(ide_core::Pos::new(1, 0), ide_core::Pos::new(1, 0))));
+        assert!(take_focus);
+        assert!(metals_client_command_event(&json!({ "command": "metals-model-refresh" })).is_none());
     }
 
     #[test]

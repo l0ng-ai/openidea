@@ -1,6 +1,6 @@
 //! Web framework routes, source side: the project's files that could declare a route
 //! (Spring's Java and Kotlin, Flask's and FastAPI's Python, Laravel's and Symfony's PHP
-//! and YAML), with their text. The UI owns
+//! and YAML, ASP.NET Core's C# and Razor Pages), with their text. The UI owns
 //! the parsers and the index they feed, so this side stays a cheap scan.
 
 use crate::Host;
@@ -66,6 +66,38 @@ pub(crate) const PHP: RouteFiles = RouteFiles {
     words: &["Route::", "#[Route", "@Route", "controller:"],
     owners: &[],
     skipped: &["vendor", "node_modules", "var", "storage"],
+    generated: &[],
+};
+
+/// ASP.NET Core routes: C# sources that name a controller (conventionally routed ones carry no
+/// route attribute), a route attribute or a Minimal API `Map…` call, Razor Pages that declare
+/// `@page`, and the project files (a project's conventional routes apply to its own
+/// controllers). Not the build output (`bin`, `obj`).
+pub(crate) const ASPNET: RouteFiles = RouteFiles {
+    extensions: &["cs", "cshtml", "csproj"],
+    words: &[
+        "Controller",
+        "Route",
+        "HttpGet",
+        "HttpPost",
+        "HttpPut",
+        "HttpDelete",
+        "HttpPatch",
+        "HttpHead",
+        "HttpOptions",
+        "AcceptVerbs",
+        "MapGet",
+        "MapPost",
+        "MapPut",
+        "MapDelete",
+        "MapPatch",
+        "MapMethods",
+        "MapGroup",
+        "@page",
+        "<Project",
+    ],
+    owners: &[],
+    skipped: &["bin", "obj", "node_modules"],
     generated: &[],
 };
 
@@ -191,6 +223,11 @@ pub async fn php_route_sources(host: &Host, window: &str) -> IdeResult<Vec<Route
     route_sources(host, window, PHP, "php").await
 }
 
+/// Every ASP.NET Core route source of the project, for the request-path index.
+pub async fn aspnet_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
+    route_sources(host, window, ASPNET, "aspnet").await
+}
+
 async fn route_sources(
     host: &Host,
     window: &str,
@@ -305,6 +342,40 @@ mod tests {
         // A Java package of such a name is still a place for controllers.
         assert!(SPRING.declares_routes(Path::new("src/main/java/shop/storage/StorageController.java")));
         assert!(!PHP.declares_routes(Path::new("storage/framework/views/a.php")));
+    }
+
+    #[test]
+    fn aspnet_sources_that_name_a_route_are_read_outside_build_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("Controllers/TodoController.cs", "[ApiController, Route(\"api/[controller]\")] class TodoController {}");
+        write("Program.cs", "var app = builder.Build(); app.MapGet(\"/\", () => \"Hi\");");
+        write("Pages/Index.cshtml", "@page\n<h1>Home</h1>");
+        write("Pages/Shared/_Layout.cshtml", "<html></html>");
+        write("Controllers/HomeController.cs", "public class HomeController : Controller { }");
+        write("Web.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>");
+        write("Models/Todo.cs", "record Todo(int Id);");
+        write("obj/Debug/net10.0/Generated.cs", "app.MapGet(\"/x\", () => 1);");
+        write("bin/Debug/Copy.cs", "[HttpGet] void X() {}");
+        let files = sources_in(tmp.path(), &[], ASPNET);
+        let found: Vec<String> = files
+            .iter()
+            .map(|f| Path::new(&*f.path).strip_prefix(tmp.path()).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "Controllers/HomeController.cs",
+                "Controllers/TodoController.cs",
+                "Pages/Index.cshtml",
+                "Program.cs",
+                "Web.csproj"
+            ]
+        );
     }
 
     #[test]

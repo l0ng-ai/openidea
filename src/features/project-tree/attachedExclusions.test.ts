@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateProjectStructure } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
-import { resolveMenuItems, type MenuItem } from "@/ui";
+import { resolveMenuItems } from "@/ui";
 import { contextMenuItems } from "./contextMenu";
-import { directoryRole, markDirectory } from "./markDirectory";
+import { directoryRole, markDirectories } from "./markDirectory";
 import type { ProjectNode } from "./model";
 import { useProjectTree } from "./store";
 
@@ -41,10 +41,11 @@ const folder = (path: string): ProjectNode => ({
   symlink: false,
 });
 
-const markAs = (path: string) => {
-  const item = resolveMenuItems(contextMenuItems([folder(path)])).find((r) => r.label === "Mark Directory as");
-  return item?.submenu ? resolveMenuItems(item.submenu as MenuItem[]).map((r) => r.label) : undefined;
+const markItems = (...paths: string[]) => {
+  const menu = resolveMenuItems(contextMenuItems(paths.map(folder))).find((item) => item.label === "Mark Directory as");
+  return menu?.submenu && resolveMenuItems(menu.submenu);
 };
+const markAs = (...paths: string[]) => markItems(...paths)?.map((item) => item.label);
 
 beforeEach(() => {
   memberSet.mockReset().mockResolvedValue({ status: "ok", data: null });
@@ -96,13 +97,38 @@ describe("Mark Directory as in an attached project", () => {
     expect(markAs("/elsewhere/gen")).toBeUndefined();
   });
 
+  it("applies the common exclusion to all and only the selected folders in each project", async () => {
+    const options = markItems(`${ROOT}/cache`, `${LIB}/gen`, `${LIB}/logs`);
+    expect(options?.map((item) => item.label)).toEqual(["Excluded"]);
+    options![0]!.run?.();
+    await vi.waitFor(() => {
+      expect(settingsSet.mock.calls).toEqual([["project", "projectStructure.excluded", '["cache","gen"]']]);
+      expect(memberSet.mock.calls).toEqual([[LIB, "projectStructure.excluded", '["gen","logs","notes"]']]);
+    });
+    // No action is common to an excluded and an unmarked member folder.
+    expect(markAs(`${LIB}/target`, `${LIB}/gen`)).toBeUndefined();
+  });
+
+  it("cancels both explicit and detected exclusions without unmarking other folders", async () => {
+    const options = markItems(`${LIB}/notes`, `${LIB}/target`);
+    expect(options?.map((item) => item.label)).toEqual(["Cancel Exclusion"]);
+    options![0]!.run?.();
+    await vi.waitFor(() =>
+      expect(memberSet.mock.calls).toEqual([
+        [LIB, "projectStructure.excluded", "[]"],
+        [LIB, "projectStructure.unmarked", '["target"]'],
+      ]),
+    );
+    expect(settingsSet).not.toHaveBeenCalled();
+  });
+
   it("writes to the attached project's settings, not the open project's", async () => {
-    await markDirectory(`${LIB}/gen`, "excluded");
+    await markDirectories([`${LIB}/gen`], "excluded");
     expect(memberSet).toHaveBeenCalledWith(LIB, "projectStructure.excluded", '["gen","notes"]');
-    await markDirectory(`${LIB}/notes`, null);
+    await markDirectories([`${LIB}/notes`], null);
     expect(memberSet).toHaveBeenCalledWith(LIB, "projectStructure.excluded", "[]");
     // A detected exclusion is cancelled by unmarking it, as in the open project.
-    await markDirectory(`${LIB}/target`, null);
+    await markDirectories([`${LIB}/target`], null);
     expect(memberSet).toHaveBeenCalledWith(LIB, "projectStructure.unmarked", '["target"]');
     expect(settingsSet).not.toHaveBeenCalled();
   });

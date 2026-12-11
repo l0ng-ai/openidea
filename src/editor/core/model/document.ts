@@ -616,6 +616,11 @@ export class DocModel {
     this.applySettings();
   }
 
+  /** The file's language id. */
+  get languageId(): string {
+    return this.meta.language;
+  }
+
   setIndent(indent: { tabSize: number; insertSpaces: boolean }) {
     this.indentOverride = indent;
     this.applySettings();
@@ -631,7 +636,7 @@ export class DocModel {
       compartments.wrap.reconfigure(wrapExtension(editor, this.path, this.softWrapOverride)),
       compartments.sticky.reconfigure(stickyExtension(editor, this.meta.language)),
       compartments.font.reconfigure(fontExtension(editor)),
-      compartments.comments.reconfigure(commentTokens(this.info, this.meta.language)),
+      compartments.comments.reconfigure(commentTokens(this.info, this.meta.language, this.path)),
       compartments.folding.reconfigure(foldingFor(editor)),
       compartments.caret.reconfigure(caretFor(editor)),
       compartments.distractionFree.reconfigure(distractionFreeExtension(editor)),
@@ -651,7 +656,6 @@ export class DocModel {
           readOnly: this.meta.readOnly,
           docLength: this.sync.localText.length,
           appearanceOverride: s.currentState().field(localAppearanceField, false),
-          wrapOverride: this.softWrapOverride,
           renderedDocsOverride: this.renderedDocsOverride,
         }),
       ]);
@@ -679,7 +683,6 @@ export class DocModel {
             path: this.path,
             info: this.info,
             readOnly,
-            wrapOverride: this.softWrapOverride,
             renderedDocsOverride: this.renderedDocsOverride,
             appearanceOverride: s.currentState().field(localAppearanceField, false),
           }),
@@ -772,9 +775,9 @@ export class DocModel {
       });
       const effects: StateEffect<unknown>[] = chosen.map((r) => foldEffect.of({ from: r.from, to: r.to }));
       // Folding the header / imports shifts everything below: keep a navigation
-      // target (caret revealed on open) in view.
+      // target (caret revealed on open) in view, and a reopened file where it was.
       if (effects.length && head > 0 && !chosen.some((r) => r.from < head && head <= r.to))
-        effects.push(EditorView.scrollIntoView(head, { y: "center" }));
+        effects.push(s.keepRestoredScroll(head) ?? EditorView.scrollIntoView(head, { y: "center" }));
       if (effects.length) s.reconfigure(effects);
     }
   }
@@ -901,6 +904,8 @@ export class DocumentManager {
   /** Every model sharing a backend document; a file open under two path spellings has more than one. */
   private readonly byDoc = new Map<DocId, Set<DocModel>>();
   private opening = new Map<string, Promise<DocModel>>();
+  /** Language id → the indentation picker's last choice for that language's files. */
+  private readonly chosenIndents = new Map<string, { tabSize: number; insertSpaces: boolean }>();
   contributionsVersion = 0;
   private disposers: Array<() => void> = [];
 
@@ -954,6 +959,24 @@ export class DocumentManager {
     return this.byPath.get(path);
   }
 
+  /**
+   * The indentation picker's choice in `path`: every file of its language takes it, those open now
+   * and those opened later in this window, as a change to that language's Code Style would reach them.
+   */
+  setIndent(path: string, indent: { tabSize: number; insertSpaces: boolean }) {
+    const language = this.byPath.get(path)?.languageId;
+    if (language === undefined) return;
+    this.chosenIndents.set(language, indent);
+    for (const model of this.byPath.values()) if (model.languageId === language) model.setIndent(indent);
+  }
+
+  /** A new model takes the indent chosen for its language. */
+  private withChosenIndent(model: DocModel): DocModel {
+    const indent = this.chosenIndents.get(model.languageId);
+    if (indent) model.setIndent(indent);
+    return model;
+  }
+
   private modelsOf(doc: DocId): DocModel[] {
     const models = this.byDoc.get(doc);
     return models ? [...models] : [];
@@ -975,7 +998,7 @@ export class DocumentManager {
 
   /** Registers a backend document opened outside `acquire` (a minted untitled buffer). */
   adopt(info: DocumentInfo): DocModel {
-    const model = new DocModel(this, info);
+    const model = this.withChosenIndent(new DocModel(this, info));
     void model.loadLanguage();
     this.byPath.set(model.path, model);
     this.remember(model);
@@ -1028,7 +1051,7 @@ export class DocumentManager {
           void this.backend.close(info.id);
           return raced;
         }
-        const model = new DocModel(this, info);
+        const model = this.withChosenIndent(new DocModel(this, info));
         // The first slot must include the lazy mode, not briefly render plain text.
         await model.loadLanguage();
         this.byPath.set(path, model);

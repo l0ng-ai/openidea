@@ -23,6 +23,7 @@ import {
   indentString,
   getIndentation,
   ensureSyntaxTree,
+  language as languageFacet,
 } from "@codemirror/language";
 import {
   copyLineDown,
@@ -449,11 +450,34 @@ function crossesGuard(state: EditorState, cur: Node, s: number, e: number): bool
 /** Comment lines directly above line `a` (a declaration's doc comment moves with it). */
 function leadingCommentStart(state: EditorState, a: number): number {
   while (a > 1) {
-    const n = statementStartingAt(state, a - 1);
-    if (!n || !/Comment/.test(n.type.name)) break;
+    let n = statementStartingAt(state, a - 1);
+    if (!n || !/Comment/.test(n.type.name)) {
+      // A doc comment spanning several lines, found from its last line, also behind `*/ // note`.
+      n = statementEndingOn(state, a - 1);
+      while (
+        n?.prevSibling &&
+        /Comment/.test(n.type.name) &&
+        /Comment/.test(n.prevSibling.type.name) &&
+        state.doc.lineAt(n.prevSibling.to).number === a - 1
+      )
+        n = n.prevSibling;
+      if (
+        !n ||
+        !/Comment/.test(n.type.name) ||
+        !isDocComment(state, n) ||
+        firstToken(state, state.doc.lineAt(n.from).number) !== n.from
+      )
+        break;
+    }
     a = state.doc.lineAt(n.from).number;
   }
   return a;
+}
+
+// A `/**` doc comment, except Rust's `/***`, which is a plain comment there.
+function isDocComment(state: EditorState, n: Node): boolean {
+  const head = state.sliceDoc(n.from, n.from + 4);
+  return /^\/\*\*(?!\/)/.test(head) && !(head === "/***" && state.facet(languageFacet)?.name === "rust");
 }
 
 export type StatementMove = { spec: TransactionSpec } | "noop" | "line";
@@ -571,7 +595,14 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
   } else {
     s = b + 1;
     if (s > doc.lines) return "noop";
-    const next = statementStartingAt(state, s);
+    let next = statementStartingAt(state, s);
+    // A doc comment goes with the declaration below it; other comments are a step of their own, as in IDEA.
+    if (next && /Comment/.test(next.type.name) && isDocComment(state, next)) {
+      let decl = next.nextSibling;
+      while (decl && /Comment/.test(decl.type.name)) decl = decl.nextSibling;
+      // Only when moving back up would take the comment along too (no blank line in between).
+      if (decl && holdsGuard(decl) && leadingCommentStart(state, doc.lineAt(decl.from).number) <= s) next = decl;
+    }
     if (next && next.to > cur.to && holdsGuard(next)) e = doc.lineAt(next.to).number;
     else {
       e = s + 1;
@@ -1284,9 +1315,8 @@ export const toggleCase: Command = (view) => {
     const t = targets[state.selection.ranges.indexOf(r)];
     if (!t) return { range: r };
     const insert = caseOf(state, t.from, t.to, lower);
-    const range = r.empty
-      ? EditorSelection.range(t.from, t.from + insert.length)
-      : EditorSelection.range(r.anchor, r.head);
+    const end = t.from + insert.length;
+    const range = r.anchor > r.head ? EditorSelection.range(end, t.from) : EditorSelection.range(t.from, end);
     return { changes: { from: t.from, to: t.to, insert }, range };
   });
   view.dispatch(state.update(tr, { userEvent: "input.case" }));

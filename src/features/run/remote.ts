@@ -9,8 +9,6 @@ import { executeAction } from "@/platform/actions";
 import { tx, txTemplate } from "@/platform/i18n";
 import { call, commands, IpcError, type RunConfig } from "@/platform/ipc";
 import { inContainer, type SshConfigValid } from "@/platform/remoteSettings";
-import { validateLanguages } from "@/platform/languageSettings";
-import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
@@ -56,8 +54,6 @@ export function withTarget(config: RunConfig, target: string): RunConfig {
   return target || workflowSettings().run.defaultTarget ? { ...rest, target } : rest;
 }
 
-const PYTHON_KINDS = new Set(["python", "pytest", "unittest", "doctest", "django-test", "celery"]);
-
 /**
  * The id of the Docker / Compose / WSL run target `config` runs in: its own target, else, for a
  * Python configuration, the project interpreter's (`target:<id>`, as ide-sdk's `run_target` picks
@@ -68,21 +64,15 @@ export function containerTarget(
   targets: readonly RuntimeRunTarget[] = allRunTargets(),
 ): string | null {
   if (!config) return null;
-  const interpreter = validateLanguages(useProject.getState().settings?.languages).python.interpreter.trim();
-  const program = config.command.split(/[\\/]/).at(-1) ?? "";
-  const python = PYTHON_KINDS.has(config.kind) || /^python[\d.]*(\.exe)?$/.test(program);
-  const id =
-    config.target ??
-    (python && interpreter.startsWith("target:") ? interpreter.slice("target:".length).trim() : null) ??
-    withRunTarget(config).target;
-  const target = id ? targetOf({ target: id }, targets) : undefined;
+  const target = targetOf(withRunTarget(config), targets);
   return target && (inContainer(target) || target.kind === "wsl") ? target.id : null;
 }
 
 /**
- * A Python configuration, or a Node.js one (a Node.js configuration or a `.js` / `.ts` file run; not
- * npm scripts, whose child processes would need js-debug's auto attach there), on an SSH, Docker
- * or Compose target, or a PHP one in a Docker or Compose target: debugged there (`debugOnTarget`).
+ * A Python configuration, a Node.js one (a Node.js configuration or a `.js` / `.ts` file run; not
+ * npm scripts, whose child processes would need js-debug's auto attach there) or a Go one, on an
+ * SSH, Docker or Compose target, or a PHP one in a Docker or Compose target: debugged there
+ * (`debugOnTarget`).
  */
 export function targetDebuggable(config: RunConfig, targets: readonly RuntimeRunTarget[] = allRunTargets()): boolean {
   config = withRunTarget(config);
@@ -90,12 +80,15 @@ export function targetDebuggable(config: RunConfig, targets: readonly RuntimeRun
   if (!target) return false;
   // Xdebug connects from the container to the debugger here; over SSH nothing forwards that way.
   if (config.debugAdapter === "php-debug") return inContainer(target);
-  const supported = config.debugAdapter === "debugpy" || (config.debugAdapter === "js-debug" && config.kind === "node");
+  const supported =
+    config.debugAdapter === "debugpy" ||
+    (config.debugAdapter === "js-debug" && config.kind === "node") ||
+    (config.debugAdapter === "delve" && config.kind === "go");
   return (target.kind === "ssh" || inContainer(target)) && supported;
 }
 
 /**
- * Debugging on run targets is supported for Python and Node.js on SSH and container targets: tells
+ * Debugging on run targets is supported for Python, Node.js and Go on SSH and container targets: tells
  * so (offering Run) and returns true when `config` can't be debugged where it runs.
  */
 export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeRunTarget[] = allRunTargets()): boolean {
@@ -109,9 +102,9 @@ export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeR
     key: "run.remoteDebug",
     title:
       where && inContainer(where)
-        ? "Only Python, Node.js and PHP can be debugged in containers"
+        ? "Only Python, Node.js, Go and PHP can be debugged in containers"
         : where?.kind === "ssh"
-          ? "Only Python and Node.js can be debugged on SSH run targets"
+          ? "Only Python, Node.js and Go can be debugged on SSH run targets"
           : "Debugging on run targets is not supported",
     body: txTemplate(
       `'${config.name}' runs on ${target}. Run it, or choose “Local machine” under “Run on” to debug it.`,

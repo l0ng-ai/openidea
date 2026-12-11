@@ -18,9 +18,19 @@
   user-select: none !important;
 }
 
+.dragging.defaultCursor,
+.dragging.defaultCursor * {
+  cursor: default !important;
+}
+
 /* WebKit keeps editable text selectable whatever its user-select, so the pointer passing over
    the editor or a text field during a drag selected text there (#3334). Take them out of hit
    testing; drop targets are their containers. */
 .dragging :is(input, textarea, [contenteditable]) {
+  pointer-events: none !important;
+}
+
+/* An iframe would receive pointer events in its own document during the drag. */
+.dragging iframe {
   pointer-events: none !important;
 }

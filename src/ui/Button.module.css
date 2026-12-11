@@ -110,13 +110,13 @@
   background: var(--bg-toolbar-selected-hover, color-mix(in srgb, var(--bg-tree-selected) 85%, var(--fg-strong)));
 }
 .is-small {
-  width: 20px;
-  height: 20px;
+  width: var(--size-icon-button-small);
+  height: var(--size-icon-button-small);
   border-radius: var(--radius-small);
 }
 .is-normal {
-  width: 24px;
-  height: 24px;
+  width: var(--toolbar-icon-button-size, 24px);
+  height: var(--toolbar-icon-button-size, 24px);
 }
 .is-large {
   width: 28px;

@@ -44,6 +44,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
 export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "@/editor/core/cm/lineNumberOptions";
+export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 export {
   invalidateNavigationProviders,
   navigationEpoch,
@@ -98,12 +99,20 @@ export interface EditorContribution {
    * language-server document and URI (see {@link cellEditorExtensions}).
    */
   cellExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /** Extensions for the source editor in the Find in Files dialog. */
+  findPreviewExtensions?: (ctx: EditorDocContext) => Extension;
   /**
    * Extensions for a diff viewer pane that shows a file's open document (the working copy,
    * Compare Files): `ctx` is that document's (see {@link diffSideExtensions}).
    */
   diffExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /** Extensions for a diff pane that shows a past revision: it navigates through the working copy. */
+  revisionExtensions?: (target: WorkingCopyResolver) => Extension | Extension[];
 }
+
+/** Where a revision pane's `offset` continues in the working copy: its file and position, or why not. */
+export type WorkingCopyTarget = { path: string; line: number; col: number } | { hint: string };
+export type WorkingCopyResolver = (view: EditorView, offset: number) => Promise<WorkingCopyTarget>;
 
 /**
  * Editor extensions whose code loads with the first editor that wants them: `wants`
@@ -232,6 +241,11 @@ export function diffSideExtensions(ctx: EditorDocContext): Extension[] {
     }
   }
   return out;
+}
+
+/** The `revisionExtensions` of every contribution, for a diff pane showing a past revision of a file. */
+export function revisionSideExtensions(target: WorkingCopyResolver): Extension[] {
+  return editorContributions().flatMap((c) => c.revisionExtensions?.(target) ?? []);
 }
 
 /** The `cellExtensions` of every contribution, for the editor of a notebook code cell. */
@@ -708,6 +722,9 @@ export async function contributedIntentionsAsync(
 
 // --- navigation history ------------------------------------------------------
 
+/** A Vim motion records its origin in the jump list without adding an IDE Back stop. */
+export const vimJumpOrigin = Annotation.define<{ line: number; col: number }>();
+
 /** One entry of the Back/Forward (⌘[ / ⌘]) history. 0-based line, UTF-16 col. */
 export interface NavigationLocation {
   path: string;
@@ -872,6 +889,12 @@ export interface CodeLens {
   order?: number;
   /** The Code Vision setting that places it ("usages", "author"); a lens without one goes above the line. */
   kind?: string;
+  /**
+   * Holds the row for a lens still on its way, drawn invisibly at its height (IDEA's Code Vision
+   * placeholders), so the code below does not move down when the lens arrives. A line with any
+   * other lens above it draws that one instead.
+   */
+  placeholder?: boolean;
 }
 
 export const codeLenses = Facet.define<readonly CodeLens[], readonly CodeLens[]>({
@@ -965,10 +988,10 @@ export function markLibraryFile(path: string): void {
 export async function openCodeLocation(
   path: string,
   selection?: { line: number; col: number; endLine?: number; endCol?: number },
-  options: { focus?: boolean } = {},
+  options: { focus?: boolean; scroll?: "center" | "visible" } = {},
 ): Promise<void> {
   if (!isVirtualUri(path) && outsideProject(path)) navigatedLibraryFiles.add(path);
-  await maybeEditorService()?.openFile(path, { selection, focus: options.focus ?? true });
+  await maybeEditorService()?.openFile(path, { selection, scroll: options.scroll, focus: options.focus ?? true });
 }
 
 /**

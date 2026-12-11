@@ -31,15 +31,38 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librs
 ## 克隆并运行
 
 <Steps>
-  <Step title="克隆">```sh git clone https://github.com/l0ng-ai/openidea.git cd openidea ```</Step>
-  <Step title="安装前端依赖">
-    ```sh pnpm install ``` 这一步同时会装好 pre-commit 钩子（`simple-git-hooks` + `lint-staged`），提交时对暂存文件运行
-    `oxlint --fix`、`oxfmt` 和 `rustfmt`。
-  </Step>
-  <Step title="启动应用">
-    ```sh pnpm tauri dev ``` 第一次是整个 workspace 的完整 debug 构建，要几分钟。之后是增量构建；前端改动通过 Vite
-    热更新，不用重新编译。
-  </Step>
+
+<Step title="克隆">
+
+```sh
+git clone https://github.com/l0ng-ai/openidea.git
+cd openidea
+```
+
+</Step>
+
+<Step title="安装前端依赖">
+
+```sh
+pnpm install
+```
+
+这一步同时会装好 pre-commit 钩子（`simple-git-hooks` + `lint-staged`），提交时对暂存文件运行
+`oxlint --fix`、`oxfmt` 和 `rustfmt`。
+
+</Step>
+
+<Step title="启动应用">
+
+```sh
+pnpm tauri dev
+```
+
+第一次是整个 workspace 的完整 debug 构建，要几分钟。之后是增量构建；前端改动通过 Vite
+热更新，不用重新编译。
+
+</Step>
+
 </Steps>
 
 `pnpm dev:app` 与 `pnpm tauri dev` 相同，只是额外开启全局 Tauri API（`window.__TAURI__`，来自 `src-tauri/tauri.dev.conf.json`），用脚本驱动应用时比较方便。

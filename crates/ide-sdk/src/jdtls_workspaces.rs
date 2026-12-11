@@ -3,8 +3,9 @@
 //! A workspace is keyed by the project folder and by the settings that need a clean import
 //! (source paths, output folder, libraries, linked Gradle projects, unlinked Maven poms), so
 //! each change of those, and each moved or deleted project, leaves the previous workspace
-//! behind: 50–200 MB of imported model and indexes. Like a cache, one unused for a month is
-//! removed at start-up; a project that comes back imports again.
+//! behind: 50–200 MB of imported model and indexes, gigabytes for a large project. Like a cache,
+//! one unused for a month is removed at start-up, and so is any beyond the most recently used
+//! [`MAX_KEPT`]; a project that comes back imports again.
 
 use ide_language::LanguageServerConfig;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,11 @@ const USED_MARKER: &str = ".openidea-last-used";
 const TRASH_PREFIX: &str = ".removed-";
 /// How long a workspace may go unused before start-up removes it.
 pub const UNUSED_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How many workspaces start-up keeps, most recently used first: each folder, worktree and
+/// change of the keyed settings gets one, and a large project's can take gigabytes.
+pub const MAX_KEPT: usize = 8;
+/// A workspace used this recently is kept beyond [`MAX_KEPT`]: another window's server may be on it.
+const IN_USE_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn root(data_dir: &Path) -> PathBuf {
     data_dir.join("lsp").join("jdtls")
@@ -28,8 +34,8 @@ fn workspace(cfg: &LanguageServerConfig) -> Option<&Path> {
     cfg.args.iter().position(|a| a == "-data").and_then(|i| cfg.args.get(i + 1)).map(Path::new)
 }
 
-/// jdtls' temporary folder for `workspace`: `<workspace>/.tmp`, or a folder of its own in the
-/// system temporary folder when the workspace path has whitespace (macOS's `Application Support`).
+/// jdtls' temporary folder for `workspace`: `<workspace>/.tmp`, or a folder of its own in this
+/// user's temporary folder when the workspace path has whitespace (macOS's `Application Support`).
 /// Buildship writes its Gradle init script there and later splits the stored arguments at spaces,
 /// so a path with a space reaches Gradle cut off and every Gradle import fails.
 fn temp_dir(workspace: &Path) -> PathBuf {
@@ -42,8 +48,10 @@ fn temp_dir(workspace: &Path) -> PathBuf {
         .to_string_lossy()
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    let shared = std::env::temp_dir().join(format!("openidea-jdtls-{hash:016x}"));
-    if has_whitespace(&shared) { own } else { shared }
+    match ide_core::private_temp::dir("jdtls") {
+        Ok(dir) if !has_whitespace(&dir) => dir.join(format!("{hash:016x}")),
+        _ => own,
+    }
 }
 
 fn has_whitespace(path: &Path) -> bool {
@@ -176,13 +184,15 @@ fn last_used(dir: &Path) -> Option<SystemTime> {
     .max()
 }
 
-/// Moves the workspaces unused for longer than `max_age` aside, before any server starts, and
-/// returns what [`remove`] deletes. Quick: only renames.
-pub fn take_unused(data_dir: &Path, max_age: Duration) -> Vec<PathBuf> {
+/// Moves aside, before any server starts, the workspaces unused for longer than `max_age` and
+/// those beyond the `max_kept` most recently used (unless used within a day), and returns what
+/// [`remove`] deletes. Quick: only renames.
+pub fn take_unused(data_dir: &Path, max_age: Duration, max_kept: usize) -> Vec<PathBuf> {
     let root = root(data_dir);
     let Ok(entries) = std::fs::read_dir(&root) else { return Vec::new() };
     let now = SystemTime::now();
     let mut taken = Vec::new();
+    let mut workspaces = Vec::new();
     for entry in entries.flatten() {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
@@ -194,8 +204,13 @@ pub fn take_unused(data_dir: &Path, max_age: Duration) -> Vec<PathBuf> {
             taken.push(path);
             continue;
         }
-        let unused = last_used(&path).and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > max_age);
-        if !unused {
+        // Without any trace of use it is not a workspace a server ran on: left alone.
+        let Some(used) = last_used(&path) else { continue };
+        workspaces.push((now.duration_since(used).unwrap_or_default(), name, path));
+    }
+    workspaces.sort();
+    for (rank, (age, name, path)) in workspaces.into_iter().enumerate() {
+        if age <= max_age && (rank < max_kept || age <= IN_USE_FOR) {
             continue;
         }
         let trash = root.join(format!("{TRASH_PREFIX}{name}"));
@@ -234,7 +249,8 @@ mod tests {
 
     fn cfg(data: &Path) -> LanguageServerConfig {
         let languages = ide_language::LanguageRegistry::load(None).unwrap();
-        let mut cfg = languages.get(&ide_core::LanguageId::new("java")).unwrap().language_servers.remove(0);
+        let java = languages.get(&ide_core::LanguageId::new("java")).unwrap();
+        let mut cfg = java.language_servers.iter().find(|s| s.name == "jdtls").unwrap().clone();
         cfg.args = vec!["-data".into(), data.to_string_lossy().into_owned()];
         cfg
     }
@@ -280,7 +296,7 @@ mod tests {
         age(&recent.join(USED_MARKER), 5);
         std::fs::write(root.join("defaults.prefs"), "").unwrap();
 
-        let taken = take_unused(tmp.path(), UNUSED_FOR);
+        let taken = take_unused(tmp.path(), UNUSED_FOR, MAX_KEPT);
         assert_eq!(taken.len(), 1, "{taken:?}");
         assert!(!old.exists() && recent.exists() && root.join("defaults.prefs").exists());
         remove(taken);
@@ -290,13 +306,36 @@ mod tests {
     }
 
     #[test]
+    fn keeps_only_the_most_recently_used_workspaces_beyond_a_day() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = root(tmp.path());
+        // Used 2..=6 days ago, and two today (another window's server may be on those).
+        for days in 2..=6 {
+            let ws = root.join(format!("d{days}"));
+            mark_used(&cfg(&ws));
+            age(&ws.join(USED_MARKER), days);
+        }
+        for name in ["today-a", "today-b"] {
+            mark_used(&cfg(&root.join(name)));
+        }
+
+        let taken = take_unused(tmp.path(), UNUSED_FOR, 3);
+        remove(taken);
+        let mut left: Vec<_> =
+            std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        // The three most recent are kept, and a workspace used today is never evicted for the count.
+        assert_eq!(left, ["d2", "today-a", "today-b"]);
+    }
+
+    #[test]
     fn a_started_server_marks_its_workspace_again() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = root(tmp.path()).join("p");
         mark_used(&cfg(&ws));
         age(&ws.join(USED_MARKER), 40);
         mark_used(&cfg(&ws));
-        assert!(take_unused(tmp.path(), UNUSED_FOR).is_empty());
+        assert!(take_unused(tmp.path(), UNUSED_FOR, MAX_KEPT).is_empty());
         assert!(ws.exists());
     }
 
@@ -370,14 +409,14 @@ mod tests {
         for p in [ws.join(".metadata/.log"), ws.join(".metadata")] {
             age(&p, 90);
         }
-        assert_eq!(take_unused(tmp.path(), UNUSED_FOR).len(), 1);
+        assert_eq!(take_unused(tmp.path(), UNUSED_FOR, MAX_KEPT).len(), 1);
         // The log alone being recent keeps it.
         let tmp = tempfile::tempdir().unwrap();
         let ws = root(tmp.path()).join("legacy");
         std::fs::create_dir_all(ws.join(".metadata")).unwrap();
         std::fs::write(ws.join(".metadata/.log"), "").unwrap();
         age(&ws.join(".metadata"), 90);
-        assert!(take_unused(tmp.path(), UNUSED_FOR).is_empty());
+        assert!(take_unused(tmp.path(), UNUSED_FOR, MAX_KEPT).is_empty());
     }
 
     #[test]
@@ -385,7 +424,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let trash = root(tmp.path()).join(format!("{TRASH_PREFIX}gone"));
         std::fs::create_dir_all(trash.join(".metadata")).unwrap();
-        let taken = take_unused(tmp.path(), UNUSED_FOR);
+        let taken = take_unused(tmp.path(), UNUSED_FOR, MAX_KEPT);
         assert_eq!(taken, std::slice::from_ref(&trash));
         remove(taken);
         assert!(!trash.exists());

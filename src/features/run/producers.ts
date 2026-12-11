@@ -10,7 +10,7 @@
  * globally installed tools.
  */
 import type { RunConfig } from "@/platform/ipc";
-import { ipcPath, isSameOrInside } from "@/platform/paths";
+import { ipcPath, isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
 import { applicationConfig, jvmModuleDir } from "./application";
@@ -263,7 +263,7 @@ export function shebang(content: string | undefined): string[] | null {
   return [m[1]!, ...rest];
 }
 
-const interpreterName = (cmd: string) => baseName(cmd).replace(/\.exe$/, "");
+const interpreterName = (cmd: string) => baseName(ipcPath(cmd)).replace(/\.exe$/, "");
 
 export function scriptLanguage(path: string, content?: string): ScriptLanguage | null {
   const name = baseName(path);
@@ -426,7 +426,7 @@ export function projectJavaLauncher(
   const value = jdk?.trim();
   if (!value) return null;
   const path = value.replace(/\\/g, "/").replace(/\/+$/, "");
-  const relative = !/^([A-Za-z]:\/|\/|\/\/)/.test(path);
+  const relative = !isAbsolutePath(value);
   const base = relative && root ? `${root.replace(/\\/g, "/").replace(/\/+$/, "")}/${path}` : path;
   if (/\/java(\.exe)?$/i.test(base)) return base;
   return `${/\/bin$/i.test(base) ? base : `${base}/bin`}/java${windows ? ".exe" : ""}`;
@@ -558,7 +558,7 @@ function pythonCommand(input: ContextInput, env: ToolEnv, s: FileSite): { comman
       relTo(input.path, input.root),
     )[0];
     const cwd = owner?.cwd ?? "";
-    const relativeCommand = py.command.includes("/") && !py.command.startsWith("/") && !/^[A-Za-z]:/.test(py.command);
+    const relativeCommand = /[\\/]/.test(py.command) && !isAbsolutePath(py.command);
     const command =
       relativeCommand && cwd
         ? `${goModuleDir(input.root ?? "", cwd)}/${py.command.replace(/^\.\//, "")}`
@@ -899,7 +899,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
           scope: "file",
           missing: {
             title: "No CMake executable target for this file",
-            body: "Run CMake Configure from the Run selector, then choose the executable target. Files in a CMake project are built with their target.",
+            body: "Use Reload CMake Project, then choose the executable target. CMake builds files as part of their targets.",
           },
         };
     }
@@ -987,7 +987,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       if (module) {
         // It runs in another directory: a venv-relative interpreter is relative to the project root.
         const command =
-          input.root && py.command.includes("/") && !py.command.startsWith("/")
+          input.root && /[\\/]/.test(py.command) && !isAbsolutePath(py.command)
             ? `${input.root}/${py.command}`
             : py.command;
         return {
@@ -1026,7 +1026,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
             scope: "file",
             config: fileConfig(s, "php", env.php, [...sb.slice(1), s.arg], "php-debug"),
           };
-        const t = sb[0]!.startsWith("/") ? { command: sb[0]!, name: interp } : pick(env, [interp]);
+        const t = isAbsolutePath(sb[0]!) ? { command: sb[0]!, name: interp } : pick(env, [interp]);
         if (!t) return { name: s.file, scope: "file", missing: missing(lang, s.file, [interp]) };
         const kind = /^(ba|z|k|da|fi)?sh$/.test(interp) ? "shell" : interp === "node" ? "node" : interp;
         return {

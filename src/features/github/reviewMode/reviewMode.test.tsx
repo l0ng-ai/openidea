@@ -94,6 +94,7 @@ import {
 import { activateReviewMode } from ".";
 import { setReviewModeEnabled, useReviewModeSettings } from "./settings";
 import { refreshCurrentBranchPullRequest, updateReviewBranch, useReviewBranch } from "./state";
+import { setFieldText } from "@/test/editorField";
 
 const N = 12;
 const PATH = "src/a.ts";
@@ -753,7 +754,7 @@ describe("review in the editor", () => {
         .getAllByRole("button")
         .map((b) => b.textContent),
     ).toEqual(["Add Single Comment", "Start Review"]);
-    fireEvent.change(within(box).getByRole("textbox"), { target: { value: "why?" } });
+    setFieldText(within(box).getByRole("textbox"), "why?");
     fireEvent.click(within(box).getByRole("button", { name: "Add Single Comment" }));
     await waitFor(() => expect(useNewComments.getState().comments).toHaveLength(0));
     expect(calls(/addPullRequestReview\s*\(/)).toEqual([
@@ -776,7 +777,7 @@ describe("review in the editor", () => {
     expect(useNewComments.getState().comments).toHaveLength(0);
     act(() => editor.request({ start: 2, end: 4 }));
     const box = await newCommentBox();
-    fireEvent.change(within(box).getByRole("textbox"), { target: { value: "block" } });
+    setFieldText(within(box).getByRole("textbox"), "block");
     fireEvent.click(within(box).getByRole("button", { name: "Start Review" }));
     await waitFor(() => expect(calls(/addPullRequestReview\s*\(/)).toHaveLength(1));
     expect(calls(/addPullRequestReview\s*\(/)[0]).toEqual({
@@ -797,7 +798,7 @@ describe("review in the editor", () => {
         .getAllByRole("button")
         .map((b) => b.textContent),
     ).toEqual(["Add Review Comment"]);
-    fireEvent.change(within(box).getByRole("textbox"), { target: { value: "nit" } });
+    setFieldText(within(box).getByRole("textbox"), "nit");
     fireEvent.click(within(box).getByRole("button", { name: "Add Review Comment" }));
     await waitFor(() =>
       expect(calls(/addPullRequestReviewThread/)).toEqual([

@@ -1,7 +1,10 @@
-import { expect, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 test("remote project opening stays inside its project tab with progress and Cancel", async ({ workbench: page }) => {
+  await stubDesktop(page);
   await page.evaluate(async () => {
+    window.__ipc.handlers.window_group_select = () => null;
+    window.__ipc.handlers.remote_disconnect = () => null;
     const projectMod = "/src/platform/project.ts";
     const remoteMod = "/src/platform/remote.ts";
     const windowGroupsMod = "/src/platform/windowGroups.ts";
@@ -38,6 +41,10 @@ test("remote project opening stays inside its project tab with progress and Canc
   await expect(opening.getByText("Opening idea…")).toBeVisible();
   await expect(opening.getByText("Installing the IDE backend on the host… 68%")).toBeVisible();
   await expect(opening.getByText("SSH: mac@100.89.104.17 — /Users/mac/repo/idea")).toBeVisible();
+
+  // Clicking another project tab switches away even while the remote backend is downloading/installing.
+  await opening.locator('[data-project-tab="project-1"] [role="tab"]').click();
+  await expect.poll(() => ipcCalls(page, "window_group_select")).toEqual([{ label: "project-1" }]);
 
   const bar = opening.getByRole("progressbar");
   await expect(bar).toHaveAttribute("aria-valuenow", "68");

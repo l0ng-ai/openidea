@@ -158,12 +158,29 @@ async function openProjectWindow(path: string, newWindow: boolean, files: readon
   return call(commands.windowOpenProject(path, newWindow, [...files], inTab));
 }
 
+/** The phone has one window: a project opens in it, as a recent project does there. */
+async function openOnPhone(path: string, files: readonly string[]): Promise<void> {
+  if (useProject.getState().project?.root === path) return openInEditor(files);
+  if (!(await confirmLeaveProject(false))) return;
+  const { openPhoneProject } = await import("@/phone/project");
+  try {
+    const next = await openPhoneProject(path);
+    useProject.setState({ project: next, settings: next.settings, lightEdit: false });
+  } catch (e) {
+    maybeEditorService()?.cancelClose?.();
+    openFailed(path, e);
+    return;
+  }
+  await openInEditor(files);
+}
+
 /**
  * Opens `path`, focusing the window that already has it. `newWindow`: always a
  * new window; otherwise this window unless it already has a project or LightEdit
  * session. `files` then open in the project's editor.
  */
 export async function openProjectInWindow(path: string, newWindow: boolean, files: readonly string[] = []) {
+  if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(path, files);
   if (desktopOnly()) return;
   const s = useProject.getState();
   const inNew = newWindow || s.project !== null || s.lightEdit;
@@ -192,6 +209,7 @@ export async function openProjectWithPolicy(
   files: readonly string[] = [],
   override?: ProjectWindowOverride | null,
 ): Promise<void> {
+  if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(path, files);
   if (desktopOnly()) return;
   const { project: current, lightEdit } = useProject.getState();
   if (!current && !lightEdit) return openProjectInWindow(path, override === "new", files);
@@ -370,17 +388,18 @@ async function consumePendingLaunch(): Promise<void> {
 }
 
 /**
- * `openidea diff a.txt b.txt`: the two files side by side in the diff viewer (both editable).
+ * `openidea diff a.txt b.txt [base.txt]`: the two files side by side in the diff viewer (both
+ * editable); with a base, the three panes left | base | right.
  * Without a project or LightEdit session the right file opens one first, like a launched file does.
  */
-async function openCliDiff(diff: { left: string; right: string }): Promise<void> {
+async function openCliDiff(diff: { left: string; right: string; base?: string | null }): Promise<void> {
   const s = useProject.getState();
   if (!s.project && !s.lightEdit) await openLightEdit(diff.right).catch(() => {});
   const [{ openVcsDiff }, { compareFilesData }] = await Promise.all([
     import("@/features/vcs/diffInput"),
     import("@/features/vcs/compareData"),
   ]);
-  await openVcsDiff({ ...compareFilesData(diff.left, diff.right), swappable: true });
+  await openVcsDiff({ ...compareFilesData(diff.left, diff.right, diff.base ?? undefined), swappable: !diff.base });
 }
 
 /** Closes the project tabs on `side` of the `arg` tab (default: the current one), keeping that tab. */
@@ -513,6 +532,7 @@ export function windowActions(): Action[] {
       title: "Move Tab to New Window",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         const label = typeof arg === "string" ? arg : useWindowGroup.getState().tabs.find((tab) => tab.current)?.label;
         if (label) await call(commands.windowGroupDetach(label));
@@ -523,6 +543,7 @@ export function windowActions(): Action[] {
       title: "Change Project Color…",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: ({ arg }) => {
         const tabs = useWindowGroup.getState().tabs;
         const label = typeof arg === "string" ? arg : tabs.find((tab) => tab.current)?.label;
@@ -544,6 +565,7 @@ export function windowActions(): Action[] {
       title: "Select Project Tab",
       hidden: true,
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         if (typeof arg === "string") await call(commands.windowGroupSelect(arg));
       },
@@ -553,6 +575,7 @@ export function windowActions(): Action[] {
       title: "Close Project Tab",
       hidden: true,
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         if (typeof arg === "string") await call(commands.windowGroupClose(arg));
       },
@@ -562,6 +585,7 @@ export function windowActions(): Action[] {
       title: "Close Other Project Tabs",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: closeProjectTabs("others"),
     },
     {
@@ -569,6 +593,7 @@ export function windowActions(): Action[] {
       title: "Close Project Tabs to the Left",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: closeProjectTabs("left"),
     },
     {
@@ -576,6 +601,7 @@ export function windowActions(): Action[] {
       title: "Close Project Tabs to the Right",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: closeProjectTabs("right"),
     },
     {
@@ -583,6 +609,7 @@ export function windowActions(): Action[] {
       title: "Reorder Project Tabs",
       hidden: true,
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         if (Array.isArray(arg) && arg.every((v) => typeof v === "string")) await call(commands.windowGroupReorder(arg));
       },
@@ -592,6 +619,7 @@ export function windowActions(): Action[] {
       title: "Next Project Tab",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: () => cycleWindowTab(true),
     },
     {
@@ -599,6 +627,7 @@ export function windowActions(): Action[] {
       title: "Previous Project Tab",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: () => cycleWindowTab(false),
     },
     {
@@ -686,6 +715,7 @@ export function windowActions(): Action[] {
         if (typeof c.arg === "string") return openProjectWithPolicy(c.arg);
         const arg = c.arg as { path?: unknown; newWindow?: unknown } | null;
         if (!arg || typeof arg.path !== "string" || typeof arg.newWindow !== "boolean") return;
+        if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(arg.path, []);
         try {
           const outcome = await openProjectWindow(arg.path, arg.newWindow);
           if (outcome.kind === "current") await openHere(arg.path);

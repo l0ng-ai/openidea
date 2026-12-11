@@ -9,8 +9,8 @@
 //!   simulated with a linker that stubs every plugin import the component has
 //!   at the newer version, so no copy of the WIT is needed.
 //!
-//! Components: the checked-in `dist/plugin.wasm` of the `hello` fixture, the
-//! official plugins (`plugins/build.sh` rebuilds them).
+//! Components: the checked-in `dist/plugin.wasm` of the fixtures
+//! (`plugins/build.sh` rebuilds them).
 
 use ide_plugin::{API_VERSION, PluginEngine, check_api, component_api, host_api};
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Official components plus fixtures for the base and optional indexing exports.
+/// Fixture components for the base and optional exports.
 fn components() -> Vec<PathBuf> {
     let mut out = vec![
         repo().join("crates/ide-plugin/tests/fixtures/hello/dist/plugin.wasm"),
@@ -43,12 +43,13 @@ fn components() -> Vec<PathBuf> {
         repo().join("crates/ide-plugin/tests/fixtures/search/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/run-anything/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/watch-paths/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/web-tabs/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/message/dist/plugin.wasm"),
     ];
-    let official = repo().join("plugins/official");
-    let mut dirs: Vec<_> = std::fs::read_dir(&official).unwrap().map(|e| e.unwrap().path()).collect();
-    dirs.sort();
-    out.extend(dirs.into_iter().map(|d| d.join("dist/plugin.wasm")).filter(|p| p.is_file()));
-    assert!(out.len() >= 9, "expected hello and the official plugins, found {out:?}");
+    // Full plugins built with the SDK, not just one feature each.
+    for name in ["ai-completion", "checkstyle", "csv-editor", "key-promoter", "solidity"] {
+        out.push(repo().join("crates/ide-plugin/tests/fixtures").join(name).join("dist/plugin.wasm"));
+    }
     out
 }
 
@@ -116,7 +117,7 @@ fn the_sdk_mock_grants_every_capability_without_a_value() {
 
 #[test]
 fn the_version_check_runs_compatible_components_and_explains_the_rest() {
-    let host = v("1.21.0");
+    let host = v("1.23.0");
     for ok in [
         "1.0.0",
         "1.3.0",
@@ -138,15 +139,17 @@ fn the_version_check_runs_compatible_components_and_explains_the_rest() {
         "1.19.0",
         "1.20.0",
         "1.21.0",
+        "1.22.0",
+        "1.23.0",
         "1.0.0-rc.1",
     ] {
         assert_eq!(check_api(&v(ok), &host), Ok(()), "{ok}");
     }
-    let newer = check_api(&v("1.22.0"), &host).unwrap_err();
-    assert!(newer.contains("1.22") && newer.contains("update OpenIDEA"), "{newer}");
+    let newer = check_api(&v("1.24.0"), &host).unwrap_err();
+    assert!(newer.contains("1.24") && newer.contains("update OpenIDEA"), "{newer}");
     assert!(check_api(&v("2.0.0"), &host).unwrap_err().contains("update OpenIDEA"));
     let older = check_api(&v("0.2.0"), &host).unwrap_err();
-    assert!(older.contains("rebuild it with the 1.21 SDK"), "{older}");
+    assert!(older.contains("rebuild it with the 1.23 SDK"), "{older}");
     // 0.x: every minor is its own API.
     assert_eq!(check_api(&v("0.2.0"), &v("0.2.5")), Ok(()));
     assert!(check_api(&v("0.1.0"), &v("0.2.0")).is_err());
@@ -185,7 +188,7 @@ fn the_hover_actions_component_exports_the_optional_hover_actions_world() {
         "{exports:?}"
     );
     // A plugin that does not export the optional world stays valid.
-    let old = engine.compile(&repo().join("plugins/official/test-runner/dist/plugin.wasm")).unwrap();
+    let old = engine.compile(&repo().join("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm")).unwrap();
     let old_exports: Vec<String> =
         old.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect();
     assert!(!old_exports.iter().any(|name| name.starts_with("openidea:plugin/hover-actions")));
@@ -204,7 +207,7 @@ fn the_completion_list_component_exports_the_optional_completion_list_world() {
     // Next to `providers`, which still serves the other kinds and older hosts.
     assert!(exports.iter().any(|name| name.starts_with("openidea:plugin/providers@")), "{exports:?}");
     // A plugin that does not export the optional world stays valid.
-    let old = exports_of("plugins/official/test-runner/dist/plugin.wasm");
+    let old = exports_of("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm");
     assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/completion-list-provider")));
 }
 

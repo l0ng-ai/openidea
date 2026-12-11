@@ -46,6 +46,10 @@ fn frame(line: u32) -> StackFrame {
         column: 8,
         presentation_hint: None,
         instruction_pointer_reference: None,
+        source_url: None,
+        missing_source: None,
+        decompiled: false,
+        module: None,
     }
 }
 

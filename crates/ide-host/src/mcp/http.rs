@@ -151,26 +151,42 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                 root: Some(call.root()),
                 env: env.as_deref(),
             };
+            // An include is read and sent as the request body: keep it inside the project.
+            let includes = ide_http::body_files(&text, index);
+            let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            if let Some(inc) = ide_http::outside_project(&includes, &base, call.root()) {
+                return Err(IdeError::invalid(format!("body file `{inc}` is outside the project")));
+            }
             // Prepare before confirm so the dialog shows the real destination (after env substitution).
-            let prepared = ide_http::prepare(&input)?;
-            let subject = prepared.name.clone().unwrap_or_else(|| format!("{} {}", prepared.method, prepared.url));
-            let headers: Vec<_> = prepared.headers.iter().map(|(k, _)| k.as_str()).collect();
-            let mut detail = format!("{} {}\nFile: {rel}\nIndex: {index}", prepared.method, prepared.url);
+            let globals = call.project().http_globals.lock().clone();
+            let prepared = ide_http::prepare_run(&input, &globals)?;
+            let subject = prepared
+                .request
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("{} {}", prepared.request.method, prepared.request.url));
+            let headers: Vec<_> = prepared.request.headers.iter().map(|(k, _)| k.as_str()).collect();
+            let mut detail =
+                format!("{} {}\nFile: {rel}\nIndex: {index}", prepared.request.method, prepared.request.url);
             if let Some(env) = &env {
                 detail.push_str(&format!("\nEnvironment: {env}"));
             }
             if !headers.is_empty() {
                 detail.push_str(&format!("\nHeaders: {}", headers.join(", ")));
             }
-            if prepared.body.is_some() {
+            if prepared.request.body.is_some() {
                 detail.push_str("\nBody: present");
+            }
+            if !includes.is_empty() {
+                detail.push_str(&format!("\nBody files: {}", includes.join(", ")));
             }
             call.confirm(&subject, Some(detail)).await?;
 
             // Exactly the request the user approved: preparing it again would read the
             // environment files again, which may name another destination by now.
-            let redact_url = prepared.url.clone();
-            let exchange = ide_http::send(prepared, Some(&path), &call.cancel).await?;
+            let redact_url = prepared.request.url.clone();
+            let (exchange, delta) = ide_http::execute_prepared(prepared, Some(&path), &globals, &call.cancel).await?;
+            delta.apply(&mut call.project().http_globals.lock());
             let history = call.project().http_history.clone();
             let saved = exchange.clone();
             let _ = call.host().blocking(move || history.add(&saved)).await;
@@ -232,6 +248,26 @@ mod tests {
         assert!(is_http_file(Path::new("a.http")));
         assert!(is_http_file(Path::new("a.REST")));
         assert!(!is_http_file(Path::new("a.txt")));
+    }
+
+    #[test]
+    fn body_includes_must_stay_in_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let outside = tmp.path().join("secret.txt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("body.json"), "{}").unwrap();
+        std::fs::write(&outside, "key").unwrap();
+        let inc = |s: &str| vec![s.to_owned()];
+        assert_eq!(ide_http::outside_project(&inc("body.json"), &root, &root), None);
+        assert!(ide_http::outside_project(&inc("../secret.txt"), &root, &root).is_some());
+        assert!(ide_http::outside_project(&inc(outside.to_str().unwrap()), &root, &root).is_some());
+        assert!(ide_http::outside_project(&inc("{{file}}"), &root, &root).is_some());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("link.json")).unwrap();
+            assert!(ide_http::outside_project(&inc("link.json"), &root, &root).is_some());
+        }
     }
 
     #[test]

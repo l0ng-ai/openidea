@@ -157,7 +157,7 @@ and the others are skipped.
 
 To try the fixture, build it with `plugins/build.sh crates/ide-plugin/tests/fixtures/indexer`
 and load the folder as a development plugin in a trusted project with `.idx` files; its
-README lists the steps. `cargo test -p ide-host --test plugin_indexing` runs the real
+README lists the steps. `cargo test -p ide-host --test integration plugin_indexing::` runs the real
 component contract checks.
 
 ## Project HTTP endpoints (API 1.3)

@@ -101,6 +101,7 @@ const SAMPLE_CATALOG: AgentPluginCatalog = {
           commandCount: 0,
           hookFiles: ["hooks/hooks.json"],
           stdioCommands: ["azure: npx -y @azure/mcp server start"],
+          lspCommands: ["go: gopls serve"],
           capabilityHash: "abc123",
           requiresConsent: true,
         },
@@ -297,6 +298,8 @@ describe("AgentPluginsPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Review & Enable…" }));
     const dialog = await screen.findByRole("dialog", { name: /Approve Plugin Capabilities/ });
     expect(within(dialog).getByText("azure: npx -y @azure/mcp server start")).toBeInTheDocument();
+    expect(within(dialog).getByText("Language Server Process")).toBeInTheDocument();
+    expect(within(dialog).getByText("go: gopls serve")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Trust & Enable Plugin" }));
 
     await waitFor(() =>
@@ -347,7 +350,9 @@ describe("AgentPluginsPage", () => {
 
     const install = within(installDlg).getByRole("button", { name: "Trust & Install Plugin" });
     expect(install).toBeDisabled();
-    fireEvent.click(within(installDlg).getByLabelText("Approve bundled MCP server and lifecycle hook execution"));
+    fireEvent.click(
+      within(installDlg).getByLabelText("Approve bundled MCP server, language server and lifecycle hook execution"),
+    );
     fireEvent.click(within(installDlg).getByLabelText("Confirm static security scan warnings"));
     expect(install).toBeDisabled();
     fireEvent.click(within(installDlg).getByLabelText("Replace the existing plugin directory"));

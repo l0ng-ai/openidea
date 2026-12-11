@@ -21,11 +21,14 @@ test("plugin markers render names and package SVG variants and keep the indexed 
     files.set("/dev/acme-api/target-a.txt", "first target\n");
     files.set("/dev/acme-api/target-b.txt", "second target\n");
     const range = { start: { line: 0, col: 0 }, end: { line: 0, col: 5 } };
-    window.__ipc.handlers.plugin_line_markers = () => [
-      { pluginId: "hello", line: 0, icon: "run", tooltip: "Run marker", target: null },
-      { pluginId: "hello", line: 1, icon: "database", tooltip: "Database marker", target: null },
-      { pluginId: "hello", line: 2, icon: "icons/resource.svg", tooltip: "Package marker", target: null },
-    ];
+    window.__ipc.handlers.plugin_line_markers = () => ({
+      markers: [
+        { pluginId: "hello", line: 0, icon: "run", tooltip: "Run marker", target: null },
+        { pluginId: "hello", line: 1, icon: "database", tooltip: "Database marker", target: null },
+        { pluginId: "hello", line: 2, icon: "icons/resource.svg", tooltip: "Package marker", target: null },
+      ],
+      late: [],
+    });
     window.__ipc.handlers.plugin_navigation_markers = () => [
       {
         path: source,

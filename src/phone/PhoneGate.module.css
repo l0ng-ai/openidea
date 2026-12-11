@@ -1,0 +1,227 @@
+.gate {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  color: var(--fg);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  font-size: var(--fs-ui);
+}
+.gate[hidden] {
+  display: none;
+}
+.center {
+  margin: auto;
+  width: min(100%, 360px);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  text-align: center;
+}
+.center > button,
+.code {
+  width: 100%;
+}
+.title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+.hint {
+  margin: 0;
+  color: var(--fg-muted);
+  line-height: 1.5;
+}
+.detail {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  word-break: break-word;
+}
+.error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-small);
+  word-break: break-word;
+}
+.gate:has(.page) {
+  background: var(--bg-frame);
+}
+.page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 24px var(--space-4) var(--space-4);
+}
+.barText,
+.projectText {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.barTitle {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.15;
+}
+.barSub,
+.footnote,
+.projectPath,
+.branch {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.page > .hint,
+.page > .error {
+  padding: var(--space-4);
+}
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--space-4) var(--space-4);
+}
+.list,
+.hostList {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  border-radius: var(--island-radius);
+  overflow: hidden;
+  background: var(--bg-island);
+}
+.list > li + li,
+.hostRow + .hostRow {
+  border-top: 1px solid var(--border);
+}
+.project,
+.hostRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+}
+.project {
+  width: 100%;
+  min-height: 62px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.project > svg,
+.hostRow > svg {
+  flex: none;
+}
+.project:active:not(:disabled) {
+  background: var(--bg-hover);
+}
+.project:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.project:disabled {
+  opacity: 0.5;
+}
+.nameLine,
+.branch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.projectName,
+.hostName {
+  font-size: var(--fs-input-large);
+  font-weight: 600;
+}
+.projectName,
+.projectPath,
+.hostName,
+.branch > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.branch {
+  gap: var(--space-1);
+  max-width: 42%;
+}
+.branch svg {
+  flex: none;
+}
+.section {
+  margin-top: 28px;
+}
+.sectionTitle {
+  margin: 0 0 var(--space-2) var(--space-1);
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.hostRow {
+  min-height: 48px;
+}
+.hostList + .pairAnother {
+  margin-top: var(--space-2);
+}
+.hostName {
+  flex: 1;
+  min-width: 0;
+}
+.footnote {
+  margin: var(--space-2) var(--space-1) 0;
+  line-height: 1.4;
+}
+.hosts {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.hosts > button {
+  width: 100%;
+}
+/* Scanning: the camera runs behind the webview, so everything but the viewfinder, its hint
+   and Cancel goes transparent. */
+:global(html[data-phone-scanning]),
+:global(html[data-phone-scanning]) body,
+:global(html[data-phone-scanning]) .gate {
+  background: transparent;
+}
+.scanner {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+.viewfinder {
+  width: min(70vw, 280px);
+  aspect-ratio: 1;
+  border: 3px solid var(--fg-on-accent);
+  border-radius: var(--radius-dialog);
+}
+.scannerHint {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-popup);
+  background: var(--bg-popup);
+  color: var(--fg);
+  text-align: center;
+}

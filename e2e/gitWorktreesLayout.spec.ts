@@ -40,6 +40,8 @@ test("Worktrees places actions beside the tree and shows the folder, branch, and
   await expect(tree.getByText("feature/review", { exact: true })).toBeVisible();
   const barBox = (await toolbar.boundingBox())!;
   const treeBox = (await tree.boundingBox())!;
+  expect(barBox.x).toBe((await panel.boundingBox())!.x);
+  expect(barBox.width).toBe(32);
   expect(barBox.x + barBox.width).toBeLessThanOrEqual(treeBox.x);
   const row = tree.getByRole("treeitem", { name: /review-worktree.*feature\/review/ });
   const name = row.getByText("review-worktree", { exact: true });

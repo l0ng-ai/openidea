@@ -15,8 +15,8 @@ import {
   type DbTablePage,
   type RequestId,
 } from "@/platform/ipc";
-import { Button, EmptyState, Icon, IconButton, Select, Spinner, Toolbar, showContextMenu } from "@/ui";
-import { notifications, type EditorInput } from "@/workbench/contributions";
+import { Button, EmptyState, Icon, IconButton, Select, Spinner, Toolbar, showContextMenu, type MenuItem } from "@/ui";
+import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { SqlFilterInput } from "./SqlFilterInput";
 import { ColumnsPopup } from "./ColumnsPopup";
 import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
@@ -33,8 +33,9 @@ import {
   type Cell,
   type PendingEdits,
 } from "./model";
-import { openDialog, openDdl, prefetchDdl, sourceById, withConnection } from "./store";
-import type { TableRef } from "./tableInput";
+import { loadCompletion, openDialog, openDdl, prefetchDdl, sourceById, useDatabase, withConnection } from "./store";
+import { tableInput, type TableRef } from "./tableInput";
+import { relatedRows, type RelatedRows } from "./relatedRows";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx } from "@/platform/i18n";
@@ -63,6 +64,26 @@ function rememberViewState(key: string, state: TableViewState) {
   viewStates.delete(key);
   viewStates.set(key, state);
   if (viewStates.size > MAX_VIEW_STATES) viewStates.delete(viewStates.keys().next().value!);
+}
+
+/** Filters of the table tabs that are open: a WHERE to show instead of theirs. */
+const filterRequests = new Map<string, (where: string) => void>();
+
+/** Opens a table's tab showing the rows `where` matches (Go to Related Rows). */
+export function openTableRows(id: string, schema: string, table: string, catalog: string | undefined, where: string) {
+  const input = tableInput(id, schema, table, catalog);
+  const apply = filterRequests.get(input.key);
+  if (apply) apply(where);
+  else
+    rememberViewState(input.key, {
+      offset: 0,
+      limit: viewStates.get(input.key)?.limit ?? 500,
+      sort: [],
+      filterText: where,
+      filter: where,
+      horizontalScrollLeft: 0,
+    });
+  void editorService().openInput(input, { focus: true });
 }
 
 /** Test hook: forget the remembered table view states. */
@@ -177,6 +198,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         return {
           name: c.name,
           type: d?.dataType ?? c.typeName,
+          comment: d?.comment,
           primaryKey: pk.includes(c.name),
           foreignKey: fkColumns.has(c.name),
           nullable: d?.nullable,
@@ -270,6 +292,57 @@ export function TableEditor({ input }: { input: EditorInput }) {
       setSort(to.sort);
       setFilter(to.filter);
     });
+  };
+  const showRowsRef = useRef(showRows);
+  showRowsRef.current = showRows;
+  useEffect(() => {
+    filterRequests.set(input.key, (where) => {
+      setFilterText(where);
+      showRowsRef.current({ offset: 0, filter: where });
+    });
+    return () => void filterRequests.delete(input.key);
+  }, [input.key]);
+  // Referencing rows come from the source's schema model (cached per source).
+  const hasPage = !!page;
+  useEffect(() => {
+    if (hasPage && ref.catalog === undefined) void loadCompletion(ref.id);
+  }, [hasPage, ref.id, ref.catalog]);
+  const relatedMenu = (rows: number[]): MenuItem[] => {
+    const row = rows.length === 1 ? rows[0]! : -1;
+    if (!page || row < 0 || row >= loaded) return [];
+    const model = ref.catalog === undefined ? useDatabase.getState().completion[ref.id] : undefined;
+    const incoming = (model?.foreignKeys ?? []).filter((k) => k.refSchema === ref.schema && k.refTable === ref.table);
+    const keys = [...page.details.foreignKeys, ...incoming.filter((k) => !page.details.foreignKeys.includes(k))];
+    const found = relatedRows(
+      ref.schema,
+      ref.table,
+      keys,
+      (c) => (names.includes(c) ? value(row, names.indexOf(c)) : undefined),
+      (c) => gridColumns.find((g) => g.name === c)?.type ?? "",
+      source?.driver,
+    );
+    if (!found.length) return [];
+    const entry = (r: RelatedRows): MenuItem => ({
+      label: `${r.table} (${r.columns.join(", ")})`,
+      verbatim: true,
+      disabled: r.where === null,
+      run: () => openTableRows(ref.id, r.schema, r.table, ref.catalog, r.where!),
+    });
+    const referenced = found.filter((r) => r.direction === "referenced");
+    const referencing = found.filter((r) => r.direction === "referencing");
+    return [
+      {
+        label: "Go to Related Rows",
+        submenu: [
+          ...(referenced.length
+            ? [{ kind: "header", label: "Referenced Rows" } as const, ...referenced.map(entry)]
+            : []),
+          ...(referencing.length
+            ? [{ kind: "header", label: "Referencing Rows" } as const, ...referencing.map(entry)]
+            : []),
+        ],
+      },
+    ];
   };
   const reloadPage = () => discardingEdits(edits, reload);
   const previousPage = () => showRows({ offset: Math.max(0, offset - limit) });
@@ -555,15 +628,16 @@ export function TableEditor({ input }: { input: EditorInput }) {
                 />
               </Toolbar>
             }
-            rowMenu={(rows) =>
-              editable
-                ? [
+            rowMenu={(rows) => [
+              ...relatedMenu(rows),
+              ...(editable
+                ? ([
                     { kind: "action", action: "db.deleteRows", icon: "trash", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.restoreRows", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.revertSelected", icon: "revert", arg: { rows, editor: handle } },
-                  ]
-                : []
-            }
+                  ] as MenuItem[])
+                : []),
+            ]}
           />
         </div>
       )}

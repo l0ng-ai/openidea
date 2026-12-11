@@ -1,4 +1,4 @@
-import { expect, openFromTree, test } from "./fixtures";
+import { expect, fieldText, openFromTree, test } from "./fixtures";
 
 test("VCS Operations keeps its centered title visible in a short window", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 640, height: 320 });
@@ -45,7 +45,7 @@ test("VCS Operations keeps its centered title visible in a short window", async 
   await expect(commitWindow).toBeVisible();
   const message = commitWindow.getByRole("textbox", { name: "Commit message" });
   await expect(message).toBeFocused();
-  expect(await message.evaluate((el) => (el instanceof HTMLTextAreaElement ? el.value : el.textContent))).toBe("");
+  expect(await fieldText(message)).toBe("");
 });
 
 test("VCS Operations offers repository setup and Local History outside Git", async ({ workbench: page }) => {

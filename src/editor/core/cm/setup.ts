@@ -3,6 +3,7 @@
  * parts that change at runtime (language, settings, contributions).
  */
 import { Compartment, EditorState, Facet, Prec, type StateEffect, type Extension, type Range } from "@codemirror/state";
+import { touchReadMode } from "./touchReadMode";
 import {
   Decoration,
   EditorView,
@@ -26,10 +27,11 @@ import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import type { EditorConfigProps } from "@/bindings";
 import type { EditorSettings } from "@/platform/ipc";
 import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/editorSettings";
+import { usePlatform } from "@/platform/platformInfo";
 import { editorContributions, HEAVY_LIMIT, type EditorDocContext } from "@/editor/api";
 import { distractionFreeWidth, isDistractionFree } from "@/workbench/distractionFree";
 import { openideaHighlightStyle } from "./highlight";
-import { openideaTheme } from "./theme";
+import { openideaTheme, textCursorFor } from "./theme";
 import { caretRowHighlight } from "./caretRow";
 import { selectionMatches } from "./selectionMatches";
 import { changeLane, overviewLane } from "./lanes";
@@ -52,6 +54,7 @@ import {
   localAppearanceField,
   methodLinesField,
   prefsExtension,
+  codeSoftWraps,
   softWrapActive,
   type LocalAppearanceOverride,
 } from "./prefs";
@@ -69,7 +72,7 @@ import { imeSyllableSpaces } from "./imeCommit";
 import { stickySelectionField } from "./stickySelection";
 import { horizontalScrollHold } from "./horizontalScrollHold";
 import { shownLineNumbers } from "./lineNumberOptions";
-import { relativeLineNumbers } from "./relativeLineNumbers";
+import { lineNumberMarkersOnly, relativeLineNumbers } from "./relativeLineNumbers";
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
 import { primarySelectionYield } from "./primarySelection";
 import { zeroWidthJoiners } from "./joiners";
@@ -214,7 +217,8 @@ export function wrapExtension(
   path: string,
   override?: boolean | null,
 ): Extension {
-  return (override ?? softWrapActive(settings?.softWrap, prefsOf(settings), path)) ? EditorView.lineWrapping : [];
+  const prefs = prefsOf(settings);
+  return codeSoftWraps(override ?? softWrapActive(settings?.softWrap, prefs, path), prefs.general.softWrapIndent);
 }
 
 export function stickyExtension(settings: EditorSettings | undefined, language: string): Extension {
@@ -237,6 +241,9 @@ function renderMatch(match: MatchResult, state: EditorState): readonly Range<Dec
   return out;
 }
 
+/** Matching-bracket highlight alone, for panes that lack the editor's scope preview (VCS viewers). */
+export const braceMatching: Extension = bracketMatching({ renderMatch });
+
 export function heavyExtension(
   docLength: number,
   settings?: EditorSettings,
@@ -246,7 +253,7 @@ export function heavyExtension(
   const prefs = prefsOf(settings);
   const appearance = effectiveAppearance(prefs, settings?.showWhitespace, appearanceOverride);
   return [
-    prefs.codeEditing.highlightBraces ? [bracketMatching({ renderMatch }), scopeContext] : [],
+    prefs.codeEditing.highlightBraces ? [braceMatching, scopeContext] : [],
     appearance.indentGuides
       ? prefs.appearance.rainbowIndentGuides
         ? prefs.appearance.rainbowIndentGuidesFill
@@ -263,7 +270,8 @@ export function heavyExtension(
 
 export function lineNumbersExtension(settings: EditorSettings | undefined, override?: boolean | null): Extension {
   const a = shownLineNumbers(prefsOf(settings).appearance);
-  if (!(override ?? a.lineNumbers) || isDistractionFree()) return [];
+  if (isDistractionFree()) return [];
+  if (!(override ?? a.lineNumbers)) return lineNumberMarkersOnly();
   return a.lineNumberMode === "relative" || a.lineNumberMode === "hybrid"
     ? relativeLineNumbers(a.lineNumberMode === "hybrid")
     : lineNumbers();
@@ -286,8 +294,8 @@ export function distractionFreeExtension(
 }
 
 export function foldingFor(settings: EditorSettings | undefined): Extension {
-  const { showOutline, outlineVisibility } = prefsOf(settings).folding;
-  return foldingExtension(showOutline, outlineVisibility);
+  const { showOutline, outlineVisibility, showBottomArrows } = prefsOf(settings).folding;
+  return foldingExtension(showOutline, outlineVisibility, showBottomArrows);
 }
 
 export function caretFor(settings: EditorSettings | undefined): Extension {
@@ -299,15 +307,12 @@ export function prefsFor(o: {
   path: string;
   info: LanguageInfo | undefined;
   readOnly: boolean;
-  wrapOverride?: boolean | null;
   renderedDocsOverride?: boolean | null;
   appearanceOverride?: LocalAppearanceOverride | null;
 }): Extension {
   return prefsExtension({
     prefs: prefsOf(o.settings),
     path: o.path,
-    softWrap: o.settings?.softWrap,
-    wrapOverride: o.wrapOverride,
     renderedDocsOverride: o.renderedDocsOverride,
     appearanceOverride: o.appearanceOverride,
     showWhitespace: o.settings?.showWhitespace,
@@ -326,7 +331,6 @@ export interface AppearanceOptions {
   readOnly: boolean;
   docLength: number;
   appearanceOverride?: LocalAppearanceOverride | null;
-  wrapOverride?: boolean | null;
   renderedDocsOverride?: boolean | null;
 }
 
@@ -342,7 +346,6 @@ export function appearanceEffects(o: AppearanceOptions): StateEffect<unknown>[] 
         info: o.info,
         readOnly: o.readOnly,
         appearanceOverride: o.appearanceOverride,
-        wrapOverride: o.wrapOverride,
         renderedDocsOverride: o.renderedDocsOverride,
       }),
     ),
@@ -416,6 +419,8 @@ export function baseExtensions(o: SetupOptions): Extension {
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
     openideaTheme,
+    // Windows: WebView2 loses the system (inverted) I-beam after a scroll; the editor draws its own.
+    textCursorFor(usePlatform.getState().os),
     compartments.lineNumbers.of(lineNumbersExtension(o.settings)),
     // New UI order: numbers | contributed icon gutters | VCS bar | fold chevrons.
     Prec.lowest(changeLane),
@@ -463,9 +468,10 @@ export function baseExtensions(o: SetupOptions): Extension {
     tabKeymap,
     keymap.of([...closeBracketsKeymap, ...editorBaseKeymap, indentWithTab]),
     compartments.language.of(o.language ?? []),
-    compartments.comments.of(commentTokens(o.info, o.ctx.language)),
+    compartments.comments.of(commentTokens(o.info, o.ctx.language, o.ctx.path)),
     compartments.indent.of(indentExtension(o.indent ?? effectiveIndent(o.settings, o.info), o.formatIndent)),
     compartments.readOnly.of(readOnlyExtension(o.ctx.readOnly)),
+    touchReadMode,
     compartments.wrap.of(wrapExtension(o.settings, o.ctx.path, o.wrapOverride)),
     compartments.sticky.of(stickyExtension(o.settings, o.ctx.language)),
     compartments.heavy.of(heavyExtension(o.docLength, o.settings)),
@@ -475,7 +481,6 @@ export function baseExtensions(o: SetupOptions): Extension {
         path: o.ctx.path,
         info: o.info,
         readOnly: o.ctx.readOnly,
-        wrapOverride: o.wrapOverride,
         renderedDocsOverride: o.renderedDocsOverride,
       }),
     ),

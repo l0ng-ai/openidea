@@ -119,8 +119,12 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg-island);
+  background-color: var(--bg-island);
   border-radius: var(--island-radius);
+}
+.anchor {
+  composes: surface from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-island);
 }
 
 /*
@@ -260,7 +264,7 @@
      The first button sits one pitch below the toolbar buttons, which keep --titlebar-pad-top above the bar's centre line. */
   --stripe-gap: calc(var(--h-titlebar) - var(--stripe-icon-button));
   gap: var(--stripe-gap);
-  padding: calc((var(--stripe-gap) + var(--titlebar-pad-top)) / 2) 0 calc(var(--stripe-gap) / 2);
+  padding: calc((var(--stripe-gap) + var(--titlebar-pad-top)) / 2) 0;
   /* Transparent: stripes sit on the window frame so the project-colour wash flows from the title bar. */
   background: transparent;
   /* Short windows: scroll the buttons instead of clipping the last ones. */
@@ -320,10 +324,9 @@
 /* Between a stripe group's primary and split windows. */
 .stripeSeparator {
   flex: none;
-  width: 16px;
+  width: calc(var(--stripe-icon-button) - 6px);
   height: 1px;
-  margin: 2px 0;
-  background: var(--border);
+  background: var(--border-strong);
 }
 .stripeButton {
   position: relative;
@@ -536,6 +539,10 @@
 .headerActions:has([aria-expanded="true"]) {
   opacity: 1;
 }
+/* No hover on a touch screen: the header actions stay visible. */
+:global(:root[data-touch]) .headerActions {
+  opacity: 1;
+}
 .body {
   flex: 1;
   display: flex;
@@ -586,11 +593,22 @@
 
 /* Settings › Appearance › "Different tool window background". */
 :global(:root[data-tool-window-bg="different"]) .anchor {
-  background: var(--bg-elev);
+  --background-image-surface: var(--bg-elev);
+  background-color: var(--background-image-surface);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .stripeButton {
     transition: none;
   }
+}
+
+.surface {
+  display: contents;
+}
+.detached {
+  display: flex;
+  height: 100vh;
+  min-width: 0;
+  background: var(--bg-island);
 }

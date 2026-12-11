@@ -2,8 +2,12 @@
  * Commit inclusion for a local-changes diff. The gutter controls whole blocks;
  * the pane's selection can include or exclude individual changed lines.
  */
-import { RangeSet, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, Transaction, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
+import { getChunks, type Chunk } from "@codemirror/merge";
+import { chunkLines } from "./diffOptions";
+import { diffDocument, unifiedRevertGutter } from "./diffControls";
+import { iconMarkup } from "@/ui";
 import type { LineHunk } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
@@ -22,12 +26,41 @@ interface Block extends LineHunk {
 }
 
 const setBlocks = StateEffect.define<Block[]>();
+/** The recheck after an edit failed: drop the checkboxes kept from before it. */
+const dropShown = StateEffect.define<null>();
 /** Inclusion changed elsewhere (the commit tree, another diff): redraw. */
 const refresh = StateEffect.define<null>();
 
 const blocksField = StateField.define<Block[]>({
   create: () => [],
   update: (v, tr) => tr.effects.find((e) => e.is(setBlocks))?.value ?? (tr.docChanged ? [] : v),
+});
+
+/**
+ * For a transaction that shows or hides the column: CodeMirror doesn't redraw the caret for a gutter
+ * change, so it is moved to where it is.
+ */
+const redrawCaret = (state: EditorState) => ({
+  selection: state.selection,
+  annotations: Transaction.addToHistory.of(false),
+});
+
+/**
+ * The blocks with a place in the column: the last computed ones, moved with the edits made since.
+ * While an edit is rechecked they hold blank places, so the column keeps its width and the text
+ * doesn't shift under the caret.
+ */
+const shownField = StateField.define<Block[]>({
+  create: () => [],
+  update: (v, tr) => {
+    const set = tr.effects.find((e) => e.is(setBlocks));
+    if (set) return set.value;
+    if (tr.effects.some((e) => e.is(dropShown))) return [];
+    if (!tr.docChanged || !v.length) return v;
+    const { doc } = tr.state;
+    const from = (b: Block) => tr.startState.doc.line(b.line + 1).from;
+    return v.map((b) => ({ ...b, line: doc.lineAt(tr.changes.mapPos(from(b))).number - 1 }));
+  },
 });
 
 /** The effective inclusion of `path` (change list defaults applied). */
@@ -41,6 +74,34 @@ function inclusionOf(path: string) {
   const effective = withListDefaults(status, root ?? "", useChangelists.getState().state, checks);
   const check = checkOf(fs, effective, workflowSettings().vcs.commit.includeChangesByDefault);
   return { key: fs.path, check, excluded: excludedHunks.get(fs.path), lines: excludedHunkLines.get(fs.path) };
+}
+
+export type FileInclusion = {
+  path: string;
+  checked: boolean;
+  partial: boolean;
+  included: number | null;
+  total: number;
+};
+
+export function toggleFileInclusion(path: string) {
+  const cur = inclusionOf(path);
+  if (!cur) return;
+  useCommit.setState((s) => {
+    const excludedHunks = new Map(s.excludedHunks);
+    const excludedHunkLines = new Map(s.excludedHunkLines);
+    excludedHunks.delete(cur.key);
+    excludedHunkLines.delete(cur.key);
+    return {
+      checks: new Map(s.checks).set(cur.key, cur.check === "all" ? "none" : "all"),
+      excludedHunks,
+      excludedHunkLines,
+    };
+  });
+}
+
+export function inclusionIcon(checked: boolean, partial: boolean) {
+  return partial ? "diff-checkbox-indeterminate" : checked ? "diff-checkbox-selected" : "diff-checkbox";
 }
 
 function editInclusion(
@@ -170,15 +231,24 @@ class CheckboxMarker extends GutterMarker {
     readonly all: readonly string[],
     readonly checked: boolean,
     readonly partial: boolean,
+    /** Its block is being rechecked after an edit: hold the place, show no state. */
+    readonly stale: boolean,
   ) {
     super();
   }
   eq(o: CheckboxMarker) {
     return (
-      o.key === this.key && o.checked === this.checked && o.partial === this.partial && o.all.length === this.all.length
+      o.key === this.key &&
+      o.checked === this.checked &&
+      o.partial === this.partial &&
+      o.all === this.all &&
+      o.stale === this.stale
     );
   }
   toDOM() {
+    const label = document.createElement("label");
+    label.className = "cm-include-control";
+    if (this.stale) return label;
     const box = document.createElement("input");
     box.type = "checkbox";
     box.className = "cm-include-hunk";
@@ -188,13 +258,35 @@ class CheckboxMarker extends GutterMarker {
     box.title = tx("Include in commit");
     box.onmousedown = (e) => e.stopPropagation();
     box.onchange = () => toggleBlock(this.path, this.all, this.key);
-    return box;
+    label.innerHTML = iconMarkup(inclusionIcon(this.checked, this.partial), 14) ?? "";
+    label.append(box);
+    return label;
   }
 }
 
+class InclusionSpacer extends GutterMarker {
+  constructor(readonly elementClass: string) {
+    super();
+  }
+}
+
+const emptySpacer = new InclusionSpacer("");
+const checkboxSpacer = new InclusionSpacer("cm-include-spacer");
+const spacer = (state: EditorState) => (state.field(shownField).length ? checkboxSpacer : emptySpacer);
+
 const theme = EditorView.baseTheme({
-  ".cm-include-gutter .cm-gutterElement": { display: "flex", alignItems: "center", padding: "0 2px" },
-  ".cm-include-hunk": { margin: 0, width: "12px", height: "12px", accentColor: "var(--accent)", cursor: "default" },
+  ".cm-include-spacer": { minWidth: "var(--h-control-small)" },
+  ".cm-include-control": {
+    position: "relative",
+    display: "inline-grid",
+    placeItems: "center",
+    verticalAlign: "top",
+    width: "var(--h-control-small)",
+    height: "var(--openidea-editor-line-height, var(--lh-code))",
+    color: "var(--fg-icon)",
+  },
+  ".cm-include-control:has(:focus-visible)": { outline: "1px solid var(--focus-ring)", outlineOffset: "-1px" },
+  ".cm-include-hunk": { position: "absolute", inset: 0, margin: 0, width: "100%", height: "100%", opacity: 0 },
 });
 
 /**
@@ -202,13 +294,61 @@ const theme = EditorView.baseTheme({
  * file diff, `base` being the HEAD text). Blocks follow the backend's hunks, which are
  * what a partial commit applies.
  */
-export function inclusionGutter(path: string, base: string): Extension {
+export function inclusionGutter(
+  path: string,
+  base: string,
+  report: (state: FileInclusion | null) => void,
+  revert?: (chunk: Chunk) => void,
+): Extension {
+  const original = diffDocument(base);
+  let keys: string[] = [];
+  function reportInclusion(view: EditorView) {
+    const cur = inclusionOf(path);
+    const blocks = view.state.field(blocksField);
+    if (!cur || !blocks.length) return report(null);
+    const chunks = getChunks(view.state)?.chunks ?? [];
+    let total = chunks.length;
+    let included: number | null = null;
+    if (cur.check === "none") included = 0;
+    if (cur.check === "hunks") {
+      // Match displayed differences to commit blocks. Ignore policies can hide or split a block.
+      let index = 0;
+      included = 0;
+      for (const chunk of chunks) {
+        const { fromA, toA, fromB, toB } = chunkLines(chunk, original, view.state.doc);
+        while (index + 1 < blocks.length && blocks[index + 1]!.start <= fromB && blocks[index + 1]!.oldStart <= fromA)
+          index++;
+        const block = blocks[index]!;
+        if (cur.excluded?.has(block.key)) continue;
+        const partial = cur.lines?.get(block.key);
+        if (!partial) {
+          included++;
+          continue;
+        }
+        // IDEA counts individual lines when a block has a partial line selection.
+        const lines = toA - fromA + toB - fromB;
+        total += lines - 1;
+        for (let i = fromA; i < toA; i++) if (!partial.old.has(i - block.oldStart)) included++;
+        for (let i = fromB; i < toB; i++) if (!partial.current.has(i - block.start)) included++;
+      }
+    }
+    report({
+      path,
+      checked: cur.check === "all",
+      partial: cur.check === "hunks" || cur.check === "staged",
+      total,
+      included,
+    });
+  }
   const compute = ViewPlugin.fromClass(
     class {
       timer: ReturnType<typeof setTimeout> | null = null;
       seq = 0;
+      editRevision = 0;
       live = true;
       unsubscribe: () => void;
+      unsubscribeLists: () => void;
+      unsubscribeStatus: () => void;
       unsubscribeDefault: () => void;
       constructor(readonly view: EditorView) {
         this.schedule(0);
@@ -221,10 +361,22 @@ export function inclusionGutter(path: string, base: string): Extension {
           )
             redraw();
         });
+        this.unsubscribeLists = useChangelists.subscribe((s, p) => {
+          if (s.state !== p.state) redraw();
+        });
+        this.unsubscribeStatus = useVcs.subscribe((s, p) => {
+          if (s.status !== p.status || s.root !== p.root) redraw();
+        });
         this.unsubscribeDefault = onWorkflowSettingsChange((s) => s.vcs.commit.includeChangesByDefault, redraw);
       }
       update(u: ViewUpdate) {
-        if (u.docChanged) this.schedule(250);
+        if (u.docChanged) {
+          this.editRevision++;
+          this.schedule(250);
+        }
+        if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setBlocks) || e.is(refresh)))) {
+          reportInclusion(this.view);
+        }
       }
       schedule(delay: number) {
         if (this.timer) clearTimeout(this.timer);
@@ -232,32 +384,42 @@ export function inclusionGutter(path: string, base: string): Extension {
       }
       async run() {
         const seq = ++this.seq;
+        const editRevision = this.editRevision;
         const text = this.view.state.doc.toString();
         let hunks: LineHunk[];
         try {
           hunks = await commands.vcsDiffHunks(base, text);
         } catch {
+          if (seq !== this.seq || editRevision !== this.editRevision || !this.live) return;
+          const { state } = this.view;
+          const shown = state.field(shownField);
+          if (shown.length && shown !== state.field(blocksField))
+            this.view.dispatch({ effects: dropShown.of(null), ...redrawCaret(state) });
           return;
         }
         if (seq !== this.seq || !this.live || this.view.state.doc.toString() !== text) return;
-        const keys = hunkKeys(text, hunks);
+        keys = hunkKeys(text, hunks);
         const lines = this.view.state.doc.lines;
         const blocks = hunks.map((h, i) => ({ ...h, line: Math.min(h.start, lines - 1), key: keys[i]! }));
-        this.view.dispatch({ effects: setBlocks.of(blocks) });
+        const { state } = this.view;
+        const columnChanges = state.field(shownField).length > 0 !== blocks.length > 0;
+        this.view.dispatch({ effects: setBlocks.of(blocks), ...(columnChanges ? redrawCaret(state) : {}) });
       }
       destroy() {
         if (this.timer) clearTimeout(this.timer);
         this.unsubscribe();
         this.unsubscribeDefault();
+        this.unsubscribeLists();
+        this.unsubscribeStatus();
         this.live = false;
       }
     },
   );
   const markers = (view: EditorView) => {
-    const blocks = view.state.field(blocksField);
+    const blocks = view.state.field(shownField);
+    const stale = blocks !== view.state.field(blocksField);
     const cur = inclusionOf(path);
     if (!cur || !blocks.length) return RangeSet.empty;
-    const all = blocks.map((b) => b.key);
     const doc = view.state.doc;
     const seen = new Set<number>();
     const ranges = [];
@@ -267,19 +429,26 @@ export function inclusionGutter(path: string, base: string): Extension {
       seen.add(b.line);
       const checked = hunkIncluded(cur.check, cur.excluded, b.key);
       const partial = cur.check === "hunks" && !!cur.lines?.has(b.key);
-      ranges.push(new CheckboxMarker(path, b.key, all, checked, partial).range(doc.line(b.line + 1).from));
+      ranges.push(new CheckboxMarker(path, b.key, keys, checked, partial, stale).range(doc.line(b.line + 1).from));
     }
     return RangeSet.of(ranges, true);
   };
   return [
     blocksField,
+    shownField,
     compute,
     theme,
-    gutter({
-      class: "cm-include-gutter",
-      markers,
-      lineMarkerChange: (u) =>
-        u.docChanged || u.transactions.some((t) => t.effects.some((e) => e.is(setBlocks) || e.is(refresh))),
-    }),
+    revert
+      ? unifiedRevertGutter(revert, {
+          markers,
+          changed: (u) =>
+            u.transactions.some((t) => t.effects.some((e) => e.is(setBlocks) || e.is(refresh) || e.is(dropShown))),
+        })
+      : gutter({
+          class: "cm-include-gutter",
+          markers,
+          initialSpacer: (view) => spacer(view.state),
+          updateSpacer: (_, update) => spacer(update.state),
+        }),
   ];
 }

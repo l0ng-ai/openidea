@@ -6,6 +6,8 @@
  * so DOM nodes (syntax-highlighted code blocks, Mermaid diagrams, links, and
  * active user selections) are never mutated or split.
  */
+import { useCallback } from "react";
+import { usePaneHighlights } from "@/ui/paneHighlights";
 import { MAX_COUNT } from "@/editor/core/cm/find";
 import type { LiveMarkdownFind } from "./live";
 
@@ -103,7 +105,8 @@ function collectRuns(root: Node): TextRun[] {
     if (tag === "PRE" && el.parentElement?.getAttribute("data-mermaid-state") === "ok") return;
     const isBlock = BLOCK_TAGS.has(tag);
     if (isBlock) flush();
-    for (let child = el.firstChild; child; child = child.nextSibling) walk(child);
+    // Mermaid drawings live in shadow roots (`./diagramHost`); their labels are text too.
+    for (let child = (el.shadowRoot ?? el).firstChild; child; child = child.nextSibling) walk(child);
     if (isBlock) flush();
   };
   walk(root);
@@ -291,8 +294,13 @@ export function previewSelectionOf(root: HTMLElement): { text: string; range: Ra
       const trimmed = range.cloneRange();
       trimmed.setEnd(end, range.endOffset - trailing.length);
       if (trimmed.toString() === text) {
-        sel.removeAllRanges();
-        sel.addRange(trimmed);
+        // Move the selection in place instead of clearing it: this runs on every
+        // `selectionchange`, and a drag across a word boundary briefly ends in a space, so
+        // `removeAllRanges()` kept dropping the drag's anchor and the selection the user had
+        // just made disappeared (#8771).
+        const backward = sel.anchorNode === end && sel.anchorOffset === range.endOffset;
+        if (backward) sel.setBaseAndExtent(end, trimmed.endOffset, trimmed.startContainer, trimmed.startOffset);
+        else sel.setBaseAndExtent(trimmed.startContainer, trimmed.startOffset, end, trimmed.endOffset);
         range = trimmed;
       }
     }
@@ -360,12 +368,6 @@ export function revealPreviewRange(range: Range, root: HTMLElement): boolean {
   return true;
 }
 
-interface HighlightSet {
-  priority?: number;
-  clear(): void;
-  add(range: Range): void;
-}
-
 const PRIORITIES: Record<string, number> = {
   [SELECTION_MATCH_HIGHLIGHT]: 0,
   [FIND_HIGHLIGHT]: 1,
@@ -374,40 +376,17 @@ const PRIORITIES: Record<string, number> = {
   [PREVIEW_FIND_CURRENT_HIGHLIGHT]: 4,
 };
 
-const highlightByRoot = new Map<string, Map<HTMLElement, readonly Range[]>>();
-
-/**
- * Updates `name` for `root` in `CSS.highlights`. One `Highlight` instance per
- * name is mutated in place so WebKit repaints removed ranges reliably.
- */
-export function setPreviewHighlight(name: string, root: HTMLElement, ranges: readonly Range[]) {
-  const shown = ranges.filter((r) => isRangeShown(r, root));
-  let byRoot = highlightByRoot.get(name);
-  if (!byRoot) {
-    byRoot = new Map();
-    highlightByRoot.set(name, byRoot);
-  }
-  if (shown.length) byRoot.set(root, shown);
-  else byRoot.delete(root);
-
-  const registry = (globalThis as { CSS?: { highlights?: Map<string, HighlightSet> } }).CSS?.highlights;
-  const HighlightCtor = (globalThis as { Highlight?: new () => HighlightSet }).Highlight;
-  if (!registry || !HighlightCtor) return;
-
-  let set = registry.get(name);
-  if (!set) {
-    set = new HighlightCtor();
-    if (PRIORITIES[name] !== undefined) set.priority = PRIORITIES[name];
-    registry.set(name, set);
-  }
-  set.clear();
-  for (const list of byRoot.values()) {
-    for (const r of list) set.add(r);
-  }
-}
-
-export function clearPreviewHighlights(root: HTMLElement) {
-  setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
-  setPreviewHighlight(FIND_HIGHLIGHT, root, []);
-  setPreviewHighlight(FIND_CURRENT_HIGHLIGHT, root, []);
+export function usePreviewHighlights(enabled = true) {
+  const set = usePaneHighlights(enabled);
+  return useCallback(
+    (name: string, root: HTMLElement, ranges: readonly Range[]) => {
+      set(
+        name,
+        root,
+        ranges.filter((r) => isRangeShown(r, root)),
+        PRIORITIES[name],
+      );
+    },
+    [set],
+  );
 }

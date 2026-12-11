@@ -121,6 +121,17 @@ export function ideaDiffConfig(ignore: IgnorePolicy, highlight: HighlightPolicy)
   return config;
 }
 
+/** 0-based line ranges of a chunk on both sides. */
+export function chunkLines(chunk: Chunk, a: Text, b: Text) {
+  const range = (from: number, to: number, end: number, doc: Text) => {
+    const start = doc.lineAt(Math.min(from, doc.length)).number - 1;
+    return from >= to ? [start, start] : [start, doc.lineAt(Math.min(end, doc.length)).number];
+  };
+  const [fromA, toA] = range(chunk.fromA, chunk.toA, chunk.endA, a);
+  const [fromB, toB] = range(chunk.fromB, chunk.toB, chunk.endB, b);
+  return { fromA: fromA!, toA: toA!, fromB: fromB!, toB: toB! };
+}
+
 /** The line fragment a chunk was built from. */
 const fragments = new WeakMap<Chunk, LineFragment>();
 

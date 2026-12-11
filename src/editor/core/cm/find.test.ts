@@ -169,6 +169,148 @@ describe("find in selection", () => {
     expect(v.state.field(findScope)).toEqual({ from: 6, to: 15 });
   });
 
+  describe("zero-width regex matches", () => {
+    const lines = "a\nb\nc\nd";
+    // Lines b and c.
+    const scope = { from: 2, to: 5 };
+
+    it("replace all inserts at each one in the scope, as the whole-file replace does", () => {
+      const whole = make(lines, { search: "^", regexp: true, replace: "// " });
+      expect(replaceAll(whole)).toBe(true);
+      expect(whole.state.doc.toString()).toBe("// a\n// b\n// c\n// d");
+
+      const v = make(lines, { search: "^", regexp: true, replace: "// " }, scope);
+      expect(countMatches(v.state).total).toBe(2);
+      expect(replaceAll(v)).toBe(true);
+      expect(v.state.doc.toString()).toBe("a\n// b\n// c\nd");
+
+      const ends = make(lines, { search: "$", regexp: true, replace: ";" }, scope);
+      expect(replaceAll(ends)).toBe(true);
+      expect(ends.state.doc.toString()).toBe("a\nb;\nc;\nd");
+    });
+
+    it("a scope ending at a line start keeps that line's ^ but not a $ the cut text implies", () => {
+      // Lines b and c with their line breaks, as Shift+Down selects them.
+      const lineScope = { from: 2, to: 6 };
+      const starts = make(lines, { search: "^", regexp: true, replace: "// " }, lineScope);
+      replaceAll(starts);
+      expect(starts.state.doc.toString()).toBe("a\n// b\n// c\n// d");
+
+      const ends = make(lines, { search: "$", regexp: true, replace: ";" }, lineScope);
+      expect(countMatches(ends.state).total).toBe(2);
+      replaceAll(ends);
+      expect(ends.state.doc.toString()).toBe("a\nb;\nc;\nd");
+    });
+
+    it("matches only where the whole text matches, with its groups, in the count, the results and replace", () => {
+      // `ab` alone ends where `.{2}` can't follow; in the whole text it can.
+      const cut = make("abcd", { search: "(?!.{2})", regexp: true, replace: "!" }, { from: 0, to: 2 });
+      expect(countMatches(cut.state).total).toBe(0);
+      expect(replaceAll(cut)).toBe(false);
+      expect(cut.state.doc.toString()).toBe("abcd");
+
+      const groups = make("ab", { search: "(?=(b|$))", regexp: true, replace: "[$1]" }, { from: 0, to: 1 });
+      expect(replaceAll(groups)).toBe(true);
+      expect(groups.state.doc.toString()).toBe("a[b]b");
+
+      const options = { search: "$", caseSensitive: false, wholeWord: false, regexp: true, replace: "" };
+      const ends = make("a\nbc\nd", options, { from: 0, to: 3 });
+      expect(countMatches(ends.state).total).toBe(1);
+      expect(findResultLines(ends.state, options).map((l) => l.line)).toEqual([0]);
+    });
+
+    it("reads past the scope's end, so a lookahead over several lines or a word sees what follows", () => {
+      const ahead = make(lines, { search: "(?![^]*d)", regexp: true, replace: "!" }, { from: 0, to: 3 });
+      expect(countMatches(ahead.state).total).toBe(0);
+      expect(replaceAll(ahead)).toBe(false);
+      expect(ahead.state.doc.toString()).toBe(lines);
+
+      // `\w+` over the whole text runs past the selected `ab`, as in IntelliJ.
+      const word = make("abcd ab", { search: "\\w+", regexp: true, replace: "x" }, { from: 0, to: 2 });
+      expect(countMatches(word.state).total).toBe(0);
+      const inside = make("abcd ab", { search: "\\w+", regexp: true, replace: "x" }, { from: 0, to: 7 });
+      expect(replaceAll(inside)).toBe(true);
+      expect(inside.state.doc.toString()).toBe("x x");
+    });
+
+    it("the preview and the highlights show what replace writes", () => {
+      const v = make("ab", { search: "a(?=(b|$))", regexp: true, replace: "[$1]" }, { from: 0, to: 1 });
+      v.dispatch({ effects: [setFindOpen.of(true), setReplacePreview.of(false)] });
+      findNext(v);
+      expect(v.dom.querySelector('[aria-label="Replacement preview"]')?.textContent).toBe("[b]");
+      replaceAll(v);
+      expect(v.state.doc.toString()).toBe("[b]b");
+
+      const word = make("abcd ab", { search: "\\w+", regexp: true }, { from: 0, to: 2 });
+      word.dispatch({ effects: setFindOpen.of(true) });
+      expect(word.contentDOM.querySelector(".cm-openidea-findMatch")).toBeNull();
+    });
+
+    it("whole words in plain text see the text past the scope, as in IntelliJ", () => {
+      const options = { search: "foo", caseSensitive: false, wholeWord: true, regexp: false, replace: "x" };
+      expect(countMatches(make("foobar foo", options, { from: 0, to: 3 }).state).total).toBe(0);
+      const v = make("foo bar foo", options, { from: 0, to: 3 });
+      expect(replaceAll(v)).toBe(true);
+      expect(v.state.doc.toString()).toBe("x bar foo");
+    });
+
+    it("replace all with preserve case inserts at each one in the scope", () => {
+      const v = make(lines, { search: "^", regexp: true, replace: "// " }, scope);
+      expect(replaceAll(v, true)).toBe(true);
+      expect(v.state.doc.toString()).toBe("a\n// b\n// c\nd");
+    });
+
+    it("previous from a match moves off it", () => {
+      const v = make(lines, { search: "$", regexp: true }, scope);
+      v.dispatch({ selection: EditorSelection.cursor(5) });
+      expect(findPrevious(v)).toBe(true);
+      expect(sel(v)).toEqual([3, 3]);
+    });
+
+    it("replace all with preserve case inserts at each one", () => {
+      const v = make(lines, { search: "^", regexp: true, replace: "// " });
+      expect(replaceAll(v, true)).toBe(true);
+      expect(v.state.doc.toString()).toBe("// a\n// b\n// c\n// d");
+    });
+
+    it("next and previous move between them inside the scope", () => {
+      const v = make(lines, { search: "^", regexp: true }, scope);
+      v.dispatch({ selection: EditorSelection.cursor(2) });
+      expect(findNext(v)).toBe(true);
+      expect(sel(v)).toEqual([4, 4]);
+      findNext(v);
+      expect(sel(v)).toEqual([2, 2]);
+      expect(findPrevious(v)).toBe(true);
+      expect(sel(v)).toEqual([4, 4]);
+      findPrevious(v);
+      expect(sel(v)).toEqual([2, 2]);
+    });
+
+    it("replace next inserts at the caret's match and moves to the next one", () => {
+      const v = make(lines, { search: "^", regexp: true, replace: "// " }, scope);
+      v.dispatch({ selection: EditorSelection.cursor(2) });
+      expect(replaceNext(v)).toBe(true);
+      expect(v.state.doc.toString()).toBe("a\n// b\nc\nd");
+      expect(sel(v)).toEqual([7, 7]);
+      replaceNext(v);
+      expect(v.state.doc.toString()).toBe("a\n// b\n// c\nd");
+
+      const ends = make(lines, { search: "$", regexp: true, replace: ";" }, scope);
+      ends.dispatch({ selection: EditorSelection.cursor(3) });
+      replaceNext(ends);
+      expect(sel(ends)).toEqual([6, 6]);
+      replaceNext(ends);
+      expect(ends.state.doc.toString()).toBe("a\nb;\nc;\nd");
+
+      const trailing = make("a\nb \nc\nd", { search: "\\s*$", regexp: true, replace: "!" }, { from: 2, to: 6 });
+      trailing.dispatch({ selection: EditorSelection.cursor(2) });
+      replaceNext(trailing);
+      replaceNext(trailing);
+      replaceNext(trailing);
+      expect(trailing.state.doc.toString()).toBe("a\nb!\nc!\nd");
+    });
+  });
+
   it("plain-text search is literal", () => {
     const v = make("a\\nb\na\nb", { search: "a\\nb", replace: "\\t" });
     expect(countMatches(v.state).total).toBe(1);

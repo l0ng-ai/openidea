@@ -45,6 +45,7 @@ import {
 import {
   age,
   appendEntry,
+  appendEntryInPlace,
   branchLabel,
   entriesKey,
   findSubagent,
@@ -537,6 +538,26 @@ describe("agent composer", () => {
     });
     expect(imageFromDataUrl("data:text/plain;base64,AAA")).toBeNull();
   });
+
+  it("renders an ACP boolean config option as a two-state setting", () => {
+    // What `config::parse_options` makes of a `type: "boolean"` option.
+    const thinking: AgentConfigOption = {
+      id: "show_thinking",
+      name: "Show thinking",
+      description: null,
+      category: "model_config",
+      current: "true",
+      defaultValue: "false",
+      values: [
+        { value: "false", name: "Off", description: null },
+        { value: "true", name: "On", description: null },
+      ],
+      via: "option",
+    };
+    // `model_config` puts it in the composer's settings popup, next to `fast` and `context`.
+    expect(modelConfigOptions([thinking]).map((o) => o.id)).toEqual(["show_thinking"]);
+    expect(nextValue(thinking)).toBe("false");
+  });
 });
 
 describe("usage meters", () => {
@@ -681,6 +702,19 @@ describe("agents model", () => {
     expect(appendEntry([u, { type: "agent", text: "H" }], 1, 2, "llo")).toBeNull();
     expect(appendEntry([u, a], 0, 0, "x")).toBeNull();
     expect(appendEntry([u, a], 2, 0, "x")).toBeNull();
+  });
+
+  it("grows streamed text in place, keeping the conversation's identity", () => {
+    const u: AgentEntry = { type: "user", text: "q", attachments: [] };
+    const entries: AgentEntry[] = [u, { type: "agent", text: "He" }];
+    expect(appendEntryInPlace(entries, 1, 2, "llo")).toBe(true);
+    expect(entries).toEqual([u, { type: "agent", text: "Hello" }]);
+    // Already holds the text: nothing to write, no revision needed.
+    expect(appendEntryInPlace(entries, 1, 2, "llo")).toBe(false);
+    // Can't take it: the caller reloads the conversation.
+    expect(appendEntryInPlace(entries, 1, 6, "!")).toBeNull();
+    expect(appendEntryInPlace(entries, 2, 0, "x")).toBeNull();
+    expect(entries).toHaveLength(2);
   });
 
   it("finds subagent cards and keys their conversations apart", () => {

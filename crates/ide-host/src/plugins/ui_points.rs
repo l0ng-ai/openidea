@@ -109,14 +109,17 @@ pub const PROJECT_VIEW_PANES: &str = "projectViewPanes";
 pub const CUSTOM_EDITORS: &str = "customEditors";
 pub const EDITOR_PANELS: &str = "editorPanels";
 pub const OVERLAYS: &str = "overlays";
+/// A web page that skins the status bar's background task progress indicator (API 1.23).
+pub const PROGRESS_BAR: &str = "progressBar";
 pub const DIALOGS: &str = "dialogs";
+pub const WEB_TABS: &str = "webTabs";
 pub const RUN_CONFIG_TYPES: &str = "runConfigTypes";
 pub const RUN_ANYTHING: &str = "runAnything";
 /// Entries of the Clone Repository dialog's source list, each a web page.
 pub const CLONE_SOURCES: &str = "cloneSources";
 /// The points whose declarations can name a `web` page (served, messaged, sent view events).
-pub const WEB_POINTS: [&str; 7] =
-    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES, CLONE_SOURCES];
+pub const WEB_POINTS: [&str; 9] =
+    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, WEB_TABS, RUN_CONFIG_TYPES, CLONE_SOURCES, PROGRESS_BAR];
 pub const FILE_ICONS: &str = "fileIcons";
 pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
@@ -1435,6 +1438,57 @@ pub(super) fn overlay(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ProgressBarSurface {
+    StatusBar,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProgressBarDecl {
+    id: String,
+    web: String,
+    width: u32,
+    height: u32,
+    // The only placement is the status bar, even when this field is omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    surfaces: Option<Vec<ProgressBarSurface>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
+}
+
+const PROGRESS_BAR_WIDTH: std::ops::RangeInclusive<u32> = 40..=400;
+const PROGRESS_BAR_HEIGHT: std::ops::RangeInclusive<u32> = 4..=32;
+
+/// `[[contributes.progressBar]]` (API 1.23): a web page for status-bar task progress.
+pub(super) fn progress_bar(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: ProgressBarDecl = decode(PROGRESS_BAR, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{PROGRESS_BAR}"), 23)?;
+    validate_item_id(&d.id, "progress bar id")?;
+    let what = format!("progress bar {:?}", d.id);
+    if d.surfaces.as_ref().is_some_and(|surfaces| surfaces.len() != 1) {
+        return Err(format!("{what}: `surfaces` must be [\"status-bar\"]"));
+    }
+    for point in WEB_POINTS.into_iter().filter(|point| *point != PROGRESS_BAR) {
+        if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
+            return Err(format!("{what}: {point} already declares the same id"));
+        }
+    }
+    for (name, value, range) in [("width", d.width, PROGRESS_BAR_WIDTH), ("height", d.height, PROGRESS_BAR_HEIGHT)] {
+        if !range.contains(&value) {
+            return Err(format!("{what}: `{name}` is {}–{} pixels", range.start(), range.end()));
+        }
+    }
+    if let Some(when) = &d.when {
+        validate_when(when).map_err(|e| format!("{what}: {e}"))?;
+    }
+    let files = super::web::web_files(pkg, &d.web, &what)?;
+    let mut out = UiDecl::new(d.id.clone(), d.id.clone(), json(&d)?);
+    out.files = files;
+    Ok(out)
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DialogDecl {
     id: String,
@@ -1478,6 +1532,82 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
     let files = super::web::web_files(pkg, &d.web, &what)?;
     let mut out = UiDecl::new(d.id.clone(), d.title.clone(), json(&d)?);
     out.files = files;
+    Ok(out)
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WebTabDecl {
+    id: String,
+    title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon_dark: Option<String>,
+    web: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    frames: Vec<String>,
+    #[serde(default = "default_true")]
+    keep_alive: bool,
+    #[serde(default = "default_true")]
+    restorable: bool,
+}
+
+/// Asset id of a web tab's SVG icon (`dark`: its dark-theme variant).
+pub fn web_tab_icon_asset(id: &str, dark: bool) -> String {
+    format!("webTabIcon/{id}/{}", if dark { "dark" } else { "light" })
+}
+
+/// `[[contributes.webTabs]]` (API 1.23): a reusable package web page opened as keyed
+/// editor tabs via `views.open-web-tab`. Supports keep-alive, session restore, split
+/// placement, focus control, per-tab messaging, and trailing status badges.
+pub(super) fn web_tab(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let mut d: WebTabDecl = decode(WEB_TABS, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{WEB_TABS}"), 23)?;
+    validate_item_id(&d.id, "web tab id")?;
+    let what = format!("web tab {:?}", d.id);
+    if pkg
+        .manifest
+        .declarations(WEB_TABS)
+        .iter()
+        .filter(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id))
+        .nth(1)
+        .is_some()
+    {
+        return Err(format!("{what}: duplicate web tab id"));
+    }
+    // `CLONE_SOURCES` keys are namespaced as `cloneSources/<id>` and cannot collide.
+    for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES] {
+        if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
+            return Err(format!("{what}: {point} already declares the same id"));
+        }
+    }
+    title(WEB_TABS, &d.title)?;
+    let mut files = super::web::web_files(pkg, &d.web, &what)?;
+    d.frames = frame_origins(pkg, &d.frames, true, &what)?;
+    let mut assets = Vec::new();
+    if let Some(icon) = &d.icon {
+        if icon.ends_with(".svg") {
+            let path = PathBuf::from(icon);
+            let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+            files.push(path);
+            assets.push((web_tab_icon_asset(&d.id, false), svg));
+        } else if icon.trim().is_empty() || icon.len() > 128 || icon.chars().any(char::is_control) {
+            return Err(format!("{what}: `icon` is 1–128 bytes without controls"));
+        }
+    }
+    if let Some(dark) = &d.icon_dark {
+        if !d.icon.as_deref().is_some_and(|i| i.ends_with(".svg")) || !dark.ends_with(".svg") {
+            return Err(format!("{what}: `iconDark` requires an .svg `icon` and an .svg path"));
+        }
+        let path = PathBuf::from(dark);
+        let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+        files.push(path);
+        assets.push((web_tab_icon_asset(&d.id, true), svg));
+    }
+    let mut out = UiDecl::new(d.id.clone(), d.title.clone(), json(&d)?);
+    out.files = files;
+    out.assets = assets;
     Ok(out)
 }
 
@@ -1537,7 +1667,7 @@ pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl
     }
     validate_item_id(&d.id, "run config type id")?;
     let what = format!("run config type {:?}", d.id);
-    for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS] {
+    for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, WEB_TABS] {
         if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
             return Err(format!("{what}: {point} already declares the same id"));
         }
@@ -2763,6 +2893,50 @@ web = "web/view.html"
     }
 
     #[test]
+    fn progress_bar_validates_api_size_when_page_and_surfaces() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/progress-bar");
+        let source = std::fs::read_to_string(root.join("plugin.toml")).unwrap().replace("\r\n", "\n");
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(PROGRESS_BAR).into_iter().next().unwrap();
+            progress_bar(&Package::new(manifest, root.clone()), decl)
+        };
+        let valid = check(&source).unwrap();
+        assert_eq!(valid.key, "probe");
+        assert_eq!(
+            valid.json,
+            serde_json::json!({ "id": "probe", "web": "web/index.html", "width": 120, "height": 20 })
+        );
+        assert_eq!(valid.files, [PathBuf::from("web/index.html")]);
+        let when = source.replace("height = 20", "height = 20\nwhen = \"plugin.progress-bar.showing\"");
+        assert_eq!(check(&when).unwrap().json["when"], "plugin.progress-bar.showing");
+        let with_surfaces = |list: &str| source.replace("height = 20", &format!("height = 20\nsurfaces = {list}"));
+        let explicit_status_bar = with_surfaces(r#"["status-bar"]"#);
+        assert_eq!(check(&explicit_status_bar).unwrap().json["surfaces"], serde_json::json!(["status-bar"]));
+        for (bad, error) in [
+            (with_surfaces("[]"), "`surfaces` must be"),
+            (with_surfaces(r#"["status-bar", "status-bar"]"#), "`surfaces` must be"),
+            (with_surfaces(r#"["project-opening"]"#), "project-opening"),
+            (with_surfaces(r#"["status-bar", "settings-loading"]"#), "settings-loading"),
+            (with_surfaces(r#"["status-bar", "modal"]"#), "unknown variant `modal`"),
+            (format!("{source}\n[[contributes.views]]\nid = \"probe\"\ntitle = \"Probe\"\n"), "same id"),
+            (format!("{source}\n[[contributes.webTabs]]\nid = \"probe\"\n"), "same id"),
+            (source.replace("^1.23", "^1.22"), "1.23"),
+            (source.replace("width = 120", "width = 39"), "40–400"),
+            (source.replace("width = 120", "width = 401"), "`width`"),
+            (source.replace("height = 20", "height = 3"), "`height`"),
+            (source.replace("height = 20", "height = 33"), "`height`"),
+            (source.replace("height = 20", "height = 20\nwhen = \"a &&\""), "when"),
+            (source.replace("height = 20", "height = 20\ninteractive = true"), "interactive"),
+            (source.replace("web/index.html", "web/missing.html"), "no such file"),
+            (source.replace(r#"id = "probe""#, r#"id = "Pro Be""#), "id"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
+    }
+
+    #[test]
     fn dialogs_validate_api_title_size_id_and_page() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("web")).unwrap();
@@ -2811,6 +2985,92 @@ modal = false",
             (source.replace("web/preview.html", "web/missing.html"), "no such file"),
             (source.replace(r#"id = "preview""#, r#"id = "Pre View""#), "id"),
             (format!("{source}\n[[contributes.views]]\nid = \"preview\"\ntitle = \"P\"\n"), "same id"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
+    }
+
+    #[test]
+    fn web_tabs_validate_api_fields_icons_frames_and_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("web")).unwrap();
+        std::fs::create_dir_all(dir.path().join("icons")).unwrap();
+        std::fs::write(dir.path().join("web/chat.html"), "<p>Chat</p>").unwrap();
+        std::fs::write(
+            dir.path().join("icons/chat.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("icons/chat_dark.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg>"#,
+        )
+        .unwrap();
+        let source = r#"id = "slack"
+name = "Slack"
+version = "0.1.0"
+engines.openidea = "^1.23"
+
+[[contributes.webTabs]]
+id = "conversation"
+title = "Conversation"
+icon = "icons/chat.svg"
+iconDark = "icons/chat_dark.svg"
+web = "web/chat.html"
+"#;
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(WEB_TABS).into_iter().next().unwrap();
+            web_tab(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+        let valid = check(source).unwrap();
+        assert_eq!((valid.key.as_str(), valid.label.as_str()), ("conversation", "Conversation"));
+        assert_eq!(valid.json["keepAlive"], true);
+        assert_eq!(valid.json["restorable"], true);
+        assert_eq!(
+            valid.assets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["webTabIcon/conversation/light", "webTabIcon/conversation/dark"]
+        );
+        // Explicit keepAlive/restorable false + built-in icon.
+        let minimal = r#"id = "slack"
+name = "Slack"
+version = "0.1.0"
+engines.openidea = "^1.23"
+
+[[contributes.webTabs]]
+id = "chat"
+title = "Chat"
+icon = "comment"
+web = "web/chat.html"
+keepAlive = false
+restorable = false
+"#;
+        let min_decl = check(minimal).unwrap();
+        assert_eq!(min_decl.json["keepAlive"], false);
+        assert_eq!(min_decl.json["restorable"], false);
+        assert!(min_decl.assets.is_empty());
+
+        for (bad, error) in [
+            (source.replace("^1.23", "^1.22"), "1.23"),
+            (source.replace(r#"title = "Conversation""#, r#"title = "   ""#), "titles"),
+            (source.replace("web/chat.html", "web/missing.html"), "no such file"),
+            (source.replace(r#"id = "conversation""#, r#"id = "Bad Id""#), "id"),
+            (
+                minimal.replace(r#"icon = "comment""#, "icon = \"comment\"\niconDark = \"icons/chat_dark.svg\""),
+                "iconDark",
+            ),
+            (
+                format!("{minimal}\n[[contributes.views]]\nid = \"chat\"\ntitle = \"V\"\n"),
+                "already declares the same id",
+            ),
+            (
+                format!(
+                    "{minimal}\n[[contributes.webTabs]]\nid = \"chat\"\ntitle = \"Dup\"\nweb = \"web/chat.html\"\n"
+                ),
+                "duplicate web tab id",
+            ),
+            (format!("{minimal}frames = [\"https://example.com\"]\n"), "net:example.com"),
         ] {
             let err = check(&bad).unwrap_err();
             assert!(err.contains(error), "{bad}\n→ {err}");

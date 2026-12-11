@@ -9,16 +9,18 @@ import {
   type DecorationSet as CmDecorations,
   type Tooltip,
 } from "@codemirror/view";
-import type { Decoration as PluginDecoration, DecorationSet, Range } from "@/bindings";
+import type { CardAction, Decoration as PluginDecoration, DecorationSet, Range } from "@/bindings";
 import { registerEditorContribution, useEditorRegistry, type EditorDocContext } from "@/editor/api";
-import { resizableDecorationHover } from "./decorationHover";
+import { cardActionRow, resizableDecorationHover } from "./decorationHover";
 import { highlightInto, loadMarkdown, markupToHtml, renderMarkup } from "@/editor/lsp/markdown";
 import { foldChipWidth } from "@/editor/core/cm/folding";
+import { executeAction } from "@/platform/actions";
 import { commands, isTauri } from "@/platform/ipc";
 import { logError } from "@/platform/errorLog";
 import { useProject } from "@/platform/project";
 import { addPathIconProvider, bumpFileIconRevision } from "@/ui";
 import { setFileDecorations, type FileDecoration } from "@/workbench/contributions";
+import { pluginActionId } from "./corePoints";
 import styles from "./decorations.module.css";
 
 const snapshots = new Map<string, DecorationSet[]>();
@@ -254,12 +256,13 @@ interface PlacedHover {
   label: number;
   after: string | null;
   markdown: string;
+  actions: CardAction[];
 }
 
 /** One placed snapshot item: the mapped range plus everything needed to re-place its drawing. */
 interface Piece {
   plugin: string;
-  /** The range as the plugin published it, for matching a later snapshot (refreshedMarkdown). */
+  /** The range as the plugin published it, for matching a later snapshot (refreshedCard). */
   range: Range;
   from: number;
   to: number;
@@ -269,6 +272,7 @@ interface Piece {
   className: string | null;
   hover: string | null;
   markdown: string;
+  actions: CardAction[];
   css: string | null;
   markCss: string | null;
 }
@@ -285,8 +289,9 @@ interface OpenHover {
   range: Range;
   after: string | null;
   close: () => void;
-  dom: HTMLElement;
   uiMode: EditorDocContext["uiMode"];
+  /** Rebuild the body (action row + Markdown) for republished data. */
+  refresh: (markdown: string, actions: CardAction[]) => void;
 }
 
 const openHovers = new Set<OpenHover>();
@@ -298,7 +303,7 @@ function sameRange(a: Range, b: Range) {
 }
 
 /** The conversation a plugin now has for an open card, if it is still there. */
-function refreshedMarkdown(card: OpenHover) {
+function refreshedCard(card: OpenHover): { markdown: string; actions: CardAction[] } | null {
   for (const set of currentSets(snapshots.get(card.plugin) ?? [], false))
     if (!set.tree && set.path === card.path)
       for (const item of set.items)
@@ -308,7 +313,7 @@ function refreshedMarkdown(card: OpenHover) {
           item.after === card.after &&
           sameRange(item.range, card.range)
         )
-          return item.markdownHover;
+          return { markdown: item.markdownHover, actions: item.actions ?? [] };
   return null;
 }
 
@@ -352,8 +357,8 @@ function renderPluginMarkdown(value: string, language: string | null): HTMLEleme
 function refreshOpenHovers(plugin: string) {
   for (const card of openHovers) {
     if (card.plugin !== plugin) continue;
-    const markdown = refreshedMarkdown(card);
-    if (markdown) card.dom.replaceChildren(renderPluginMarkdown(markdown, card.uiMode));
+    const next = refreshedCard(card);
+    if (next) card.refresh(next.markdown, next.actions);
     else card.close();
   }
 }
@@ -409,6 +414,7 @@ export function decorationExtension(ctx: EditorDocContext) {
           label,
           after: piece.after,
           markdown: piece.markdown,
+          actions: piece.actions,
         });
       }
       if (from < to) {
@@ -459,6 +465,7 @@ export function decorationExtension(ctx: EditorDocContext) {
               className,
               hover: item.hover,
               markdown: item.markdownHover || "",
+              actions: item.actions ?? [],
               css: colorStyle(item, false),
               markCss: colorStyle(item, true),
             });
@@ -533,7 +540,22 @@ function markdownHover(
       end: placed.to,
       above: true,
       create: () => {
-        const hover = resizableDecorationHover(view, renderPluginMarkdown(placed.markdown, ctx.uiMode), {
+        // The document the card's actions were placed for; an edit makes them stale.
+        let text = view.state.doc;
+        const run = (action: CardAction) => {
+          if (view.state.doc !== text) return;
+          void executeAction(pluginActionId(placed.plugin, action.command), action.argument);
+          close(view);
+        };
+        const body = (markdown: string, actions: CardAction[]) => {
+          text = view.state.doc;
+          return {
+            row: cardActionRow(placed.plugin, actions, run),
+            markdown: renderPluginMarkdown(markdown, ctx.uiMode),
+          };
+        };
+        const initial = body(placed.markdown, placed.actions);
+        const hover = resizableDecorationHover(view, initial.markdown, {
           anchor,
           position: fromLabel ? placed.label : placed.from,
           close: () => close(view),
@@ -542,6 +564,7 @@ function markdownHover(
             const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
             return at != null && ((placed.from <= at && at <= placed.to) || at === placed.label);
           },
+          actions: initial.row ?? undefined,
         });
         const card: OpenHover = {
           plugin: placed.plugin,
@@ -549,8 +572,11 @@ function markdownHover(
           range: placed.range,
           after: placed.after,
           close: () => close(view),
-          dom: hover.content,
           uiMode: ctx.uiMode,
+          refresh: (markdown, actions) => {
+            const next = body(markdown, actions);
+            hover.content.replaceChildren(...(next.row ? [next.row, next.markdown] : [next.markdown]));
+          },
         };
         openHovers.add(card);
         let live = true;

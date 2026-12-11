@@ -6,7 +6,7 @@
 import type { GradleModel } from "@/platform/ipc";
 import { registerEditorBanner, type EditorBanner } from "@/workbench/contributions";
 import { mavenPomAtPath } from "./model";
-import { syncTool, useBuild } from "./store";
+import { syncSbt, syncTool, useBuild } from "./store";
 
 const GRADLE_SETTINGS = ["settings.gradle", "settings.gradle.kts"];
 
@@ -41,6 +41,11 @@ export function useBuildReloadBanner(path: string): EditorBanner | null {
     const build = gradleBuildOfScript(s.model?.gradle ?? [], s.root, path);
     return build && build.syncedAt !== null && build.stale && !s.syncing.gradle ? build.dir : null;
   });
+  const sbtStale = useBuild(
+    (s) =>
+      !s.sbtSyncing &&
+      (s.model?.sbt ?? []).some((b) => b.syncedAt !== null && b.stale && isSbtBuildFile(b.dir, s.root, path)),
+  );
   if (maven)
     return {
       text: "Build files changed since the last reload",
@@ -53,7 +58,24 @@ export function useBuildReloadBanner(path: string): EditorBanner | null {
       icon: "gradle-load-changes",
       actions: [{ label: "Load Gradle Changes", run: () => void syncTool("gradle", gradleDir) }],
     };
+  if (sbtStale)
+    return {
+      text: "Build files changed since the last reload",
+      icon: "sbt-load-changes",
+      actions: [{ label: "Load sbt Changes", run: () => void syncSbt() }],
+    };
   return null;
+}
+
+/** Whether `path` (absolute) is a file sbt reads for the build in `dir`: `*.sbt`, `project/*.scala`. */
+export function isSbtBuildFile(dir: string, root: string | null, path: string): boolean {
+  if (!root) return false;
+  const base = dir ? `${root}/${dir}/` : `${root}/`;
+  if (!path.startsWith(base)) return false;
+  const rel = path.slice(base.length);
+  if (!rel.includes("/")) return rel.endsWith(".sbt");
+  const name = rel.startsWith("project/") ? rel.slice("project/".length) : null;
+  return !!name && !name.includes("/") && name !== "metals.sbt" && /\.(?:sbt|scala)$|^build\.properties$/.test(name);
 }
 
 /** Adds the reload banner above the build files of a stale Maven or Gradle project. */

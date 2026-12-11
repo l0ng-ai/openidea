@@ -1,6 +1,6 @@
 /**
  * The Compare tool window: `Show Diff with Working Tree` shows the worktree diff
- * in the sidebar instead of a dialog, with Jump to Source and Swap Sides (#2442).
+ * in the sidebar instead of a dialog, with Jump to Source, Get and Swap Sides (#2442).
  * Branch and revision comparisons open here too (one closable tab per comparison,
  * titled after what is compared, as in IDEA's VCS changes tool window): Compare with
  * Branch…/Revision… on a folder or multi-selection, two-commit Compare Versions from
@@ -8,7 +8,7 @@
  * file keeps its diff editor tab, and Compare with Current keeps the two-pane
  * BranchComparisonEditor.
  */
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { Button, Tabs, showContextMenu } from "@/ui";
 import { tx } from "@/platform/i18n";
@@ -17,9 +17,11 @@ import { maybeEditorService, notifications, registerToolWindow, type OpenEditorT
 import { showToolWindow } from "@/workbench/toolwindows/store";
 import { COMBINED_DIFF_KIND, type CombinedDiffData } from "./allInOneDiff";
 import { combinedDiffInput, DIFF_KIND, diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
+import { getFilesFromRevision } from "./logChanges";
 import {
   ChangesBetweenDialog,
   comparisonDiffData,
+  comparisonRevisionFiles,
   type ComparisonFile,
   type Revision,
   type ScopedComparison,
@@ -190,6 +192,8 @@ export function CompareToolWindow() {
   const close = useCompareTool((s) => s.close);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
   const filesRef = useRef<readonly ComparisonFile[]>([]);
+  // Bumped after Get so the list reloads without the files that now match the revision.
+  const [reloads, setReloads] = useState(0);
   const handleFiles = useCallback((files: readonly ComparisonFile[]) => {
     filesRef.current = files;
   }, []);
@@ -200,6 +204,12 @@ export function CompareToolWindow() {
   const jumpToSource = () => {
     if (!current || current.kind === "deleted") return;
     void maybeEditorService()?.openFile(repositoryPath(current.root, current.path), { focus: true });
+  };
+  // Against the working tree only: the selected file takes its content from the compared revision.
+  const getFile = async () => {
+    if (!current || !(await getFilesFromRevision(comparisonRevisionFiles(current)))) return;
+    select(null);
+    setReloads((n) => n + 1);
   };
   const showDiff = (data: DiffData) => {
     void openVcsDiff(data).catch((error) =>
@@ -269,13 +279,18 @@ export function CompareToolWindow() {
         <Button size="small" onClick={jumpToSource} disabled={!current || current.kind === "deleted"}>
           Jump to Source
         </Button>
+        {!active.to && (
+          <Button size="small" onClick={() => void getFile()} disabled={!current}>
+            Get
+          </Button>
+        )}
         <Button size="small" variant={swapped ? "primary" : "secondary"} onClick={handleSwapSides}>
           Swap Sides
         </Button>
       </div>
       <div className={styles.comparisonWindowBody}>
         <ChangesBetweenDialog
-          key={active.id}
+          key={`${active.id}:${reloads}`}
           from={active.from}
           to={active.to}
           scope={active.scope}

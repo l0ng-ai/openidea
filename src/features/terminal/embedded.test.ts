@@ -70,7 +70,7 @@ vi.mock("./theme", () => ({
 }));
 vi.mock("./linkHighlights", () => ({
   installLinkHighlights: () => ({ refresh() {}, update() {}, dispose() {} }),
-  xtermLink: vi.fn(),
+  xtermLinksAt: vi.fn(),
 }));
 vi.mock("./fit", () => ({
   fitScheduler: () => ({ schedule() {}, cancel() {} }),

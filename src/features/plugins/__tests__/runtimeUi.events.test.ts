@@ -7,7 +7,8 @@ import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } from "../backend";
 import { providePluginEditorContext } from "../editorContext";
-import { startRuntimeUi } from "../runtimeUi";
+import { refreshEventKinds, startRuntimeUi } from "../runtimeUi";
+import { notifyJavaClassesRedefined, notifyProjectViewExpanded } from "@/workbench/contributions";
 
 const project: ProjectInfo = { root: "/work", name: "work", trusted: true, isGit: false, settings: {} };
 let received: WorkbenchEvent[];
@@ -65,6 +66,28 @@ describe("runtime UI caret event lifetime", () => {
     _emitEditorEvent({ type: "docClosed", doc: 1, path: "/work/a.ts" });
     await vi.advanceTimersByTimeAsync(1000);
     expect(received).toEqual([{ kind: "fileClosed", value: "/work/a.ts" }]);
+  });
+});
+
+describe("project tree expansion events", () => {
+  it("are posted with the folder at once, together with the events already queued", async () => {
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["file-saved", "project-tree-expanded"],
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    _emitEditorEvent({ type: "docSaved", doc: 1, path: "/work/a.ts" });
+    notifyProjectViewExpanded(["/work/src"]);
+    expect(received).toEqual([
+      { kind: "fileSaved", value: "/work/a.ts" },
+      { kind: "projectTreeExpanded", value: ["/work/src"] },
+    ]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toHaveLength(2);
   });
 });
 
@@ -343,5 +366,27 @@ describe("tauriPluginsBackend window event ordering", () => {
       setActiveSpy.mockRestore();
       postSpy.mockRestore();
     }
+  });
+});
+
+describe("java-classes-redefined events", () => {
+  it("post a session's HotSwap reload only to plugins that subscribed to it", async () => {
+    const reload = { session: "1", config: "orders", classes: ["com.x.A"], error: null };
+    notifyJavaClassesRedefined(reload);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toEqual([]);
+
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["java-classes-redefined"],
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    notifyJavaClassesRedefined(reload);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toEqual([{ kind: "javaClassesRedefined", value: reload }]);
   });
 });

@@ -5,6 +5,7 @@ import { LanguageDescription, ensureSyntaxTree, foldable, indentUnit, type Langu
 import { describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
+import { TreeFragment } from "@lezer/common";
 import { logWarning } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
@@ -468,6 +469,69 @@ describe("language modes", () => {
     expect(unexpected).toEqual([]);
   });
 
+  it.each(["js", "mjs", "cjs"])("keeps highlighting a .%s file after a Flow-style generic", async (extension) => {
+    const support = await loadSupport(findLanguageDescription("JavaScript", `/p/generic.${extension}`)!);
+    const source = [
+      "class A {",
+      "  create(data: string): Promise<number> {",
+      '    const x = "hello";',
+      "    return 1;",
+      "  }",
+      "}",
+    ].join("\n");
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(source),
+      tagHighlighter([
+        { tag: t.keyword, class: "keyword" },
+        { tag: t.string, class: "string" },
+        { tag: t.number, class: "number" },
+        { tag: t.typeName, class: "type" },
+      ]),
+      (from, to) => found.push(source.slice(from, to)),
+    );
+    // A `<number>` read as a JSX tag used to swallow the rest of the file.
+    expect(found).toEqual(["class", "string", "Promise", "const", '"hello"', "return", "1"]);
+  });
+
+  it("re-parses .js incrementally across the JSX dialect switch", async () => {
+    const support = await loadSupport(findLanguageDescription("JavaScript", "/p/generic.js")!);
+    const source = [
+      "class A {",
+      "  create(data: string): Promise<number> {",
+      '    const x = "hello";',
+      "    return 1;",
+      "  }",
+      "}",
+    ].join("\n");
+    const parser = support!.language.parser;
+    const at = source.length;
+    const insert = "\nconst el = <div>text</div>;";
+    const edited = source + insert;
+    // The first tree comes from the plain-JS parser (no close marker); adding one switches dialects.
+    const fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(source)), [
+      { fromA: at, toA: at, fromB: at, toB: at + insert.length },
+    ]);
+    let incremental = null;
+    const parse = parser.startParse(edited, fragments);
+    for (;;) {
+      incremental = parse.advance();
+      if (incremental) break;
+    }
+    expect(incremental!.toString()).toBe(parser.parse(edited).toString());
+    // And back: removing the marker switches the other way.
+    const back = TreeFragment.applyChanges(TreeFragment.addTree(incremental!), [
+      { fromA: at, toA: at + insert.length, fromB: at, toB: at },
+    ]);
+    let restored = null;
+    const restore = parser.startParse(source, back);
+    for (;;) {
+      restored = restore.advance();
+      if (restored) break;
+    }
+    expect(restored!.toString()).toBe(parser.parse(source).toString());
+  });
+
   it("preserves TypeScript angle assertions and generic arrow functions", async () => {
     const support = await loadSupport(findLanguageDescription("TypeScript", "/p/example.ts")!);
     const source = "const item = <Item>value; const identity = <T>(value: T): T => value;";
@@ -853,6 +917,37 @@ describe("language modes", () => {
     );
     expect(found.filter((f) => f.endsWith(":emphasis"))).toEqual(["_it_:emphasis"]);
     expect(found).not.toContain("yes:keyword");
+  });
+});
+
+describe("JSON comment tokens", () => {
+  it.each([
+    ["package.json", true],
+    ["settings.JSON", true],
+    ["events.jsonl", false],
+    ["events.ndjson", false],
+    ["bundle.json.map", false],
+    ["composer.lock", false],
+  ])("scopes the comment commands for %s", async (basename, allowsComments) => {
+    const path = `/p/${basename}`;
+    const support = await loadSupport(findLanguageDescription("JSON", path)!);
+    const tokens = commentTokens(
+      {
+        id: "json",
+        name: "JSON",
+        extensions: ["json"],
+        uiMode: "JSON",
+        lineComment: "//",
+        blockComment: ["/*", "*/"],
+        indent: { tabSize: 2, insertSpaces: true },
+      },
+      "json",
+      path,
+    );
+    const state = EditorState.create({ doc: "{}", extensions: [support!, tokens] });
+    expect(state.languageDataAt("commentTokens", 0)).toEqual(
+      allowsComments ? [{ line: "//", block: { open: "/*", close: "*/" } }] : [],
+    );
   });
 });
 

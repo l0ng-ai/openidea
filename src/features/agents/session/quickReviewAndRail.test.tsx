@@ -1,0 +1,216 @@
+import type { AgentEntry, AgentTask } from "@/bindings";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as MarkdownMod from "../Markdown";
+import { useAgents } from "../store";
+import * as ChangesTabMod from "./ChangesTab";
+import { Stream } from "./Stream";
+import { ToolEntry } from "./toolEntries";
+
+function makeTask(overrides: Partial<AgentTask> = {}): AgentTask {
+  return {
+    id: "t1",
+    title: "Test task",
+    provider: "claude",
+    cwd: "/repo",
+    status: "idle",
+    isolation: "local",
+    branch: "main",
+    base: "main",
+    error: null,
+    createdMs: 1,
+    updatedMs: 1,
+    config: [],
+    queue: [],
+    ...overrides,
+  } as AgentTask;
+}
+
+beforeEach(() => {
+  useAgents.setState({ changes: new Map(), providers: [] });
+  vi.restoreAllMocks();
+});
+
+describe("Edit card quick review", () => {
+  const editEntry: Extract<AgentEntry, { type: "tool" }> = {
+    type: "tool",
+    id: "call-1",
+    kind: "edit",
+    title: "Edit App.tsx",
+    status: "completed",
+    locations: ["/repo/src/App.tsx"],
+    diffs: [{ path: "/repo/src/App.tsx", added: 2, removed: 1 }],
+    output: "@@ -10,3 +12,4 @@\n context\n-old\n+new\n+added",
+    startedMs: 1000,
+    endedMs: 1200,
+  };
+
+  it("shows hover Rollback when the file has live changes and jumps on hunk header click", () => {
+    const rollbackSpy = vi.spyOn(ChangesTabMod, "rollbackTaskFile").mockResolvedValue(true);
+    const openSpy = vi.spyOn(MarkdownMod, "openPathLink").mockImplementation(() => {});
+    useAgents.setState({
+      changes: new Map([
+        [
+          "t1",
+          [
+            {
+              path: "/repo/src/App.tsx",
+              relPath: "src/App.tsx",
+              repo: "/repo",
+              kind: "modified",
+              added: 2,
+              removed: 1,
+              oldPath: null,
+            },
+          ],
+        ],
+      ]),
+    });
+
+    const task = makeTask({ isolation: "worktree" });
+    const acceptSpy = vi.spyOn(ChangesTabMod, "acceptTaskFile").mockResolvedValue(true);
+    render(<ToolEntry task={task} entry={editEntry} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Rollback Changes" }));
+    expect(rollbackSpy).toHaveBeenCalledWith(task, "src/App.tsx");
+
+    fireEvent.click(screen.getByRole("button", { name: "Accept Changes" }));
+    expect(acceptSpy).toHaveBeenCalledWith(task, "src/App.tsx");
+
+    // Expand inline diff and click the hunk header.
+    fireEvent.click(screen.getByText("App.tsx").closest("summary")!);
+    const hunkBtn = screen.getByRole("button", { name: /@@ -10,3 \+12,4 @@/ });
+    fireEvent.click(hunkBtn);
+    expect(openSpy).toHaveBeenCalledWith({ path: "/repo/src/App.tsx", line: 12 });
+  });
+});
+
+describe("Stream TurnRail", () => {
+  const userEntry = (text: string): AgentEntry => ({
+    type: "user",
+    text,
+    attachments: [],
+    images: [],
+    sentMs: 1000,
+    steered: false,
+  });
+  const agentEntry = (text: string): AgentEntry => ({
+    type: "agent",
+    text,
+  });
+
+  it("hides the turn rail when fewer than 3 user turns exist", () => {
+    const task = makeTask();
+    render(
+      <Stream
+        task={task}
+        revision={0}
+        entries={[userEntry("First"), agentEntry("One"), userEntry("Second"), agentEntry("Two")]}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("navigation", { name: "Conversation turns" })).not.toBeInTheDocument();
+  });
+
+  it("renders the turn rail for 3+ turns with numbered turn ticks", () => {
+    const task = makeTask();
+    render(
+      <Stream
+        task={task}
+        revision={0}
+        entries={[
+          userEntry("First question"),
+          agentEntry("One"),
+          userEntry("Second question"),
+          agentEntry("Two"),
+          userEntry("Third question"),
+          agentEntry("Three"),
+        ]}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    const nav = screen.getByRole("navigation", { name: "Conversation turns" });
+    const ticks = within(nav).getAllByRole("button");
+    expect(ticks).toHaveLength(3);
+    expect(ticks[0]).toHaveAttribute("aria-label", "#1 First question");
+    expect(ticks[2]).toHaveAttribute("aria-current", "location");
+    // Preview tooltip mounts only on hover/focus so turn text is not duplicated in the DOM.
+    expect(within(nav).queryByText("First question")).not.toBeInTheDocument();
+    fireEvent.mouseEnter(ticks[0]!);
+    expect(within(nav).getByText("First question")).toBeVisible();
+    fireEvent.mouseLeave(ticks[0]!);
+    expect(within(nav).queryByText("First question")).not.toBeInTheDocument();
+  });
+
+  it("caps background history preloading on huge sessions while keeping all turns reachable from TurnRail", async () => {
+    const hugeEntries: AgentEntry[] = Array.from({ length: 200 }, (_, turn): AgentEntry[] => [
+      userEntry(`Turn ${turn}`),
+      ...Array.from({ length: 4 }, (_, k): AgentEntry => ({
+        type: "tool",
+        id: `huge-${turn}-${k}`,
+        kind: "read",
+        title: `Read src/f${k}.ts`,
+        status: "completed",
+        locations: [],
+        output: null,
+        diffs: [],
+      })),
+      agentEntry(`Answer ${turn}`),
+    ]).flat();
+    const task = makeTask({ id: "huge-cap-test" });
+    render(
+      <Stream
+        task={task}
+        revision={0}
+        entries={hugeEntries}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    // TurnRail shows a window of 24 ticks ending at the active (latest) turn and counts the rest.
+    const nav = screen.getByRole("navigation", { name: "Conversation turns" });
+    const ticks = () => within(nav).getAllByRole("button", { name: /^#\d+ / });
+    expect(ticks()).toHaveLength(24);
+    expect(ticks()[23]).toHaveAttribute("aria-label", "#200 Turn 199");
+    expect(ticks()[23]).toHaveAttribute("aria-current", "location");
+    expect(within(nav).getByRole("button", { name: "176 more above" })).toHaveTextContent("+176");
+    expect(within(nav).queryByRole("button", { name: /more below/ })).toBeNull();
+    expect(screen.getByText("Answer 199")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByText("Turn 0")).toBeNull();
+
+    // "+N" pages the window up; the wheel scrolls it one tick per step.
+    fireEvent.click(within(nav).getByRole("button", { name: "176 more above" }));
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#155 Turn 154");
+    expect(within(nav).getByRole("button", { name: "22 more below" })).toBeInTheDocument();
+    fireEvent.wheel(nav, { deltaY: 48 });
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#157 Turn 156");
+    fireEvent.wheel(nav, { deltaY: -100000 });
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#1 Turn 0");
+    expect(within(nav).queryByRole("button", { name: /more above/ })).toBeNull();
+
+    // Clicking Turn #1 in TurnRail loads earlier history on demand so Turn 0 mounts and becomes reachable.
+    fireEvent.click(ticks()[0]!);
+    expect(await screen.findByText("Turn 0")).toBeInTheDocument();
+  });
+});

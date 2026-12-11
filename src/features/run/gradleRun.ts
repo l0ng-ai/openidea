@@ -96,6 +96,8 @@ export function delegatedGradleConfig(config: RunConfig, module: string, ctx: De
     `-Dopenidea.run.jvmArgs=${JSON.stringify(parsed.vmArgs)}`,
     `-Dopenidea.run.env=${JSON.stringify(config.env ?? {})}`,
     `-Dopenidea.run.workingDir=${config.cwd ? absolute(ctx.root, config.cwd) : dir}`,
+    // The JRE the configuration chose (its `java`); none: the project's toolchain.
+    ...(config.command && config.command !== "java" ? [`-Dopenidea.run.java=${config.command}`] : []),
     `${DELEGATED_TOKEN}${runJvmToken(config, ctx.root)}`,
     ...(ctx.offline ? ["--offline"] : []),
     // Problems only warn: a build with incompatible plugins still runs, uncached.

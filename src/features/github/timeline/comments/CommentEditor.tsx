@@ -8,7 +8,10 @@
  *   <CommentEditor submitLabel="Reply" submitHint={tx`${submitShortcut()} to reply`}
  *     onSubmit={(text) => replyToComment(n, id, text)} />
  */
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import { EditorSelection } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { TextField, type TextFieldHandle } from "@/editor/TextField";
 import { tx, useTx } from "@/platform/i18n";
 import { formatBinding, isMacHost } from "@/platform/keymap";
 import { Button, Popup } from "@/ui";
@@ -89,22 +92,15 @@ export function CommentEditor({
   // The mentionable users load once per repository, on the first editor.
   const mentionable = useRepositoryList("mentionableUsers").items;
   const matches = mention ? filterMentions(mentionable, mention.query) : [];
-  const ref = useRef<HTMLTextAreaElement>(null);
-  const [field, setField] = useState<HTMLDivElement | null>(null);
-
-  // Grow with the text, like IntelliJ's comment field.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + 2}px`;
-  }, [text]);
+  const field = useRef<TextFieldHandle>(null);
+  const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!autoFocus) return;
-    const el = ref.current;
-    el?.focus();
-    el?.setSelectionRange(el.value.length, el.value.length);
+    const view = field.current?.view();
+    if (!view) return;
+    view.focus();
+    view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) });
   }, [autoFocus, focusRequest]);
 
   const canSubmit = !busy && (allowEmpty || !!text.trim());
@@ -145,79 +141,89 @@ export function CommentEditor({
   };
 
   const pick = (u: GHUser) => {
-    const el = ref.current;
-    if (!el || !mention) return;
-    const r = insertMention(text, mention.start, el.selectionStart, u.login);
+    const view = field.current?.view();
+    if (!view || !mention) return;
+    const r = insertMention(text, mention.start, view.state.selection.main.head, u.login);
     setText(r.text);
     onTextChange?.(r.text);
     setMention(null);
     requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(r.caret, r.caret);
+      const current = field.current?.view();
+      if (!current) return;
+      current.focus();
+      current.dispatch({ selection: EditorSelection.cursor(Math.min(r.caret, current.state.doc.length)) });
     });
   };
 
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mention && matches.length) {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        const d = e.key === "ArrowDown" ? 1 : -1;
-        setActive((a) => (a + d + matches.length) % matches.length);
-        return;
-      }
-      if ((e.key === "Enter" && !e.metaKey && !e.ctrlKey) || e.key === "Tab") {
-        e.preventDefault();
-        pick(matches[Math.min(active, matches.length - 1)]!);
-        return;
-      }
+  // Before Vim and the editor's own keys: the open @mention list takes its navigation keys.
+  const onKeyDownFirst = (e: KeyboardEvent) => {
+    if (!mention) return false;
+    if (matches.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const d = e.key === "ArrowDown" ? 1 : -1;
+      setActive((a) => (a + d + matches.length) % matches.length);
+      return true;
+    }
+    if (matches.length && ((e.key === "Enter" && !e.metaKey && !e.ctrlKey) || e.key === "Tab")) {
+      e.preventDefault();
+      pick(matches[Math.min(active, matches.length - 1)]!);
+      return true;
     }
     if (e.key === "Escape") {
-      if (mention) {
-        e.preventDefault();
-        e.stopPropagation();
-        setMention(null);
-      } else if (onCancel) {
-        e.preventDefault();
-        e.stopPropagation();
-        onCancel();
-      }
-      return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMention(null);
+      return true;
+    }
+    return false;
+  };
+
+  // After Vim: an Escape Vim used (leaving Insert mode) doesn't cancel the comment.
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && !e.defaultPrevented && onCancel) {
+      e.preventDefault();
+      e.stopPropagation();
+      onCancel();
+      return true;
     }
     if (e.key === "Enter" && (isMacHost() ? e.metaKey : e.ctrlKey)) {
       e.preventDefault();
       e.stopPropagation();
       void submit();
+      return true;
     }
+    return false;
   };
 
   return (
     <div className={styles.editorRow} style={{ ["--gap" as string]: variant === "full" ? "14px" : "10px" }}>
       {showAvatar && me && <Avatar url={me.avatarUrl} name={me.name || me.login} size={avatarSize(variant)} />}
       <div className={styles.editor}>
-        <div ref={setField} className={styles.field}>
-          <textarea
-            ref={ref}
+        <div ref={setAnchor} className={styles.field}>
+          <TextField
+            ref={field}
+            path="openidea://github-comment"
             className={styles.textarea}
-            rows={1}
             value={text}
-            disabled={busy}
-            placeholder={t(placeholder)}
-            aria-label={placeholder ? t(placeholder) : t(submitLabel)}
-            onChange={(e) => {
-              setText(e.target.value);
-              onTextChange?.(e.target.value);
-              updateMention(e.target.value, e.target.selectionStart);
+            readOnly={busy}
+            spellCheck
+            placeholder={placeholder ? t(placeholder) : undefined}
+            ariaLabel={placeholder ? t(placeholder) : t(submitLabel)}
+            onChange={(value: string, view: EditorView) => {
+              setText(value);
+              onTextChange?.(value);
+              updateMention(value, view.state.selection.main.head);
             }}
-            onSelect={(e) => {
-              const el = e.currentTarget;
-              if (mention) updateMention(el.value, el.selectionStart);
+            onSelectionChange={(head: number, view: EditorView) => {
+              if (mention) updateMention(view.state.doc.toString(), head);
             }}
             onBlur={() => setTimeout(() => setMention(null), 150)}
+            onKeyDownFirst={onKeyDownFirst}
             onKeyDown={onKeyDown}
           />
           {mention && (
             <MentionPopup
-              anchor={field}
+              anchor={anchor}
               matches={matches}
               active={active}
               onPick={pick}

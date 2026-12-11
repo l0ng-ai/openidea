@@ -8,7 +8,7 @@
  * any folders in between. `file[module]:` also requires the file to be in a module of that name.
  */
 import { useMemo } from "react";
-import type { RootFolder } from "./languageSettings";
+import { normalizeFolder, type RootFolder } from "./languageSettings";
 import { useProject } from "./project";
 import {
   inFileSet,
@@ -163,6 +163,17 @@ function moduleOf(rel: string, path: string, modules: readonly ProjectModule[]):
   return best;
 }
 
+/**
+ * `path` relative to the project; in a module outside the project folder (a linked Maven or
+ * Gradle build), whose roots are keyed by their absolute folder, the path in that form.
+ */
+function scopeRelative(path: string, ctx: ScopeContext): string | null {
+  const rel = projectRelative(path);
+  if (rel !== null) return rel;
+  const external = ctx.modules.some((m) => isAbsolute(m.path) && (path === m.path || path.startsWith(`${m.path}/`)));
+  return external ? normalizeFolder(path) : null;
+}
+
 function matches(node: Node, rel: string, path: string, dir: boolean, ctx: ScopeContext): boolean {
   switch (node.kind) {
     case "not":
@@ -200,13 +211,13 @@ function compiled(pattern: string): Node | null {
 export function inScope(name: string, path: string, ctx: ScopeContext, dir = false): boolean {
   switch (name) {
     case "Project Files":
-      return inFileSet("all", path, ctx.roots);
+      return inFileSet("all", path, ctx.roots, scopeRelative(path, ctx));
     case "Production":
-      return inFileSet("production", path, ctx.roots);
+      return inFileSet("production", path, ctx.roots, scopeRelative(path, ctx));
     case "Tests":
-      return inFileSet("test", path, ctx.roots);
+      return inFileSet("test", path, ctx.roots, scopeRelative(path, ctx));
     case "Non-Project Files":
-      return projectRelative(path) === null && !ctx.ownFolders?.some((d) => path === d || path.startsWith(`${d}/`));
+      return scopeRelative(path, ctx) === null && !ctx.ownFolders?.some((d) => path === d || path.startsWith(`${d}/`));
   }
   const scope = ctx.scopes.find((s) => s.name === name);
   const node = scope ? compiled(scope.pattern) : null;

@@ -14,6 +14,7 @@ import { strokeOf } from "@/platform/keymap";
 import { executeAction, getAction } from "@/platform/actions";
 import { showStatusInfo } from "@/workbench/contributions";
 import { installClipboardHooks } from "./clipboard";
+import { vimJumpHistory } from "./jumpHistory";
 import {
   ideActionFor,
   modeAction,
@@ -25,6 +26,15 @@ import {
 } from "./conflicts";
 import { useVimMode, type VimModeState } from "./mode";
 import { resolveActionId, type RcCommand, type SetOp } from "./rc";
+import { showVimActionList } from "./ActionList";
+import {
+  defineWindowCommands,
+  installWindowKeymaps,
+  mapNoremapWindowCommand,
+  parseWincmd,
+  runWindowCommand,
+  windowCommandOfRhs,
+} from "./splits";
 import { useVimSettings } from "./settings";
 import { defineFunctionTextObjects } from "./textObjects";
 import { resetLineNumberOptions } from "./lineNumbers";
@@ -404,15 +414,16 @@ const caret = "var(--caret, var(--fg-strong))";
 const vimTheme = EditorView.theme({
   // A solid block with the character under it in the editor's background colour, as IdeaVim's
   // block caret: a translucent fill over light text on a dark theme read as a brighter letter.
-  "& .cm-vimCursorLayer .cm-fat-cursor": {
+  "&.cm-focused > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor": {
     background: caret,
+    outline: "none",
   },
   // The package sets the letter's own colour inline; a partial block (replace, operator-pending)
   // draws no letter.
-  "&.cm-focused .cm-vimCursorLayer .cm-fat-cursor:not([style*='color: transparent'])": {
+  "&.cm-focused > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor:not([style*='color: transparent'])": {
     color: "var(--bg-editor, var(--bg-island, var(--bg-app))) !important",
   },
-  "&:not(.cm-focused) .cm-vimCursorLayer .cm-fat-cursor": {
+  "&:not(.cm-focused) > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor": {
     background: "none",
     outline: `1px solid ${caret}`,
   },
@@ -452,6 +463,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
       ideHandledKeys,
       vim(),
       modeTracker(ctx),
+      vimJumpHistory(later),
     ]),
     pendingInsertUndoBreak,
     insertUndoBreakExtender,
@@ -519,7 +531,7 @@ Vim.defineAction(INSERT_UNDO_BREAK, (cm) => {
 
 let exDefined = false;
 
-/** OpenIDEA's Ex commands: `:w`, `:wa`, `:q`, `:qa`, `:wq`, `:x`, `:action`. */
+/** OpenIDEA's Ex commands: `:w`, `:wa`, `:q`, `:qa`, `:wq`, `:x`, `:split`, `:vsplit`, `:only`, `:close`, `:wincmd`, `:action`, `:actionlist`. */
 export function defineExCommands() {
   if (exDefined) return;
   exDefined = true;
@@ -534,8 +546,21 @@ export function defineExCommands() {
   Vim.defineEx("qall", "qa", run("editor.closeAllTabs"));
   Vim.defineEx("wq", "wq", saveThenClose);
   Vim.defineEx("xit", "x", saveThenClose);
+  Vim.defineEx("split", "sp", run("editor.splitDown"));
+  Vim.defineEx("vsplit", "vs", run("editor.splitRight"));
+  Vim.defineEx("only", "on", run("editor.unsplitAll"));
+  Vim.defineEx("close", "clo", run("editor.unsplit"));
+  Vim.defineEx("wincmd", "winc", (_cm, params) => {
+    const parsed = parseWincmd(params.argString, params.line);
+    if (parsed) runWindowCommand(parsed.cmd, parsed.repeat, later);
+  });
   Vim.defineEx("action", "action", (_cm, params) => void runIdeAction(params.args?.[0]));
+  Vim.defineEx("actionlist", "actionl", (_cm, params) =>
+    later(() => showVimActionList(params.argString?.trim() ?? "")),
+  );
   defineFunctionTextObjects();
+  defineWindowCommands(later);
+  installWindowKeymaps();
 }
 
 /**
@@ -620,6 +645,7 @@ export function applyRcCommands(commands: readonly RcCommand[]): string[] {
   Vim.mapclear();
   resetLineNumberOptions();
   shadowLeaderBuiltins(commands);
+  installWindowKeymaps();
   const problems: string[] = [];
   for (const c of commands) {
     try {
@@ -627,7 +653,9 @@ export function applyRcCommands(commands: readonly RcCommand[]): string[] {
         const err = Vim.setOption(c.name, c.op ? adjustedOption(c.name, c.op, String(c.value)) : c.value);
         if (err) problems.push(`set ${c.name}: ${err.message}`);
       } else if (c.kind === "map") {
-        if (c.noremap) Vim.noremap(c.lhs, c.rhs, c.mode as string);
+        const winCmd = c.noremap ? windowCommandOfRhs(c.rhs) : null;
+        if (winCmd) mapNoremapWindowCommand(c.lhs, winCmd, c.mode);
+        else if (c.noremap) Vim.noremap(c.lhs, c.rhs, c.mode as string);
         else Vim.map(c.lhs, c.rhs, c.mode as string);
       } else {
         Vim._mapCommand({ keys: c.lhs, type: "keyToEx", exArgs: { input: c.ex }, context: c.mode } as never);

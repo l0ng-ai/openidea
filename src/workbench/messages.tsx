@@ -36,8 +36,8 @@ export interface MessageRequest {
   signal?: AbortSignal;
   /** Defaults to `question`. */
   icon?: MessageIconKind;
-  /** A titled dialog with the message and checkbox in its body. */
-  presentation?: "form";
+  /** A form body, or the compact single-action message layout. */
+  presentation?: "form" | "message";
   width?: number;
   /** Title, text and labels come from outside the IDE (a plugin) and are shown as written. */
   verbatim?: boolean;
@@ -156,7 +156,8 @@ function MessageDialog({ message }: { message: Pending }) {
         onClose={() => done("cancel")}
         title={message.title}
         icon={form ? undefined : (message.icon ?? "question")}
-        width={message.width ?? 460}
+        variant={message.presentation === "message" ? "message" : undefined}
+        width={message.width ?? (message.presentation === "message" ? undefined : 460)}
         footerStart={!form && checkbox}
         buttons={withCancel ? [...declared, { label: t("common.cancel"), role: "cancel" }] : declared}
       >

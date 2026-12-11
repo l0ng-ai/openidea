@@ -148,3 +148,61 @@ export function referenceComputeGraph(
   }
   return { rows, state: { lanes, nextColor } };
 }
+
+const LONG_EDGE = 30;
+const LONG_EDGE_STUB = 2;
+
+const onLane = (i: number) => (s: GraphSegment) => s.from === i && s.to === i;
+
+function passingLanes(row: GraphRow): Set<number> {
+  const out = new Set<number>();
+  for (const s of row.up)
+    if (s.from === s.to && s.from !== row.lane && row.down.some((d) => d.from === s.from && d.to === s.from))
+      out.add(s.from);
+  return out;
+}
+
+/**
+ * `hideLongEdges` as it was before it copied each row once, kept verbatim as the oracle for
+ * the differential tests: it copies every row of a hidden run once per hidden lane.
+ */
+export function referenceHideLongEdges(rows: readonly GraphRow[], minLength = LONG_EDGE): GraphRow[] {
+  const out = rows.slice();
+  const edit = (r: number, fn: (row: GraphRow) => GraphRow) => {
+    out[r] = fn(out[r]!);
+  };
+  const hide = (i: number, start: number, end: number) => {
+    const lane = onLane(i);
+    const from = start + LONG_EDGE_STUB;
+    const to = end - 1 - LONG_EDGE_STUB;
+    for (let k = from; k <= to; k++) {
+      edit(k, (row) => ({
+        ...row,
+        up: row.up.filter((s) => !lane(s)),
+        down: row.down.filter((s) => !lane(s)),
+        upTargets: row.upTargets?.filter((_, i) => !lane(row.up[i]!)),
+        downTargets: row.downTargets?.filter((_, i) => !lane(row.down[i]!)),
+      }));
+    }
+    edit(from - 1, (row) => ({
+      ...row,
+      down: row.down.map((s) => (lane(s) ? { ...s, arrow: "down", targetRow: end } : s)),
+    }));
+    edit(to + 1, (row) => ({
+      ...row,
+      up: row.up.map((s) => (lane(s) ? { ...s, arrow: "up", targetRow: start - 1 } : s)),
+    }));
+  };
+  // One pass over the rows, following every lane's current run at once.
+  const runs = new Map<number, number>();
+  for (let r = 0; r <= rows.length; r++) {
+    const through = r < rows.length ? passingLanes(rows[r]!) : new Set<number>();
+    for (const [lane, start] of runs) {
+      if (through.has(lane)) continue;
+      if (r - start >= minLength) hide(lane, start, r);
+      runs.delete(lane);
+    }
+    for (const lane of through) if (!runs.has(lane)) runs.set(lane, r);
+  }
+  return out;
+}

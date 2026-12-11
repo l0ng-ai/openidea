@@ -33,8 +33,35 @@ pub async fn scaffold_options(
 
 /// The programs a generator needs for `values`, and whether they are installed.
 #[command(trust = always)]
-pub async fn scaffold_requirements(generator: String, values: Values) -> IdeResult<Vec<Requirement>> {
-    blocking(move || ide_scaffold::requirements(&generator, &values)).await
+pub async fn scaffold_requirements(host: &Host, generator: String, values: Values) -> IdeResult<Vec<Requirement>> {
+    let configured = configured_goroot(host);
+    blocking(move || {
+        let goroot = goroot(configured, &generator, &values);
+        ide_scaffold::requirements(&generator, &values, goroot.as_deref())
+    })
+    .await
+}
+
+/// The GOROOT chosen in the global settings (those of new projects).
+fn configured_goroot(host: &Host) -> Option<PathBuf> {
+    host.global_settings.read_effective(|s| ide_sdk::apply::absolute_setting_path(&s.languages.go.goroot))
+}
+
+/// The Go a generator that needs `go` runs: the GOROOT chosen in Settings; else `go` from `PATH`,
+/// where a version manager picks it for the target folder; else, with no `go` on `PATH` (an app
+/// started from the Dock or Finder), the first Go install found on this machine, as listed in
+/// Settings › Languages › Go. Blocking: detection runs `go version`.
+fn goroot(configured: Option<PathBuf>, generator: &str, values: &Values) -> Option<PathBuf> {
+    configured.or_else(|| {
+        if !ide_scaffold::needs_program(generator, values, "go") {
+            return None;
+        }
+        let path = ide_core::process::host_var_os("PATH").unwrap_or_default();
+        if ide_core::process::find_executable("go", &path).is_some() {
+            return None;
+        }
+        ide_sdk::detect(ide_sdk::SdkKind::Go, None).into_iter().find_map(|sdk| sdk.home.map(IpcPath::into_path_buf))
+    })
 }
 
 /// Whether a project named `name` cannot be created in `location`: something other than an
@@ -61,8 +88,10 @@ pub async fn scaffold_create(
 ) -> IdeResult<IpcPath> {
     // Trusted because the user just created it; a failed or cancelled run leaves no files behind.
     let cancel = host.begin_request(request);
+    let configured = configured_goroot(host);
     let result = blocking(move || {
-        ide_scaffold::create(&req, &cancel, &|e| {
+        let goroot = goroot(configured, &req.generator, &req.values);
+        ide_scaffold::create(&req, goroot.as_deref(), &cancel, &|e| {
             let _ = on_event.send(e);
         })
     })

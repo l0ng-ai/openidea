@@ -7,6 +7,7 @@
  * like IDEA's library sources. Archives (the JDK's `src.zip`, jars, Zig
  * package tarballs) are browsed through the backend's `<archive>!/<entry>` paths.
  */
+import { tx } from "@/platform/i18n";
 import { Channel } from "@tauri-apps/api/core";
 import { commands, type LibraryGroup, type LibrarySourceOrigin, type RequestId } from "@/bindings";
 import { mergeLibraryGroups } from "@/platform/libraries";
@@ -189,7 +190,7 @@ export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootC
   if (!groups.length) return null;
   return {
     id: "externalLibraries",
-    label: EXTERNAL_LIBRARIES_LABEL,
+    label: tx(EXTERNAL_LIBRARIES_LABEL),
     icon: "library",
     // After the project, before Scratches and Consoles (IDEA's order).
     order: 5,

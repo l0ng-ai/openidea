@@ -18,6 +18,10 @@ ide-jvm-inspect.workspace = true
 ide-jdwp.workspace = true
 ide-heap.workspace = true
 ide-run.workspace = true
+ide-http.workspace = true
+reqwest.workspace = true
+flate2.workspace = true
+dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
@@ -27,6 +31,8 @@ memchr = "2"
 percent-encoding = "2"
 portable-pty.workspace = true
 tracing.workspace = true
+tree-sitter.workspace = true
+tree-sitter-java = "0.23.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

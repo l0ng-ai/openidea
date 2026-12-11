@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView, activateHover, getTooltip, hoverTooltip, showTooltip, tooltips } from "@codemirror/view";
-import type { DecorationSet, PluginInfo } from "@/bindings";
+import type { CardAction, DecorationSet, PluginInfo } from "@/bindings";
 import { _addEditor, _removeEditor, type EditorDocContext, type TextEditorHandle } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { loadMarkdown, renderMarkup } from "@/editor/lsp/markdown";
@@ -13,6 +13,9 @@ import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } fr
 import { usePlugins } from "../store";
 import { capabilityDescription } from "../consent";
 import { handleRuntimeEvent } from "../runtimeUi";
+import { defineCoreUiPoints } from "../corePoints";
+import { syncUiContributions } from "../projection";
+import { projectMarkerIcon } from "../markerIcons";
 
 const { openUrl } = vi.hoisted(() => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
@@ -647,6 +650,200 @@ it("does not run plugin commands for file-fragment links in a hover card", async
     setPluginsBackend(null);
     usePlugins.setState({ plugins: [], ui: [] });
     vi.restoreAllMocks();
+  }
+});
+
+// --- API 1.21 hover-card actions ---
+
+const cardAction = (overrides: Partial<CardAction> = {}): CardAction => ({
+  icon: null,
+  label: "Open",
+  tooltip: "Open the decoration",
+  command: "open-decoration",
+  argument: "token-0",
+  ...overrides,
+});
+
+async function openActionHover(actions: CardAction[], markdown = "**model** conversation") {
+  setPluginDecorations("test", [
+    {
+      ...set(),
+      items: [{ range, style: "highlight", hover: null, after: " + model", markdownHover: markdown, actions }],
+    },
+  ]);
+  vi.useFakeTimers();
+  try {
+    const label = [...editor.view.dom.querySelectorAll("span")].find((span) => span.textContent === " + model")!;
+    label.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 1, clientY: 1 }));
+    await vi.advanceTimersByTimeAsync(400);
+  } finally {
+    vi.useRealTimers();
+  }
+  const card = document.querySelector<HTMLElement>(".cm-tooltip .cm-lsp-hover")!;
+  expect(card).not.toBeNull();
+  return card;
+}
+
+/** Open a card whose plugin has the declared command registered, the way Find Action sees it. */
+async function openCardWithCommand(actions: CardAction[]) {
+  const info: PluginInfo = {
+    ...(await createMemoryPluginsBackend().list()).plugins[0]!,
+    id: "test",
+    enabled: true,
+    hasCode: true,
+    status: "active",
+    activation: [],
+    capabilities: [],
+  };
+  const ui = [
+    {
+      pluginId: "test",
+      point: "commands",
+      key: "open-decoration",
+      decl: { id: "open-decoration", title: "Open decoration" },
+    },
+  ];
+  usePlugins.setState({ plugins: [info], ui });
+  const undefine = defineCoreUiPoints();
+  syncUiContributions(ui, [info]);
+  setPluginsBackend(tauriPluginsBackend);
+  const run = vi.spyOn(commands, "pluginRunCommand").mockResolvedValue({ status: "ok", data: null });
+  const card = await openActionHover(actions);
+  const cleanup = () => {
+    syncUiContributions([], []);
+    undefine();
+    setPluginsBackend(null);
+    usePlugins.setState({ plugins: [], ui: [] });
+    vi.restoreAllMocks();
+  };
+  return { card, run, cleanup };
+}
+
+it("renders a card's actions as a row of focusable buttons above the Markdown", async () => {
+  const card = await openActionHover([
+    cardAction(),
+    cardAction({ icon: "run", label: "Run", tooltip: null, command: "run-decoration", argument: null }),
+  ]);
+  const buttons = [...card.querySelectorAll<HTMLButtonElement>("button.cm-plugin-card-action")];
+  expect(buttons).toHaveLength(2);
+  const [open, run] = buttons;
+  expect(open!.type).toBe("button");
+  expect(open!.tabIndex).toBe(0);
+  expect(open!.textContent).toBe("Open");
+  expect(open!.title).toBe("Open the decoration");
+  expect(open!.getAttribute("aria-label")).toBe("Open");
+  // An icon action draws the inline SVG; its label remains the accessible name.
+  expect(run!.querySelector("svg")).not.toBeNull();
+  expect(run!.title).toBe("Run");
+  expect(run!.getAttribute("aria-label")).toBe("Run");
+  // The row sits inside the card region, above the plugin's Markdown.
+  const region = card.querySelector('[role="region"]')!;
+  const row = open!.parentElement!;
+  expect(region.firstElementChild).toBe(row);
+  expect(row.nextElementSibling?.classList.contains("cm-lsp-markdown")).toBe(true);
+});
+
+it("resolves a card action's declared manifest SVG path through the plugin icon registry", async () => {
+  setPluginsBackend({
+    ...createMemoryPluginsBackend(),
+    assets: async () => [
+      ["markerIcon/x/light", '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>'] as [string, string],
+    ],
+  });
+  const off = projectMarkerIcon("test", { id: "x", icon: "icons/x.svg" });
+  try {
+    const card = await openActionHover([cardAction({ icon: "icons/x.svg" })]);
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    await vi.waitFor(() =>
+      expect(button!.querySelector("svg")?.getAttribute("data-icon")).toMatch(/^ext:pluginIcon\/test\//),
+    );
+  } finally {
+    off();
+    setPluginsBackend(null);
+  }
+});
+
+it("runs the declared plugin command with its argument and closes the card", async () => {
+  const { card, run, cleanup } = await openCardWithCommand([cardAction()]);
+  try {
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    button!.click();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]!.slice(0, 3)).toEqual(["test", "open-decoration", "token-0"]);
+    expect(card.isConnected).toBe(false);
+  } finally {
+    cleanup();
+  }
+});
+
+it("does not run a card action after the document changed", async () => {
+  const { card, run, cleanup } = await openCardWithCommand([cardAction()]);
+  try {
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    editor.view.dispatch({ changes: { from: 0, insert: "x" } });
+    button!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+  }
+});
+
+it("renders a card without actions exactly as before", async () => {
+  const card = await openActionHover([]);
+  const region = card.querySelector('[role="region"]')!;
+  expect(region.querySelector("button")).toBeNull();
+  expect(region.firstElementChild?.classList.contains("cm-lsp-markdown")).toBe(true);
+  expect(card.textContent).toContain("model");
+});
+
+it("activates a focused card action from the keyboard", async () => {
+  const { card, run, cleanup } = await openCardWithCommand([cardAction()]);
+  try {
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    button!.focus();
+    expect(document.activeElement).toBe(button);
+    // A real button turns Enter/Space into a click; jsdom does not synthesize that click.
+    button!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]!.slice(0, 3)).toEqual(["test", "open-decoration", "token-0"]);
+    expect(card.isConnected).toBe(false);
+  } finally {
+    cleanup();
+  }
+});
+
+it("keeps the action row when the plugin republishes the conversation", async () => {
+  const { card, run, cleanup } = await openCardWithCommand([cardAction()]);
+  try {
+    setPluginDecorations("test", [
+      {
+        ...set(),
+        items: [
+          {
+            range,
+            style: "highlight",
+            hover: null,
+            after: " + model",
+            markdownHover: "the real conversation",
+            actions: [cardAction()],
+          },
+        ],
+      },
+    ]);
+    expect(card.isConnected).toBe(true);
+    expect(card.textContent).toContain("the real conversation");
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    button!.click();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(card.isConnected).toBe(false);
+  } finally {
+    cleanup();
   }
 });
 

@@ -240,7 +240,7 @@
   outline-offset: 1px;
 }
 
-/* Messages alert (IDEA AlertDialog): 32px icon, bold title, text; draggable anywhere but controls. */
+/* Messages alert (IDEA AlertDialog): icon, bold title, text; draggable anywhere but controls. */
 .message {
   flex: 1;
   min-height: 0;
@@ -303,6 +303,64 @@
 .messageFooter {
   padding: 16px 24px 20px;
 }
+.alert {
+  border: 0;
+  border-radius: var(--radius-popup);
+  background: var(--bg-message-dialog, var(--bg-dialog, var(--bg-elev)));
+  color: var(--fg);
+  font-family: var(--font-message-dialog, var(--ui-platform-fonts, var(--ui-system-fonts)));
+  font-size: var(--fs-small);
+  box-shadow:
+    inset 0 0 0 1px var(--border-popup),
+    var(--shadow-dialog);
+}
+.alert .message {
+  gap: var(--space-3);
+  padding: 20px 17px 0 20px;
+}
+.alert .messageText {
+  padding-top: 0;
+}
+.alert .messageTitle {
+  color: inherit;
+  font-size: var(--fs-ui);
+  font-weight: 700;
+  line-height: calc(1em + 5px);
+}
+.alert .messageBody {
+  color: inherit;
+  line-height: calc(1em + 5px);
+}
+/* Match the visible button bounds, excluding Swing's 3px control insets. */
+.alert .messageFooter {
+  padding: 22px 20px 20px;
+}
+.alert .messageFooter button {
+  height: calc(var(--fs-small) + 12px);
+  font-size: inherit;
+}
+.alert .messageFooter [data-dialog-default]:not(:disabled):not(:hover) {
+  background: var(--bg-message-dialog-primary, var(--bg-button-primary));
+}
+.alert .messageFooter [data-dialog-default]:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--bg-dialog, var(--bg-elev));
+}
+.alert .buttons {
+  gap: 18px;
+}
+/* AlertDialog.RootLayout: a 22px close button inset by 2px, with no title bar. */
+.messageClose {
+  position: absolute;
+  top: var(--space-0-5);
+  right: var(--space-0-5);
+  width: 22px;
+  height: 22px;
+  cursor: default;
+}
+.messageClose:not(:disabled):hover,
+.messageClose:not(:disabled):active {
+  background: transparent;
+}
 
 @keyframes rise {
   from {
@@ -319,4 +377,79 @@
   .dialog {
     border: 1px solid CanvasText;
   }
+}
+
+/* Phone: a dialog is a full-screen page (`sheet`), its actions in the header. */
+.sheetBackdrop,
+.sheetBackdrop.top,
+.sheetBackdrop.belowTitleBar {
+  bottom: auto;
+  height: var(--visible-height, 100%);
+  padding: 0;
+  align-items: stretch;
+  background: var(--bg-app);
+}
+/* Over the dialog's own size (a search popup's fixed height). */
+.dialog.sheet {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.sheetHeader {
+  flex: none;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 48px;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.sheetTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  text-align: center;
+}
+/* Flat icon buttons in the foreground colour, as the toolbar's: ✕ / ‹ on the left, ✓ (the default button) on the right. */
+.sheetRound {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-toolbar-button);
+  background: none;
+  --icon-color: var(--fg);
+}
+.sheetRound:active {
+  background: var(--bg-hover);
+}
+.sheetDone {
+  justify-self: end;
+}
+.sheetRound:disabled {
+  opacity: 0.4;
+}
+.sheetSpacer {
+  width: 36px;
+}
+
+.sheetBackdrop.bottomBackdrop {
+  align-items: flex-end;
+  background: var(--bg-scrim);
+}
+.bottomBackdrop .dialog.sheet {
+  height: auto !important;
+  max-height: calc(100% - env(safe-area-inset-top) - var(--space-4)) !important;
+  padding-top: 0;
+  border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
 }

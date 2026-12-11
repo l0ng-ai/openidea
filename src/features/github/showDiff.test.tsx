@@ -80,6 +80,8 @@ describe("Show Diff in a pull request's changes", () => {
     previousFilename: null,
   });
   const files = [file("src/a.ts"), file("src/b.ts")];
+  // The chain (F7) follows the tree's order.
+  const chain = { order: ["src/a.ts", "src/b.ts"] };
   const show = (commitSha: string | null) =>
     render(
       <ChangesTree
@@ -95,7 +97,7 @@ describe("Show Diff in a pull request's changes", () => {
   it("opens the pull request's diff of the selected file", async () => {
     show(null);
     press("b.ts");
-    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/b.ts"));
+    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/b.ts", chain));
   });
 
   it("opens the selected file's diff in the chosen commit", async () => {
@@ -107,20 +109,20 @@ describe("Show Diff in a pull request's changes", () => {
   it("opens the first file of a selected directory", async () => {
     show(null);
     press("src");
-    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/a.ts"));
+    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/a.ts", chain));
   });
 
   it("opens the first file when nothing is selected", async () => {
     show(null);
     press();
-    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/a.ts"));
+    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/a.ts", chain));
   });
 
   it("opens the same diff from Show Diff in New Window", async () => {
     bind("vcs.showDiffInNewWindow");
     show(null);
     press("b.ts");
-    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/b.ts"));
+    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/b.ts", chain));
   });
 });
 

@@ -15,6 +15,7 @@ import { Popup } from "./Popup";
 import { List, listNavigate } from "./List";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { SearchField } from "./Input";
+import { useFormFactor } from "@/platform/formFactor";
 import { HighlightedText } from "./HighlightedText";
 import { fuzzyMatch } from "./match";
 import styles from "./Select.module.css";
@@ -72,7 +73,7 @@ export interface SelectProps<V extends string = string> {
 
 const TYPE_AHEAD_MS = 800;
 
-/** Substring or subsequence (fuzzy) match. */
+/** Substring, else a subsequence, within the name a row shows. */
 function containsOrFuzzy(haystack: string, needle: string): boolean {
   if (haystack.includes(needle)) return true;
   let i = 0;
@@ -123,6 +124,7 @@ export function SelectListbox<V extends string = string>({
   listClassName,
   ...aria
 }: SelectListboxProps<V>) {
+  const touch = useFormFactor((s) => s.touch);
   const given = useGivenTx();
   const labelOf = (o: SelectOption<V>) => (o.verbatim ? o.label : given(o.label));
   const detailOf = (o: SelectOption<V>) => (o.verbatimDetail ? o.detail : given(o.detail));
@@ -131,8 +133,61 @@ export function SelectListbox<V extends string = string>({
   const listId = useId();
   const popupInner = useRef<HTMLDivElement>(null);
   const sizer = useRef<HTMLDivElement>(null);
-  // The list virtualizes its rows, so measure the full set of labels in the existing
-  // hidden sizer. Keep the column stable when searching and when the UI font changes.
+  const fontProbe = useRef<HTMLSpanElement>(null);
+  const [measuredOptions, setMeasuredOptions] = useState<readonly SelectOption<V>[]>([]);
+  const large = options.length > 60;
+  const sizerOptions = large ? measuredOptions : options;
+  // Rank large sets by glyph width and mount only the widest candidates for DOM measurement.
+  useLayoutEffect(() => {
+    const probe = fontProbe.current;
+    if (!large || !probe) return;
+    const canvas = probe.ownerDocument.createElement("canvas").getContext("2d");
+    if (!canvas) {
+      setMeasuredOptions(options);
+      return;
+    }
+    const measure = () => {
+      const { fontStyle, fontWeight, fontSize, fontFamily } = getComputedStyle(probe);
+      const normal = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
+      const emphasized = `${fontStyle} 600 ${fontSize} ${fontFamily}`;
+      const ranked = options.map((option) => {
+        canvas.font = option.emphasized ? emphasized : normal;
+        const label = canvas.measureText(option.verbatim ? option.label : given(option.label)).width;
+        canvas.font = normal;
+        const detail = option.verbatimDetail ? option.detail : given(option.detail);
+        const detailWidth = detail ? Math.min(240, canvas.measureText(detail).width) + 6 : 0;
+        const indent = option.tree ? option.tree.depth * 16 + 18 : 0;
+        return { option, label, total: label + detailWidth + indent + (option.icon ? 20 : 0) };
+      });
+      const picked = new Set(
+        ranked
+          .sort((a, b) => b.total - a.total)
+          .slice(0, 16)
+          .map(({ option }) => option),
+      );
+      if (alignDetails) {
+        const labels = ranked
+          .filter(({ option }) => !option.section && option.detail)
+          .sort((a, b) => b.label - a.label);
+        for (const { option } of labels.slice(0, 12)) picked.add(option);
+      }
+      const next = [...picked];
+      setMeasuredOptions((previous) =>
+        previous.length === next.length && previous.every((option, i) => option === next[i]) ? previous : next,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(probe);
+    const fonts = probe.ownerDocument.fonts;
+    fonts?.addEventListener("loadingdone", measure);
+    return () => {
+      observer.disconnect();
+      fonts?.removeEventListener("loadingdone", measure);
+    };
+  }, [options, large, alignDetails, given]);
+  // The list virtualizes its rows, so measure the widest labels in the hidden sizer.
+  // Keep the column stable when searching and when the UI font changes.
   useLayoutEffect(() => {
     if (!alignDetails || !sizer.current || !popupInner.current) return;
     const inner = popupInner.current;
@@ -148,7 +203,7 @@ export function SelectListbox<V extends string = string>({
       observer.disconnect();
       inner.style.removeProperty("--select-label-width");
     };
-  }, [alignDetails, options, given]);
+  }, [alignDetails, sizerOptions, given]);
   const caretPlaced = useRef(false);
   const typeAhead = useRef({ text: "", at: -Infinity });
   const isSection = (o: SelectOption<V>) => !!o.section;
@@ -159,8 +214,11 @@ export function SelectListbox<V extends string = string>({
           const q = query.trim().toLowerCase();
           const tokens = q.split(/\s+/).filter(Boolean);
           const matches = (o: SelectOption<V>) => {
-            const haystack = `${labelOf(o)} ${detailOf(o) ?? ""} ${o.keywords ?? ""}`.toLowerCase();
-            return tokens.every((tok) => containsOrFuzzy(haystack, tok));
+            const label = labelOf(o).toLowerCase();
+            // The loose subsequence is for the name alone: over a long description or the
+            // provider name it matches almost anything (#9327).
+            const rest = `${detailOf(o) ?? ""} ${o.keywords ?? ""}`.toLowerCase();
+            return tokens.every((tok) => rest.includes(tok) || containsOrFuzzy(label, tok));
           };
           // Keep section headers visible as long as at least one of their
           // items matches, so the provider grouping survives filtering.
@@ -280,7 +338,8 @@ export function SelectListbox<V extends string = string>({
         <div className={styles.searchWrap}>
           <SearchField
             value={query}
-            autoFocus
+            // A touch screen keeps the keyboard down until the field is tapped.
+            autoFocus={!touch}
             data-autofocus
             onFocus={(e) => {
               // Keep typing after the text that opened the list instead of before it.
@@ -305,7 +364,8 @@ export function SelectListbox<V extends string = string>({
       )}
       {/* Virtualised rows are absolutely positioned; this sizes the popup to the widest label. */}
       <div ref={sizer} aria-hidden className={styles.sizer}>
-        {options.map((o) => (
+        {large && <span ref={fontProbe} className={styles.fontProbe} />}
+        {sizerOptions.map((o) => (
           <div key={`${o.section ? "section" : "option"}:${o.value}`} className={styles.sizerRow}>
             <span className={styles.check} />
             {o.tree && <TreeIndent {...o.tree} />}

@@ -26,10 +26,19 @@ import { createPythonTest } from "./pythonCreateTest";
 import { headerSourceItems, switchHeaderSource } from "./headerSource";
 import { stubRelatedItems } from "./pythonStubs";
 import { projectPythonHierarchy, pythonSuperDeps } from "./pythonHierarchy";
-import { baseName, memberAt, methodStop, superMethods, topLevelTypeAt, type SuperDeps } from "./structureNav";
+import {
+  baseName,
+  memberAt,
+  methodSignature,
+  methodStop,
+  superMethods,
+  topLevelTypeAt,
+  withdrawnLevelsEmpty,
+  type SuperDeps,
+} from "./structureNav";
 import { tx } from "@/platform/i18n";
 
-const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /** A backend document id for `path` while `fn` runs (open editors are reused). */
 async function withDoc<T>(path: string, fn: (doc: number) => Promise<T>): Promise<T> {
@@ -74,7 +83,7 @@ async function gotoMethod(view: EditorView, dir: 1 | -1) {
 async function superFallback(ctx: EditorDocContext, pos: Pos): Promise<Location[]> {
   const kind = ctx.language === "go" ? "implementation" : ctx.language === "rust" ? "declaration" : null;
   if (!kind) return [];
-  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind)).catch(() => [] as Location[]);
+  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind, true)).catch(() => [] as Location[]);
   return dedupeLocations(locs).filter((l) => !(l.path === ctx.path && l.range.start.line === pos.line));
 }
 
@@ -87,7 +96,7 @@ async function superDeps(ctx: EditorDocContext): Promise<SuperDeps> {
   }
   return {
     supertypes: (path: string, pos: Pos) =>
-      withDoc(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(doc, pos, "incoming"))),
+      withDoc(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(nextRequestId(), doc, pos, "incoming"))),
     outline,
   };
 }
@@ -100,7 +109,13 @@ async function superMethod(view: EditorView) {
   const { method, type } = memberAt(at.outline, at.caret);
   const deps = await superDeps(ctx);
   let locs: Location[] = [];
-  if (method && type) locs = await superMethods(ctx.path, type.selection_range.start, method.name, deps);
+  if (method && type)
+    locs = await superMethods(
+      ctx.path,
+      type.selection_range.start,
+      methodSignature(method.name, method.detail),
+      withdrawnLevelsEmpty(deps),
+    );
   else if (type) {
     const supers = await deps.supertypes(ctx.path, type.selection_range.start).catch(() => []);
     locs = supers.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
@@ -348,5 +363,6 @@ export function registerNavigationActions(): () => void {
 }
 
 export { implementationGutter } from "./implementationGutter";
+export { springAopGutter } from "./springAopGutter";
 export { springBeanGutter } from "./springBeanGutter";
 export { pythonStubGutter } from "./pythonStubs";

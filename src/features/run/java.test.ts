@@ -8,6 +8,7 @@ import {
   optsOutOfAttach,
   parseJavaArgs,
   resolveJavaCommand,
+  SERVER_LOG_VM_ARGS,
 } from "@/platform/javaLaunch";
 import { useBuildModel } from "@/platform/buildModel";
 import { usePlatform } from "@/platform/platformInfo";
@@ -110,6 +111,29 @@ describe("scanJvmTargets (Java)", () => {
       [13, "test", "a.b.OrderTest$WhenEmpty", "fails", false],
       [15, "suite", "a.b.OrderTest$Fixture", null, false],
       [16, "test", "a.b.OrderTest$Fixture", "inner", false],
+    ]);
+  });
+
+  it("recognizes test targets named with non-ASCII (Chinese) identifiers", () => {
+    const src = [
+      "package a.b;", // 0
+      "import org.junit.jupiter.api.Test;",
+      "public class GutterTest {", // 2
+      "  @Test public void 蚂蚁拉取订单测试() {}", // 3
+      "  @Test public void test报价() {}", // 4
+      "  @Test public void englishMethodName() {}", // 5
+      "}",
+      "class 出票联盟测试 {", // 7
+      "  @Test public void englishMethodName() {}", // 8
+      "}",
+    ].join("\n");
+    expect(pick(src, "src/test/java/a/b/GutterTest.java")).toEqual([
+      [2, "suite", "a.b.GutterTest", null, false],
+      [3, "test", "a.b.GutterTest", "蚂蚁拉取订单测试", false],
+      [4, "test", "a.b.GutterTest", "test报价", false],
+      [5, "test", "a.b.GutterTest", "englishMethodName", false],
+      [7, "suite", "a.b.出票联盟测试", null, false],
+      [8, "test", "a.b.出票联盟测试", "englishMethodName", false],
     ]);
   });
 
@@ -375,6 +399,8 @@ describe("java compile errors", () => {
     projectRoot: "/p",
     classPaths: [],
     modulePaths: [],
+    outputDirs: [],
+    writtenClasses: [],
     pathListSeparator: ":",
     javaHome: null,
     javaExec: null,
@@ -402,6 +428,8 @@ describe("java command lines", () => {
     projectRoot: "/p",
     classPaths: ["/p/target/classes", "/m2/a.jar"],
     modulePaths: [],
+    outputDirs: ["/p/target/classes"],
+    writtenClasses: [],
     pathListSeparator: ":",
     javaHome: "/jdk21",
     javaExec: "/jdk21/bin/java",
@@ -421,6 +449,12 @@ describe("java command lines", () => {
     });
     expect(parseJavaArgs(["-cp", "lib/*", "a.Main"]).explicitClasspath).toBe("lib/*");
     expect(parseJavaArgs(["-Dx=1"]).mainClass).toBeNull();
+    // An argument file is expanded among the VM options, before the main class (#8815).
+    expect(parseJavaArgs(["@C:\\opts.vmoptions", "-cp", "${classpath}", "a.Main"])).toMatchObject({
+      vmArgs: ["@C:\\opts.vmoptions"],
+      mainClass: "a.Main",
+      classpath: "runtime",
+    });
   });
 
   it("substitutes the classpath and the project JDK", () => {
@@ -441,11 +475,48 @@ describe("java command lines", () => {
     });
     expect(resolveJavaCommand(boot(["-Xmx1g", "a.Main"]), info).args[0]).toBe("-Dspring.output.ansi.enabled=always");
     expect(resolveJavaCommand(boot(["-Dspring.output.ansi.enabled=never", "a.Main"]), info).args).toEqual([
+      ...SERVER_LOG_VM_ARGS,
       "-Dspring.output.ansi.enabled=never",
       "a.Main",
     ]);
     const plain = applicationConfig({ className: "a.Main" }, "src/main/java/a/Main.java");
     expect(resolveJavaCommand(plain, info).args).not.toContain("-Dspring.output.ansi.enabled=always");
+  });
+
+  it("logs a Spring Boot web server's port when the application's logging config quiets Spring (#8963)", () => {
+    const boot = (args: string[]) => ({
+      ...applicationConfig({ className: "a.Main" }, "src/main/java/a/Main.java"),
+      kind: "spring-boot" as const,
+      args,
+    });
+    expect(resolveJavaCommand(boot(["a.Main"]), info).args).toEqual([
+      "-Dspring.output.ansi.enabled=always",
+      "-Dlogging.level.org.springframework.boot.web.embedded=INFO",
+      "-Dlogging.level.org.springframework.boot.tomcat.TomcatWebServer=INFO",
+      "-Dlogging.level.org.springframework.boot.jetty.JettyWebServer=INFO",
+      "-Dlogging.level.org.springframework.boot.reactor.netty.NettyWebServer=INFO",
+      "a.Main",
+    ]);
+    // The configuration's own level for one of these loggers wins; the others are still added.
+    const own = ["-Dlogging.level.org.springframework.boot.web.embedded=WARN", "a.Main"];
+    expect(resolveJavaCommand(boot(own), info).args).toEqual([
+      "-Dspring.output.ansi.enabled=always",
+      ...SERVER_LOG_VM_ARGS.slice(1),
+      ...own,
+    ]);
+    // A level for an unrelated Spring Boot logger doesn't keep the web server's out.
+    const other = ["-Dlogging.level.org.springframework.boot.autoconfigure=DEBUG", "a.Main"];
+    expect(resolveJavaCommand(boot(other), info).args).toEqual([
+      "-Dspring.output.ansi.enabled=always",
+      ...SERVER_LOG_VM_ARGS,
+      ...other,
+    ]);
+    // Only VM options count: the same text among the program arguments doesn't opt out.
+    const program = ["a.Main", "-Dlogging.level.org.springframework.boot.web.embedded=WARN"];
+    expect(resolveJavaCommand(boot(program), info).args).toEqual(expect.arrayContaining([...SERVER_LOG_VM_ARGS]));
+    const plain = applicationConfig({ className: "a.Main" }, "src/main/java/a/Main.java");
+    const plainArgs = resolveJavaCommand(plain, info).args;
+    expect(plainArgs.filter((a) => SERVER_LOG_VM_ARGS.includes(a))).toEqual([]);
   });
 
   it("joins arguments for java-debug and reads JDWP's port", () => {
@@ -495,7 +566,8 @@ describe("debugging build tool configurations", () => {
 
   it("debugs the Test tasks Gradle reported, whatever their name", () => {
     const functional = cfg({ id: "ft", kind: "gradle", args: [":app:functionalTest"] });
-    expect(jdwpLaunch(functional)).toBeNull();
+    // Not yet known as a Test task: every forked JVM gets the agent through an init script.
+    expect(jdwpLaunch(functional)!.args).toEqual([":app:functionalTest"]);
     useBuildModel.setState({
       model: {
         maven: null,
@@ -638,7 +710,14 @@ describe("debugging build tool configurations", () => {
     for (const kind of ["application", "spring-boot"])
       expect(jdwpLaunch(cfg({ id: "a", kind, command: "java", debugAdapter: "java-debug" }))).toBeNull();
     expect(jdwpLaunch(cfg({ id: "s", kind: "shell", command: "./run.sh", debugAdapter: "debugpy" }))).toBeNull();
-    expect(jdwpLaunch(cfg({ id: "g", kind: "gradle", args: ["build"], debugAdapter: "java-debug" }))).toBeNull();
+  });
+
+  it("debugs any Gradle task: the forked JVMs get the agent when the launch starts", () => {
+    const build = cfg({ id: "g", kind: "gradle", args: ["build"], debugAdapter: "java-debug" });
+    expect(jdwpLaunch(build)!.args).toEqual(["build"]);
+    // A run target has no local init script: a JavaExec task takes `--debug-jvm`.
+    const remote = { ...build, target: "docker" } as unknown as RunConfig;
+    expect(jdwpLaunch(remote)!.args).toEqual(["build", "--debug-jvm"]);
   });
 });
 

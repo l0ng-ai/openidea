@@ -1,0 +1,32 @@
+# OpenIDEA Mobile
+
+The phone runs the shared workbench against the paired desktop's backend. A project open on both is one project: the phone and the desktop show the same unsaved edits, agent conversations and terminals. A remote project opens on the phone through the desktop's connection to its host, so the desktop must have it open. Under **Direct Connections** on the project list, the desktop can let the phone reach an SSH host itself: the phone then connects to that host's `openidea-server` while the computer is off (the host needs to be reached from the computer once after it restarts).
+
+## Android
+
+Install the Android SDK (including the platform matching `mobile/gen/android/app/build.gradle.kts`), NDK, an Android emulator or a connected phone, and a compatible JDK. Set `ANDROID_HOME`, `NDK_HOME` and `JAVA_HOME`, and put the SDK's `platform-tools` on PATH.
+
+From the repository root:
+
+```sh
+rustup target add aarch64-linux-android
+pnpm install
+cd mobile
+pnpm exec tauri android build --debug --target aarch64 --apk
+adb install -r gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+adb shell am start -n ai.l0ng.openidea.mobile/.MainActivity
+```
+
+For a live development session, run `pnpm exec tauri android dev` from `mobile/`. Use `pnpm exec tauri` here rather than the repository's desktop-only `pnpm tauri` wrapper.
+
+On the desktop, run **Pair Mobile Device…**, select **Copy Pairing Code**, and paste the code into the phone's pairing screen.
+
+## Releasing
+
+`.github/workflows/mobile.yml` builds both platforms at the workspace version. Push a `mobile-v<version>` tag on a commit with that version: the iOS build goes to TestFlight and a signed arm64 APK goes to a draft `mobile-v<version>` release. A manual run of the workflow builds and signs both without uploading. Pull requests that touch the phone app build both unsigned.
+
+Android installs an APK over an older one only when its version is higher, so each Android release needs a new version; TestFlight builds only need a higher build number, which defaults to the time.
+
+To upload from a Mac signed in to the team in Xcode: `mobile/scripts/testflight.sh` (`--no-upload` exports a signed `.ipa`, `--unsigned` only archives).
+
+The workflow reads the repository secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (an App Store Connect API key with the App Manager role) and `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and the variable `ANDROID_CERT_SHA256` (the release key certificate's SHA-256, lowercase hex without colons).

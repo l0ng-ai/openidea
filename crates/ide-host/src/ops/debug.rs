@@ -54,7 +54,7 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         None => {}
     }
     let config = add_java_agents(config, &agents.options);
-    let mut config = match_java_debug_encoding(start_java_attach_listener(config, cfg!(windows)), cfg!(windows));
+    let mut config = start_java_attach_listener(config, cfg!(windows));
     if config.adapter == "debugpy"
         && config.request == "launch"
         && let Ok(project) = host.project(window)
@@ -91,6 +91,7 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         Ok(project) => project.settings.effective(),
         Err(_) => host.global_settings.effective(),
     };
+    config = match_java_debug_encoding(config, cfg!(windows), &settings.console.encoding);
     if config.adapter == "delve" && config.request == "launch" {
         let root = host.project(window).map(|p| p.root.clone()).unwrap_or_default();
         let settings = settings.clone();
@@ -468,16 +469,67 @@ fn add_java_source_paths(mut config: LaunchConfig, roots: &[PathBuf]) -> LaunchC
     if extra.get("sourcePaths").is_some_and(|v| !v.is_null()) {
         return config;
     }
-    let paths: Vec<String> = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
+    let paths: Vec<String> = own_roots_first(roots, &extra, config.cwd.as_ref().map(|c| c.0.as_path()))
+        .iter()
+        .map(|r| r.to_string_lossy().into_owned())
+        .collect();
     extra.insert("sourcePaths".into(), paths.into());
     config.extra_json = Some(serde_json::Value::Object(extra).to_string());
     config
 }
 
+/// `roots` with those of the module the session runs first: the debuggers take the first source
+/// path that has a frame's file, and a sibling project opened in the same folder may have one at
+/// the same package path (#8786). A root's module is the folder above its `src`; it runs when
+/// the launch's class path, output folders or working directory lie inside it.
+fn own_roots_first(
+    roots: &[PathBuf],
+    extra: &serde_json::Map<String, serde_json::Value>,
+    cwd: Option<&Path>,
+) -> Vec<PathBuf> {
+    let strings = |key: &str| {
+        extra.get(key).and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()).map(PathBuf::from)
+    };
+    let anchors: Vec<PathBuf> =
+        strings("classPaths").chain(strings("outputDirs")).chain(cwd.map(Path::to_path_buf)).collect();
+    let module = |root: &Path| -> PathBuf {
+        root.ancestors()
+            .find(|a| a.file_name().is_some_and(|n| n == "src"))
+            .and_then(Path::parent)
+            .unwrap_or(root)
+            .to_path_buf()
+    };
+    let (mut own, others): (Vec<PathBuf>, Vec<PathBuf>) = roots.iter().cloned().partition(|root| {
+        let module = module(root);
+        anchors.iter().any(|a| a.starts_with(&module))
+    });
+    own.extend(others);
+    own
+}
+
+/// The key under which the frontend passes the command line it echoes in the Debug console;
+/// the session prints it once started, with the options added here.
+const LAUNCH_ECHO: &str = "__launchEcho";
+
+/// `echo` (a command line) with `options` placed right after its program, as Run's echo has them.
+fn echo_with(extra: &mut serde_json::Map<String, serde_json::Value>, options: &str) {
+    let Some(echo) = extra.get(LAUNCH_ECHO).and_then(|v| v.as_str()) else { return };
+    let end = match echo.strip_prefix('"') {
+        Some(rest) => rest.find('"').map_or(echo.len(), |i| i + 2),
+        None => echo.find(char::is_whitespace).unwrap_or(echo.len()),
+    };
+    let echo = format!("{} {options}{}", &echo[..end], &echo[end..]);
+    extra.insert(LAUNCH_ECHO.into(), echo.into());
+}
+
 /// A JVM launched by java-debug writes what java-debug decodes its output as
-/// (see [`ide_core::output_encoding::java_debug_vm_args`]).
-fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool) -> LaunchConfig {
-    if config.adapter != "java-debug" || config.request != "launch" {
+/// (see [`ide_core::output_encoding::java_debug_vm_args`]). Settings › Console › Default
+/// encoding (`console`) applies as it does to Run, unless the launch has its own `encoding`.
+/// java-analyzer reads its debuggee as UTF-8 and adds the matching options itself; only the
+/// echoed command line learns of them (a program in a Windows pseudo-console is switched to
+/// UTF-8 when it starts, see `ide_dap`'s `runInTerminal`).
+fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool, console: &str) -> LaunchConfig {
+    if config.request != "launch" || !matches!(config.adapter.as_str(), "java-debug" | "java-analyzer") {
         return config;
     }
     let Some(serde_json::Value::Object(mut extra)) =
@@ -485,18 +537,58 @@ fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool) -> LaunchC
     else {
         return config;
     };
-    let vm_args = extra.get("vmArgs").and_then(|v| v.as_str()).unwrap_or_default();
-    let encoding = extra.get("encoding").and_then(|v| v.as_str());
-    if let Some(vm_args) = ide_core::output_encoding::java_debug_vm_args(
-        vm_args,
-        &config.env,
-        |key| std::env::var(key).ok(),
-        encoding,
-        windows,
-    ) {
-        extra.insert("vmArgs".into(), vm_args.into());
-        config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    if config.adapter == "java-analyzer" {
+        let own = match extra.get("vmArgs") {
+            Some(serde_json::Value::Array(list)) => {
+                list.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" ")
+            }
+            Some(serde_json::Value::String(text)) => text.clone(),
+            _ => String::new(),
+        };
+        let added = ide_core::output_encoding::java_analyzer_options(&own);
+        if !added.is_empty() {
+            echo_with(&mut extra, &added);
+            config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+        }
+        return config;
     }
+    let inherited = |key: &str| std::env::var(key).ok();
+    let own_vm_args = extra.get("vmArgs").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+    let own_encoding = extra.get("encoding").and_then(|v| v.as_str()).filter(|e| !e.trim().is_empty());
+    // Like Run, a console encoding other than UTF-8 is what the streams are told to write.
+    let console = Some(console.trim()).filter(|e| !e.is_empty() && !ide_core::output_encoding::is_utf8(e));
+    let encoding = own_encoding.or(console);
+    let vm_args =
+        ide_core::output_encoding::java_debug_vm_args(&own_vm_args, &config.env, inherited, encoding, windows);
+    // Unset, java-debug decodes the output in the jdtls JVM's default charset, not the one
+    // the debuggee was just told to write (#8842).
+    let decode_as = match (own_encoding, encoding) {
+        (None, _) if windows || console.is_some() => {
+            let mut resolved = vm_args.clone().unwrap_or_else(|| own_vm_args.clone());
+            // java-debug appends the file encoding for the `encoding` it is given; the check
+            // sees the options as they will be then, unless the user chose `file.encoding`.
+            if let Some(console) = console
+                && !resolved.contains("-Dfile.encoding=")
+            {
+                resolved = format!("{resolved} -Dfile.encoding={console}");
+            }
+            ide_core::output_encoding::java_debug_encoding(&resolved, &config.env, inherited)
+        }
+        _ => None,
+    };
+    if let (Some(vm_args), true) = (&vm_args, extra.contains_key(LAUNCH_ECHO)) {
+        echo_with(&mut extra, vm_args.strip_prefix(own_vm_args.as_str()).unwrap_or(vm_args).trim());
+    }
+    if vm_args.is_none() && decode_as.is_none() {
+        return config;
+    }
+    if let Some(vm_args) = vm_args {
+        extra.insert("vmArgs".into(), vm_args.into());
+    }
+    if let Some(encoding) = decode_as {
+        extra.insert("encoding".into(), encoding.into());
+    }
+    config.extra_json = Some(serde_json::Value::Object(extra).to_string());
     config
 }
 
@@ -524,6 +616,24 @@ pub async fn debug_replace_breakpoints(
 #[command(trust = trusted)]
 pub async fn debug_threads(host: &Host, session: DebugSessionId) -> IdeResult<Vec<ThreadInfo>> {
     host.debugger.threads(session).await
+}
+
+/// Downloads a frame's Source Link file into the source cache (once) and returns its path;
+/// cancellable with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn debug_fetch_source(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+) -> IdeResult<PathBuf> {
+    let token = host.begin_project_request(window, request);
+    let result = tokio::select! {
+        _ = token.cancelled() => Err(ide_core::IdeError::cancelled()),
+        r = ide_dap::fetch_source(&url) => r,
+    };
+    host.end_request(request);
+    result
 }
 
 #[command(trust = trusted)]
@@ -705,8 +815,9 @@ pub fn debug_exception_filters(host: &Host, window: &str) -> IdeResult<Vec<Sessi
 pub async fn debug_set_exception_breakpoints(
     host: &Host,
     choices: std::collections::BTreeMap<String, bool>,
+    conditions: std::collections::BTreeMap<String, String>,
 ) -> IdeResult<()> {
-    host.debugger.set_exception_breakpoints(choices).await
+    host.debugger.set_exception_breakpoints(choices, conditions).await
 }
 
 /// Exception breakpoints on chosen classes (all sessions that take them, and later ones).
@@ -891,10 +1002,17 @@ pub async fn debug_listen_for_jvm(
     result
 }
 
-/// HotSwap (Reload Changed Classes) in a java-debug session.
+/// HotSwap (Reload Changed Classes) in a java-debug or java-analyzer session. java-analyzer
+/// reloads `class_files` when the build reported them, else the changed files under
+/// `output_dirs`; java-debug takes neither.
 #[command(trust = trusted)]
-pub async fn debug_redefine_classes(host: &Host, session: DebugSessionId) -> IdeResult<HotSwapResult> {
-    host.debugger.redefine_classes(session).await
+pub async fn debug_redefine_classes(
+    host: &Host,
+    session: DebugSessionId,
+    output_dirs: Option<Vec<String>>,
+    class_files: Option<Vec<String>>,
+) -> IdeResult<HotSwapResult> {
+    host.debugger.redefine_classes(session, output_dirs, class_files).await
 }
 
 /// The debuggee JVM's loaded classes (instances and shallow bytes), or why they cannot be read.
@@ -1013,24 +1131,84 @@ mod tests {
     }
 
     #[test]
+    fn java_debug_sessions_look_up_their_own_modules_sources_first() {
+        // A folder holding similar projects: the debugged one's roots come first (#8786).
+        let roots =
+            ["/w/a/src/main/java", "/w/b/src/main/java", "/w/b/src/test/java", "/w/c/src/main/java"].map(PathBuf::from);
+        let source_paths = |extra: serde_json::Value, cwd: Option<&str>| {
+            let mut config = launch("java-debug", "launch", extra);
+            config.cwd = cwd.map(|c| ide_core::IpcPath::from(PathBuf::from(c)));
+            let config = add_java_source_paths(config, &roots);
+            serde_json::from_str::<serde_json::Value>(config.extra_json.as_deref().unwrap()).unwrap()["sourcePaths"]
+                .clone()
+        };
+        let b_first =
+            serde_json::json!(["/w/b/src/main/java", "/w/b/src/test/java", "/w/a/src/main/java", "/w/c/src/main/java"]);
+        let launch = serde_json::json!({"classPaths": ["/w/b/target/classes", "/m2/lib.jar"]});
+        assert_eq!(source_paths(launch, Some("/w")), b_first);
+        let analyzer = serde_json::json!({"outputDirs": ["/w/b/target/classes"]});
+        assert_eq!(source_paths(analyzer, None), b_first);
+        assert_eq!(source_paths(serde_json::json!({"port": 5005}), Some("/w/b")), b_first);
+        // Nothing says which one runs: the order stays.
+        assert_eq!(
+            source_paths(serde_json::json!({"port": 5005}), Some("/w")),
+            serde_json::json!(["/w/a/src/main/java", "/w/b/src/main/java", "/w/b/src/test/java", "/w/c/src/main/java"])
+        );
+    }
+
+    #[test]
     fn java_debug_launches_on_windows_write_utf8() {
         let extra =
             serde_json::json!({"mainClass": "org.dromara.DromaraApplication", "vmArgs": "-Xmx1g", "debugServer": 1});
-        let fixed = match_java_debug_encoding(launch("java-debug", "launch", extra.clone()), true);
+        let fixed = match_java_debug_encoding(launch("java-debug", "launch", extra.clone()), true, "");
         assert_eq!(
             vm_args(&fixed),
             "-Xmx1g -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dfile.encoding=UTF-8"
         );
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(fixed.extra_json.as_deref().unwrap()).unwrap()["mainClass"],
-            "org.dromara.DromaraApplication"
-        );
+        let fixed = extra_of(&fixed);
+        assert_eq!(fixed["mainClass"], "org.dromara.DromaraApplication");
+        // java-debug decodes the output as the JVM writes it, not in the jdtls JVM's charset (#8842).
+        assert_eq!(fixed["encoding"], "UTF-8");
         // Attaching, other adapters and other platforms are left alone.
         for (adapter, request, windows) in
             [("java-debug", "attach", true), ("debugpy", "launch", true), ("java-debug", "launch", false)]
         {
-            assert_eq!(vm_args(&match_java_debug_encoding(launch(adapter, request, extra.clone()), windows)), "-Xmx1g");
+            let config = match_java_debug_encoding(launch(adapter, request, extra.clone()), windows, "");
+            assert_eq!(vm_args(&config), "-Xmx1g");
+            assert!(extra_of(&config).get("encoding").is_none());
         }
+    }
+
+    fn extra_of(config: &LaunchConfig) -> serde_json::Value {
+        serde_json::from_str(config.extra_json.as_deref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn java_debug_launches_on_windows_decode_as_the_jvm_writes() {
+        let decoded_as = |vm: &str, encoding: Option<&str>| {
+            let mut extra = serde_json::json!({"mainClass": "a.Main", "vmArgs": vm});
+            if let Some(e) = encoding {
+                extra["encoding"] = e.into();
+            }
+            let fixed = extra_of(&match_java_debug_encoding(launch("java-debug", "launch", extra), true, ""));
+            (
+                fixed["vmArgs"].as_str().unwrap().to_owned(),
+                fixed.get("encoding").and_then(|e| e.as_str()).map(str::to_owned),
+            )
+        };
+        let streams =
+            |e: &str| ["stdout", "stderr", "sun.stdout", "sun.stderr"].map(|p| format!("-D{p}.encoding={e}")).join(" ");
+        // The user's own UTF-8 options, as the issue's reporter added them: decoded as UTF-8.
+        let own = format!("{} -Dfile.encoding=UTF-8", streams("UTF-8"));
+        assert_eq!(decoded_as(&own, None), (own.clone(), Some("UTF-8".into())));
+        // All GBK by choice: decoded as GBK.
+        let gbk = format!("{} -Dfile.encoding=GBK", streams("GBK"));
+        assert_eq!(decoded_as(&gbk, None), (gbk.clone(), Some("GBK".into())));
+        // file.encoding differs from the streams: java-debug's appended file.encoding would change it.
+        let mixed = decoded_as("-Dfile.encoding=GBK", None);
+        assert_eq!(mixed, (format!("-Dfile.encoding=GBK {}", streams("UTF-8")), None));
+        // A configuration's own `encoding` is kept as it is.
+        assert_eq!(decoded_as("", Some("GBK")), (streams("GBK"), Some("GBK".into())));
     }
 
     /// The flag as added for a JVM on macOS or Linux.
@@ -1181,8 +1359,64 @@ mod tests {
         for key in ["JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS"] {
             let mut config = launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Dstdout.encoding=GBK"}));
             config.env.insert(key.into(), "-Dfile.encoding=GBK".into());
-            assert_eq!(vm_args(&match_java_debug_encoding(config, true)), "-Dstdout.encoding=GBK");
+            assert_eq!(vm_args(&match_java_debug_encoding(config, true, "")), "-Dstdout.encoding=GBK");
         }
+    }
+
+    #[test]
+    fn java_debug_launches_follow_the_console_encoding_setting() {
+        let streams =
+            |e: &str| ["stdout", "stderr", "sun.stdout", "sun.stderr"].map(|p| format!("-D{p}.encoding={e}")).join(" ");
+        let run = |extra: serde_json::Value, windows: bool, console: &str| {
+            extra_of(&match_java_debug_encoding(launch("java-debug", "launch", extra), windows, console))
+        };
+        // GBK chosen in Settings: the JVM writes it and java-debug decodes it, on any platform.
+        for windows in [true, false] {
+            let fixed = run(serde_json::json!({"mainClass": "a.Main", "vmArgs": "-Xmx1g"}), windows, " GBK ");
+            assert_eq!(fixed["vmArgs"], format!("-Xmx1g {}", streams("GBK")));
+            assert_eq!(fixed["encoding"], "GBK");
+        }
+        // The launch's own `encoding` wins over the setting.
+        let fixed = run(serde_json::json!({"vmArgs": "", "encoding": "UTF-8"}), true, "GBK");
+        assert_eq!(fixed["encoding"], "UTF-8");
+        assert!(fixed["vmArgs"].as_str().unwrap().contains("-Dstdout.encoding=UTF-8"));
+        // The user's own stream options differ from the setting: java-debug is not told another charset.
+        let fixed = run(serde_json::json!({"vmArgs": "-Dstdout.encoding=UTF-8"}), true, "GBK");
+        assert!(fixed.get("encoding").is_none());
+        // UTF-8 and an empty setting are the default: nothing on other platforms.
+        for console in ["", "UTF-8"] {
+            let fixed = run(serde_json::json!({"vmArgs": "-Xmx1g"}), false, console);
+            assert_eq!(fixed["vmArgs"], "-Xmx1g");
+            assert!(fixed.get("encoding").is_none());
+        }
+    }
+
+    #[test]
+    fn debug_console_echoes_the_options_the_host_adds() {
+        let echo = |adapter: &str, extra: serde_json::Value, windows: bool| {
+            let config = match_java_debug_encoding(launch(adapter, "launch", extra), windows, "");
+            extra_of(&config)["__launchEcho"].as_str().unwrap().to_owned()
+        };
+        let line = "/jdk/bin/java -Xmx1g -cp a.jar a.Main";
+        let utf8 =
+            "-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8";
+        let java_debug = serde_json::json!({"vmArgs": "-Xmx1g", "__launchEcho": line});
+        assert_eq!(
+            echo("java-debug", java_debug.clone(), true),
+            format!("/jdk/bin/java {utf8} -Dfile.encoding=UTF-8 -Xmx1g -cp a.jar a.Main")
+        );
+        // A program path with spaces stays one word.
+        let quoted = serde_json::json!({"vmArgs": "", "__launchEcho": "\"C:\\Program Files\\Java\\bin\\java.exe\" -cp a a.Main"});
+        assert!(
+            echo("java-debug", quoted, true)
+                .starts_with("\"C:\\Program Files\\Java\\bin\\java.exe\" -Dstdout.encoding")
+        );
+        // Nothing added off Windows: java-debug's launch is echoed as it is.
+        let fixed = extra_of(&match_java_debug_encoding(launch("java-debug", "launch", java_debug), false, ""));
+        assert_eq!(fixed["__launchEcho"], line);
+        // java-analyzer writes UTF-8 itself; the echo shows it.
+        let analyzer = serde_json::json!({"vmArgs": ["-Xmx1g"], "__launchEcho": line});
+        assert_eq!(echo("java-analyzer", analyzer, false), format!("/jdk/bin/java {utf8} -Xmx1g -cp a.jar a.Main"));
     }
 }
 
@@ -1197,6 +1431,7 @@ ide_command::domain!(
     debug_evaluate,
     debug_evaluate_in,
     debug_exception_filters,
+    debug_fetch_source,
     debug_force_step_over,
     debug_free_port,
     debug_js_custom_breakpoints,

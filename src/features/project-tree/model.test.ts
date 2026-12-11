@@ -38,6 +38,18 @@ const labels = (model: ReturnType<typeof buildModel>, key: string) =>
   (model.children.get(key) ?? []).map((n) => n.label);
 
 describe("buildModel", () => {
+  it("keeps configured Web resource roots separate from compacted parent and child folders", () => {
+    const dirs = listings({
+      "/r": [entry("/r/app", "dir")],
+      "/r/app": [entry("/r/app/web", "dir")],
+      "/r/app/web": [entry("/r/app/web/WEB-INF", "dir")],
+      "/r/app/web/WEB-INF": [entry("/r/app/web/WEB-INF/web.xml")],
+    });
+    const model = buildModel(ROOT, dirs, { ...DEFAULT_TREE_OPTIONS, resourceRoots: new Set(["/r/app/web"]) });
+    expect(model.children.get("/r")?.[0]?.path).toBe("/r/app");
+    expect(model.children.get("/r/app")?.[0]).toMatchObject({ path: "/r/app/web", label: "web" });
+    expect(model.children.get("/r/app/web")?.[0]?.path).toBe("/r/app/web/WEB-INF");
+  });
   const base: Listings = listings({
     "/r": [
       entry("/r/src", "dir"),

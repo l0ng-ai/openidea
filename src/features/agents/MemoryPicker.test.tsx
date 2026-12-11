@@ -332,9 +332,10 @@ describe("MemoryPicker", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Context window/ }));
+    const meter = screen.getByRole("button", { name: /Context window/ });
+    fireEvent.click(meter);
     const memBtn = await screen.findByRole("button", { name: "Memory files" });
     fireEvent.click(memBtn);
-    expect(onOpenMemory).toHaveBeenCalledOnce();
+    expect(onOpenMemory).toHaveBeenCalledWith({ current: meter });
   });
 });

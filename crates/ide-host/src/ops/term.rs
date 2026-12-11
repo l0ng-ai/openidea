@@ -46,10 +46,9 @@ pub async fn term_spawn(
         .ok()
         .filter(|p| p.is_trusted())
         .and_then(|p| ide_sdk::apply::terminal_activation(&p.root, &p.settings.effective(), &shell));
-    let key = host.owner_window(window).to_owned();
     let info = host.terminals.spawn(
         options,
-        key,
+        (host.terminal_key(window), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |chunk| {
             let _ = on_output.send(chunk);
@@ -59,7 +58,18 @@ pub async fn term_spawn(
     if let Some(line) = activation {
         let _ = host.terminals.write(info.id, &format!(" {line}\r"));
     }
+    announce_terminal(host, window, &info);
     Ok(info)
+}
+
+/// Tells the project's other windows about a terminal `window` opened, so they show it too.
+fn announce_terminal(host: &Host, window: &str, info: &TerminalInfo) {
+    if let Ok(project) = host.project(window) {
+        project.views.emit_except(
+            host.owner_window(window),
+            ide_core::IdeEvent::TerminalOpened { terminal: info.id, title: info.title.clone() },
+        );
+    }
 }
 
 /// Settings › Tools › Terminal › Max FPS also paces the terminal and Run console output
@@ -74,11 +84,13 @@ pub(crate) fn apply_output_rate(host: &Host, window: &str) {
 }
 
 /// Tools › Start SSH Session: a login shell on SSH configuration `id`, opened by the
-/// built-in client with the configuration's saved password, key or agent.
+/// built-in client with the configuration's saved password, key or agent. With `cwd` (Remote
+/// Host › Start SSH Session in Directory) the shell starts in that remote folder.
 pub async fn spawn_ssh(
     host: &Host,
     window: &str,
     id: &str,
+    cwd: Option<&str>,
     cols: u16,
     rows: u16,
     on_output: Emit<String>,
@@ -93,7 +105,7 @@ pub async fn spawn_ssh(
     let out = feed.clone();
     let process = session
         .spawn(
-            "",
+            &ssh_shell_command(cwd),
             Some(size),
             Box::new(move |chunk| match chunk {
                 ide_ssh::Output::Stdout(data) | ide_ssh::Output::Stderr(data) => out.output(data),
@@ -123,15 +135,27 @@ pub async fn spawn_ssh(
         feed.exited(code.and_then(|c| i32::try_from(c).ok()));
     });
     let title = if config.name.trim().is_empty() { config.label() } else { config.name.clone() };
-    host.terminals.attach(
+    let info = host.terminals.attach(
         title,
         size,
         Box::new(SshTerminal(input)),
         output,
-        host.owner_window(window).to_owned(),
+        (host.terminal_key(window), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |chunk| on_output(chunk)),
-    )
+    )?;
+    announce_terminal(host, window, &info);
+    Ok(info)
+}
+
+/// The exec command of an SSH terminal: empty for the account's shell, or a `cd` into `cwd` that
+/// then replaces itself with the login shell. A `cd` that fails prints its error and leaves the
+/// shell in the home folder.
+fn ssh_shell_command(cwd: Option<&str>) -> String {
+    match cwd.map(str::trim).filter(|d| !d.is_empty()) {
+        None => String::new(),
+        Some(dir) => format!("cd -- {}; exec \"${{SHELL:-/bin/sh}}\" -l", ide_ssh::shell::tilde_quote(dir)),
+    }
 }
 
 enum SshInput {
@@ -173,10 +197,28 @@ pub fn term_kill(host: &Host, id: TerminalId) -> IdeResult<()> {
     host.terminals.kill(id)
 }
 
-/// Live terminal sessions of this window, for reattaching after a reconnect.
+/// This window stops showing terminal `id` because it leaves the project: the terminal ends
+/// unless the project stays open in another window, which can still show it. The window may
+/// already show another project (or none) when it says so.
+#[command(trust = always)]
+pub fn term_release(host: &Host, window: &str, id: TerminalId) -> IdeResult<()> {
+    let owner = host.owner_window(window);
+    let shared = host.terminals.key_of(id).is_some_and(|key| {
+        host.projects().iter().any(|p| p.views.key() == key && p.views.windows().iter().any(|w| w != owner))
+    });
+    if shared {
+        host.terminals.drop_viewer_of(id, owner);
+        Ok(())
+    } else {
+        host.terminals.kill(id)
+    }
+}
+
+/// Live terminal sessions of this window's project (all its windows'), for reattaching after a
+/// reconnect and for showing those another window opened.
 #[command(trust = always)]
 pub async fn term_list(host: &Host, window: &str) -> Vec<TerminalSessionInfo> {
-    host.terminals.list_key(host.owner_window(window))
+    host.terminals.list_key(&host.terminal_key(window), host.owner_window(window))
 }
 
 /// Reattaches to an existing terminal session `id`, returning its buffered output
@@ -190,10 +232,10 @@ pub async fn term_attach(
     rows: u16,
     on_output: Channel<String>,
 ) -> IdeResult<TerminalAttach> {
-    let key = host.owner_window(window);
     host.terminals.reattach(
         id,
-        key,
+        &host.terminal_key(window),
+        host.owner_window(window),
         cols,
         rows,
         host.window_sink(window),
@@ -251,6 +293,7 @@ ide_command::domain!(
     term_is_busy,
     term_kill,
     term_list,
+    term_release,
     term_resize,
     term_spawn,
     term_store_image,

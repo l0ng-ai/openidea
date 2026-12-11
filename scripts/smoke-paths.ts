@@ -242,6 +242,17 @@ export function filterPattern(glob: string): RegExp {
   );
 }
 
+/** GitHub Actions evaluates `paths` in order: positive globs include, `!` globs exclude. */
+export function matchesPathFilters(globs: string[], path: string): boolean {
+  let matched = false;
+  for (const glob of globs) {
+    const negated = glob.startsWith("!");
+    const pattern = filterPattern(negated ? glob.slice(1) : glob);
+    if (pattern.test(path)) matched = !negated;
+  }
+  return matched;
+}
+
 /** The test files the workflow's `pnpm smoke` steps run. */
 export function smokeTestFiles(workflow: Workflow): string[] {
   const files = new Set<string>();
@@ -346,9 +357,9 @@ export async function unselected(workflow: Workflow, paths: string[]): Promise<M
   const reasons = new Map<string, string[]>();
   const flag = (path: string, reason: string) => reasons.set(path, [...(reasons.get(path) ?? []), reason]);
   for (const event of ["pull_request", "push"]) {
-    const filters = workflow.on[event]?.paths?.map(filterPattern);
-    if (!filters) continue;
-    for (const path of paths) if (!filters.some((filter) => filter.test(path))) flag(path, `not in on.${event}.paths`);
+    const globs = workflow.on[event]?.paths;
+    if (!globs) continue;
+    for (const path of paths) if (!matchesPathFilters(globs, path)) flag(path, `not in on.${event}.paths`);
   }
 
   const { all, smoke, unused } = await changesPatterns(workflow, paths);
@@ -408,6 +419,16 @@ export async function smokeInputs(root: string, workflow: Workflow): Promise<Clo
   const setup = [config.test?.setupFiles ?? []].flat();
   const closure = importClosure(root, [...tests, configFile, ...setup], alias, parsed?.options ?? {});
   const files = new Map(closure.files);
+  // Smoke always runs in the default English locale and never calls `setLocale`, so the lazy
+  // `import.meta.glob` locale catalogs in `src/platform/i18n.ts` are never loaded.
+  for (const path of [...files.keys()]) {
+    if (
+      path.startsWith("src/platform/locales/text/") ||
+      (/^src\/platform\/locales\/[^/]+\.json$/.test(path) && path !== "src/platform/locales/en.json")
+    ) {
+      files.delete(path);
+    }
+  }
 
   // Vite compiles each module with the options of its nearest tsconfig.json (and what it extends).
   const seen = new Set<string>();
@@ -495,9 +516,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const workflow = readWorkflow(root);
   const asked = process.argv.slice(2);
   if (asked.length) {
-    const filters = workflow.on.pull_request?.paths?.map(filterPattern);
+    const globs = workflow.on.pull_request?.paths;
     for (const [path, languages] of await selectedLanguages(workflow, asked)) {
-      const triggered = !filters || filters.some((filter) => filter.test(path));
+      const triggered = !globs || matchesPathFilters(globs, path);
       console.log(`${path}: ${triggered ? languages.join(" ") || "no language" : "not in on.pull_request.paths"}`);
     }
   } else {

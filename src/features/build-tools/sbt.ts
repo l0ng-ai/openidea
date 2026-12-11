@@ -1,8 +1,10 @@
 /**
  * Tree model and run configurations of the sbt tool window (pure): each build's root
- * project with its Tasks, the build's sbt run configurations and its other projects.
+ * project with its Tasks, Dependencies and the build's sbt run configurations and its
+ * other projects.
  */
-import type { RunConfig, SbtBuild, SbtProject } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
+import type { RunConfig, SbtBuild, SbtDependency, SbtProject } from "@/platform/ipc";
 import { normalizeDir } from "./model";
 
 /** The tasks listed for every project. */
@@ -12,6 +14,8 @@ export type SbtNode =
   | { kind: "project"; key: string; build: SbtBuild; project: SbtProject }
   | { kind: "tasks"; key: string; build: SbtBuild; project: SbtProject }
   | { kind: "task"; key: string; build: SbtBuild; project: SbtProject; task: string }
+  | { kind: "dependencies"; key: string; build: SbtBuild; project: SbtProject }
+  | { kind: "dependency"; key: string; build: SbtBuild; project: SbtProject; dependency: SbtDependency }
   | { kind: "runConfigs"; key: string; configs: RunConfig[] }
   | { kind: "runConfig"; key: string; config: RunConfig };
 
@@ -35,6 +39,7 @@ export function sbtChildren(node: SbtNode, configs: readonly RunConfig[]): SbtNo
       const { build, project } = node;
       const key = projectKey(build, project);
       const out: SbtNode[] = [{ kind: "tasks", key: `${key}:tasks`, build, project }];
+      if (project.dependencies?.length) out.push({ kind: "dependencies", key: `${key}:deps`, build, project });
       if (!project.root) return out;
       const runs = sbtRunConfigs(build, configs);
       if (runs.length) out.push({ kind: "runConfigs", key: `${key}:runs`, configs: runs });
@@ -44,6 +49,13 @@ export function sbtChildren(node: SbtNode, configs: readonly RunConfig[]): SbtNo
     }
     case "tasks":
       return SBT_TASKS.map((task) => ({ ...node, kind: "task", key: `${node.key}:${task}`, task }));
+    case "dependencies":
+      return (node.project.dependencies ?? []).map((dependency) => ({
+        ...node,
+        kind: "dependency",
+        key: `${node.key}:${dependency.group}:${dependency.name}:${dependency.version}`,
+        dependency,
+      }));
     case "runConfigs":
       return node.configs.map((config) => ({ kind: "runConfig", key: `${node.key}:${config.id}`, config }));
     default:
@@ -93,11 +105,15 @@ export function sbtLabel(node: SbtNode): string {
     case "project":
       return node.project.id;
     case "tasks":
-      return "Tasks";
+      return tx("Tasks");
     case "task":
       return node.task;
+    case "dependencies":
+      return tx("Dependencies");
+    case "dependency":
+      return `${node.dependency.group}:${node.dependency.name}:${node.dependency.version}`;
     case "runConfigs":
-      return "Run Configurations";
+      return tx("Run Configurations");
     case "runConfig":
       return node.config.name;
   }
@@ -108,8 +124,11 @@ export function sbtIcon(node: SbtNode): string {
     case "project":
       return "file-scala";
     case "tasks":
+    case "dependencies":
     case "runConfigs":
       return "folder";
+    case "dependency":
+      return "library";
     case "task":
     case "runConfig":
       return "build-task";

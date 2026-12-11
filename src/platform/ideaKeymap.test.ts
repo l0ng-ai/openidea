@@ -55,7 +55,7 @@ describe("IntelliJ IDEA keymap import", () => {
       expect(k.parent).toBe("intellij-windows");
     }
     for (const [parent, preset] of [
-      ["Mac OS X", "intellij-macos"],
+      ["Mac OS X", "intellij-classic-macos"],
       ["macOS System Shortcuts", "intellij-macos"],
       ["Eclipse (Mac OS X)", "eclipse-macos"],
       ["VSCode (macOS)", "vscode-macos"],

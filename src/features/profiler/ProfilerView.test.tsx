@@ -1,9 +1,25 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { Profile, ProfileMode } from "@/platform/ipc";
 import { useI18n } from "@/platform/i18n";
 import { ProfilerTabs, ProfilerView } from "./ProfilerView";
 import { addSnapshot, resetProfiler, useProfiler } from "./store";
+
+// The method list is virtualized; jsdom has no layout, so render its rows as the real window would.
+vi.mock("@tanstack/react-virtual", () => ({
+  useVirtualizer: ({ count }: { count: number }) => ({
+    getTotalSize: () => count * 22,
+    getVirtualItems: () =>
+      Array.from({ length: count }, (_, index) => ({
+        index,
+        start: 24 + index * 22,
+        end: 24 + (index + 1) * 22,
+        key: index,
+      })),
+    scrollToIndex: () => {},
+    measure: () => {},
+  }),
+}));
 
 // all → Main.run → byte[] (the allocated type)
 function profile(mode: ProfileMode, total: number): Profile {

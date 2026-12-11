@@ -40,6 +40,7 @@ import {
   addContributedSnippets,
   registerEditorKind,
   registerExternalOpenSuppression,
+  firstFileEditorCandidate,
   registerFileEditorProvider,
   registerCommitCheckProvider,
   registerMenuGroup,
@@ -77,6 +78,7 @@ import {
 import { customEditorToolbarSlot, layoutActions, layoutWrapper } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
+import { defineProgressBarUiPoint } from "./views/progressBar";
 import { projectDialog, type DialogDecl } from "./views/dialog";
 import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
@@ -89,6 +91,21 @@ import {
 } from "./views/contentEditor";
 import { PLUGIN_CONTENT_EDITOR_KIND } from "./views/contentTab";
 import { PLUGIN_LOG_EDITOR_KIND, PluginLogEditor, pluginLogEditorTitle } from "./views/logEditor";
+import {
+  PLUGIN_WEB_TAB_EDITOR_KIND,
+  clearWebTabs,
+  registerWebTabDecl,
+  resolveBuiltinTabIcon,
+  type WebTabDecl,
+} from "./views/webTab";
+import {
+  PluginWebTabEditor,
+  PluginWebTabTrailing,
+  canNavigatePluginWebTab,
+  onClosePluginWebTab,
+  pluginWebTabIcon,
+  pluginWebTabTitle,
+} from "./views/webTabEditor";
 import { PluginView } from "./views/PluginView";
 import { pluginServiceProvider } from "./views/serviceProvider";
 import { WebView } from "./views/WebView";
@@ -840,7 +857,8 @@ export function defineViewUiPoints(): () => void {
               : registerFileEditorProvider({
                   id: editorId,
                   order: 40,
-                  resolve: (path) => (matches(path) ? customEditorInput(pluginId, decl, path) : null),
+                  matches,
+                  resolve: (path) => customEditorInput(pluginId, decl, path),
                 });
         openWith.set(`${pluginId}/${decl.id}`, { pluginId, decl, matches });
         return () => {
@@ -860,9 +878,14 @@ export function defineViewUiPoints(): () => void {
       title: "Overlays",
       project: ({ pluginId, decl }) => projectOverlay(pluginId, decl),
     }),
+    defineProgressBarUiPoint(),
     defineUiPoint<DialogDecl>("dialogs", {
       title: "Dialogs",
       project: ({ pluginId, decl }) => projectDialog(pluginId, decl),
+    }),
+    defineUiPoint<WebTabDecl>("webTabs", {
+      title: "Web Tabs",
+      project: ({ pluginId, decl }) => projectWebTab(pluginId, decl),
     }),
     defineUiPoint<RunConfigTypeDecl>("runConfigTypes", {
       title: "Run Configuration Types",
@@ -935,6 +958,41 @@ export function defineViewUiPoints(): () => void {
 /** Custom editors by `plugin/id`, for Open With. */
 const openWith = new Map<string, { pluginId: string; decl: CustomEditorDecl; matches: (path: string) => boolean }>();
 
+function projectWebTab(pluginId: string, decl: WebTabDecl): () => void {
+  let disposed = false;
+  let unregisterIcon = () => {};
+  const initialIcon = decl.icon?.endsWith(".svg") ? "plugin" : (resolveBuiltinTabIcon(decl.icon) ?? "plugin");
+  const reg = registerWebTabDecl(pluginId, decl, initialIcon);
+  if (decl.icon?.endsWith(".svg")) {
+    const prefix = `webTabIcon/${decl.id}/`;
+    void pluginsBackend()
+      .assets(pluginId, prefix)
+      .then((assets) => {
+        if (disposed) return;
+        const light = assets.find(([id]) => id === `${prefix}light`)?.[1];
+        if (!light) return;
+        const dark = assets.find(([id]) => id === `${prefix}dark`)?.[1];
+        const name = `ext:${pluginId}/webTab-${decl.id}`;
+        unregisterIcon = registerExternalIcons(
+          dark
+            ? [
+                [name, light],
+                [`${name}_dark`, dark],
+              ]
+            : [[name, light]],
+        );
+        reg.setIcon(name);
+      })
+      .catch((e: unknown) => console.warn(`plugin ${pluginId}: webTab icon ${decl.id}`, e));
+  }
+  return () => {
+    disposed = true;
+    unregisterIcon();
+    reg.dispose();
+    clearWebTabs(pluginId, decl.id);
+  };
+}
+
 /** One-time registrations behind the points: the editor kind and the context menu group. */
 export function startViewUi(openInput: (input: ReturnType<typeof customEditorInput>) => void): () => void {
   const disposers = [
@@ -964,6 +1022,17 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
       icon: pluginContentEditorIcon,
       document: pluginContentEditorDocument,
     }),
+    registerEditorKind({
+      kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+      component: PluginWebTabEditor,
+      keepAlive: true,
+      restorable: true,
+      title: pluginWebTabTitle,
+      icon: pluginWebTabIcon,
+      trailing: (input) => <PluginWebTabTrailing input={input} />,
+      canNavigate: canNavigatePluginWebTab,
+      onClose: onClosePluginWebTab,
+    }),
     registerServiceSelectionItems({ id: "plugins", menu: pluginServiceMenuItems, actions: pluginServiceActions }),
     registerMenuGroup({
       id: "plugins",
@@ -981,7 +1050,12 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
         const path = ctx.paths[0];
         if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {
           const editors = [...openWith.values()].filter((e) => e.matches(path));
-          if (editors.length)
+          const [only] = editors;
+          const opensDirectly =
+            editors.length === 1 &&
+            only &&
+            firstFileEditorCandidate(path) === `plugin.${only.pluginId}.${only.decl.id}`;
+          if (editors.length && !opensDirectly)
             items.push({
               label: tx("Open With"),
               submenu: editors.map((e) => ({

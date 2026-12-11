@@ -23,6 +23,20 @@
   flex: none;
   border-bottom: 1px solid var(--border-editor-tabs, var(--border));
 }
+.tabRename {
+  width: 18ch;
+  min-width: 0;
+  height: 18px;
+  margin: 0;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-small);
+  background: var(--bg-app);
+  color: var(--fg-strong);
+  font: inherit;
+  line-height: 18px;
+  outline: none;
+}
 /* The content beside the group's contributed panels. */
 .body {
   flex: 1;
@@ -71,6 +85,7 @@
 }
 /* Keep the typeset page on its own layer. Hiding every glyph invalidates WebKit's text layout. */
 .keptText {
+  background: var(--bg-editor, var(--bg-island));
   will-change: transform;
   transform: translateZ(0);
 }
@@ -92,6 +107,7 @@
   visibility: hidden;
 }
 .host {
+  composes: editor from "../../../styles/BackgroundImage.module.css";
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -401,6 +417,7 @@
 }
 .statusCrumbs {
   margin-block-end: var(--statusbar-crumbs-lift);
+  color: var(--fg-secondary);
 }
 .crumbStrip {
   display: flex;
@@ -452,7 +469,8 @@
 }
 .statusSep {
   flex: none;
-  color: var(--fg-faint);
+  margin-top: 1px;
+  color: var(--fg-subtle);
 }
 .lock {
   display: inline-flex;

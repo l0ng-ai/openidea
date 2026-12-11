@@ -83,8 +83,12 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
   // Until the threads and the viewed state load, no state is shown (`isLoading`).
   const loading = threads === undefined || (hasViewedState && viewedState === undefined);
 
+  // F7 / Shift+F7 walk the diff chain; it follows the tree's order, not the API's.
+  const order = useMemo(() => filesUnder(roots).map((f) => f.filename), [roots]);
   const openDiff = (f: GHCommitFile) =>
-    void (commitSha ? openCommitFileDiff(number, commitSha, f) : openPullRequestFileDiff(number, f.filename));
+    void (commitSha
+      ? openCommitFileDiff(number, commitSha, f)
+      : openPullRequestFileDiff(number, f.filename, { order }));
   const jumpToSource = (f: GHCommitFile) => {
     const root = reviewRoot();
     if (root) void editorService().openFile(`${root.replace(/[\\/]+$/, "")}/${f.filename}`, { focus: true });

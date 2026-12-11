@@ -181,6 +181,21 @@ describe("Static MDX safe preprocessor", () => {
 });
 
 describe("Sandboxed MDX bundler and guest evaluation", () => {
+  it("reserves literal and generated heading anchors in document order", async () => {
+    const bundle = await resolveAndBundleMdx({
+      sourceText: "## Setup\n\n## Setup-1\n\n## Setup",
+      entryPath: "/repo/guide.mdx",
+      fs: createMemMdxFs(["/repo"], {}),
+    });
+    const Component = evaluateMdxBundle(bundle, document).Component!;
+    const { container } = render(<Component />);
+    expect([...container.querySelectorAll("h2")].map((heading) => heading.id)).toEqual([
+      "user-content-setup",
+      "user-content-setup-1",
+      "user-content-setup-2",
+    ]);
+  });
+
   it("resolves relative TSX, MDX transclusion, docs root `/...`, tsconfig paths, node_modules, CSS, JSON, and custom Layout", async () => {
     const fs = createMemMdxFs(
       ["/repo"],
@@ -588,6 +603,16 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
 
     // 3. External link after a frame pointer event opens confirmation showing parsed scheme+host prominently.
     const spoofedUrl = "https://trusted.com@evil.example/docs?q=1";
+    // The pointer over the frame without it having the focus is no click of the user's.
+    fireEvent.pointerEnter(iframe);
+    await act(async () => {
+      guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "openLink", href: "https://evil.example/hover", clickId: 50 });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
+
+    // A real click in the frame also gives it the focus.
+    act(() => iframe.focus());
     fireEvent.pointerDown(iframe);
     guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "openLink", href: spoofedUrl, clickId: 2 });
     expect(await screen.findByRole("dialog", { name: "Open External Link?" })).toBeInTheDocument();
@@ -646,6 +671,25 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
     });
     const offDispatcher = installKeyboardDispatcher(window);
     try {
+      // A key the guest posts while the frame doesn't have the focus is not the user's.
+      const outside = document.body.appendChild(document.createElement("button"));
+      act(() => outside.focus());
+      await act(async () => {
+        guestPort.postMessage({
+          tag: MDX_FRAME_TAG,
+          op: "keydown",
+          key: "ArrowLeft",
+          code: "ArrowLeft",
+          metaKey: true,
+          altKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+        });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(backSpy).not.toHaveBeenCalled();
+      outside.remove();
+      act(() => iframe.focus());
       guestPort.postMessage({
         tag: MDX_FRAME_TAG,
         op: "keydown",
