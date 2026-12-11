@@ -496,14 +496,18 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
         Lexical::Outside => return Err(Refusal::Denied(wanted.capability(strip_verbatim(&asked)).to_string())),
         Lexical::Refused => return Err(Refusal::Invalid(refused(path))),
     }
-    let real = match wanted {
-        Wanted::Read => dunce::canonicalize(&asked).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Refusal::NotFound(format!("{path}: no such file")),
-            _ => Refusal::Invalid(format!("{path}: {e}")),
-        })?,
-        Wanted::Write => dunce::canonicalize(&asked)
-            .or_else(|_| resolve_unsaved(&asked))
-            .map_err(|e| Refusal::Invalid(format!("{path}: {e}")))?,
+    let (real, missing) = match (wanted, dunce::canonicalize(&asked)) {
+        (_, Ok(real)) => (real, false),
+        (Wanted::Read, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Check the grant at the missing path's destination, including dangling links.
+            let real = resolve_write_target(&asked, 40)
+                .map_err(|_| Refusal::Invalid(format!("{path}: could not resolve path")))?;
+            (real, true)
+        }
+        (Wanted::Read, Err(_)) => return Err(Refusal::Invalid(format!("{path}: could not resolve path"))),
+        (Wanted::Write, Err(_)) => {
+            resolve_unsaved(&asked).map(|real| (real, false)).map_err(|e| Refusal::Invalid(format!("{path}: {e}")))?
+        }
     };
     let plain = strip_verbatim(&real);
     let cap = wanted.capability(plain.clone());
@@ -531,7 +535,10 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
         }
         covered = true;
     }
-    if covered { Ok(real) } else { Err(Refusal::Denied(cap.to_string())) }
+    if !covered {
+        return Err(Refusal::Denied(cap.to_string()));
+    }
+    if missing { Err(Refusal::NotFound(format!("{path}: no such file"))) } else { Ok(real) }
 }
 
 /// Where `asked` would be created, including a dangling link's target.
@@ -984,7 +991,11 @@ mod tests {
         }
         // A grant on another tree does not cover it either.
         let elsewhere = tempfile::tempdir().unwrap();
-        let err = resolve_granted(&[grant_for(elsewhere.path())], file.to_str().unwrap()).unwrap_err();
+        let grant = grant_for(elsewhere.path());
+        let err = resolve_granted(std::slice::from_ref(&grant), file.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, Refusal::Denied(_)), "{err:?}");
+        let missing = tmp.path().join("missing.properties");
+        let err = resolve_granted(&[grant], missing.to_str().unwrap()).unwrap_err();
         assert!(matches!(err, Refusal::Denied(_)), "{err:?}");
     }
 
@@ -1034,7 +1045,11 @@ mod tests {
         {
             std::os::unix::fs::symlink(&secret, granted.join("link")).unwrap();
             let cap = grant_for(&granted);
-            let err = resolve_granted(&[cap], granted.join("link").to_str().unwrap()).unwrap_err();
+            let link = granted.join("link");
+            let err = resolve_granted(std::slice::from_ref(&cap), link.to_str().unwrap()).unwrap_err();
+            assert!(matches!(err, Refusal::Denied(_)), "{err:?}");
+            std::fs::remove_file(secret).unwrap();
+            let err = resolve_granted(&[cap], link.to_str().unwrap()).unwrap_err();
             assert!(matches!(err, Refusal::Denied(_)), "{err:?}");
         }
         #[cfg(windows)]
@@ -1056,7 +1071,7 @@ mod tests {
         let err =
             resolve_granted(std::slice::from_ref(&cap), tmp.path().join("missing").to_str().unwrap()).unwrap_err();
         assert!(matches!(err, Refusal::NotFound(ref m) if m.contains("no such file")), "{err:?}");
-        // Any other failure says what the system said, not that the file is missing.
+        // Other resolution failures do not claim the path is missing.
         #[cfg(unix)]
         {
             std::fs::write(tmp.path().join("plain"), "").unwrap();
