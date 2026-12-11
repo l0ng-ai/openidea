@@ -28,6 +28,7 @@ function makePlugin(overrides: Partial<PluginInfo> = {}): PluginInfo {
     icon: null,
     javaAgent: null,
     source: "installed",
+    bundled: false,
     path: "/plugins/acme.demo",
     enabled: true,
     status: "static",

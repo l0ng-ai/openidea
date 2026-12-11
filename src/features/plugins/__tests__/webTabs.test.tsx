@@ -46,6 +46,7 @@ function makePlugin(id = "dengliu.slack", overrides: Partial<PluginInfo> = {}): 
     icon: null,
     javaAgent: null,
     source: "installed",
+    bundled: false,
     path: "/plugins/slack",
     enabled: true,
     status: "active",

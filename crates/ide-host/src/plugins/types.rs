@@ -108,6 +108,8 @@ pub struct PluginInfo {
     /// The Java agent this plugin declares, and whether it is still approved.
     pub java_agent: Option<PluginJavaAgent>,
     pub source: PluginSource,
+    /// Installed with the app (`plugins/bundled.json`): it can be disabled, not uninstalled.
+    pub bundled: bool,
     /// Package directory.
     pub path: ide_core::IpcPath,
     pub enabled: bool,

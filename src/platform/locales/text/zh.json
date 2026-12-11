@@ -8647,6 +8647,7 @@
   "Nightly": "Nightly 版",
   "Nightly builds are less tested and come from GitHub only. Switching back to Stable keeps the nightly until the next stable release. Settings are shared, and an older stable may not read ones a nightly changed.": "Nightly 版测试较少，只从 GitHub 下载。切回稳定版后会保留 Nightly 版，直到下一个稳定版发布。设置是共用的，Nightly 版改过的设置在较旧的稳定版里可能读不出来。",
   "Remote connection cancelled": "远程连接已取消",
+  "Ships with OpenIDEA. It can be disabled, but not uninstalled.": "随 OpenIDEA 一起提供。可以禁用，但不能卸载。",
   "Xdebug is not loaded in PHP {version}": "PHP {version} 未加载 Xdebug",
   "{php} runs without Xdebug, so breakpoints are skipped. Install Xdebug 3 for this PHP or choose another PHP interpreter.": "{php} 运行时没有 Xdebug，断点会被跳过。请为此 PHP 安装 Xdebug 3，或选择其他 PHP 解释器。",
   "Open PHP Settings": "打开 PHP 设置",

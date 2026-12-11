@@ -19,6 +19,7 @@ mod api;
 pub(crate) use api::net_runtime;
 mod auth;
 mod build_graph;
+mod bundled;
 pub mod commands;
 pub mod commit;
 mod console_rules;
@@ -73,6 +74,7 @@ mod websocket;
 
 pub use api::{CredentialSecretStore, FileSecretStore, HostWorkspace, PluginWorkspace, SecretStore};
 pub use build_graph::{BuildGraph, GradleModule};
+pub use bundled::bundled_ids;
 pub use docs::{MAX_PLUGIN_DOC, PluginDocs, explain_capabilities, plugin_docs};
 pub use event_wake::EventWake;
 pub(crate) use execution::plugin_run_config_owner;
@@ -127,6 +129,10 @@ struct PersistedState {
     /// Marketplace index URL (or folder path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     market_url: Option<String>,
+    /// Plugins bundled with the app → the version of the app's package last
+    /// offered (installed, or kept back by a newer or rolled-back install).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bundled: BTreeMap<String, String>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1064,6 +1070,12 @@ impl PluginHost {
     /// reference) with the user's `consent`, replacing an installed version
     /// with the same id atomically.
     pub fn install_from_dir(&self, src: &Path, consent: &Consent) -> IdeResult<PluginInfo> {
+        self.install(src, Some(consent))
+    }
+
+    /// [`install_from_dir`](Self::install_from_dir); without `consent`, a
+    /// package bundled with the app, granted as such ([`Ledger::grant_bundled`]).
+    fn install(&self, src: &Path, consent: Option<&Consent>) -> IdeResult<PluginInfo> {
         let _guard = self.lifecycle.lock();
         let (pkg, set) = self.validate_package(src)?;
         let id = pkg.id().to_owned();
@@ -1084,7 +1096,7 @@ impl PluginHost {
         if let Some(problem) = self.signature_problem(src) {
             return Err(IdeError::invalid(format!("refusing {id}: {problem}")));
         }
-        if !consent.signer_change && self.signer_changed(&id, src) {
+        if consent.is_some_and(|c| !c.signer_change) && self.signer_changed(&id, src) {
             return Err(IdeError::invalid(format!(
                 "refusing {id}: it is signed by another key than the installed version; confirm the change of signer"
             )));
@@ -1117,7 +1129,14 @@ impl PluginHost {
         // Consent covers what the install page showed.
         let request = request_for(&subject, &pkg.manifest, &hash, &set.capabilities);
         let dir = install::active_dir(&root).ok_or_else(|| IdeError::internal("the installed version is missing"))?;
-        self.record_consent(&request, consent, agent_jar_grant(&pkg.manifest, &dir));
+        match consent {
+            Some(consent) => self.record_consent(&request, consent, agent_jar_grant(&pkg.manifest, &dir)),
+            None => {
+                let mut ledger = self.ledger.lock();
+                ledger.grant_bundled(&request);
+                self.save_ledger(&ledger);
+            }
+        }
         self.load_dir(&dir, PluginSource::Installed, None);
         if let Some(previous) = previous {
             let failed = self
@@ -1488,6 +1507,12 @@ impl PluginHost {
             return Err(IdeError::invalid(
                 "development plugins are removed by deleting them from .openidea/plugins or unlinking them",
             ));
+        }
+        if self.is_bundled(&plugin) {
+            return Err(IdeError::invalid(format!(
+                "{} is bundled with OpenIDEA: it can be disabled, not uninstalled",
+                plugin.manifest().name
+            )));
         }
         // Its secrets (kept outside its directory, in the OS keychain on the desktop) go with it.
         let secrets: Vec<String> = plugin
@@ -3712,6 +3737,7 @@ impl PluginHost {
         // `meta` is copied out and released at once: the net settings and the Java
         // agent below lock the ledger again.
         let grant = self.ledger.lock().get(&p.subject()).cloned();
+        let bundled = self.is_bundled(p);
         let (declared_extra, status, error, warnings, stats, publisher) = {
             let meta = p.meta.lock();
             (
@@ -3789,6 +3815,7 @@ impl PluginHost {
             source: p.source,
             path: p.dir().to_path_buf().into(),
             enabled: !self.state.lock().disabled.contains(&m.id),
+            bundled,
             status,
             error,
             has_code: m.wasm.is_some(),

@@ -105,7 +105,9 @@ jobs:
   # PLUGIN_SIGNING_KEY: the file `openidea-plugin keygen` writes) nothing is
   # published and the release goes on. The release also carries the
   # openidea-plugin tool for Linux x64, which that workflow and the registry's
-  # checks run.
+  # checks run. The official plugins listed in plugins/bundled.json ship inside
+  # the installers (`tauri build` stages them, see its beforeBuildCommand);
+  # users install the others from Settings › Plugins.
   plugins:
     permissions:
       contents: write

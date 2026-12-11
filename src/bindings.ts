@@ -15756,6 +15756,8 @@ export type PluginInfo = {
 	/**  The Java agent this plugin declares, and whether it is still approved. */
 	javaAgent: PluginJavaAgent | null,
 	source: PluginSource,
+	/**  Installed with the app (`plugins/bundled.json`): it can be disabled, not uninstalled. */
+	bundled: boolean,
 	/**  Package directory. */
 	path: IpcPath,
 	enabled: boolean,

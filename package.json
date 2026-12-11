@@ -23,6 +23,7 @@
     "gen:bindings": "cargo test -p openidea --test export_bindings",
     "gen:icons": "node scripts/gen-icons.ts",
     "gen:windows-icons": "node scripts/gen-icons.ts --windows",
+    "stage:bundled-plugins": "node scripts/stage-bundled-plugins.ts",
     "gen:angular-grammar": "lezer-generator src/editor/core/cm/angular/angular.grammar --typeScript -o src/editor/core/cm/angular/parser.ts",
     "gen:jsp-grammar": "lezer-generator src/editor/core/cm/jsp/jsp.grammar --typeScript -o src/editor/core/cm/jsp/parser.ts",
     "gen:django-grammar": "lezer-generator src/editor/core/cm/django/django.grammar --typeScript -o src/editor/core/cm/django/parser.ts",

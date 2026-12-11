@@ -848,7 +848,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
             <dt>
               <T>Signed by:</T>
             </dt>
-            <dd className={styles.mono}>{plugin.publisher || tx("Unsigned")}</dd>
+            <dd className={styles.mono}>{plugin.publisher || (!plugin.bundled && tx("Unsigned"))}</dd>
           </>
         )}
       </dl>
@@ -922,11 +922,19 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
                     {plugin.source === "linked" ? tx("Linked plugin") : tx("Project plugin")}
                   </Badge>
                 )}
+                {plugin.bundled && (
+                  <span title={tx("Ships with OpenIDEA. It can be disabled, but not uninstalled.")}>
+                    <Badge tone="accent">
+                      <T>Bundled</T>
+                    </Badge>
+                  </span>
+                )}
               </div>
             </div>
           </div>
           <div className={styles.installedActions}>
             {plugin.source === "installed" &&
+              !plugin.bundled &&
               (confirmUninstall ? (
                 <>
                   <Button
@@ -1071,7 +1079,7 @@ async function editMarketUrl() {
 }
 
 function gearMenu(plugins: readonly PluginInfo[], updates: number, actions: GearActions): MenuItem[] {
-  const installed = plugins.filter((p) => p.source === "installed");
+  const installed = plugins.filter((p) => p.source === "installed" && !p.bundled);
   return [
     {
       label: updates > 0 ? tx`Update All Plugins (${updates})` : "Update All Plugins",
@@ -1501,7 +1509,8 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
   const marketOrder = [...groups.suggested, ...groups.featured, ...groups.community];
 
   const shown = useMemo(() => filterPlugins(plugins, query), [plugins, query]);
-  const downloaded = shown.filter((p) => p.source === "installed");
+  const downloaded = shown.filter((p) => p.source === "installed" && !p.bundled);
+  const bundled = shown.filter((p) => p.bundled);
   const dev = shown.filter((p) => p.source === "dev");
   const linked = shown.filter((p) => p.source === "linked");
   const selected = shown.find((p) => p.id === selectedId) ?? shown[0] ?? null;
@@ -1635,6 +1644,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           {tab === "installed" ? (
             <ul className={styles.list} aria-label={tx("Installed plugins")}>
               {installedGroup("installed", "Installed", downloaded)}
+              {installedGroup("bundled", "Bundled", bundled)}
               {installedGroup("linked", "Linked for development", linked)}
               {installedGroup("dev", "Project (.openidea/plugins)", dev)}
               {loaded && shown.length === 0 && (
