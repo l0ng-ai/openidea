@@ -95,7 +95,7 @@ describe("attaching a remote project", () => {
         "new",
         "same",
       ]);
-      expect(confirmProjectTrust).toHaveBeenCalledWith("/b", "current", true);
+      expect(confirmProjectTrust).toHaveBeenCalledWith("/b", "current", true, expect.any(Function));
       expect(workspaceAttach).toHaveBeenCalledExactlyOnceWith("/b");
       expect(useProject.getState().project).toEqual(project);
       expect(commands.settingsSet).not.toHaveBeenCalled();

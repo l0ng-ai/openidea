@@ -113,7 +113,7 @@ export async function openRemoteProject(
   if (!mode) return false;
   if (mode === "attach") {
     if (!allowAttach || !connected()) return false;
-    await confirmProjectTrust(folder, "current", true);
+    await confirmProjectTrust(folder, "current", true, connected);
     if (!connected()) return false;
     await call(commands.workspaceAttach(folder));
     const project = await commands.projectCurrent();
