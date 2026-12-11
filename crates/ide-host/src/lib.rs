@@ -685,7 +685,13 @@ impl Host {
             // Dropping the project stops its file watcher and index worker, which first finish the
             // batch they are applying (many file events while a build writes its output), so it
             // isn't done on the closing caller's thread (the UI thread for a window close).
-            let retired = work.retired.map(|project| std::thread::spawn(move || drop(project)));
+            let retired = work.retired.map(|project| {
+                std::thread::spawn(move || {
+                    #[cfg(windows)]
+                    project.stop_language_server_watches();
+                    drop(project);
+                })
+            });
             runtime.block_on(async move {
                 for bridge in work.bridges {
                     bridge.shutdown().await;

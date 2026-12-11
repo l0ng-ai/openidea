@@ -40,6 +40,8 @@ pub use encoding::{
 };
 pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;
+#[cfg(windows)]
+pub use watch::RecursiveWatchSet;
 pub use watch::{WatchMode, Watcher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
