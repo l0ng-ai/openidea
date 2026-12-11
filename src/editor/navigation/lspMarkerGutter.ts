@@ -4,7 +4,8 @@
  * document and 500 ms debounce; late answers are dropped. The markers follow their lines through
  * edits, and are asked again when the server says they changed, when it settles, and when a
  * source server stops or is removed. Library sources and documents without Gutter Icons ask
- * nothing; a navigation the user waits for is served first.
+ * nothing; a navigation the user waits for is served first. Markers of one kind on one line share
+ * one icon, as IDEA merges a line's mergeable markers (`MergeableLineMarkerInfo`).
  */
 import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -28,6 +29,21 @@ import { useProject } from "@/platform/project";
 
 const DEBOUNCE_MS = 500;
 
+/** A line's markers of one kind, in `placed` order: one icon each group, the groups in order of their first marker. */
+function groupByLineAndKind<M>(
+  placed: readonly PlacedMarker<M>[],
+  kind: (value: M) => string,
+): { pos: number; markers: [M, ...M[]] }[] {
+  const groups = new Map<string, { pos: number; markers: [M, ...M[]] }>();
+  for (const { marker, pos } of placed) {
+    const key = `${pos}:${kind(marker)}`;
+    const group = groups.get(key);
+    if (group) group.markers.push(marker);
+    else groups.set(key, { pos, markers: [marker] });
+  }
+  return [...groups.values()];
+}
+
 export interface PlacedMarker<M> {
   marker: M;
   /** Start of the marker's line in the current state. */
@@ -44,8 +60,13 @@ export interface MarkerGutterOptions<M> {
   refreshKind: LspRefreshKind;
   /** Markers to show, left to right within a line. */
   place: (doc: Text, markers: readonly M[]) => PlacedMarker<M>[];
-  /** The gutter icon (a button) for one placed marker, at the start of the line it is shown on. */
-  marker: (value: M, lineStart: number, view: EditorView) => GutterMarker;
+  /** The kind of icon a marker shows: a line's markers of one kind share one icon. */
+  kind: (value: M) => string;
+  /**
+   * The gutter icon (a button) for a line's markers of one kind, in line order, at the start of
+   * the line it is shown on.
+   */
+  marker: (values: readonly [M, ...M[]], lineStart: number, view: EditorView) => GutterMarker;
   /** Position in the shared icon area, after the inheritance icons (50). */
   order: number;
 }
@@ -111,7 +132,9 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
     let set = byValue.get(placed);
     if (!set) {
       set = RangeSet.of(
-        placed.map(({ marker, pos }) => options.marker(marker, pos, view).range(pos)),
+        groupByLineAndKind(placed, options.kind).map(({ markers, pos }) =>
+          options.marker(markers, pos, view).range(pos),
+        ),
         true,
       );
       byValue.set(placed, set);

@@ -210,6 +210,31 @@ describe("spring AOP gutter", () => {
     ]);
   });
 
+  it("shares one icon between the advices of one line, asking each for its advised methods", async () => {
+    const lines = SOURCE.split("\n");
+    lines[3] = "  void before() {} void after() {}";
+    const afterCol = lines[3].indexOf("after");
+    ipc.lspSpringAopMarkers.mockResolvedValue(
+      answer([marker(3, afterCol, "after", "toAdvised", [], 1), marker(3, 7, "before", "toAdvised", [], 2)]),
+    );
+    ipc.lspSpringAopAdvised.mockImplementation(async (_request: number, _doc: number, pos: { col: number }) =>
+      advisedAnswer(pos.col === 7 ? [PLACE] : [CANCEL]),
+    );
+    open("java", 1, lines.join("\n"));
+    await vi.waitFor(() => expect(buttons()).toHaveLength(1), { timeout: 2000 });
+    expect(advisedButton().title).toBe("Navigate to Advised Methods (3 found)");
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(nav.openPopup).toHaveBeenCalledOnce());
+    expect(ipc.lspSpringAopAdvised.mock.calls.map((c) => c[2])).toEqual([
+      { line: 3, col: 7 },
+      { line: 3, col: afterCol },
+    ]);
+    expect(nav.openPopup.mock.calls[0]![0].items).toEqual([
+      { id: "0", label: "place · Service.place()" },
+      { id: "1", label: "cancel · Service.cancel()" },
+    ]);
+  });
+
   it("clicks the advice whose line the icon moved to, not its position before the edit", async () => {
     const text = [
       "@Aspect", //             0
@@ -439,9 +464,21 @@ describe("spring AOP gutter", () => {
 });
 
 describe("aopTooltip", () => {
+  it("names the method of each advice when markers share the icon, and adds up the counts", () => {
+    expect(aopTooltip([MARKERS[0]!, MARKERS[1]!])).toBe(
+      "Navigate to AOP Advices\n" +
+        "place: timed · TimingAspect.timed() — Around advice\n" +
+        "place: before · AuditAspect.before() — Before advice · order 1\n" +
+        "cancel: sent · NotificationAspect.sent() — After advice · order 2",
+    );
+    expect(aopTooltip([MARKERS[2]!, marker(3, 20, "after", "toAdvised", [], 3)])).toBe(
+      "Navigate to Advised Methods (5 found)",
+    );
+  });
+
   it("counts an advice's advised methods, and names each advice's kind and order", () => {
-    expect(aopTooltip(MARKERS[2]!)).toBe("Navigate to Advised Methods (2 found)");
-    expect(aopTooltip(MARKERS[1]!)).toBe(
+    expect(aopTooltip([MARKERS[2]!])).toBe("Navigate to Advised Methods (2 found)");
+    expect(aopTooltip([MARKERS[1]!])).toBe(
       "Navigate to AOP Advices\nsent · NotificationAspect.sent() — After advice · order 2",
     );
   });
