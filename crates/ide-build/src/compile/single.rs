@@ -1247,4 +1247,84 @@ mod tests {
             test_step.args.windows(2).any(|w| w == ["-d", &root.join("app/build/classes/java/test").to_string_lossy()])
         );
     }
+
+    /// A launch runs Maven's runtime classpath, which leaves `provided` out: the container
+    /// supplies those. `-am` still builds a `provided` reactor module so the app compiles
+    /// against it, and the modules of the reactor it built must not reach the launch (#9537).
+    #[cfg(unix)]
+    #[test]
+    fn launch_runtime_classpath_leaves_out_a_provided_reactor_module() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root = root_buf.as_path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version>
+            <packaging>pom</packaging><modules><module>lib</module><module>license</module><module>app</module></modules></project>"#,
+        );
+        write(
+            root,
+            "lib/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>lib</artifactId></project>"#,
+        );
+        write(
+            root,
+            "license/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>license</artifactId></project>"#,
+        );
+        write(
+            root,
+            "app/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>app</artifactId><dependencies>
+            <dependency><groupId>demo</groupId><artifactId>lib</artifactId><version>1</version></dependency>
+            <dependency><groupId>demo</groupId><artifactId>license</artifactId><version>1</version>
+            <scope>provided</scope></dependency></dependencies></project>"#,
+        );
+        write(root, "app/src/main/java/demo/Main.java", "class Main {}");
+        let script = root.join("mvnw");
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > args.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target\"\nprintf '/repo/runtime.jar' > \"$pl/target/ide-compile-cp.txt\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let model = crate::load(root, &root.join("cache"), None);
+        for dir in ["app/target/classes", "lib/target/classes", "license/target/classes"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        let app = root.join("app");
+        let provided = root.join("license/target/classes");
+        let runtime: Vec<PathBuf> =
+            std::env::split_paths(&module_classpath(root, &model, &app, false, None, &cache, &cancel).unwrap())
+                .collect();
+        let test: Vec<PathBuf> =
+            std::env::split_paths(&module_classpath(root, &model, &app, true, None, &cache, &cancel).unwrap())
+                .collect();
+        let file = root.join("app/src/main/java/demo/Main.java");
+        let target = single_file_target(root, &model, &file).unwrap();
+        let compile: Vec<PathBuf> =
+            std::env::split_paths(&single_file_classpath(root, &model, &target).unwrap()).collect();
+        println!(
+            "{{\"provided_on_runtime_classpath\":{},\"provided_on_test_classpath\":{},\"provided_on_compile_classpath\":{},\"compile_scope_module_on_runtime_classpath\":{},\"runtime_jar_on_runtime_classpath\":{}}}",
+            runtime.contains(&provided),
+            test.contains(&provided),
+            compile.contains(&provided),
+            runtime.contains(&root.join("lib/target/classes")),
+            runtime.iter().any(|p| p.ends_with("runtime.jar")),
+        );
+        assert!(!runtime.contains(&provided), "the launch runs a provided module's classes: {runtime:?}");
+        // A compile-scoped reactor module still shadows its installed snapshot.
+        assert!(runtime.contains(&root.join("lib/target/classes")), "{runtime:?}");
+        // Maven's test classpath and javac's compile classpath do include `provided`.
+        assert!(test.contains(&provided), "{test:?}");
+        assert!(compile.contains(&provided), "{compile:?}");
+    }
 }
