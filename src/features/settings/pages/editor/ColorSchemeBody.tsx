@@ -959,8 +959,8 @@ const SAMPLES: Record<string, CodeSample> = {
     code: [
       [["// TypeScript", "javascript.lineComment"]],
       [
-        ["const ", "javascript.keyword"],
-        ["KINDS", "javascript.globalVariable"],
+        ["export const ", "javascript.keyword"],
+        ["KINDS", "javascript.exportedVariable"],
         [" = [", "javascript.operator"],
         ['"single', "javascript.string"],
         ["\\n", "javascript.escape"],
@@ -1025,7 +1025,7 @@ const SAMPLES: Record<string, CodeSample> = {
         [" = ", "javascript.operator"],
         ["n", "javascript.parameter"],
         [" + ", "javascript.operator"],
-        ["KINDS", "javascript.globalVariable"],
+        ["KINDS", "javascript.exportedVariable"],
         [".", "javascript.operator"],
         ["length", "javascript.field"],
         [" * ", "javascript.operator"],

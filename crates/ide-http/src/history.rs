@@ -2,6 +2,7 @@
 //! (IDEA keeps them in `.idea/httpRequests`), newest first, capped.
 
 use crate::exec::{HttpResponse, PreparedRequest};
+use crate::script::HttpScriptResult;
 use ide_core::{IdeError, IdeResult, IpcPath};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,10 @@ pub struct HttpExchange {
     pub entry: HistoryEntry,
     pub request: PreparedRequest,
     pub response: Option<HttpResponse>,
+    /// Response-handler script outcome; absent when the request had no handlers
+    /// or when reading history written before scripts existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<HttpScriptResult>,
 }
 
 pub struct History {
@@ -121,17 +126,7 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)?.write_all(bytes)
-}
+use ide_core::private_temp::write_private;
 
 #[cfg(test)]
 mod tests {
@@ -158,6 +153,7 @@ mod tests {
                 body: None,
             },
             response: None,
+            script: None,
         }
     }
 

@@ -38,7 +38,7 @@ import {
 } from "./structureNav";
 import { tx } from "@/platform/i18n";
 
-const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /** A backend document id for `path` while `fn` runs (open editors are reused). */
 async function withDoc<T>(path: string, fn: (doc: number) => Promise<T>): Promise<T> {
@@ -83,7 +83,7 @@ async function gotoMethod(view: EditorView, dir: 1 | -1) {
 async function superFallback(ctx: EditorDocContext, pos: Pos): Promise<Location[]> {
   const kind = ctx.language === "go" ? "implementation" : ctx.language === "rust" ? "declaration" : null;
   if (!kind) return [];
-  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind)).catch(() => [] as Location[]);
+  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind, true)).catch(() => [] as Location[]);
   return dedupeLocations(locs).filter((l) => !(l.path === ctx.path && l.range.start.line === pos.line));
 }
 

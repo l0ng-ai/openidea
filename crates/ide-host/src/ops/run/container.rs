@@ -17,7 +17,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 /// `config` rewritten to run in a new container of `target`'s image or service, and for a
-/// Node.js debug run the line telling the debugger the project folder in the container.
+/// Node.js or Go debug run the line telling the debugger the project folder in the container.
 pub(super) async fn prepare(
     host: &Host,
     root: &Path,
@@ -29,9 +29,10 @@ pub(super) async fn prepare(
     }
     let debug = config.extras.params.get(DEBUG_PARAM).is_some_and(|v| v == "true");
     let php = debug && config.debug_adapter.as_deref() == Some("php-debug");
-    if debug && !php && config.debug_adapter.as_deref() != Some("debugpy") && !node_debug(&config) {
+    let go = ide_remote::delve::go_debug(&config);
+    if debug && !php && config.debug_adapter.as_deref() != Some("debugpy") && !node_debug(&config) && !go {
         return Err(IdeError::invalid(format!(
-            "'{}' can't be debugged in a container: only Python, Node.js and PHP run configurations can",
+            "'{}' can't be debugged in a container: only Python, Node.js, Go and PHP run configurations can",
             config.name
         )));
     }
@@ -59,7 +60,13 @@ pub(super) async fn prepare(
         let (service_env, service_ports) = server_context(&data_dir, &root, &target, &config);
         let name = container_name(&config.id, &unique());
         let debugging = if debug && !php { Some(Debugging::prepare(&data_dir)?) } else { None };
-        let note = (debug && node_debug(&config)).then(|| format!("{NODE_DEBUG_FOLDER}{container_root}"));
+        let note = if debug && node_debug(&config) {
+            Some(format!("{NODE_DEBUG_FOLDER}{container_root}"))
+        } else if debug && go {
+            Some(format!("{}{container_root}", ide_remote::delve::GO_DEBUG_FOLDER))
+        } else {
+            None
+        };
         let config = container_config(
             &config,
             &ContainerRun {

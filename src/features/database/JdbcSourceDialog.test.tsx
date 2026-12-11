@@ -598,6 +598,108 @@ describe("DuckDB data sources", () => {
 });
 
 describe("custom JDBC data sources", () => {
+  it("uses URL template defaults for empty fields when previewing, testing and saving", async () => {
+    const profile = { ...driver, urlTemplate: "jdbc:example://{host::localhost}:{port::5432}/{database::app}" };
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [profile] : "OK"));
+    render(<SourceDialog initial={null} preset={{ driver: "jdbc", host: "" }} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
+    select("JDBC driver profile", profile.name);
+    expect(screen.getByLabelText("Host:")).toHaveValue("");
+    expect(screen.getByLabelText("Port:")).toHaveValue("");
+    expect(screen.getByLabelText("Database:")).toHaveValue("");
+    expect(screen.getByLabelText("URL:")).toHaveAttribute("placeholder", profile.urlTemplate);
+    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://localhost:5432/app");
+    const test = screen.getByRole("button", { name: "Test Connection" });
+    fireEvent.click(test);
+    await screen.findByText("Succeeded: OK");
+    expect(backend.call).toHaveBeenCalledWith([
+      "test",
+      expect.objectContaining({ url: "jdbc:example://localhost:5432/app" }),
+      null,
+      null,
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() =>
+      expect(backend.saveSource).toHaveBeenCalledWith(
+        expect.objectContaining({ url: "jdbc:example://localhost:5432/app" }),
+        undefined,
+        undefined,
+      ),
+    );
+    expect(profile.urlTemplate).toBe("jdbc:example://{host::localhost}:{port::5432}/{database::app}");
+  });
+
+  it("prefers connection fields to URL template defaults and restores defaults when cleared", async () => {
+    const profile = {
+      ...driver,
+      urlTemplate: "jdbc:example://{host::server}:{port::5432}/{database::app}?file={file::./local.db}",
+    };
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [profile] : "OK"));
+    render(<SourceDialog initial={null} preset={{ driver: "jdbc" }} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
+    select("JDBC driver profile", profile.name);
+    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://localhost:5432/app?file=./local.db");
+    for (const [label, value] of [
+      ["Host:", "db.example"],
+      ["Port:", "15432"],
+      ["Database:", "other"],
+      ["File:", "./other.db"],
+    ]) {
+      fireEvent.change(screen.getByLabelText(label!), { target: { value } });
+    }
+    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://db.example:15432/other?file=./other.db");
+    for (const label of ["Host:", "Port:", "Database:", "File:"]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: "" } });
+    }
+    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://server:5432/app?file=./local.db");
+  });
+
+  it.each([
+    { template: "jdbc:example:{file::./data/local.db}", expected: "jdbc:example:./data/local.db" },
+    { template: "jdbc:example:{file::C:/data/local.db}", expected: "jdbc:example:C:/data/local.db" },
+    {
+      template: "jdbc:example://{host::[::1]}/{database::catalog/schema}",
+      expected: "jdbc:example://[::1]/catalog/schema",
+    },
+    {
+      template: "jdbc:example://{host::localhost}:8080/{database::app}",
+      expected: "jdbc:example://localhost:8080/app",
+    },
+    { template: "jdbc:example://{host::localhost}/{database::}", expected: "jdbc:example://localhost/" },
+    { template: "jdbc:example://{host::localhost}/{host::backup}", expected: "jdbc:example://localhost/backup" },
+    {
+      template: "jdbc:example://{host:[a-z.]+:localhost}/{database:database/[^?]+:postgres}",
+      expected: "jdbc:example://localhost/postgres",
+    },
+    { template: "jdbc:example://{host:[a-z.]+}/x", expected: "jdbc:example://{host:[a-z.]+}/x" },
+    {
+      template: "jdbc:example://{host::localhost}/{schema::public}",
+      expected: "jdbc:example://localhost/{schema::public}",
+    },
+  ])("expands defaults up to the closing brace in $template", async ({ template, expected }) => {
+    const profile = { ...driver, urlTemplate: template };
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [profile] : "OK"));
+    render(<SourceDialog initial={null} preset={{ driver: "jdbc", host: "" }} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
+    select("JDBC driver profile", profile.name);
+    expect(screen.getByLabelText("URL:")).toHaveValue(expected);
+    expect(screen.queryByLabelText("Schema:")).toBeNull();
+  });
+
+  it("keeps unresolved legacy placeholders and literal ports unchanged", async () => {
+    const profile = { ...driver, urlTemplate: "jdbc:example://{host}:8080/{database}" };
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [profile] : "OK"));
+    render(<SourceDialog initial={null} preset={{ driver: "jdbc", host: "" }} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "JDBC driver profile" })).toBeEnabled());
+    select("JDBC driver profile", profile.name);
+    expect(screen.getByLabelText("URL:")).toHaveValue(profile.urlTemplate);
+    expect(screen.getByRole("button", { name: "Test Connection" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Host:"), { target: { value: "db.example" } });
+    fireEvent.change(screen.getByLabelText("Database:"), { target: { value: "app" } });
+    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:example://db.example:8080/app");
+    expect(screen.getByRole("button", { name: "Test Connection" })).toBeEnabled();
+  });
+
   it("expands the selected profile's URL template for testing and saving, and keeps a manual URL editable", async () => {
     const first = { ...driver, urlTemplate: "jdbc:example://{host}:{port}/{database}" };
     const second = { ...driver, id: "duck", name: "DuckDB", urlTemplate: "jdbc:duckdb:{file}" };
@@ -675,6 +777,8 @@ describe("custom JDBC data sources", () => {
     expect(test).toBeDisabled();
     expect(screen.queryByRole("tab", { name: "SSH/SSL" })).toBeNull();
     expect(screen.queryByLabelText("Host:")).toBeNull();
+    fireEvent.change(screen.getByLabelText("URL:"), { target: { value: "jdbc:example://{host::localhost}" } });
+    expect(test).toBeDisabled();
     fireEvent.change(screen.getByLabelText("URL:"), { target: { value: "https://example.invalid" } });
     expect(test).toBeDisabled();
     const url = "jdbc:example://example.invalid/catalog?ssl=true&setting=a%20b";
@@ -1284,8 +1388,9 @@ describe("local JDBC driver profiles", () => {
     render(<JdbcDriverProfiles drivers={[]} selected="" onSave={saved} onRemove={vi.fn()} onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Add…" }));
     expect(
-      screen.getByText("Use {host}, {port}, {database} or {file} for fields on the connection form."),
+      screen.getByText("Use {host}, {port}, {database} or {file} for fields on the connection form.", { exact: false }),
     ).toBeVisible();
+    expect(screen.getByText(/Set defaults with/)).toBeVisible();
     const save = screen.getByRole("button", { name: "Save" });
     expect(save).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Name:"), { target: { value: "Example JDBC" } });

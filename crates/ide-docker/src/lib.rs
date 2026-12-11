@@ -633,6 +633,31 @@ pub fn pull(
     run_streaming(ep, Some(&config.dir), &["pull", reference], cancel, on_output)
 }
 
+/// `docker push <target>`, tagging `source` as `target` first when they differ (IDEA's Push
+/// Image with another repository or tag); with `auth` it logs in to the registry first, in a
+/// throwaway config directory.
+pub fn push(
+    ep: &DockerEndpoint,
+    source: &str,
+    target: &str,
+    auth: Option<&RegistryAuth>,
+    cancel: &CancellationToken,
+    on_output: &dyn Fn(String),
+) -> IdeResult<()> {
+    let (source, target) = (source.trim(), target.trim());
+    if target.is_empty() || target.starts_with('-') || source.starts_with('-') {
+        return Err(IdeError::invalid("enter the image to push, e.g. registry.example.com/team/app:1.0"));
+    }
+    if !source.is_empty() && source != target {
+        run_streaming(ep, None, &["tag", source, target], cancel, on_output)?;
+    }
+    let Some(auth) = auth else { return run_streaming(ep, None, &["push", target], cancel, on_output) };
+    let config = TempConfig::new()?;
+    on_output(format!("Logging in to {} as {}", auth.address, auth.username));
+    login_in(ep, &config.dir, auth, Some(cancel))?;
+    run_streaming(ep, Some(&config.dir), &["push", target], cancel, on_output)
+}
+
 /// `docker login` with `auth`; returns docker's answer (`Login Succeeded`). Nothing is
 /// stored in the user's docker config.
 pub fn login(ep: &DockerEndpoint, auth: &RegistryAuth) -> IdeResult<String> {
@@ -838,6 +863,35 @@ pub fn cli(
 #[cfg(test)]
 mod local_tests {
     use super::*;
+
+    /// #9060: Push Image tags the image as the target first when the names differ.
+    #[cfg(unix)]
+    #[test]
+    fn push_tags_the_image_as_the_target_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("calls");
+        let fake = tmp.path().join("docker");
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: this test runs in its own process under nextest.
+        unsafe { std::env::set_var("OPENIDEA_DOCKER", &fake) };
+        let ep = DockerEndpoint::default();
+        let cancel = CancellationToken::new();
+        push(&ep, "app:latest", "registry.example.com/team/app:1.0", None, &cancel, &|_| {}).unwrap();
+        push(&ep, "app:latest", "app:latest", None, &cancel, &|_| {}).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                "tag app:latest registry.example.com/team/app:1.0",
+                "push registry.example.com/team/app:1.0",
+                "push app:latest"
+            ]
+        );
+        assert!(push(&ep, "app:latest", " ", None, &cancel, &|_| {}).is_err());
+        assert!(push(&ep, "app:latest", "--all-tags", None, &cancel, &|_| {}).is_err());
+    }
 
     #[test]
     fn log_lines_arrive_in_order_as_few_batches() {

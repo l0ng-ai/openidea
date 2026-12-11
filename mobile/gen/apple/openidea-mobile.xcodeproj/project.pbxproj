@@ -19,7 +19,6 @@
 		A0D84801569B5C8D81344B35 /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A9C4E9850A60BC849577163F /* CoreGraphics.framework */; };
 		A64C2C85D1B23CCAD0ECEF4A /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2E4ABD78F29F9B6F20AD5F99 /* Security.framework */; };
 		B3A80B9591727EFEA3A4FF5A /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 023842344E3E19138412F2BB /* WebKit.framework */; };
-		EB560C0C028CA3980BAAAB14 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = FEBCCAD47D16E3FE348AA8D9 /* LaunchScreen.storyboard */; };
 		F10CE1D0D0B023C65E70039C /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BB417B443C7D99CBCA63EC83 /* QuartzCore.framework */; };
 /* End PBXBuildFile section */
 
@@ -43,7 +42,6 @@
 		EBA16B20F8C1BD770CE41317 /* libresolv.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libresolv.tbd; path = usr/lib/libresolv.tbd; sourceTree = SDKROOT; };
 		F0335D6DAA4A236FA00ABDDE /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		F6A2CA6A9929991FAE262E92 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
-		FEBCCAD47D16E3FE348AA8D9 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -72,7 +70,6 @@
 			children = (
 				757B8928C4FFC96B8E547556 /* assets */,
 				61DCE72B6C0408FC68D678A9 /* Assets.xcassets */,
-				FEBCCAD47D16E3FE348AA8D9 /* LaunchScreen.storyboard */,
 				B26E6A55FCF5686AD3906FFF /* Externals */,
 				F551C95FA1868AE5DA51D100 /* openidea-mobile_iOS */,
 				55CB6D093DCFABB98F780B17 /* Sources */,
@@ -231,7 +228,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				761D09B9E2A025076C7B5BB7 /* Assets.xcassets in Resources */,
-				EB560C0C028CA3980BAAAB14 /* LaunchScreen.storyboard in Resources */,
 				9B750D464D1F6CC949D0A296 /* assets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

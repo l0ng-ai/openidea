@@ -32,7 +32,19 @@ export function activateSettingsPages(): () => void {
       group: AGENTS_GROUP,
       // After Rules & Memory (465), before Skills (470).
       order: 467,
-      keywords: ["swarm", "machines", "ssh", "remote", "members", "parallel", "coordinator", "member models"],
+      projectScope: true,
+      keywords: [
+        "swarm",
+        "machines",
+        "ssh",
+        "remote",
+        "repository",
+        "remote repository path",
+        "members",
+        "parallel",
+        "coordinator",
+        "member models",
+      ],
       component: lazyComponent(() => import("./SwarmSettingsPage").then((m) => m.SwarmSettingsPage)),
     },
     {

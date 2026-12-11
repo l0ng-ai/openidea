@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Branch } from "@/bindings";
-import { HighlightedText, Icon, List, Popup, SearchField, T, firstSelectable, fuzzyMatch, listNavigate } from "@/ui";
+import { HighlightedText, Icon, List, Popup, SearchField, T, firstSelectable, listNavigate, wordMatch } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { tx } from "@/platform/i18n";
 import { favoritesInAny, isFavoriteBranch, sortLocal, sortRemote } from "./branches";
@@ -43,7 +43,7 @@ function buildRows(
   const q = query.trim();
   const rows: Row[] = [];
   const ref = (value: string, label: string, b: Branch | null, key: string, nested: boolean): Row[] => {
-    const matches = q ? fuzzyMatch(label, q) : null;
+    const matches = q ? wordMatch(label, q) : null;
     if (q && !matches) return [];
     const favorite = !!b && isFavoriteBranch(b, favorites);
     return [{ type: "ref", key, value, label, current: !!b?.current, favorite, nested, matches }];

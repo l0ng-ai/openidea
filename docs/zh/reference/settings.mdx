@@ -75,23 +75,23 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 
 除特别说明外，对应 设置 › 外观与行为 › 系统设置。
 
-| 键                           | 默认值         | 说明                                                                                                                                            |
-| ---------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reopenLastProject`          | `true`         | **启动时重新打开项目**。                                                                                                                        |
-| `openProjectIn`              | `"ask"`        | 已有项目打开时，**打开…** 把新项目放在哪里：`ask`（询问）、`new`（新窗口）、`same`（当前窗口）或 `attach`（附加到当前项目）。                   |
-| `closeRemoteWindow`          | `"ask"`        | 关闭远程开发窗口时如何处理后端：`ask`（询问）、`keep`（保持运行）或 `stop`（停止）。可在该对话框中勾选 **不再询问**，或在 **远程开发** 中设置。 |
-| `defaultProjectDirectory`    | `""`           | 打开和克隆对话框的初始文件夹；为空时使用系统默认位置。                                                                                          |
-| `saveOnIdle` / `idleSeconds` | `false` / `15` | **IDE 空闲以下时长时保存文件**，单位为秒。                                                                                                      |
-| `confirmExit`                | `true`         | **退出 IDE 前确认**。                                                                                                                           |
-| `closeWithoutWelcome`        | `false`        | **关闭窗口，而不是显示欢迎屏幕**。                                                                                                              |
-| `closeTabsWithWindow`        | `false`        | **关闭窗口时关闭所有编辑器标签页**。                                                                                                            |
-| `powerSaveMode`              | `false`        | **文件 › 省电模式**：不自动弹出提示，也不做后台高亮。                                                                                           |
-| `autoCheckUpdates`           | `true`         | **自动检查更新**（更新页）。                                                                                                                    |
-| `updateSource`               | `"auto"`       | **更新源**：`auto`、`github` 或 `cnb`。                                                                                                         |
-| `dateFormat.overrideSystem`  | `false`        | **覆盖系统日期和时间格式**（日期格式页）。                                                                                                      |
-| `dateFormat.pattern`         | `"dd.MM.yyyy"` | 日期格式，可用 `dd`、`MM`、`MMM`、`yy`、`yyyy`。                                                                                                |
-| `dateFormat.use24Hour`       | `true`         | 使用 24 小时制。                                                                                                                                |
-| `dateFormat.pretty`          | `true`         | 显示“今天”“昨天”“5 分钟前”这类相对时间（列表中带时间，注解装订区域仅显示日期）。                                                                |
+| 键                           | 默认值         | 说明                                                                                                                                                       |
+| ---------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reopenLastProject`          | `true`         | **启动时重新打开项目**。                                                                                                                                   |
+| `openProjectIn`              | `"ask"`        | 已有项目打开时，**打开…** 把新项目放在哪里：`ask`（询问）、`new`（新窗口）、`same`（当前窗口）或 `tab`（始终将打开的项目作为标签页合并到已有项目窗口中）。 |
+| `closeRemoteWindow`          | `"ask"`        | 关闭远程开发窗口时如何处理后端：`ask`（询问）、`keep`（保持运行）或 `stop`（停止）。可在该对话框中勾选 **不再询问**，或在 **远程开发** 中设置。            |
+| `defaultProjectDirectory`    | `""`           | 打开和克隆对话框的初始文件夹；为空时使用系统默认位置。                                                                                                     |
+| `saveOnIdle` / `idleSeconds` | `false` / `15` | **IDE 空闲以下时长时保存文件**，单位为秒。                                                                                                                 |
+| `confirmExit`                | `true`         | **退出 IDE 前确认**。                                                                                                                                      |
+| `closeWithoutWelcome`        | `false`        | **关闭窗口，而不是显示欢迎屏幕**。                                                                                                                         |
+| `closeTabsWithWindow`        | `false`        | **关闭窗口时关闭所有编辑器标签页**。                                                                                                                       |
+| `powerSaveMode`              | `false`        | **文件 › 省电模式**：不自动弹出提示，也不做后台高亮。                                                                                                      |
+| `autoCheckUpdates`           | `true`         | **自动检查更新**（更新页）。                                                                                                                               |
+| `updateSource`               | `"auto"`       | **更新源**：`auto`、`github` 或 `cnb`。                                                                                                                    |
+| `dateFormat.overrideSystem`  | `false`        | **覆盖系统日期和时间格式**（日期格式页）。                                                                                                                 |
+| `dateFormat.pattern`         | `"dd.MM.yyyy"` | 日期格式，可用 `dd`、`MM`、`MMM`、`yy`、`yyyy`。                                                                                                           |
+| `dateFormat.use24Hour`       | `true`         | 使用 24 小时制。                                                                                                                                           |
+| `dateFormat.pretty`          | `true`         | 显示“今天”“昨天”“5 分钟前”这类相对时间（列表中带时间，注解装订区域仅显示日期）。                                                                           |
 
 ### `[appearance]`
 
@@ -113,6 +113,8 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 | `backgroundImage`                            | `opacity: 15`        | **背景图像**：`path`（空为不显示）、`opacity`（0–100）、`fill`（`scale` / `plain` / `tile`）、`anchor`（`center`、`top-left` 等）。                                |
 | `compactMode`                                | `false`              | **紧凑模式**。                                                                                                                                                     |
 | `showMainToolbar` / `showStatusBar`          | `true` / `true`      | **显示主工具栏**、**显示状态栏**。                                                                                                                                 |
+| `showProjectTabs`                            | `true`               | **显示项目窗口标签栏**。                                                                                                                                           |
+| `showProjectWindowRail`                      | `false`              | **在侧边栏显示已打开的项目窗口**。                                                                                                                                 |
 | `navigationBar`                              | `"statusBar"`        | **导航栏**：`top`、`statusBar` 或 `hidden`。                                                                                                                       |
 | `mainMenuStyle`                              | `"hamburger"`        | **主菜单**：`hamburger`（汉堡按钮）或 `merged`（与主工具栏合并）。                                                                                                 |
 | `ideAntialiasing` / `editorAntialiasing`     | `"greyscale"`        | `subpixel`、`greyscale` 或 `none`。                                                                                                                                |
@@ -222,7 +224,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 | `[vcs]`、`[console]`、`[debugger]`、`[run]`      | 版本控制、控制台、调试器和运行/调试页面。                                                                                       |
 | `[inspections]`、`[spelling]`                    | 编辑器 › 检查、编辑器 › 自然语言 › 拼写。                                                                                       |
 | `[ssh]`、`[deployment]`、`runTargets`、`[cmake]` | SSH 配置、部署、运行目标、CMake。                                                                                               |
-| `[projectStructure]`                             | 源代码、测试、资源和排除文件夹（项目结构）。                                                                                    |
+| `[projectStructure]`                             | 源代码、测试、资源和排除文件夹，以及排除的文件（项目结构）。                                                                    |
 | `externalTools`                                  | 工具 › 外部工具中的条目。                                                                                                       |
 | `[plugins.<plugin-id>]`                          | 插件声明的设置。                                                                                                                |
 

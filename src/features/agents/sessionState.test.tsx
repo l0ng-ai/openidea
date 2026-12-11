@@ -1,3 +1,5 @@
+import { gzipSync } from "node:zlib";
+import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
@@ -84,6 +86,7 @@ const backend = vi.hoisted(() => ({
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    agentEntriesMobile: vi.fn(),
     agentPrompt: backend.retryPrompt,
     agentFork: backend.forkTask,
     fsProbe: async () => ({
@@ -546,6 +549,23 @@ describe("conversation rows", () => {
     expect(
       stream().querySelector(`.${styles.userMessage} > .${styles.messageHead} .${styles.messageActions}`),
     ).not.toBeNull();
+  });
+
+  it("ends a multi-click selection in the reply text before its footer", async () => {
+    backend.entries.set("A", [
+      { type: "user", text: "Question", attachments: [], steered: false, sentMs: 1, doneMs: 2 },
+      { type: "agent", text: "Final reply" },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    const reply = await screen.findByText("Final reply");
+    const text = reply.firstChild!;
+    const footer = stream().querySelector(`.${styles.messageFooter}`)!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 0, footer, 0);
+    fireEvent.mouseUp(reply, { detail: 3 });
+    expect(selection.focusNode).toBe(text);
+    expect(selection.toString()).toBe("Final reply");
   });
 
   it("builds only the requested tail, with absolute indexes", () => {
@@ -2174,6 +2194,22 @@ describe("a pending permission request above the composer", () => {
 describe("conversation loading", () => {
   beforeEach(() => useAgents.setState({ entries: new Map() }));
 
+  it("shows a phone preview while the complete history loads and restores every entry", async () => {
+    vi.spyOn(phoneRoute, "phoneServes").mockReturnValue(true);
+    const full = deferred<Awaited<ReturnType<typeof commands.agentEntriesMobile>>>();
+    vi.mocked(commands.agentEntriesMobile)
+      .mockResolvedValueOnce({ status: "ok", data: { kind: "recent", data: [{ user: false, text: "最近的回复" }] } })
+      .mockReturnValueOnce(full.promise);
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByText("最近的回复")).toBeInTheDocument();
+    expect(useAgents.getState().entries.has("A")).toBe(false);
+    const history = backend.entries.get("A")!;
+    full.resolve({ status: "ok", data: { kind: "gzip", data: gzipSync(JSON.stringify(history)).toString("base64") } });
+    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    expect(useAgents.getState().entries.get("A")).toEqual(history);
+    expect(screen.queryByText("最近的回复")).toBeNull();
+  });
+
   it.each(["Remote host disconnected", ""])(
     "shows load errors (%s) in the conversation and retries the same task",
     async (reason) => {
@@ -2986,6 +3022,7 @@ describe("batch import", () => {
     cwd: null,
     updatedMs: 0,
     inUse: false,
+    forkable: true,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -3102,9 +3139,16 @@ describe("fork external session", () => {
 
 describe("import sessions dialog", () => {
   const sessions = [
-    { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
-    { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
-    { provider: "jcode", sessionId: "session_one", title: "Parser fix", cwd: "/work/app", updatedMs: 0 },
+    { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0, forkable: true },
+    { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0, forkable: true },
+    {
+      provider: "jcode",
+      sessionId: "session_one",
+      title: "Parser fix",
+      cwd: "/work/app",
+      updatedMs: 0,
+      forkable: true,
+    },
   ];
   const third = {
     provider: "claude",
@@ -3113,6 +3157,7 @@ describe("import sessions dialog", () => {
     cwd: "/work/api",
     updatedMs: 0,
     inUse: false,
+    forkable: true,
   };
   const open = () => {
     render(<ImportSessionsOverlay />);
@@ -3403,24 +3448,24 @@ describe("import sessions dialog", () => {
     ).toBe("Login fix\n/work/app");
   });
 
-  it("tells when only the 50 most recent are shown", async () => {
+  it("lists every session and filters all of them, not only the 50 newest", async () => {
     const many = (n: number) =>
       Array.from({ length: n }, (_, i) => ({
         provider: "claude",
         sessionId: `s${i}`,
-        title: `Session ${i}`,
+        title: i === 115 ? "Storage team work summary" : `Routine sync ${i}`,
         cwd: null,
         updatedMs: 0,
       }));
-    // The backend lists every session; the dialog shows the 50 newest matches.
-    backend.external = many(51);
+    backend.external = many(120);
     open();
-    await waitFor(() => expect(screen.getByText("Only the 50 most recent sessions are shown.")).toBeInTheDocument());
-    act(() => hideImportSessions());
-    backend.external = many(50);
-    act(() => showImportSessions());
-    await listed("Session 0");
-    expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();
+    await listed("Routine sync 0");
+    expect(screen.queryByText(/most recent sessions are shown/)).toBeNull();
+    // Select All covers every session, not a first page of them.
+    fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+    expect(screen.getByRole("button", { name: /^Import/ })).toHaveTextContent("120");
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "Storage team" } });
+    expect(await screen.findByRole("option", { name: /Storage team work summary/ })).toBeInTheDocument();
   });
 
   it("never shows rows from before the scan", async () => {

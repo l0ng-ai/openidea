@@ -163,7 +163,10 @@ describe("active editor appearance toggles", () => {
     const view = slot.view;
     if (!view) throw new Error("editor is not mounted");
     return {
-      lineNumbers: !!view.dom.querySelector(".cm-lineNumbers"),
+      // With numbers off the gutter stays for breakpoint markers (#8982), without any number.
+      lineNumbers: [...view.dom.querySelectorAll<HTMLElement>(".cm-lineNumbers .cm-gutterElement")].some(
+        (e) => e.style.visibility !== "hidden" && /\d/.test(e.textContent ?? ""),
+      ),
       whitespaces: !!view.dom.querySelector(".cm-highlightSpace"),
       gutterIcons: !view.dom.classList.contains("cm-openidea-hideGutter-run"),
       indentGuides: !!view.contentDOM.querySelector(".cm-openidea-guides"),

@@ -38,7 +38,7 @@ interface CommitAuthorDetails {
 
 const DEFAULT_COMMIT_AUTHOR: CommitAuthorDetails = { author: "", authorDate: null };
 
-interface CommitState extends CommitAuthorDetails {
+export interface CommitState extends CommitAuthorDetails {
   message: string;
   messageChangelist: string;
   amend: boolean;
@@ -54,8 +54,10 @@ interface CommitState extends CommitAuthorDetails {
   groupByRepo: boolean;
   /** Group the changes by project / build module. */
   groupByModule: boolean;
-  /** Keep untracked files in their own group instead of Changes / Unstaged Changes. */
+  /** With change lists, keep untracked files in their own group instead of Changes. */
   showUnversionedSeparately: boolean;
+  /** With the staging area, keep untracked files in their own group instead of Unstaged Changes. */
+  showUnversionedSeparatelyStaging: boolean;
   /** Project-specific visibility of Git-ignored files in the staging tree. */
   ignoredVisibility: ReadonlyMap<string, boolean>;
   /** Whether the Git window's Local Changes tab previews the selection's diff. */
@@ -113,11 +115,13 @@ export const useCommit = create<CommitState>(() => ({
   signOff: false,
   ...DEFAULT_COMMIT_AUTHOR,
   runHooks: true,
-  groupByDir: readBool("openidea.vcs.groupByDir", false),
+  groupByDir: readBool("openidea.vcs.groupByDir", true),
   groupByStaging: readBool("openidea.vcs.groupByStaging", false),
   groupByRepo: readBool("openidea.vcs.groupByRepo", true),
   groupByModule: readBool("openidea.vcs.groupByModule", false),
   showUnversionedSeparately: readBool("openidea.vcs.showUnversionedSeparately", true),
+  // IDEA's staging tree lists untracked files under Unstaged.
+  showUnversionedSeparatelyStaging: readBool("openidea.vcs.showUnversionedSeparately.staging", false),
   ignoredVisibility: new Map(),
   diffPreview: readBool("openidea.vcs.diffPreview", true),
   commitDiffPreview: readBool("openidea.vcs.commitDiffPreview", false),
@@ -214,10 +218,18 @@ export function setGroupByModule(v: boolean) {
   }
 }
 
-export function setShowUnversionedSeparately(v: boolean) {
-  useCommit.setState({ showUnversionedSeparately: v });
+/** Show Unversioned Files Separately for the tree in use: the staging area's or the change lists'. */
+export function showsUnversionedSeparately(
+  s: Pick<CommitState, "showUnversionedSeparately" | "showUnversionedSeparatelyStaging">,
+  staging: boolean,
+): boolean {
+  return staging ? s.showUnversionedSeparatelyStaging : s.showUnversionedSeparately;
+}
+
+export function setShowUnversionedSeparately(v: boolean, staging = false) {
+  useCommit.setState(staging ? { showUnversionedSeparatelyStaging: v } : { showUnversionedSeparately: v });
   try {
-    localStorage.setItem("openidea.vcs.showUnversionedSeparately", String(v));
+    localStorage.setItem(`openidea.vcs.showUnversionedSeparately${staging ? ".staging" : ""}`, String(v));
   } catch {
     // ignore
   }

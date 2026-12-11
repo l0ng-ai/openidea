@@ -851,7 +851,10 @@ pub(crate) fn fill_commit_index(
         cli::run_paths_env(r.root(), args, &exclude, None, env)?;
     }
     let mut rels = rel_paths(&options.stage)?;
-    cli::run_paths_env(r.root(), &["--literal-pathspecs", "add", "-A", "--"], &rels, None, env)?;
+    // Forced, as the user picked each path from the change list: a tracked file in a folder
+    // added to `.gitignore` later is still a change, but `git add -A` of it fails (#9330). The
+    // list names untracked files one by one and never ignored ones, so nothing else comes along.
+    cli::run_paths_env(r.root(), &["--literal-pathspecs", "add", "-A", "-f", "--"], &rels, None, env)?;
     for file in &options.partial {
         let rel = r.rel_path(&file.path.0)?;
         let encoding = encoding(&file.path.0)?;

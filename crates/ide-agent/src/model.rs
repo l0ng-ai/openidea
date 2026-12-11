@@ -128,6 +128,39 @@ pub enum Isolation {
     Local,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentBatchRole {
+    #[default]
+    Attempt,
+    Judge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTaskBatch {
+    pub id: String,
+    #[serde(default)]
+    pub role: AgentBatchRole,
+    /// 0-based index of this run within the parallel batch.
+    pub index: u32,
+    /// Total number of runs created in this batch.
+    pub count: u32,
+    /// Disambiguating target label (e.g. `"Claude · Opus 4.6"` or `"Codex · gpt-5.4 #2"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub label: Option<String>,
+}
+
+/// File copies removed by checkpoint retention. Turn indices are zero-based.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpiredCheckpoints {
+    pub baseline: bool,
+    /// The number of expired turns at the start of the conversation.
+    pub turns: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTask {
@@ -158,6 +191,10 @@ pub struct AgentTask {
     pub error: Option<String>,
     pub created_ms: f64,
     pub updated_ms: f64,
+    /// Which file rollback points were removed by checkpoint retention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expired_checkpoints: Option<Box<ExpiredCheckpoints>>,
     /// The session's settings (model, mode, thinking effort…) as last reported, with the
     /// user's choices applied.
     pub config: Vec<AgentConfigOption>,
@@ -208,6 +245,13 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub automation: Option<Box<crate::automation::AgentTaskAutomation>>,
+    /// Parallel comparison batch metadata when this task was launched alongside sibling runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub batch: Option<Box<AgentTaskBatch>>,
+    /// True while this worktree task's accepted changes are recorded as applied in the local checkout.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub applied: bool,
     /// Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
@@ -948,6 +992,55 @@ pub struct NewAgentTask {
     #[serde(default)]
     #[specta(optional)]
     pub swarm: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NewAgentBatchTarget {
+    pub provider: String,
+    pub config: Vec<AgentConfigChoice>,
+    #[serde(default)]
+    pub mcp_overrides: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub skill_overrides: BTreeMap<String, AgentSkillMode>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub memory_overrides: Option<AgentMemoryOverrides>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NewAgentBatch {
+    /// Validated by the host; defaults to the window project root.
+    #[serde(default)]
+    pub project_root: Option<IpcPath>,
+    pub prompt: AgentPrompt,
+    pub isolation: Isolation,
+    /// Branch to start each worktree from; the current branch when `None`.
+    pub base: Option<String>,
+    pub targets: Vec<NewAgentBatchTarget>,
+    /// Optional Judge model/provider to automatically evaluate attempts once all finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub judge: Option<NewAgentBatchTarget>,
+    #[serde(default)]
+    pub idle: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBatchFailure {
+    pub index: u32,
+    pub provider: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBatchCreated {
+    pub batch_id: String,
+    pub tasks: Vec<AgentTask>,
+    pub failures: Vec<AgentBatchFailure>,
 }
 
 /// A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the

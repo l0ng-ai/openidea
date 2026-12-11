@@ -1,4 +1,5 @@
 import { useProject } from "@/platform/project";
+import { sandboxFrameUrl } from "@/platform/sandboxFrame";
 /**
  * Plugin host backend: `plugin_*` IPC + a `plugin_subscribe` event channel in the desktop
  * app; an in-memory simulation (the bundled samples) in plain-browser
@@ -225,10 +226,7 @@ export interface FileFilter {
  * `path` under the `openidea-plugin` scheme, as the platform's webview spells
  * custom schemes (WebView2 maps them onto `http://<scheme>.localhost`).
  */
-export function webSchemeUrl(path: string, windows = /windows/i.test(navigator.userAgent)): string {
-  const encoded = path.split("/").map(encodeURIComponent).join("/");
-  return windows ? `http://openidea-plugin.localhost/${encoded}` : `openidea-plugin://localhost/${encoded}`;
-}
+export const webSchemeUrl = sandboxFrameUrl;
 
 function fromBase64(b64: string): Uint8Array {
   const binary = atob(b64);

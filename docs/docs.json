@@ -139,7 +139,9 @@
                   "en/languages/csharp",
                   "en/languages/rust",
                   "en/languages/swift",
-                  "en/languages/sql"
+                  "en/languages/sql",
+                  "en/languages/wgsl",
+                  "en/languages/asm"
                 ]
               },
               {
@@ -369,7 +371,9 @@
                   "zh/languages/csharp",
                   "zh/languages/rust",
                   "zh/languages/swift",
-                  "zh/languages/sql"
+                  "zh/languages/sql",
+                  "zh/languages/wgsl",
+                  "zh/languages/asm"
                 ]
               },
               {

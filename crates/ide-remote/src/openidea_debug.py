@@ -13,6 +13,10 @@ import os
 import runpy
 import sys
 
+def status(message):
+    sys.stderr.write(message + "\n")
+    sys.stderr.flush()
+
 def main():
     del sys.path[0]  # This script's folder, not the program's.
     # Popped: the program and its children don't see them.
@@ -20,7 +24,7 @@ def main():
     host = os.environ.pop("OPENIDEA_DEBUG_HOST", "0.0.0.0")
     port, folder, argv = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
     # Uploads are over: the IDE waits a limited time for the line below from here on.
-    print("debugpy is starting", file=sys.stderr, flush=True)
+    status("debugpy is starting")
     try:
         import debugpy
     except ImportError:
@@ -36,11 +40,7 @@ def main():
         debugpy.listen((host, port))
     except RuntimeError as e:  # The port is taken (on an SSH host, the IDE picked a port free on its machine).
         sys.exit("debugpy cannot listen on port %d: %s. Start debugging again to use another port." % (port, e))
-    print(
-        "debugpy is waiting for the debugger on port %d, project folder %s" % (port, folder),
-        file=sys.stderr,
-        flush=True,
-    )
+    status("debugpy is waiting for the debugger on port %d, project folder %s" % (port, folder))
     debugpy.wait_for_client()
     if argv[0] == "-m":
         sys.argv = argv[1:]

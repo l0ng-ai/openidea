@@ -51,7 +51,7 @@ OpenIDEA finds the repository that contains the project and nested repositories 
 
 The **Commit** tool window lists your changes in groups: **Merge Conflicts**, **Changes** (one group per changelist) and **Unversioned Files**. With **View Options › Group By › Staging State**, the changes split into **Staged Changes** and **Unstaged Changes**.
 
-Turn off **View Options › Show Unversioned Files Separately** to list untracked files under **Changes** (the active changelist), or **Unstaged Changes** when grouping by staging state. This only changes the display; the files remain untracked and excluded from commits by default. The option is on by default and is remembered independently of **Staging State**.
+Turn off **View Options › Show Unversioned Files Separately** to list untracked files under **Changes** (the active changelist), or **Unstaged Changes** when grouping by staging state. This only changes the display; the files remain untracked and excluded from commits by default. The option is on by default and is remembered independently of **Staging State**. With the Git staging area, the Commit tool window lists untracked files under **Unstaged Changes** by default, and remembers this option separately.
 
 <Steps>
   <Step title="Choose what to commit">
@@ -291,6 +291,8 @@ Retention is set in the **Local History** section of **Settings › Appearance &
 A project inside a Subversion working copy uses the same Commit tool window, log, annotate, diff viewer, branch widget and shortcuts as a Git project. What only Git has (push, pull, fetch, stash, rebase, cherry-pick, tags, worktrees, remotes, submodules, amend) is hidden for it.
 
 OpenIDEA runs your installed `svn` (1.8 or later), so its configuration and saved logins are the ones the command line uses. Working copies are found in trusted projects only. Opening a folder inside a checkout works on that folder, not the whole checkout.
+
+A new folder is listed under **Unversioned Files** with every file in it, as IntelliJ lists it, leaving out what `global-ignores` and `svn:global-ignores` cover and other checkouts inside it. Ticking some of those files and committing adds their folders with them. A new folder holding more than 20,000 files stays one row.
 
 | Git                         | In a Subversion working copy                                                                                                           |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
