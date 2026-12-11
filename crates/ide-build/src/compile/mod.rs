@@ -1168,6 +1168,31 @@ fn maven_launch_projects<'a>(
     module: &Path,
     test: bool,
 ) -> Vec<&'a maven::MavenProject> {
+    maven_upstream_projects(root, m, module, test, true)
+}
+
+/// The upstream reactor modules whose classes a launch's classpath carries: what
+/// [`maven_launch_projects`] builds, minus the `provided` ones for a runtime classpath.
+/// Maven's runtime classpath leaves `provided` out — the container supplies those — while a
+/// `provided` reactor module is still built by `-am` for the app to compile against, so
+/// handing its `target/classes` to the launched JVM loads classes the app must not see.
+pub(crate) fn maven_classpath_projects<'a>(
+    root: &Path,
+    m: &'a maven::MavenModel,
+    module: &Path,
+    test: bool,
+) -> Vec<&'a maven::MavenProject> {
+    // Maven's test classpath, like javac's compile classpath, does include `provided`.
+    maven_upstream_projects(root, m, module, test, test)
+}
+
+fn maven_upstream_projects<'a>(
+    root: &Path,
+    m: &'a maven::MavenModel,
+    module: &Path,
+    test: bool,
+    keep_provided: bool,
+) -> Vec<&'a maven::MavenProject> {
     let rel = rel_str(root, module);
     let Some(top) = maven_reactor(m, &rel) else { return Vec::new() };
     let reactor = reactor_projects(m, top);
@@ -1181,7 +1206,11 @@ fn maven_launch_projects<'a>(
         }
         projects.push(p);
         for dep in &p.dependencies {
-            if !dep.resolved() || dep.scope == "system" || (dep.scope == "test" && (!test || p.pom != start.pom)) {
+            if !dep.resolved()
+                || dep.scope == "system"
+                || (dep.scope == "test" && (!test || p.pom != start.pom))
+                || (dep.scope == "provided" && !keep_provided)
+            {
                 continue;
             }
             if let Some(upstream) = reactor.iter().find(|u| {
@@ -1324,7 +1353,7 @@ pub fn build_for_launches(
         if plan.system == BuildSystem::Maven
             && let Some(m) = &model.maven
         {
-            maven_launch_output_dirs(root, m, module, test).into_iter().filter(|dir| dir.is_dir()).collect()
+            maven_classpath_output_dirs(root, m, module, test).into_iter().filter(|dir| dir.is_dir()).collect()
         } else {
             launch_class_dirs(plan.system, module, test)
         }
@@ -1337,7 +1366,17 @@ pub fn build_for_launches(
 
 /// Maven output directories for a launch, including directories that have yet to be created.
 pub fn maven_launch_output_dirs(root: &Path, model: &maven::MavenModel, module: &Path, test: bool) -> Vec<PathBuf> {
-    maven_launch_projects(root, model, module, test)
+    output_dirs_of(maven_launch_projects(root, model, module, test), root, module, test)
+}
+
+/// [`maven_launch_output_dirs`] of the modules a launch's classpath carries: a runtime launch
+/// leaves the `provided` ones out, as [`maven_classpath_projects`] explains.
+pub fn maven_classpath_output_dirs(root: &Path, model: &maven::MavenModel, module: &Path, test: bool) -> Vec<PathBuf> {
+    output_dirs_of(maven_classpath_projects(root, model, module, test), root, module, test)
+}
+
+fn output_dirs_of(projects: Vec<&maven::MavenProject>, root: &Path, module: &Path, test: bool) -> Vec<PathBuf> {
+    projects
         .into_iter()
         .flat_map(|p| {
             let dir = subdir(root, &p.dir);
