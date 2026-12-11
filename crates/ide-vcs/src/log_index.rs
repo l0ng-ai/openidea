@@ -72,6 +72,8 @@ pub(crate) struct LogIndex {
     mailmap: gix::mailmap::Snapshot,
     mailmap_stamp: Option<(SystemTime, u64)>,
     mailmap_loaded: bool,
+    /// Bumped when `.mailmap` is reloaded: views filtered by author belong to one mapping.
+    pub mailmap_generation: u64,
 }
 
 impl LogIndex {
@@ -313,6 +315,7 @@ impl LogIndex {
         if !self.mailmap_loaded || stamp != self.mailmap_stamp {
             self.mailmap = repo.open_mailmap();
             self.mailmap_stamp = stamp;
+            self.mailmap_generation += 1;
             self.mailmap_loaded = true;
         }
         &self.mailmap
@@ -628,6 +631,32 @@ mod tests {
     }
 
     #[test]
+    fn user_filter_follows_a_mailmap_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        git(dir, &["add", "a.txt"]);
+        git_as(dir, "Canonical Name", "canonical@example.com", &["commit", "-qm", "canonical"]);
+        git_as(dir, "Variant Name", "variant@example.com", &["commit", "--allow-empty", "-qm", "variant"]);
+        let repo = crate::Repo::discover(dir).unwrap().unwrap();
+        // The query the Log's User filter sends.
+        let canonical = crate::LogQuery {
+            authors: vec!["Canonical Name <canonical@example.com>".into()],
+            authors_exact: true,
+            summary_only: true,
+            ..Default::default()
+        };
+        assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+        std::fs::write(
+            dir.join(".mailmap"),
+            "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n",
+        )
+        .unwrap();
+        assert_eq!(repo.log(&canonical).unwrap().len(), 2);
+    }
+
+    #[test]
     fn mailmap_shows_canonical_authors_and_refreshes_after_an_edit() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -664,12 +693,18 @@ mod tests {
             repo.log_users().unwrap(),
             ["Canonical Name <canonical@example.com>", "Other Name <other@example.com>"]
         );
+        // A filter run before the edit finds nothing under the name the edit introduces.
+        let renamed = crate::LogQuery { authors: vec!["renamed".into()], summary_only: true, ..Default::default() };
+        assert!(repo.log(&renamed).unwrap().is_empty());
         // Editing `.mailmap` takes effect on the next Log refresh, with no restart.
         std::fs::write(
             dir.join(".mailmap"),
             "Renamed Canonical <canonical@example.com> Variant Name <variant@example.com>\n",
         )
         .unwrap();
+        // The same filter matches the new name, not the view cached under the old mapping.
+        let commits = repo.log(&renamed).unwrap();
+        assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Renamed Canonical"]);
         let commits = repo.log(&canonical).unwrap();
         assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Renamed Canonical"]);
     }

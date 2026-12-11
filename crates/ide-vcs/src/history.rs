@@ -487,11 +487,13 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
         let shallow_vec =
             repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect::<Vec<_>>()).unwrap_or_default();
         let shallow: HashSet<ObjectId> = shallow_vec.iter().copied().collect();
-        let key = format!("{}:{generation}:{shallow_vec:?}", serde_json::to_string(&all).map_err(gx)?);
-        let cached = {
+        let query = serde_json::to_string(&all).map_err(gx)?;
+        let (key, cached) = {
             let mut index = lock(&r.log_index);
             index.mailmap(&repo);
-            index.views.get(&key).cloned()
+            let key = format!("{query}:{generation}:{}:{shallow_vec:?}", index.mailmap_generation);
+            let cached = index.views.get(&key).cloned();
+            (key, cached)
         };
         let view = if let Some(cached) = cached {
             cached
