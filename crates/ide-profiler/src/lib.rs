@@ -525,6 +525,10 @@ mod tests {
                 {"type": "evented", "events": [
                     ev("O", 0, 0.0), ev("O", 3, 0.0), ev("O", 5, 0.0), ev("C", 5, 3.0), ev("C", 3, 3.0), ev("C", 0, 3.0),
                 ]},
+                // The thread frame is the top of the stack, or directly under CPU_TIME: no method to attribute.
+                {"type": "evented", "events": [
+                    ev("O", 2, 0.0), ev("C", 2, 1.0), ev("O", 2, 1.0), ev("O", 5, 1.0), ev("C", 5, 4.0), ev("C", 2, 4.0),
+                ]},
             ],
         });
         std::fs::write(&file, json.to_string()).unwrap();

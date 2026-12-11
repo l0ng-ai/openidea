@@ -5666,7 +5666,6 @@
   "Invalid .NET project path": "잘못된 .NET 프로젝트 경로",
   ".NET launch profile '{profile_name}' is missing or is not a Project profile": ".NET 실행 프로필 '{profile_name}'이(가) 없거나 Project 프로필이 아닙니다",
   ".NET output resolution timed out": ".NET 출력 확인 시간이 초과되었습니다",
-  ".NET build output is missing; run dotnet build before debugging": ".NET 빌드 출력이 없습니다. 디버그하기 전에 dotnet build를 실행하세요",
   "Cannot paste clipboard media": "클립보드 미디어를 붙여넣을 수 없습니다",
   "Cannot paste this path safely in cmd.exe. Use PowerShell or a POSIX shell.": "cmd.exe에서는 이 경로를 안전하게 붙여넣을 수 없습니다. PowerShell 또는 POSIX 셸을 사용하세요.",
   "Remote server does not support image paste.": "원격 서버가 이미지 붙여넣기를 지원하지 않습니다.",
