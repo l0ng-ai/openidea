@@ -561,8 +561,9 @@ pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()>
 /// staged content stays staged. Left as they were: paths Git does not track, entries whose new
 /// path the index already has (or has a file above or below), conflicted entries (`git mv` refuses
 /// those), entries whose file was already gone from disk or is now a folder, entries marked
-/// skip-worktree or assume-unchanged, what lies behind a symlink or inside another repository,
-/// and submodules (their `.gitmodules` would need moving).
+/// skip-worktree or assume-unchanged, intent-to-add entries whose file turned into a symlink or
+/// back, what lies behind a symlink or inside another repository, and submodules (their
+/// `.gitmodules` would need moving).
 /// With `only`, just the entries at those paths move. Returns where the moved entries went.
 pub(crate) fn move_index_entries(
     r: &Repo,
@@ -629,8 +630,12 @@ pub(crate) fn move_index_entries(
         let Ok(meta) = std::fs::symlink_metadata(r.abs_path(&new_rel)) else { continue };
         // `git mv` keeps skip-worktree and assume-unchanged; --index-info would drop them.
         let hidden = entry.flags.intersects(Flags::SKIP_WORKTREE | Flags::ASSUME_VALID);
+        // An intent-to-add entry is re-added from the worktree, which must still be the same kind of file.
+        let retyped = entry.flags.contains(Flags::INTENT_TO_ADD)
+            && (entry.mode == Mode::SYMLINK) != meta.file_type().is_symlink();
         if taken
             || hidden
+            || retyped
             || entry.mode == Mode::COMMIT
             || meta.is_dir()
             || (moved_link && !rest.is_empty())

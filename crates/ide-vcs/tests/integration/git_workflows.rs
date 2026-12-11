@@ -4373,6 +4373,22 @@ fn moving_an_intent_to_add_file_in_the_ide_keeps_its_mode() {
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
 }
 
+/// An intent-to-add file that became a symlink: re-adding it would change its kind.
+#[cfg(unix)]
+#[test]
+fn moving_an_intent_to_add_file_that_became_a_symlink_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.write("a.txt", "intent\n");
+    fx.git(&["add", "--intent-to-add", "a.txt"]);
+    std::fs::remove_file(fx.path("a.txt")).unwrap();
+    std::os::unix::fs::symlink("base.txt", fx.path("a.txt")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "a.txt", "b.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before, "status: {}", status_all(&fx));
+}
+
 /// A moved folder that is itself another repository's root (its files still in the outer index).
 #[test]
 fn moving_a_folder_that_is_another_repository_in_the_ide_leaves_the_index_alone() {
