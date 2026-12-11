@@ -10,7 +10,7 @@ import { basename } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { create } from "zustand";
 import { buildFindTree, nodeGroups, type Node } from "./findTree";
-import { NO_MARKS, groupState, type ReplaceMarks } from "./replaceFlow";
+import { NO_MARKS, groupState, usageKey, type ReplaceMarks } from "./replaceFlow";
 import { useFindWindow, type FindTab } from "./windowStore";
 
 /** Excluded (⌫) / replaced usages per Find tab, shared by the view and the export action. */
@@ -30,24 +30,34 @@ function fileNodes(nodes: readonly Node[], out: FileNode[] = []): FileNode[] {
 }
 
 /** Match rows still visible for a file (a fully excluded file is dropped). */
-function shownMatches(file: FileNode, marks: ReplaceMarks): Node[] {
-  return file.children.filter((m) => groupState(nodeGroups(m)[0]!, marks) !== "excluded");
+function shownMatches(file: FileNode, marks: ReplaceMarks) {
+  return file.children.filter(
+    (row): row is Extract<Node, { kind: "match" }> =>
+      row.kind === "match" && groupState(nodeGroups(row)[0]!, marks) !== "excluded",
+  );
 }
 
 /** Serializes the current result tab as plain text. Pure: no dialog, no IPC, no React. */
 export function findReportText(tab: FindTab, roots: readonly Node[], marks: ReplaceMarks): string {
   const files = fileNodes(roots)
-    .map((f) => ({ file: f, matches: shownMatches(f, marks) }))
-    .filter(({ matches }) => matches.length > 0);
-  const matches = files.reduce((n, f) => n + f.matches.length, 0);
+    .map((file) => {
+      const rows = shownMatches(file, marks);
+      const count = rows.reduce(
+        (total, row) =>
+          total + row.starts.filter((start) => !marks.excluded.has(usageKey({ path: file.path, ...start }))).length,
+        0,
+      );
+      return { file, rows, count };
+    })
+    .filter(({ count }) => count > 0);
+  const matches = files.reduce((n, f) => n + f.count, 0);
   const lines = [tab.title, t("search.find.matches", { matches, files: files.length })];
-  for (const { file, matches: rows } of files) {
-    if (file.kind !== "file") continue;
+  for (const { file, rows, count } of files) {
     const dir = file.dir;
     lines.push(
-      `    ${basename(file.path)}${dir ? `  ${dir}` : ""}  (${rows.length} ${tx(rows.length === 1 ? "match" : "matches")})`,
+      `    ${basename(file.path)}${dir ? `  ${dir}` : ""}  (${count} ${tx(count === 1 ? "match" : "matches")})`,
     );
-    for (const row of rows) if (row.kind === "match") lines.push(`        ${row.line + 1}  ${row.text.trim()}`);
+    for (const row of rows) lines.push(`        ${row.line + 1}  ${row.text.trim()}`);
   }
   return `${lines.join("\n")}\n`;
 }
