@@ -96,35 +96,15 @@ export const useBuild = create<BuildState>(() => ({
 useBuild.subscribe((s) => {
   const shared = useBuildModel.getState();
   const gradleOffline = s.settings.gradle.offline;
-  const { offline: mavenOffline, skipTests: mavenSkipTests, profiles } = s.settings.maven;
-  // Explicit profile choices with the profiles' `activeByDefault` folded in, keyed like
-  // `profileKey`: the launcher rebuilds `-P` at launch time from these (#9567) instead of
-  // honouring the `-P` frozen in a reused configuration's args. A disabled `activeByDefault`
-  // profile stays (`true` = needs `-P !id`); a disabled inactive one was already off.
-  const mavenProfiles: Record<string, boolean> = {};
-  for (const p of s.model?.maven?.profiles ?? []) {
-    const choice = profiles[profileKey(p)];
-    if (choice === undefined) continue;
-    mavenProfiles[JSON.stringify([p.projectRoot ?? null, p.id])] = choice ? true : p.activeByDefault;
-  }
-  const profilesChanged =
-    JSON.stringify(Object.entries(shared.mavenProfiles)) !== JSON.stringify(Object.entries(mavenProfiles));
+  const { offline: mavenOffline, skipTests: mavenSkipTests } = s.settings.maven;
   if (
     shared.root !== s.root ||
     shared.model !== s.model ||
     shared.gradleOffline !== gradleOffline ||
     shared.mavenOffline !== mavenOffline ||
-    shared.mavenSkipTests !== mavenSkipTests ||
-    profilesChanged
+    shared.mavenSkipTests !== mavenSkipTests
   )
-    useBuildModel.setState({
-      root: s.root,
-      model: s.model,
-      gradleOffline,
-      mavenOffline,
-      mavenSkipTests,
-      mavenProfiles,
-    });
+    useBuildModel.setState({ root: s.root, model: s.model, gradleOffline, mavenOffline, mavenSkipTests });
 });
 
 // ---------------------------------------------------------------------------
@@ -919,12 +899,13 @@ export function resetBuild() {
 // ---------------------------------------------------------------------------
 // Running (through the run feature's actions)
 
-export function runConfig(config: RunConfig, mode: "run" | "debug") {
+export function runConfig(config: RunConfig, mode: "run" | "debug", mavenGoal = false) {
   // `select: false`: running a goal or task from the tool window leaves the selected configuration alone, like IDEA.
   void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", {
     config,
     temporary: true,
     select: false,
+    ...(mavenGoal ? { mavenGoal: true } : {}),
   });
 }
 
