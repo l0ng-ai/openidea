@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
+import { inheritorCandidates } from "@/editor/lsp/implementationLens";
 import { lspDoc } from "@/editor/lsp/lsp";
 import type { DeclarationTarget } from "@/editor/lsp/syntaxFallback";
 import {
@@ -603,15 +604,29 @@ describe("library sources", () => {
     expect(cachedMarkers(candidates, ALL, cache)).toEqual([]);
   });
 
-  it("asks an indexing server for the inheritors of types only", async () => {
+  it("asks an indexing server for types and visible methods, without adding a method lens", async () => {
     const { deps, calls } = server(shapeImpls, {});
     const candidates = libraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)), true);
     const cache = emptyCache();
-    await fillMarkers(SHAPE_PATH, candidates, ALL, deps(SHAPE_PATH), cache);
-    expect(calls.implementations).toEqual([[{ line: 0, col: 17 }]]);
+    await fillMarkers(SHAPE_PATH, candidates, ALL, { ...deps(SHAPE_PATH), visible: (c) => c.line === 1 }, cache);
+    expect(calls.implementations).toEqual([
+      [
+        { line: 0, col: 17 },
+        { line: 1, col: 11 },
+      ],
+    ]);
+    expect(inheritorCandidates(candidates).map((c) => c.name)).toEqual(["Shape"]);
     expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.kind, m.line, m.targets.length])).toEqual([
       ["implemented", 0, 2],
+      ["implemented", 1, 2],
     ]);
+  });
+
+  it("keeps cached library methods suppressed when the indexed provider does not serve this document", async () => {
+    const { deps, calls } = server(shapeImpls, {});
+    const candidates = libraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)), true, false);
+    await fillMarkers(SHAPE_PATH, candidates, ALL, { ...deps(SHAPE_PATH), visible: () => true }, emptyCache());
+    expect(calls.implementations).toEqual([[{ line: 0, col: 17 }]]);
   });
 
   it("also drops Go's implicit interface queries", () => {
@@ -726,6 +741,85 @@ describe("clicking a marker", () => {
 });
 
 describe("inheritance gutter", () => {
+  it("debounces visible library methods and cancels pending requests on scroll and close", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    type Request = { request: number; positions: Pos[] };
+    const requests: (Request & { resolve: (locations: Location[][]) => void })[] = [];
+    const cancel = vi.fn();
+    setInvokeRoute(async (command, args) => {
+      if (command === "doc_outline") return SHAPE_OUTLINE;
+      if (command === "lsp_library_source_origin") {
+        return { archive: "/cache/library-sources.jar", entry: "Shape.java", decompiled: false };
+      }
+      if (command === "lsp_document_servers") return [1];
+      if (command === "lsp_servers") return [{ id: 1, name: "java-analyzer" }];
+      if (command === "lsp_type_hierarchy") return [];
+      if (command === "lsp_implementations") {
+        return new Promise<Location[][]>((resolve) => requests.push({ ...(args as Request), resolve }));
+      }
+      if (command === "cancel_request") cancel((args as { id: number }).id);
+      return null;
+    });
+    const ctx = {
+      doc: 32,
+      path: "/cache/java-analyzer/sources/src/1234567890abcdef/Shape.java",
+      language: "java",
+      uiMode: null,
+      readOnly: true,
+    };
+    const off = setLibraryRoots("indexed-java-library", ["/cache/java-analyzer/sources"]);
+    const view = new EditorView({
+      doc: Text.of(SHAPE),
+      extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx)],
+      parent: document.body,
+    });
+    let top = 20;
+    Object.defineProperty(view.scrollDOM, "clientHeight", { value: 20 });
+    vi.spyOn(view, "documentTop", "get").mockImplementation(() => -top);
+    vi.spyOn(view, "lineBlockAtHeight").mockImplementation((height) =>
+      view.lineBlockAt(view.state.doc.line(Math.floor(height / 20) + 1).from),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(400);
+      expect(requests).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(requests.map((r) => r.positions)).toEqual([
+        [
+          { line: 0, col: 17 },
+          { line: 1, col: 11 },
+        ],
+      ]);
+
+      top = 40;
+      fireEvent.scroll(view.scrollDOM);
+      expect(cancel).toHaveBeenCalledWith(requests[0]!.request);
+      requests[0]!.resolve([[loc("/p/Circle.java", 0)], [loc("/p/Circle.java", 2)]]);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(requests).toHaveLength(1);
+      expect(view.dom.querySelector(".cm-openidea-lineMarker-implemented")).toBeNull();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(requests.map((r) => r.positions)).toEqual([
+        [
+          { line: 0, col: 17 },
+          { line: 1, col: 11 },
+        ],
+        [
+          { line: 0, col: 17 },
+          { line: 2, col: 19 },
+        ],
+      ]);
+    } finally {
+      view.destroy();
+      off();
+      setInvokeRoute(null);
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+    expect(cancel).toHaveBeenCalledWith(requests[1]!.request);
+    requests[1]!.resolve([[], []]);
+  });
+
   it.each([
     { type: "interface", source: SHAPE, outline: SHAPE_OUTLINE },
     { type: "abstract class", source: BASE, outline: BASE_OUTLINE },
