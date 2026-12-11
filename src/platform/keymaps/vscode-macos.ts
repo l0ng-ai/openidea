@@ -462,6 +462,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.log.refresh": [],
   "vcs.log.focusTextFilter": [],
   "vcs.log.copyCommitSubject": [],
+  "vcs.log.copyCommitMessage": [],
   "vcs.log.goToRef": [],
   "vcs.log.editMessage": [],
   "vcs.log.newBranch": [],
