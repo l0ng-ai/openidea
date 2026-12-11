@@ -70,6 +70,7 @@ async fn renaming_in_the_project_tree_moves_the_index_entry_within_and_across_re
         "A  added2.txt\nAD leaving.txt\nR  committed.txt -> renamed.txt"
     );
     assert_eq!(git(&nested, &["status", "--porcelain", "-uall"]), "?? leaving.txt");
+    host.close_project("main");
 }
 
 /// A Unity asset's `.meta` moves with it, on disk and in the index.
@@ -97,6 +98,7 @@ async fn renaming_a_unity_asset_moves_its_meta_in_the_index_too() {
         git(&root, &["status", "--porcelain", "-uall"]),
         "R  Assets/Player.cs -> Assets/Hero.cs\nR  Assets/Player.cs.meta -> Assets/Hero.cs.meta"
     );
+    host.close_project("main");
 }
 
 /// A nested repository owns its files even where the enclosing one still tracks the same path:
@@ -119,4 +121,5 @@ async fn moving_a_file_out_of_a_nested_repository_stages_nothing_in_the_enclosin
     let (host, _project) = open(&base, &root, 2).await;
     ide_host::ops::fs::fs_rename(&host, "main", nested.join("page.html"), root.join("page.html")).await.unwrap();
     assert_eq!(git(&root, &["diff", "--cached", "--name-status"]), "");
+    host.close_project("main");
 }
