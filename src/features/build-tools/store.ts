@@ -96,15 +96,35 @@ export const useBuild = create<BuildState>(() => ({
 useBuild.subscribe((s) => {
   const shared = useBuildModel.getState();
   const gradleOffline = s.settings.gradle.offline;
-  const { offline: mavenOffline, skipTests: mavenSkipTests } = s.settings.maven;
+  const { offline: mavenOffline, skipTests: mavenSkipTests, profiles } = s.settings.maven;
+  // Explicit profile choices with the profiles' `activeByDefault` folded in, keyed like
+  // `profileKey`: the launcher rebuilds `-P` at launch time from these (#9567) instead of
+  // honouring the `-P` frozen in a reused configuration's args. A disabled `activeByDefault`
+  // profile stays (`true` = needs `-P !id`); a disabled inactive one was already off.
+  const mavenProfiles: Record<string, boolean> = {};
+  for (const p of s.model?.maven?.profiles ?? []) {
+    const choice = profiles[profileKey(p)];
+    if (choice === undefined) continue;
+    mavenProfiles[JSON.stringify([p.projectRoot ?? null, p.id])] = choice ? true : p.activeByDefault;
+  }
+  const profilesChanged =
+    JSON.stringify(Object.entries(shared.mavenProfiles)) !== JSON.stringify(Object.entries(mavenProfiles));
   if (
     shared.root !== s.root ||
     shared.model !== s.model ||
     shared.gradleOffline !== gradleOffline ||
     shared.mavenOffline !== mavenOffline ||
-    shared.mavenSkipTests !== mavenSkipTests
+    shared.mavenSkipTests !== mavenSkipTests ||
+    profilesChanged
   )
-    useBuildModel.setState({ root: s.root, model: s.model, gradleOffline, mavenOffline, mavenSkipTests });
+    useBuildModel.setState({
+      root: s.root,
+      model: s.model,
+      gradleOffline,
+      mavenOffline,
+      mavenSkipTests,
+      mavenProfiles,
+    });
 });
 
 // ---------------------------------------------------------------------------
