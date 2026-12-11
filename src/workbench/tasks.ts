@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { commands, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
+import { progressFraction, type ProgressSnapshot } from "./contributions/tasks";
 
 export interface BackgroundTask {
   id: number | string;
@@ -91,6 +92,17 @@ export function removeTask(id: BackgroundTask["id"]) {
 /** Whether `t` offers a working Cancel now. */
 export function canCancel(t: BackgroundTask): boolean {
   return !!t.cancel && !t.done && !t.cancelling;
+}
+
+/** The task the status bar shows: a working one wins over the queued ones waiting behind it. */
+export function currentTask(tasks: readonly BackgroundTask[]): BackgroundTask | undefined {
+  const running = tasks.filter((t) => !t.done);
+  return running.findLast((t) => !t.queued) ?? running[running.length - 1] ?? tasks[tasks.length - 1];
+}
+
+export function taskProgressSnapshot(task: BackgroundTask): ProgressSnapshot {
+  const { title, message, fraction, done, scan } = task;
+  return { title, message, fraction: progressFraction(fraction ?? (scan?.paused ? 0 : null), done), done };
 }
 
 /** Cancels task `id`: it shows "Cancelling…" until its producer ends it. */

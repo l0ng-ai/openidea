@@ -401,6 +401,10 @@ fn clear_watched_caches(root: &Path) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .retain(|(dir, _), entry| entry.workspace.is_some() || !canonical_or_owned(dir).starts_with(root));
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(dir, ecosystem), _| *ecosystem != "buildDependencies" || !canonical_or_owned(dir).starts_with(root));
 }
 
 fn is_java_file(path: &Path) -> bool {
@@ -540,6 +544,7 @@ pub(crate) fn stamp(files: &[PathBuf]) -> Stamp {
 
 /// `detect()` unless the last result for `(root, ecosystem)` was computed with
 /// the same `key` and unchanged `manifests`.
+#[cfg(test)]
 pub(crate) fn cached(
     root: &Path,
     ecosystem: &'static str,
@@ -1010,9 +1015,49 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
     let gradle_home = crate::apply::setting_path(root, &s.languages.java.gradle.user_home).or_else(gradle_user_home);
     let files: Vec<PathBuf> = JAVA_MANIFESTS.iter().map(|n| root.join(n)).collect();
     let key = format!("{maven_repo:?}\n{gradle_home:?}\n{deps:?}");
-    cached(root, "buildDependencies", key, &files, || {
-        dependency_libraries(deps, maven_repo.as_deref(), gradle_home.as_deref())
-    })
+    let id = (root.to_path_buf(), "buildDependencies");
+    let cached = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .filter(|c| c.key == key)
+        .map(|c| (c.stamp.clone(), c.groups.clone()));
+    if let Some((then, groups)) = cached
+        && then == stamp(&then.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>())
+    {
+        return groups;
+    }
+    // A sync can download a jar without changing a manifest. A miss tracks the version folders
+    // and any existing Gradle hash folders where the jar could land. A removed jar can keep
+    // showing until a manifest or a tracked folder changes.
+    let mut now = stamp(&files);
+    let mut deps: Vec<&BuildDependency> = deps.iter().collect();
+    deps.sort();
+    deps.dedup();
+    let groups: Vec<LibraryGroup> = deps
+        .into_iter()
+        .filter_map(|d| {
+            let mut folders = stamp(&version_folders(d, maven_repo.as_deref(), gradle_home.as_deref()));
+            let library = dependency_library(d, maven_repo.as_deref(), gradle_home.as_deref(), &mut folders);
+            if library.is_none() {
+                now.extend(folders);
+            }
+            library
+        })
+        .collect();
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Cached { key, stamp: now, groups: groups.clone() });
+    groups
+}
+
+/// The folders `d`'s jar is looked up in (see [`maven_jar`], [`gradle_jar`]).
+fn version_folders(d: &BuildDependency, maven_repo: Option<&Path>, gradle_home: Option<&Path>) -> Vec<PathBuf> {
+    if !valid_coordinate(d) {
+        return Vec::new();
+    }
+    let maven = maven_repo.map(|r| r.join(d.group.replace('.', "/")).join(&d.artifact).join(&d.version));
+    let gradle =
+        gradle_home.map(|h| h.join("caches/modules-2/files-2.1").join(&d.group).join(&d.artifact).join(&d.version));
+    maven.into_iter().chain(gradle).collect()
 }
 
 /// `$GRADLE_USER_HOME`, else `~/.gradle`: what Gradle uses when Settings › Gradle ›
@@ -1023,6 +1068,7 @@ fn gradle_user_home() -> Option<PathBuf> {
 
 /// One `Maven: g:a:v` / `Gradle: g:a:v` group per dependency whose jar is in a
 /// local repository, its root being the binary jar so Java classes open through JDT's source provider.
+#[cfg(test)]
 pub(crate) fn dependency_libraries(
     deps: &[BuildDependency],
     maven_repo: Option<&Path>,
@@ -1031,20 +1077,26 @@ pub(crate) fn dependency_libraries(
     let mut deps: Vec<&BuildDependency> = deps.iter().collect();
     deps.sort();
     deps.dedup();
-    deps.into_iter()
-        .filter_map(|d| {
-            let maven = || maven_repo.and_then(|r| maven_jar(r, d));
-            let gradle = || gradle_home.and_then(|h| gradle_jar(h, d));
-            let jar = if d.gradle { gradle().or_else(maven) } else { maven().or_else(gradle) }?;
-            let tool = if d.gradle { "Gradle" } else { "Maven" };
-            let name = jar.file_name()?.to_string_lossy().into_owned();
-            group(
-                format!("{tool}: {}:{}:{}", d.group, d.artifact, d.version),
-                &tool.to_lowercase(),
-                vec![LibraryRoot { name, path: ide_vfs::archive_root(&jar).into() }],
-            )
-        })
-        .collect()
+    deps.into_iter().filter_map(|d| dependency_library(d, maven_repo, gradle_home, &mut Vec::new())).collect()
+}
+
+/// `d`'s group, when its jar is in a local repository.
+fn dependency_library(
+    d: &BuildDependency,
+    maven_repo: Option<&Path>,
+    gradle_home: Option<&Path>,
+    folders: &mut Stamp,
+) -> Option<LibraryGroup> {
+    let maven = || maven_repo.and_then(|r| maven_jar(r, d));
+    let mut gradle = || gradle_home.and_then(|h| gradle_jar(h, d, folders));
+    let jar = if d.gradle { gradle().or_else(maven) } else { maven().or_else(gradle) }?;
+    let tool = if d.gradle { "Gradle" } else { "Maven" };
+    let name = jar.file_name()?.to_string_lossy().into_owned();
+    group(
+        format!("{tool}: {}:{}:{}", d.group, d.artifact, d.version),
+        &tool.to_lowercase(),
+        vec![LibraryRoot { name, path: ide_vfs::archive_root(&jar).into() }],
+    )
 }
 
 /// The `.toml` of a version catalog published as `group:artifact:version` (Gradle's
@@ -1097,16 +1149,23 @@ pub(crate) fn maven_jar(repo: &Path, d: &BuildDependency) -> Option<PathBuf> {
 }
 
 /// `<gradle home>/caches/modules-2/files-2.1/<group>/<artifact>/<version>/<hash>/<artifact>-<version>(-sources).jar`.
-pub(crate) fn gradle_jar(home: &Path, d: &BuildDependency) -> Option<PathBuf> {
+fn gradle_jar(home: &Path, d: &BuildDependency, folders: &mut Stamp) -> Option<PathBuf> {
     if !valid_coordinate(d) {
         return None;
     }
     let dir = home.join("caches/modules-2/files-2.1").join(&d.group).join(&d.artifact).join(&d.version);
     let mut hashes: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
     hashes.sort();
-    [".jar", "-sources.jar"].iter().find_map(|suffix| {
-        let file = format!("{}-{}{suffix}", d.artifact, d.version);
-        hashes.iter().map(|h| h.join(&file)).find(|p| p.is_file())
+    let find = || {
+        [".jar", "-sources.jar"].iter().find_map(|suffix| {
+            let file = format!("{}-{}{suffix}", d.artifact, d.version);
+            hashes.iter().map(|h| h.join(&file)).find(|p| p.is_file())
+        })
+    };
+    find().or_else(|| {
+        folders.extend(stamp(&hashes));
+        // The jar can be published between the lookup and the metadata read.
+        find()
     })
 }
 
@@ -1910,6 +1969,63 @@ mod go_cache_tests {
         assert_eq!(groups[0].name, "Gradle: com.acme:lib:1.0");
         assert_eq!(groups[0].roots[0].name, "lib-1.0.jar");
     }
+
+    #[test]
+    fn a_dependency_jar_downloaded_after_the_listing_shows_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.gradle"), "").unwrap();
+        let mut s = Settings::default();
+        s.languages.java.gradle.user_home = root.join("gradle").to_string_lossy().into_owned();
+        s.languages.java.maven.local_repository = root.join("m2").to_string_lossy().into_owned();
+        let write = |path: PathBuf| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        let gradle_jar =
+            |artifact: &str, hash: &str| {
+                write(root.join(format!(
+                    "gradle/caches/modules-2/files-2.1/com.acme/{artifact}/1.0/{hash}/{artifact}-1.0.jar"
+                )))
+            };
+        let dep = |gradle: bool, group: &str, artifact: &str| BuildDependency {
+            gradle,
+            group: group.into(),
+            artifact: artifact.into(),
+            version: "1.0".into(),
+        };
+        let deps = [
+            dep(true, "com.acme", "lib"),
+            dep(true, "com.acme", "added"),
+            dep(false, "com.acme", "pomonly"),
+            // Never resolvable: it must not keep the listing from being cached.
+            dep(true, "..", "bad"),
+        ];
+        let lib = gradle_jar("lib", "a1");
+        // Gradle has the pom of `added`, not its jar yet; Maven only the pom of `pomonly`.
+        write(root.join("gradle/caches/modules-2/files-2.1/com.acme/added/1.0/b2/added-1.0.pom"));
+        // Gradle can create the jar's hash directory before publishing the jar into it.
+        std::fs::create_dir_all(root.join("gradle/caches/modules-2/files-2.1/com.acme/added/1.0/c3")).unwrap();
+        write(root.join("m2/com/acme/pomonly/1.0/pomonly-1.0.pom"));
+        let names = || dependency_groups(root, &s, &deps).into_iter().map(|g| g.name).collect::<Vec<_>>();
+        assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
+        // Cached despite the missing jars: a change no stamp covers doesn't show.
+        std::fs::remove_file(&lib).unwrap();
+        assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
+        assert_eq!(names(), ["Gradle: com.acme:lib:1.0"]);
+        // A sync downloads the jar of a dependency just added to a subproject's build script:
+        // Neither the build manifest nor the version folder changes when the jar appears.
+        gradle_jar("added", "c3");
+        assert_eq!(names(), ["Gradle: com.acme:added:1.0"]);
+        write(root.join("m2/com/acme/pomonly/1.0/pomonly-1.0.jar"));
+        assert_eq!(names(), ["Maven: com.acme:pomonly:1.0", "Gradle: com.acme:added:1.0"]);
+        // A change to what the watcher covers (ignore rules, excluded folders) drops the listing.
+        std::fs::remove_file(root.join("m2/com/acme/pomonly/1.0/pomonly-1.0.jar")).unwrap();
+        clear_watched_caches(&canonical_or_owned(root));
+        assert_eq!(names(), ["Gradle: com.acme:added:1.0"]);
+    }
+
     #[test]
     fn vendor_roots_include_local_replacements_once() {
         let dir = tempfile::tempdir().unwrap();

@@ -43,6 +43,7 @@ import type { DbDriver } from "@/platform/ipc";
 export interface GridColumn {
   name: string;
   type: string;
+  comment?: string | null;
   primaryKey?: boolean;
   foreignKey?: boolean;
   /** Whether the column accepts SQL NULL (`undefined`: unknown — the editor assumes it does). */
@@ -872,6 +873,7 @@ export function Grid(props: GridProps) {
                 )}
                 title={
                   `${c.name}: ${c.type}` +
+                  (c.comment?.trim() ? `\n${c.comment}` : "") +
                   (onSort ? "\nClick to sort, ⇧-click to add to the sort" : "") +
                   (movable ? "\nDrag onto another header to move the column before it" : "")
                 }
