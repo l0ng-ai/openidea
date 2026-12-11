@@ -1,5 +1,6 @@
 {
   "Select a file to preview its diff": "Select a file to preview its diff",
+  "Spring request mappings": "Spring request mappings",
   "Pause Indexing": "Pause Indexing",
   "Resume Indexing": "Resume Indexing",
   "Indexing Paused": "Indexing Paused",
@@ -1295,6 +1296,7 @@
   "Could not open comparison": "Could not open comparison",
   "Editor Panels": "Editor Panels",
   "Overlays": "Overlays",
+  "Progress Bars": "Progress Bars",
   "Dialogs": "Dialogs",
   "Web Tabs": "Web Tabs",
   "This plugin tab is no longer available": "This plugin tab is no longer available",

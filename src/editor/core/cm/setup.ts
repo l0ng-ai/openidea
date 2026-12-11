@@ -468,7 +468,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     tabKeymap,
     keymap.of([...closeBracketsKeymap, ...editorBaseKeymap, indentWithTab]),
     compartments.language.of(o.language ?? []),
-    compartments.comments.of(commentTokens(o.info, o.ctx.language)),
+    compartments.comments.of(commentTokens(o.info, o.ctx.language, o.ctx.path)),
     compartments.indent.of(indentExtension(o.indent ?? effectiveIndent(o.settings, o.info), o.formatIndent)),
     compartments.readOnly.of(readOnlyExtension(o.ctx.readOnly)),
     touchReadMode,

@@ -1,9 +1,10 @@
 import { create } from "zustand";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import { useProject } from "@/platform/project";
 import { BarButton, IconButton, Popup, ProgressBar, showContextMenu, T, tooltipAttrs } from "@/ui";
-import { useContributions, useStatusInfo, type StatusItemContribution } from "./contributions";
+import { ProgressSlot, useContributions, useStatusInfo, type StatusItemContribution } from "./contributions";
 import { ErrorBoundary } from "./ErrorBoundary";
 import {
   isStatusItemVisible,
@@ -11,7 +12,7 @@ import {
   useStatusWidgetOverrides,
   useUnavailableStatusWidgets,
 } from "./statusBarWidgets";
-import { cancelTask, canCancel, useTasks, type BackgroundTask } from "./tasks";
+import { cancelTask, canCancel, currentTask, taskProgressSnapshot, useTasks, type BackgroundTask } from "./tasks";
 import styles from "./StatusBar.module.css";
 import { tx, txPart } from "@/platform/i18n";
 
@@ -60,6 +61,7 @@ export function overflowingStatusItems(
 }
 
 const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((x) => b.has(x));
+const StatusItemInPopup = createContext(false);
 
 /** `lightEdit`: a LightEdit window's bar, with the items that apply there only. */
 export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
@@ -222,10 +224,13 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
       </Popup>
       {shownRight.map((i) => {
         const C = i.component;
+        const inPopup = showMore && overflow.has(i.id);
         return createPortal(
-          <ErrorBoundary name={`status item ${i.id}`}>
-            <C />
-          </ErrorBoundary>,
+          <StatusItemInPopup.Provider value={inPopup}>
+            <ErrorBoundary name={`status item ${i.id}`}>
+              <C />
+            </ErrorBoundary>
+          </StatusItemInPopup.Provider>,
           host(i.id),
           i.id,
         );
@@ -315,15 +320,28 @@ export function showBackgroundTasks() {
   useTaskPopup.setState({ open: true });
 }
 
+const taskProgressSource = {
+  get() {
+    const task = currentTask(useTasks.getState().tasks);
+    return task ? taskProgressSnapshot(task) : null;
+  },
+  subscribe: (listener: () => void) =>
+    useTasks.subscribe((s, prev) => {
+      if (s.tasks !== prev.tasks) listener();
+    }),
+};
+
 /** Built-in: background task progress; click lists all running tasks. */
 export function TaskStatus() {
   const tasks = useTasks((s) => s.tasks);
   const open = useTaskPopup((s) => s.open);
-  const running = tasks.filter((t) => !t.done);
-  // A task that is working wins over the queued ones waiting behind it.
-  const current = running.findLast((t) => !t.queued) ?? running[running.length - 1] ?? tasks[tasks.length - 1];
+  const openingProject = useProject((s) => s.openingPath !== null);
+  const inOverflowPopup = useContext(StatusItemInPopup);
+  const current = currentTask(tasks);
   if (!current) return null;
-  const more = running.length - 1;
+  const more = tasks.filter((t) => !t.done).length - 1;
+  const task = taskProgressSnapshot(current);
+  const bar = <ProgressBar value={task.fraction} className={styles.taskBar} aria-label={task.title} />;
   return (
     <>
       <BarButton
@@ -337,11 +355,17 @@ export function TaskStatus() {
         <span className={styles.taskTitle}>
           <T>{current.scan?.paused ? "Indexing Paused" : current.title}</T>
         </span>
-        <ProgressBar
-          value={current.done ? 1 : (current.fraction ?? (current.scan?.paused ? 0 : null))}
-          className={styles.taskBar}
-          aria-label={current.title}
-        />
+        {openingProject ? (
+          bar
+        ) : (
+          // Moving an iframe between slots reloads its document.
+          <ProgressSlot
+            key={inOverflowPopup ? "popup" : "bar"}
+            snapshot={task}
+            source={taskProgressSource}
+            fallback={bar}
+          />
+        )}
         {more > 0 && <span className={styles.taskMore}>+{more}</span>}
       </BarButton>
     </>
