@@ -33,8 +33,8 @@ async function declaresPackage(path: string, pkg: string): Promise<boolean> {
     // Comments first: a commented-out `package` line is not the file's package.
     const text = (await call(commands.fsReadText(path)))
       .slice(0, 20_000)
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/\/\/[^\n]*/g, "");
+      // One pass, so a `/*` inside a line comment does not start a block comment.
+      .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
     const declared = /^\s*package\s+([\w.`]+)/m.exec(text)?.[1]?.replace(/`/g, "") ?? "";
     return declared === pkg;
   } catch {

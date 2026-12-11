@@ -56,6 +56,8 @@ describe("JVM frame candidates", () => {
     const moved = "/p/app/src/main/kotlin/Config.kt";
     files[free] = files[paid] = "package com.acme.flavor\nobject Config";
     files[moved] = "package com.acme.moved\nobject Config";
+    const header = "/p/core/src/main/kotlin/Config.kt";
+    files[header] = "// Sources: src/main/*.kt\npackage com.acme.header\n/** Configuration. */\nobject Config";
     const commented = "/p/lib/src/main/kotlin/Config.kt";
     files[commented] = "/*\npackage com.acme.flavor\n*/\n// package com.acme.flavor\npackage org.other\nobject Config";
     try {
@@ -78,6 +80,8 @@ describe("JVM frame candidates", () => {
         delete files[paidFlat];
         files[paid] = files[free];
       }
+      // A `/*` inside a line comment does not hide the package line after it.
+      expect(await nameCandidates(jvmFrameTarget("com.acme.header.Config", "Config.kt", 9))).toEqual([header]);
       // A framework class the project does not have.
       expect(await nameCandidates(jvmFrameTarget("android.app.Activity", "Activity.java", 1))).toEqual([]);
     } finally {
@@ -85,6 +89,7 @@ describe("JVM frame candidates", () => {
       delete files[paid];
       delete files[moved];
       delete files[commented];
+      delete files[header];
     }
   });
 });

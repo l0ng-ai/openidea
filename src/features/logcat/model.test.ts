@@ -180,6 +180,10 @@ describe("package filters", () => {
     // An unfinished quote is closed before the parenthesis, so the query still parses.
     expect(withMine('message:"boom')).toBe('package:mine (message:"boom")');
     expect(compileQuery(withMine('message:"boom'), ["com.example.app"]).error).toBeNull();
+    // A query that does not compile passes every line: the app filter replaces it.
+    expect(mineUse("(package:mine tag:A) level:eror")).toBe("other");
+    expect(withMine("(package:mine tag:A) level:eror")).toBe("package:mine");
+    expect(withMine("tag:A level:eror")).toBe("package:mine");
   });
 });
 

@@ -287,7 +287,8 @@ export function mineUse(query: string): "filter" | "other" | "none" {
   // Every line must pass a term reached through ANDs only.
   const required = (n: QueryNode): boolean => isMine(n) || (n.kind === "and" && n.nodes.some(required));
   if (!node) return "none";
-  if (required(node)) return "filter";
+  // A query that does not compile passes every line, whatever it names.
+  if (required(node)) return compileQuery(query).error ? "other" : "filter";
   return anyMine(node) ? "other" : "none";
 }
 
@@ -299,7 +300,8 @@ export function withMine(query: string): string {
   const use = mineUse(query);
   if (use === "filter") return query;
   const rest = query.trim();
-  return rest && use === "none" ? `package:mine (${closeQuote(rest)})` : "package:mine";
+  const grouped = `package:mine (${closeQuote(rest)})`;
+  return rest && use === "none" && !compileQuery(grouped).error ? grouped : "package:mine";
 }
 
 /** Closes a quote left open at the end, which would otherwise swallow the closing parenthesis. */
