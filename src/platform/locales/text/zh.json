@@ -6434,6 +6434,7 @@
   "Checked when the settings are applied.": "应用设置后检查。",
   "Using": "使用",
   "Not found on PATH.": "在 PATH 中未找到。",
+  "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.": "在设置 › 语言和框架 › 语言服务器中选择 arkts，然后在可执行文件 › 路径中填写服务器的路径。",
   "Files marking the workspace root.": "标记工作区根目录的文件。",
   "Merged over the defaults shown when empty.": "与默认值（为空时显示）合并。",
   "Workspace Configuration": "工作区配置",
