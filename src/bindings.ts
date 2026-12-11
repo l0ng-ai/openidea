@@ -104,7 +104,7 @@ export const commands = {
 	agentEntriesMobile: (task: string, subagent: string | null, recent: boolean) => typedError<MobileConversation, IdeError>(__TAURI_INVOKE("agent_entries_mobile", { task, subagent, recent })),
 	/**
 	 *  The installs agent `id`'s Executable setting can choose, with their versions, and the
-	 *  terminal sign-in command for the one it launches. Probes each install's `--version`.
+	 *  executable used for sign-in. Probes each install's `--version`.
 	 */
 	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
 	/**  Sessions of the project on this machine that no task holds yet, newest first. */
@@ -4158,11 +4158,8 @@ export type AgentExecutable = {
 export type AgentExecutables = {
 	/**  The managed install first, then the ones on `PATH` in `PATH` order. */
 	installs: AgentExecutable[],
-	/**
-	 *  The sign-in command with the executable and environment the agent launches with;
-	 *  `None` when its login hint already runs that.
-	 */
-	loginCommand: string | null,
+	/**  The executable used for sign-in. Environment values stay with the backend launch. */
+	loginProgram: string | null,
 };
 
 /**  A form the agent asks the user to fill in (ACP `elicitation/create`, form mode). */
