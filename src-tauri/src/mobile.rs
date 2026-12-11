@@ -382,8 +382,10 @@ async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResu
     let (target, _) = crate::remote_dev::parse_remote_location(location)
         .ok_or_else(|| IdeError::invalid(format!("{location} is not a remote project")))?;
     // WSL and dev containers run on this computer: without it there is nothing to reach.
-    let crate::remote_dev::RemoteTarget::Ssh { config } = &target else {
-        return Err(IdeError::invalid("only an SSH host can be reached without the computer"));
+    let label = match &target {
+        crate::remote_dev::RemoteTarget::Ssh { config } => Some(config.clone()),
+        crate::remote_dev::RemoteTarget::Iroh { .. } => None,
+        _ => return Err(IdeError::invalid("only an SSH or P2P host can be reached without the computer")),
     };
     let device = scope_of(window).and_then(|scope| state.mobile.devices.lock().get(scope).cloned());
     let Some((id, name)) = device else { return Err(IdeError::unavailable("this phone is not connected")) };
@@ -412,7 +414,10 @@ async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResu
         }
     });
     tracing::info!(device = %name, host = %connection.host, "a phone may reach the host directly");
-    Ok(AllowedHost { name: config.clone(), addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
+    Ok(AllowedHost {
+        name: label.unwrap_or_else(|| connection.host.clone()),
+        addr: reply.get("addr").cloned().unwrap_or(Value::Null),
+    })
 }
 
 /// Takes back device `id`'s access to the hosts it may reach directly: now on the connected ones,

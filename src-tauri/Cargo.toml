@@ -78,6 +78,7 @@ tempfile.workspace = true
 [dev-dependencies]
 # The updater's version order (tauri-plugin-updater compares with semver).
 semver = "1"
+ide-pair = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

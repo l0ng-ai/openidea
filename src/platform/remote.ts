@@ -436,15 +436,16 @@ export async function shutdownRemoteBackend() {
 // `wsl://<distribution>/<absolute path>` or `devcontainer://<local folder>[:<config>]/<container path>`,
 // what the session and the recent projects remember for a remote window.
 
-const SCHEMES = { ssh: "ssh://", wsl: "wsl://", devContainer: "devcontainer://" } as const;
+const SCHEMES = { ssh: "ssh://", wsl: "wsl://", devContainer: "devcontainer://", iroh: "iroh://" } as const;
 
 const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  iroh: "P2P",
 };
 
-/** Project name for a local path or remote location (`ssh://…`, `wsl://…`, `devcontainer://…`). */
+/** Project name for a local path or remote location (`ssh://…`, `wsl://…`, `devcontainer://…`, `iroh://…`). */
 export function openingDisplayName(path: string): string {
   const parsed = parseRemoteLocation(path);
   const raw = (parsed ? parsed.path : path).replace(/\/+$/, "");
@@ -461,7 +462,7 @@ export function openingDisplayPath(path: string): string {
   return `${REMOTE_KIND_LABEL[parsed.target.kind]}: ${host} — ${parsed.path}`;
 }
 
-/** The SSH configuration id, the WSL distribution name or the dev container's local folder. */
+/** The SSH configuration id, WSL distribution name, dev container folder, or P2P host id. */
 export function targetName(target: RemoteTarget): string {
   switch (target.kind) {
     case "ssh":
@@ -470,6 +471,8 @@ export function targetName(target: RemoteTarget): string {
       return target.distro;
     case "devContainer":
       return target.folder;
+    case "iroh":
+      return target.host;
   }
 }
 
@@ -497,7 +500,13 @@ export function parseRemoteLocation(location: string): { target: RemoteTarget; p
   const name = decodeURIComponent(colon < 0 ? authority : authority.slice(0, colon));
   const config = colon < 0 ? "" : decodeURIComponent(authority.slice(colon + 1));
   const target: RemoteTarget =
-    kind === "ssh" ? { kind, config: name } : kind === "wsl" ? { kind, distro: name } : { kind, folder: name, config };
+    kind === "ssh"
+      ? { kind, config: name }
+      : kind === "wsl"
+        ? { kind, distro: name }
+        : kind === "iroh"
+          ? { kind, host: name }
+          : { kind, folder: name, config };
   return { target, path: rest.slice(slash) };
 }
 

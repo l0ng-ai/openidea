@@ -86,6 +86,7 @@ uuid.workspace = true
 tempfile.workspace = true
 zip.workspace = true
 quick-xml = "0.42"
+qrcode = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 ide-pair = { workspace = true, features = ["testing"] }

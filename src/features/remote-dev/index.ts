@@ -30,7 +30,10 @@ function trackPortsWindow(): () => void {
   const sync = () => {
     const next = useRemote.getState().session;
     const connected =
-      next?.target.kind === "ssh" || next?.target.kind === "wsl" || next?.target.kind === "devContainer";
+      next?.target.kind === "ssh" ||
+      next?.target.kind === "wsl" ||
+      next?.target.kind === "devContainer" ||
+      next?.target.kind === "iroh";
     if (connected && (next !== session || !off)) {
       usePorts.setState({ ports: [] });
       void restorePorts();
@@ -131,7 +134,7 @@ export function activate(): () => void {
         description: "Opens a project on an SSH host, in WSL, or in a dev container.",
         category: "File",
         icon: "remote",
-        keywords: ["ssh", "remote", "server", "gateway", "connect", "host"],
+        keywords: ["ssh", "remote", "server", "gateway", "connect", "host", "p2p", "iroh"],
         run: () => showConnect(),
       },
       {

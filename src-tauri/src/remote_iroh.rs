@@ -1,0 +1,451 @@
+//! Remote development over iroh P2P (`RemoteTarget::Iroh`).
+//!
+//! Each remote host running `openidea-server --serve` (or an active daemon with `HostPhones`)
+//! exposes a persistent iroh endpoint. This desktop pairs once via a one-time `openidea-pair:…`
+//! ticket, stores the host's cryptographic identity and address in `config_dir/iroh-hosts.json`,
+//! and shares one multiplexed QUIC connection per host across project windows, folder browsing,
+//! and forwarded TCP ports.
+
+use crate::state::AppState;
+use ide_command::desktop_command;
+use ide_core::{IdeError, IdeResult};
+use ide_host::rpc::Invoke;
+use ide_jsonrpc::{Handler, Peer};
+use ide_pair::{Connection, Endpoint, EndpointAddr, RecvStream, SendStream, Ticket};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{State, Window};
+use tokio::net::TcpListener;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const BROWSE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Paired P2P remote host persisted on disk (`config_dir/iroh-hosts.json`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredIrohHost {
+    pub id: String,
+    pub name: String,
+    pub addr: EndpointAddr,
+    pub paired_at: u64,
+}
+
+/// Summary of a paired P2P remote host exposed to the frontend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IrohHostInfo {
+    pub id: String,
+    pub name: String,
+    pub paired_at: u64,
+}
+
+impl From<&StoredIrohHost> for IrohHostInfo {
+    fn from(h: &StoredIrohHost) -> Self {
+        Self { id: h.id.clone(), name: h.name.clone(), paired_at: h.paired_at }
+    }
+}
+
+/// Live transport diagnostics for an active `iroh://` remote window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IrohLinkInfo {
+    pub host_id: String,
+    pub direct: bool,
+    pub rtt_ms: Option<u32>,
+}
+
+/// Thread-safe JSON store of paired remote `openidea-server` hosts.
+pub struct IrohHostStore {
+    file: PathBuf,
+    hosts: Mutex<Vec<StoredIrohHost>>,
+}
+
+impl IrohHostStore {
+    pub fn load(file: PathBuf) -> Self {
+        let hosts = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<StoredIrohHost>>(&s).ok())
+            .unwrap_or_default();
+        Self { file, hosts: Mutex::new(hosts) }
+    }
+
+    pub fn list(&self) -> Vec<IrohHostInfo> {
+        self.hosts.lock().iter().map(IrohHostInfo::from).collect()
+    }
+
+    pub fn get(&self, id: &str) -> Option<StoredIrohHost> {
+        self.hosts.lock().iter().find(|h| h.id == id).cloned()
+    }
+
+    pub fn upsert(&self, host: StoredIrohHost) -> IdeResult<()> {
+        let mut guard = self.hosts.lock();
+        if let Some(existing) = guard.iter_mut().find(|h| h.id == host.id) {
+            *existing = host;
+        } else {
+            guard.push(host);
+        }
+        save_hosts(&self.file, &guard)
+    }
+
+    pub fn remove(&self, id: &str) -> IdeResult<bool> {
+        let mut guard = self.hosts.lock();
+        let before = guard.len();
+        guard.retain(|h| h.id != id);
+        let removed = guard.len() != before;
+        if removed {
+            save_hosts(&self.file, &guard)?;
+        }
+        Ok(removed)
+    }
+}
+
+fn save_hosts(file: &Path, hosts: &[StoredIrohHost]) -> IdeResult<()> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_vec_pretty(hosts).map_err(|e| IdeError::internal(e.to_string()))?;
+    let tmp = file.with_extension(format!("json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, &json)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, file)?;
+    Ok(())
+}
+
+/// Process-wide desktop iroh P2P client manager (persistent client identity + QUIC pool).
+pub struct RemoteIroh {
+    key_file: PathBuf,
+    store: IrohHostStore,
+    endpoint: tokio::sync::OnceCell<Endpoint>,
+    pool: tokio::sync::Mutex<HashMap<String, Connection>>,
+}
+
+impl RemoteIroh {
+    pub fn new(config_dir: &Path, data_dir: &Path) -> Self {
+        Self {
+            key_file: data_dir.join("iroh").join("endpoint.key"),
+            store: IrohHostStore::load(config_dir.join("iroh-hosts.json")),
+            endpoint: tokio::sync::OnceCell::new(),
+            pool: tokio::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn hosts(&self) -> Vec<IrohHostInfo> {
+        self.store.list()
+    }
+
+    async fn endpoint(&self) -> IdeResult<&Endpoint> {
+        self.endpoint
+            .get_or_try_init(|| async {
+                ide_pair::bind_client(&self.key_file)
+                    .await
+                    .map_err(|e| IdeError::unavailable(format!("cannot start P2P networking: {e}")))
+            })
+            .await
+    }
+
+    /// Pairs this desktop with a remote `openidea-server` using its `openidea-pair:…` ticket.
+    pub async fn pair_ticket(&self, raw_ticket: &str) -> IdeResult<IrohHostInfo> {
+        let ticket =
+            Ticket::decode(raw_ticket.trim()).map_err(|e| IdeError::invalid(format!("invalid pairing code: {e}")))?;
+        let endpoint = self.endpoint().await?;
+        let name = desktop_name();
+        let (conn, welcome) = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            ide_pair::connect_desktop(endpoint, ticket.addr.clone(), &name, Some(&ticket.code)),
+        )
+        .await
+        .map_err(|_| IdeError::unavailable("timed out connecting to P2P host"))?
+        .map_err(|e| IdeError::unavailable(format!("pairing refused: {e}")))?;
+
+        let id = ticket.addr.id.to_string();
+        let host_name = if welcome.desktop.trim().is_empty() { ticket.desktop } else { welcome.desktop };
+        let stored = StoredIrohHost { id: id.clone(), name: host_name, addr: ticket.addr, paired_at: now_secs() };
+        self.store.upsert(stored.clone())?;
+        let mut pool = self.pool.lock().await;
+        if let Some(old) = pool.insert(id, conn) {
+            old.close(0u32.into(), b"repaired");
+        }
+        Ok(IrohHostInfo::from(&stored))
+    }
+
+    /// Removes a paired P2P host and closes any active QUIC connection to it.
+    pub async fn forget(&self, host_id: &str) -> IdeResult<bool> {
+        if let Some(conn) = self.pool.lock().await.remove(host_id) {
+            conn.close(0u32.into(), b"forgotten");
+        }
+        self.store.remove(host_id)
+    }
+
+    /// Returns a live pooled QUIC connection to `host_id`, dialing one if needed.
+    async fn connection(&self, host_id: &str) -> IdeResult<(Connection, StoredIrohHost)> {
+        let stored = self
+            .store
+            .get(host_id)
+            .ok_or_else(|| IdeError::not_found(format!("P2P host '{host_id}' is not paired")))?;
+        {
+            let pool = self.pool.lock().await;
+            if let Some(conn) = pool.get(host_id)
+                && conn.close_reason().is_none()
+            {
+                return Ok((conn.clone(), stored));
+            }
+        }
+        let endpoint = self.endpoint().await?;
+        let name = desktop_name();
+        let (conn, welcome) = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            ide_pair::connect_desktop(endpoint, stored.addr.clone(), &name, None),
+        )
+        .await
+        .map_err(|_| IdeError::unavailable(format!("timed out connecting to {}", stored.name)))?
+        .map_err(|e| IdeError::unavailable(format!("cannot connect to {}: {e}", stored.name)))?;
+
+        let mut updated = stored;
+        if !welcome.desktop.trim().is_empty() && welcome.desktop != updated.name {
+            updated.name = welcome.desktop;
+            let _ = self.store.upsert(updated.clone());
+        }
+        self.pool.lock().await.insert(host_id.to_owned(), conn.clone());
+        Ok((conn, updated))
+    }
+
+    /// Opens a fresh independent JSON-RPC bi-stream to `host_id`, redialing once if a cached
+    /// QUIC connection had gone stale.
+    pub async fn open_rpc(&self, host_id: &str) -> IdeResult<(Connection, String, SendStream, RecvStream)> {
+        let (conn, stored) = self.connection(host_id).await?;
+        match ide_pair::open_rpc_stream(&conn).await {
+            Ok((send, recv)) => Ok((conn, stored.name, send, recv)),
+            Err(_) => {
+                self.pool.lock().await.remove(host_id);
+                let (conn, stored) = self.connection(host_id).await?;
+                let (send, recv) = ide_pair::open_rpc_stream(&conn)
+                    .await
+                    .map_err(|e| IdeError::unavailable(format!("cannot open RPC stream to {}: {e}", stored.name)))?;
+                Ok((conn, stored.name, send, recv))
+            }
+        }
+    }
+
+    /// Lists a directory on a paired P2P host before opening a project window.
+    pub async fn list_dir(&self, host_id: &str, path: &str) -> IdeResult<Vec<ide_ssh::RemoteEntry>> {
+        let (_conn, host_name, send, recv) = self.open_rpc(host_id).await?;
+        let peer = Peer::connect(recv, send, Arc::new(BrowseHandler));
+        let result = tokio::time::timeout(BROWSE_TIMEOUT, async {
+            let _: serde_json::Value = peer
+                .request(
+                    "initialize",
+                    serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": "desktop-browse" }),
+                    None,
+                )
+                .await
+                .map_err(ide_host::rpc::error_from_reply)?;
+            let call = Invoke {
+                window: "browse".into(),
+                cmd: "host_list_dir".into(),
+                args: serde_json::json!({ "path": path }),
+            };
+            peer.request::<_, Vec<ide_ssh::RemoteEntry>>("invoke", call, None)
+                .await
+                .map_err(ide_host::rpc::error_from_reply)
+        })
+        .await;
+        peer.kill();
+        match result {
+            Ok(Ok(entries)) => Ok(entries),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(IdeError::unavailable(format!("timed out browsing files on {host_name}"))),
+        }
+    }
+}
+
+struct BrowseHandler;
+
+impl Handler for BrowseHandler {
+    fn on_notification(&self, _: &str, _: serde_json::Value) {}
+    fn on_request(&self, method: &str, _: serde_json::Value) -> Result<serde_json::Value, (i64, String)> {
+        Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unhandled method {method}")))
+    }
+}
+
+/// A local loopback TCP listener forwarding connections over a multiplexed iroh QUIC connection.
+pub struct IrohTunnel {
+    local_port: u16,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl IrohTunnel {
+    pub async fn listen(
+        conn: Connection,
+        preferred_port: Option<u16>,
+        remote_host: &str,
+        remote_port: u16,
+    ) -> IdeResult<Self> {
+        let listener = match preferred_port {
+            Some(p) if p > 0 => match TcpListener::bind(("127.0.0.1", p)).await {
+                Ok(l) => l,
+                Err(_) => TcpListener::bind(("127.0.0.1", 0)).await?,
+            },
+            _ => TcpListener::bind(("127.0.0.1", 0)).await?,
+        };
+        let local_port = listener.local_addr()?.port();
+        let target_host = remote_host.to_owned();
+        let task = tokio::spawn(async move {
+            while let Ok((mut local, _)) = listener.accept().await {
+                let conn = conn.clone();
+                let target_host = target_host.clone();
+                tokio::spawn(async move {
+                    let Ok((mut send, mut recv)) = ide_pair::open_tcp_stream(&conn, &target_host, remote_port).await
+                    else {
+                        return;
+                    };
+                    let (mut local_r, mut local_w) = local.split();
+                    let l2r = tokio::io::copy(&mut local_r, &mut send);
+                    let r2l = tokio::io::copy(&mut recv, &mut local_w);
+                    let _ = tokio::join!(l2r, r2l);
+                    let _ = send.finish();
+                });
+            }
+        });
+        Ok(Self { local_port, task })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.local_port
+    }
+}
+
+impl Drop for IrohTunnel {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn desktop_name() -> String {
+    whoami::devicename().ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "OpenIDEA".into())
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Lists all remote `openidea-server` hosts paired with this desktop over iroh P2P.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn iroh_hosts(state: State<'_, AppState>) -> Vec<IrohHostInfo> {
+    state.iroh.hosts()
+}
+
+/// Pairs this desktop with a remote `openidea-server` host using a one-time `openidea-pair:…` ticket.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn iroh_pair_host(state: State<'_, AppState>, ticket: String) -> IdeResult<IrohHostInfo> {
+    state.iroh.pair_ticket(&ticket).await
+}
+
+/// Forgets a paired remote P2P host and drops its pooled QUIC connection.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn iroh_forget_host(state: State<'_, AppState>, host_id: String) -> IdeResult<bool> {
+    state.iroh.forget(&host_id).await
+}
+
+/// Lists a directory on a paired P2P host before opening a project window.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn iroh_bootstrap_list(
+    state: State<'_, AppState>,
+    host_id: String,
+    path: String,
+) -> IdeResult<Vec<ide_ssh::RemoteEntry>> {
+    state.iroh.list_dir(&host_id, &path).await
+}
+
+/// Returns live transport details (direct P2P vs relay + RTT) if this window is on an `iroh://` remote.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn iroh_link_status(window: Window, state: State<'_, AppState>) -> Option<IrohLinkInfo> {
+    let conn = state.remote_dev.get(AppState::owner_window(window.label()))?;
+    let crate::remote_dev::RemoteTarget::Iroh { host } = &conn.target else { return None };
+    let quic = conn.iroh_connection()?;
+    let summary = ide_pair::link_summary(&quic);
+    Some(IrohLinkInfo {
+        host_id: host.clone(),
+        direct: !summary.relayed,
+        rtt_ms: (summary.rtt_ms > 0).then_some(summary.rtt_ms),
+    })
+}
+
+ide_command::desktop_domain!(iroh_bootstrap_list, iroh_forget_host, iroh_hosts, iroh_link_status, iroh_pair_host);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn host_store_persists_and_removes_paired_hosts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("iroh-hosts.json");
+        let ep = ide_pair::bind_local(false).await;
+        let addr = ep.addr();
+        let id = addr.id.to_string();
+
+        let store = IrohHostStore::load(file.clone());
+        assert!(store.list().is_empty());
+        store.upsert(StoredIrohHost { id: id.clone(), name: "home-box".into(), addr, paired_at: 12345 }).unwrap();
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list()[0].name, "home-box");
+
+        let reloaded = IrohHostStore::load(file);
+        assert_eq!(reloaded.get(&id).unwrap().name, "home-box");
+        assert!(reloaded.remove(&id).unwrap());
+        assert!(reloaded.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn iroh_tunnel_forwards_local_tcp_over_multiplexed_quic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server_ep = ide_pair::bind_local(true).await;
+        let store = ide_pair::DeviceStore::load(tmp.path().join("devices.json"));
+        let handler: ide_pair::SessionHandler = Arc::new(|_| Box::pin(async {}));
+        let listener = ide_pair::Listener::start(server_ep, store, "home-box".into(), handler, Arc::new(|| {}));
+        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await;
+
+        let echo = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let echo_port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = echo.accept().await {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = s.read(&mut buf).await {
+                    let _ = s.write_all(&buf[..n]).await;
+                }
+            }
+        });
+
+        let client_ep = ide_pair::bind_local(false).await;
+        let (conn, welcome) =
+            ide_pair::connect_desktop(&client_ep, ticket.addr, "laptop", Some(&ticket.code)).await.unwrap();
+        assert_eq!(welcome.desktop, "home-box");
+
+        let tunnel = IrohTunnel::listen(conn, None, "127.0.0.1", echo_port).await.unwrap();
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", tunnel.port())).await.unwrap();
+        client.write_all(b"iroh-tunnel-ok").await.unwrap();
+        let mut buf = [0u8; 14];
+        client.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"iroh-tunnel-ok");
+    }
+}

@@ -1180,6 +1180,20 @@ export const commands = {
 	 *  the chooser opens: `simctl` has no change feed, and one listing takes a fraction of a second.
 	 */
 	iosSimulators: () => typedError<IosSimulator[] | null, IdeError>(__TAURI_INVOKE("ios_simulators")),
+	/**  Lists a directory on a paired P2P host before opening a project window. */
+	irohBootstrapList: (hostId: string, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("iroh_bootstrap_list", { hostId, path })),
+	/**  Forgets a paired remote P2P host and drops its pooled QUIC connection. */
+	irohForgetHost: (hostId: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("iroh_forget_host", { hostId })),
+	/**  Lists all remote `openidea-server` hosts paired with this desktop over iroh P2P. */
+	irohHosts: () => __TAURI_INVOKE<IrohHostInfo[]>("iroh_hosts"),
+	/**  Returns live transport details (direct P2P vs relay + RTT) if this window is on an `iroh://` remote. */
+	irohLinkStatus: () => __TAURI_INVOKE<{
+	hostId: string,
+	direct: boolean,
+	rttMs: number | null,
+} | null>("iroh_link_status"),
+	/**  Pairs this desktop with a remote `openidea-server` host using a one-time `openidea-pair:…` ticket. */
+	irohPairHost: (ticket: string) => typedError<IrohHostInfo, IdeError>(__TAURI_INVOKE("iroh_pair_host", { ticket })),
 	/**  Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap). */
 	javaBuildWorkspace: (module: string, request: number | null) => typedError<JavaBuildStatus, IdeError>(__TAURI_INVOKE("java_build_workspace", { module, request })),
 	/**
@@ -12811,6 +12825,20 @@ export type IpcBytes = string;
 /**  A path field of an IPC type. */
 export type IpcPath = string;
 
+/**  Summary of a paired P2P remote host exposed to the frontend. */
+export type IrohHostInfo = {
+	id: string,
+	name: string,
+	pairedAt: number,
+};
+
+/**  Live transport diagnostics for an active `iroh://` remote window. */
+export type IrohLinkInfo = {
+	hostId: string,
+	direct: boolean,
+	rttMs: number | null,
+};
+
 export type Isolation = 
 /**  A new git worktree on its own branch. */
 "worktree" | 
@@ -17303,7 +17331,9 @@ export type RemoteTarget =
  *  The dev container of local folder `folder`, built and started with the Dev Containers CLI;
  *  `config` is its `devcontainer.json`, relative to the folder (empty = the default one).
  */
-{ kind: "devContainer"; folder: string; config: string };
+{ kind: "devContainer"; folder: string; config: string } | 
+/**  A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId). */
+{ kind: "iroh"; host: string };
 
 export type Renamed = {
 	/**  Indexed names always require preview, including a single-file rename. */

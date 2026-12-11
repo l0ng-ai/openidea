@@ -1,41 +1,65 @@
-//! Paired phones connecting to this host's daemon directly, without the desktop.
+//! Paired peers (remote desktops and phones) connecting to this host's daemon directly over iroh.
 //!
-//! A desktop connected to the host lets one of its paired phones in (`phone_allow`): the daemon
-//! accepts that device from then on, and the phone saves the host's address it gets back. A phone
-//! here is a client like a desktop's window ([`crate::clients`]), naming only windows of its own
-//! scope. The listener starts when the first phone is allowed, and with the daemon once one is;
-//! the daemon keeps running while any is.
+//! * Desktop peers (`PeerRole::Desktop`) connect via a multiplexed QUIC connection (`ide_pair`)
+//!   with full desktop remote-development access (`ClientKind::Pending` -> `initialize`).
+//! * Mobile peers (`PeerRole::Mobile`) connect scoped to their own windows (`ClientKind::Phone`).
+//! * When running in `--serve` mode (e.g. OS boot service), the iroh listener starts immediately
+//!   at boot with zero projects opened and keeps the daemon alive while idle.
 
 use crate::Host;
 use crate::clients::{ClientKind, Clients};
 use crate::rpc::{self, Dispatcher, RemoteIdlePolicy};
 use ide_core::{CancellationToken, IdeError, IdeResult};
-use ide_pair::{Device, DeviceStore, Listener, Session, SessionHandler, scope_for};
+use ide_pair::{Device, DeviceStore, Listener, PeerRole, Session, SessionHandler, scope_for};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 
-/// Accept phones on the loopback interface only, without relays: for tests on one machine.
+/// Accept peers on the loopback interface only, without relays: for tests on one machine.
 const LOOPBACK_ENV: &str = "OPENIDEA_PAIR_LOOPBACK";
 
-/// The host as a phone saves it.
+/// The host as a peer saves it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneHost {
-    /// The host's name, as the phone shows it.
+    /// The host's name, as the client shows it.
     pub name: String,
     /// The host's `iroh::EndpointAddr`.
     pub addr: serde_json::Value,
 }
 
+/// Active one-time pairing ticket issued by this host daemon (`openidea-server pair`).
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPairingTicket {
+    pub ticket: String,
+    pub host: String,
+    pub endpoint_id: String,
+    pub expires_in_secs: u64,
+}
+
+/// Paired desktop or phone known to this host daemon (`openidea-server devices list`).
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedPeerInfo {
+    pub id: String,
+    pub name: String,
+    pub role: PeerRole,
+    pub paired_at: u64,
+    pub online: bool,
+}
+
 pub struct HostPhones {
     key_file: PathBuf,
     devices_file: PathBuf,
+    always_serve: AtomicBool,
     listener: tokio::sync::OnceCell<Listener>,
     serving: OnceLock<Serving>,
 }
 
-/// What a phone's connection is served with.
+/// What a peer's connection is served with.
 #[derive(Clone)]
 struct Serving {
     host: Weak<Host>,
@@ -50,12 +74,21 @@ impl HostPhones {
         Arc::new(Self {
             key_file: data_dir.join("mobile").join("endpoint.key"),
             devices_file: config_dir.join("mobile-devices.json"),
+            always_serve: AtomicBool::new(false),
             listener: tokio::sync::OnceCell::new(),
             serving: OnceLock::new(),
         })
     }
 
-    /// Serves phones with `dispatcher` from now on, and starts accepting them when one is allowed.
+    /// Enables always-on idle-lightweight boot service mode (`openidea-server --serve`):
+    /// binds the iroh listener immediately on startup and keeps the daemon alive even with
+    /// zero open projects or zero paired devices yet.
+    pub fn enable_serve_mode(&self) {
+        self.always_serve.store(true, Ordering::Relaxed);
+    }
+
+    /// Serves peers with `dispatcher` from now on, and starts accepting them immediately
+    /// when `--serve` is active or when any device is already paired.
     pub fn serve(
         self: &Arc<Self>,
         host: &Arc<Host>,
@@ -65,16 +98,20 @@ impl HostPhones {
         idle_policy: RemoteIdlePolicy,
     ) {
         let phones = self.clone();
-        clients.set_keep_alive(Arc::new(move || phones.has_devices()));
+        clients.set_keep_alive(Arc::new(move || phones.keep_alive()));
         let _ = self.serving.set(Serving { host: Arc::downgrade(host), dispatcher, clients, shutdown, idle_policy });
-        if self.has_devices() {
+        if self.keep_alive() {
             let phones = self.clone();
             tokio::spawn(async move {
                 if let Err(e) = phones.listener().await {
-                    tracing::warn!("cannot accept paired phones: {}", e.message);
+                    tracing::warn!("cannot accept iroh P2P peers: {}", e.message);
                 }
             });
         }
+    }
+
+    pub fn keep_alive(&self) -> bool {
+        self.always_serve.load(Ordering::Relaxed) || self.has_devices()
     }
 
     pub fn has_devices(&self) -> bool {
@@ -84,8 +121,8 @@ impl HostPhones {
         }
     }
 
-    async fn listener(&self) -> IdeResult<&Listener> {
-        let serving = self.serving.get().cloned().ok_or_else(|| IdeError::unavailable("phones are not served here"))?;
+    pub async fn listener(&self) -> IdeResult<&Listener> {
+        let serving = self.serving.get().cloned().ok_or_else(|| IdeError::unavailable("peers are not served here"))?;
         self.listener
             .get_or_try_init(|| async {
                 // HTTPS to iroh's relays needs a process-wide crypto provider.
@@ -98,10 +135,51 @@ impl HostPhones {
                 .map_err(|e| IdeError::unavailable(e.to_string()))?;
                 let store = DeviceStore::load(&self.devices_file);
                 let handler: SessionHandler = Arc::new(move |session| Box::pin(serve(serving.clone(), session)));
-                tracing::info!(id = %endpoint.id(), "accepting paired phones");
+                tracing::info!(id = %endpoint.id(), "accepting iroh P2P peers");
                 Ok(Listener::start(endpoint, store, host_name(), handler, Arc::new(|| {})))
             })
             .await
+    }
+
+    /// Issues a one-time `openidea-pair:…` ticket for pairing a desktop or mobile client directly.
+    pub async fn start_pairing(&self, ttl: Duration) -> IdeResult<HostPairingTicket> {
+        let listener = self.listener().await?;
+        let (ticket, left) = listener.ticket(ttl).await;
+        Ok(HostPairingTicket {
+            ticket: ticket.encode(),
+            host: ticket.desktop,
+            endpoint_id: listener.endpoint().id().to_string(),
+            expires_in_secs: left.as_secs(),
+        })
+    }
+
+    /// Cancels any active pairing ticket.
+    pub fn cancel_pairing(&self) {
+        if let Some(listener) = self.listener.get() {
+            listener.cancel_pairing();
+        }
+    }
+
+    /// Lists all paired desktops and phones, with whether each is currently connected.
+    pub fn devices(&self) -> Vec<PairedPeerInfo> {
+        match self.listener.get() {
+            Some(listener) => listener
+                .devices()
+                .into_iter()
+                .map(|(d, online)| PairedPeerInfo {
+                    id: d.id,
+                    name: d.name,
+                    role: d.role,
+                    paired_at: d.paired_at,
+                    online,
+                })
+                .collect(),
+            None => DeviceStore::load(&self.devices_file)
+                .list()
+                .into_iter()
+                .map(|d| PairedPeerInfo { id: d.id, name: d.name, role: d.role, paired_at: d.paired_at, online: false })
+                .collect(),
+        }
     }
 
     /// Lets device `id` (`name`) connect here, giving the address it connects to.
@@ -111,7 +189,7 @@ impl HostPhones {
         }
         let listener = self.listener().await?;
         let paired_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        listener.allow(Device { id: id.to_owned(), name: name.to_owned(), paired_at })?;
+        listener.allow(Device { id: id.to_owned(), name: name.to_owned(), paired_at, role: PeerRole::Mobile })?;
         let addr = serde_json::to_value(listener.addr().await).map_err(|e| IdeError::internal(e.to_string()))?;
         tracing::info!(device = name, "a paired phone may connect directly");
         Ok(PhoneHost { name: host_name(), addr })
@@ -126,22 +204,100 @@ impl HostPhones {
     }
 }
 
-/// Serves one phone until it disconnects: its windows stay open for it to come back to.
+/// Lists directory entries on this host for remote desktop folder browsing over iroh
+/// (works even when zero projects are open).
+pub fn list_host_dir(raw_path: &str, home: &Path) -> IdeResult<Vec<ide_ssh::RemoteEntry>> {
+    let trimmed = raw_path.trim();
+    let target = if trimmed.is_empty() || trimmed == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    let read_dir = std::fs::read_dir(&target)
+        .map_err(|e| IdeError::new(ide_core::error::ErrorKind::Io, format!("cannot list {}: {e}", target.display())))?;
+    let mut entries = Vec::new();
+    for item in read_dir.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        let path = item.path();
+        let sym_meta = std::fs::symlink_metadata(&path).ok();
+        let is_symlink = sym_meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+        let meta = std::fs::metadata(&path).ok().or(sym_meta);
+        let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+        let size = meta.as_ref().map_or(0, |m| m.len());
+        let mtime = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| u32::try_from(d.as_secs()).ok());
+        entries.push(ide_ssh::RemoteEntry {
+            name,
+            path: path.to_string_lossy().into_owned(),
+            is_dir,
+            is_symlink,
+            size,
+            mtime,
+            permissions: String::new(),
+        });
+    }
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(entries)
+}
+
+/// Renders a compact UTF-8 half-block QR code suitable for terminal output (`openidea-server pair`).
+pub fn render_terminal_qr(text: &str) -> Option<String> {
+    let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L).ok()?;
+    let width = qr.width();
+    let colors = qr.to_colors();
+    let dark = |x: isize, y: isize| -> bool {
+        if x < 0 || y < 0 || x >= width as isize || y >= width as isize {
+            false
+        } else {
+            colors[y as usize * width + x as usize] == qrcode::Color::Dark
+        }
+    };
+    let mut out = String::new();
+    let mut y = -1isize;
+    while y <= width as isize {
+        for x in -1..=(width as isize) {
+            let top = dark(x, y);
+            let bot = dark(x, y + 1);
+            out.push(match (top, bot) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            });
+        }
+        out.push('\n');
+        y += 2;
+    }
+    Some(out)
+}
+
+/// Serves one peer stream until it disconnects: Desktop peers run as full desktop clients
+/// (`ClientKind::Pending` -> `initialize`), while Mobile peers stay scoped to their own windows.
 async fn serve(serving: Serving, session: Session) {
     let Some(host) = serving.host.upgrade() else { return };
-    tracing::info!(device = %session.device.name, "phone connected");
+    let role = session.device.role;
+    let kind = match role {
+        PeerRole::Desktop => ClientKind::Pending,
+        PeerRole::Mobile => ClientKind::Phone(scope_for(&session.device.id)),
+    };
+    tracing::info!(device = %session.device.name, ?role, "iroh peer stream connected");
     let (peer, generation) = rpc::connect_persistent(
         host.clone(),
         serving.dispatcher,
         serving.clients.clone(),
         serving.shutdown,
         serving.idle_policy,
-        ClientKind::Phone(scope_for(&session.device.id)),
+        kind,
         session.recv,
         session.send,
     );
     crate::daemon::watch_client(host, serving.clients, peer, generation).await;
-    tracing::info!(device = %session.device.name, "phone disconnected");
+    tracing::info!(device = %session.device.name, ?role, "iroh peer stream disconnected");
 }
 
 fn host_name() -> String {
@@ -149,4 +305,43 @@ fn host_name() -> String {
     let name = uname.nodename().to_string_lossy();
     let name = name.split('.').next().unwrap_or_default();
     if name.is_empty() { "OpenIDEA server".into() } else { name.to_owned() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_mode_forces_keep_alive_even_with_zero_paired_devices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let phones = HostPhones::new(&tmp.path().join("cfg"), &tmp.path().join("data"));
+        assert!(!phones.keep_alive());
+        phones.enable_serve_mode();
+        assert!(phones.keep_alive());
+    }
+
+    #[test]
+    fn list_host_dir_expands_tilde_and_sorts_directories_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        std::fs::create_dir(home.join("beta")).unwrap();
+        std::fs::create_dir(home.join("Alpha")).unwrap();
+        std::fs::write(home.join("notes.txt"), "hi").unwrap();
+
+        let entries = list_host_dir("~", home).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].name, "Alpha");
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[1].name, "beta");
+        assert!(entries[1].is_dir);
+        assert_eq!(entries[2].name, "notes.txt");
+        assert!(!entries[2].is_dir);
+    }
+
+    #[test]
+    fn render_terminal_qr_produces_compact_utf8_blocks() {
+        let qr = render_terminal_qr("openidea-pair:test-ticket-payload").expect("qr");
+        assert!(qr.contains('█') || qr.contains('▀') || qr.contains('▄'));
+        assert!(qr.lines().count() >= 10);
+    }
 }

@@ -187,3 +187,76 @@ fn a_phone_window_belongs_to_its_device_scope() {
     assert_eq!(scope_for("abc"), "mobile-abc-");
     assert_eq!(scope_for("ééééééééééééé"), "mobile-éééééééééééé-");
 }
+
+#[test]
+fn legacy_device_json_without_role_defaults_to_mobile() {
+    let legacy = r#"[{"id":"dev-1","name":"iPhone","pairedAt":1700000000}]"#;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("devices.json");
+    std::fs::write(&file, legacy).unwrap();
+    let store = DeviceStore::load(&file);
+    let dev = store.get("dev-1").unwrap();
+    assert_eq!(dev.role, PeerRole::Mobile);
+}
+
+#[tokio::test]
+async fn desktop_peer_multiplexes_rpc_windows_and_tcp_forwards_over_one_connection() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let laptop = endpoint(vec![]).await;
+
+    let (conn, welcome) = connect_desktop(&laptop, ticket.addr.clone(), "MacBook", Some(&ticket.code)).await.unwrap();
+    assert_eq!(welcome.desktop, "Workstation");
+    let devices = host.listener.devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].0.role, PeerRole::Desktop);
+
+    // Two concurrent RPC streams (e.g. Window 1 & Window 2); closing Window 1 keeps Window 2 alive.
+    let (mut s1, mut r1) = open_rpc_stream(&conn).await.unwrap();
+    let (mut s2, mut r2) = open_rpc_stream(&conn).await.unwrap();
+    assert_eq!(echo(&mut s1, &mut r1).await, b"ping");
+    let _ = s1.finish();
+    assert_eq!(echo(&mut s2, &mut r2).await, b"ping");
+
+    // Bidirectional TCP tunnel over a third bi-stream on the same QUIC connection.
+    let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp_port = tcp_listener.local_addr().unwrap().port();
+    let server_task = tokio::spawn(async move {
+        let (mut sock, _) = tcp_listener.accept().await.unwrap();
+        let mut buf = [0u8; 5];
+        sock.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"hello");
+        sock.write_all(b"world").await.unwrap();
+    });
+    let (mut ts, mut tr) = open_tcp_stream(&conn, "127.0.0.1", tcp_port).await.unwrap();
+    ts.write_all(b"hello").await.unwrap();
+    let mut reply = [0u8; 5];
+    tr.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"world");
+    server_task.await.unwrap();
+
+    conn.close(0u32.into(), b"bye");
+    host.listener.close().await;
+}
+
+#[tokio::test]
+async fn paired_mobile_device_cannot_escalate_to_desktop_role_on_reconnect() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let phone = endpoint(vec![]).await;
+
+    // Pair as Mobile first.
+    let (conn1, ..) = connect(&phone, ticket.addr.clone(), "iPhone", Some(&ticket.code)).await.unwrap();
+    assert_eq!(host.listener.devices()[0].0.role, PeerRole::Mobile);
+    conn1.close(0u32.into(), b"bye");
+
+    // Reconnect claiming Desktop role + control=true: stored Mobile role wins, so secondary streams fail.
+    let (conn2, _) = connect_desktop(&phone, ticket.addr, "iPhone", None).await.unwrap();
+    assert_eq!(host.listener.devices()[0].0.role, PeerRole::Mobile);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), open_rpc_stream(&conn2)).await.is_err()
+            || open_rpc_stream(&conn2).await.is_err()
+    );
+    conn2.close(0u32.into(), b"bye");
+    host.listener.close().await;
+}
