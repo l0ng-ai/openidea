@@ -31,6 +31,8 @@
   "app.action.previousWindow": "上一个项目窗口",
   "app.action.quit": "{os, select, macos {退出 OpenIDEA} other {退出}}",
   "app.action.redo": "重做",
+  "tray.open": "打开 OpenIDEA",
+  "tray.quit": "退出 OpenIDEA",
   "app.action.selectAll": "全选",
   "app.action.startDictation": "开始听写",
   "app.dictation.failed": "无法开始听写",

@@ -31,6 +31,8 @@
   "app.action.previousWindow": "Previous Project Window",
   "app.action.quit": "{os, select, macos {Quit OpenIDEA} other {Exit}}",
   "app.action.redo": "Redo",
+  "tray.open": "Open OpenIDEA",
+  "tray.quit": "Quit OpenIDEA",
   "app.action.selectAll": "Select All",
   "app.action.startDictation": "Start Dictation",
   "app.dictation.failed": "Couldn't start dictation",
