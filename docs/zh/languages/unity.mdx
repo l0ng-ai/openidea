@@ -94,6 +94,9 @@ Unity 只通过编辑器包写出 `.sln` / `.csproj`，而且只针对**外部�
   <Step title="安装包">
     在 **Window › Package Manager** 中确认已安装 **Visual Studio Editor**（2.0.20 或更新版本）。
   </Step>
+  <Step title="在 VS Code 中安装 Unity 扩展">
+    在 VS Code 中安装 Microsoft 的 **Unity** 扩展（`visualstudiotoolsforunity.vstuc`）。它自带 [Microsoft.Unity.Analyzers](https://github.com/microsoft/Microsoft.Unity.Analyzers)，Unity 会把它写进生成的项目（见 [Unity 事件函数与序列化字段](#unity-事件函数与序列化字段)）。编辑代码并不需要用 VS Code。
+  </Step>
   <Step title="选择 Visual Studio Code">
     在 **External Tools** 中，把 **External Script Editor** 选为 **Visual Studio Code**。只有电脑上装了 VS Code，Unity 才会列出它。
   </Step>
@@ -108,6 +111,12 @@ Unity 只通过编辑器包写出 `.sln` / `.csproj`，而且只针对**外部�
 OpenIDEA 会自动加载这些文件，无需重新打开项目。生成的项目逐个列出脚本文件，而 Unity 只在选中可识别的编辑器时才更新它们。新增或删除脚本、新增程序集定义、变更包之后，需要再选一次 Visual Studio Code 并点击 **Regenerate project files**；也可以一直选着它，直接在 OpenIDEA 中打开脚本（此时在 Unity 里双击会打开 VS Code）。
 
 这些文件下的表现：语言服务器加载整个解决方案，解析 `UnityEngine`、`UnityEditor` 类型和项目自己的程序集（程序集定义是项目引用），错误和警告与普通 C# 项目一致，**导航 › 声明或用法**可跳到反编译的 Unity 类型，或另一个程序集中的源码。`unity-app` 测试项目复现了该包的输出并覆盖这些行为，范围见[限制](#限制)。
+
+### Unity 事件函数与序列化字段
+
+Unity 按名字调用 `Awake`、`Start`、`Update`、`OnCollisionEnter`、`OnValidate` 等事件函数，并在 Inspector 中给 `[SerializeField]` 字段赋值。Roslyn 通过 Microsoft.Unity.Analyzers 得知这一点，生成的 `.csproj` 以 `<Analyzer>` 列出它。有了它，这些方法不会因未使用而变灰，这些字段不会报从未赋值或可设为只读，分析器还会给出自己的 `UNT` 诊断（例如空的 Unity 事件函数）。确实没有被使用的成员仍然会变灰。
+
+如果 Unity 事件函数仍然变灰，请在生成的 `.csproj` 中搜索 `Microsoft.Unity.Analyzers`。没有的话，在 VS Code 中安装 Unity 扩展，然后重新生成项目文件（见[上文](#生成-c-项目文件)）。
 
 ## 调试
 
@@ -124,7 +133,8 @@ C# 脚本中的断点与其他调试会话一样工作。停止会话只会断�
 ## 限制
 
 - OpenIDEA 不会生成 Unity 的 C# 项目文件，需要由 Unity 在选中 Visual Studio Code 时生成（见[上文](#生成-c-项目文件)）。
-- 测试覆盖的是用测试项目复现的 Visual Studio Editor 包生成的项目；生成的 `.csproj` 里以 `<Analyzer>` 列出的 Unity 专用分析器和源生成器，以及 Rider Editor 包生成的文件，不在覆盖范围内。
+- 测试覆盖的是用测试项目复现的 Visual Studio Editor 包生成的项目（含 Microsoft.Unity.Analyzers）；Unity 的源生成器和 Rider Editor 包生成的文件不在覆盖范围内。
 - 调试器只能附加到正在运行的 Unity 编辑器（见上文），不支持附加到播放器构建。
-- 没有 Unity 专用的检查、运行配置，也不支持 ShaderLab。
+- 除上述分析器外没有 Unity 专用的检查，也没有专用的运行配置。
+- ShaderLab（`.shader`）和 HLSL（`.hlsl`、`.cginc`、`.compute`）文件只提供语法高亮、注释和缩进；没有接入语言服务器，因此没有补全、跳转和错误检查。
 - 从 Unity 打开文件只支持本地项目，不支持 WSL 中的项目。

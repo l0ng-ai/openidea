@@ -314,7 +314,7 @@ describe("remote debugging", () => {
     expect(startConfig).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: "Only Python and Node.js can be debugged on SSH run targets",
+        title: "Only Python, Node.js and Go can be debugged on SSH run targets",
         level: "warning",
       }),
     );
@@ -693,7 +693,7 @@ describe("remote debugging", () => {
       expect(ipc.runContainerXdebug).not.toHaveBeenCalled();
       expect(ipc.runStart).not.toHaveBeenCalled();
       expect(notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Only Python and Node.js can be debugged on SSH run targets" }),
+        expect.objectContaining({ title: "Only Python, Node.js and Go can be debugged on SSH run targets" }),
       );
     });
 
@@ -709,18 +709,42 @@ describe("remote debugging", () => {
       await executeAction("run.debugConfig", npm.id);
       expect(ipc.runStart).not.toHaveBeenCalled();
       expect(notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Only Python, Node.js and PHP can be debugged in containers" }),
+        expect.objectContaining({ title: "Only Python, Node.js, Go and PHP can be debugged in containers" }),
       );
     });
 
-    it("refuses other debuggers", async () => {
-      const go = cfg("app", { target: "py", debugAdapter: "delve" });
+    it("starts Go under Delve and attaches as Go Remote with the project folder mapped", async () => {
+      const go = cfg("app", { target: "py", kind: "go", command: "go", args: ["run", "."], debugAdapter: "delve" });
       useRun.setState({ configs: [go], loaded: true });
+      ipc.runStart.mockResolvedValueOnce(ok);
       await executeAction("run.debugConfig", go.id);
+      expect(startConfig).not.toHaveBeenCalled();
+      const channel = ipc.runStart.mock.calls.at(-1)![1] as { onmessage: (m: unknown) => void };
+      channel.onmessage({ kind: "system", text: "Starting Delve for the debugger, project folder /app\n" });
+      expect(attach).not.toHaveBeenCalled();
+      channel.onmessage({ kind: "stdout", text: "API server listening at: [::]:41234\n" });
+      await vi.waitFor(() =>
+        expect(attach).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            adapter: "delve",
+            hostName: "127.0.0.1",
+            port: 41234,
+            remoteRoot: "/app",
+            process: 3,
+          }),
+        ),
+      );
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it("refuses other debuggers", async () => {
+      const rust = cfg("app", { target: "py", debugAdapter: "codelldb" });
+      useRun.setState({ configs: [rust], loaded: true });
+      await executeAction("run.debugConfig", rust.id);
       expect(ipc.runStart).not.toHaveBeenCalled();
       expect(notify).toHaveBeenCalledWith(
         expect.objectContaining({
-          title: "Only Python, Node.js and PHP can be debugged in containers",
+          title: "Only Python, Node.js, Go and PHP can be debugged in containers",
           level: "warning",
         }),
       );

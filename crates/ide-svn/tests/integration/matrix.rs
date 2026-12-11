@@ -775,10 +775,11 @@ fn m4_discard_unstage_and_stage_every_state() {
     }
     assert!(p("added.txt").exists() && p("newdir/a.txt").exists());
     wc.unstage(&[p("newdir/deep/b.txt")]).unwrap();
+    let after = rows(&wc);
     assert!(
-        rows(&wc).contains(&"newdir:Untracked".to_owned()),
-        "an added folder with nothing added in it is new again: {:?}",
-        rows(&wc)
+        after.contains(&"newdir/a.txt:Untracked".to_owned())
+            && after.contains(&"newdir/deep/b.txt:Untracked".to_owned()),
+        "an added folder with nothing added in it is new again: {after:?}"
     );
 
     // Discard of every row: back to the base revision, new files gone.

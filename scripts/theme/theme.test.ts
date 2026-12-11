@@ -15,8 +15,8 @@ const read = (p: string) => readFileSync(p, "utf8");
 const css = read("src/styles/tokens.css");
 const groups = themeTokenGroups(css);
 const sets = tokenSets(groups);
-// The official Harbor Night theme, where new themes start (`openidea-plugin new --template theme`).
-const TEMPLATE = "plugins/official/harbor-night";
+// The Harbor Night theme, where new themes start (`openidea-plugin new --template theme`).
+const TEMPLATE = "crates/ide-host/src/bin/openidea-plugin/theme-template";
 const themeSrc = read(`${TEMPLATE}/themes/harbor-night.theme.json`);
 const schemeSrc = read(`${TEMPLATE}/themes/harbor-night.scheme.json`);
 const theme = JSON.parse(stripJsonComments(themeSrc)) as { id: string; kind: string; tokens: Record<string, string> };
@@ -49,7 +49,7 @@ describe("theme token reference", () => {
 describe("theme plugin template", () => {
   it("sets every UI token in the theme file and every editor token in the scheme file", () => {
     // A failure here means tokens.css gained (or lost) a themeable token:
-    // add it to plugins/official/harbor-night/themes/*.json, then run pnpm gen:theme-docs.
+    // add it to crates/ide-host/src/bin/openidea-plugin/theme-template/themes/*.json, then run pnpm gen:theme-docs.
     expect(sorted(Object.keys(theme.tokens))).toEqual(sorted(sets.ui));
     expect(sorted(Object.keys(scheme.tokens))).toEqual(sorted(sets.scheme));
   });
@@ -163,6 +163,42 @@ describe("IntelliJ theme import", () => {
     const ui = { "VersionControl.Log.Commit.currentBranchBackground": "#2a3140" };
     const { theme } = convertIntellijTheme(JSON.stringify({ name: "Log", dark: true, ui }));
     expect(theme.tokens["--bg-log-current-branch"]).toBe("#2a3140");
+  });
+
+  it("keeps an alert's explicit background separate from dialogs and popups", () => {
+    const ui = {
+      "AlertDialog.background": "#314159",
+      "Popup.background": "#223344",
+      "Dialog.background": "#182838",
+      "Panel.background": "#101820",
+    };
+    const { theme } = convertIntellijTheme(JSON.stringify({ name: "Alerts", dark: true, ui }));
+    expect(theme.tokens).toMatchObject({
+      "--bg-message-dialog": "#314159",
+      "--bg-popup": "#223344",
+      "--bg-dialog": "#182838",
+      "--bg-app": "#101820",
+    });
+  });
+
+  it("imports the native message button fill without changing the accent fallback", () => {
+    const ui = {
+      "Button.default.startBackground": "#123456",
+      "Button.default.endBackground": "#234567",
+      "Button.default.background": "#345678",
+      "Component.focusColor": "#456789",
+    };
+    const start = convertIntellijTheme(JSON.stringify({ name: "Start", dark: true, ui }));
+    expect(start.theme.tokens["--bg-message-dialog-primary"]).toBe("#123456");
+    const end = convertIntellijTheme(
+      JSON.stringify({
+        name: "End",
+        dark: true,
+        ui: { "Button.default.endBackground": "#234567", "Button.default.background": "#345678" },
+      }),
+    );
+    expect(end.theme.tokens["--bg-message-dialog-primary"]).toBe("#234567");
+    expect(end.theme.tokens["--accent"]).toBe("#345678");
   });
 
   it("maps the selection foreground colour (#2446)", () => {

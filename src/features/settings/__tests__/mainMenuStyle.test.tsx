@@ -13,7 +13,7 @@ afterEach(() => {
 });
 const option = BEHAVIOR_PAGES.find((p) => p.id === "appearance")!
   .sections!.find((s) => s.title === "UI Options")!
-  .options.find((o) => o.kind === "custom")!;
+  .options.find((o) => o.kind === "custom" && o.label === "Main menu")!;
 if (option.kind !== "custom") throw new Error("UI Options missing");
 const MainMenuStyleRow = option.component;
 

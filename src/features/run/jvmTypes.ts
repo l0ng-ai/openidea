@@ -90,6 +90,24 @@ const enhancedRedefinitionField: RunConfigTypeField = {
   hint: "When debugging on JetBrains Runtime, Reload Changed Classes can also add or remove methods and fields",
 };
 
+/**
+ * IDEA's "Shorten command line". Auto keeps the command line unless it is too long for the OS, then
+ * uses an @argfile (Java 9+) or a JAR manifest. With a JAR manifest on Java 8, `classpath*:` scans of
+ * a package root (Spring's resource patterns) don't see the jars it lists.
+ */
+const shortenCommandLineField: RunConfigTypeField = {
+  key: "shortenCommandLine",
+  label: "Shorten command line",
+  control: "select",
+  hint: "On Java 8 a JAR manifest hides its jars from classpath*: scans of a package root (Spring resource patterns)",
+  options: [
+    { value: "", label: "Auto (only when the command line is too long)" },
+    { value: "none", label: "None: java [options] className [args]" },
+    { value: "jarmanifest", label: "JAR manifest: java -cp classpath.jar className [args]" },
+    { value: "argfile", label: "@argfile (Java 9+): java @argfile className [args]" },
+  ],
+};
+
 /** IDEA's "Use classpath of module": the module whose classpath and build the run uses. */
 const moduleField: RunConfigTypeField = {
   key: "module",
@@ -133,6 +151,7 @@ function jvmApplicationType(spring: boolean): RunConfigTypeContribution {
       jreField,
       enhancedRedefinitionField,
       moduleField,
+      shortenCommandLineField,
       {
         key: "classpath",
         label: "Classpath",

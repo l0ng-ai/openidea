@@ -19,9 +19,9 @@ mod translate;
 mod tests;
 
 use super::Shim;
-use crate::BACKGROUND_TASKS_UPDATE;
 use crate::acp::AUTH_REQUIRED;
 use crate::provider::ProviderSpec;
+use crate::{BACKGROUND_TASKS_UPDATE, SESSION_STATE_UPDATE};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use models::{ALLOW_ALL, CONTEXT_TIER, EFFORT, MODE, MODEL, Mode, ModelEntry, Settings, UserDefaults};
 use parking_lot::Mutex;
@@ -359,6 +359,19 @@ async fn fetch_catalog(peer: &Peer) -> Result<Vec<ModelEntry>, ResponseError> {
 async fn fetch_user_defaults(peer: &Peer, args: &[String]) -> UserDefaults {
     let res: Option<Value> = peer.request("user.settings.get", json!({}), None).await.ok();
     UserDefaults::from_rpc_and_args(res.as_ref(), args)
+}
+
+/// The state a turn event reports when no client prompt owns it: an autonomous turn the
+/// agent started itself (a background task woke it), or its end.
+fn autonomous_state(event_type: &str, prompt_active: bool) -> Option<&'static str> {
+    if prompt_active {
+        return None;
+    }
+    match event_type {
+        "assistant.turn_start" => Some("running"),
+        "assistant.idle" | "session.idle" => Some("idle"),
+        _ => None,
+    }
 }
 
 struct CopilotShim {
@@ -1148,11 +1161,18 @@ impl CopilotShim {
                     _ => {}
                 }
             }
+            // The agent started or ended a turn on its own after ours: the client has no
+            // prompt to answer for it, so this is what keeps the session shown as running.
+            let autonomous = main_agent.then(|| autonomous_state(event_type, entry.prompt.is_some())).flatten();
             let fallback_limit =
                 catalog_snapshot.as_deref().and_then(|models| entry.settings.active_context_tokens(models));
             let translated = entry.translator.translate(session_id, event, fallback_limit);
+            let mut updates = translated.updates;
+            if let Some(state) = autonomous {
+                updates.push((session_id.to_owned(), json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": state })));
+            }
             let done = translated.terminal.and_then(|t| entry.prompt.take().map(|tx| (tx, t)));
-            (translated.updates, done)
+            (updates, done)
         };
         for (target_session, update) in updates {
             self.send_update(&target_session, update);

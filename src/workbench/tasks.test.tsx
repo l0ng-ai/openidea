@@ -273,6 +273,37 @@ describe("cancelling", () => {
     }
   });
 
+  it.each([false, true])("removes a cancelled language server Indexing task (concurrent index: %s)", (concurrent) => {
+    vi.useFakeTimers();
+    const uninstall = installTaskEvents();
+    try {
+      if (concurrent) {
+        emitLocalIdeEvent({ type: "indexState", indexing: true, files: 10, symbols: 20 });
+        emitLocalIdeEvent({
+          type: "task",
+          id: 79,
+          title: "Indexing",
+          message: "Scanning files…",
+          fraction: 0.5,
+          done: false,
+          cancellable: false,
+        });
+      }
+      const base = { type: "task" as const, id: 78, title: "Indexing", message: null, fraction: 1 };
+      emitLocalIdeEvent({ ...base, done: false, cancellable: true });
+      vi.advanceTimersByTime(600);
+      cancelTask(78);
+      expect(cancelTaskCommand).toHaveBeenCalledWith(78);
+      emitLocalIdeEvent({ ...base, done: false, cancellable: false });
+      emitLocalIdeEvent({ ...base, done: true, cancellable: false });
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(concurrent ? ["indexing"] : []);
+      if (concurrent)
+        expect(task("indexing")).toMatchObject({ message: "Scanning files…", fraction: 0.5, done: false });
+    } finally {
+      uninstall();
+    }
+  });
+
   it("backend tasks: cancellable ones cancel through cancel_task, the others say they can't", () => {
     vi.useFakeTimers();
     const uninstall = installTaskEvents();

@@ -6,18 +6,18 @@
  * are its only way to the plugin.
  *
  * The IDE theme reaches the frame as `data-theme="light|dark"` on its root and
- * the `--openidea-*` variables of {@link FRAME_THEME_TOKENS}, kept current
+ * the `--openidea-*` variables of {@link frameTheme}, kept current
  * without reloading the frame; `openidea.theme` / `openidea.onThemeChange` give
  * the same to scripts (canvas drawing, say).
  */
-import { resolveTokenColor, toRgb } from "@/platform/cssColor";
+import { SANDBOX_FRAME_TAG, sandboxFrameTheme, type SandboxFrameTheme } from "@/platform/sandboxFrame";
 import BRIDGE_SOURCE from "./frame-bridge.js?raw";
 
 export const FRAME_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:";
 
 /** Marks frame ↔ workbench messages. */
-export const FRAME_TAG = "openidea-view";
+export const FRAME_TAG = SANDBOX_FRAME_TAG;
 
 /**
  * The page of the `openidea-plugin` scheme that a rendered document is written into
@@ -26,65 +26,9 @@ export const FRAME_TAG = "openidea-view";
  */
 export const FRAME_HOST_PATH = ".frame";
 
-/**
- * The theme variables a frame gets: public name → IDE token. Part of the
- * plugin API: names are only ever added, so the IDE's own tokens can change.
- */
-export const FRAME_THEME_TOKENS = {
-  "--openidea-bg": "--bg-island",
-  "--openidea-bg-elevated": "--bg-elev",
-  "--openidea-bg-hover": "--bg-hover",
-  "--openidea-bg-selected": "--bg-tree-selected",
-  "--openidea-bg-input": "--bg-input",
-  "--openidea-fg": "--fg",
-  "--openidea-fg-strong": "--fg-strong",
-  "--openidea-fg-muted": "--fg-muted",
-  "--openidea-border": "--border",
-  "--openidea-accent": "--accent",
-  "--openidea-fg-on-accent": "--fg-on-accent",
-  "--openidea-link": "--link",
-  "--openidea-focus-ring": "--focus-ring",
-  "--openidea-danger": "--danger",
-  "--openidea-warning": "--warning",
-  "--openidea-success": "--success",
-  "--openidea-info": "--info",
-  "--openidea-change-added": "--gutter-added",
-  "--openidea-change-modified": "--gutter-modified",
-  "--openidea-change-deleted": "--gutter-deleted",
-} as const;
-
-/** Non-colour variables: public name → IDE token. */
-const FRAME_FONT_TOKENS = {
-  "--openidea-font-ui": "--font-ui",
-  "--openidea-font-mono": "--font-mono",
-  "--openidea-font-size": "--fs-ui",
-} as const;
-
-export interface FrameTheme {
-  dark: boolean;
-  /** `--openidea-*` → a concrete value (colours resolved, no `var()`: the frame has no IDE stylesheet). */
-  vars: Record<string, string>;
-}
-
-/** Font stacks and sizes only; anything that could leave its declaration is dropped. */
-const safeValue = (v: string) => v.length <= 400 && !/[<>{};\\]/.test(v);
-
+export type FrameTheme = SandboxFrameTheme;
 /** The IDE theme as a frame sees it, read from the root element's tokens. */
-export function frameTheme(root: HTMLElement = document.documentElement): FrameTheme {
-  const vars: Record<string, string> = {};
-  for (const [name, token] of Object.entries(FRAME_THEME_TOKENS)) {
-    const c = resolveTokenColor(token, root);
-    if (c) vars[name] = toRgb(c);
-  }
-  if (typeof getComputedStyle !== "undefined") {
-    const css = getComputedStyle(root);
-    for (const [name, token] of Object.entries(FRAME_FONT_TOKENS)) {
-      const v = css.getPropertyValue(token).trim();
-      if (v && safeValue(v)) vars[name] = v;
-    }
-  }
-  return { dark: root.dataset.theme !== "light", vars };
-}
+export const frameTheme = sandboxFrameTheme;
 
 /** Top-right space reserved for `ToolWindowCornerActions` when a web view uses `header = "none"`. */
 export const HEADERLESS_CORNER_INSET = { width: 64, height: 34 } as const;

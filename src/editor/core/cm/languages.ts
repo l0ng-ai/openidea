@@ -213,9 +213,24 @@ const OWN_MODES = [
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./typst")).typstParser)),
   }),
   LanguageDescription.of({
+    name: "HLSL",
+    extensions: ["hlsl", "hlsli", "cginc", "compute"],
+    load: () => import("./shaderlab").then((m) => new LanguageSupport(m.hlslLanguage)),
+  }),
+  LanguageDescription.of({
+    name: "ShaderLab",
+    extensions: ["shader"],
+    load: () => import("./shaderlab").then((m) => new LanguageSupport(m.shaderLabLanguage)),
+  }),
+  LanguageDescription.of({
     name: "Gherkin",
     extensions: ["feature"],
     load: () => import("./gherkin").then((m) => m.gherkinSupport()),
+  }),
+  LanguageDescription.of({
+    name: "Protobuf Text Format",
+    extensions: ["txtpb", "textproto", "pbtxt", "textpb"],
+    load: () => import("./textproto").then((m) => m.textprotoSupport()),
   }),
   LanguageDescription.of({
     name: "Log",

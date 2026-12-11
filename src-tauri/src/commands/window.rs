@@ -31,7 +31,9 @@ pub async fn window_open_project(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor)?;
-    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+    if (tab_anchor.is_some() || crate::window_groups::open_in_tab_enabled(&app))
+        && !matches!(outcome, OpenOutcome::Current)
+    {
         crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)
@@ -81,7 +83,9 @@ pub async fn window_open_remote(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_remote_window(&app, &target, &path, new_window, tab_anchor)?;
-    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+    if (tab_anchor.is_some() || crate::window_groups::open_in_tab_enabled(&app))
+        && !matches!(outcome, OpenOutcome::Current)
+    {
         crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)
@@ -325,7 +329,9 @@ pub fn window_take_settings_init(
         launch,
         remote,
         project,
-        global_settings: state.host.with_proxy_password(state.global_settings.effective()),
+        global_settings: state
+            .host
+            .with_settings_sync_password(state.host.with_proxy_password(state.global_settings.effective())),
         updates: updates_configured(&app),
     }
 }
@@ -541,6 +547,7 @@ pub fn menu_set_remote_recent(
     projects: Vec<menu::RemoteRecent>,
 ) {
     if menu::store_remote_recent(&menu_state, projects) {
+        state.mobile.recent_projects_changed();
         menu::install(&app, &menu_state, &state.recent.list());
     }
 }

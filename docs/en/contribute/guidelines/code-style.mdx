@@ -13,7 +13,7 @@ Formatting and lint rules are enforced by tools, locally by the pre-commit hook 
 | clippy     | `cargo clippy --workspace --all-targets -- -D warnings` | warnings are errors                                                             |
 | cargo-deny | `cargo deny check`                                      | `deny.toml`: advisories, licences, bans, sources                                |
 
-While iterating, run clippy for the crate you changed only (`cargo clippy -p <crate> --all-targets -- -D warnings`), once, before committing. The plugin SDK and official plugins are separate workspaces; CI also lints them for `wasm32-wasip2`.
+While iterating, run clippy for the crate you changed only (`cargo clippy -p <crate> --all-targets -- -D warnings`), once, before committing. The plugin SDK and the test fixtures are separate workspaces; CI also lints them for `wasm32-wasip2`.
 
 Conventions:
 
@@ -60,12 +60,12 @@ Keep comments sparse and purposeful, and match the surrounding style:
 
 Never edit these by hand; regenerate them:
 
-| File                                               | Command                                                            |
-| -------------------------------------------------- | ------------------------------------------------------------------ |
-| `src/bindings.ts`                                  | `pnpm gen:bindings`                                                |
-| `src/editor/core/cm/{angular,jsp,astro}/parser.ts` | `pnpm gen:angular-grammar`, `gen:jsp-grammar`, `gen:astro-grammar` |
-| Token reference in `plugins/themes.md`             | `pnpm gen:theme-docs`                                              |
-| `plugins/official/*/dist/plugin.wasm`              | `plugins/build.sh`                                                 |
+| File                                                  | Command                                                            |
+| ----------------------------------------------------- | ------------------------------------------------------------------ |
+| `src/bindings.ts`                                     | `pnpm gen:bindings`                                                |
+| `src/editor/core/cm/{angular,jsp,astro}/parser.ts`    | `pnpm gen:angular-grammar`, `gen:jsp-grammar`, `gen:astro-grammar` |
+| Token reference in `plugins/themes.md`                | `pnpm gen:theme-docs`                                              |
+| `crates/ide-plugin/tests/fixtures/*/dist/plugin.wasm` | `plugins/build.sh`                                                 |
 
 ## Commit and PR titles
 

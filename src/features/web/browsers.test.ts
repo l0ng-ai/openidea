@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as ipc from "@/platform/ipc";
 import type { ProjectInfo, Settings } from "@/platform/ipc";
+import { setMachineRoute } from "@/platform/tauriCore";
 import { useProject } from "@/platform/project";
 import { menuGroupItems, textEditorWrapperFor, useTextEditorWrappers } from "@/workbench/contributions";
-import { isHtmlPath, isWebPagePath, isWebPath, isWebResource } from "./browsers";
+import { isHtmlPath, isWebPagePath, isWebPath, isWebResource, loadBrowsers } from "./browsers";
 import { activate } from "./index";
 
 const types = (patterns: string[], removedPatterns: string[] = []) => ({ patterns, removedPatterns, hashbangs: [] });
@@ -12,6 +14,20 @@ const toFoo = { fileTypes: { html: types(["*.foo"]) } };
 const movedAway = { fileTypes: { html: types([], ["*.html"]), plaintext: types(["*.html"]) } };
 
 afterEach(() => useProject.setState({ project: null, settings: null }));
+
+it("does not request the installed desktop browsers from a paired phone", async () => {
+  const tauri = vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+  const browsers = vi.spyOn(ipc.commands, "webBrowsers").mockResolvedValue({ status: "ok", data: [] });
+  setMachineRoute(() => null);
+  try {
+    await loadBrowsers();
+    expect(browsers).not.toHaveBeenCalled();
+  } finally {
+    setMachineRoute(null);
+    browsers.mockRestore();
+    tauri.mockRestore();
+  }
+});
 
 describe("HTML files follow File Types", () => {
   it.each<[string, object, string, boolean]>([

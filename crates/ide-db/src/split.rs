@@ -271,6 +271,14 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                         }
                     }
                 }
+                // Oracle's alternative quoting, `q'[it's]'` or `nq'{…}'`: no `'` or `;` inside ends it.
+                'n' | 'N' | 'q' | 'Q' if plsql => {
+                    has_code = true;
+                    if let Some(end) = alternative_quote_end(&chars, i) {
+                        i = end;
+                        continue;
+                    }
+                }
                 '\'' => {
                     state = State::Single;
                     has_code = true;
@@ -812,6 +820,29 @@ fn word_at(chars: &[(usize, char)], i: usize, word: &str) -> bool {
         && chars.get(i + word.len()).is_none_or(|&(_, c)| !c.is_alphanumeric() && c != '_' && c != '$')
 }
 
+/// The index just past the Oracle `q'…'` or `nq'…'` literal at `i` (the end when unclosed). Its
+/// delimiter closes with `]`, `}`, `)` or `>` after `[`, `{`, `(` or `<`, else with itself.
+fn alternative_quote_end(chars: &[(usize, char)], i: usize) -> Option<usize> {
+    let at = |n: usize| chars.get(n).map(|&(_, c)| c);
+    if chars[..i].last().is_some_and(|&(_, c)| c.is_alphanumeric() || matches!(c, '_' | '$' | '#')) {
+        return None;
+    }
+    let q = if matches!(at(i), Some('n' | 'N')) { i + 1 } else { i };
+    if !matches!(at(q), Some('q' | 'Q')) || at(q + 1) != Some('\'') {
+        return None;
+    }
+    let close = match at(q + 2)? {
+        '[' => ']',
+        '{' => '}',
+        '(' => ')',
+        '<' => '>',
+        c if c.is_whitespace() => return None,
+        c => c,
+    };
+    let body = q + 3;
+    Some((body..chars.len()).find(|&j| chars[j].1 == close && at(j + 1) == Some('\'')).map_or(chars.len(), |j| j + 2))
+}
+
 /// Whether `AS` or `THEN` at `i` is followed by a Snowflake Scripting block.
 fn scripting_body(chars: &[(usize, char)], i: usize) -> bool {
     let Some(word) = ["AS", "THEN"].into_iter().find(|w| word_at(chars, i, w)) else { return false };
@@ -1187,6 +1218,58 @@ mod tests {
             ),
             vec!["create view v as select 1 x from dual", "create type t as object (a number)", "select 4"]
         );
+    }
+
+    #[test]
+    fn oracle_alternative_quoting_keeps_quotes_and_semicolons_inside() {
+        assert_eq!(
+            texts(
+                "INSERT INTO t VALUES (q'[it's]');\nINSERT INTO t VALUES ('x');\nSELECT 1 FROM dual;",
+                DbDriver::Oracle
+            ),
+            vec!["INSERT INTO t VALUES (q'[it's]')", "INSERT INTO t VALUES ('x')", "SELECT 1 FROM dual"]
+        );
+        // `[`, `{`, `(` and `<` close with their pair, any other delimiter with itself.
+        for literal in [
+            "q'[a';b]'",
+            "q'{a';b}'",
+            "q'(a';b)'",
+            "q'<a';b>'",
+            "q'!a';b!'",
+            "Q'#a';b#'",
+            "nq'[a';b]'",
+            "NQ'|a';b|'",
+            "q'[a]b';c]'",
+            "q'!!'",
+        ] {
+            assert_eq!(
+                texts(&format!("SELECT {literal} FROM dual; SELECT 2 FROM dual"), DbDriver::Oracle),
+                vec![format!("SELECT {literal} FROM dual"), "SELECT 2 FROM dual".into()],
+                "{literal}"
+            );
+        }
+        let block = "begin\n  x := q'{it's; done}';\nend;";
+        assert_eq!(texts(&format!("{block}\nselect 1 from dual"), DbDriver::Oracle), vec![block, "select 1 from dual"]);
+        // A `q` that ends a longer word, or stands alone, quotes nothing.
+        assert_eq!(
+            texts("select xq'[a;' from t; select q, 'b;' q from t; select 3", DbDriver::Oracle),
+            vec!["select xq'[a;' from t", "select q, 'b;' q from t", "select 3"]
+        );
+        // Unclosed, it swallows the rest like any other quote.
+        assert_eq!(texts("select q'[a; select 2", DbDriver::Oracle), vec!["select q'[a; select 2"]);
+        // Execute at caret and Execute selection read it alike.
+        let sql = "SELECT q'[a;b]' FROM dual; SELECT 2 FROM dual";
+        assert_eq!(
+            statement_at(sql, 12, DbDriver::Oracle).map(|s| s.text).as_deref(),
+            Some("SELECT q'[a;b]' FROM dual")
+        );
+        let s = statements_in(sql, 0, sql.len() as u32, DbDriver::Oracle);
+        assert_eq!(
+            s.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            vec!["SELECT q'[a;b]' FROM dual", "SELECT 2 FROM dual"]
+        );
+        // Other dialects have no alternative quoting.
+        assert_eq!(texts("select q'[a';b]'; select 2", DbDriver::Sqlite), vec!["select q'[a'", "b]'; select 2"]);
     }
 
     #[test]

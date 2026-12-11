@@ -1,4 +1,6 @@
 use super::blocking;
+mod nearest;
+
 use crate::Host;
 use crate::plugins::{ProviderKind, editor_providers_for as editor_providers};
 use ide_command::command;
@@ -63,6 +65,21 @@ async fn prepare_actions(
 
 #[command(trust = trusted)]
 pub async fn lsp_completion(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    trigger: Option<String>,
+) -> IdeResult<CompletionList> {
+    let mut list = completion_answer(host, window, request, doc, pos, trigger).await?;
+    // The relevance order ranks the list client-side; it needs where each candidate is declared,
+    // which only the index knows. One lookup for the whole list, not one per candidate.
+    nearest::annotate(host, window, doc, pos.line, &mut list.items);
+    Ok(list)
+}
+
+async fn completion_answer(
     host: &Host,
     window: &str,
     request: RequestId,
@@ -357,6 +374,7 @@ fn plugin_completion(plugin: String, item: ide_plugin::CompletionItem, data: Opt
         command: None,
         data: data.and_then(|d| serde_json::to_value(PluginCompletionRef { plugin, data: d }).ok()),
         server: PLUGIN_SERVER,
+        distance: None,
     }
 }
 
@@ -1253,7 +1271,7 @@ pub async fn lsp_references(
             let snapshot = symbol.clone();
             let cancellation = cancel.clone();
             blocking(move || validate_indexed_symbol(&project, &snapshot, Some(&cancellation))).await?;
-            let _ = on_partial.send(merge_indexed_references(References::default(), symbol));
+            let _ = on_partial.send(merge_indexed_references(References::default(), symbol, include_declaration));
         }
         let result = lsp
             .references_streaming(
@@ -1264,8 +1282,10 @@ pub async fn lsp_references(
                 libraries,
                 cancel.clone(),
                 Some(&|refs| {
-                    let refs =
-                        symbol.as_ref().map_or_else(|| refs.clone(), |s| merge_indexed_references(refs.clone(), s));
+                    let refs = symbol.as_ref().map_or_else(
+                        || refs.clone(),
+                        |s| merge_indexed_references(refs.clone(), s, include_declaration),
+                    );
                     let _ = on_partial.send(refs);
                 }),
             )
@@ -1282,7 +1302,7 @@ pub async fn lsp_references(
                 };
                 blocking(move || {
                     validate_indexed_symbol(&project, &symbol, Some(&cancel))?;
-                    Ok(merge_indexed_references(server, &symbol))
+                    Ok(merge_indexed_references(server, &symbol, include_declaration))
                 })
                 .await
             }
@@ -1367,12 +1387,18 @@ fn validate_indexed_symbol(
     Ok(())
 }
 
-fn merge_indexed_references(mut server: References, symbol: &crate::plugins::navigation::IndexedSymbol) -> References {
+/// `include_declaration` off: the ranges a plugin indexed as definitions are left out, as the
+/// language server leaves out its own declaration.
+fn merge_indexed_references(
+    mut server: References,
+    symbol: &crate::plugins::navigation::IndexedSymbol,
+    include_declaration: bool,
+) -> References {
     let key =
         |location: &Location| (dunce::simplified(&location.path).to_path_buf(), location.range, location.uri.clone());
     let mut seen: std::collections::HashSet<_> = server.locations.iter().map(key).collect();
     for file in &symbol.files {
-        for range in &file.ranges {
+        for range in file.ranges.iter().filter(|r| include_declaration || !file.definitions.contains(r)) {
             let location = Location::file(file.path.clone(), *range);
             if seen.insert(key(&location)) {
                 server.locations.push(location);
@@ -3221,6 +3247,7 @@ mod tests {
                 version: None,
                 hash: blake3::hash(b"old old"),
                 ranges: vec![range, other],
+                definitions: vec![range],
             }],
         };
         let server_shared = dunce::simplified(&shared).to_path_buf();
@@ -3237,8 +3264,15 @@ mod tests {
                 ..Default::default()
             },
             &symbol,
+            true,
         );
         assert_eq!(merged.locations, vec![location, native_location, Location::file(shared.clone(), other)]);
+        // Without the declaration (Find Usages), a range the plugin indexed as a definition is
+        // left out, as the server leaves out its own (#9487).
+        let usages = merge_indexed_references(References::default(), &symbol, false);
+        assert_eq!(usages.locations, vec![Location::file(shared.clone(), other)]);
+        let with_declaration = merge_indexed_references(References::default(), &symbol, true);
+        assert_eq!(with_declaration.locations.len(), 2);
         assert_eq!(merged.incomplete, Some(ReferencesIncomplete::Indexing));
         assert!(merged.libraries_skipped);
         let edit = |path, range| FileEdit::Edit {
@@ -3326,6 +3360,7 @@ mod tests {
                 version: None,
                 hash: blake3::hash(b"old old"),
                 ranges: vec![range],
+                definitions: vec![],
             }],
         };
         let docs = ide_workspace::Documents::new(

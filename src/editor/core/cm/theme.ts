@@ -6,6 +6,7 @@
  * ones are read through `--editor-*` locals with fallbacks to the base tokens.
  */
 import { EditorView } from "@codemirror/view";
+import type { Extension } from "@codemirror/state";
 import { BRACKET_COLORS } from "./rainbowBrackets";
 import { LINE_INSET, LINE_INSET_VAR } from "./lineInset";
 import { GUIDE_COLORS } from "./indentGuides";
@@ -19,6 +20,25 @@ const RAINBOW_FILL_STRENGTH = "15%";
 
 /** How much of its colour the filled caret / matched-brace step takes: still a highlight. */
 const RAINBOW_FILL_HIGHLIGHT_STRENGTH = "35%";
+
+/**
+ * The editor's own I-beam, for Windows: WebView2's GPU compositing drops the inverted (Aero)
+ * system pointer once the editor scrolls, leaving a bar that shows on dark text only. This one
+ * is drawn rather than inverted — a white bar inside a dark outline — so it reads on either
+ * background and does not depend on the compositor (#8458).
+ */
+const I_BEAM =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='32' viewBox='0 0 24 32'%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23000' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E\") 12 16, text";
+
+/** The CSS `cursor` the editor uses on Windows ([`I_BEAM`] with `text` as its fallback). */
+export const WINDOWS_TEXT_CURSOR = I_BEAM;
+
+const windowsTextCursor = EditorView.theme({ ".cm-content": { cursor: I_BEAM } });
+
+/** On Windows the editor draws its I-beam ([`I_BEAM`]); elsewhere the system pointer is kept. */
+export function textCursorFor(os: string): Extension {
+  return os === "windows" ? windowsTextCursor : [];
+}
 
 /** The `--editor-*` locals of `findStyles`, for the `&` rule. */
 export const findLocals = {
@@ -84,6 +104,27 @@ export const caretStyles = {
   },
   "@media (prefers-reduced-motion: reduce)": {
     ".cm-cursorLayer.cm-openidea-caretGlide > .cm-cursor": { transition: "none" },
+  },
+};
+
+export const EDITOR_BRACE = "var(--bg-matched-brace, color-mix(in srgb, var(--accent) 22%, transparent))";
+
+/** Matching-bracket marks (cm/setup.ts `braceMatching`), also for the VCS viewers. */
+export const bracketStyles = {
+  // IDEA's MATCHED_BRACE_ATTRIBUTES (bold in dark schemes only) and MATCHED_TAG_NAME (never bold).
+  ".cm-matchingBracket, &.cm-focused .cm-matchingBracket": {
+    ...inlineBackground("var(--editor-brace)"),
+    color: "inherit",
+    fontWeight: "var(--matched-brace-weight, var(--fw-code-bold, 700))",
+    borderRadius: "1px",
+  },
+  ".cm-matchingTag, &.cm-focused .cm-matchingTag": {
+    ...inlineBackground("var(--bg-matched-tag, var(--editor-brace))"),
+    fontWeight: "inherit",
+  },
+  ".cm-nonmatchingBracket, &.cm-focused .cm-nonmatchingBracket": {
+    color: "var(--danger)",
+    ...inlineBackground("color-mix(in srgb, var(--danger) 14%, transparent)"),
   },
 };
 
@@ -192,7 +233,7 @@ export const openideaTheme = EditorView.theme({
     "--openidea-guide-fill-active": `linear-gradient(color-mix(in srgb, var(--editor-indent-guide-active) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent), color-mix(in srgb, var(--editor-indent-guide-active) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent))`,
     "--openidea-guide-fill-brace": `linear-gradient(color-mix(in srgb, var(--editor-indent-guide-brace) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent), color-mix(in srgb, var(--editor-indent-guide-brace) ${RAINBOW_FILL_HIGHLIGHT_STRENGTH}, transparent))`,
     ...findLocals,
-    "--editor-brace": "var(--bg-matched-brace, color-mix(in srgb, var(--accent) 22%, transparent))",
+    "--editor-brace": EDITOR_BRACE,
     "--editor-fold-chip": "var(--bg-fold-placeholder, color-mix(in srgb, var(--fg-muted) 14%, transparent))",
   },
   "&.cm-focused": { outline: "none" },
@@ -256,21 +297,7 @@ export const openideaTheme = EditorView.theme({
   ),
   // IDEA paints these with IDENTIFIER_UNDER_CARET_ATTRIBUTES, except the selection itself.
   ".cm-selectionMatch:not(.cm-selectionMatch-main)": { WebkitTextFillColor: "var(--fg-identifier-under-caret)" },
-  // IDEA's MATCHED_BRACE_ATTRIBUTES (bold in dark schemes only) and MATCHED_TAG_NAME (never bold).
-  ".cm-matchingBracket, &.cm-focused .cm-matchingBracket": {
-    ...inlineBackground("var(--editor-brace)"),
-    color: "inherit",
-    fontWeight: "var(--matched-brace-weight, var(--fw-code-bold, 700))",
-    borderRadius: "1px",
-  },
-  ".cm-matchingTag, &.cm-focused .cm-matchingTag": {
-    ...inlineBackground("var(--bg-matched-tag, var(--editor-brace))"),
-    fontWeight: "inherit",
-  },
-  ".cm-nonmatchingBracket, &.cm-focused .cm-nonmatchingBracket": {
-    color: "var(--danger)",
-    ...inlineBackground("color-mix(in srgb, var(--danger) 14%, transparent)"),
-  },
+  ...bracketStyles,
   ".cm-specialChar": { color: "var(--danger)" },
 
   // Gutter: numbers | VCS bar | fold chevrons | hairline

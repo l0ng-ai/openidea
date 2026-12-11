@@ -175,10 +175,31 @@ export const OVERLAY_QUERY = "openidea=overlay";
 export const DIALOG_QUERY = "openidea=dialog";
 /** The query that gives a custom run-config form's page `openidea.runConfig` (frame-bridge.js). */
 export const RUN_CONFIG_QUERY = "openidea=run-config";
+/** The query that gives a keyed web tab's page `openidea.tab` (frame-bridge.js). */
+export const WEB_TAB_QUERY = "openidea=web-tab";
 
 /** A plugin dialog's frame: its page can close the dialog (`openidea.dialog.close()`). */
 export interface FrameDialog {
   close(): void;
+}
+
+/** Snapshot exposed via `openidea.tab.get()` and `openidea.tab.onChange(fn)` (API 1.23). */
+export interface WebTabSnapshot {
+  tabId: string;
+  key: string;
+  title: string;
+  params: string | null;
+  visible: boolean;
+}
+
+/** A keyed plugin web editor tab's frame (`[[contributes.webTabs]]`, API 1.23). */
+export interface FrameWebTab {
+  key: string;
+  get(): WebTabSnapshot;
+  close(): void;
+  subscribe(listener: (state: WebTabSnapshot) => void): () => void;
+  onMessage(listener: (text: string) => void): () => void;
+  sendMessage(text: string): void;
 }
 
 /** A custom run configuration form's frame (`openidea.runConfig`). */
@@ -304,6 +325,8 @@ export interface WebViewProps {
   pluginDialog?: FrameDialog | null;
   /** A custom run-configuration form (`[[contributes.runConfigTypes]]`). */
   runConfig?: FrameRunConfig | null;
+  /** A keyed plugin web editor tab (`[[contributes.webTabs]]`, API 1.23). */
+  webTab?: FrameWebTab | null;
   /**
    * Text the page posted. Returning true means it was handled here and does not
    * reach the plugin's code (the Clone dialog's sources use it for `clone-url`).
@@ -323,6 +346,7 @@ export function WebView({
   overlay = null,
   pluginDialog = null,
   runConfig = null,
+  webTab = null,
   onText,
 }: WebViewProps) {
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
@@ -371,6 +395,7 @@ export function WebView({
   useEffect(() => document?.subscribe((state) => post({ document: state })), [document, post]);
   useEffect(() => editor?.subscribe((event) => post(event)), [editor, post]);
   useEffect(() => runConfig?.subscribe((state) => post({ runConfig: state })), [runConfig, post]);
+  useEffect(() => webTab?.subscribe((state) => post({ webTab: state })), [webTab, post]);
 
   useEffect(() => {
     let dialog = false;
@@ -573,6 +598,15 @@ export function WebView({
           runConfig.setHeight(finite(args.height, "height"));
           return [null];
         }
+        case "tab.get": {
+          if (!webTab) throw new Error("this view is not a web tab");
+          return [webTab.get()];
+        }
+        case "tab.close": {
+          if (!webTab) throw new Error("this view is not a web tab");
+          webTab.close();
+          return [null];
+        }
         case "saveFile":
         case "openFile": {
           // One dialog at a time per frame.
@@ -634,7 +668,9 @@ export function WebView({
         if (handleContentTabMessage(m.text)) return;
         if (handleDiffMessage(m.text)) return;
         if (ptys.handle(m.text)) return;
-        if (hasCode) {
+        if (webTab) {
+          webTab.sendMessage(m.text);
+        } else if (hasCode) {
           pluginsBackend()
             .viewEvent(pluginId, view, { kind: "message", text: m.text }, doc, eventEditor)
             .catch((err: unknown) => console.warn(`plugin ${pluginId}: ${errorText(err)}`));
@@ -642,7 +678,11 @@ export function WebView({
       }
     };
     window.addEventListener("message", onMessage);
-    const off = currentFrame ? onViewMessage(pluginId, view, deliverText, { frame: true }) : () => {};
+    const off = currentFrame
+      ? webTab
+        ? webTab.onMessage(deliverText)
+        : onViewMessage(pluginId, view, deliverText, { frame: true })
+      : () => {};
     return () => {
       window.removeEventListener("message", onMessage);
       off();
@@ -653,7 +693,21 @@ export function WebView({
       window.removeEventListener("pagehide", onUnload);
       currentFrame?.removeEventListener("load", onLoad);
     };
-  }, [pluginId, view, document, doc, eventEditor, editor, overlay, pluginDialog, runConfig, hasCode, post, page]);
+  }, [
+    pluginId,
+    view,
+    document,
+    doc,
+    eventEditor,
+    editor,
+    overlay,
+    pluginDialog,
+    runConfig,
+    webTab,
+    hasCode,
+    post,
+    page,
+  ]);
 
   // A dialog's page is all its content: the frame takes the focus the dialog gave its buttons while
   // the page loaded, so typing reaches the page (and the field it focuses) without a click.
@@ -687,7 +741,9 @@ export function WebView({
         ? DIALOG_QUERY
         : runConfig
           ? RUN_CONFIG_QUERY
-          : null;
+          : webTab
+            ? WEB_TAB_QUERY
+            : null;
   // No `allow-same-origin`: an opaque origin without access to the IDE. `onLoad` sends the theme.
   const iframe = (
     <iframe

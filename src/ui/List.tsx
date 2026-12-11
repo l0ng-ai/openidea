@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type CSSProperties,
 } from "react";
 import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -31,6 +32,8 @@ export interface ListProps<T> {
   items: readonly T[];
   getKey: (item: T, index: number) => string;
   renderItem: (item: T, state: ListRowState) => ReactNode;
+  /** File Colors: the colour a row is tinted with (hover and selection show over it). */
+  rowTint?: (item: T) => string | undefined;
   isSection?: (item: T) => boolean;
   renderSection?: (item: T) => ReactNode;
   activeIndex?: number;
@@ -124,6 +127,7 @@ export function List<T>({
   items,
   getKey,
   renderItem,
+  rowTint,
   isSection,
   renderSection,
   activeIndex,
@@ -168,15 +172,34 @@ export function List<T>({
   useEffect(() => virtualizer.measure(), [virtualizer, rowHeight, sectionHeight]);
 
   const viewportHeight = virtualizer.scrollRect?.height;
+  // Another active row is scrolled into view. The same one is kept in view while rows stream
+  // in or the list resizes, unless the user scrolled away from it (#9124).
+  const revealed = useRef<unknown>(undefined);
+  const followsActive = useRef(true);
+  const activeKey = active >= 0 && active < items.length ? getKey(items[active]!, active) : undefined;
+  const activeInView = () => {
+    const viewport = scrollRef.current;
+    const row = virtualizer.getVirtualItems().find((item) => item.index === active);
+    return (
+      !!viewport && !!row && row.end > viewport.scrollTop && row.start < viewport.scrollTop + viewport.clientHeight
+    );
+  };
   useEffect(() => {
     if (active < 0 || active >= items.length) return;
     const viewport = scrollRef.current;
+    const same = revealed.current !== undefined && revealed.current === activeKey;
+    if (same && !followsActive.current) return;
+    // Only a laid out viewport can show the row; until then the next layout tries again.
+    if (viewport && viewport.clientHeight > 0) {
+      revealed.current = activeKey;
+      followsActive.current = true;
+    }
     const row = virtualizer.getVirtualItems().find((item) => item.index === active);
     // The browser can scroll before the virtualizer receives the new offset.
     if (viewport && row && row.start >= viewport.scrollTop && row.end <= viewport.scrollTop + viewport.clientHeight)
       return;
     virtualizer.scrollToIndex(active, { align: "auto" });
-  }, [active, items.length, viewportHeight, virtualizer]);
+  }, [active, activeKey, items.length, viewportHeight, virtualizer]);
 
   // Options are virtualised: expose position / count of selectable rows (or the table row index)
   // to assistive tech.
@@ -224,6 +247,9 @@ export function List<T>({
       data-autofocus={autoFocus ? "" : undefined}
       className={clsx(styles.list, showEmpty && styles.emptyWrap, className)}
       onKeyDown={focusable ? onKeyDown : undefined}
+      onScroll={() => {
+        if (active >= 0) followsActive.current = activeInView();
+      }}
     >
       {showEmpty ? (
         empty
@@ -242,6 +268,7 @@ export function List<T>({
             }
             const isActive = v.index === active;
             const selected = isActive || (isSelected?.(item, v.index) ?? false);
+            const tint = rowTint?.(item);
             return (
               <div
                 key={v.key}
@@ -252,8 +279,8 @@ export function List<T>({
                 aria-posinset={tableBody ? undefined : optionIndex.idx[v.index]}
                 aria-setsize={tableBody ? undefined : optionIndex.count}
                 aria-rowindex={tableBody ? tableBody.headerRows + optionIndex.idx[v.index]! : undefined}
-                className={clsx(styles.row, selected && styles.active)}
-                style={style}
+                className={clsx(styles.row, tint && styles.tinted, selected && styles.active)}
+                style={tint ? ({ ...style, "--row-tint": tint } as CSSProperties) : style}
                 onPointerMove={hoverSelects && !isActive ? () => setActive(v.index) : undefined}
                 onMouseDown={(e) => {
                   if (e.button !== 0) return;

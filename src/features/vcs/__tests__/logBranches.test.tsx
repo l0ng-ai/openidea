@@ -1,6 +1,6 @@
 import type { Branch, BranchInfo, LogQuery } from "@/bindings";
 import { isMacHost } from "@/platform/keymap";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsLog = vi.hoisted(() =>
@@ -779,6 +779,14 @@ describe("Git Log branches pane with several repositories", () => {
     expect(await screen.findAllByText("a")).not.toHaveLength(0);
     expect(screen.getAllByText("dev")).toHaveLength(2);
     expect(localStorage.getItem("openidea.vcs.branchesPane.groupByRepository")).toBe("true");
+    // Each repository's row shows its colour, as in the branches popup.
+    const colour = (name: string) =>
+      screen
+        .getAllByRole("treeitem")
+        .find((row) => row.textContent?.startsWith(name) && row.getAttribute("aria-level") === "2")
+        ?.querySelector<HTMLElement>("[data-repo-color]")?.style.background;
+    expect(colour("a")).toBe("var(--project-color-1)");
+    expect(colour("b")).toBe("var(--project-color-2)");
   });
 
   it("sums merged branch counts and reveals exact counts in the tooltip and grouped rows", async () => {
@@ -875,6 +883,129 @@ describe("Git Log branches pane with several repositories", () => {
       ["/p/a", ["/p/a/src"]],
       ["/p/b", ["/p/b/test"]],
     ]);
+  });
+
+  it("keeps the Paths menu open while repositories are toggled, as IntelliJ keeps popups for toggles", async () => {
+    render(<FilterBar />);
+    fireEvent.click(screen.getByRole("button", { name: /^Paths/ }));
+    const menu = await screen.findByRole("menu");
+    const row = (name: string) => within(menu).getByRole("menuitemcheckbox", { name });
+    expect([row("a"), row("b")].map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+
+    fireEvent.click(row("a"));
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/b"]);
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect([row("a"), row("b")].map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+
+    fireEvent.click(row("a"));
+    expect(useGitLog.getState().filters.repositories).toEqual([]);
+    expect([row("a"), row("b")].map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+
+    fireEvent.click(row("b"), cmd());
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/b"]);
+    expect([row("a"), row("b")].map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+
+    // The keyboard keeps its place: Enter on a row toggles it and leaves focus on it.
+    fireEvent.keyDown(menu, { key: "Home" });
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(row("a"));
+    fireEvent.keyDown(menu, { key: "Enter" });
+    expect(useGitLog.getState().filters.repositories).toEqual([]);
+    expect(document.activeElement).toBe(row("a"));
+    fireEvent.keyDown(menu, { key: " " });
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/b"]);
+    expect(document.activeElement).toBe(row("a"));
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("clears every repository row with Select None, and filters by the next one ticked", async () => {
+    render(<FilterBar />);
+    fireEvent.click(screen.getByRole("button", { name: /^Paths/ }));
+    const menu = await screen.findByRole("menu");
+    const row = (name: string) => within(menu).getByRole("menuitemcheckbox", { name });
+    const checks = () => [row("a"), row("b")].map((r) => r.getAttribute("aria-checked"));
+
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Select None" }));
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect(checks()).toEqual(["false", "false"]);
+    // The log keeps showing every repository until one is ticked.
+    expect(useGitLog.getState().filters.repositories ?? []).toEqual([]);
+    expect(within(menu).queryByRole("menuitem", { name: "Select None" })).toBeNull();
+
+    fireEvent.click(row("b"));
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/b"]);
+    expect(checks()).toEqual(["false", "true"]);
+    fireEvent.click(row("a"));
+    expect(useGitLog.getState().filters.repositories ?? []).toEqual([]);
+
+    // Closed with nothing ticked, the filter stays as it was.
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Select None" }));
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(useGitLog.getState().filters.repositories ?? []).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: /^Paths/ }));
+    const again = await screen.findByRole("menu");
+    expect(
+      ["a", "b"].map((name) => within(again).getByRole("menuitemcheckbox", { name }).getAttribute("aria-checked")),
+    ).toEqual(["true", "true"]);
+  });
+
+  it("filters repositories by search in the Paths popup and toggles matched rows from the search field", async () => {
+    useVcs.setState({
+      roots: ["/p/openidea", "/p/openidea-slack", "/p/openidea-perf"],
+      repo: "/p/openidea",
+    });
+    render(<FilterBar />);
+    fireEvent.click(screen.getByRole("button", { name: /^Paths/ }));
+    const menu = await screen.findByRole("menu");
+    const search = screen.getByRole("textbox", { name: "Search repositories" });
+    expect(document.activeElement).toBe(search);
+
+    // Every repository row shows its colour swatch.
+    expect(
+      within(menu).getByRole("menuitemcheckbox", { name: "openidea-slack" }).querySelector("[data-repo-color]"),
+    ).not.toBeNull();
+
+    // Select None + search picks multiple repositories without closing the popup.
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Select None" }));
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.change(search, { target: { value: "slack" } });
+    expect(within(menu).queryByRole("menuitemcheckbox", { name: "openidea" })).toBeNull();
+    expect(within(menu).getByRole("menuitemcheckbox", { name: "openidea-slack" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/openidea-slack"]);
+    expect(within(menu).getByRole("menuitemcheckbox", { name: "openidea-slack" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.change(search, { target: { value: "perf" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/openidea-slack", "/p/openidea-perf"]);
+
+    // Modifier+Enter narrows to the highlighted match alone.
+    fireEvent.keyDown(search, { key: "Enter", ...cmd() });
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/openidea-perf"]);
+
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(within(menu).getByText("No matching repositories")).toBeInTheDocument();
+  });
+
+  it("omits repository search in the Paths menu for a single-repository project", async () => {
+    useVcs.setState({ roots: ["/p"], repo: "/p" });
+    render(<FilterBar />);
+    fireEvent.click(screen.getByRole("button", { name: /^Paths/ }));
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("textbox", { name: "Search repositories" })).toBeNull();
   });
 
   it("queries only the selected branch in each repository when several are selected", async () => {

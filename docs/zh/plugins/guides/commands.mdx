@@ -78,8 +78,7 @@ register_plugin!(WordTools);
 ```
 
 这段代码需要在 `[capabilities]` 中声明 `editor.read` 和 `editor.write`
-（见 [权限](/zh/plugins/capabilities)）。完整示例可参考
-[String Tools](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/string-tools)，它有 26 个命令。
+（见 [权限](/zh/plugins/capabilities)）。
 
 返回值的含义：
 
@@ -311,9 +310,6 @@ API 1.5 新增 `Project::notify(level, title, body, actions)`：只在该项目�
 在设置它的调用所属窗口里送达 `Event::Timer(id)`；同一个 id 再设一次即替换，重试和退避策略由插件自己决定，
 `host::cancel_schedule(id)` 取消（每个插件最多 16 个待触发；窗口关闭或插件停止时结束，空闲回收不影响）。比 SDK 新的事件类型以
 `Event::Other { kind, data }` 送达；这个枚举标记了 `#[non_exhaustive]`，匹配时要加 `_` 分支。
-可运行的示例见 [Key Promoter](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/key-promoter)
-（`action-performed`）和 [Git Toolbox](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/git-toolbox)
-（`on-schedule`、`vcs-changed`）。
 
 ## 提交
 

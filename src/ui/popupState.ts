@@ -10,6 +10,7 @@ interface Layer {
   id: number;
   el: () => HTMLElement | null;
   dismiss?: () => void;
+  back?: () => void;
 }
 
 const layers: Layer[] = [];
@@ -29,8 +30,8 @@ export interface LayerHandle {
 }
 
 /** `dismiss` closes the layer when a modal dialog opens over it (see `dismissPopups`). */
-export function openLayer(el: () => HTMLElement | null, dismiss?: () => void): LayerHandle {
-  const layer: Layer = { id: ++seq, el, dismiss };
+export function openLayer(el: () => HTMLElement | null, dismiss?: () => void, back?: () => void): LayerHandle {
+  const layer: Layer = { id: ++seq, el, dismiss, back };
   layers.push(layer);
   publish();
   let released = false;
@@ -77,23 +78,36 @@ export function acquirePopup(): () => void {
  * Calls `fn` when the app window is deactivated (IDEA cancels popups then).
  * Focus moving into one of our own frames also blurs the window: ignored.
  */
-export function onWindowDeactivate(fn: () => void): () => void {
+export function onWindowDeactivate(fn: () => void, target: Window = window): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onBlur = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      if (!document.hasFocus()) fn();
+      if (!target.document.hasFocus()) fn();
     }, 0);
   };
-  window.addEventListener("blur", onBlur);
+  target.addEventListener("blur", onBlur);
   return () => {
     clearTimeout(timer);
-    window.removeEventListener("blur", onBlur);
+    target.removeEventListener("blur", onBlur);
   };
 }
 
 export function isPopupOpen(): boolean {
   return layers.length + anonymous > 0;
+}
+
+/** Android Back belongs to the top layer before the mobile workbench. */
+export function backFromPopup(): boolean {
+  if (!isPopupOpen()) return false;
+  const back = layers.at(-1)?.back;
+  if (back) back();
+  else {
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  }
+  return true;
 }
 
 export const FOCUSABLE =

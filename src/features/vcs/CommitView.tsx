@@ -78,8 +78,10 @@ import { useFilePresentation } from "@/ui/filePresentation";
 import { directoryIconName } from "@/ui/folderPresentation";
 import {
   editorService,
+  gitMenuItems,
   maybeEditorService,
   menuGroupItems,
+  vcsMenuLabel,
   type EditorInput,
   useMenuSlotItems,
 } from "@/workbench/contributions";
@@ -142,6 +144,7 @@ import {
   setGroupByRepo,
   setGroupByStaging,
   setShowUnversionedSeparately,
+  showsUnversionedSeparately,
   showsIgnoredFiles,
   useCommit,
   type CommitTab,
@@ -187,6 +190,7 @@ import {
 } from "./store";
 import { svnIgnoreSubmenuItems } from "./svnWcOps";
 import { useCommitTargetsGit } from "./commitSelection";
+import { RepoColor } from "./RepoColor";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
@@ -413,6 +417,8 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
           { kind: "action" as const, action: "vcs.createPatch", arg: paths },
         ]
       : []),
+    { kind: "separator" },
+    { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: count === 1 }) },
   ];
 }
 
@@ -464,6 +470,7 @@ export function nodeMenu(
   const patchSelection = staging ? { staging: stagingPatchEntries(nodes) } : paths;
   const canExportPatch = !("staging" in patchSelection) || patchSelection.staging.length > 0;
   const first = nodes.find((n) => n.type === "file");
+  const singleFile = paths.length === 1 && !!first && !first.files[0]?.dir;
   if (nodes[0]?.group === "amend") {
     const file = first ?? changeFileNodes(nodes)[0];
     if (!file) return [];
@@ -671,6 +678,8 @@ export function nodeMenu(
     },
     { kind: "action", action: "vcs.localHistory", arg: first?.path },
     { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
+    { kind: "separator" },
+    { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: singleFile }) },
     ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
   ];
 }
@@ -938,7 +947,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
   const groupByStaging = useCommit((s) => s.groupByStaging) || staging;
   const groupByRepo = useCommit((s) => s.groupByRepo);
   const groupByModule = useCommit((s) => s.groupByModule);
-  const showUnversionedSeparately = useCommit((s) => s.showUnversionedSeparately);
+  const showUnversionedSeparately = useCommit((s) => showsUnversionedSeparately(s, staging));
   const diffPreview = useCommit((s) => s.diffPreview);
   const commitDiffPreview = useCommit((s) => (mode === "dialog" ? s.dialogDiffPreview : s.commitDiffPreview));
   const doubleClickOpensDiff = useWorkflowSettings((s) => s.vcs.commit.doubleClickOpensDiff);
@@ -1211,7 +1220,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                 {
                   label: "Show Unversioned Files Separately",
                   checked: showUnversionedSeparately,
-                  run: () => setShowUnversionedSeparately(!showUnversionedSeparately),
+                  run: () => setShowUnversionedSeparately(!showUnversionedSeparately, staging),
                 },
                 ...(staging ? [{ kind: "action" as const, action: TOGGLE_IGNORED_FILES, checked: showIgnored }] : []),
                 ...(mode === "local"
@@ -1496,7 +1505,12 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                   ))
                 ) : n.module ? (
                   <Icon name="module" size={16} className={styles.icon} />
-                ) : ignoredDirectory(n) || n.repository ? (
+                ) : n.repository ? (
+                  <RepoColor
+                    root={n.repository}
+                    fallback={<Icon name={st.expanded ? "folder-open" : "folder"} size={16} className={styles.icon} />}
+                  />
+                ) : ignoredDirectory(n) ? (
                   <Icon name={st.expanded ? "folder-open" : "folder"} size={16} className={styles.icon} />
                 ) : n.type === "dir" || n.files[0]?.dir ? (
                   <Icon

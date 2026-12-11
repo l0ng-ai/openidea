@@ -38,8 +38,6 @@ test = true                  # results go to the test tree
 
 The configuration appears among the detected ones while `process:<command>` is granted
 and starts the approved program. No code is needed.
-[Solidity](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/solidity)
-declares detectors for Foundry and Hardhat.
 
 ## Configurations from code
 
@@ -175,9 +173,8 @@ impl TestResults for TestRunner {
 configurations (a detector id or one the export returned; the short id or
 `plugin:<plugin-id>:<config-id>`) in the invoking window's **Run** tool window, appending
 `args`. It returns an operation id; a `run-exited` event with `{id, config, status, killed}`
-follows, delivered to the owning plugin even without a subscription. From the
-[Test Runner](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/test-runner)
-example, where a gutter button passes the test name as the argument:
+follows, delivered to the owning plugin even without a subscription. A test runner plugin
+whose gutter button passes the test name as the argument does it like this:
 
 ```rust
 fn run_command(&mut self, _id: &str, _ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
@@ -302,9 +299,6 @@ named target). Explicit per-configuration targets win.
 - Targets survive idle reclaim. Stopping, disabling, reloading or uninstalling the plugin
   withdraws them; `host::unregister_run_target(&project, id)` removes one. In remote
   projects registration and execution happen on the server.
-
-[Container Runner](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/container-runner)
-is a runnable example with a fake wrapper executable.
 
 ### Validating a launch (API 1.5)
 
