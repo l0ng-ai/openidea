@@ -362,6 +362,37 @@ async fn a_rejected_model_switch_closes_the_session_discovery_already_opened() {
 }
 
 #[tokio::test]
+async fn a_model_probe_restores_the_reserved_session_before_closing_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "close": {}, "resume": {} } },
+    }));
+    let manager = make_manager(tmp.path(), Arc::default(), &harness);
+    let mut updates = events(&manager);
+    assert!(manager.refresh_models(PROVIDER, false, Some("b")).unwrap().refreshing);
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/new");
+    request.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/set_config_option");
+    assert_eq!(request.params["value"], "b");
+    request.reply.send(Ok(response(&["b", "a"], &["high"]))).unwrap();
+    let restore = tokio::select! {
+        request = harness.next() => request,
+        _ = completed(&mut updates) => panic!("discovery closed without restoring the original model"),
+    };
+    assert_eq!(restore.method, "session/set_config_option");
+    assert_eq!(restore.params, json!({ "sessionId": "discovery-only", "configId": "model", "value": "a" }));
+    assert!(harness.closes.lock().is_empty());
+    restore.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
+    let fresh = completed(&mut updates).await;
+    assert_eq!(efforts(&fresh, "b"), ["high"]);
+    assert_eq!(harness.closes.lock()[0]["params"]["sessionId"], "discovery-only");
+}
+
+#[tokio::test]
 async fn a_catalog_refresh_does_not_adopt_the_probed_model_as_default() {
     let tmp = tempfile::tempdir().unwrap();
     configure(tmp.path(), "one");
@@ -387,25 +418,39 @@ async fn a_catalog_refresh_does_not_adopt_the_probed_model_as_default() {
     assert_eq!(request.method, "session/set_config_option");
     assert_eq!(request.params["value"], "b");
     request.reply.send(Ok(response(&["b", "a"], &["high"]))).unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/set_config_option");
+    assert_eq!(request.params["value"], "a");
+    request.reply.send(Err("could not restore the model".into())).unwrap();
     completed(&mut updates).await;
     stopped(&harness).await;
 
     manager.shutdown();
     let catalogs = Arc::new(AgentCatalogs::default());
     advance(&catalogs, 31);
-    let manager = make_manager(tmp.path(), catalogs, &harness);
+    let manager = make_manager(tmp.path(), catalogs.clone(), &harness);
+    let cwd = dunce::canonicalize(tmp.path()).unwrap();
+    let spec = manager.shared.paths.provider_specs().into_iter().find(|spec| spec.id == PROVIDER).unwrap();
+    let fingerprint = AgentCatalogs::launch_fingerprint(&spec, &cwd);
+    assert!(AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
+    assert!(catalogs.claim_session(&manager.shared, &spec, &cwd, &fingerprint).is_none());
     let mut updates = events(&manager);
     assert!(manager.refresh_models(PROVIDER, true, None).unwrap().refreshing);
     let request = harness.next().await;
     assert_eq!(request.method, "session/resume");
     // A resume-capable agent reports the model persisted on the reused session.
     request.reply.send(Ok(response(&["b", "a"], &["high"]))).unwrap();
+    let request = harness.next().await;
+    assert_eq!(request.method, "session/set_config_option");
+    assert_eq!(request.params["value"], "a");
+    request.reply.send(Ok(response(&["a", "b"], &["low"]))).unwrap();
     let fresh = completed(&mut updates).await;
     let model = fresh.config.iter().find(|o| o.id == "model").unwrap();
     assert_eq!(model.current.as_deref(), Some("a"));
     assert_eq!(model.default_value.as_deref(), Some("a"));
     assert_eq!(efforts(&fresh, "a"), ["low"]);
     assert_eq!(efforts(&fresh, "b"), ["high"]);
+    assert!(catalogs.claim_session(&manager.shared, &spec, &cwd, &fingerprint).is_some());
 }
 
 #[tokio::test]

@@ -102,6 +102,8 @@ pub(crate) struct ReservedSession {
     pub id: String,
     pub default_model: Option<crate::AgentConfigChoice>,
     pub reset_model: Option<String>,
+    #[serde(default)]
+    pub needs_model_restore: bool,
 }
 
 #[derive(PartialEq)]
@@ -327,7 +329,7 @@ impl AgentCatalogs {
         if saved.fingerprint != fingerprint || saved.schema < CATALOG_SCHEMA {
             return None;
         }
-        let reserved = saved.unused_session.as_ref()?;
+        let reserved = saved.unused_session.as_ref().filter(|session| !session.needs_model_restore)?;
         let id = reserved.id.clone();
         let default_model = saved
             .catalog
@@ -614,8 +616,7 @@ impl AgentCatalogs {
                     .get(&spec.id)
                     .and_then(|known| known.catalogs.get(&shared.root_key()))
                     .filter(|saved| saved.schema >= CATALOG_SCHEMA && saved.fingerprint == entry.context.fingerprint())
-                    .and_then(|saved| saved.unused_session.as_ref())
-                    .map(|session| session.id.clone())
+                    .and_then(|saved| saved.unused_session.clone())
             } else {
                 None
             };
@@ -634,7 +635,7 @@ impl AgentCatalogs {
             let flight_key = key.clone();
             let task = shared.runtime.clone().spawn(async move {
                 let reserve = |session| coordinator.reserve_session(&shared, &flight_key, generation, session);
-                let result = discover(&shared, spec, model.as_deref(), reserved.as_deref(), Some(&reserve)).await;
+                let result = discover(&shared, spec, model.as_deref(), reserved.as_ref(), Some(&reserve)).await;
                 let current = {
                     let shared = shared.clone();
                     let provider_id = flight_key.2.clone();
@@ -666,9 +667,16 @@ impl AgentCatalogs {
         (snapshot, flight)
     }
 
-    fn reserve_session(&self, shared: &Shared, key: &Key, generation: u64, session: ReservedSession) {
+    fn reserve_session(
+        &self,
+        shared: &Shared,
+        key: &Key,
+        generation: u64,
+        session: ReservedSession,
+    ) -> Result<(), String> {
         let state = self.state.lock();
-        let Some(entry) = state.entries.get(key).filter(|e| e.generation == generation) else { return };
+        let entry =
+            state.entries.get(key).filter(|e| e.generation == generation).ok_or("Model discovery was superseded")?;
         let fingerprint = entry.context.fingerprint();
         let mut cache = shared.known.lock();
         let saved =
@@ -685,7 +693,7 @@ impl AgentCatalogs {
             saved.catalog.thought_levels.clear();
         }
         saved.unused_session = Some(session);
-        shared.persist_known(&cache);
+        shared.write_known(&cache)
     }
 
     fn complete(
@@ -744,8 +752,8 @@ impl AgentCatalogs {
                 let reserved = known.catalogs.get_mut(&root).and_then(|saved| {
                     if saved.fingerprint == entry.context.fingerprint() { saved.unused_session.take() } else { None }
                 });
-                // Resume reports the last model used by the probe. Keep the original
-                // selection for new tasks while retaining levels read from the resumed model.
+                // Resume can report a changed model. Keep the original selection for
+                // new tasks while retaining levels read from the actual model.
                 if let Some(session) = &reserved
                     && let Some(default) = &session.default_model
                     && let Some(model) =
@@ -915,8 +923,8 @@ async fn discover(
     shared: &Arc<Shared>,
     spec: provider::ProviderSpec,
     model: Option<&str>,
-    reserved: Option<&str>,
-    reserve: Option<&(dyn Fn(ReservedSession) + Sync)>,
+    reserved: Option<&ReservedSession>,
+    reserve: Option<&(dyn Fn(ReservedSession) -> Result<(), String> + Sync)>,
 ) -> Result<Discovered, String> {
     match spec.driver {
         provider::Driver::Acp => acp::discover::run(shared, &spec, model, reserved, reserve).await,
