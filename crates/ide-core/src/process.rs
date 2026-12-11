@@ -1,4 +1,4 @@
-//! Child-process helpers shared by every crate that spawns tools.
+//! Process startup and child-process helpers.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -11,6 +11,77 @@ pub const ASKPASS_PORT_ENV: &str = "OPENIDEA_ASKPASS_PORT";
 pub const ASKPASS_SILENT_ENV: &str = "OPENIDEA_ASKPASS_SILENT";
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+
+/// Raises the workbench's soft descriptor limit before it starts child processes.
+pub fn raise_open_file_limit() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    match raise_nofile() {
+        Ok((old, new)) => tracing::info!(old, new, "open file descriptor limit"),
+        Err(error) => tracing::warn!(%error, "could not raise the open file descriptor limit"),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn nofile_limit() -> std::io::Result<libc::rlimit> {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: limit is writable storage of the required type.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(limit)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_nofile_cap() -> std::io::Result<libc::rlim_t> {
+    let mut cap: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&cap);
+    // SAFETY: kern.maxfilesperproc is an int sysctl; the buffer is writable and no new value is passed.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&mut cap as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if cap <= 0 || size != std::mem::size_of_val(&cap) {
+        return Err(std::io::Error::other("invalid kern.maxfilesperproc"));
+    }
+    Ok(cap as libc::rlim_t)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t, cap: libc::rlim_t) -> libc::rlim_t {
+    soft.max(hard.min(cap))
+}
+
+// Children inherit the limit. Avoid handing them an enormous value if they scan the full range.
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+const LINUX_NOFILE_CAP: libc::rlim_t = 65_536;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn raise_nofile() -> std::io::Result<(libc::rlim_t, libc::rlim_t)> {
+    let mut limit = nofile_limit()?;
+    let old = limit.rlim_cur;
+    #[cfg(target_os = "linux")]
+    let cap = LINUX_NOFILE_CAP;
+    // Darwin can report an unlimited hard limit but rejects an unlimited soft limit.
+    #[cfg(target_os = "macos")]
+    let cap = macos_nofile_cap()?;
+    let target = nofile_target(old, limit.rlim_max, cap);
+    if target > old {
+        limit.rlim_cur = target;
+        // SAFETY: limit is initialized and retains the current hard limit.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok((old, limit.rlim_cur))
+}
 
 /// Windows `CREATE_NO_WINDOW` creation flag, for call sites that combine it
 /// with other flags (and then call [`host_env`] themselves). Prefer [`prepare`] otherwise.
@@ -1420,6 +1491,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn startup_raises_the_soft_file_limit_in_a_child_process() {
+        const CHILD_FLAG: &str = "OPENIDEA_TEST_RAISE_NOFILE_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let result = Command::new("sh")
+                .args([
+                    "-c",
+                    r#"ulimit -Sn 64 && exec "$0" --exact process::tests::startup_raises_the_soft_file_limit_in_a_child_process"#,
+                ])
+                .arg(std::env::current_exe().unwrap())
+                .env(CHILD_FLAG, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+
+        let before = nofile_limit().unwrap();
+        assert_eq!(before.rlim_cur, 64);
+        #[cfg(target_os = "linux")]
+        let target = before.rlim_max.min(65_536);
+        #[cfg(target_os = "macos")]
+        let target = before.rlim_max.min(macos_nofile_cap().unwrap());
+        assert!(target > before.rlim_cur);
+
+        raise_open_file_limit();
+        let after = nofile_limit().unwrap();
+        assert_eq!(after.rlim_cur, target);
+        assert_eq!(after.rlim_max, before.rlim_max);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn linux_file_limit_raise_respects_the_cap_and_inherited_limits() {
+        assert_eq!(nofile_target(64, 524_288, LINUX_NOFILE_CAP), 65_536);
+        assert_eq!(nofile_target(64, 8_192, LINUX_NOFILE_CAP), 8_192);
+        assert_eq!(nofile_target(131_072, 524_288, LINUX_NOFILE_CAP), 131_072);
+    }
 
     #[cfg(unix)]
     #[test]

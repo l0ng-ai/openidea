@@ -118,6 +118,7 @@ pub fn run() {
     // Before the first window: one taskbar identity for every launch path.
     jump_list::set_app_id(&context.config().identifier);
     logging::init(&context.config().identifier);
+    ide_core::process::raise_open_file_limit();
     #[cfg(target_os = "linux")]
     linux_webkit::configure();
 
@@ -522,6 +523,7 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
 
 fn run_headless_scheduler(identifier: &str) -> i32 {
     logging::init(identifier);
+    ide_core::process::raise_open_file_limit();
     let _ = ide_host::shell_env::inherit_login_shell_path(identifier);
     let Ok(config_dir) = ide_host::data_dirs::config_dir(identifier) else { return 1 };
     let Ok(data_dir) = ide_host::data_dirs::data_dir(identifier) else { return 1 };
