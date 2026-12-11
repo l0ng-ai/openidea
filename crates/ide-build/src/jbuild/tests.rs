@@ -1610,6 +1610,18 @@ fn a_launch_runs_linked_workspace_projects_instead_of_their_installed_snapshots(
 }
 
 #[test]
+fn a_launch_builds_a_linked_project_that_was_never_installed() {
+    let projects = [
+        ("core", standalone_pom("core", "1.0-SNAPSHOT", &[])),
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+    ];
+    let Some(f) = workspace(&projects, &[], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+}
+
+#[test]
 fn a_launch_keeps_the_jar_of_another_version_than_the_workspace_project() {
     let projects =
         [("core", standalone_pom("core", "2.0-SNAPSHOT", &[])), ("app", standalone_pom("app", "1", &["core:1.0"]))];
