@@ -35,11 +35,12 @@ describe("settings pages", () => {
     const java = screen.getByRole("group", { name: "Java" });
     const toggle = within(java).getByRole("button");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    // IDEA-style hierarchy: group node shows a chevron + folder, template node a snippet icon.
+    // IDEA-style hierarchy: the group node shows a chevron + folder; template rows carry no icon.
     expect(toggle.querySelector('[class*="groupChevron"]')).toBeInTheDocument();
     expect(toggle.querySelector('[class*="groupIcon"]')).toBeInTheDocument();
     const psvm = within(java).getByText("psvm").closest('[role="option"]')!;
-    expect(psvm.querySelector('[class*="itemIcon"]')).toBeInTheDocument();
+    // Only the checkbox renders an svg; no decorative icon precedes the abbreviation.
+    expect(psvm.querySelectorAll("svg")).toHaveLength(1);
     expect(within(java).getByText("psvm")).toBeInTheDocument();
 
     fireEvent.click(toggle);

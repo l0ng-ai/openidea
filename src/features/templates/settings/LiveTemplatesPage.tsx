@@ -182,7 +182,6 @@ export function LiveTemplatesPage() {
                           )}
                           onClick={() => setSelectedId(t.id)}
                         >
-                          <Icon name="symbol-snippet" size={14} className={styles.itemIcon} />
                           <Checkbox
                             disabled={!!t.pluginOrigin}
                             checked={t.enabled !== false}

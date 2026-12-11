@@ -98,10 +98,6 @@
   white-space: nowrap;
   overflow: hidden;
 }
-.itemIcon {
-  flex: none;
-  color: var(--fg-subtle);
-}
 .item:hover {
   background: var(--bg-hover);
 }
@@ -385,7 +381,8 @@
   font-size: var(--fs-ui);
 }
 .liveList .itemLabel {
-  max-width: 45%;
+  flex: 0 0 72px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
