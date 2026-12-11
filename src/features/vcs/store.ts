@@ -528,8 +528,6 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           ? false
           : null;
       useVcs.setState({ hasRemotes });
-      if ("error" in selected) throw selected.error;
-      const [branch, branches, stashes] = selected.values;
       const operations = Object.fromEntries(activeRoots.filter((r) => r.operation).map((r) => [r.root, r.operation!]));
       // `null` (before the first refresh) is the primary repository, listed first.
       const shown = s.repo && roots.includes(s.repo) ? s.repo : (roots[0] ?? null);
@@ -596,6 +594,12 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const nextStatus = scopedList
         ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
         : status.files;
+      if ("error" in selected) {
+        // The working tree scan succeeded. Keep it even when branch or stash metadata fails.
+        applyStatus(nextStatus, currentState.branch, currentState.branchRoot);
+        throw selected.error;
+      }
+      const [branch, branches, stashes] = selected.values;
       applyStatus(nextStatus, branch, s.repo ?? roots[0] ?? null);
       useVcs.setState({
         branches: sameBranches(s.branches, branches) ? s.branches : branches,
