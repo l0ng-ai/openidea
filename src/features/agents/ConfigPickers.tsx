@@ -985,12 +985,10 @@ function ModePicker({
   const current = selected(mode, modeValue);
   const on = allowAllValue === toggle.on;
   const isPlan = !on && !!current?.value && modeIcon(current.value) === "todo";
-  const approvalText =
-    allowAll.category === "approval"
-      ? (selected(allowAll, allowAllValue)?.name ?? (on ? tx("On") : tx("Off")))
-      : on
-        ? tx("On")
-        : tx("Off");
+  const approvalName = allowAll.category === "approval" ? selected(allowAll, allowAllValue)?.name : undefined;
+  const localApproval = isClientApproval(allowAll);
+  const approvalText = (localApproval ? tx(approvalName) : approvalName) ?? (on ? tx("On") : tx("Off"));
+  const approvalHelp = allowAll.description ?? undefined;
   const summary = `${tx(mode.name)}: ${current?.name ?? tx("Default")} · ${tx(allowAll.name)}: ${approvalText}`;
   return (
     <>
@@ -1041,7 +1039,7 @@ function ModePicker({
           ))}
         </div>
         <div className={styles.modeFooter}>
-          <span title={allowAll.description ?? undefined}>{switchLabel}</span>
+          <span title={localApproval ? tx(approvalHelp) : approvalHelp}>{switchLabel}</span>
           <Toggle
             checked={on}
             aria-label={switchLabel}

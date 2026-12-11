@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption } from "@/bindings";
-import { useI18n } from "@/platform/i18n";
+import { setLocale, useI18n } from "@/platform/i18n";
 import {
   ComposerConfigPickers,
   ConfigPickers,
@@ -225,6 +225,33 @@ describe("configPickerOptions", () => {
     expect(isLongModelList(config([value("openai/gpt-5")]))).toBe(true);
     expect(isLongModelList(config(Array.from({ length: 9 }, (_, i) => value(`m${i}`))))).toBe(true);
   });
+});
+
+it("localizes the OpenIDEA approval summary and help when tucked into a Mode popup", async () => {
+  await setLocale("zh");
+  try {
+    const mode = {
+      ...config([value("ask", "Agent Ask"), value("code", "Agent Code")], "mode"),
+      id: "mode",
+      name: "Mode",
+      current: "ask",
+    };
+    const approval = {
+      ...config([value("ask", "Ask for approval"), value("bypass", "Bypass approvals")], "approval"),
+      id: "openidea.approval",
+      name: "Approvals",
+      description: "Tool approvals for this conversation",
+      current: "ask",
+    };
+    render(<ConfigPickers config={[mode, approval]} onChange={vi.fn()} />);
+    const button = screen.getByRole("button", { name: "模式" });
+    expect.soft(button).toHaveAttribute("title", "模式: Agent Ask · 审批: 每次询问");
+    fireEvent.click(button);
+    expect(screen.getByRole("switch", { name: "跳过审批" })).toBeVisible();
+    expect.soft(screen.getByText("跳过审批")).toHaveAttribute("title", "此对话的工具审批");
+  } finally {
+    await setLocale("en");
+  }
 });
 
 it("tucks Cursor approvals into the mode popup as a switch and sends the choice", () => {
