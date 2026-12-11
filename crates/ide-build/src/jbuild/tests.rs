@@ -405,6 +405,29 @@ fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
 }
 
 #[test]
+fn builds_a_maven_reactor_with_inherited_javac_launcher_options() {
+    let pom = ROOT_POM.replace(
+        "<parameters>true</parameters>",
+        "<compilerArgs><arg>-Xlint:unchecked</arg><arg>-Xlint:deprecation</arg>\
+         <arg>-J-Duser.language=en_us</arg><arg>-parameters</arg></compilerArgs>",
+    );
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &pom),
+        ("lib/src/main/java/l/L.java", "package l; public class L {}"),
+        ("app/src/main/java/a/A.java", "package a; public class A { public void compile(l.L dependency) {} }"),
+    ]) else {
+        return;
+    };
+
+    let build = f.build(Target::Project);
+    assert_eq!(build.failure, None, "{:?}", build.messages);
+    assert!(f.out("t.lib/classes/l/L.class").is_file());
+    let class = fs::read(f.out("t.app/classes/a/A.class")).unwrap();
+    let attribute = b"MethodParameters";
+    assert!(class.windows(attribute.len()).any(|bytes| bytes == attribute), "javac should keep -parameters");
+}
+
+#[test]
 fn builds_maven_modules_with_javac_and_only_what_changed() {
     let Some(f) = Fixture::new(&[
         (
