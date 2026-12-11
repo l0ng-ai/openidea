@@ -742,7 +742,7 @@ export const PlanEntry = memo(function PlanEntry({
   const label = tx`Plan ${done}/${items.length}`;
   const fullSummary = current ? `${label} · ${current.content}` : label;
   return (
-    <div className={clsx(styles.process, styles.toolEntry)}>
+    <div className={styles.toolEntry}>
       <Fold
         id={foldId}
         className={styles.toolDetails}

@@ -70,6 +70,45 @@ describe("PlanEntry and PlanList", () => {
     expect(svgs[2]?.innerHTML).toBe(expected("step-pending"));
   });
 
+  it("keeps an opened plan expanded when a new tool call moves it into a process run", () => {
+    const plan: AgentEntry = { type: "plan", items: sampleItems };
+    const tool: AgentEntry = {
+      type: "tool",
+      id: "read",
+      kind: "read",
+      title: "Read fixture",
+      status: "completed",
+      locations: [],
+      output: null,
+      diffs: [],
+    };
+    const task = makeTask();
+    const stream = (entries: AgentEntry[]) => (
+      <Stream
+        task={task}
+        revision={entries.length}
+        entries={entries}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />
+    );
+    const { rerender } = render(stream([plan]));
+    fireEvent.click(screen.getByText("Plan 1/3").closest("summary")!);
+    expect(screen.getByText("Inspect backend")).toBeInTheDocument();
+
+    rerender(stream([plan, tool]));
+    fireEvent.click(screen.getByText("1/3 steps").closest("summary")!);
+    const planDetails = screen.getByText("Plan 1/3").closest("details")!;
+    expect(planDetails).toHaveAttribute("open");
+    expect(within(planDetails).getByText("Inspect backend")).toBeInTheDocument();
+  });
+
   it("folds plan updates inside a process run and keeps step progress on the run summary", () => {
     const entries: AgentEntry[] = [
       { type: "user", text: "Fix it", attachments: [], images: [], sentMs: 1000, steered: false },

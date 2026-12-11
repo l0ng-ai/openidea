@@ -1003,6 +1003,7 @@ export function Stream({
     (row: EntryRow) => (
       <Entry
         key={row.index}
+        index={row.index}
         task={rowTask}
         entry={row.entry}
         turn={turns?.get(row.index) ?? null}

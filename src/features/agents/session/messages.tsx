@@ -130,6 +130,7 @@ function AgentMessage({
 }
 
 interface EntryProps {
+  index: number;
   task: RowTask;
   entry: AgentEntry;
   /** Number of the turn this message started (from 0), when it started one. */
@@ -148,6 +149,7 @@ interface EntryProps {
 }
 
 function EntryView({
+  index,
   task,
   entry,
   turn,
@@ -188,7 +190,7 @@ function EntryView({
     case "tool":
       return <ToolEntry task={task} entry={entry} />;
     case "plan":
-      return <PlanEntry items={entry.items} />;
+      return <PlanEntry items={entry.items} foldId={`plan:${index}`} />;
     case "subagent":
       return (
         <SubagentCard

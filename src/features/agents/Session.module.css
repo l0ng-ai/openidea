@@ -1127,7 +1127,7 @@
   white-space: nowrap;
 }
 .planBody {
-  margin: var(--space-1) 0 var(--space-1) 10px;
+  margin: var(--space-1) 0 var(--space-1) var(--space-2);
   padding-left: var(--space-3);
   border-left: 1px solid var(--border);
 }
@@ -1147,6 +1147,7 @@
 }
 .planStepIcon {
   flex: none;
+  /* Align the 12px icon with the first line of the plan item. */
   margin-top: calc((1.45em - 12px) / 2);
   color: var(--fg-muted);
   --icon-color: currentColor;
