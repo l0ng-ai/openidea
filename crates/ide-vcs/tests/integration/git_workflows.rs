@@ -4317,6 +4317,28 @@ fn moving_a_conflicted_file_in_the_ide_leaves_the_index_alone() {
     assert_eq!(fx.git(&["ls-files", "-s"]), before);
 }
 
+/// An undo takes back the entries its move carried even when another file in the folder is conflicted.
+#[test]
+fn undoing_a_move_in_the_ide_takes_back_its_entries_beside_a_conflicted_file() {
+    let fx = Fixture::new();
+    fx.write("dir/a.txt", MOVE_TEXT);
+    fx.write("dir/c.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["switch", "-qc", "other"]);
+    fx.write("dir/c.txt", "other\n");
+    fx.commit_all("other");
+    fx.git(&["switch", "-q", "-"]);
+    fx.write("dir/c.txt", "main\n");
+    fx.commit_all("main");
+    let _ = Command::new("git").current_dir(&fx.dir).args(["merge", "-q", "other"]).output().unwrap();
+    // The undo of a move that carried only dir/a.txt, with dir/c.txt conflicted since.
+    std::fs::rename(fx.path("dir"), fx.path("src")).unwrap();
+    let only = std::collections::HashSet::from([fx.path("dir/a.txt")]);
+    fx.repo().move_index_entries(&fx.path("dir"), &fx.path("src"), Some(&only)).unwrap();
+    assert!(fx.git(&["ls-files", "-s", "src/a.txt"]).ends_with(" 0\tsrc/a.txt"), "{}", fx.git(&["ls-files", "-s"]));
+    assert_eq!(fx.git(&["ls-files", "-s", "dir/c.txt"]).lines().count(), 3, "the conflict stays where it was");
+}
+
 const MOVE_TEXT: &str =
     "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n";
 

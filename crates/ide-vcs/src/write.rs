@@ -614,11 +614,11 @@ pub(crate) fn move_index_entries(
     for entry in index.entries() {
         let path: &[u8] = entry.path(&index);
         let Some(rest) = under(path, from.as_bytes()) else { continue };
-        if entry.stage() != Stage::Unconflicted {
-            return Ok(Vec::new());
-        }
         if only.is_some_and(|only| !only.contains(&r.abs_path(&String::from_utf8_lossy(path)))) {
             continue;
+        }
+        if entry.stage() != Stage::Unconflicted {
+            return Ok(Vec::new());
         }
         let new = [to.as_bytes(), rest].concat();
         let new_rel = String::from_utf8_lossy(&new).into_owned();
