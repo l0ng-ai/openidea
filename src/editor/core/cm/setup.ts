@@ -71,7 +71,7 @@ import { imeSyllableSpaces } from "./imeCommit";
 import { stickySelectionField } from "./stickySelection";
 import { horizontalScrollHold } from "./horizontalScrollHold";
 import { shownLineNumbers } from "./lineNumberOptions";
-import { relativeLineNumbers } from "./relativeLineNumbers";
+import { lineNumberMarkersOnly, relativeLineNumbers } from "./relativeLineNumbers";
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
 import { primarySelectionYield } from "./primarySelection";
 import { zeroWidthJoiners } from "./joiners";
@@ -269,7 +269,8 @@ export function heavyExtension(
 
 export function lineNumbersExtension(settings: EditorSettings | undefined, override?: boolean | null): Extension {
   const a = shownLineNumbers(prefsOf(settings).appearance);
-  if (!(override ?? a.lineNumbers) || isDistractionFree()) return [];
+  if (isDistractionFree()) return [];
+  if (!(override ?? a.lineNumbers)) return lineNumberMarkersOnly();
   return a.lineNumberMode === "relative" || a.lineNumberMode === "hybrid"
     ? relativeLineNumbers(a.lineNumberMode === "hybrid")
     : lineNumbers();
