@@ -1168,11 +1168,11 @@ fn maven_launch_projects<'a>(
     module: &Path,
     test: bool,
 ) -> Vec<&'a maven::MavenProject> {
-    maven_upstream_projects(root, m, module, test, true)
+    maven_upstream_projects(root, m, module, test, false)
 }
 
-/// The upstream reactor modules whose classes a launch's classpath carries: what
-/// [`maven_launch_projects`] builds, minus the `provided` ones for a runtime classpath.
+/// The upstream reactor modules whose classes a launch's classpath carries, using Maven
+/// runtime scope for production launches.
 /// Maven's runtime classpath leaves `provided` out — the container supplies those — while a
 /// `provided` reactor module is still built by `-am` for the app to compile against, so
 /// handing its `target/classes` to the launched JVM loads classes the app must not see.
@@ -1183,7 +1183,7 @@ fn maven_classpath_projects<'a>(
     test: bool,
 ) -> Vec<&'a maven::MavenProject> {
     // Maven's test classpath, like javac's compile classpath, does include `provided`.
-    maven_upstream_projects(root, m, module, test, test)
+    maven_upstream_projects(root, m, module, test, !test)
 }
 
 fn maven_upstream_projects<'a>(
@@ -1191,7 +1191,7 @@ fn maven_upstream_projects<'a>(
     m: &'a maven::MavenModel,
     module: &Path,
     test: bool,
-    keep_provided: bool,
+    runtime_only: bool,
 ) -> Vec<&'a maven::MavenProject> {
     let rel = rel_str(root, module);
     let Some(top) = maven_reactor(m, &rel) else { return Vec::new() };
@@ -1200,10 +1200,10 @@ fn maven_upstream_projects<'a>(
     let dependency_key =
         |dep: &'a maven::MavenDependency| (&dep.group_id, &dep.artifact_id, &dep.kind, &dep.classifier);
     // A direct declaration wins over an occurrence through another reactor module.
-    let provided: HashSet<_> = start
+    let non_runtime: HashSet<_> = start
         .dependencies
         .iter()
-        .filter(|dep| !keep_provided && dep.resolved() && dep.scope == "provided")
+        .filter(|dep| runtime_only && dep.resolved() && matches!(dep.scope.as_str(), "provided" | "test"))
         .map(dependency_key)
         .collect();
     let mut pending = vec![*start];
@@ -1218,7 +1218,7 @@ fn maven_upstream_projects<'a>(
             if !dep.resolved()
                 || dep.scope == "system"
                 || (dep.scope == "test" && (!test || p.pom != start.pom))
-                || (!keep_provided && (dep.scope == "provided" || provided.contains(&dependency_key(dep))))
+                || (runtime_only && (dep.scope == "provided" || non_runtime.contains(&dependency_key(dep))))
             {
                 continue;
             }
@@ -1379,7 +1379,7 @@ pub fn maven_launch_output_dirs(root: &Path, model: &maven::MavenModel, module: 
 }
 
 /// Maven output directories on the launch classpath, including directories yet to be created.
-/// Runtime classpaths exclude dependencies with `provided` scope.
+/// Runtime classpaths exclude dependencies with `provided` or `test` scope.
 pub fn maven_classpath_output_dirs(root: &Path, model: &maven::MavenModel, module: &Path, test: bool) -> Vec<PathBuf> {
     output_dirs_of(maven_classpath_projects(root, model, module, test), root, module, test)
 }
