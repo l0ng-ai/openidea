@@ -6740,6 +6740,74 @@ async fn rolling_back_to_a_message_puts_back_the_files_as_it_was_sent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reopening_prunes_inactive_checkpoints_and_preserves_fork_baselines() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    repo.write("a.txt", "user edit\n");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let request = || NewAgentTask { prompt: text("Hello"), provider: "claude".into(), ..Default::default() };
+    let task = mgr.create(request()).await.unwrap();
+    let parent = mgr.create(NewAgentTask { idle: true, ..request() }).await.unwrap();
+    one_turn(&mgr, &task.id, None, || repo.write("a.txt", "agent edit\n")).await;
+    let fork = mgr.create(NewAgentTask { idle: true, ..request() }).await.unwrap();
+    let store = repo.dir.join("store");
+    let task_filename = |id: &str| store.join(format!("{id}.json"));
+    let baseline = |id: &str| store.join(format!("{id}.before"));
+    let turn_dir = store.join(format!("{}.turn", task.id));
+    let entries = mgr.entries(&task.id, None).unwrap();
+    let shared = Arc::downgrade(&mgr.shared);
+    mgr.shutdown();
+    drop(mgr);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while shared.upgrade().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the closed project's tasks and store lease should be released");
+
+    let saved = |id: &str| serde_json::from_slice::<Value>(&std::fs::read(task_filename(id)).unwrap()).unwrap();
+    let save = |id: &str, file: Value| std::fs::write(task_filename(id), serde_json::to_vec(&file).unwrap()).unwrap();
+    let older = now_ms() - 31.0 * 24.0 * 60.0 * 60.0 * 1_000.0;
+    for old in [&task, &parent] {
+        let mut file = saved(&old.id);
+        file["task"]["updatedMs"] = json!(older);
+        save(&old.id, file);
+    }
+    let mut fork_file = saved(&fork.id);
+    let parent_file = saved(&parent.id);
+    fork_file["saved"] = parent_file["saved"].clone();
+    fork_file["before"] = parent_file["before"].clone();
+    save(&fork.id, fork_file);
+    assert!(turn_dir.is_dir());
+    assert!(baseline(&task.id).is_dir());
+    assert!(baseline(&parent.id).is_dir());
+
+    let reopened = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    assert!(!turn_dir.exists());
+    assert!(!baseline(&task.id).exists());
+    assert!(baseline(&parent.id).is_dir());
+    assert_eq!(reopened.entries(&task.id, None).unwrap(), entries);
+    let error = reopened.rollback(&task.id, 0, true).await.unwrap_err();
+    assert_eq!(error.message, checkpoint_retention::EXPIRED);
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let error = reopened.rollback_changes(&task.id, None, view).await.unwrap_err();
+        assert_eq!(error.message, checkpoint_retention::EXPIRED);
+    }
+    assert_eq!(repo.read("a.txt"), "agent edit\n");
+    assert_eq!(reopened.entries(&task.id, None).unwrap(), entries);
+    assert!(reopened.turn_changes(&task.id).await.unwrap().iter().any(|change| change.rel_path == "a.txt"));
+    one_turn(&reopened, &task.id, Some("New turn"), || repo.write("a.txt", "new edit\n")).await;
+    reopened.rollback(&task.id, 1, true).await.unwrap();
+    assert_eq!(repo.read("a.txt"), "agent edit\n");
+    reopened.rollback(&task.id, 0, false).await.unwrap();
+    one_turn(&reopened, &task.id, Some("Start over"), || repo.write("a.txt", "restarted edit\n")).await;
+    reopened.rollback(&task.id, 0, true).await.unwrap();
+    assert_eq!(repo.read("a.txt"), "agent edit\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_sent_before_turns_were_recorded_cannot_take_the_files_back() {
     let repo = Checkout::new(Eol::Lf);
     repo.write("a.txt", "base\n");

@@ -4666,6 +4666,7 @@
   "Closing labels": "Closing labels",
   "JavaScript and TypeScript types": "JavaScript and TypeScript types",
   "Roll Back to Here": "Roll Back to Here",
+  "File rollback is unavailable because this checkpoint expired.": "File rollback is unavailable because this checkpoint expired.",
   "Couldn't roll back": "Couldn't roll back",
   "This message and the ones after it are removed, and the files the agent changed since go back to how they were before it was sent. The message returns to the composer.": "This message and the ones after it are removed, and the files the agent changed since go back to how they were before it was sent. The message returns to the composer.",
   "The messages after this one are replaced, and the files the agent changed since go back to how they were before this message was sent.": "The messages after this one are replaced, and the files the agent changed since go back to how they were before this message was sent.",
