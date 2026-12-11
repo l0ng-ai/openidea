@@ -1845,6 +1845,7 @@
   "Copy All": "全部复制",
   "Copy Command": "复制命令",
   "Copy Commit Subject": "复制提交主题",
+  "Copy Commit Message": "复制提交消息",
   "Copy Configuration": "复制配置",
   "Copy Container ID": "复制容器 ID",
   "Copy Coordinates": "复制坐标",
