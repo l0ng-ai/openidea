@@ -1,7 +1,17 @@
 /** A Settings dialog stand-in: a page's form over plain values, staging into `staged`. */
 import { useMemo, type ReactNode } from "react";
 import { create } from "zustand";
+import { afterEach, beforeEach, vi } from "vitest";
 import { SettingsFormContext, type SettingsForm } from "@/workbench/contributions";
+
+// jsdom reports every element at (0, 0), which is also where user-event clicks.
+const bounds = HTMLElement.prototype.getBoundingClientRect;
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-separator") ? new DOMRect(220, 0, 1, 400) : bounds.call(this);
+  });
+});
+afterEach(() => vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore());
 
 interface FormState {
   values: Record<string, unknown>;
