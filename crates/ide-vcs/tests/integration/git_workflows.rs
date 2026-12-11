@@ -4348,6 +4348,29 @@ fn moving_from_behind_a_symlinked_folder_in_the_ide_leaves_the_index_alone() {
     assert_eq!(fx.git(&["ls-files", "-s"]), before, "status: {}", status_all(&fx));
 }
 
+/// An intent-to-add entry keeps its own executable bit when the worktree's differs or is ignored.
+#[test]
+fn moving_an_intent_to_add_file_in_the_ide_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["config", "core.fileMode", "false"]);
+    fx.write("run.sh", "echo\n");
+    fx.git(&["add", "--intent-to-add", "--chmod=+x", "run.sh"]);
+    fx.git(&["config", "core.fileMode", "true"]);
+    fx.write("plain.txt", "plain\n");
+    fx.git(&["add", "--intent-to-add", "plain.txt"]);
+    std::fs::set_permissions(fx.path("plain.txt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    fx.git(&["config", "core.fileMode", "false"]);
+    move_in_ide(&fx, "run.sh", "bin/run.sh");
+    fx.git(&["config", "core.fileMode", "true"]);
+    move_in_ide(&fx, "plain.txt", "docs/plain.txt");
+    let staged = fx.git(&["ls-files", "-s", "bin/run.sh", "docs/plain.txt"]);
+    assert!(staged.starts_with("100755 ") && staged.contains("\n100644 "), "{staged}");
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
+}
+
 /// A moved folder that is itself another repository's root (its files still in the outer index).
 #[test]
 fn moving_a_folder_that_is_another_repository_in_the_ide_leaves_the_index_alone() {

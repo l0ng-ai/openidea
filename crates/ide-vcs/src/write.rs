@@ -646,7 +646,13 @@ pub(crate) fn move_index_entries(
         if entry.flags.contains(Flags::INTENT_TO_ADD) {
             // A case-only rename on a worktree that ignores case: Git takes the new name for the old
             // entry until that one is gone, so this one is added after it.
-            if key(path) == key(&new) { intent_after.push(new_rel) } else { intent.push(new_rel) }
+            // Re-added from the worktree: keep the entry's own executable bit, as `git mv` does.
+            let chmod = match entry.mode {
+                Mode::FILE_EXECUTABLE => Some("--chmod=+x"),
+                Mode::FILE => Some("--chmod=-x"),
+                _ => None,
+            };
+            if key(path) == key(&new) { intent_after.push((new_rel, chmod)) } else { intent.push((new_rel, chmod)) }
         } else {
             info.extend_from_slice(format!("{:o} {id}\t", entry.mode.bits()).as_bytes());
             info.extend_from_slice(&new);
@@ -657,9 +663,18 @@ pub(crate) fn move_index_entries(
         return Ok(moved);
     }
     // The new intent-to-add entries first: should that fail, the old ones are still there.
-    run_paths(r, &["add", "--intent-to-add", "--force"], &intent)?;
+    let add_intent = |paths: &[(String, Option<&str>)]| -> IdeResult<()> {
+        for chmod in [None, Some("--chmod=+x"), Some("--chmod=-x")] {
+            let group: Vec<String> = paths.iter().filter(|(_, c)| *c == chmod).map(|(p, _)| p.clone()).collect();
+            if !group.is_empty() {
+                run_paths(r, &[&["add", "--intent-to-add", "--force"], chmod.as_slice()].concat(), &group)?;
+            }
+        }
+        Ok(())
+    };
+    add_intent(&intent)?;
     run(r.root(), &["update-index", "-z", "--index-info"], Some(&info))?;
-    run_paths(r, &["add", "--intent-to-add", "--force"], &intent_after)?;
+    add_intent(&intent_after)?;
     Ok(moved)
 }
 
