@@ -4443,6 +4443,45 @@ fn moving_a_folder_with_an_intent_to_add_file_in_the_ide_and_back() {
 }
 
 #[test]
+fn moving_a_file_in_the_ide_preserves_detection_of_an_unrelated_racy_edit() {
+    use std::time::{Duration, SystemTime};
+
+    let fx = Fixture::new();
+    fx.git(&["config", "core.trustctime", "false"]);
+    fx.git(&["config", "core.checkStat", "minimal"]);
+    fx.write("old.txt", "move me\n");
+    fx.write("outside.txt", "old\n");
+    let set_mtime = |path: &str| {
+        std::fs::File::options()
+            .write(true)
+            .open(fx.path(path))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+            .unwrap();
+    };
+    set_mtime("outside.txt");
+    fx.commit_all("base");
+    set_mtime(".git/index");
+    fx.write("outside.txt", "new\n");
+    set_mtime("outside.txt");
+
+    let diff = || {
+        fx.git(&[
+            "--no-optional-locks",
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            "--name-only",
+            "--",
+            "outside.txt",
+        ])
+    };
+    assert_eq!(diff(), "outside.txt");
+    move_in_ide(&fx, "old.txt", "new.txt");
+    assert_eq!(diff(), "outside.txt");
+}
+
+#[test]
 fn moving_with_a_held_index_lock_in_the_ide_leaves_the_index_unchanged() {
     let fx = Fixture::new();
     fx.write("old/committed.txt", MOVE_TEXT);

@@ -703,6 +703,14 @@ pub(crate) fn move_index_entries(
     }
 
     index.remove_entries(|position, _, _| removed.contains(&position));
+    let original_timestamp = index.timestamp();
+    for entry in index.entries_mut() {
+        // Once the index has a newer timestamp, Git won't check the contents of a racily clean
+        // entry unless its cached stat data differs. Allow for Git builds that compare whole seconds.
+        if entry.stat.is_racy(original_timestamp, Default::default()) {
+            entry.stat.size = 0;
+        }
+    }
     for (path, id, flags, mode) in replacements {
         // Clear the stat cache so any unstaged changes at the new path are compared with its staged blob.
         index.dangerously_push_entry(Stat::default(), id, flags, mode, path.as_bstr());
