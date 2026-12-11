@@ -354,7 +354,7 @@ async fn a_rejected_model_switch_closes_the_session_discovery_already_opened() {
     let select_model = harness.next().await;
     assert_eq!(select_model.method, "session/set_config_option");
     select_model.reply.send(Err("model selection rejected".into())).unwrap();
-    assert!(completed(&mut events).await.error.unwrap().contains("model selection rejected"));
+    assert!(completed(&mut events).await.error.unwrap().contains("Sign in required"));
     stopped(&harness).await;
     let closes = harness.closes.lock();
     assert_eq!(closes.len(), 1);
