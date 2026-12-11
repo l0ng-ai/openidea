@@ -45,6 +45,8 @@ export function installLinkClicks(target: Window = window): () => void {
 
     // Run after existing listeners on the last node reached, including a node that
     // stops propagation. This lets handlers cancel the link's default action first.
+    // A Window capture listener outside the workbench can still bypass this fallback
+    // with stopPropagation or stopImmediatePropagation.
     const listeners = new AbortController();
     const cleanup = () => {
       pending.delete(e);
