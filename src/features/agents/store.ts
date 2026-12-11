@@ -1659,19 +1659,78 @@ export interface NewTaskSpec {
   skillOverrides: Record<string, AgentSkillMode>;
   memoryOverrides: AgentMemoryOverrides | null;
   idle: boolean;
+  /** Swarm mode, with the prompt already normalized (`/swarm` stripped). */
+  swarm?: boolean;
+  /** Two or more targets (and an optional judge) start a comparison batch instead. */
+  compareTargets?: { provider: string; config: Record<string, string> }[];
+  compareJudge?: { provider: string; config: Record<string, string> } | null;
 }
 
-/** Starts the task a launch carried into this window: the HOME composer is pre-filled with `prompt` first. */
+/** Starts the task a launch carried into this window. The carried prompt goes straight to
+ * `agentCreate` through a launch-owned draft: the HOME composer is only a display for it, so
+ * a draft the destination user is typing there is neither replaced nor cleared afterwards. */
 export async function startCarriedTask(spec: NewTaskSpec): Promise<void> {
-  updateComposer(HOME, { text: spec.prompt.text });
-  await createNewTask({ ephemeral: false, projectRoot: null, ...spec }, generation, composerDraft(HOME));
+  // Two or more carried targets are a comparison: dispatch it like Compare Models does.
+  if ((spec.compareTargets?.length ?? 0) >= 2) {
+    const started = generation;
+    try {
+      const created = await call(
+        commands.agentCreateBatch({
+          projectRoot: null,
+          prompt: spec.prompt,
+          isolation: spec.isolation,
+          base: spec.isolation === "worktree" ? spec.base : null,
+          targets: (spec.compareTargets ?? []).map((slot) => ({
+            provider: slot.provider,
+            config: Object.entries(slot.config).map(([id, value]) => ({ id, value })),
+          })),
+          judge: spec.compareJudge
+            ? {
+                provider: spec.compareJudge.provider,
+                config: Object.entries(spec.compareJudge.config).map(([id, value]) => ({ id, value })),
+              }
+            : null,
+          idle: spec.idle,
+        }),
+      );
+      if (generation !== started) return;
+      useAgents.setState((s) => {
+        const next = new Map(s.tasks);
+        for (const task of created.tasks) {
+          if (!next.has(task.id)) next.set(task.id, task);
+        }
+        return { tasks: next };
+      });
+      if (created.tasks.length > 1 || spec.compareJudge) {
+        openComparison(created.batchId, { title: created.tasks[0]?.title });
+      } else if (created.tasks[0]) {
+        openTask(created.tasks[0].id);
+      }
+    } catch (e) {
+      if (generation === started) throw e;
+    }
+    return;
+  }
+  // A key no real composer uses: `clearSubmittedComposer` finds no match and keeps the
+  // destination's own HOME draft, and the HOME editor is not force-closed around it.
+  const carriedKey = "carried-launch";
+  const carried: ComposerDraft = { ...emptyDraft(), text: spec.prompt.text };
+  await createNewTask(
+    { ephemeral: false, projectRoot: null, ...spec, swarm: spec.swarm ?? false },
+    generation,
+    carried,
+    carriedKey,
+  );
 }
 
-/** `agentCreate` with the post-start bookkeeping of the New Task page. Returns the started task. */
+/** `agentCreate` with the post-start bookkeeping of the New Task page. Returns the started task.
+ * `composerKey` is the composer `composer` came from; a launch-owned draft passes a key that
+ * matches no real composer, so its bookkeeping never touches a window's own draft. */
 async function createNewTask(
   request: NewAgentTask,
   started: number,
   composer: ComposerDraft,
+  composerKey: string = HOME,
 ): Promise<AgentTask | null> {
   try {
     const task = await call(commands.agentCreate(request));
@@ -1683,8 +1742,8 @@ async function createNewTask(
     // Each swarm is chosen on purpose: it costs several agents' usage.
     updateDraft({ projectRoot: request.projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
-    clearSubmittedComposer(HOME, composer, started);
-    const closed = await editorService().closeInput?.(HOME_KEY);
+    clearSubmittedComposer(composerKey, composer, started);
+    const closed = composerKey === HOME ? await editorService().closeInput?.(HOME_KEY) : true;
     if (generation === started && closed !== false) openTask(task.id);
     return task;
   } catch (e) {

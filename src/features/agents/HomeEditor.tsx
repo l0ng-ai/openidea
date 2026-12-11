@@ -498,11 +498,15 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
       p.catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setStarting(false));
     if (elsewhere) {
       // A folder outside the workspace: opening it decides the window, the task starts there.
+      // Compare drafts and Swarm carry into the destination like a local Start would.
+      const compareSlots = compareActive ? compareTargets : [];
+      const swarmText = !compareActive ? stripSwarmCommand(composer.text) : null;
+      const swarmOn = !compareActive && (!!draft.swarm || swarmText !== null);
       done(
         (async () => {
           const { openProjectWithPolicy } = await import("@/features/app/windows");
           const opened = await openProjectWithPolicy(root, [], null, {
-            prompt: toPrompt(composer),
+            prompt: toPrompt(swarmText !== null ? { ...composer, text: swarmText } : composer),
             provider: provider?.id ?? draft.provider,
             config: config
               .filter((o) => o.values.some((v) => v.value === o.current))
@@ -514,13 +518,24 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             skillOverrides: draft.skillOverrides ?? {},
             memoryOverrides: draft.memoryOverrides ?? null,
             idle: false,
+            swarm: swarmOn,
+            ...(compareSlots.length >= 2
+              ? {
+                  compareTargets: compareSlots.map((slot) => ({ provider: slot.provider, config: slot.config })),
+                  compareJudge: draft.compareJudge
+                    ? { provider: draft.compareJudge.provider, config: draft.compareJudge.config }
+                    : null,
+                }
+              : {}),
           });
           if (!opened) return; // Cancelled: keep the draft for the next Start.
           if (
             useProject.getState().project?.root === root ||
             useProject.getState().project?.workspace?.projects.includes(root)
           )
-            await startTask(isolation, root, selectedWorktree?.cwd ?? null);
+            await (compareActive
+              ? startCompareTasks(isolation, root)
+              : startTask(isolation, root, selectedWorktree?.cwd ?? null));
           else updateDraft({ chosenRoot: null });
         })(),
       );
