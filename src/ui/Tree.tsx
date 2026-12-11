@@ -814,7 +814,7 @@ export function Tree<T>(props: TreeProps<T>) {
       e.preventDefault();
       return;
     }
-    endSearch();
+    if (!speedSearchField || !onlyMatches) endSearch();
     if (e.shiftKey) selectIndex(i, "range");
     else if (e.metaKey || e.ctrlKey) selectIndex(i, "toggle");
     else if (multiSelect && selected.size > 1 && selected.has(rows[i]!.key)) {
