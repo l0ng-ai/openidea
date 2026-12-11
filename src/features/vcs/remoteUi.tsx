@@ -1005,7 +1005,7 @@ function MultiPushDialog({
                           if (canPush) void push();
                         }}
                       />
-                      {shownRemoteOf(n.repo) && !n.repo.branch.upstream && (
+                      {shownRemoteOf(n.repo) && !n.repo.branch.upstream && !specialTarget(n.repo) && (
                         <span className={styles.pushSourceBranch} title={tx("new remote branch")}>
                           {tx("new remote branch")}
                         </span>

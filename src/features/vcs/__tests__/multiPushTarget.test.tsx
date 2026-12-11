@@ -498,6 +498,18 @@ it("pushes a typed Gerrit review ref as that ref", async () => {
   });
 });
 
+it("shows the new remote branch hint for a typed branch but not for a typed ref", async () => {
+  mocks.detached.set("/p/b", "a".repeat(40));
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repo: "/p/b" }));
+
+  const target = await screen.findByRole("combobox", { name: "Target branch of b" });
+  fireEvent.change(target, { target: { value: "release" } });
+  expect(screen.getByText("new remote branch")).toBeInTheDocument();
+  fireEvent.change(target, { target: { value: "refs/for/main" } });
+  expect(screen.queryByText("new remote branch")).toBeNull();
+});
+
 it("normalizes a full branch ref for ordinary branch pushes", async () => {
   render(<VcsDialogHost />);
   await act(() => showPushDialog({ repo: "/p/b" }));
