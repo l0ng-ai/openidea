@@ -12048,3 +12048,41 @@ async fn a_late_caller_asks_again_only_within_its_own_timeout() {
     // Its own timeout is 10 s; a second full timeout after the shared one would take 20 s.
     assert!(waited < Duration::from_secs(15), "the late caller waited {waited:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_maven_projects_side_by_side_share_one_java_analyzer() {
+    // #9493: three independent Maven projects (no aggregator POM above them) linked in the
+    // opened folder. Each would otherwise get its own server, and the others' classes
+    // would resolve to library copies instead of workspace sources.
+    for linked in [false, true] {
+        let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+            cfg.root_markers = vec!["pom.xml".into()];
+        });
+        let mut files = vec![];
+        for name in ["framework", "product", "app"] {
+            let dir = h.root.join(name);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("pom.xml"), "<project/>").unwrap();
+            let file = dir.join("src/Main.java");
+            std::fs::write(&file, "class Main {}").unwrap();
+            files.push(file);
+        }
+        if linked {
+            h.mgr.set_linked_build_roots(["framework", "product", "app"].map(|n| h.root.join(n)).to_vec());
+        }
+        for file in &files {
+            h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+        }
+        let state = h.launcher.state("java-analyzer");
+        let expected = if linked { 1 } else { 3 };
+        eventually(|| state.requested("initialize").len() == expected).await;
+        let roots: Vec<_> = state.requested("initialize").iter().map(|init| init["rootUri"].clone()).collect();
+        if linked {
+            assert_eq!(roots, vec![json!(uri_of(&h.root))]);
+        } else {
+            assert!(!roots.contains(&json!(uri_of(&h.root))), "{roots:?}");
+        }
+        assert_eq!(h.mgr.servers().len(), expected);
+        h.mgr.shutdown_all().await;
+    }
+}
