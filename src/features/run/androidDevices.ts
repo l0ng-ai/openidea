@@ -153,6 +153,8 @@ export async function stopEmulator(id: string): Promise<void> {
 
 /** The serial runs use: an AVD that is not running is started first. */
 async function prepare(id: string, signal?: AbortSignal): Promise<string> {
+  // The last listing may be missing or stale: list again before starting an AVD that may be running.
+  if (!last.serials.has(id)) await refreshDevices(androidProvider);
   const serial = last.serials.get(id);
   if (serial) return serial;
   const name = avdOf(id);

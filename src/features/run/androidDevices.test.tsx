@@ -12,7 +12,16 @@ import {
   stopEmulator,
 } from "./androidDevices";
 import { DeviceChooser } from "./DeviceChooser";
-import { BUILTIN, chosenDevice, onDevice, providerFor, refreshDevices, useDevices, withDevice } from "./devices";
+import {
+  BUILTIN,
+  chosenDevice,
+  onDevice,
+  providerFor,
+  refreshDevices,
+  selectDevice,
+  useDevices,
+  withDevice,
+} from "./devices";
 
 let targets: AndroidRunTargets;
 
@@ -217,6 +226,23 @@ describe("Android device provider", () => {
     expect(chosenDevice(install)?.device.id).toBe("avd:Pixel_9");
     expect((await onDevice(install, "run")).env.ANDROID_SERIAL).toBe("emulator-5554");
     expect(withDevice(config(["connectedDebugAndroidTest"]), "debug").env.ANDROID_SERIAL).toBe("avd:Pixel_9");
+  });
+
+  it("lists again before starting an AVD that the last listing showed stopped", async () => {
+    targets = { devices: [], avds: [avd("Pixel_9", "Pixel 9", 35)], avdError: null };
+    await refreshDevices(provider());
+    selectDevice(
+      provider(),
+      useDevices.getState().devices[KEY]!.find((d) => d.id === "avd:Pixel_9")!,
+    );
+    // Started outside the IDE since that listing.
+    targets = {
+      devices: [dev("emulator-5554")],
+      avds: [avd("Pixel_9", "Pixel 9", 35, "emulator-5554")],
+      avdError: null,
+    };
+    expect((await onDevice(config([":app:installDebug"]), "run")).env.ANDROID_SERIAL).toBe("emulator-5554");
+    expect(commands.androidLaunchAvd).not.toHaveBeenCalled();
   });
 
   it("works alongside a plugin provider, which wins for its own configurations", async () => {

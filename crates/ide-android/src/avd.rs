@@ -68,7 +68,8 @@ fn api_level(text: &str) -> Option<u32> {
 /// folder's `config.ini`. Missing files or fields leave the defaults.
 pub fn read_avd(home: &Path, name: &str) -> Avd {
     let ini = std::fs::read_to_string(home.join(format!("{name}.ini"))).unwrap_or_default();
-    let folder = ini_value(&ini, "path").map(PathBuf::from).unwrap_or_else(|| home.join(format!("{name}.avd")));
+    // A relative `path=` (avdmanager can write one) is relative to the AVD home; `join` keeps an absolute one.
+    let folder = ini_value(&ini, "path").map(|p| home.join(p)).unwrap_or_else(|| home.join(format!("{name}.avd")));
     let config = std::fs::read_to_string(folder.join("config.ini"))
         .or_else(|_| std::fs::read_to_string(home.join(format!("{name}.avd")).join("config.ini")))
         .unwrap_or_default();
@@ -166,7 +167,7 @@ fn address(value: &str) -> IdeResult<&str> {
 pub fn pair(adb: &Path, pairing_address: &str, code: &str) -> IdeResult<String> {
     let target = address(pairing_address)?;
     let code = code.trim();
-    if code.is_empty() || !code.chars().all(|c| c.is_ascii_digit()) {
+    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
         return Err(IdeError::invalid("the pairing code is the 6 digits the device shows"));
     }
     let mut cmd = Command::new(adb);
@@ -262,6 +263,12 @@ mod tests {
         let avd = read_avd(home, "Bare_Tablet");
         assert_eq!((avd.display_name.as_str(), avd.api_level, avd.device), ("Bare Tablet", Some(34), None));
 
+        // A relative `path=` is relative to the AVD home, not the working directory.
+        std::fs::create_dir_all(home.join("rel/Small.avd")).unwrap();
+        std::fs::write(home.join("Small.ini"), "path=rel/Small.avd\n").unwrap();
+        std::fs::write(home.join("rel/Small.avd/config.ini"), "avd.ini.displayname=Small Phone\n").unwrap();
+        assert_eq!(read_avd(home, "Small").display_name, "Small Phone");
+
         // Nothing on disk at all.
         let avd = read_avd(home, "Ghost");
         assert_eq!((avd.display_name.as_str(), avd.api_level), ("Ghost", None));
@@ -347,6 +354,8 @@ mod tests {
                 "Failed: Wrong password or connection was dropped."
             );
             assert!(pair(&ok, "192.168.1.5:37123", "12ab").is_err(), "digits only");
+            assert!(pair(&ok, "192.168.1.5:37123", "12345").is_err(), "6 digits");
+            assert!(pair(&ok, "192.168.1.5:37123", "1234567").is_err(), "6 digits");
             assert!(pair(&ok, "--help", "123456").is_err());
 
             let connected = tool(dir.path(), "adb-conn", "echo 'connected to 192.168.1.5:40000'\n");
