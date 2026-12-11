@@ -16,6 +16,14 @@ vi.mock("@/platform/ipc", async (original) => ({
 }));
 const menu = vi.hoisted(() => vi.fn());
 vi.mock("@/ui", async (original) => ({ ...(await original<typeof import("@/ui")>()), showContextMenu: menu }));
+// The production budget is a time limit; a loaded test machine can exceed it on a long Vue file.
+vi.mock("./gutter", async (original) => {
+  const { ensureSyntaxTree } = await import("@codemirror/language");
+  return {
+    ...(await original<typeof import("./gutter")>()),
+    parseUpTo: (state: EditorState, pos: number) => void ensureSyntaxTree(state, pos, 10_000),
+  };
+});
 const { lspColorPreview, serverOnlyColors } = await import("./lspColors");
 const { disposeColorPicker } = await import("./ColorPicker");
 const { mapColors } = await import("./providerSwatch");

@@ -266,12 +266,12 @@ pub fn run_helper() -> Option<i32> {
     let mut args = std::env::args().skip(1);
     let first = args.next().unwrap_or_else(|| "Password:".into());
     // SSH supplies one prompt argument, including for keyboard-interactive authentication.
-    let (prompt, command_id) = match (first.as_str(), args.next()) {
-        ("--openidea-git-askpass", Some(prompt)) => {
-            (prompt, std::env::var(COMMAND_ENV).ok().and_then(|id| id.parse().ok()))
-        }
-        _ => (first, None),
+    let prompt = match (first.as_str(), args.next()) {
+        ("--openidea-git-askpass", Some(prompt)) => prompt,
+        _ => first,
     };
+    // Set for git's children, `ssh` included: its key passphrase prompt belongs to that command.
+    let command_id = std::env::var(COMMAND_ENV).ok().and_then(|id| id.parse().ok());
     let silent = std::env::var(ASKPASS_SILENT_ENV).is_ok_and(|value| value == "1");
     let ask = || -> std::io::Result<Option<String>> {
         let mut stream = TcpStream::connect(("127.0.0.1", port))?;

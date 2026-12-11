@@ -282,6 +282,8 @@ let pendingFull = false;
 let pendingRefs = false;
 /** Paths of watcher batches waiting for an incremental refresh. */
 const pendingPaths = new Set<string>();
+/** Repository roots queued by repo-scoped `vcsChanged` events. */
+const pendingRepoRoots = new Set<string>();
 /** Above this many paths one full read is cheaper than a pathspec that big. */
 const PATH_BATCH_LIMIT = 200;
 let inflight: Promise<void> | null = null;
@@ -305,8 +307,38 @@ export function scheduleRefresh(delay = 200, checkRefs = true) {
   pendingFull = true;
   pendingRefs ||= checkRefs;
   pendingPaths.clear();
+  pendingRepoRoots.clear();
   clearTimeout(timer);
   timer = setTimeout(() => void runScheduled(), delay);
+}
+
+/**
+ * Queues a single repository root for refresh after a repo-scoped `vcsChanged` event so
+ * multi-repo workspaces avoid re-walking every unchanged repository. Falls back to a full
+ * refresh when the root is unknown (e.g. an umbrella project root), only one repository is
+ * registered, or status has not loaded yet.
+ */
+export function scheduleRepoRefresh(root: string, delay = 200) {
+  const s = useVcs.getState();
+  if (!s.available) return;
+  if (pendingFull) {
+    pendingRefs = true;
+    return;
+  }
+  const norm = stripSlash(root);
+  const matched = s.roots.find((r) => stripSlash(r) === norm);
+  if (matched && s.statusLoaded && s.roots.length > 1 && s.unavailableRoots.length === 0) {
+    pendingRepoRoots.add(matched);
+    pendingRefs = true;
+    if (pendingRepoRoots.size >= s.roots.length) {
+      scheduleRefresh(delay, true);
+      return;
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => void runScheduled(), delay);
+    return;
+  }
+  scheduleRefresh(delay, true);
 }
 
 /**
@@ -351,7 +383,28 @@ async function runScheduled(): Promise<void> {
   }
   const full = pendingFull;
   pendingFull = false;
-  if (full || pendingPaths.size === 0) return refreshStatus(pendingRefs);
+  if (full || (pendingPaths.size === 0 && pendingRepoRoots.size === 0)) {
+    pendingRepoRoots.clear();
+    pendingPaths.clear();
+    return refreshStatus(pendingRefs);
+  }
+  if (pendingRepoRoots.size > 0) {
+    const repos = [...pendingRepoRoots];
+    pendingRepoRoots.clear();
+    if (pendingPaths.size > 0) {
+      const roots = useVcs.getState().roots;
+      for (const p of pendingPaths) {
+        const owner = repoOf(p, roots);
+        if (owner && !repos.includes(owner)) repos.push(owner);
+      }
+      pendingPaths.clear();
+    }
+    const s = useVcs.getState();
+    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length) {
+      return refreshStatus(pendingRefs);
+    }
+    return refreshStatus(pendingRefs, repos);
+  }
   const paths = [...pendingPaths];
   pendingPaths.clear();
   return refreshPathsNow(paths);
@@ -366,13 +419,17 @@ export function refreshNow(): Promise<void> {
   return refreshStatus(true);
 }
 
-function refreshStatus(checkRefs: boolean): Promise<void> {
+function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Promise<void> {
   if (!useVcs.getState().available) return Promise.resolve();
   pendingRefs ||= checkRefs;
   if (inflight) {
     // A full refresh answers for every path: queue it as one, drained after the running read, so a
     // pending batch of paths cannot swallow it (and the caller still reads the state it produced).
-    pendingFull = true;
+    if (scopedRepos?.length && !pendingFull) {
+      for (const r of scopedRepos) pendingRepoRoots.add(r);
+    } else {
+      pendingFull = true;
+    }
     followUp ??= inflight.then(() => {
       followUp = null;
       return runScheduled();
@@ -382,6 +439,7 @@ function refreshStatus(checkRefs: boolean): Promise<void> {
   const generation = projectGeneration;
   const refreshRefs = pendingRefs;
   pendingRefs = false;
+  const scopedList = scopedRepos?.length ? [...scopedRepos] : null;
   inflight = (async () => {
     useVcs.setState({ loading: true });
     try {
@@ -400,7 +458,7 @@ function refreshStatus(checkRefs: boolean): Promise<void> {
       );
       const [vcsRoots, status, selected] = await Promise.all([
         call(commands.vcsRoots()),
-        call(commands.vcsStatus()).then(
+        call(scopedList ? commands.vcsStatusPaths(scopedList) : commands.vcsStatus()).then(
           (files) => ({ files }),
           (error: unknown) => ({ error }),
         ),
@@ -530,7 +588,15 @@ function refreshStatus(checkRefs: boolean): Promise<void> {
           .map((r) => r.root)
           .join("\n"),
       );
-      applyStatus(status.files, branch, s.repo ?? roots[0] ?? null);
+      const currentState = useVcs.getState();
+      if (scopedList && (!sameRoots || !currentState.statusLoaded)) {
+        void refreshNow();
+        return;
+      }
+      const nextStatus = scopedList
+        ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
+        : status.files;
+      applyStatus(nextStatus, branch, s.repo ?? roots[0] ?? null);
       useVcs.setState({
         branches: sameBranches(s.branches, branches) ? s.branches : branches,
         stashes,
@@ -605,6 +671,26 @@ export function refreshPathsNow(paths: readonly string[]): Promise<void> {
   });
   inflight = done;
   return done;
+}
+
+/**
+ * `base` with the entries owned by any repository in `changedRepos` replaced by `fresh`.
+ * Ownership is determined by innermost root (`repoOf`), so refreshing an enclosing repository
+ * preserves entries belonging to nested repositories while still updating any path in `fresh`.
+ */
+export function mergeRepoStatus(
+  base: readonly FileStatus[],
+  roots: readonly string[],
+  changedRepos: readonly string[],
+  fresh: readonly FileStatus[],
+): FileStatus[] {
+  const changed = new Set(changedRepos.map(stripSlash));
+  const answered = new Set(fresh.map((f) => stripSlash(f.path)));
+  const keep = (f: FileStatus) => {
+    const owner = repoOf(f.path, roots);
+    return (!owner || !changed.has(stripSlash(owner))) && !answered.has(stripSlash(f.path));
+  };
+  return [...base.filter(keep), ...fresh].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
 }
 
 /**
@@ -780,8 +866,10 @@ export function installVcsStore(): () => void {
     if (useVcs.getState().root === root && useVcs.getState().available === available) return;
     projectGeneration++;
     pendingRefs = false;
+    pendingFull = false;
     clearTimeout(timer);
     pendingPaths.clear();
+    pendingRepoRoots.clear();
     useVcs.setState({ ...initial, available, root, version: useVcs.getState().version + 1 });
     setContext("vcsAvailable", available);
     setContext("vcsKind", "git");
@@ -798,8 +886,8 @@ export function installVcsStore(): () => void {
   const unsubProject = useProject.subscribe((s, prev) => {
     if (s.project !== prev.project) onProject();
   });
-  const offVcs = onIdeEvent("vcsChanged", () => {
-    if (useVcs.getState().available) scheduleRefresh(200);
+  const offVcs = onIdeEvent("vcsChanged", (e) => {
+    if (useVcs.getState().available) scheduleRepoRefresh(e.root, 200);
     else void discoverRoots();
   });
   // `.git/**` internals show up through other watchers too; refreshing status

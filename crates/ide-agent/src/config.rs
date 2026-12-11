@@ -395,6 +395,75 @@ pub(crate) fn verify_automation_ceiling(
     Ok(())
 }
 
+/// Forces `config` and `wanted` onto a read-only / plan mode where `provider` offers one and
+/// disables auto-approval switches, so a Judge task never runs with write/bypass defaults.
+pub(crate) fn apply_judge_read_only(
+    provider: &str,
+    config: &mut [AgentConfigOption],
+    wanted: &mut Vec<crate::model::AgentConfigChoice>,
+) {
+    wanted.retain(|c| !is_approval_option_id(&c.id));
+    ask_for_approvals(config);
+
+    let set_mode = |config: &mut [AgentConfigOption],
+                    wanted: &mut Vec<crate::model::AgentConfigChoice>,
+                    candidates: &[&str],
+                    fallback: Option<&str>| {
+        if let Some(opt) = config.iter_mut().find(|o| o.id == "mode" || o.category.as_deref() == Some("mode")) {
+            let found = candidates.iter().find_map(|cand| {
+                opt.values
+                    .iter()
+                    .find(|v| {
+                        v.value.eq_ignore_ascii_case(cand)
+                            || v.value.rsplit(['#', '/']).next().is_some_and(|tail| tail.eq_ignore_ascii_case(cand))
+                    })
+                    .map(|v| v.value.clone())
+            });
+            if let Some(val) = found {
+                let id = opt.id.clone();
+                opt.current = Some(val.clone());
+                upsert_choice(wanted, &id, &val);
+                return;
+            }
+        }
+        if let Some(fb) = fallback {
+            upsert_choice(wanted, "mode", fb);
+        }
+    };
+
+    match provider {
+        "claude" | "claude-acp" => {
+            set_mode(config, wanted, &["plan", "default"], Some("plan"));
+        }
+        "codex" | "codex-acp" => {
+            set_mode(config, wanted, &["read-only", "ask"], Some("read-only"));
+        }
+        "copilot" => {
+            upsert_choice(wanted, "allow_all", "off");
+            if let Some(opt) = config.iter_mut().find(|o| o.id == "allow_all") {
+                opt.current = Some("off".into());
+            }
+            set_mode(config, wanted, &["plan", "ask"], Some("plan"));
+        }
+        "cursor" => {
+            upsert_choice(wanted, CURSOR_APPROVAL, "ask");
+            if let Some(opt) = config.iter_mut().find(|o| o.id == CURSOR_APPROVAL) {
+                opt.current = Some("ask".into());
+            }
+            set_mode(config, wanted, &["ask", "plan"], None);
+        }
+        _ => {
+            set_mode(config, wanted, &["read-only", "readonly", "plan", "ask"], None);
+        }
+    }
+
+    for opt in config.iter().filter(|o| is_approval_option(o)) {
+        if let Some(cur) = opt.current.as_deref() {
+            upsert_choice(wanted, &opt.id, cur);
+        }
+    }
+}
+
 /// The settings in a `session/new` or `session/load` result: its select `configOptions`,
 /// plus the older `modes` / `models` fields for what those don't cover.
 pub(crate) fn options_of(result: &Value) -> Vec<AgentConfigOption> {

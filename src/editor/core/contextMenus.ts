@@ -110,6 +110,8 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
       label: "Copy / Paste Special",
       submenu: [
         { kind: "action", action: "editor.copyPathReference" },
+        { kind: "action", action: "editor.copyPathWithLineNumber" },
+        { kind: "action", action: "editor.copyAbsolutePathWithLineNumber" },
         { kind: "action", action: "editor.copyReference" },
         // A virtual document's `path` is not a file to point an agent at.
         ...(slot.model.virtual || isVirtualUri(slot.model.path)
@@ -240,6 +242,8 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
   const split = paneIds(state).length > 1;
   const project = useProject.getState().project;
   const inProject = !!path && !!project && (path === project.root || path.startsWith(`${project.root}/`));
+  // The line-number rows read the caret of the active editor, so only the active tab offers them.
+  const current = state.activePane === paneId && state.panes[paneId]?.active === tab.id;
   const activateThen = (run: () => void) => () => {
     host.activate(paneId, tab.id, false);
     run();
@@ -271,6 +275,15 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
             label: "Copy Path/Reference…",
             submenu: [
               { kind: "action", action: "project.copyAbsolutePath", arg: path, label: "Absolute Path" },
+              ...(current
+                ? ([
+                    {
+                      kind: "action",
+                      action: "editor.copyAbsolutePathWithLineNumber",
+                      label: "Absolute Path with line number",
+                    },
+                  ] as MenuItem[])
+                : []),
               { kind: "action", action: "project.copyFileName", arg: path, label: "File Name" },
               ...(inProject
                 ? ([
@@ -280,6 +293,15 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
                       arg: path,
                       label: "Path From Content Root",
                     },
+                    ...(current
+                      ? ([
+                          {
+                            kind: "action",
+                            action: "editor.copyPathWithLineNumber",
+                            label: "Path with line number",
+                          },
+                        ] as MenuItem[])
+                      : []),
                   ] as MenuItem[])
                 : []),
               // The links the project view and the editor chooser offer (features/vcs: GitHub Link).

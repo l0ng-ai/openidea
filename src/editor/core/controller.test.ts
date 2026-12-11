@@ -1301,6 +1301,13 @@ describe("editor action when clauses", () => {
   ])("%s leaves keys to a tool window's speed search, e.g. ⌘⌫ to Delete Line", (_, when) => {
     expect(evaluateWhen(when, { ...editorBehind, toolWindowFocus: true })).toBe(false);
   });
+
+  it.each([
+    ["TEXT_WHEN", TEXT_WHEN],
+    ["EDITOR_WHEN", EDITOR_WHEN],
+  ])("%s leaves keys to a focused preview, e.g. ⌥⌘L in Find in Files", (_, when) => {
+    expect(evaluateWhen(when, { ...editorBehind, toolWindowFocus: false, embeddedEditorFocus: true })).toBe(false);
+  });
 });
 
 describe("non-file tabs and split panes in Back / Forward", () => {

@@ -70,6 +70,7 @@ import {
   type TreeOptions,
 } from "./model";
 import { projectFs } from "./fs";
+import { useFileNesting, withFileNesting, type FileNestingConfig } from "./fileNesting";
 import { ancestorsInTree, projectNativeTree, projectionInput, type DirectoryProjection } from "./projectViewProjection";
 import { PROJECT_TYPES, type ProjectType } from "@/ui/projectType";
 import {
@@ -291,6 +292,7 @@ let memo: {
   extras: ReadonlyMap<string, ProjectViewRootContribution>;
   facets: unknown;
   attached: unknown;
+  nesting: FileNestingConfig;
   model: TreeModel;
 } | null = null;
 
@@ -315,6 +317,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
   const files = filesOf(s);
   const facets = useProject.getState().settings?.projectStructure?.facets;
   const attached = useProjectRoots.getState().attached;
+  const nesting = useFileNesting.getState().config;
   if (
     memo &&
     memo.unity === s.unity &&
@@ -332,6 +335,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memo.files === files &&
     memo.facets === facets &&
     memo.attached === attached &&
+    memo.nesting === nesting &&
     memo.extras === useProjectViewRoots.getState().roots
   )
     return memo.model;
@@ -410,6 +414,8 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
         : [],
     );
     model = withReadOnlyFolders(model, libraries);
+    if (nesting.enabled && !isFilteredMode(s.mode) && s.mode !== "scratches" && !isPluginProjectViewPane(s.mode))
+      model = withFileNesting(model, nesting.rules);
   }
   memo = {
     unity: s.unity,
@@ -427,6 +433,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     files,
     facets,
     attached,
+    nesting,
     extras,
     model,
   };
@@ -1740,6 +1747,13 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
       next.add(a);
       changed = true;
     }
+  const nestedKey = model.keyOfPath.get(path);
+  if (nestedKey)
+    for (const a of ancestorsInTree(model)(nestedKey))
+      if (!next.has(a)) {
+        next.add(a);
+        changed = true;
+      }
   if (changed) setExpanded(next);
   const pluginPane = isPluginProjectViewPane(get().mode);
   const request = {

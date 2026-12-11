@@ -11,6 +11,7 @@ import { getChunks, type Chunk, type MergeView, uncollapseUnchanged } from "@cod
 import { changedLineGutters, chunkKind, type DiffKind } from "./cm";
 import { arrowButton } from "./diffControls";
 import styles from "./DiffEditor.module.css";
+import "./diffBands.css";
 
 type Side = "a" | "b";
 

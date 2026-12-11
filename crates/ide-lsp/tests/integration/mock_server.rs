@@ -2076,6 +2076,107 @@ async fn a_pull_rejected_with_content_modified_is_retried() {
     eventually(|| shown(&h, &path, "mock") == Some(vec!["bad".into()])).await;
 }
 
+/// Servers whose diagnostics depend on other files (`interFileDependencies`) get the other open
+/// files pulled again once typing pauses, not only after a save.
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_pull_dependent_files_once_typing_pauses() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": true, "workspaceDiagnostics": false });
+    let h = harness(&[("mock", caps)]);
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(pull_responder());
+    let (doc, _) = h.open("a.mk", "ok\n");
+    let (_, other_path) = h.open("b.mk", "ok\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let other = uri_of(&other_path);
+    let pulls_of_other =
+        || s.requested("textDocument/diagnostic").iter().filter(|p| p["textDocument"]["uri"] == other.as_str()).count();
+    eventually(|| pulls_of_other() >= 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = pulls_of_other();
+
+    for version in 2..12 {
+        h.mgr.did_change(doc, version, &[change(rng(0, 0, 0, 0), "x")], &|| unreachable!());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    eventually(|| pulls_of_other() > before).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // One per pause; a stalled runner may split the burst into two.
+    let pulls = pulls_of_other() - before;
+    assert!((1..=2).contains(&pulls), "{pulls} pulls of the other file for 10 edits");
+}
+
+/// Typing in one file does not hold back what another file's own save asked for, even from a
+/// server slower than the pauses in typing.
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_elsewhere_does_not_hold_back_a_saved_files_pull() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": true, "workspaceDiagnostics": false });
+    let h = harness(&[("mock", caps)]);
+    let s = h.launcher.state("mock");
+    let pull = pull_responder();
+    *s.responder.lock() = Some(Arc::new(move |s: &MockState, method: &str, params: &Value| {
+        if method == "textDocument/diagnostic"
+            && params["textDocument"]["uri"].as_str().is_some_and(|u| u.ends_with("b.mk"))
+        {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        pull(s, method, params)
+    }));
+    let (typed, _) = h.open("a.mk", "ok\n");
+    let (saved, saved_path) = h.open("b.mk", "ok\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    eventually(|| shown(&h, &saved_path, "mock") == Some(vec![])).await;
+
+    h.mgr.did_change(saved, 2, &[change(rng(0, 0, 0, 2), "bad")], &|| unreachable!());
+    h.mgr.did_save(saved, "bad\n");
+    // Keep typing in the other file with pauses longer than the one that pulls dependents but
+    // shorter than the server's answer.
+    let mut version = 2;
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    while shown(&h, &saved_path, "mock") != Some(vec!["bad".into()]) {
+        assert!(std::time::Instant::now() < deadline, "the saved file's diagnostics never arrived while typing");
+        h.mgr.did_change(typed, version, &[change(rng(0, 0, 0, 0), "x")], &|| unreachable!());
+        version += 1;
+        tokio::time::sleep(Duration::from_millis(450)).await;
+    }
+}
+
+/// A file still waiting for an answer when typing elsewhere pauses is pulled again after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dependent_waiting_for_an_answer_is_pulled_again_after_it() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": true, "workspaceDiagnostics": false });
+    let h = harness(&[("mock", caps)]);
+    let s = h.launcher.state("mock");
+    let pull = pull_responder();
+    *s.responder.lock() = Some(Arc::new(move |s: &MockState, method: &str, params: &Value| {
+        if method == "textDocument/diagnostic"
+            && params["textDocument"]["uri"].as_str().is_some_and(|u| u.ends_with("b.mk"))
+        {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        pull(s, method, params)
+    }));
+    let (typed, _) = h.open("a.mk", "ok\n");
+    let (saved, saved_path) = h.open("b.mk", "ok\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    eventually(|| shown(&h, &saved_path, "mock") == Some(vec![])).await;
+    let saved_uri = uri_of(&saved_path);
+    let pulls_of_saved = || {
+        s.requested("textDocument/diagnostic").iter().filter(|p| p["textDocument"]["uri"] == saved_uri.as_str()).count()
+    };
+
+    h.mgr.did_change(saved, 2, &[change(rng(0, 0, 0, 2), "bad")], &|| unreachable!());
+    h.mgr.did_save(saved, "bad\n");
+    eventually(|| pulls_of_saved() >= 2).await;
+    let before = pulls_of_saved();
+    // The pause after this edit comes while the saved file's pull is still being answered.
+    h.mgr.did_change(typed, 2, &[change(rng(0, 0, 0, 0), "x")], &|| unreachable!());
+    eventually(|| shown(&h, &saved_path, "mock") == Some(vec!["bad".into()])).await;
+    eventually(|| pulls_of_saved() == before + 1).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn show_message_request_unknown_action_replies_null() {
     let h = harness(&[("mock", incremental_caps())]);
@@ -6919,6 +7020,8 @@ async fn covered_candidates_do_not_count_toward_the_open_limit() {
 async fn candidates_skip_the_directories_the_server_covers() {
     for (commands, reported) in [
         (json!(["openidea.workspace.coveredFiles", "openidea.workspace.coveredRoots"]), json!(["src"])),
+        // Java's own URI form, as java-usages sends it: `file:/p/src`.
+        (json!(["openidea.workspace.coveredFiles", "openidea.workspace.coveredRoots"]), json!(["java"])),
         (json!(["openidea.workspace.coveredFiles", "openidea.workspace.coveredRoots"]), json!(null)),
         (json!(["openidea.workspace.coveredFiles"]), json!(["src"])),
     ] {
@@ -6927,7 +7030,11 @@ async fn candidates_skip_the_directories_the_server_covers() {
         let h = harness(&[("mock", caps)]);
         let s = h.launcher.state("mock");
         let src = h.root.join("src");
-        let roots = reported.as_array().map(|r| r.iter().map(|_| json!(uri_of(&src))).collect::<Vec<_>>());
+        let uri = |style: &Value| match style.as_str() {
+            Some("java") => format!("file:{}", uri_of(&src).strip_prefix("file://").unwrap()),
+            _ => uri_of(&src),
+        };
+        let roots = reported.as_array().map(|r| r.iter().map(|style| json!(uri(style))).collect::<Vec<_>>());
         let responder = open_files_only(vec![]);
         *s.responder.lock() = Some(Arc::new(move |s, method, params| {
             if method == "workspace/executeCommand" {

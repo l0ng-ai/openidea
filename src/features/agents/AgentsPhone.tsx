@@ -161,7 +161,7 @@ function TaskList() {
         ) : (
           <span className={styles.search} />
         )}
-        <IconButton icon="plus" size="small" title="New Task" onClick={() => openHome()} />
+        <IconButton icon="plus" className={styles.addTask} title="New Task" onClick={() => openHome()} />
       </div>
       <div className={styles.list}>
         {sections.length === 0 &&
@@ -182,26 +182,36 @@ function TaskList() {
           ))}
         {sections.map((section) => {
           // Archived tasks stay folded until asked for (or found by a search).
-          const folded = section.key === "g:archived" && !matches && !open.has(section.key);
+          const collapsible = section.key === "g:archived" && !matches;
+          const folded = collapsible && !open.has(section.key);
+          const heading = (
+            <>
+              {tx(section.label)}
+              <span className={styles.count}>{section.tasks.length}</span>
+            </>
+          );
           return (
             <section key={section.key} className={styles.section}>
-              <button
-                type="button"
-                className={styles.sectionHead}
-                aria-expanded={!folded}
-                onClick={() =>
-                  setOpen((o) => {
-                    const next = new Set(o);
-                    if (folded) next.add(section.key);
-                    else next.delete(section.key);
-                    return next;
-                  })
-                }
-              >
-                <span>{tx(section.label)}</span>
-                <span className={styles.count}>{section.tasks.length}</span>
-                {section.key === "g:archived" && <Icon name={folded ? "chevron-right" : "chevron-down"} size={14} />}
-              </button>
+              {collapsible ? (
+                <button
+                  type="button"
+                  className={styles.sectionHead}
+                  aria-expanded={!folded}
+                  onClick={() =>
+                    setOpen((previous) => {
+                      const next = new Set(previous);
+                      if (next.has(section.key)) next.delete(section.key);
+                      else next.add(section.key);
+                      return next;
+                    })
+                  }
+                >
+                  {heading}
+                  <Icon name={folded ? "chevron-right" : "chevron-down"} size={14} />
+                </button>
+              ) : (
+                <h2 className={styles.sectionHead}>{heading}</h2>
+              )}
               {!folded && (
                 <ul className={styles.rows}>
                   {section.tasks.map((task) => (
@@ -212,7 +222,7 @@ function TaskList() {
                         onClick={() => openTask(task.id)}
                         onContextMenu={(e) => showContextMenu(e, taskMenu([task]))}
                       >
-                        <Icon name={providerIcon(task.provider)} size={20} label={providerName(task.provider)} />
+                        <Icon name={providerIcon(task.provider)} size={16} label={providerName(task.provider)} />
                         <span className={styles.rowText}>
                           <span className={clsx(styles.rowTitle, unread.has(task.id) && styles.unread)}>
                             {matches?.get(task.id)?.length ? (
@@ -221,23 +231,25 @@ function TaskList() {
                               task.title
                             )}
                           </span>
-                          <span className={styles.rowDetail}>
-                            {task.status !== "ready" && task.status !== "archived" && (
-                              <>
-                                <TaskStatusMark task={task.id} />
-                                <T>{statusLabel(task.status)}</T>
-                                <span aria-hidden="true">·</span>
-                              </>
-                            )}
-                            {project?.workspace && <span>{basename(task.projectRoot ?? project.root)} ·</span>}
-                            {task.isolation === "worktree" && <span>{branchLabel(task.branch)} ·</span>}
-                            <span>{age(task.updatedMs ?? 0)}</span>
-                          </span>
+                          {((task.status !== "ready" && task.status !== "archived") ||
+                            project?.workspace ||
+                            task.isolation === "worktree") && (
+                            <span className={styles.rowDetail}>
+                              {task.status !== "ready" && task.status !== "archived" && (
+                                <>
+                                  <TaskStatusMark task={task.id} />
+                                  <T>{statusLabel(task.status)}</T>
+                                </>
+                              )}
+                              {project?.workspace && <span>{basename(task.projectRoot ?? project.root)}</span>}
+                              {task.isolation === "worktree" && <span>{branchLabel(task.branch)}</span>}
+                            </span>
+                          )}
                         </span>
                         {unread.has(task.id) && (
                           <span className={styles.unreadDot} role="img" aria-label={t("Unread")} />
                         )}
-                        <Icon name="chevron-right" size={16} className={styles.chevron} />
+                        <span className={styles.age}>{age(task.updatedMs ?? 0)}</span>
                       </button>
                     </li>
                   ))}

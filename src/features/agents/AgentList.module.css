@@ -84,6 +84,9 @@
 .pageError > .error {
   margin: 0;
 }
+.pageErrorActions {
+  margin-top: var(--space-2);
+}
 .registryState {
   display: flex;
   align-items: center;

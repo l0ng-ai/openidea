@@ -165,6 +165,42 @@ describe("IntelliJ theme import", () => {
     expect(theme.tokens["--bg-log-current-branch"]).toBe("#2a3140");
   });
 
+  it("keeps an alert's explicit background separate from dialogs and popups", () => {
+    const ui = {
+      "AlertDialog.background": "#314159",
+      "Popup.background": "#223344",
+      "Dialog.background": "#182838",
+      "Panel.background": "#101820",
+    };
+    const { theme } = convertIntellijTheme(JSON.stringify({ name: "Alerts", dark: true, ui }));
+    expect(theme.tokens).toMatchObject({
+      "--bg-message-dialog": "#314159",
+      "--bg-popup": "#223344",
+      "--bg-dialog": "#182838",
+      "--bg-app": "#101820",
+    });
+  });
+
+  it("imports the native message button fill without changing the accent fallback", () => {
+    const ui = {
+      "Button.default.startBackground": "#123456",
+      "Button.default.endBackground": "#234567",
+      "Button.default.background": "#345678",
+      "Component.focusColor": "#456789",
+    };
+    const start = convertIntellijTheme(JSON.stringify({ name: "Start", dark: true, ui }));
+    expect(start.theme.tokens["--bg-message-dialog-primary"]).toBe("#123456");
+    const end = convertIntellijTheme(
+      JSON.stringify({
+        name: "End",
+        dark: true,
+        ui: { "Button.default.endBackground": "#234567", "Button.default.background": "#345678" },
+      }),
+    );
+    expect(end.theme.tokens["--bg-message-dialog-primary"]).toBe("#234567");
+    expect(end.theme.tokens["--accent"]).toBe("#345678");
+  });
+
   it("maps the selection foreground colour (#2446)", () => {
     const s = convertIcls(`<scheme name="Sel" version="142" parent_scheme="Default"><colors>
       <option name="SELECTION_BACKGROUND" value="214283" />

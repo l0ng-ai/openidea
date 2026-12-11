@@ -51,7 +51,7 @@ done
     for window in ["first", "second"] {
         let send = send.clone();
         host.project(window).unwrap().agents.subscribe_as(
-            "",
+            window,
             Arc::new(move |event| {
                 if let AgentEvent::ModelCatalog { catalog } = event {
                     let _ = send.send((window, catalog));

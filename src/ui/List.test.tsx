@@ -67,6 +67,21 @@ describe("List", () => {
     expect(rows.map((r) => r.getAttribute("aria-rowindex"))).toEqual(["2", "3"]);
   });
 
+  it("tints rows with their file colour (#9376)", () => {
+    render(
+      <List
+        aria-label="Targets"
+        items={["src/test/FakeGreeter.java", "src/main/FriendlyGreeter.java"]}
+        getKey={(r) => r}
+        renderItem={(r) => <span>{r}</span>}
+        rowTint={(r) => (r.includes("/test/") ? "var(--file-color-green)" : undefined)}
+      />,
+    );
+    const [test, main] = screen.getAllByRole("option");
+    expect(test!.style.getPropertyValue("--row-tint")).toBe("var(--file-color-green)");
+    expect(main!.style.getPropertyValue("--row-tint")).toBe("");
+  });
+
   it("tells assistive tech which row of a table body is selected", () => {
     render(
       <List
