@@ -99,14 +99,15 @@ export async function openAopTargets(markers: AopMarkers, anchor: { x: number; y
 /**
  * An advice's advised methods are fetched when its marker is clicked, not with the markers: one
  * navigates directly, several open the chooser by label. Advices sharing the icon are asked
- * together, and one that fails leaves the others' methods; a cancelled one (the user moved on)
- * opens nothing. A failed or empty answer does nothing: the icon is cleared by the marker refresh
+ * together, and one that fails leaves the others' methods; a cancelled one, or an edit of the
+ * document while they were asked (`edited`), opens nothing: the answers may be stale. A failed or empty answer does nothing: the icon is cleared by the marker refresh
  * when the server itself went away.
  */
 async function openAdvisedTargets(
   advices: readonly { marker: SpringAopMarker; pos: Pos }[],
   doc: number,
   anchor: { x: number; y: number },
+  edited: () => boolean,
 ) {
   const answers = await Promise.allSettled(
     advices.map(({ pos }) => {
@@ -114,6 +115,7 @@ async function openAdvisedTargets(
       return lspRequest(() => commands.lspSpringAopAdvised(request, doc, pos));
     }),
   );
+  if (edited()) return;
   const targets: SpringAopTarget[] = [];
   for (const answer of answers) {
     if (answer.status === "fulfilled") targets.push(...(answer.value ?? []));
@@ -198,7 +200,8 @@ class AopMarker extends GutterMarker {
           const pos = this.advicePosition(marker);
           return pos ? [{ marker, pos }] : [];
         });
-        if (advices.length) void openAdvisedTargets(advices, this.ctx.doc, anchor);
+        const text = this.view.state.doc;
+        if (advices.length) void openAdvisedTargets(advices, this.ctx.doc, anchor, () => this.view.state.doc !== text);
       }
     });
     return button;

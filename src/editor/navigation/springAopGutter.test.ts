@@ -265,6 +265,18 @@ describe("spring AOP gutter", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(nav.openPopup).toHaveBeenCalledOnce();
     expect(nav.navigateTo).not.toHaveBeenCalled();
+    // An edit while they were asked, then one fails: the answer that came is stale too.
+    let fail!: (v: unknown) => void;
+    ipc.lspSpringAopAdvised.mockImplementation(async (_request: number, _doc: number, pos: { col: number }) =>
+      pos.col === 7 ? advisedAnswer([PLACE]) : new Promise((r) => (fail = r)),
+    );
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(6));
+    view!.dispatch({ changes: { from: view!.state.doc.length, insert: "\n" } });
+    fail({ status: "error", error: { kind: "internal", message: "timed out" } });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(nav.openPopup).toHaveBeenCalledOnce();
+    expect(nav.navigateTo).not.toHaveBeenCalled();
   });
 
   it("clicks the advice whose line the icon moved to, not its position before the edit", async () => {
