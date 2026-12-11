@@ -558,8 +558,9 @@ pub fn save_file_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
 }
 
 /// [`save_file_strict`] for a file the caller has already looked at: `same` sees the metadata of
-/// the file as opened for the write, and the save fails before changing anything when it says
-/// no. The path may name another file by the time it is opened; this one is then left alone.
+/// the file as opened for the write, then of the path once the copy is made, and the save fails
+/// before changing anything when it says no. So the path named that file when it was opened and
+/// when it was copied: another file moved there is left alone, and is not what the copy holds.
 pub fn save_file_strict_if(path: &Path, bytes: &[u8], same: impl Fn(&fs::Metadata) -> bool) -> IdeResult<f64> {
     save_file_impl(path, bytes, true, Some(&same))
 }
@@ -604,6 +605,12 @@ fn save_file_impl(
         }
         Err(e) => return Err(e.into()),
     };
+    if let (Some(same), Some(backup)) = (same, &backup)
+        && !fs::metadata(&target).is_ok_and(|meta| same(&meta))
+    {
+        let _ = fs::remove_file(backup);
+        return Err(replaced());
+    }
     let written = (|| -> std::io::Result<()> {
         file.set_len(0)?;
         file.write_all(bytes)?;
@@ -855,8 +862,8 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no copy left behind");
     }
 
-    /// The path can name another file by the time the save opens it, or right after: the write
-    /// goes to the file that was checked, or nowhere.
+    /// The path can name another file by the time the save opens it, or right after: neither
+    /// file is written.
     #[cfg(unix)]
     #[test]
     fn a_checked_save_leaves_a_file_that_replaced_the_path() {
@@ -871,14 +878,15 @@ mod tests {
         fs::write(&other, b"other").unwrap();
         let checked = fs::metadata(&path).unwrap().ino();
 
-        // Replaced once the save holds the checked file open.
-        save_file_strict_if(&path, b"restored", |meta| {
-            fs::rename(&other, &path).unwrap();
+        // Replaced once the save holds the checked file open: the first check does it.
+        let replaced = save_file_strict_if(&path, b"restored", |meta| {
+            let _ = fs::rename(&other, &path);
             meta.ino() == checked
-        })
-        .unwrap();
-        assert_eq!(fs::read(&link).unwrap(), b"restored");
+        });
+        assert!(replaced.is_err());
+        assert_eq!(fs::read(&link).unwrap(), b"checked");
         assert_eq!(fs::read(&path).unwrap(), b"other");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no copy left behind");
 
         // Replaced before the save opens it.
         assert!(save_file_strict_if(&path, b"again", |meta| meta.ino() == checked).is_err());
