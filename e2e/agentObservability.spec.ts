@@ -459,6 +459,7 @@ async function setupHarness(page: import("@playwright/test").Page) {
         spanCount: 5,
         truncated: false,
         pushedToOtlp: false,
+        otlpRejectedSpans: 0,
       });
       handlers.vcs_branch_info = () => ({ head: "main" });
       handlers.vcs_branches = () => [{ name: "main", remote: false, current: true }];

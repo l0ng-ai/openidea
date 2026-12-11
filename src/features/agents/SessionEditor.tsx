@@ -146,8 +146,29 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const handleJumpToEntry = useCallback((entryIndex: number) => {
     const root = sessionRoot.current;
     if (!root) return;
-    const target = root.querySelector<HTMLElement>(`[data-entry-index="${entryIndex}"]`);
-    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    // Direct match first (top-level entry or already-expanded grouped tool).
+    const direct = root.querySelectorAll<HTMLElement>(`[data-entry-index="${entryIndex}"]`);
+    const exactInner = [...direct].find((el) => !el.hasAttribute("data-entry-end"));
+    if (exactInner) {
+      exactInner.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    // Otherwise locate the containing grouped ProcessRun row, expand its <details> fold if closed,
+    // and scroll to the inner tool entry mounted synchronously by Fold.
+    const groupedRows = root.querySelectorAll<HTMLElement>("[data-entry-index][data-entry-end]");
+    for (const group of groupedRows) {
+      const start = Number(group.getAttribute("data-entry-index"));
+      const end = Number(group.getAttribute("data-entry-end"));
+      if (!Number.isFinite(start) || !Number.isFinite(end) || entryIndex < start || entryIndex > end) continue;
+      const details = group.querySelector<HTMLDetailsElement>("details");
+      if (details && !details.open) {
+        details.querySelector<HTMLElement>(":scope > summary")?.click();
+      }
+      const nested = group.querySelector<HTMLElement>(`details [data-entry-index="${entryIndex}"]`);
+      (nested ?? group).scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    direct[0]?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, []);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
   return (

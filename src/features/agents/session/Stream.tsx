@@ -1038,7 +1038,8 @@ export function Stream({
     for (const row of rows) {
       if (row.kind === "entry" && row.entry.type === "user" && !row.entry.steered) {
         flushTurn();
-        currentTurn = turns?.get(row.index) ?? currentTurn + 1;
+        const zeroBasedTurn = turns?.get(row.index);
+        currentTurn = zeroBasedTurn !== undefined ? zeroBasedTurn + 1 : currentTurn + 1;
       } else if (row.kind === "entry" && row.entry.type === "plan" && row.entry.items.length > 0) {
         const done = row.entry.items.filter((i) => i.status === "completed").length;
         latestPlan = { done, total: row.entry.items.length };
@@ -1172,6 +1173,7 @@ export function Stream({
             key={row.index}
             className={styles.conversationRow}
             data-entry-index={row.index}
+            data-entry-end={row.kind === "process" ? row.entries[row.entries.length - 1]?.index : undefined}
             data-turn-row={isUserTurn ? row.index : undefined}
             data-message={
               (row.kind === "entry" && (row.entry.type === "user" || row.entry.type === "agent")) || undefined

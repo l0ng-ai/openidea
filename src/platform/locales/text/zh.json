@@ -13543,6 +13543,8 @@
   "Skill (Auto)": "技能（自动）",
   "Built-in IDE": "IDE 内置",
   "Copied OTel JSON, but OTLP push failed": "已复制 OTel JSON，但推送至 OTLP 失败",
+  "Copied OTel JSON; collector rejected some spans": "已复制 OTel JSON；收集器拒绝了部分 Span",
+  "{count} spans rejected (HTTP {status})": "已拒绝 {count} 个 Span（HTTP {status}）",
   "Pushed OTel traces to OTLP endpoint": "已将 OTel 追踪推送至 OTLP 端点",
   "{count} spans exported (HTTP {status})": "已导出 {count} 条 Span（HTTP {status}）",
   "Disabled unused MCP server": "已禁用未使用的 MCP 服务器",

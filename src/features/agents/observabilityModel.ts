@@ -1071,6 +1071,7 @@ function buildLocalOtelResult(reports: readonly SessionObservabilityReport[]): O
     spanCount: spans.length,
     truncated: false,
     pushedToOtlp: false,
+    otlpRejectedSpans: 0,
   };
 }
 

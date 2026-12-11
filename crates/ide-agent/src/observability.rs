@@ -55,6 +55,8 @@ pub struct TaskObservabilitySnapshot {
     pub entries: Vec<AgentEntry>,
     pub subagents: Vec<(String, Option<String>, Vec<AgentEntry>)>,
     pub ide_mcp_invocations: Vec<McpInvocationRecord>,
+    /// Instruction memory IDs captured at first session launch (`None` for legacy tasks).
+    pub startup_memory_ids: Option<Vec<String>>,
 }
 
 /// Filter selecting which slice of a task session to inspect.
@@ -490,6 +492,8 @@ pub struct OtelExportResult {
     #[serde(default)]
     pub truncated: bool,
     pub pushed_to_otlp: bool,
+    #[serde(default)]
+    pub otlp_rejected_spans: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub otlp_status: Option<u16>,
@@ -574,6 +578,8 @@ pub struct ObservabilityIndexRecord {
     pub updated_ms: f64,
     #[serde(default)]
     pub catalog_fingerprint: String,
+    #[serde(default)]
+    pub overrides_fingerprint: String,
     pub provider: String,
     pub kind: WorkspaceTaskKindFilter,
     pub turns: u32,
@@ -592,12 +598,33 @@ pub struct ObservabilityIndexRecord {
     pub plugins: Vec<IndexedPluginSummary>,
 }
 
+/// Computes a deterministic BLAKE3 fingerprint of a task's provider and per-task MCP/skill
+/// overrides so workspace cache rows invalidate when overrides change without mutating `updated_ms`.
+pub fn task_overrides_fingerprint(task: &AgentTask) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"openidea-obs-task-overrides-v1\0");
+    h.update(task.provider.as_bytes());
+    h.update(b"\0");
+    for (k, v) in &task.mcp_overrides {
+        h.update(k.as_bytes());
+        h.update(&[u8::from(*v)]);
+        h.update(b"\0");
+    }
+    h.update(b"|\0");
+    for (k, v) in &task.skill_overrides {
+        h.update(k.as_bytes());
+        h.update(format!("{v:?}").as_bytes());
+        h.update(b"\0");
+    }
+    h.finalize().to_hex().as_str()[..16].to_owned()
+}
+
 /// Computes a deterministic BLAKE3 fingerprint of the workspace catalog (MCP servers, skills,
 /// memories, Agent Bundles, IDE WASM plugins, and IDE MCP status) so cached index entries
 /// invalidate whenever workspace assets are added, removed, or toggled.
 pub fn catalog_fingerprint(catalog: &ObservabilityCatalog) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(b"openidea-obs-catalog-v2\0");
+    h.update(b"openidea-obs-catalog-v3\0");
     h.update(&[u8::from(catalog.ide_mcp_enabled)]);
     h.update(&catalog.ide_mcp_tool_count.to_le_bytes());
 
@@ -605,7 +632,17 @@ pub fn catalog_fingerprint(catalog: &ObservabilityCatalog) -> String {
         .mcp_servers
         .iter()
         .map(|s| {
-            format!("{}|{:?}|{}|{}|{}", s.name, s.scope, s.enabled, s.unapproved, s.plugin_id.as_deref().unwrap_or(""))
+            let mut agents: Vec<String> = s.agents.iter().map(|a| a.trim().to_ascii_lowercase()).collect();
+            agents.sort();
+            format!(
+                "{}|{:?}|{}|{}|{}|{}",
+                s.name,
+                s.scope,
+                s.enabled,
+                s.unapproved,
+                s.plugin_id.as_deref().unwrap_or(""),
+                agents.join(",")
+            )
         })
         .collect();
     servers.sort();
@@ -683,6 +720,7 @@ pub fn index_record_of(
         task_id: task.id.clone(),
         updated_ms: task.updated_ms,
         catalog_fingerprint: catalog_fp.to_owned(),
+        overrides_fingerprint: task_overrides_fingerprint(task),
         provider: task.provider.clone(),
         kind: classify_task_kind(task),
         turns: report.turns.len() as u32,
@@ -1158,9 +1196,59 @@ pub fn build_session_report(
         }
     }
 
-    // 3. Collect tool calls inside subagents too.
+    // 3. Resolve nested subagent parent links and cards, then collect tool calls inside all subagents.
+    let mut subagent_parent: HashMap<String, String> = HashMap::new();
+    let mut nested_cards: Vec<(String, String, AgentSubagentStatus, u32, u64)> = Vec::new();
+    for (sub_id, parent, sub_entries) in &snapshot.subagents {
+        if let Some(p) = parent {
+            subagent_parent.insert(sub_id.clone(), p.clone());
+        }
+        for entry in sub_entries {
+            if let AgentEntry::Subagent { id, title, description, status, tools, started_ms, ended_ms, .. } = entry {
+                subagent_parent.entry(id.clone()).or_insert_with(|| sub_id.clone());
+                let dur = ended_ms.filter(|e| *e >= *started_ms).map(|e| (e - *started_ms).round() as u64).unwrap_or(0);
+                nested_cards.push((
+                    id.clone(),
+                    title.clone().or_else(|| description.clone()).unwrap_or_else(|| "Subagent".into()),
+                    *status,
+                    *tools,
+                    dur,
+                ));
+            }
+        }
+    }
+    let resolve_subagent_turn = |sub_id: &str| -> u32 {
+        let mut cur = sub_id;
+        let mut seen = BTreeSet::new();
+        while seen.insert(cur) {
+            if let Some(&t) = subagent_turn.get(cur) {
+                return t;
+            }
+            if let Some(p) = subagent_parent.get(cur) {
+                cur = p.as_str();
+            } else {
+                break;
+            }
+        }
+        current_turn.max(1)
+    };
+    for (id, title, status, tools, duration_ms) in nested_cards {
+        let turn_no = resolve_subagent_turn(&id);
+        if !subagent_cards.iter().any(|c| c.id == id) {
+            subagent_cards.push(SubagentUsageSummary {
+                id,
+                title,
+                status,
+                tool_calls: tools,
+                failures: 0,
+                duration_ms,
+                turn_index: turn_no,
+            });
+        }
+    }
+
     for (sub_id, _parent, sub_entries) in &snapshot.subagents {
-        let turn_no = subagent_turn.get(sub_id).copied().unwrap_or(current_turn.max(1));
+        let turn_no = resolve_subagent_turn(sub_id);
         let mut sub_calls = 0u32;
         let mut sub_fails = 0u32;
         for (idx, entry) in sub_entries.iter().enumerate() {
@@ -1233,7 +1321,9 @@ pub fn build_session_report(
             call.wait_ms = call.wait_ms.max(u64::from(rec.confirm_wait_ms));
             call.output_bytes = call.output_bytes.max(u64::from(rec.result_bytes));
             call.attribution.confidence = AttributionConfidence::Observed;
-            if call.attribution.plugin.is_none() {
+            // Prefer authoritative server-verified plugin identity over timeline/catalog fallback
+            // (e.g. a previously installed IDE WASM plugin no longer in the live catalog).
+            if rec.plugin.is_some() {
                 call.attribution.plugin = rec.plugin.clone();
             }
             if !rec.ok && call.error.is_none() {
@@ -1283,11 +1373,19 @@ pub fn build_session_report(
     }
 
     // 5. Populate per-turn aggregates (across all calls before scope filtering so the turn selector stays accurate).
+    // Track per-turn wall-clock intervals so concurrent overlapping tools do not inflate measured turn duration.
+    let mut turn_intervals: HashMap<u32, Vec<(f64, f64)>> = HashMap::new();
     for call in &all_calls {
         if let Some(turn) = turns_meta.get_mut(call.turn_index.saturating_sub(1) as usize) {
             turn.tool_calls += 1;
             turn.tool_ms += call.duration_ms.saturating_sub(call.wait_ms);
             turn.permission_wait_ms += call.wait_ms;
+            if let Some(start) = call.started_ms
+                && call.duration_ms > 0
+            {
+                let end = start + call.duration_ms as f64;
+                turn_intervals.entry(call.turn_index).or_default().push((start, end));
+            }
             if call.status == AgentToolStatus::Failed {
                 turn.failures += 1;
             }
@@ -1309,10 +1407,46 @@ pub fn build_session_report(
     }
     for turn in &mut turns_meta {
         let non_model = turn.tool_ms.saturating_add(turn.permission_wait_ms);
-        if turn.duration_ms < non_model {
-            turn.duration_ms = non_model;
+        let occupied_wall_ms = if let Some(intervals) = turn_intervals.get_mut(&turn.turn_index) {
+            intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut merged_ms = 0.0f64;
+            let mut cur_start: Option<f64> = None;
+            let mut cur_end: f64 = 0.0;
+            for &(s, e) in intervals.iter() {
+                let s = turn.started_ms.map_or(s, |ts| s.max(ts));
+                let e = turn.ended_ms.map_or(e, |te| e.min(te));
+                if e <= s {
+                    continue;
+                }
+                match cur_start {
+                    None => {
+                        cur_start = Some(s);
+                        cur_end = e;
+                    }
+                    Some(cs) if s <= cur_end => {
+                        cur_end = cur_end.max(e);
+                        let _ = cs;
+                    }
+                    Some(cs) => {
+                        merged_ms += cur_end - cs;
+                        cur_start = Some(s);
+                        cur_end = e;
+                    }
+                }
+            }
+            if let Some(cs) = cur_start {
+                merged_ms += cur_end - cs;
+            }
+            merged_ms.round().max(0.0) as u64
+        } else {
+            non_model
+        };
+        if turn.duration_ms == 0 {
+            // Unmeasured / still-running turn: fall back to occupied wall time (or cumulative tool time).
+            turn.duration_ms =
+                occupied_wall_ms.max(if turn_intervals.contains_key(&turn.turn_index) { 0 } else { non_model });
         }
-        turn.model_ms = turn.duration_ms.saturating_sub(non_model);
+        turn.model_ms = turn.duration_ms.saturating_sub(occupied_wall_ms);
     }
 
     // 6. Filter calls & prompt mentions by requested `scope`.
@@ -1559,10 +1693,17 @@ pub fn build_session_report(
         }
     }
 
+    let startup_mem_set: Option<BTreeSet<&str>> =
+        snapshot.startup_memory_ids.as_ref().map(|ids| ids.iter().map(String::as_str).collect());
     let mut memories: Vec<MemoryUsageRow> = Vec::new();
     for mem in &catalog.memories.entries {
         let op_counts = mem_ops.remove(&mem.id);
         let applies = memory_applies_to_provider(mem.source, &task.provider);
+        let loaded_at_startup = match &startup_mem_set {
+            Some(ids) => ids.contains(mem.id.as_str()),
+            // Legacy task without a startup snapshot: avoid claiming files written after the task ended were loaded.
+            None => mem.modified_ms.is_none_or(|m| task.updated_ms <= 0.0 || m <= task.updated_ms),
+        };
         let (read_count, write_count, turns_used) =
             op_counts.map(|(r, w, t)| (r, w, t.into_iter().collect::<Vec<_>>())).unwrap_or_default();
         let (state, ops, confidence) = if read_count > 0 || write_count > 0 {
@@ -1574,7 +1715,7 @@ pub fn build_session_report(
                 list.push(AgentMemoryOp::Write);
             }
             (AssetUsageState::Invoked, list, AttributionConfidence::Observed)
-        } else if applies && mem.kind == AgentMemoryKind::Instruction {
+        } else if applies && mem.kind == AgentMemoryKind::Instruction && loaded_at_startup {
             (AssetUsageState::LoadedOnly, vec![AgentMemoryOp::Loaded], AttributionConfidence::LoadedOnly)
         } else {
             (AssetUsageState::Unused, Vec::new(), AttributionConfidence::Observed)
@@ -2769,6 +2910,7 @@ mod tests {
             prompt_suggestions: Box::default(),
             swarm: None,
             remote: None,
+            expired_checkpoints: None,
         }
     }
 
@@ -3052,6 +3194,7 @@ mod tests {
                 result_bytes: 512,
                 turn_index: 1,
             }],
+            startup_memory_ids: None,
         };
 
         let report = build_session_report(&snap, &catalog, ObservabilityScope::Session);
@@ -3257,12 +3400,14 @@ mod tests {
             entries: entries_a,
             subagents: Vec::new(),
             ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
         };
         let snap_b = TaskObservabilitySnapshot {
             task: sample_task("tb", "claude"),
             entries: entries_b,
             subagents: Vec::new(),
             ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
         };
         let ws = build_workspace_report(
             &[snap_a, snap_b],
@@ -3367,6 +3512,7 @@ mod tests {
                 }],
             )],
             ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
         };
 
         let t1 = build_session_report(&snap, &catalog, ObservabilityScope::Turn { turn: 1 });
@@ -3380,5 +3526,181 @@ mod tests {
         let sub = build_session_report(&snap, &catalog, ObservabilityScope::Subagent { id: "sub_1".into() });
         assert_eq!(sub.kpis.total_calls, 1);
         assert_eq!(sub.kpis.mcp_calls, 1);
+    }
+
+    #[test]
+    fn nested_subagents_concurrent_tools_verified_plugins_and_startup_memories() {
+        let mut catalog = sample_catalog();
+        // Verify catalog_fingerprint changes when an MCP server's provider restriction changes.
+        let fp_before = catalog_fingerprint(&catalog);
+        catalog.mcp_servers[0].agents = vec!["claude".into()];
+        let fp_claude = catalog_fingerprint(&catalog);
+        catalog.mcp_servers[0].agents = vec!["codex".into()];
+        let fp_codex = catalog_fingerprint(&catalog);
+        assert_ne!(fp_before, fp_claude);
+        assert_ne!(fp_claude, fp_codex);
+
+        // Verify task_overrides_fingerprint changes when overrides change without mutating updated_ms.
+        let mut task = sample_task("t3", "claude");
+        let ov_before = task_overrides_fingerprint(&task);
+        task.mcp_overrides.insert("linear".into(), false);
+        assert_ne!(ov_before, task_overrides_fingerprint(&task));
+
+        // Remove the WASM plugin from the live catalog to verify verified server records still win over IdeCore.
+        catalog.ide_wasm_plugins.clear();
+
+        let snap = TaskObservabilitySnapshot {
+            task,
+            entries: vec![
+                // Turn 1: 10s wall-clock with two overlapping 6s tools [1000..7000] and [2000..8000]
+                // plus a root subagent (`sub_root`) that spawns a nested child (`sub_child`).
+                AgentEntry::User {
+                    text: "Turn 1".into(),
+                    attachments: Vec::new(),
+                    images: Vec::new(),
+                    sent_ms: Some(0.0),
+                    done_ms: Some(10_000.0),
+                    steered: false,
+                    recovery: None,
+                    retry_attempt: None,
+                    turn_tokens: None,
+                },
+                AgentEntry::Tool {
+                    id: "c_a".into(),
+                    title: "Read A".into(),
+                    kind: "read".into(),
+                    status: AgentToolStatus::Completed,
+                    locations: Vec::new(),
+                    images: Vec::new(),
+                    output: None,
+                    diffs: Vec::new(),
+                    started_ms: Some(1_000.0),
+                    ended_ms: Some(7_000.0),
+                    command: None,
+                    description: None,
+                    attribution: None,
+                },
+                AgentEntry::Tool {
+                    id: "c_b".into(),
+                    title: "openidea: dengliu_kubernetes__inspect_resource".into(),
+                    kind: "other".into(),
+                    status: AgentToolStatus::Completed,
+                    locations: Vec::new(),
+                    images: Vec::new(),
+                    output: None,
+                    diffs: Vec::new(),
+                    started_ms: Some(2_000.0),
+                    ended_ms: Some(8_000.0),
+                    command: None,
+                    description: None,
+                    attribution: Some(Box::new(AgentToolAttribution {
+                        raw_name: "mcp__openidea__dengliu_kubernetes__inspect_resource".into(),
+                        category: AgentToolCategory::Mcp,
+                        mcp_server: Some("openidea".into()),
+                        mcp_tool: Some("dengliu_kubernetes__inspect_resource".into()),
+                        confidence: AttributionConfidence::Observed,
+                        ..Default::default()
+                    })),
+                },
+                AgentEntry::Subagent {
+                    id: "sub_root".into(),
+                    title: Some("root".into()),
+                    description: None,
+                    status: AgentSubagentStatus::Done,
+                    error: None,
+                    prompt: None,
+                    reply: None,
+                    tools: 0,
+                    activity: None,
+                    started_ms: 1_500.0,
+                    ended_ms: Some(4_000.0),
+                    cancellable: false,
+                },
+                // Turn 2 starts later.
+                AgentEntry::User {
+                    text: "Turn 2".into(),
+                    attachments: Vec::new(),
+                    images: Vec::new(),
+                    sent_ms: Some(12_000.0),
+                    done_ms: Some(13_000.0),
+                    steered: false,
+                    recovery: None,
+                    retry_attempt: None,
+                    turn_tokens: None,
+                },
+            ],
+            subagents: vec![
+                (
+                    "sub_root".into(),
+                    None,
+                    vec![AgentEntry::Subagent {
+                        id: "sub_child".into(),
+                        title: Some("nested".into()),
+                        description: None,
+                        status: AgentSubagentStatus::Done,
+                        error: None,
+                        prompt: None,
+                        reply: None,
+                        tools: 1,
+                        activity: None,
+                        started_ms: 2_000.0,
+                        ended_ms: Some(3_000.0),
+                        cancellable: false,
+                    }],
+                ),
+                (
+                    "sub_child".into(),
+                    Some("sub_root".into()),
+                    vec![AgentEntry::Tool {
+                        id: "nested_tool".into(),
+                        title: "Read nested".into(),
+                        kind: "read".into(),
+                        status: AgentToolStatus::Completed,
+                        locations: Vec::new(),
+                        images: Vec::new(),
+                        output: None,
+                        diffs: Vec::new(),
+                        started_ms: Some(2_100.0),
+                        ended_ms: Some(2_400.0),
+                        command: None,
+                        description: None,
+                        attribution: None,
+                    }],
+                ),
+            ],
+            ide_mcp_invocations: vec![McpInvocationRecord {
+                tool_name: "dengliu_kubernetes__inspect_resource".into(),
+                plugin: Some(AgentPluginRef {
+                    ecosystem: AgentPluginEcosystem::IdeWasm,
+                    id: "dengliu.kubernetes".into(),
+                    name: "Kubernetes".into(),
+                }),
+                started_ms: 2_000.0,
+                duration_ms: 6_000,
+                confirm_wait_ms: 0,
+                ok: true,
+                error: None,
+                result_bytes: 128,
+                turn_index: 1,
+            }],
+            // Empty startup_memory_ids -> AGENTS.md was added AFTER task start, must NOT be LoadedOnly.
+            startup_memory_ids: Some(Vec::new()),
+        };
+
+        let report = build_session_report(&snap, &catalog, ObservabilityScope::Session);
+        // Concurrent tools: wall-clock stays 10s, occupied union is [1000..8000] = 7s, model_ms = 3s.
+        assert_eq!(report.turns[0].duration_ms, 10_000);
+        assert_eq!(report.turns[0].model_ms, 3_000);
+        // Nested subagent belongs to turn 1 and is present in subagents list; turn 2 has 0 calls.
+        assert!(report.subagents.iter().any(|s| s.id == "sub_child" && s.turn_index == 1));
+        assert_eq!(report.turns[0].tool_calls, 3);
+        assert_eq!(report.turns[1].tool_calls, 0);
+        // Verified server record overrides IdeCore fallback even when WASM plugin is absent from live catalog.
+        let k8s = report.plugins.iter().find(|p| p.id == "dengliu.kubernetes").unwrap();
+        assert_eq!(k8s.ecosystem, AgentPluginEcosystem::IdeWasm);
+        assert_eq!(k8s.mcp_calls, 1);
+        // AGENTS.md absent from startup_memory_ids must not be marked LoadedOnly.
+        let agents_md = report.memories.iter().find(|m| m.title == "AGENTS.md").unwrap();
+        assert_eq!(agents_md.state, AssetUsageState::Unused);
     }
 }

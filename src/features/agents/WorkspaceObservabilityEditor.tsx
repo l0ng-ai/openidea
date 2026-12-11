@@ -96,7 +96,19 @@ export function WorkspaceObservabilityEditor({
     try {
       const res = await backend.exportOtel(null, pushOtlp);
       await copyText(res.json);
-      if (pushOtlp && res.otlpError) {
+      const rejectedSpans = res.otlpRejectedSpans ?? 0;
+      if (pushOtlp && res.pushedToOtlp && rejectedSpans > 0) {
+        notifications().notify({
+          level: "warning",
+          title: tx("Copied OTel JSON; collector rejected some spans"),
+          body:
+            res.otlpError ??
+            formatMessage(tx("{count} spans rejected (HTTP {status})"), {
+              count: rejectedSpans,
+              status: res.otlpStatus ?? 200,
+            }),
+        });
+      } else if (pushOtlp && res.otlpError) {
         notifications().notify({
           level: "warning",
           title: tx("Copied OTel JSON, but OTLP push failed"),

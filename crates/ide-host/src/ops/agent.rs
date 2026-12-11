@@ -3232,6 +3232,14 @@ mod tests {
         project.invalidate_scans();
         let (cat4, _) = cached_observability_catalog(&host, "w1", &project, false).await;
         assert!(!std::sync::Arc::ptr_eq(&cat3, &cat4), "invalidate_scans should invalidate cache");
+
+        // OTLP partialSuccess parser handles both string and numeric rejectedSpans.
+        assert_eq!(
+            parse_otlp_partial_success(r#"{"partialSuccess":{"rejectedSpans":"3","errorMessage":"too large"}}"#),
+            (3, Some("too large".into()))
+        );
+        assert_eq!(parse_otlp_partial_success(r#"{"partialSuccess":{"rejectedSpans":2}}"#), (2, None));
+        assert_eq!(parse_otlp_partial_success("{}"), (0, None));
     }
 }
 
@@ -3453,11 +3461,13 @@ pub async fn agent_workspace_observability(
 
     let mut active_ids = std::collections::HashSet::with_capacity(headers.len());
     let mut stale_ids = Vec::new();
-    for (id, updated_ms) in &headers {
+    for (id, updated_ms, overrides_fp) in &headers {
         active_ids.insert(id.clone());
-        let fresh = cached
-            .get(id)
-            .is_some_and(|rec| (rec.updated_ms - *updated_ms).abs() < 1.0 && rec.catalog_fingerprint == catalog_fp);
+        let fresh = cached.get(id).is_some_and(|rec| {
+            (rec.updated_ms - *updated_ms).abs() < 1.0
+                && rec.catalog_fingerprint == catalog_fp
+                && rec.overrides_fingerprint == *overrides_fp
+        });
         if !fresh {
             stale_ids.push(id.clone());
         }
@@ -3515,7 +3525,7 @@ pub async fn agent_observability_export_otel(
             // Sort newest-first and cap at 50 recent tasks before snapshotting to avoid cloning huge histories.
             let mut headers = project.agents.task_observability_headers();
             headers.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let ids: Vec<String> = headers.into_iter().take(50).map(|(id, _)| id).collect();
+            let ids: Vec<String> = headers.into_iter().take(50).map(|(id, _, _)| id).collect();
             project.agents.task_observability_snapshots_for(&ids)
         }
     };
@@ -3530,6 +3540,7 @@ pub async fn agent_observability_export_otel(
     .await?;
 
     let mut pushed_to_otlp = false;
+    let mut otlp_rejected_spans = 0u32;
     let mut otlp_status = None;
     let mut otlp_error = None;
     if push_otlp {
@@ -3539,11 +3550,19 @@ pub async fn agent_observability_export_otel(
         } else {
             let proxy = ide_core::proxy_settings::proxy();
             match push_otlp_traces(&endpoint, &obs_settings.otlp_headers, &json, &proxy).await {
-                Ok(status) => {
-                    pushed_to_otlp = (200..300).contains(&status);
-                    otlp_status = Some(status);
+                Ok(outcome) => {
+                    pushed_to_otlp = (200..300).contains(&outcome.status);
+                    otlp_status = Some(outcome.status);
+                    otlp_rejected_spans = outcome.rejected_spans;
                     if !pushed_to_otlp {
-                        otlp_error = Some(format!("OTLP endpoint returned HTTP {status}"));
+                        otlp_error = Some(format!("OTLP endpoint returned HTTP {}", outcome.status));
+                    } else if outcome.rejected_spans > 0 {
+                        otlp_error = Some(match outcome.error_message {
+                            Some(msg) if !msg.is_empty() => {
+                                format!("Collector rejected {} span(s): {msg}", outcome.rejected_spans)
+                            }
+                            _ => format!("Collector rejected {} span(s) (partial success)", outcome.rejected_spans),
+                        });
                     }
                 }
                 Err(err) => {
@@ -3553,7 +3572,37 @@ pub async fn agent_observability_export_otel(
         }
     }
 
-    Ok(OtelExportResult { json, span_count, truncated, pushed_to_otlp, otlp_status, otlp_error })
+    Ok(OtelExportResult { json, span_count, truncated, pushed_to_otlp, otlp_rejected_spans, otlp_status, otlp_error })
+}
+
+struct OtlpPushOutcome {
+    status: u16,
+    rejected_spans: u32,
+    error_message: Option<String>,
+}
+
+/// Parses an OTLP/HTTP JSON `ExportTraceServiceResponse` body for `partialSuccess.rejectedSpans`
+/// (encoded as either JSON integer or protobuf-JSON string) and optional `errorMessage`.
+fn parse_otlp_partial_success(body: &str) -> (u32, Option<String>) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return (0, None);
+    };
+    let Some(ps) = val.get("partialSuccess").and_then(serde_json::Value::as_object) else {
+        return (0, None);
+    };
+    let rejected = match ps.get("rejectedSpans") {
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    }
+    .min(u64::from(u32::MAX)) as u32;
+    let msg = ps
+        .get("errorMessage")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (rejected, msg)
 }
 
 async fn push_otlp_traces(
@@ -3561,7 +3610,7 @@ async fn push_otlp_traces(
     extra_headers: &std::collections::BTreeMap<String, String>,
     payload: &str,
     proxy: &ide_core::proxy_settings::ProxySettings,
-) -> Result<u16, String> {
+) -> Result<OtlpPushOutcome, String> {
     let client = ide_http::client::build(proxy).map_err(|e| e.message)?;
     let mut req = client
         .post(endpoint)
@@ -3582,7 +3631,14 @@ async fn push_otlp_traces(
         req = req.header(name, val);
     }
     let resp = req.send().await.map_err(|e| ide_http::client::describe(&e.without_url()))?;
-    Ok(resp.status().as_u16())
+    let status = resp.status().as_u16();
+    let (rejected_spans, error_message) = if (200..300).contains(&status) {
+        let body = resp.text().await.unwrap_or_default();
+        parse_otlp_partial_success(&body)
+    } else {
+        (0, None)
+    };
+    Ok(OtlpPushOutcome { status, rejected_spans, error_message })
 }
 
 ide_command::domain!(

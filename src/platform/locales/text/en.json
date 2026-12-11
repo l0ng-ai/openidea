@@ -6658,6 +6658,8 @@
   "Skill (Auto)": "Skill (Auto)",
   "Built-in IDE": "Built-in IDE",
   "Copied OTel JSON, but OTLP push failed": "Copied OTel JSON, but OTLP push failed",
+  "Copied OTel JSON; collector rejected some spans": "Copied OTel JSON; collector rejected some spans",
+  "{count} spans rejected (HTTP {status})": "{count} spans rejected (HTTP {status})",
   "Pushed OTel traces to OTLP endpoint": "Pushed OTel traces to OTLP endpoint",
   "{count} spans exported (HTTP {status})": "{count} spans exported (HTTP {status})",
   "Disabled unused MCP server": "Disabled unused MCP server",
