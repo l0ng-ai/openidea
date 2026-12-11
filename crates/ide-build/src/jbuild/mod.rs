@@ -1372,7 +1372,8 @@ impl JavaBuild<'_> {
                         .map(|reason| format!("the IDE doesn't build it ({reason})")),
                 };
                 // Its tests jar stays installed when the IDE builds its main classes only.
-                let test = reason(true).is_none().then(|| p.test.output.clone());
+                let skipped = p.test.compiler.as_ref().and_then(|c| c.skip) == Some(true);
+                let test = (reason(true).is_none() && !skipped).then(|| p.test.output.clone());
                 let reason = reason(false)
                     .or_else(|| (!pom.is_file()).then(|| "the IDE could not prepare its build".to_owned()));
                 if let Some(reason) = reason {
@@ -1630,7 +1631,7 @@ impl JavaBuild<'_> {
             options,
             libraries,
             upstream_states,
-            processor_states: config.processor_path.iter().flatten().filter_map(|e| outputs.get(e).cloned()).collect(),
+            processor_states: processor_states(&config, &classpath, outputs),
             processor_path: config.processor_path.unwrap_or_default(),
             jvm_args: jvm_config(top, &subdir(self.root, top.rel_dir())),
             java_home,
@@ -1713,6 +1714,36 @@ fn unsupported(projects: &[(&ProjectModel, bool)], ignored_maven_compile_goals: 
                 .then(|| format!("{} is a Java module", project.artifact_id))
         })
     })
+}
+
+/// The compile and resources states of the reactor outputs javac loads annotation processors
+/// from: the processor path, else (unless processing is off) the classpath entries that hold a
+/// processor, or all of them when processors are named.
+fn processor_states(
+    config: &CompilerConfig,
+    classpath: &[PathBuf],
+    outputs: &HashMap<PathBuf, PathBuf>,
+) -> Vec<PathBuf> {
+    let search: Vec<&PathBuf> = match &config.processor_path {
+        Some(path) if !path.is_empty() => path.iter().collect(),
+        _ if config.proc.as_deref() == Some("none") => Vec::new(),
+        _ => {
+            let named = config.annotation_processors.as_ref().is_some_and(|p| !p.is_empty());
+            classpath
+                .iter()
+                .filter(|e| named || e.join("META-INF/services/javax.annotation.processing.Processor").is_file())
+                .collect()
+        }
+    };
+    search
+        .into_iter()
+        .filter_map(|e| outputs.get(e))
+        .flat_map(|compile| {
+            let name = compile.file_name().map(|n| n.to_string_lossy().replace("-compile.json", "-resources.json"));
+            [Some(compile.clone()), name.map(|n| compile.with_file_name(n))]
+        })
+        .flatten()
+        .collect()
 }
 
 fn joined_failure(upstream: Option<String>, own: Option<String>) -> Option<String> {
