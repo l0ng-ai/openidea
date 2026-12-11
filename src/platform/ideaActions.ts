@@ -140,6 +140,8 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ToggleZenMode: "view.toggleZenMode",
   EditorIncreaseFontSizeGlobal: "editor.increaseFontSizeAll",
   EditorDecreaseFontSizeGlobal: "editor.decreaseFontSizeAll",
+  EditorResetFontSize: "editor.resetFontSize",
+  EditorResetFontSizeGlobal: "editor.resetFontSizeAll",
   EditorUp: "editor.up",
   EditorDown: "editor.down",
   EditorLeft: "editor.left",

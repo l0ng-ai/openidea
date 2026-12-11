@@ -478,6 +478,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "editor.increaseFontSizeAll": [],
   "editor.decreaseFontSizeAll": [],
   // Editing extras, image viewer (keyWhen: image focused) and Markdown editor layouts
+  "editor.resetFontSize": [],
+  "editor.resetFontSizeAll": [],
   "code.cyclicExpandWord": [],
   "code.cyclicExpandWordBackward": [],
   "editor.copyReference": [],
