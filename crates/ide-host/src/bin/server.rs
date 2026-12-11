@@ -563,15 +563,19 @@ fn add_daemon_commands(
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?
     });
+    let service_lock = Arc::new(tokio::sync::Mutex::new(()));
     let service_base = base.to_path_buf();
     let service_phones = phones.clone();
+    let install_lock = service_lock.clone();
     dispatcher.add("server_service_install", TrustClass::Always, move |c| {
         let base = service_base.clone();
         let phones = service_phones.clone();
+        let lock = install_lock.clone();
         async move {
             if ide_pair::scope_of(&c.window).is_some() {
                 return Err(denied());
             }
+            let _guard = lock.lock().await;
             let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
             let home = dirs::home_dir().unwrap_or_default();
             let status = tokio::task::spawn_blocking(move || ide_host::server_boot::install(&exe, &base, &home, false))
@@ -586,10 +590,12 @@ fn add_daemon_commands(
     let uninstall_phones = phones.clone();
     dispatcher.add("server_service_uninstall", TrustClass::Always, move |c| {
         let phones = uninstall_phones.clone();
+        let lock = service_lock.clone();
         async move {
             if ide_pair::scope_of(&c.window).is_some() {
                 return Err(denied());
             }
+            let _guard = lock.lock().await;
             let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
             let home = dirs::home_dir().unwrap_or_default();
             // Do not pass `--now` / `bootout` while running inside the managed daemon itself,

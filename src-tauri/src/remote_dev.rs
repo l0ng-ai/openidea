@@ -158,16 +158,23 @@ impl Forward {
 pub(crate) type ChannelTarget = Arc<dyn Fn(Value) + Send + Sync>;
 type Channels = Arc<Mutex<HashMap<u64, ChannelTarget>>>;
 
+/// A loss notification deferred while a replacement connect attempt is in flight; dispatched
+/// if the replacement fails and the closed connection is still the window's active one.
+struct DeferredLoss {
+    connection: Arc<Connection>,
+    notify: Box<dyn FnOnce() + Send>,
+}
+
 #[derive(Default)]
 pub struct Connections {
     windows: Mutex<HashMap<String, Arc<Connection>>>,
     /// The connect attempt allowed to publish for each window. A later connect, or a
     /// disconnect, supersedes an attempt that is still starting the server.
     attempts: Mutex<HashMap<String, u64>>,
-    /// Number of currently in-flight connect/replacement attempts per window; suppresses
-    /// transient loss notifications while a replacement dials without disabling loss detection
-    /// if the replacement fails.
+    /// Number of currently in-flight connect/replacement attempts per window; defers
+    /// transient loss notifications while a replacement dials and flushes them if it fails.
     in_flight: Mutex<HashMap<String, usize>>,
+    deferred_loss: Mutex<HashMap<String, DeferredLoss>>,
 }
 
 /// RAII guard tracking an in-flight connect attempt on `Connections`.
@@ -178,11 +185,25 @@ pub(crate) struct ConnectGuard<'a> {
 
 impl Drop for ConnectGuard<'_> {
     fn drop(&mut self) {
-        let mut guard = self.connections.in_flight.lock();
-        if let Some(count) = guard.get_mut(&self.window) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                guard.remove(&self.window);
+        let settled = {
+            let mut guard = self.connections.in_flight.lock();
+            if let Some(count) = guard.get_mut(&self.window) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    guard.remove(&self.window);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            }
+        };
+        if settled && let Some(deferred) = self.connections.deferred_loss.lock().remove(&self.window) {
+            let still_current =
+                self.connections.windows.lock().get(&self.window).is_some_and(|c| Arc::ptr_eq(c, &deferred.connection));
+            if still_current {
+                (deferred.notify)();
             }
         }
     }
@@ -351,6 +372,7 @@ impl Connections {
         if attempts.get(window).copied() != Some(attempt) {
             return false;
         }
+        self.deferred_loss.lock().remove(window);
         if let Some(old) = self.windows.lock().insert(window.to_owned(), connection) {
             old.peer.kill();
             old.forwards.lock().clear();
@@ -364,9 +386,16 @@ impl Connections {
         ConnectGuard { connections: self, window: window.to_owned() }
     }
 
-    /// True while a connect or transport-replacement attempt is actively in flight for `window`.
-    pub fn has_in_flight(&self, window: &str) -> bool {
-        self.in_flight.lock().get(window).copied().unwrap_or(0) > 0
+    /// Defers `notify` if a replacement connect is currently in flight for `window`; otherwise
+    /// invokes `notify` immediately.
+    fn defer_or_notify_loss(&self, window: &str, connection: Arc<Connection>, notify: Box<dyn FnOnce() + Send>) {
+        let in_flight = self.in_flight.lock();
+        if in_flight.get(window).copied().unwrap_or(0) > 0 {
+            self.deferred_loss.lock().insert(window.to_owned(), DeferredLoss { connection, notify });
+            return;
+        }
+        drop(in_flight);
+        notify();
     }
 
     /// Invalidates an in-flight connect attempt without dropping an already-active connection.
@@ -1098,33 +1127,50 @@ pub async fn remote_connect(
         }
         let Some(connection) = weak.upgrade() else { return };
         connection.forwards.lock().clear();
-        // Still the window's connection: not a disconnect or an active transport switch, so
-        // the window learns its project is unreachable instead of failing every command.
-        if current.is_some_and(|c| Arc::ptr_eq(&c, &connection))
-            && !app.state::<AppState>().remote_dev.has_in_flight(&auth_window)
-        {
-            auth_plugins.forget_remote_loopbacks(&auth_window);
-            if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
-                let taken_over = taken_over.load(Ordering::Acquire);
-                let local_data_dir = app.state::<AppState>().host.local_data_dir.clone();
-                let oom = if !taken_over { inspect_devcontainer_oom(&connection, &local_data_dir).await } else { None };
-                let current = app.state::<AppState>().remote_dev.get(&auth_window);
-                if !current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
-                    return;
-                }
-                tracing::info!(
-                    host = connection.host,
-                    taken_over,
-                    oom_killed = oom.is_some(),
-                    "remote backend disconnected"
-                );
-                TauriSink { app, window: Some(auth_window) }.emit(ide_core::IdeEvent::RemoteConnectionLost {
-                    host: connection.host.clone(),
-                    taken_over,
-                    oom_message: oom.as_ref().map(|o| o.message.clone()),
-                    oom_config_path: oom.and_then(|o| o.config_path),
-                });
-            }
+        // Still the window's connection: not a disconnect or a replacement. If a replacement attempt
+        // is currently in flight, defer the notification until it settles (discarding if it
+        // succeeds, or firing if the replacement fails and leaves this dead connection active).
+        if current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
+            let emit_loss = {
+                let app = app.clone();
+                let auth_window = auth_window.clone();
+                let auth_plugins = auth_plugins.clone();
+                let connection = connection.clone();
+                let taken_over = taken_over.clone();
+                Box::new(move || {
+                    tauri::async_runtime::spawn(async move {
+                        auth_plugins.forget_remote_loopbacks(&auth_window);
+                        if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
+                            let taken_over = taken_over.load(Ordering::Acquire);
+                            let local_data_dir = app.state::<AppState>().host.local_data_dir.clone();
+                            let oom = if !taken_over {
+                                inspect_devcontainer_oom(&connection, &local_data_dir).await
+                            } else {
+                                None
+                            };
+                            let current = app.state::<AppState>().remote_dev.get(&auth_window);
+                            if !current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
+                                return;
+                            }
+                            tracing::info!(
+                                host = connection.host,
+                                taken_over,
+                                oom_killed = oom.is_some(),
+                                "remote backend disconnected"
+                            );
+                            TauriSink { app, window: Some(auth_window) }.emit(
+                                ide_core::IdeEvent::RemoteConnectionLost {
+                                    host: connection.host.clone(),
+                                    taken_over,
+                                    oom_message: oom.as_ref().map(|o| o.message.clone()),
+                                    oom_config_path: oom.and_then(|o| o.config_path),
+                                },
+                            );
+                        }
+                    });
+                })
+            };
+            app.state::<AppState>().remote_dev.defer_or_notify_loss(&auth_window, connection, emit_loss);
         }
     });
     let plugins = state.plugins.clone();

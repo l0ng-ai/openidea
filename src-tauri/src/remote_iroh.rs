@@ -242,10 +242,11 @@ impl RemoteIroh {
         self.store.set_ssh_config(host_id, ssh_config)
     }
 
-    /// Removes a paired P2P host and closes any active QUIC connection to it immediately,
-    /// without blocking on in-flight stream opens.
+    /// Removes a paired P2P host and closes any active QUIC connection to it atomically
+    /// with respect to pool insertion, without blocking on in-flight `open_bi` calls.
     pub async fn forget(&self, host_id: &str) -> IdeResult<bool> {
-        if let Some(conn) = self.pool.lock().await.remove(host_id) {
+        let mut pool = self.pool.lock().await;
+        if let Some(conn) = pool.remove(host_id) {
             conn.close(0u32.into(), b"forgotten");
         }
         self.store.remove(host_id)
@@ -278,7 +279,9 @@ impl RemoteIroh {
         .map_err(|_| IdeError::unavailable(format!("timed out connecting to {}", stored.name)))?
         .map_err(|e| IdeError::unavailable(format!("cannot connect to {}: {e}", stored.name)))?;
 
-        // Re-check store: `forget` may have removed the host while `connect_desktop` was dialing.
+        // Re-check store under `pool` lock so a concurrent `forget` cannot interleave between
+        // checking the store and inserting `conn` into the pool.
+        let mut pool = self.pool.lock().await;
         if self.store.get(host_id).is_none() {
             conn.close(0u32.into(), b"forgotten");
             return Err(IdeError::not_found(format!("P2P host '{host_id}' is no longer paired")));
@@ -289,7 +292,7 @@ impl RemoteIroh {
         } else {
             stored.name
         };
-        self.pool.lock().await.insert(host_id.to_owned(), conn.clone());
+        pool.insert(host_id.to_owned(), conn.clone());
         Ok((conn, host_name))
     }
 

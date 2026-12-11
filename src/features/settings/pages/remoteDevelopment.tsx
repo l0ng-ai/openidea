@@ -1,5 +1,4 @@
 import { useEffect, useId, useState } from "react";
-import { executeAction } from "@/platform/actions";
 import { tx, useTx } from "@/platform/i18n";
 import { call, commands, type IrohHostInfo, type ServerServiceStatus } from "@/platform/ipc";
 import { localGlobalSettings, targetName, useRemote } from "@/platform/remote";
@@ -174,8 +173,9 @@ function BootService() {
     setBusy(true);
     setErrorEntry(null);
     try {
-      await executeAction(activeStatus.installed ? "remote.uninstallBootService" : "remote.installBootService");
-      const next = await call(commands.remoteServiceStatus());
+      const next = activeStatus.installed
+        ? await call(commands.remoteServiceUninstall())
+        : await call(commands.remoteServiceInstall());
       setStatusEntry({ key: targetKey, value: next });
     } catch (e) {
       setErrorEntry({ key: targetKey, value: e instanceof Error ? e.message : String(e) });
@@ -263,7 +263,7 @@ function P2pPairing() {
     setBusy(true);
     setError(null);
     try {
-      await executeAction("remote.pairP2p");
+      await call(commands.irohPairCurrentSsh());
       setHosts(await commands.irohHosts());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -277,7 +277,7 @@ function P2pPairing() {
     setBusy(true);
     setError(null);
     try {
-      await executeAction("remote.unpairP2p", linkedIroh.id);
+      await call(commands.irohForgetHost(linkedIroh.id));
       setHosts(await commands.irohHosts());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

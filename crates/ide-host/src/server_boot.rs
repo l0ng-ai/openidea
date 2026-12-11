@@ -272,18 +272,29 @@ pub fn uninstall(exe: &Path, home: &Path, stop_now: bool) -> IdeResult<ServerSer
 
     match platform {
         ServerPlatform::Linux if linux_has_systemd() => {
-            if unit_path.exists() {
-                let args: &[&str] = if stop_now {
+            if stop_now {
+                let args: &[&str] = if unit_path.exists() {
                     &["--user", "disable", "--now", SERVER_SYSTEMD_UNIT]
                 } else {
-                    &["--user", "disable", SERVER_SYSTEMD_UNIT]
+                    // Unit file may already have been removed by an earlier non-stopping RPC
+                    // uninstall while the managed daemon stayed alive; stop the loaded unit too.
+                    &["--user", "stop", SERVER_SYSTEMD_UNIT]
                 };
                 let (code, _, err) = run_cmd("systemctl", args)?;
                 let lower = err.to_ascii_lowercase();
                 let missing = lower.contains("does not exist") || lower.contains("not loaded");
                 if code != 0 && !missing {
+                    return Err(IdeError::unavailable(format!("systemctl stop/disable failed: {}", err.trim())));
+                }
+            } else if unit_path.exists() {
+                let (code, _, err) = run_cmd("systemctl", &["--user", "disable", SERVER_SYSTEMD_UNIT])?;
+                let lower = err.to_ascii_lowercase();
+                let missing = lower.contains("does not exist") || lower.contains("not loaded");
+                if code != 0 && !missing {
                     return Err(IdeError::unavailable(format!("systemctl disable failed: {}", err.trim())));
                 }
+            }
+            if unit_path.exists() {
                 std::fs::remove_file(&unit_path).map_err(|e| {
                     IdeError::new(ide_core::error::ErrorKind::Io, format!("cannot remove {}: {e}", unit_path.display()))
                 })?;
@@ -292,16 +303,16 @@ pub fn uninstall(exe: &Path, home: &Path, stop_now: bool) -> IdeResult<ServerSer
         }
         #[cfg(target_os = "macos")]
         ServerPlatform::Macos => {
-            if unit_path.exists() {
-                if stop_now {
-                    let target = format!("{}/{SERVER_SERVICE_LABEL}", launchd_domain());
-                    let (code, _, err) = run_cmd("launchctl", &["bootout", &target])?;
-                    let lower = err.to_ascii_lowercase();
-                    let missing = lower.contains("could not find service") || lower.contains("no such process");
-                    if code != 0 && !missing {
-                        return Err(IdeError::unavailable(format!("launchctl bootout failed: {}", err.trim())));
-                    }
+            if stop_now {
+                let target = format!("{}/{SERVER_SERVICE_LABEL}", launchd_domain());
+                let (code, _, err) = run_cmd("launchctl", &["bootout", &target])?;
+                let lower = err.to_ascii_lowercase();
+                let missing = lower.contains("could not find service") || lower.contains("no such process");
+                if code != 0 && !missing {
+                    return Err(IdeError::unavailable(format!("launchctl bootout failed: {}", err.trim())));
                 }
+            }
+            if unit_path.exists() {
                 std::fs::remove_file(&unit_path).map_err(|e| {
                     IdeError::new(ide_core::error::ErrorKind::Io, format!("cannot remove {}: {e}", unit_path.display()))
                 })?;
