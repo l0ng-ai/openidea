@@ -155,6 +155,14 @@ describe("appearance & behavior settings", () => {
     expect(useCompactMode.getState()).toBe(false);
   });
 
+  it("sizes project tabs to their names only when asked", () => {
+    const root = document.createElement("div");
+    applyAppearanceOptions(validateSettings({}), root);
+    expect(root.dataset.projectTabs).toBeUndefined();
+    applyAppearanceOptions(validateSettings({ appearance: { projectTabsFitNames: true } }), root);
+    expect(root.dataset.projectTabs).toBe("fit");
+  });
+
   it("defaults Use smaller indents in trees to off and applies the indent variable", () => {
     expect(validateAppearanceExtras({}).smallTreeIndents).toBe(false);
     expect(validateAppearanceExtras({ smallTreeIndents: true }).smallTreeIndents).toBe(true);

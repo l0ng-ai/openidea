@@ -4,11 +4,6 @@
  * keyboard; instead the page takes the visible height, so the workbench lays out above it.
  */
 export function installPhoneViewport(win: Window = window): () => void {
-  const meta = win.document.querySelector('meta[name="viewport"]');
-  meta?.setAttribute(
-    "content",
-    "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover",
-  );
   const root = win.document.documentElement;
   const vv = win.visualViewport;
   if (!vv) return () => {};

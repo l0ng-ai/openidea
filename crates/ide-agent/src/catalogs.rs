@@ -25,6 +25,7 @@ type Key = (PathBuf, PathBuf, String);
 #[derive(Default)]
 pub struct AgentCatalogs {
     state: Mutex<State>,
+    copilot_catalogs: Arc<native::copilot::CatalogCache>,
     /// Orders model requests by when they were made, not when they reach `state`.
     tickets: std::sync::atomic::AtomicU64,
     #[cfg(test)]
@@ -72,7 +73,7 @@ pub(crate) struct CatalogData {
 }
 
 impl CatalogData {
-    fn model_option(&self) -> Option<&AgentConfigOption> {
+    pub(crate) fn model_option(&self) -> Option<&AgentConfigOption> {
         self.config.iter().find(|o| o.category.as_deref() == Some("model"))
     }
 
@@ -165,6 +166,10 @@ impl Drop for KillPeer {
 }
 
 impl AgentCatalogs {
+    pub(crate) fn copilot_catalogs(&self) -> &Arc<native::copilot::CatalogCache> {
+        &self.copilot_catalogs
+    }
+
     fn now(&self) -> Instant {
         let now = Instant::now();
         #[cfg(test)]
@@ -226,6 +231,21 @@ impl AgentCatalogs {
             .get(&Self::key(shared, provider))
             .and_then(|e| e.catalog.clone())
             .unwrap_or_else(|| Self::saved(shared, provider))
+    }
+
+    /// Returns a cached catalog (in-memory or persisted `models.json`) only when its schema
+    /// and launch fingerprint match `spec`, safe for cold-start seeding of native drivers.
+    pub(crate) fn cached_matching(&self, shared: &Shared, spec: &provider::ProviderSpec) -> Option<CatalogData> {
+        let context = LaunchContext::new(spec.clone(), &shared.paths.project_root);
+        if let Some(entry) = self.state.lock().entries.get(&Self::key(shared, &spec.id))
+            && entry.context == context
+            && let Some(catalog) = entry.catalog.as_ref().filter(|c| c.refreshed_at_ms.is_some())
+        {
+            return Some(catalog.clone());
+        }
+        let cache = shared.known.lock();
+        let saved = cache.get(&spec.id)?.catalogs.get(&shared.root_key())?;
+        (saved.schema == CATALOG_SCHEMA && saved.fingerprint == context.fingerprint()).then(|| saved.catalog.clone())
     }
 
     /// The entry a chat may switch to: exactly what the picker offers from the cached catalog,
@@ -766,7 +786,13 @@ async fn discover(
                 let acp_spec = native::copilot::acp_fallback_spec(&spec);
                 return acp::discover::run(shared, &acp_spec, model).await;
             }
-            match native::copilot::discover(spec.clone(), shared.paths.project_root.clone()).await {
+            match native::copilot::discover(
+                spec.clone(),
+                shared.paths.project_root.clone(),
+                shared.paths.catalogs.copilot_catalogs().clone(),
+            )
+            .await
+            {
                 Ok(found) => Ok(Discovered {
                     commands: Some(config::commands_of(
                         &serde_json::json!({ "availableCommands": found.commands }),
@@ -786,14 +812,19 @@ async fn discover(
                         })
                         .collect(),
                 }),
-                Err(err) if err.allow_acp_fallback => {
+                Err(err) if err.acp_fallback != native::copilot::AcpFallback::None => {
                     tracing::warn!(
                         "Copilot headless catalog discovery failed ({}); falling back to `copilot --acp`",
                         err.message
                     );
-                    shared.mark_copilot_acp_fallback(&spec);
                     let acp_spec = native::copilot::acp_fallback_spec(&spec);
-                    acp::discover::run(shared, &acp_spec, model).await
+                    let fallback = acp::discover::run(shared, &acp_spec, model).await;
+                    if fallback.is_ok() && err.acp_fallback == native::copilot::AcpFallback::Sticky {
+                        shared.mark_copilot_acp_fallback(&spec);
+                    }
+                    fallback.map_err(|acp_err| {
+                        format!("{} (fallback to `copilot --acp` also failed: {acp_err})", err.message)
+                    })
                 }
                 Err(err) => Err(err.message),
             }

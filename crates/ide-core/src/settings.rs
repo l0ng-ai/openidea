@@ -1352,6 +1352,8 @@ pub struct AppearanceSettings {
     /// Linux: WebKit animates each mouse wheel step
     pub smooth_scrolling: bool,
     pub full_path_in_title: bool,
+    /// Project tabs of a window group take the width of their names instead of sharing the row.
+    pub project_tabs_fit_names: bool,
     pub project_colors_in_toolbar: bool,
     /// Strength of the project colour tint in the window header, in percent (10–70).
     pub project_color_strength: u8,
@@ -1505,6 +1507,7 @@ impl Default for AppearanceSettings {
             small_tree_indents: false,
             smooth_scrolling: true,
             full_path_in_title: false,
+            project_tabs_fit_names: false,
             project_colors_in_toolbar: true,
             project_color_strength: 22,
             dnd_with_alt_only: false,

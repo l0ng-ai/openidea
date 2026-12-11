@@ -404,6 +404,11 @@ function UiOptionsGrid() {
         <>
           <BoundToggle k="appearance.compactMode" label="Compact mode" hint="UI elements take up less screen space" />
           <BoundToggle k="appearance.fullPathInTitle" label="Always show full path in window header" />
+          <BoundToggle
+            k="appearance.projectTabsFitNames"
+            label="Size project tabs to their names"
+            hint="Project tabs of a window group no longer share the row equally"
+          />
           <ProjectColorsOption />
         </>
       }
