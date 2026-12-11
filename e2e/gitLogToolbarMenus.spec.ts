@@ -695,9 +695,12 @@ test("the Git Log path tree resizes and keeps selected paths reachable in a shor
   const toolbar = page.getByRole("toolbar", { name: "Log filters" });
   const openTree = async () => {
     const filter = toolbar.getByRole("button", { name: /^Paths(:|$)/ });
-    const visible = await filter.isVisible();
-    if (visible) await filter.click();
-    else {
+    // Right after a resize the filter may still move into More Filters.
+    const clicked = await filter.click({ timeout: 2000 }).then(
+      () => true,
+      () => false,
+    );
+    if (!clicked) {
       await toolbar.getByRole("button", { name: "More Filters" }).click();
       await page.getByRole("menuitem", { name: /^Paths:/ }).click();
     }
