@@ -182,13 +182,17 @@ fn effective_sdk(resolved: Option<(PathBuf, SdkSource)>, root: &Path) -> Option<
 pub fn apply(project: &Project) -> bool {
     let trusted = project.is_trusted() && !project.light;
     let settings = project.settings.effective();
-    // The effective SDK, so agents in worktrees (which have no `.envrc` of their own) get the
-    // `.envrc` SDK the project root does.
-    let sdk = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings)
-        .and_then(|resolved| effective_sdk(Some(resolved), &project.root))
-        .map(|(dir, source)| AndroidSdk { dir: dir.into_os_string(), explicit: source == SdkSource::Setting });
-    let root = ide_core::project_env::set_android_sdk(&project.root, sdk.clone());
-    let worktrees = ide_core::project_env::set_android_sdk(project.agents.worktrees_dir(), sdk);
+    let to_sdk = |(dir, source): (PathBuf, SdkSource)| AndroidSdk {
+        dir: dir.into_os_string(),
+        explicit: source == SdkSource::Setting,
+    };
+    let resolved = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings);
+    // The root keeps the detected SDK: its own `.envrc` overrides it live, and once the `.envrc`
+    // drops its SDK the detected one applies again. Agent worktrees have no `.envrc` of their own,
+    // so they get the effective SDK the project root uses.
+    let worktree_sdk = resolved.clone().and_then(|r| effective_sdk(Some(r), &project.root)).map(to_sdk);
+    let root = ide_core::project_env::set_android_sdk(&project.root, resolved.map(to_sdk));
+    let worktrees = ide_core::project_env::set_android_sdk(project.agents.worktrees_dir(), worktree_sdk);
     root || worktrees
 }
 
