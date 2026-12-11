@@ -123,8 +123,9 @@ export function parseJavaArgs(args: readonly string[]): JavaCommandLine {
  * line gives Services the application's port. Kept at INFO, so a logging configuration that quiets
  * `org.springframework` (RuoYi's `logback.xml` sets it to WARN) doesn't hide the port.
  */
-export const SERVER_LOG_VM_ARGS = [
+export const SERVER_LOG_VM_ARGS: readonly string[] = [
   "org.springframework.boot.web.embedded",
+  // Spring Boot 4 moved the servers out of `web.embedded` into their own modules.
   "org.springframework.boot.tomcat.TomcatWebServer",
   "org.springframework.boot.jetty.JettyWebServer",
   "org.springframework.boot.reactor.netty.NettyWebServer",
@@ -133,14 +134,15 @@ export const SERVER_LOG_VM_ARGS = [
 /**
  * VM options a launch adds for the console, as IDEA's Spring Boot configurations do: the
  * console renders ANSI colours, but Spring only detects a terminal, and the process runs on pipes;
- * the web server's start-up line is logged. Each is kept out when the configuration sets it itself.
+ * the web server's start-up line is logged. Each is kept out when the configuration's VM options set
+ * that same property themselves.
  */
 export function consoleVmArgs(config: Pick<RunConfig, "kind" | "args">): string[] {
   if (config.kind !== "spring-boot") return [];
   const own = parseJavaArgs(config.args).vmArgs;
   const out: string[] = [];
   if (!own.some((a) => a.startsWith("-Dspring.output.ansi.enabled="))) out.push("-Dspring.output.ansi.enabled=always");
-  if (!own.some((a) => a.startsWith("-Dlogging.level.org.springframework.boot"))) out.push(...SERVER_LOG_VM_ARGS);
+  out.push(...SERVER_LOG_VM_ARGS.filter((arg) => !own.some((a) => a.startsWith(arg.slice(0, arg.indexOf("=") + 1)))));
   return out;
 }
 
