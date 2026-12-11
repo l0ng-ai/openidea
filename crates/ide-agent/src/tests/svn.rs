@@ -669,6 +669,8 @@ async fn a_copied_folder_stays_in_the_whole_task_after_it_is_committed() {
     let base = dunce::canonicalize(tmp.path()).unwrap();
     let (mgr, id, wc) = after_a_turn(&base, |wc| run(wc, "svn", &["cp", "-q", "lib", "copy"])).await;
     run(&wc, "svn", &["commit", "-q", "-m", "copy lib", "copy"]);
+    // Never versioned: not one of the task's committed files.
+    std::fs::write(wc.join("copy/build.o"), "object\n").unwrap();
 
     let listed = rows(mgr.changes(&id).await.unwrap());
     assert_eq!(listed, [("copy/x.txt".to_owned(), Added, 2, 0), ("copy/y.txt".to_owned(), Added, 1, 0)]);
@@ -733,4 +735,29 @@ async fn a_file_that_reads_like_a_link_is_still_a_file() {
             mgr.shutdown();
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_file_the_user_edited_between_turns_is_not_rolled_back_to_base() {
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let large = "x".repeat(8 * 1024 * 1024) + "\n";
+    let add = |wc: &Path| {
+        std::fs::write(wc.join("large.txt"), &large).unwrap();
+        run(wc, "svn", &["add", "-q", "large.txt"]);
+        run(wc, "svn", &["commit", "-q", "-m", "add large", "large.txt"]);
+    };
+    let (mgr, id, wc) = after_a_turn_with(&base, add, |_| {}).await;
+    // Between the turns, and too large for the next one to keep a copy of.
+    std::fs::write(wc.join("large.txt"), large.clone() + "user\n").unwrap();
+    let edited = large.clone() + "user\nagent\n";
+    one_turn(&mgr, &id, Some("more"), || std::fs::write(wc.join("large.txt"), &edited).unwrap()).await;
+
+    let refused = mgr.rollback_changes(&id, None, AgentChangesView::SinceStart).await.unwrap_err();
+    assert!(refused.message.contains("large.txt"), "{}", refused.message);
+    assert_eq!(std::fs::read_to_string(wc.join("large.txt")).unwrap().len(), edited.len());
+    mgr.shutdown();
 }

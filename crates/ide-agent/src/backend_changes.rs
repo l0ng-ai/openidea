@@ -251,18 +251,6 @@ fn below_absent(rel: &str, before: &BTreeMap<String, Stamp>) -> bool {
     rel.match_indices('/').any(|(end, _)| before.get(&rel[..end]) == Some(&None))
 }
 
-/// Every file below `dir`.
-fn files_below(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if !is_folder(&path) {
-            out.push(path);
-        } else if entry.file_name() != ".svn" {
-            files_below(&path, out);
-        }
-    }
-}
-
 /// The committed files of the folders the task made that `status` has no row for any more: a
 /// commit since leaves nothing else to say they are the task's.
 fn committed_since(
@@ -277,12 +265,9 @@ fn committed_since(
         if !is_folder(&path) {
             continue;
         }
-        let mut files = Vec::new();
-        files_below(&path, &mut files);
-        for file in files {
-            if base_bytes(wc, &file)?.is_some() {
-                out.insert(worktree::rel_in(wc.root(), &file)?);
-            }
+        // Asked in one go: an ignored tree in there would else cost a process a file.
+        for file in wc.versioned_files(&path)?.into_iter().filter(|file| !is_folder(file)) {
+            out.insert(worktree::rel_in(wc.root(), &file)?);
         }
     }
     Ok(out)
@@ -436,7 +421,12 @@ pub(crate) fn keep_task_start(
         } else {
             at_turn_start(wc, rel, start, turn_dir, &new_in_turn)
         };
-        let (Some(now), Ok(then)) = (on_disk(&path), then) else { continue };
+        // What it was can't be told: recorded with no copy, so that it is refused rather than
+        // read from `BASE` later.
+        let (Some(now), Ok(then)) = (on_disk(&path), then) else {
+            out.push((rel.clone(), Some((0, 0))));
+            continue;
+        };
         if then == now {
             continue;
         }
