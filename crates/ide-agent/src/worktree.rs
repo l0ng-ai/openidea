@@ -1453,9 +1453,19 @@ fn is_link(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// Whether a folder of `rel`, found at `path`, is a link: nothing at `path` is then in the checkout.
+/// The folders of `rel`, found at `path`, that are links: with one, nothing at `path` is in the
+/// checkout.
+fn links_above<'a>(path: &'a Path, rel: &str) -> impl Iterator<Item = &'a Path> {
+    let folders = Path::new(rel).components().count().saturating_sub(1);
+    path.ancestors().skip(1).take(folders).filter(|folder| is_link(folder))
+}
+
 fn under_link(path: &Path, rel: &str) -> bool {
-    path.ancestors().skip(1).take(Path::new(rel).components().count().saturating_sub(1)).any(is_link)
+    links_above(path, rel).next().is_some()
+}
+
+fn in_linked_folder(rel: &str) -> IdeError {
+    IdeError::invalid(format!("{rel} is in a folder that is now a link; roll back that link first"))
 }
 
 #[cfg(unix)]
@@ -1497,6 +1507,9 @@ pub(crate) fn on_disk(path: &Path, rel: &str) -> Option<Option<Entry>> {
 
 /// The entry of `path` at `rev`.
 fn at_rev(repo: &Repo, path: &Path, rev: &str) -> IdeResult<Option<Entry>> {
+    // `HEAD` could move between the two reads.
+    let head = if rev == "HEAD" { repo.head()?.1 } else { None };
+    let rev = head.as_deref().unwrap_or(rev);
     let Some(bytes) = repo.file_bytes_at(path, Some(rev))? else { return Ok(None) };
     let link = repo.diff_entry_at(path, rev)?.is_some_and(|entry| entry.mode == "120000");
     Ok(Some(Entry { link, bytes }))
@@ -1624,7 +1637,20 @@ pub(crate) fn plan_restore(
             out.push(PutBack { rel: change.rel_path.clone(), path: change.path.0.clone(), content });
         }
     }
+    check_links(&out)?;
     Ok(out)
+}
+
+/// Fails, before anything is put back, when `planned` writes into a linked folder it doesn't
+/// also remove.
+fn check_links(planned: &[PutBack]) -> IdeResult<()> {
+    let removed: BTreeSet<&Path> = planned.iter().filter(|f| f.content.is_none()).map(|f| f.path.as_path()).collect();
+    for file in planned.iter().filter(|f| f.content.is_some()) {
+        if links_above(&file.path, &file.rel).any(|folder| !removed.contains(folder)) {
+            return Err(in_linked_folder(&file.rel));
+        }
+    }
+    Ok(())
 }
 
 /// Puts `content` at `rel`, found at `path`, or removes what is there when there is none.
@@ -1633,9 +1659,7 @@ fn put(path: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
     if under_link(path, rel) {
         return match content {
             None => Ok(()),
-            Some(_) => {
-                Err(IdeError::invalid(format!("{rel} is in a folder that is now a link; roll back that link first")))
-            }
+            Some(_) => Err(in_linked_folder(rel)),
         };
     }
     // A link in the way is replaced, not followed, and so is a file where a link was.
@@ -1749,7 +1773,7 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
             continue;
         }
         let copy = dir.join(turn_copy_name(rel, stamp));
-        if read_copy(&copy).is_some() {
+        if copy.is_file() || copy.with_extension("link").is_file() {
             saved.insert(rel.clone());
             continue;
         }
@@ -1809,6 +1833,7 @@ pub(crate) fn rewind(cwd: &Path, start: &TurnStart, dir: &Path, rels: &BTreeSet<
         }
         out.push(PutBack { rel: rel.clone(), path, content: then });
     }
+    check_links(&out)?;
     Ok(out)
 }
 
@@ -3191,6 +3216,17 @@ mod tests {
                 assert!(f.repo.join("sub").symlink_metadata().unwrap().is_dir(), "{how:?}");
                 assert_eq!(std::fs::read_to_string(f.repo.join("sub/c.txt")).unwrap(), "c\n", "{how:?}");
             }
+        }
+
+        #[test]
+        fn a_plan_leaving_a_linked_folder_in_place_fails_before_writing() {
+            let f = fixture();
+            let turn = start_turn(&f.repo, &f.turns).unwrap();
+            std::fs::write(f.repo.join("a.txt"), "agent\n").unwrap();
+            std::fs::remove_dir_all(f.repo.join("sub")).unwrap();
+            symlink(&f.outside, f.repo.join("sub")).unwrap();
+            let rels = ["a.txt", "sub/c.txt"].map(str::to_owned).into();
+            assert!(rewind(&f.repo, &turn, &f.turns, &rels).is_err());
         }
 
         #[test]
