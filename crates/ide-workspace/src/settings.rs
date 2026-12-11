@@ -72,6 +72,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["settingsSync"],
     &["editor", "customSchemes"],
     &["agentSecurity", "allowedCommands"],
+    &["agents", "enabled"],
     &["agents", "defaults"],
     &["agents", "newTaskApprovals"],
     &["agents", "resumeInterrupted"],
@@ -1944,6 +1945,24 @@ mod tests {
         assert_eq!(s.agents.new_task_approvals, NewTaskApprovals::Ask);
         std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nnewTaskApprovals = \"bypass\"\n").unwrap();
         assert_eq!(settings.reload().agents.new_task_approvals, NewTaskApprovals::Ask);
+    }
+
+    #[test]
+    fn enable_agents_is_a_user_setting_and_on_by_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nenabled = false\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        // A settings file written before the option existed, and a project's own file, leave agents on.
+        assert!(settings.effective().agents.enabled);
+        assert!(settings.set(SettingsScope::Project, "agents.enabled", json!(false)).is_err());
+        assert!(settings.set(SettingsScope::Project, "agents", json!({"enabled": false})).is_err());
+        let s = settings.set(SettingsScope::Global, "agents.enabled", json!(false)).unwrap();
+        assert!(!s.agents.enabled);
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nenabled = true\n").unwrap();
+        assert!(!settings.reload().agents.enabled);
     }
 
     #[test]

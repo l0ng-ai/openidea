@@ -70,6 +70,8 @@ function McpServerEndpoint() {
   const tx = useTx();
   const [status, reload] = useStatus();
   const [fixedToken] = useSetting<boolean>("mcpServer.fixedToken");
+  // Agents › General › Enable agents off stops the server whatever its own checkbox says.
+  const agentsOff = useProject((s) => s.settings?.agents?.enabled === false);
   const [copied, setCopied] = useState<string | null>(null);
   useEffect(() => {
     if (!copied) return;
@@ -94,7 +96,9 @@ function McpServerEndpoint() {
         : tx`Running on port ${port}`
     : error
       ? tx`Failed to start: ${error}`
-      : tx("Not running");
+      : agentsOff
+        ? tx("Not running: agents are turned off in Agents › General")
+        : tx("Not running");
   const http = httpConfig(status);
   const stdio = stdioConfig(status);
   return (

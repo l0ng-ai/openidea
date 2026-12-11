@@ -1006,7 +1006,15 @@ export const TOOLS_PAGES: PageSpec[] = [
       "speech",
       "text to speech",
       "tts",
+      "disable agents",
+      "ai",
     ],
+    master: {
+      key: "agents.enabled",
+      label: "Enable agents",
+      hint: "Off, the IDE runs no coding agent: agent tasks, automations and the IDE MCP server stop, and agent actions, menus and tool windows are hidden. Applies to all projects.",
+      scope: "global",
+    },
     sections: [
       {
         title: "Session Recovery",

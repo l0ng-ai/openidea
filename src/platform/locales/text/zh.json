@@ -13455,5 +13455,8 @@
   "Set defaults with {host::localhost} or {port::5432}.": "使用 {host::localhost} 或 {port::5432} 设置默认值。",
   "Size project tabs to their names": "按项目名调整项目标签宽度",
   "Project tabs of a window group no longer share the row equally": "窗口组的项目标签不再平分整行宽度",
-  "Tests ({passed}/{total})": "测试 ({passed}/{total})"
+  "Tests ({passed}/{total})": "测试 ({passed}/{total})",
+  "Enable agents": "启用智能体",
+  "Off, the IDE runs no coding agent: agent tasks, automations and the IDE MCP server stop, and agent actions, menus and tool windows are hidden. Applies to all projects.": "关闭后 IDE 不运行任何编程智能体：智能体任务、自动化和 IDE MCP 服务器停止，并隐藏智能体操作、菜单和工具窗口。对所有项目生效。",
+  "Not running: agents are turned off in Agents › General": "未运行：已在“智能体 › 常规”中关闭智能体"
 }

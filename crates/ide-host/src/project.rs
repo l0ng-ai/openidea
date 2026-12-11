@@ -1331,6 +1331,10 @@ impl Host {
                 (effective.agents.network_retry_window, effective.agents.resume_interrupted)
             }));
         }
+        {
+            let settings = settings.clone();
+            agents.set_agents_enabled_hook(Arc::new(move || settings.read_effective(|s| s.agents.enabled)));
+        }
         if let Some(git_on) = force_git_enabled {
             agents.set_git_enabled_hook(Arc::new(move || git_on));
         } else {

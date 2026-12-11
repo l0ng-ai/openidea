@@ -93,6 +93,7 @@ import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
+import { agentsEnabled, whileAgentsEnabled } from "@/platform/agentsEnabled";
 
 export { activateSettingsPages } from "./settingsPages";
 
@@ -111,9 +112,50 @@ function trackAgentButtonSetting(): () => void {
 /** A lightweight editor window has agents only once it shows a conversation. */
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
+const AGENT_KINDS = new Set([SESSION_KIND, SWARM_KIND, COMPARE_KIND, CHANGES_KIND, HOME_KIND, AUTOMATIONS_KIND]);
+
+/** Agents off: the agent tabs close, restored ones included; their tasks are kept for when agents are back on. */
+function closeAgentTabs(): () => void {
+  const close = () => {
+    const editors = maybeEditorService();
+    for (const tab of editors?.openTabs?.() ?? []) {
+      if (AGENT_KINDS.has(tab.input.kind)) void editors?.closeInput?.(tab.input.key);
+    }
+  };
+  close();
+  return maybeEditorService()?.onOpenTabsChange?.(close) ?? (() => {});
+}
+
 export function activate(): () => void {
   // Messages expand `~/` paths with it: known before the first conversation renders.
   void loadHomeDir();
+  // The Agents settings pages stay while agents are off: Enable agents is on the first of them.
+  const disposers = [activateSettingsPages(), whileAgentsEnabled(activateAgents), whileAgentsDisabled(closeAgentTabs)];
+  return () => disposers.reverse().forEach((d) => d());
+}
+
+function whileAgentsDisabled(register: () => () => void): () => void {
+  let dispose: (() => void) | null = null;
+  const sync = () => {
+    const off = !agentsEnabled();
+    if (off && !dispose) dispose = register();
+    else if (!off && dispose) {
+      dispose();
+      dispose = null;
+    }
+  };
+  sync();
+  const stop = useProject.subscribe((s, prev) => {
+    if (s.settings !== prev.settings) sync();
+  });
+  return () => {
+    stop();
+    dispose?.();
+    dispose = null;
+  };
+}
+
+function activateAgents(): () => void {
   const sync = (root: string | null | undefined) => {
     disconnect();
     if (root) void connect().catch((e: unknown) => console.warn("agents unavailable", e));
@@ -129,7 +171,6 @@ export function activate(): () => void {
       running: activeAgentTasks,
       setAutoResumeOnce,
     }),
-    activateSettingsPages(),
     trackEditorCopies(),
     trackComparisonAvailability(),
     registerActions(copyAgentReferenceActions),

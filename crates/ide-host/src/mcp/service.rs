@@ -1,5 +1,5 @@
 //! Agents › IDE MCP Server: runs `ide_mcp::McpServer` over built-in host tools
-//! while `mcpServer.enabled` is on, and reports where it listens.
+//! while `mcpServer.enabled` and `agents.enabled` are on, and reports where it listens.
 
 use super::McpBackgroundProject;
 use crate::Host;
@@ -70,9 +70,9 @@ impl McpService {
                 tracing::warn!(%error, "applying the background project policy failed");
             }
         });
-        let settings = host.global_settings.effective().mcp_server;
+        let (settings, agents_on) = host.global_settings.read_effective(|s| (s.mcp_server.clone(), s.agents.enabled));
         let mut server = self.server.lock();
-        if !settings.enabled {
+        if !settings.enabled || !agents_on {
             let was_running = server.take();
             let stopped = was_running.is_some();
             if let Some(running) = was_running {

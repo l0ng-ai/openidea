@@ -6570,5 +6570,8 @@
   "Size project tabs to their names": "Size project tabs to their names",
   "Project tabs of a window group no longer share the row equally": "Project tabs of a window group no longer share the row equally",
   "Tests ({passed}/{total})": "Tests ({passed}/{total})",
-  "Passed": "Passed"
+  "Passed": "Passed",
+  "Enable agents": "Enable agents",
+  "Off, the IDE runs no coding agent: agent tasks, automations and the IDE MCP server stop, and agent actions, menus and tool windows are hidden. Applies to all projects.": "Off, the IDE runs no coding agent: agent tasks, automations and the IDE MCP server stop, and agent actions, menus and tool windows are hidden. Applies to all projects.",
+  "Not running: agents are turned off in Agents › General": "Not running: agents are turned off in Agents › General"
 }

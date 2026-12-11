@@ -586,6 +586,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       Object.entries(obj(root.languageServers)).map(([name, ls]) => [name, obj(ls) as LanguageServerEntry]),
     ),
     agents: {
+      enabled: bool(agents.enabled, d.agents.enabled),
       showContextUsage: bool(agents.showContextUsage, d.agents.showContextUsage),
       showWorkTime: bool(agents.showWorkTime, d.agents.showWorkTime),
       showUsageLimits: bool(agents.showUsageLimits, d.agents.showUsageLimits),

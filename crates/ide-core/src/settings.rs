@@ -93,6 +93,9 @@ pub struct Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AgentSettings {
+    /// Agents › General › Enable agents. Off, no coding agent starts, scheduled automations
+    /// wait, the IDE MCP server stops and the agent UI is hidden. User settings only.
+    pub enabled: bool,
     /// Context window use.
     pub show_context_usage: bool,
     /// Time the agent spent on the task.
@@ -201,6 +204,7 @@ pub struct AgentSettings {
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             show_context_usage: true,
             show_work_time: true,
             show_usage_limits: true,

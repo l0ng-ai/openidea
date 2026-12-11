@@ -1277,6 +1277,7 @@ impl AutomationService {
     }
 
     pub async fn run_session_schedule_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<()> {
+        agents_enabled(host)?;
         self.ensure_owner_active(host);
         let now = self.now_ms();
         let claimed = self.with_mutated_state_and_claims(|state, in_flight, delta| {
@@ -1310,6 +1311,7 @@ impl AutomationService {
     /// Manually runs automation `id` immediately. If a non-parallelizable run of `id` is
     /// already active (`Local` checkout or `SameTask`), returns that active run idempotently.
     pub async fn run_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<AutomationRun> {
+        agents_enabled(host)?;
         self.ensure_owner_active(host);
         match self.claim_manual_run(id)? {
             ManualClaimOutcome::ExistingActive(active) => Ok(*active),
@@ -1324,6 +1326,10 @@ impl AutomationService {
             && (self.worker_stop_requested() || !host.global_settings.reload().agents.automations.auto_start_service)
         {
             self.release_lease();
+            return;
+        }
+        // Agents off: nothing is claimed, so due runs wait and the misfire policy applies once they are back on.
+        if !host.global_settings.read_effective(|s| s.agents.enabled) {
             return;
         }
         if !self.try_acquire_lease() {
@@ -3335,4 +3341,13 @@ fn read_state_file(path: &Path) -> IdeResult<Option<StoredState>> {
         )));
     }
     Ok(Some(parsed))
+}
+
+/// Settings › Agents › General › Enable agents: a manual run is refused while it is off.
+fn agents_enabled(host: &Host) -> IdeResult<()> {
+    if host.global_settings.read_effective(|s| s.agents.enabled) {
+        Ok(())
+    } else {
+        Err(IdeError::unavailable("Agents are turned off (Settings › Agents › General)"))
+    }
 }
