@@ -19,7 +19,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 
 import { addToVcsTargets, rollbackPlan } from "../changeOps";
-import { planCommit, renamedFromPath } from "../changes";
+import { commitRepos, planCommit, renamedFromPath } from "../changes";
 import { refsSignature } from "../logStore";
 import { newestFirst } from "../operations";
 import {
@@ -490,6 +490,30 @@ describe("status refresh", () => {
     await vi.waitFor(() =>
       expect(useVcs.getState()).toMatchObject({ repo: second, branchRoot: second, branch: { head: "feature-b" } }),
     );
+  });
+
+  it("keeps newly discovered worktree rows routed to their repository when metadata fails", async () => {
+    const first = "/p";
+    const second = "/p/sub";
+    useVcs.setState({ roots: [first], repo: first, branchRoot: first, branch: info(), operations: {} });
+    vcsRoots.mockResolvedValue({
+      status: "ok",
+      data: [
+        { root: first, head: "main", operation: null, kind: "git" },
+        { root: second, head: "main", operation: null, kind: "git" },
+      ],
+    });
+    vcsStatus.mockResolvedValue({
+      status: "ok",
+      data: [fs("sub/main.ts", { relPath: "main.ts", unstaged: "modified" })],
+    });
+    vcsBranchInfo.mockRejectedValue(new Error("selected repository refs unavailable"));
+
+    await refreshNow();
+    const state = useVcs.getState();
+    expect(state).toMatchObject({ repo: first, branchRoot: first, kinds: { [first]: "git", [second]: "git" } });
+    expect(state.status.map((f) => f.path)).toEqual([second + "/main.ts"]);
+    expect(commitRepos(state.status, state.roots, state.repo)).toEqual([second]);
   });
 
   it("a refresh requested while one is running resolves only after a newer refresh", async () => {

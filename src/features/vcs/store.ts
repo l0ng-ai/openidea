@@ -536,8 +536,20 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const nextStatus = scopedList
         ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
         : status.files;
+      const branchRoots = Object.fromEntries(activeRoots.map((r) => [r.root, r.branchRoot]));
+      const sameBranchRoots = sameRoots && roots.every((root) => branchRoots[root] === s.branchRoots[root]);
+      const kinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
+      const ownership = {
+        unavailableRoots: nextUnavailable,
+        kinds:
+          Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
+            ? s.kinds
+            : kinds,
+        branchRoots: sameBranchRoots ? s.branchRoots : branchRoots,
+      };
       if ("error" in selected) {
-        // The working tree scan succeeded. Publish it without changing the selected repository or its metadata.
+        // Publish the successful worktree scan with its repository ownership while keeping the selection.
+        useVcs.setState({ ...ownership, roots: sameRoots ? s.roots : roots });
         applyStatus(nextStatus, currentState.branch, currentState.branchRoot);
         throw selected.error;
       }
@@ -560,19 +572,11 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         ]),
       );
       const resolvedConflicts = new Set(activeRoots.flatMap((r) => r.resolvedConflicts ?? []));
-      const branchRoots = Object.fromEntries(activeRoots.map((r) => [r.root, r.branchRoot]));
-      const sameBranchRoots = sameRoots && roots.every((root) => branchRoots[root] === s.branchRoots[root]);
-      const kinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
       useVcs.setState({
-        unavailableRoots: nextUnavailable,
+        ...ownership,
         operations,
         heads,
-        kinds:
-          Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
-            ? s.kinds
-            : kinds,
         resolvedConflicts,
-        branchRoots: sameBranchRoots ? s.branchRoots : branchRoots,
       });
       if (repo !== s.repo || !sameRoots) useVcs.setState({ roots: sameRoots ? s.roots : roots, repo });
       // The root selected now: another may have been selected while this refresh ran.
