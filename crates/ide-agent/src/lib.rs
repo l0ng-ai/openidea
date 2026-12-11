@@ -4189,28 +4189,34 @@ impl AgentManager {
     /// Builds a complete observability snapshot of task `id` (loading lazy history if needed).
     pub fn task_observability_snapshot(&self, id: &str) -> IdeResult<TaskObservabilitySnapshot> {
         let task = self.task(id)?;
-        Ok(snapshot_of_task(&task, false))
+        Ok(snapshot_of_task(&task).0)
     }
 
-    /// Builds observability snapshots only for the requested `ids` (skipping missing tasks).
-    /// Pass `mark_indexed = true` only when persisting/updating workspace index records so
-    /// read-only session or OTel export snapshots never clear pending workspace invalidation.
-    pub fn task_observability_snapshots_for(
-        &self,
-        ids: &[String],
-        mark_indexed: bool,
-    ) -> Vec<TaskObservabilitySnapshot> {
+    /// Builds observability snapshots only for the requested `ids` (skipping missing tasks),
+    /// returning each snapshot paired with the task's `observability_rev` captured before reading state.
+    pub fn task_observability_snapshots_for(&self, ids: &[String]) -> Vec<(TaskObservabilitySnapshot, u64)> {
         let tasks: Vec<Arc<Task>> = {
             let map = self.tasks.read();
             ids.iter().filter_map(|id| map.get(id).cloned()).collect()
         };
-        tasks.into_iter().map(|t| snapshot_of_task(&t, mark_indexed)).collect()
+        tasks.into_iter().map(|t| snapshot_of_task(&t)).collect()
+    }
+
+    /// Acknowledges that `observability-index.jsonl` has durably persisted the given `(task_id, rev)`
+    /// snapshots, advancing `last_indexed_rev` monotonically without regressing.
+    pub fn ack_observability_revs(&self, revs: &[(String, u64)]) {
+        let map = self.tasks.read();
+        for (id, rev) in revs {
+            if let Some(task) = map.get(id) {
+                task.last_indexed_rev.fetch_max(*rev, Ordering::AcqRel);
+            }
+        }
     }
 
     /// Builds observability snapshots for every task in this project (for workspace analytics).
     pub fn all_task_observability_snapshots(&self) -> Vec<TaskObservabilitySnapshot> {
         let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-        tasks.into_iter().map(|t| snapshot_of_task(&t, false)).collect()
+        tasks.into_iter().map(|t| snapshot_of_task(&t).0).collect()
     }
 
     /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
@@ -10218,8 +10224,9 @@ fn entry_event(
     }
 }
 
-/// Captures a complete observability snapshot of `task` (entries, subagents, IDE MCP calls).
-fn snapshot_of_task(task: &Arc<Task>, mark_indexed: bool) -> TaskObservabilitySnapshot {
+/// Captures a complete observability snapshot of `task` (entries, subagents, IDE MCP calls)
+/// together with the task's `observability_rev` observed before locking `state`.
+fn snapshot_of_task(task: &Arc<Task>) -> (TaskObservabilitySnapshot, u64) {
     let rev = task.observability_rev.load(Ordering::Acquire);
     let s = task.state.lock();
     let subagents =
@@ -10231,10 +10238,7 @@ fn snapshot_of_task(task: &Arc<Task>, mark_indexed: bool) -> TaskObservabilitySn
         ide_mcp_invocations: s.ide_mcp_invocations.clone(),
         startup_memory_ids: s.startup_memory_ids.clone(),
     };
-    if mark_indexed {
-        task.last_indexed_rev.store(rev, Ordering::Release);
-    }
-    snap
+    (snap, rev)
 }
 
 /// [`entry_event`] for a tool call: the output it grew by while the rest of it is unchanged.

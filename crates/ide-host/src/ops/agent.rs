@@ -3452,32 +3452,10 @@ pub async fn agent_workspace_observability(
     let obs_settings = host.global_settings.effective().agents.observability;
     let store_dir = project.agents.store_dir();
     let agents = project.agents.clone();
-    let headers = agents.task_observability_headers();
+    let index_lock = project.observability_index_lock.clone();
     let use_index = obs_settings.enabled;
 
     let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, true).await;
-
-    let cached = if use_index {
-        let dir = store_dir.clone();
-        blocking_value(move || ide_agent::load_index_records(&dir)).await.unwrap_or_default()
-    } else {
-        std::collections::BTreeMap::new()
-    };
-
-    let mut active_ids = std::collections::HashSet::with_capacity(headers.len());
-    let mut stale_ids = Vec::new();
-    for (id, updated_ms, overrides_fp, dirty_in_memory) in &headers {
-        active_ids.insert(id.clone());
-        let fresh = !*dirty_in_memory
-            && cached.get(id).is_some_and(|rec| {
-                (rec.updated_ms - *updated_ms).abs() < 1.0
-                    && rec.catalog_fingerprint == catalog_fp
-                    && rec.overrides_fingerprint == *overrides_fp
-            });
-        if !fresh {
-            stale_ids.push(id.clone());
-        }
-    }
 
     let mut effective_filter = filter;
     if effective_filter.dead_weight_min_sessions.is_none() {
@@ -3490,20 +3468,43 @@ pub async fn agent_workspace_observability(
         .unwrap_or(0.0);
 
     blocking_value(move || {
-        // Load lazy task histories on the blocking worker pool rather than the async runtime thread.
+        // Serialize index load -> stale detection -> lazy snapshot -> write -> revision ack per project
+        // so concurrent workspace requests cannot overwrite newer index rows with stale snapshots.
+        let _index_guard = index_lock.lock();
+        let headers = agents.task_observability_headers();
+        let mut records =
+            if use_index { ide_agent::load_index_records(&store_dir) } else { std::collections::BTreeMap::new() };
+
+        let mut active_ids = std::collections::HashSet::with_capacity(headers.len());
+        let mut stale_ids = Vec::new();
+        for (id, updated_ms, overrides_fp, dirty_in_memory) in &headers {
+            active_ids.insert(id.clone());
+            let fresh = !*dirty_in_memory
+                && records.get(id).is_some_and(|rec| {
+                    (rec.updated_ms - *updated_ms).abs() < 1.0
+                        && rec.catalog_fingerprint == catalog_fp
+                        && rec.overrides_fingerprint == *overrides_fp
+                });
+            if !fresh {
+                stale_ids.push(id.clone());
+            }
+        }
+
         let stale_snapshots =
-            if stale_ids.is_empty() { Vec::new() } else { agents.task_observability_snapshots_for(&stale_ids, true) };
-        let mut records = cached;
+            if stale_ids.is_empty() { Vec::new() } else { agents.task_observability_snapshots_for(&stale_ids) };
         let before_len = records.len();
         records.retain(|id, _| active_ids.contains(id) || store_dir.join(format!("{id}.json")).is_file());
         let pruned = records.len() != before_len;
         let recomputed = !stale_snapshots.is_empty();
-        for snap in &stale_snapshots {
+        let mut ack_revs = Vec::with_capacity(stale_snapshots.len());
+        for (snap, rev) in &stale_snapshots {
             let report = ide_agent::build_session_report(snap, &catalog, ObservabilityScope::Session);
             records.insert(snap.task.id.clone(), ide_agent::index_record_of(&snap.task, &report, &catalog_fp));
+            ack_revs.push((snap.task.id.clone(), *rev));
         }
-        if use_index && (recomputed || pruned) {
-            ide_agent::save_compacted_index(&store_dir, &records);
+        // Acknowledge revisions ONLY after the compacted index write succeeds durably on disk.
+        if use_index && (recomputed || pruned) && ide_agent::save_compacted_index(&store_dir, &records) {
+            agents.ack_observability_revs(&ack_revs);
         }
         let all: Vec<_> = records.into_values().collect();
         ide_agent::build_workspace_report_from_records(&all, &effective_filter, now_ms, otlp_configured)
@@ -3535,7 +3536,7 @@ pub async fn agent_observability_export_otel(
                 let mut headers = agents.task_observability_headers();
                 headers.sort_by(|a, b| b.1.total_cmp(&a.1));
                 let ids: Vec<String> = headers.into_iter().take(50).map(|(id, _, _, _)| id).collect();
-                agents.task_observability_snapshots_for(&ids, false)
+                agents.task_observability_snapshots_for(&ids).into_iter().map(|(snap, _)| snap).collect()
             }
         };
         let reports: Vec<SessionObservabilityReport> = snapshots

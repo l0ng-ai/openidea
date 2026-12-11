@@ -146,6 +146,8 @@ pub struct Project {
     pub(crate) libraries_flight: Arc<LibrariesFlight>,
     /// Cached agent observability catalog, invalidated on settings/asset changes or TTL expiry.
     pub(crate) observability_catalog: Mutex<Option<CachedObservabilityCatalog>>,
+    /// Serializes workspace observability index read -> snapshot -> write -> ack transactions.
+    pub(crate) observability_index_lock: Arc<Mutex<()>>,
     /// Keeps `ide_sdk::libraries` watcher-backed caches active while `watcher` is healthy.
     pub(crate) _library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
@@ -1132,6 +1134,7 @@ impl Host {
             vcs_status_flight,
             libraries_flight,
             observability_catalog: Mutex::default(),
+            observability_index_lock: Arc::default(),
             _library_watch: library_watch,
             files_events_active,
             light: false,
@@ -1574,6 +1577,7 @@ impl Host {
             vcs_status_flight: Arc::default(),
             libraries_flight: Arc::default(),
             observability_catalog: Mutex::default(),
+            observability_index_lock: Arc::default(),
             _library_watch: Arc::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
             light: true,
