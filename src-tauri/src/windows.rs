@@ -1993,7 +1993,7 @@ fn launch_for(path: PathBuf, is_dir: bool) -> Launch {
     }
 }
 
-/// Second instance launched: focus this one and open its path argument.
+/// Route a second instance's launch request through the running app.
 pub fn on_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
     if app.state::<WindowsState>().cli.lock().push(args, cwd) {
         drain_cli(app);
@@ -2001,6 +2001,12 @@ pub fn on_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
 }
 
 fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
+    if cli::requests_new_window(&args) {
+        if let Err(error) = create_window(app, None) {
+            report_cli_error(app, error);
+        }
+        return;
+    }
     if args.iter().any(|arg| arg == crate::jump_list::OPEN_RECENT_ARG)
         && let Some(path) = cli_path(&args, Path::new(&cwd)).filter(|path| path.exists())
     {
