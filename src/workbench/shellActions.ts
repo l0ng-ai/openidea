@@ -1,6 +1,6 @@
 import { showBackgroundTasks } from "./StatusBar";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
-import { commands, isCancelled, isTauri } from "@/platform/ipc";
+import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { closeProject, confirmLeaveProject, openProject, useProject } from "@/platform/project";
 import { runSearchFieldCommand, showContextMenu } from "@/ui";
@@ -10,7 +10,7 @@ import { notify } from "./notificationStore";
 import { NOTIFICATIONS_TOOL_WINDOW } from "./Notifications";
 import { activateToolWindow } from "./toolwindows/store";
 import { toggleTheme } from "./theme";
-import { cancelTask, canCancel, useTasks } from "./tasks";
+import { INDEX_TASK_ID, cancelTask, canCancel, useTasks } from "./tasks";
 import { maybeEditorService, showStatusInfo } from "./contributions";
 import { toggleStatusWidget } from "./statusBarWidgets";
 
@@ -87,6 +87,17 @@ export function registerShellActions(): () => void {
         }
       },
     },
+    ...([false, true] as const).map((paused) => ({
+      id: paused ? "workbench.pauseIndexing" : "workbench.resumeIndexing",
+      title: paused ? "Pause Indexing" : "Resume Indexing",
+      category: "Window",
+      enabled: () =>
+        useTasks.getState().tasks.some((t) => t.id === INDEX_TASK_ID && !t.done && t.scan?.paused === !paused),
+      run: async () => {
+        const scan = useTasks.getState().tasks.find((t) => t.id === INDEX_TASK_ID)?.scan;
+        if (scan) await call(commands.indexSetPaused(scan.id, paused));
+      },
+    })),
     {
       id: "workbench.stopBackgroundProcesses",
       title: "Stop Background Processes…",

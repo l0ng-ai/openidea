@@ -45,6 +45,7 @@ pub struct RunInput<'a> {
 pub struct PreparedRun {
     pub request: PreparedRequest,
     pub handlers: Vec<parse::ResponseHandler>,
+    /// What relative `> file.js` paths resolve against, both when checked and when read.
     pub base_dir: Option<std::path::PathBuf>,
 }
 
@@ -168,8 +169,10 @@ fn prepare_unchecked(input: &RunInput<'_>, globals: &HashMap<String, String>) ->
         .get(input.index as usize)
         .ok_or_else(|| IdeError::not_found(format!("no request #{}", input.index + 1)))?;
     let envs = Environments::load(input.file, input.root)?;
-    let base_dir = input.file.and_then(Path::parent).map(Path::to_path_buf);
-    let request = exec::prepare(raw, &parsed.variables, &envs, input.env, globals, base_dir.as_deref())?;
+    let file_dir = input.file.and_then(Path::parent);
+    let request = exec::prepare(raw, &parsed.variables, &envs, input.env, globals, file_dir)?;
+    // An unsaved buffer has no folder of its own: its handler files are the project's.
+    let base_dir = file_dir.or(input.root).map(Path::to_path_buf);
     Ok(PreparedRun { request, handlers: raw.handlers.clone(), base_dir })
 }
 

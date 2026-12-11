@@ -907,9 +907,11 @@ export function fallbackIndent(language?: string): Extension {
 }
 
 /** Comment tokens and fallback indentation from the backend definition, below the mode's own data. */
-export function commentTokens(info: LanguageInfo | undefined, language = info?.id): Extension {
+export function commentTokens(info: LanguageInfo | undefined, language = info?.id, path?: string): Extension {
   const lang = language ?? info?.id;
-  const hasComments = !!info && !!(info.lineComment || info.blockComment);
+  // JSON shares its language definition with aliases such as JSON Lines and source maps.
+  const canComment = lang !== "json" || !path || path.toLowerCase().endsWith(".json");
+  const hasComments = canComment && !!info && !!(info.lineComment || info.blockComment);
   const needsIndent = !!lang && !NO_INDENT_LANGS.has(lang);
   if (!hasComments && !needsIndent) return [];
   const data: Record<string, unknown> = {};

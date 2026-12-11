@@ -326,7 +326,12 @@ export const ToolEntry = memo(function ToolEntry({
               <IconButton
                 size="small"
                 icon="revert"
-                title="Rollback Changes"
+                title={
+                  task.expiredCheckpoints?.baseline
+                    ? "File rollback is unavailable because this checkpoint expired."
+                    : "Rollback Changes"
+                }
+                disabled={task.expiredCheckpoints?.baseline}
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();

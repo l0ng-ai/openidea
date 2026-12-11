@@ -14,7 +14,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { imageUrl } from "../previewImages";
 import { isMediaPath, MDX_MEDIA_SENTINEL_PREFIX, readMediaBytes } from "../previewMedia";
-import { ANCHOR_PREFIX, frontMatter, joinPath, slugify } from "./render";
+import { ANCHOR_PREFIX, frontMatter, joinPath, slugify, uniqueHeadingSlug } from "./render";
 import type { MdxBundlePayload, MdxMediaPayload, MdxPreviewError, MdxSerializedModule } from "./mdxTypes";
 
 const CODE_EXTENSIONS = [
@@ -337,12 +337,7 @@ function rehypeHeadingSlugs() {
         node.properties ??= {};
         if (!node.properties.id) {
           const base = slugify(hastText(node));
-          if (base) {
-            const count = seen.get(base) ?? 0;
-            seen.set(base, count + 1);
-            const slug = count === 0 ? base : `${base}-${count}`;
-            node.properties.id = `${ANCHOR_PREFIX}${slug}`;
-          }
+          if (base) node.properties.id = ANCHOR_PREFIX + uniqueHeadingSlug(seen, base);
         }
       }
       if (Array.isArray(node.children)) {

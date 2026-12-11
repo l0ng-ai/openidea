@@ -102,7 +102,7 @@ async fn roslyn_loads_unity_generated_projects() {
         async move {
             let start = Instant::now();
             loop {
-                let found = ops::lsp::lsp_goto(&host, WINDOW, doc, at, GotoKind::Definition).await.unwrap();
+                let found = ops::lsp::lsp_goto(&host, WINDOW, doc, at, GotoKind::Definition, None).await.unwrap();
                 if !found.is_empty() || start.elapsed() > Duration::from_secs(240) {
                     return found;
                 }

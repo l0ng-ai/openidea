@@ -4481,6 +4481,8 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "tree-sitter",
+ "tree-sitter-java",
  "windows-sys 0.61.2",
 ]
 
@@ -4698,6 +4700,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "similar",
  "specta",
  "specta-typescript",
  "tempfile",
