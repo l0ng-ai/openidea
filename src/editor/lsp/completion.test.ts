@@ -744,6 +744,31 @@ describe("applying completions", () => {
     }
   });
 
+  it.each([
+    { prefix: "€pri", name: "€price", isSnippet: false },
+    { prefix: "‿val", name: "‿value", isSnippet: true },
+    { prefix: "get€", name: "get€code", isSnippet: false },
+    { prefix: "co\u200C", name: "co\u200Cde", isSnippet: true },
+  ])("inserts only the Java reference name $name", ({ prefix, name, isSnippet }) => {
+    const qualifier = "Demo::";
+    const { view, req } = setup(`${qualifier}${prefix}|`, "", [java()]);
+    const method = item({
+      kind: "method",
+      label: name,
+      insertText: isSnippet ? name + "(${1:value})" : name,
+      labelDetail: "()",
+      isSnippet,
+    });
+    applyLspCompletion(
+      view,
+      makeCompletion(method, { ...req, languageId: "java" }),
+      qualifier.length,
+      req.pos,
+      "insert",
+    );
+    expect(view.state.doc.toString()).toBe(qualifier + name);
+  });
+
   it("lists same-name Java imports from different packages", async () => {
     const { view } = setup("@RequestBod|");
     const packages = ["org.springframework.web.bind.annotation", "io.swagger.v3.oas.annotations.parameters"];

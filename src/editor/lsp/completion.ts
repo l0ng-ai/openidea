@@ -264,7 +264,11 @@ function javaReferenceName(
 ): string | undefined {
   if (language !== "java" || item.kind !== "method" || !javaReferenceSite(state, from)) return;
   const text = item.isSnippet ? lspSnippetToPlainWithCaret(item.insertText).text : item.insertText;
-  return /^([$_\p{ID_Start}][$_\p{ID_Continue}]*)(?:\([^]*\))?$/u.exec(text)?.[1];
+  // Character.isJavaIdentifierStart/Part also accept currency and connector characters.
+  const name =
+    // oxlint-disable-next-line no-control-regex -- Java permits identifier-ignorable controls after the first character.
+    /^([\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mc}\p{Mn}\p{Cf}\x00-\x08\x0e-\x1b\x7f-\x9f]*)(?:\([^]*\))?$/u;
+  return name.exec(text)?.[1];
 }
 
 function javaReferenceSite(state: EditorState, from: number): boolean {
