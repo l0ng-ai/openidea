@@ -565,13 +565,13 @@ impl Shared {
 
     fn known_config(&self, provider: &str) -> Vec<AgentConfigOption> {
         let config = self.paths.catalogs.cached(self, provider).config;
-        self.config_for_new_task(config, provider)
+        self.config_for_new_task(config)
     }
 
     fn session_config(&self, provider: &str, wanted: &[AgentConfigChoice]) -> Vec<AgentConfigOption> {
         let catalog = self.paths.catalogs.cached(self, provider);
         let mut levels = self.thought_levels_for_new_task(catalog.thought_levels, provider);
-        let mut config = self.config_for_new_task(catalog.config, provider);
+        let mut config = self.config_for_new_task(catalog.config);
         for choice in wanted {
             if let Some(o) = config.iter_mut().find(|o| o.id == choice.id) {
                 o.current = Some(choice.value.clone());
@@ -592,10 +592,10 @@ impl Shared {
         config
     }
 
-    fn config_for_new_task(&self, mut config: Vec<AgentConfigOption>, provider: &str) -> Vec<AgentConfigOption> {
+    fn config_for_new_task(&self, mut config: Vec<AgentConfigOption>) -> Vec<AgentConfigOption> {
         // Model-specific options are offered separately, never as provider-wide defaults.
         config.retain(|o| !config::is_per_model_option(o));
-        config::add_client_options(&self.base_id(provider), &mut config);
+        config::add_client_options(&mut config);
         let hook = self.new_task_approvals.read().clone();
         if hook.is_some_and(|ask| ask() == ide_core::settings::NewTaskApprovals::Ask) {
             config::ask_for_approvals(&mut config);
@@ -1529,7 +1529,7 @@ impl AgentManager {
                     info.cli_install_command = cli_update::install_command(&self.shared.paths.cli_dir.join(&p.id), pkg);
                 }
                 let catalog = self.shared.paths.catalogs.cached(&self.shared, &p.id);
-                info.config = self.shared.config_for_new_task(catalog.config, &p.id);
+                info.config = self.shared.config_for_new_task(catalog.config);
                 info.thought_levels = self.shared.thought_levels_for_new_task(catalog.thought_levels, &p.id);
                 info.commands = self.shared.known_commands(&p.id);
                 info
@@ -2986,7 +2986,7 @@ impl AgentManager {
             model_options = true;
         }
         let mut fresh_reported = false;
-        if let Some(live) = live.filter(|_| option != config::CURSOR_APPROVAL) {
+        if let Some(live) = live.filter(|_| option != config::CLIENT_APPROVAL) {
             let (method, mut params) = config::set_request(&target, &value);
             params["sessionId"] = json!(live.session);
             let reply: Value = match live.peer.request(method, params, None).await {
@@ -5305,7 +5305,7 @@ impl Task {
             recipient = item.prompt.target_provider.get_or_insert_with(|| recipient.clone());
         }
         task.prompt_suggestions.clear();
-        config::add_client_options(&shared.base_id(&task.provider), &mut task.config);
+        config::add_client_options(&mut task.config);
         let mut wanted = file.wanted;
         let mut pending_model = file.pending_switch.or_else(|| {
             let id = file.pending_model?;
@@ -6121,7 +6121,7 @@ impl Task {
                 let Some(target_opt) = self.state.lock().task.config.iter().find(|o| o.id == opt_id).cloned() else {
                     continue;
                 };
-                if opt_id == config::CURSOR_APPROVAL {
+                if opt_id == config::CLIENT_APPROVAL {
                     if let Some(o) = self.state.lock().task.config.iter_mut().find(|o| o.id == opt_id) {
                         o.current = Some(val);
                     }
@@ -7688,7 +7688,7 @@ impl Task {
             let is_judge = s.task.batch.as_deref().is_some_and(|b| b.role == AgentBatchRole::Judge);
             (options, wanted, ceiling_active, effective_perm_mode, is_judge)
         };
-        config::add_client_options(&base_id, &mut options);
+        config::add_client_options(&mut options);
         let interactive = self
             .shared
             .new_task_approvals
@@ -7773,7 +7773,7 @@ impl Task {
                 },
                 None => continue,
             };
-            if o.id == config::CURSOR_APPROVAL {
+            if o.id == config::CLIENT_APPROVAL {
                 if o.values.iter().any(|v| v.value == choice.value) {
                     options.iter_mut().find(|o| o.id == choice.id).unwrap().current = Some(choice.value.clone());
                 }
@@ -7939,7 +7939,7 @@ impl Task {
             s.wanted
                 .iter()
                 .filter_map(|c| {
-                    let o = s.task.config.iter().find(|o| o.id == c.id && o.id != config::CURSOR_APPROVAL)?;
+                    let o = s.task.config.iter().find(|o| o.id == c.id && o.id != config::CLIENT_APPROVAL)?;
                     let due = o.current.as_deref() != Some(c.value.as_str())
                         && o.values.iter().any(|v| v.value == c.value)
                         && sent.insert((c.id.clone(), c.value.clone()));

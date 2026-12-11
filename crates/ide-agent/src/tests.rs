@@ -4802,7 +4802,7 @@ async fn cursor_approval_switch_resolves_pending_and_survives_restart() {
     };
     let task = mgr.create(new()).await.unwrap();
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
-    mgr.set_config(&task.id, config::CURSOR_APPROVAL, "bypass".into()).await.unwrap();
+    mgr.set_config(&task.id, config::CLIENT_APPROVAL, "bypass".into()).await.unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(
         mgr.entries(&task.id, None)
@@ -4820,7 +4820,7 @@ async fn cursor_approval_switch_resolves_pending_and_survives_restart() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(!agent.calls.lock().iter().any(|c| c.contains("bypass")));
     assert!(config::bypass_approvals(&mgr.shared.known_config("cursor")));
-    mgr.set_config(&task.id, config::CURSOR_APPROVAL, "ask".into()).await.unwrap();
+    mgr.set_config(&task.id, config::CLIENT_APPROVAL, "ask".into()).await.unwrap();
     mgr.prompt(&task.id, text("Fix once more"), false).await.unwrap();
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
     mgr.cancel(&task.id, None).unwrap();
@@ -4847,7 +4847,7 @@ async fn new_cursor_instance_has_approval_option_on_first_providers_call() {
     let list = mgr.providers();
     for id in ["cursor-work", "cursor-disk"] {
         let info = list.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("{id}"));
-        assert!(info.config.iter().any(|o| o.id == config::CURSOR_APPROVAL), "{id}: {:?}", info.config);
+        assert!(info.config.iter().any(|o| o.id == config::CLIENT_APPROVAL), "{id}: {:?}", info.config);
     }
 }
 
@@ -4865,7 +4865,7 @@ async fn instances_take_the_approval_options_and_automation_clamp_of_their_base(
             .create(NewAgentTask {
                 prompt: text("again"),
                 provider: provider.into(),
-                config: vec![AgentConfigChoice { id: config::CURSOR_APPROVAL.into(), value: "bypass".into() }],
+                config: vec![AgentConfigChoice { id: config::CLIENT_APPROVAL.into(), value: "bypass".into() }],
                 ..Default::default()
             })
             .await
@@ -4873,7 +4873,7 @@ async fn instances_take_the_approval_options_and_automation_clamp_of_their_base(
         wait_for(&mgr, &task.id, AgentStatus::Ready).await;
         let approval = || {
             let snapshot = mgr.task_snapshot(&task.id).unwrap();
-            snapshot.config.iter().find(|o| o.id == config::CURSOR_APPROVAL).and_then(|o| o.current.clone())
+            snapshot.config.iter().find(|o| o.id == config::CLIENT_APPROVAL).and_then(|o| o.current.clone())
         };
         assert_eq!(approval().as_deref(), Some("bypass"), "{provider}");
         let meta = ScheduledTurnMeta {
@@ -4899,7 +4899,7 @@ async fn bypass_approvals_keeps_both_question_dialects_pending_but_allows_permis
                     prompt: text(prompt),
                     provider: "cursor".into(),
                     config: if bypass_at_start {
-                        vec![AgentConfigChoice { id: config::CURSOR_APPROVAL.into(), value: "bypass".into() }]
+                        vec![AgentConfigChoice { id: config::CLIENT_APPROVAL.into(), value: "bypass".into() }]
                     } else {
                         vec![]
                     },
@@ -4919,7 +4919,7 @@ async fn bypass_approvals_keeps_both_question_dialects_pending_but_allows_permis
                     _ => None,
                 })
                 .unwrap();
-            mgr.set_config(&task.id, config::CURSOR_APPROVAL, "bypass".into()).await.unwrap();
+            mgr.set_config(&task.id, config::CLIENT_APPROVAL, "bypass".into()).await.unwrap();
             assert!(mgr.task(&task.id).unwrap().permissions.lock().contains_key(&id), "{prompt}, {bypass_at_start}");
             assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.status, AgentStatus::NeedsInput);
             let reply = if prompt == "ask" {
@@ -4964,7 +4964,7 @@ async fn an_agent_form_is_answered_declined_or_cancelled_even_when_approvals_are
                 project_root: None,
                 prompt: text("form"),
                 provider: "cursor".into(),
-                config: vec![AgentConfigChoice { id: config::CURSOR_APPROVAL.into(), value: "bypass".into() }],
+                config: vec![AgentConfigChoice { id: config::CLIENT_APPROVAL.into(), value: "bypass".into() }],
                 isolation: Isolation::Local,
                 base: None,
                 ..Default::default()
@@ -5055,13 +5055,84 @@ async fn cursor_approval_choice_applies_before_first_prompt() {
             project_root: None,
             prompt: text("Fix"),
             provider: "cursor".into(),
-            config: vec![AgentConfigChoice { id: config::CURSOR_APPROVAL.into(), value: "bypass".into() }],
+            config: vec![AgentConfigChoice { id: config::CLIENT_APPROVAL.into(), value: "bypass".into() }],
             isolation: Isolation::Local,
             base: None,
             ..Default::default()
         })
         .await
         .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.shutdown();
+}
+
+/// An ACP agent that reports no setting approving its tool requests (DeepSeek Harness reports
+/// only model and effort) takes the client-side approval option, as Cursor does.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_without_an_approving_setting_follow_the_client_approval_choice() {
+    for provider in ["deepseek-harness", "opencode"] {
+        for (choice, status) in [("bypass", AgentStatus::Ready), ("ask", AgentStatus::NeedsInput)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+            let task = mgr
+                .create(NewAgentTask {
+                    project_root: None,
+                    prompt: text("Fix"),
+                    provider: provider.into(),
+                    config: vec![AgentConfigChoice { id: config::CLIENT_APPROVAL.into(), value: choice.into() }],
+                    isolation: Isolation::Local,
+                    base: None,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            wait_for(&mgr, &task.id, status).await;
+            if choice == "bypass" {
+                // A second request in a later turn is answered too.
+                mgr.prompt(&task.id, text("Fix again"), false).await.unwrap();
+                wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+                let allowed = mgr
+                    .entries(&task.id, None)
+                    .unwrap()
+                    .iter()
+                    .filter(|e| matches!(e, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
+                    .count();
+                assert_eq!(allowed, 2, "{provider}");
+            } else {
+                mgr.cancel(&task.id, None).unwrap();
+                wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+            }
+            mgr.shutdown();
+        }
+    }
+}
+
+/// An agent whose own mode approves everything keeps that mode, without a client-side option.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_bypass_mode_replaces_the_client_approval_option() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.extra_options.lock() = vec![json!({
+        "id": "mode", "category": "mode", "type": "select", "currentValue": "default",
+        "options": [{"value": "default", "name": "Default"}, {"value": "yolo", "name": "YOLO"}]
+    })];
+    let mgr = manager(tmp.path(), agent);
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("Fix"),
+            provider: "opencode".into(),
+            config: vec![AgentConfigChoice { id: config::CLIENT_APPROVAL.into(), value: "bypass".into() }],
+            isolation: Isolation::Local,
+            base: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let config = mgr.task(&task.id).unwrap().state.lock().task.config.clone();
+    assert!(config.iter().all(|o| o.id != config::CLIENT_APPROVAL), "{config:?}");
+    mgr.cancel(&task.id, None).unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     mgr.shutdown();
 }
@@ -7436,7 +7507,7 @@ async fn attention_input_not_auto_bypass() {
             project_root: None,
             prompt: text("Fix"),
             provider: "cursor".into(),
-            config: vec![AgentConfigChoice { id: config::CURSOR_APPROVAL.into(), value: "bypass".into() }],
+            config: vec![AgentConfigChoice { id: config::CLIENT_APPROVAL.into(), value: "bypass".into() }],
             isolation: Isolation::Local,
             base: None,
             ..Default::default()

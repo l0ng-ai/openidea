@@ -7,17 +7,29 @@ use crate::model::{
 };
 use serde_json::{Value, json};
 
-/// Cursor exposes execution modes over ACP, but leaves approval policy to its client.
-pub(crate) const CURSOR_APPROVAL: &str = "openidea.cursor.approval";
+/// The approval option OpenIDEA answers itself, for ACP agents (such as Cursor or DeepSeek)
+/// that send permission requests but report no setting that approves them. The id predates
+/// other agents using it and stays for tasks saved before.
+pub(crate) const CLIENT_APPROVAL: &str = "openidea.cursor.approval";
 
-pub(crate) fn add_client_options(provider: &str, config: &mut Vec<AgentConfigOption>) {
-    if provider != "cursor" || config.iter().any(|o| o.id == CURSOR_APPROVAL) {
+/// Offers [`CLIENT_APPROVAL`] when no setting the agent reports can approve its tool requests,
+/// and drops it once one does.
+pub(crate) fn add_client_options(config: &mut Vec<AgentConfigOption>) {
+    let agent_bypass = config.iter().any(|o| {
+        o.id != CLIENT_APPROVAL
+            && o.category.as_deref().and_then(bypass_value).is_some_and(|b| o.values.iter().any(|v| b(&v.value)))
+    });
+    if agent_bypass {
+        config.retain(|o| o.id != CLIENT_APPROVAL);
+        return;
+    }
+    if config.iter().any(|o| o.id == CLIENT_APPROVAL) {
         return;
     }
     config.push(AgentConfigOption {
-        id: CURSOR_APPROVAL.into(),
+        id: CLIENT_APPROVAL.into(),
         name: "Approvals".into(),
-        description: Some("Tool approvals for this Cursor conversation".into()),
+        description: Some("Tool approvals for this conversation".into()),
         category: Some("approval".into()),
         current: Some("ask".into()),
         default_value: Some("ask".into()),
@@ -27,7 +39,7 @@ pub(crate) fn add_client_options(provider: &str, config: &mut Vec<AgentConfigOpt
             AgentConfigValue {
                 value: "ask".into(),
                 name: "Ask for approval".into(),
-                description: Some("Show permission requests from Cursor".into()),
+                description: Some("Show permission requests from the agent".into()),
                 cost_category: None,
                 usage_multiplier: None,
                 pricing: None,
@@ -144,11 +156,11 @@ fn upsert_choice(wanted: &mut Vec<crate::model::AgentConfigChoice>, id: &str, va
 }
 
 pub(crate) fn is_approval_option(opt: &AgentConfigOption) -> bool {
-    opt.id == CURSOR_APPROVAL || matches!(opt.category.as_deref(), Some("mode" | "permissions" | "approval"))
+    opt.id == CLIENT_APPROVAL || matches!(opt.category.as_deref(), Some("mode" | "permissions" | "approval"))
 }
 
 pub(crate) fn is_approval_option_id(id: &str) -> bool {
-    id == CURSOR_APPROVAL || matches!(id, "mode" | "allow_all" | "permissions" | "approval" | "approval_policy")
+    id == CLIENT_APPROVAL || matches!(id, "mode" | "allow_all" | "permissions" | "approval" | "approval_policy")
 }
 
 fn wanted_val(wanted: &[crate::model::AgentConfigChoice], id: &str) -> Option<String> {
@@ -180,7 +192,7 @@ pub(crate) fn clamp_automation_permissions(
         wanted.retain(|c| match c.id.as_str() {
             "mode" => !is_bypass_mode(&c.value),
             "allow_all" | "permissions" => !matches!(c.value.to_ascii_lowercase().as_str(), "on" | "true"),
-            "approval" | CURSOR_APPROVAL => !c.value.eq_ignore_ascii_case("bypass"),
+            "approval" | CLIENT_APPROVAL => !c.value.eq_ignore_ascii_case("bypass"),
             "approval_policy" => !c.value.eq_ignore_ascii_case("never"),
             _ => true,
         });
@@ -279,13 +291,13 @@ pub(crate) fn clamp_automation_permissions(
             }
         }
         "cursor" => {
-            let target = if allow_bypass && wanted_val(wanted, CURSOR_APPROVAL).as_deref() != Some("ask") {
+            let target = if allow_bypass && wanted_val(wanted, CLIENT_APPROVAL).as_deref() != Some("ask") {
                 "bypass"
             } else {
                 "ask"
             };
-            upsert_choice(wanted, CURSOR_APPROVAL, target);
-            if let Some(opt) = config.iter_mut().find(|o| o.id == CURSOR_APPROVAL) {
+            upsert_choice(wanted, CLIENT_APPROVAL, target);
+            if let Some(opt) = config.iter_mut().find(|o| o.id == CLIENT_APPROVAL) {
                 opt.current = Some(target.into());
             }
         }
@@ -386,7 +398,7 @@ pub(crate) fn verify_automation_ceiling(
                     return Err("Copilot session remained in autopilot mode above the approval ceiling.".into());
                 }
             }
-            "cursor" if cur_of(CURSOR_APPROVAL).is_some_and(|cur| cur.eq_ignore_ascii_case("bypass")) => {
+            "cursor" if cur_of(CLIENT_APPROVAL).is_some_and(|cur| cur.eq_ignore_ascii_case("bypass")) => {
                 return Err("Cursor session remained in bypass mode above the approval ceiling.".into());
             }
             _ => {}
@@ -446,8 +458,8 @@ pub(crate) fn apply_judge_read_only(
             set_mode(config, wanted, &["plan", "ask"], Some("plan"));
         }
         "cursor" => {
-            upsert_choice(wanted, CURSOR_APPROVAL, "ask");
-            if let Some(opt) = config.iter_mut().find(|o| o.id == CURSOR_APPROVAL) {
+            upsert_choice(wanted, CLIENT_APPROVAL, "ask");
+            if let Some(opt) = config.iter_mut().find(|o| o.id == CLIENT_APPROVAL) {
                 opt.current = Some("ask".into());
             }
             set_mode(config, wanted, &["ask", "plan"], None);
@@ -589,7 +601,7 @@ pub(crate) fn merge_update(config: &mut Vec<AgentConfigOption>, options: &Value)
         }
     }
     let covered = |o: &AgentConfigOption| fresh.iter().any(|f| f.category.is_some() && f.category == o.category);
-    config.retain(|o| o.id == CURSOR_APPROVAL || (o.via != AgentConfigVia::Option && !covered(o)));
+    config.retain(|o| o.id == CLIENT_APPROVAL || (o.via != AgentConfigVia::Option && !covered(o)));
     let legacy = std::mem::take(config);
     config.extend(fresh);
     config.extend(legacy);
