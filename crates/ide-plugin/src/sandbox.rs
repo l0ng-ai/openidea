@@ -409,6 +409,8 @@ pub enum Refusal {
     Denied(String),
     /// The path cannot be read as asked.
     Invalid(String),
+    /// The grant covers the path, but nothing is there to read.
+    NotFound(String),
 }
 
 /// Expands a leading `~` or `~/` to the user's home; everything else as written.
@@ -495,7 +497,10 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
         Lexical::Refused => return Err(Refusal::Invalid(refused(path))),
     }
     let real = match wanted {
-        Wanted::Read => dunce::canonicalize(&asked).map_err(|_| Refusal::Invalid(format!("{path}: no such file")))?,
+        Wanted::Read => dunce::canonicalize(&asked).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Refusal::NotFound(format!("{path}: no such file")),
+            _ => Refusal::Invalid(format!("{path}: no such file")),
+        })?,
         Wanted::Write => dunce::canonicalize(&asked)
             .or_else(|_| resolve_unsaved(&asked))
             .map_err(|e| Refusal::Invalid(format!("{path}: {e}")))?,
@@ -1049,7 +1054,7 @@ mod tests {
         let err = resolve_granted(std::slice::from_ref(&cap), "app.properties").unwrap_err();
         assert!(matches!(err, Refusal::Invalid(ref m) if m.contains("absolute")), "{err:?}");
         let err = resolve_granted(&[cap], tmp.path().join("missing").to_str().unwrap()).unwrap_err();
-        assert!(matches!(err, Refusal::Invalid(ref m) if m.contains("no such file")), "{err:?}");
+        assert!(matches!(err, Refusal::NotFound(ref m) if m.contains("no such file")), "{err:?}");
     }
 
     #[test]
