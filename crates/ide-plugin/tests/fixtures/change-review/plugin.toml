@@ -1,0 +1,13 @@
+id = "change-review"
+name = "Change Review"
+version = "0.1.0"
+engines.openidea = "^1.23"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:*"]
+
+[[contributes.views]]
+id = "changes"
+title = "Changes"
+location = "left"
+icon = "branch"
+review = true

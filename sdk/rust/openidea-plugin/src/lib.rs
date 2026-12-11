@@ -61,6 +61,30 @@ pub mod text;
 mod types;
 pub mod views;
 
+/// Native change review (API 1.23). Export a Guest with `change_review::export!`.
+#[cfg(target_arch = "wasm32")]
+pub mod change_review {
+    wit_bindgen::generate!({
+        world: "change-review",
+        path: "wit",
+        pub_export_macro: true,
+        default_bindings_module: "openidea_plugin::change_review",
+        with: {
+            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.23.0": crate::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor@1.23.0": crate::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation@1.23.0": crate::bindings::openidea::plugin::invocation,
+            "openidea:plugin/views@1.23.0": crate::bindings::openidea::plugin::views,
+            "openidea:plugin/view-types@1.23.0": crate::views_bindings::openidea::plugin::view_types,
+            "openidea:plugin/change-review-types@1.23.0": generate,
+        },
+    });
+    pub use exports::openidea::plugin::change_review_provider::{
+        Error, Guest, GuestReviewView, Invocation, ReviewView,
+    };
+    pub use openidea::plugin::{change_review_types::*, change_review_views::open_diff};
+}
+
 pub use host::{Invocation, Project, Task, TextEditor};
 pub use language_features::{HoverAction, HoverActions};
 pub use providers::{CompletionResolveProvider, ResolvableCompletionItem, ResolvableCompletionList};

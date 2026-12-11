@@ -2132,6 +2132,7 @@ impl PluginHost {
         self.queues.lock().retain(|(_, client), _| client.as_deref() != Some(label));
         self.shared.external_watches.remove_client(label);
         self.shared.forget_client(label);
+        self.close_reviews(label);
         self.forget_web_ptys(label);
     }
 
@@ -2140,6 +2141,7 @@ impl PluginHost {
     /// targets and run configurations, and delivers
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
+        self.close_reviews(window);
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
         // Timers set for the window's project don't outlive it.
@@ -3448,7 +3450,7 @@ impl PluginHost {
         };
         {
             let mut runtime = plugin.runtime.lock();
-            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || actor.is_busy() {
+            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || actor.is_busy() || actor.has_reviews() {
                 return false;
             }
             *runtime = None;

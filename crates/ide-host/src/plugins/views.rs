@@ -7,6 +7,7 @@ use super::{PluginEditor, PluginHost, PluginOutputLine};
 use crate::ops::blocking;
 use ide_command::command;
 use ide_core::{DocId, IdeError, IdeResult};
+use ide_plugin::review::{ReviewReply, ReviewRequest};
 use ide_plugin::{EditorContext, Invocation, ServiceTab, View, ViewEvent, Viewport};
 use std::sync::Arc;
 
@@ -77,6 +78,63 @@ pub async fn plugin_view_event(
     let plugins = plugins.clone();
     let invocation = view_invocation(host, window, doc, editor)?;
     blocking(move || plugins.view_event(&plugin_id, &view, event, invocation)).await
+}
+
+impl PluginHost {
+    pub(super) fn close_reviews(&self, window: &str) {
+        for plugin in self.plugins.read().values() {
+            if let Some(actor) = plugin.runtime.lock().as_ref()
+                && (actor.has_reviews() || actor.is_busy())
+            {
+                let window = window.to_owned();
+                actor.post(move |runtime| runtime.close_reviews(&window), |_| {});
+            }
+        }
+    }
+
+    pub fn review(
+        &self,
+        id: &str,
+        view: &str,
+        mount: String,
+        request: ReviewRequest,
+        invocation: Invocation,
+    ) -> IdeResult<ReviewReply> {
+        if !self
+            .ui
+            .items(super::ui_points::VIEWS, Some(id))
+            .iter()
+            .any(|item| item.key == view && item.decl["review"] == true)
+        {
+            return Err(IdeError::not_found("unknown review view"));
+        }
+        let view = view.to_owned();
+        let reply = self.code_call(id, invocation, "reviewing changes", move |rt, inv| {
+            rt.review(&view, &mount, request.clone(), inv)
+        })?;
+        if let ReviewReply::Diff(diff) | ReviewReply::Opened { diff, .. } = &reply {
+            super::execution::validate_file_diff(diff).map_err(|err| IdeError::invalid(err.to_string()))?;
+        }
+        if let ReviewReply::Opened { name: Some(name), .. } = &reply {
+            super::execution::label(name, 256).map_err(|err| IdeError::invalid(err.to_string()))?;
+        }
+        Ok(reply)
+    }
+}
+
+#[command(trust = trusted)]
+pub async fn plugin_review(
+    host: &crate::Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    view: String,
+    mount: String,
+    request: ReviewRequest,
+) -> IdeResult<ReviewReply> {
+    let plugins = plugins.clone();
+    let invocation = view_invocation(host, window, None, None)?;
+    blocking(move || plugins.review(&plugin_id, &view, mount, request, invocation)).await
 }
 
 /// The Services pane of node `key` of a plugin's `location = "services"` view.
@@ -151,6 +209,7 @@ mod tests {
 
 ide_command::domain!(
     plugins_views:
+    plugin_review,
     plugin_service_detail,
     plugin_service_log,
     plugin_view_event,
