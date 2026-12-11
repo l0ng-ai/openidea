@@ -759,14 +759,15 @@ function useCommitChecks() {
   const staging = useStagingArea();
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   // Which roots have an index decides how their files are included.
+  const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const kinds = useVcs((s) => s.kinds);
   return useMemo(
     () =>
       dialogList
         ? dialogListChecks(status, root, lists, userChecks, dialogList)
-        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
+        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll, includeByDefault),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
-    [status, root, lists, userChecks, staging, allowCommitAll, kinds, dialogList],
+    [status, root, lists, userChecks, staging, allowCommitAll, includeByDefault, kinds, dialogList],
   );
 }
 
@@ -1967,10 +1968,13 @@ function CommitPanel({ included }: { included: number }) {
   const root = useVcs((s) => s.root);
   const checks = useCommit((s) => s.checks);
   const lists = useChangelists((s) => s.state);
+  const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
+  const kinds = useVcs((s) => s.kinds);
   // Git's Commit All: not when a working copy's file is what was chosen (a mixed project).
   const commitAll = useMemo(
-    () => staging && allowCommitAll && commitsAll(status, root ?? "", lists, checks, allowCommitAll),
-    [staging, allowCommitAll, status, root, lists, checks],
+    () => staging && allowCommitAll && commitsAll(status, root ?? "", lists, checks, allowCommitAll, includeByDefault),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitsAll reads the kinds from the store
+    [staging, allowCommitAll, status, root, lists, checks, includeByDefault, kinds],
   );
 
   return (
