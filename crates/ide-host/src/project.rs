@@ -349,6 +349,7 @@ impl Host {
             &root,
             &settings.effective().languages.java.maven.linked_projects,
         ));
+        lsp.set_java_workspace_members(workspace_maven_members(&root));
         lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
         let settings = Arc::new(settings);
         {
@@ -2516,6 +2517,7 @@ impl Project {
             &self.root,
             &self.settings.effective().languages.java.maven.linked_projects,
         ));
+        self.lsp.set_java_workspace_members(workspace_maven_members(&self.root));
         let settings = self.settings.effective();
         self.index.set_scope(
             index_roots(&self.root, roots.clone(), &settings, &self.member_excludes.read()),
@@ -2731,6 +2733,16 @@ fn content_roots(
         return roots;
     }
     extra_content_roots(settings, root, build_cache, trusted)
+}
+
+/// The members of the workspace window at `root` with a `pom.xml` at their top.
+fn workspace_maven_members(root: &Path) -> Vec<PathBuf> {
+    match ide_workspace::workspace::Workspace::load(root) {
+        Ok(Some(workspace)) if workspace.is_container(root) => {
+            workspace.projects.into_iter().filter(|p| p.join("pom.xml").is_file()).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The content roots plus the projects attached inside this one. The index covers those

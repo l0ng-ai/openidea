@@ -12115,3 +12115,55 @@ async fn linked_maven_projects_side_by_side_share_one_java_analyzer() {
         h.mgr.shutdown_all().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_members_with_maven_projects_share_one_java_analyzer() {
+    // #8224: a workspace window whose members are Maven projects, here outside the window's
+    // folder. Each member would otherwise get its own server, and classes from another member
+    // would resolve to library copies instead of workspace sources.
+    for (members_with_pom, shared) in [(2, true), (1, false), (0, false)] {
+        let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+            cfg.root_markers = vec!["pom.xml".into()];
+        });
+        let outside = tempfile::tempdir().unwrap();
+        let outside = dunce::canonicalize(outside.path()).unwrap();
+        let mut members = vec![];
+        let mut files = vec![];
+        for (i, name) in ["framework", "app"].into_iter().enumerate() {
+            let dir = outside.join(name);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            if i < members_with_pom {
+                std::fs::write(dir.join("pom.xml"), "<project/>").unwrap();
+            } else {
+                std::fs::write(dir.join("build.xml"), "<project/>").unwrap();
+            }
+            let file = dir.join("src/Main.java");
+            std::fs::write(&file, "class Main {}").unwrap();
+            members.push(dir);
+            files.push(file);
+        }
+        h.mgr.set_content_roots(members.clone());
+        let with_pom: Vec<_> = members.iter().filter(|m| m.join("pom.xml").is_file()).cloned().collect();
+        h.mgr.set_java_workspace_members(with_pom);
+        for file in &files {
+            h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+        }
+        let state = h.launcher.state("java-analyzer");
+        let expected = if shared { 1 } else { 2 };
+        eventually(|| state.requested("initialize").len() == expected).await;
+        let inits = state.requested("initialize");
+        if shared {
+            assert_eq!(inits[0]["rootUri"], json!(uri_of(&h.root)));
+            let folders: Vec<_> =
+                inits[0]["workspaceFolders"].as_array().unwrap().iter().map(|f| f["uri"].clone()).collect();
+            let mut expected: Vec<_> = members.iter().map(|m| json!(uri_of(m))).collect();
+            expected.sort_by_key(|uri| uri.to_string());
+            assert_eq!(folders, expected);
+        } else {
+            let roots: Vec<_> = inits.iter().map(|init| init["rootUri"].clone()).collect();
+            assert!(!roots.contains(&json!(uri_of(&h.root))), "{roots:?}");
+        }
+        assert_eq!(h.mgr.servers().len(), expected);
+        h.mgr.shutdown_all().await;
+    }
+}
