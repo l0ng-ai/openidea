@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
+import { java } from "@codemirror/lang-java";
 import type { CompletionItem } from "@/bindings";
 import { remoteChange, type EditorDocContext } from "@/editor/api";
 import { lspDoc } from "./lsp";
@@ -695,9 +696,27 @@ describe("applying completions", () => {
     { source: "Demo::getOr|", insertText: "getOrderNo", isSnippet: false, expected: "Demo::getOrderNo" },
     { source: "Demo::getOr|", insertText: "getOrderNo(${1:index})", isSnippet: true, expected: "Demo::getOrderNo" },
     { source: "Demo::getOr|", insertText: "getOrderNo$0", isSnippet: true, expected: "Demo::getOrderNo" },
+    {
+      source: "Demo::<String>getOr|",
+      insertText: "getOrderNo",
+      isSnippet: false,
+      expected: "Demo::<String>getOrderNo",
+    },
+    {
+      source: "Demo:: /* getter */ getOr|",
+      insertText: "getOrderNo",
+      isSnippet: false,
+      expected: "Demo:: /* getter */ getOrderNo",
+    },
     { source: "demo.getOr|", insertText: "getOrderNo", isSnippet: false, expected: "demo.getOrderNo()" },
+    {
+      source: "demo.getOr|::anotherMethod",
+      insertText: "getOrderNo",
+      isSnippet: false,
+      expected: "demo.getOrderNo()::anotherMethod",
+    },
   ])("accepts $insertText at $source in Java", async ({ source, insertText, isSnippet, expected }) => {
-    const { view } = setup(source);
+    const { view } = setup(source, "", [java()]);
     setInvokeRoute((cmd) =>
       Promise.resolve(
         cmd === "lsp_completion"

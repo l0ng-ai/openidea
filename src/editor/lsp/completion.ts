@@ -23,7 +23,9 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
+import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Text } from "@codemirror/state";
+import type { SyntaxNode } from "@lezer/common";
 import {
   EditorView,
   ViewPlugin,
@@ -257,19 +259,29 @@ function applyLsp(view: EditorView, completion: Completion, from: number, to: nu
 function javaReferenceName(
   item: CompletionItem,
   language: string | undefined,
-  doc: Text,
+  state: EditorState,
   from: number,
 ): string | undefined {
-  if (language !== "java" || item.kind !== "method") return;
+  if (language !== "java" || item.kind !== "method" || !javaReferenceSite(state, from)) return;
+  const text = item.isSnippet ? lspSnippetToPlainWithCaret(item.insertText).text : item.insertText;
+  return /^([$_\p{ID_Start}][$_\p{ID_Continue}]*)(?:\([^]*\))?$/u.exec(text)?.[1];
+}
+
+function javaReferenceSite(state: EditorState, from: number): boolean {
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(from, -1); node; node = node.parent) {
+    if (node.name !== "MethodReference") continue;
+    const qualifier = node.getChild("TypeArguments") ?? node.firstChild;
+    if (qualifier && from >= qualifier.to) return true;
+  }
+  // The tree can be incomplete or still loading when completion is accepted.
+  const { doc } = state;
   let line = doc.lineAt(from);
   let before = line.text.slice(0, from - line.from);
   while (!before.trim() && line.number > 1) {
     line = doc.line(line.number - 1);
     before = line.text;
   }
-  if (!before.trimEnd().endsWith("::")) return;
-  const text = item.isSnippet ? lspSnippetToPlainWithCaret(item.insertText).text : item.insertText;
-  return /^([$_\p{ID_Start}][$_\p{ID_Continue}]*)(?:\([^]*\))?$/u.exec(text)?.[1];
+  return before.trimEnd().endsWith("::");
 }
 
 function completionInsertText(
@@ -361,7 +373,7 @@ export function applyLspCompletion(
     .map((c) => ({ from: mapOld(c.from), to: mapOld(c.to), insert: c.insert }))
     .filter((c) => c.to <= start || c.from >= end);
 
-  const reference = javaReferenceName(item, req.languageId, state.doc, start);
+  const reference = javaReferenceName(item, req.languageId, state, start);
   const hintsCommand = item.command?.command === "editor.action.triggerParameterHints";
   const atCarets = applyAtCarets(view, completion, item, start, end, extra);
   if (atCarets) {
@@ -474,7 +486,7 @@ function applyAtCarets(
   // Parentheses depend on what follows each site: `a.cr|` gets them, `b.cr|()` does not.
   const textAt = (site: { from: number; to: number }): { text: string; caret: number } => {
     const { languageId, path } = completion.req;
-    const reference = javaReferenceName(item, languageId, state.doc, site.from);
+    const reference = javaReferenceName(item, languageId, state, site.from);
     if (reference !== undefined) return { text: reference, caret: reference.length };
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
     if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
