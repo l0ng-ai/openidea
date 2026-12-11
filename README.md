@@ -87,7 +87,7 @@ The plugin API is still a preview.
 
 - WeChat group — scan to join:
 
-  <img src=".github/assets/wechat-group-6.png" alt="WeChat group QR code" width="200">
+  <img src=".github/assets/wechat-group-7.png" alt="WeChat group QR code" width="200">
 
 - Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://openidea.sh/en/contribute/setup).
 

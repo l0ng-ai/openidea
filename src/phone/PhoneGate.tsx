@@ -19,6 +19,7 @@ import {
   phonePair,
   phoneStatus,
   routeToDesktop,
+  type PairedDesktop,
   type PhoneSession,
 } from "./route";
 import { CameraDenied, cancelScan, scanPairingCode } from "./scan";
@@ -38,7 +39,7 @@ import styles from "./PhoneGate.module.css";
 
 type Screen =
   | { kind: "loading" }
-  | { kind: "pair"; error?: string }
+  | { kind: "pair"; error?: string; back?: () => void }
   | { kind: "connecting"; desktop: string }
   | { kind: "offline"; desktop: string; host: boolean; error: string; path?: string }
   | { kind: "projects"; session: PhoneSession; error?: string };
@@ -60,7 +61,13 @@ export function PhoneGate({
   const showing = useRef(visible);
   showing.current = visible;
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
-  const [paired, setPaired] = useState<string | null>(null);
+  // The paired desktops, the one used last first.
+  const [desktops, setDesktops] = useState<PairedDesktop[]>([]);
+  const desktopsNow = useRef(desktops);
+  desktopsNow.current = desktops;
+  const paired = desktops[0]?.id ?? null;
+  const label = (name: string, host: boolean) =>
+    host ? phoneHostLabel(name) : (desktopsNow.current.find((d) => d.id === name)?.name ?? name);
   const [hosts, setHosts] = useState<string[]>([]);
   // What a dropped connection reconnects to: the desktop, or a host by name.
   const last = useRef<{ host: boolean; name: string; path?: string } | null>(null);
@@ -70,10 +77,10 @@ export function PhoneGate({
     const id = ++attempt.current;
     last.current = { host, name, path };
     onPicking();
-    setScreen({ kind: "connecting", desktop: host ? phoneHostLabel(name) : name });
+    setScreen({ kind: "connecting", desktop: label(name, host) });
     let session: PhoneSession;
     try {
-      session = await (host ? phoneHostConnect(name) : phoneConnect());
+      session = await (host ? phoneHostConnect(name) : phoneConnect(name));
     } catch (e) {
       if (attempt.current !== id) return false;
       setScreen({ kind: "offline", desktop: name, host, path, error: message(e) });
@@ -82,6 +89,7 @@ export function PhoneGate({
     if (attempt.current !== id) return false;
     routeToDesktop(session);
     rememberPhoneHost(host ? name : null);
+    if (!host) refreshDesktops();
     if (path) {
       try {
         const project = await openPhoneProject(path);
@@ -101,18 +109,20 @@ export function PhoneGate({
   useEffect(() => registerPhoneHostOpener(hosts, (host, path) => reach(host, true, path)));
   const connect = (desktop: string) => reach(desktop, false);
   const refreshHosts = () => void phoneStatus().then((s) => setHosts(s.hosts));
+  const refreshDesktops = () => void phoneStatus().then((s) => setDesktops(s.desktops));
 
   useEffect(() => {
     let live = true;
     void phoneStatus().then((s) => {
       if (!live) return;
-      setPaired(s.desktop);
+      setDesktops(s.desktops);
+      desktopsNow.current = s.desktops;
       setHosts(s.hosts);
       const host = lastPhoneHost();
       if (host && s.hosts.includes(host)) void reach(host, true, lastPhoneProject() ?? undefined);
-      else if (s.desktop) {
+      else if (s.desktops[0]) {
         if (host) forgetPhoneProject();
-        connect(s.desktop);
+        connect(s.desktops[0].id);
       } else setScreen({ kind: "pair" });
     });
     const off = listen("phone://disconnected", () => {
@@ -130,12 +140,18 @@ export function PhoneGate({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const forget = () =>
-    void phoneForget().then(() => {
+  const forget = (desktop: string) =>
+    void phoneForget(desktop).then(async () => {
       last.current = null;
-      setPaired(null);
-      setScreen({ kind: "pair" });
+      forgetPhoneProject();
+      const s = await phoneStatus();
+      setDesktops(s.desktops);
+      desktopsNow.current = s.desktops;
+      if (s.desktops[0]) connect(s.desktops[0].id);
+      else setScreen({ kind: "pair" });
     });
+  // Pairing one more desktop; Cancel goes back to what the phone showed.
+  const pairAnother = (back: () => void) => setScreen({ kind: "pair", back });
   const forgetHost = (name: string) =>
     void phoneHostForget(name)
       .catch(() => undefined)
@@ -151,9 +167,12 @@ export function PhoneGate({
       {screen.kind === "pair" && (
         <PairScreen
           error={screen.error}
+          onCancel={screen.back}
           onPaired={(session) => {
-            last.current = { host: false, name: session.desktop };
-            setPaired(session.desktop);
+            last.current = { host: false, name: session.id };
+            forgetPhoneProject();
+            rememberPhoneHost(null);
+            refreshDesktops();
             routeToDesktop(session);
             setScreen({ kind: "projects", session });
           }}
@@ -163,9 +182,7 @@ export function PhoneGate({
       {screen.kind === "offline" && (
         <div className={styles.center}>
           <Icon name="remote" size={32} />
-          <h1
-            className={styles.title}
-          >{tx`Can't reach ${screen.host ? phoneHostLabel(screen.desktop) : screen.desktop}`}</h1>
+          <h1 className={styles.title}>{tx`Can't reach ${label(screen.desktop, screen.host)}`}</h1>
           <p className={styles.hint}>
             {screen.host ? (
               <T>Make sure the host is on. After it restarts, open one of its projects from the computer once.</T>
@@ -200,24 +217,48 @@ export function PhoneGate({
               ))}
             </div>
           )}
+          {!screen.host && desktops.length > 1 && (
+            <div className={styles.hosts}>
+              <p className={styles.hint}>
+                <T>Or connect to another computer</T>
+              </p>
+              {desktops
+                .filter((d) => d.id !== screen.desktop)
+                .map((d) => (
+                  <Button key={d.id} onClick={() => connect(d.id)}>
+                    <Icon name="remote" size={16} />
+                    {d.name}
+                  </Button>
+                ))}
+            </div>
+          )}
           {!screen.host && (
-            <Button variant="ghost" onClick={forget}>
+            <Button variant="ghost" onClick={() => pairAnother(() => setScreen(screen))}>
               <T>Pair with Another Computer</T>
+            </Button>
+          )}
+          {/* A computer that is gone for good can only be unpaired from here. */}
+          {!screen.host && (
+            <Button variant="ghost" onClick={() => forget(screen.desktop)}>
+              <T>Unpair</T>
             </Button>
           )}
         </div>
       )}
       {screen.kind === "projects" && (
         <ProjectsScreen
-          key={JSON.stringify([screen.session.host, screen.session.desktop])}
+          key={JSON.stringify([screen.session.host, screen.session.id])}
           visible={visible}
           session={screen.session}
           hosts={hosts}
           paired={paired}
+          desktops={desktops}
+          onComputer={(id) => void connect(id)}
+          onPairAnother={() => pairAnother(() => setScreen(screen))}
           initialError={screen.error}
           onHost={(id) => void reach(id, true)}
           onOpened={onOpened}
-          onForget={forget}
+          onForget={() => forget(screen.session.id)}
           onDesktop={() => paired && connect(paired)}
           onForgetHost={() => forgetHost(screen.session.desktop)}
           onAllowed={refreshHosts}
@@ -227,7 +268,15 @@ export function PhoneGate({
   );
 }
 
-function PairScreen({ error, onPaired }: { error?: string; onPaired: (s: PhoneSession) => void }) {
+function PairScreen({
+  error,
+  onPaired,
+  onCancel,
+}: {
+  error?: string;
+  onPaired: (s: PhoneSession) => void;
+  onCancel?: () => void;
+}) {
   const t = useTx();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -306,6 +355,11 @@ function PairScreen({ error, onPaired }: { error?: string; onPaired: (s: PhoneSe
       <Button disabled={busy} onClick={scan}>
         <T>Scan QR Code</T>
       </Button>
+      {onCancel && (
+        <Button variant="ghost" disabled={busy} onClick={onCancel}>
+          <T>Cancel</T>
+        </Button>
+      )}
     </div>
   );
 }
@@ -315,6 +369,9 @@ function ProjectsScreen({
   session,
   hosts,
   paired,
+  desktops,
+  onComputer,
+  onPairAnother,
   onOpened,
   onForget,
   onDesktop,
@@ -327,6 +384,9 @@ function ProjectsScreen({
   session: PhoneSession;
   hosts: string[];
   paired: string | null;
+  desktops: PairedDesktop[];
+  onComputer: (id: string) => void;
+  onPairAnother: () => void;
   onOpened: (project: ProjectInfo) => void;
   onForget: () => void;
   onDesktop: () => void;
@@ -498,6 +558,9 @@ function ProjectsScreen({
         {!session.host && projects && (
           <DirectHosts projects={projects} saved={hosts} labels={hostLabels} onHost={onHost} onAllowed={onAllowed} />
         )}
+        {!session.host && (
+          <Computers current={session.id} desktops={desktops} onConnect={onComputer} onPair={onPairAnother} />
+        )}
         {session.host && (
           <div className={styles.section}>
             <Button variant="ghost" onClick={onForgetHost}>
@@ -579,6 +642,45 @@ function DirectHosts({
           {error}
         </p>
       )}
+    </section>
+  );
+}
+
+/** The other paired computers to switch to, and pairing one more. */
+function Computers({
+  current,
+  desktops,
+  onConnect,
+  onPair,
+}: {
+  current: string;
+  desktops: PairedDesktop[];
+  onConnect: (id: string) => void;
+  onPair: () => void;
+}) {
+  const others = desktops.filter((d) => d.id !== current);
+  return (
+    <section className={styles.section}>
+      <h2 className={styles.sectionTitle}>
+        <T>Other Computers</T>
+      </h2>
+      {others.length > 0 && (
+        <div className={styles.hostList}>
+          {others.map((d) => (
+            <div key={d.id} className={styles.hostRow}>
+              <Icon name="remote" size={20} />
+              <span className={styles.hostName}>{d.name}</span>
+              <Button size="small" onClick={() => onConnect(d.id)}>
+                <T>Connect</T>
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+      <Button variant="ghost" className={styles.pairAnother} onClick={onPair}>
+        <Icon name="plus" size={16} />
+        <T>Pair with Another Computer</T>
+      </Button>
     </section>
   );
 }

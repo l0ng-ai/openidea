@@ -292,6 +292,8 @@ A project inside a Subversion working copy uses the same Commit tool window, log
 
 OpenIDEA runs your installed `svn` (1.8 or later), so its configuration and saved logins are the ones the command line uses. Working copies are found in trusted projects only. Opening a folder inside a checkout works on that folder, not the whole checkout.
 
+A new folder is listed under **Unversioned Files** with every file in it, as IntelliJ lists it, leaving out what `global-ignores` and `svn:global-ignores` cover and other checkouts inside it. Ticking some of those files and committing adds their folders with them. A new folder holding more than 20,000 files stays one row.
+
 | Git                         | In a Subversion working copy                                                                                                           |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Commit (`⌘K` / `Ctrl+K`)    | Commits the checked files to the server. There is no staging area and no **Commit and Push**. Unversioned files you check are added.   |

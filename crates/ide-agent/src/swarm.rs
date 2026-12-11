@@ -980,6 +980,10 @@ impl AgentManager {
             let mut runs = self.swarms.runs.lock();
             let run = runs.get_mut(id).ok_or_else(|| IdeError::not_found(format!("no swarm {id}")))?;
             run.swarm.state = SwarmState::Stopped;
+            // Stopped by the user, not silent: their bosses aren't told the turns ended without a post.
+            for seen in run.seen.values_mut().filter(|s| s.busy) {
+                seen.broadcast = true;
+            }
             self.swarms.save_state(&run.swarm);
             self.emit_swarm(&run.swarm);
             run.swarm.workers().filter_map(|m| m.task.clone()).collect()
@@ -1313,18 +1317,19 @@ impl AgentManager {
                 Ok(())
             }
             Err(e) => {
-                // It never started: it leaves the roster, and the name can be used again.
-                run.swarm.members.retain(|m| m.name != name);
-                run.seen.remove(name);
                 let place = machine.as_ref().map(|m| format!(" on {}", m.label)).unwrap_or_default();
-                self.post_locked(
-                    run,
-                    SYSTEM_AUTHOR,
-                    &format!("@{author} [error] {name} could not start{place}: {}", e.message),
-                );
+                self.drop_unstarted(run, name, &author, &format!("{place}: {}", e.message));
                 Err(e)
             }
         }
+    }
+
+    /// Member `name` never started: it leaves the roster, the name can be used again, and its boss
+    /// hears why.
+    fn drop_unstarted(&self, run: &mut Run, name: &str, boss: &str, why: &str) {
+        run.swarm.members.retain(|m| m.name != name);
+        run.seen.remove(name);
+        self.post_locked(run, SYSTEM_AUTHOR, &format!("@{boss} [error] {name} could not start{why}"));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1558,7 +1563,20 @@ impl AgentManager {
         let Ok(coordinator) = self.task(&coordinator_id).map(|t| t.state.lock().task.clone()) else { return };
         for member in waiting {
             let slots = self.slots(&member.provider, member.want.as_deref()).await;
-            let Ok(Some(slot)) = place(member.want.as_deref(), &slots) else { continue };
+            let slot = match place(member.want.as_deref(), &slots) {
+                Ok(Some(slot)) => slot,
+                Ok(None) => continue,
+                // Its machine was turned off, or its agent is gone: waiting would never end.
+                Err(why) => {
+                    let mut runs = self.swarms.runs.lock();
+                    if let Some(run) = runs.get_mut(id)
+                        && run.swarm.member(&member.name).is_some_and(|m| m.queued && !m.removed && m.task.is_none())
+                    {
+                        self.drop_unstarted(run, &member.name, member.boss(), &format!(": {why}"));
+                    }
+                    continue;
+                }
+            };
             let adder = {
                 let runs = self.swarms.runs.lock();
                 runs.get(id)
