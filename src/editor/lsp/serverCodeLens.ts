@@ -17,16 +17,17 @@ import { onLspRefresh, onServerSettled, anyServerBusy } from "./availability";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 /**
- * A server's reference count ("3 references", csharp-ls's "3 Reference(s)"): Code Vision's
- * Usages shows the same count above the declaration, under its own setting.
+ * A server's reference count ("3 references", csharp-ls's "3 Reference(s)", java-analyzer's
+ * "3 处引用" in Chinese): Code Vision's Usages shows the same count above the declaration, under
+ * its own setting. The title is all that identifies it: the command may be empty (#9329).
  */
-const REFERENCE_COUNT = /^\s*\d+\s+references?(\(s\))?\s*$/i;
+const REFERENCE_COUNT = /^\s*\d+\s+(references?(\(s\))?|处引用)\s*$/i;
 
 /**
- * A server's implementation count (java-analyzer's "3 implementation(s)"): Code Vision's
- * Inheritors shows it above the declaration, so it is dropped while that hint is on.
+ * A server's implementation count (java-analyzer's "3 implementation(s)" / "3 个实现"): Code
+ * Vision's Inheritors shows it above the declaration, so it is dropped while that hint is on.
  */
-const IMPLEMENTATION_COUNT = /^\s*\d+\s+implementations?(\(s\))?\s*$/i;
+const IMPLEMENTATION_COUNT = /^\s*\d+\s+(implementations?(\(s\))?|个实现)\s*$/i;
 
 /** The Code Vision switches that decide which server lenses show. */
 const lensPrefs = (settings?: Parameters<typeof editorPrefs>[0]) => {

@@ -1,0 +1,42 @@
+id = "test.web-tabs"
+name = "Web Tabs Test"
+version = "0.1.0"
+engines.openidea = "^1.23"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[[contributes.webTabs]]
+id = "conversation"
+title = "Conversation"
+icon = "comment"
+web = "web/chat.html"
+keepAlive = true
+restorable = true
+
+[[contributes.commands]]
+id = "open"
+title = "Open Conversation"
+
+[[contributes.commands]]
+id = "open-split"
+title = "Open Split Conversation"
+
+[[contributes.commands]]
+id = "open-undeclared"
+title = "Open Undeclared Tab"
+
+[[contributes.commands]]
+id = "update"
+title = "Update Conversation"
+
+[[contributes.commands]]
+id = "close"
+title = "Close Conversation"
+
+[[contributes.commands]]
+id = "post"
+title = "Post Tab Message"
+
+[[contributes.commands]]
+id = "events"
+title = "Read Recorded Tab Events"

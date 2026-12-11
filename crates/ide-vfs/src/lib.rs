@@ -35,8 +35,8 @@ pub use decode_stream::{DecodedReader, decode_stream};
 use encoding::SNIFF_LEN;
 pub use encoding::{
     Fallback, LARGE_FILE_THRESHOLD, MAX_OPEN_SIZE, READ_ONLY_THRESHOLD, decode_properties_escapes, encode,
-    encode_properties_ascii, save_file, save_file_strict, save_properties_text, write_atomic, write_atomic_private,
-    write_atomic_strict,
+    encode_properties_ascii, save_file, save_file_strict, save_properties_text, sync_file, write_atomic,
+    write_atomic_private, write_atomic_strict, write_atomic_unsynced,
 };
 pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;

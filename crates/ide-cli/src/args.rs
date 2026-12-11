@@ -5,11 +5,12 @@ use std::path::Path;
 
 pub const USAGE: &str = "\
 Usage: openidea [options] [[--line <n>] [--column <n>] path[:line[:column]] ...]
-       openidea diff <left> <right>
+       openidea diff <left> <right> [<base>]
 
 Opens folders as projects and files in the editor of the running OpenIDEA,
 starting it if needed. Without paths, brings OpenIDEA to the front.
 Lines and columns start at 1; --line and --column apply to the next path.
+With a third file, diff compares left and right against it as their common base.
 
 Options:
   --line <n>     Put the caret on line <n> of the next file
@@ -34,9 +35,9 @@ pub fn parse(args: &[String], cwd: &Path) -> Result<Command, String> {
 fn parse_with(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> Result<Command, String> {
     if args.first().is_some_and(|arg| arg == "diff") {
         return match parse_paths(&args[1..], cwd, exists)? {
-            Command::Open(targets) if targets.len() == 2 => Ok(Command::Diff(targets)),
+            Command::Open(targets) if matches!(targets.len(), 2 | 3) => Ok(Command::Diff(targets)),
             Command::Help => Ok(Command::Help),
-            _ => Err("diff needs two files".into()),
+            _ => Err("diff needs two or three files".into()),
         };
     }
     parse_paths(args, cwd, exists)
@@ -221,6 +222,16 @@ mod tests {
             Ok(Command::Diff(vec![at("/work/a.rs", None, None), at("/work/b.rs", None, None),]))
         );
         assert!(parse_in(&["diff", "a.rs"], &files).is_err());
+        let three = ["/work/a.rs", "/work/b.rs", "/work/base.rs"];
+        assert_eq!(
+            parse_in(&["diff", "a.rs", "b.rs", "base.rs"], &three),
+            Ok(Command::Diff(vec![
+                at("/work/a.rs", None, None),
+                at("/work/b.rs", None, None),
+                at("/work/base.rs", None, None)
+            ]))
+        );
+        assert!(parse_in(&["diff", "a.rs", "b.rs", "base.rs", "a.rs"], &three).is_err());
         assert_eq!(
             parse_in(&["diff", "diff", "b.rs"], &["/work/diff", "/work/b.rs"]),
             Ok(Command::Diff(vec![at("/work/diff", None, None), at("/work/b.rs", None, None),]))

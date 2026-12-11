@@ -1,0 +1,14 @@
+id = "wgsl"
+name = "WGSL"
+extensions = ["wgsl", "wesl"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = true }
+# No bundled tree-sitter grammar yet: plain-text highlighting via the C-like mode.
+ui-mode = "C"
+
+[[language-servers]]
+name = "wgsl-analyzer"
+command = "wgsl-analyzer"
+root-markers = ["wesl.toml", "Cargo.toml#package.metadata.wgsl-analyzer"]
+install-hint = "brew install wgsl-analyzer (or: cargo xtask install --server after cloning https://github.com/wgsl-analyzer/wgsl-analyzer)"
