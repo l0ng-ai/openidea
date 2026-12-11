@@ -338,6 +338,10 @@ pub struct LspManager {
     /// workspace folders; `projectConfigurations` stays unset so the opened root is
     /// still discovered automatically.
     jdtls_import_roots: RwLock<Vec<PathBuf>>,
+    /// Folders of the Maven projects linked inside `project_root` (canonical). Two or more
+    /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
+    /// root, so navigation between them reaches workspace sources, not library copies.
+    linked_build_roots: RwLock<Vec<PathBuf>>,
     languages: Arc<LanguageRegistry>,
     sink: SharedSink,
     launcher: Arc<dyn Launcher>,
@@ -659,6 +663,7 @@ impl LspManager {
             project_root,
             content_roots: RwLock::new(Vec::new()),
             jdtls_import_roots: RwLock::new(Vec::new()),
+            linked_build_roots: RwLock::new(Vec::new()),
             languages,
             sink: {
                 let me = me.clone();
@@ -742,6 +747,36 @@ impl LspManager {
         if changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
+    }
+
+    /// The Maven projects linked inside the opened root ([`Self::linked_build_roots`]).
+    pub fn set_linked_build_roots(&self, mut roots: Vec<PathBuf>) {
+        roots.sort();
+        roots.dedup();
+        let changed = {
+            let mut current = self.linked_build_roots.write();
+            let changed = *current != roots;
+            *current = roots;
+            changed
+        };
+        if changed && let Some(me) = self.me.upgrade() {
+            me.reconfigure_soon();
+        }
+    }
+
+    /// java-analyzer imports one workspace from its root: with several Maven projects linked
+    /// side by side in the opened folder, a file of one of them is served from the opened root
+    /// (which the server scans for every project) instead of that project's own folder.
+    fn joins_linked_java_workspace(&self, cfg: &LanguageServerConfig, marked: &Path) -> bool {
+        if cfg.name != "java-analyzer" {
+            return false;
+        }
+        let linked = self.linked_build_roots.read();
+        if linked.len() < 2 {
+            return false;
+        }
+        let marked = dunce::canonicalize(marked).unwrap_or_else(|_| marked.to_path_buf());
+        linked.contains(&marked)
     }
 
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {
@@ -846,15 +881,18 @@ impl LspManager {
             // Java completion and navigation see the import jdtls made of both.
             self.project_root.clone()
         } else {
-            sketch.or_else(|| launch::find_root(&project, path, &cfg.root_markers)).unwrap_or_else(|| {
-                // Outside the project (library sources, …): reuse a running instance.
-                servers
-                    .iter()
-                    .filter(|s| s.name == cfg.name)
-                    .min_by_key(|s| s.root != self.project_root)
-                    .map(|s| s.root.clone())
-                    .unwrap_or_else(|| self.project_root.clone())
-            })
+            sketch
+                .or_else(|| launch::find_root(&project, path, &cfg.root_markers))
+                .map(|root| if self.joins_linked_java_workspace(cfg, &root) { project.clone() } else { root })
+                .unwrap_or_else(|| {
+                    // Outside the project (library sources, …): reuse a running instance.
+                    servers
+                        .iter()
+                        .filter(|s| s.name == cfg.name)
+                        .min_by_key(|s| s.root != self.project_root)
+                        .map(|s| s.root.clone())
+                        .unwrap_or_else(|| self.project_root.clone())
+                })
         };
         if let Some(s) = servers.iter().find(|s| s.name == cfg.name && s.root == root) {
             if !path.starts_with(&project) {
