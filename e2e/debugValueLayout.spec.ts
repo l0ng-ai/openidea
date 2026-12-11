@@ -111,19 +111,20 @@ for (const repetitions of [2_000, 38_000]) {
       const viewport = el.getBoundingClientRect();
       const selection = document.getSelection()!;
       selection.selectAllChildren(el);
-      const copyMatches = selection.toString() === el.textContent;
+      const copied = selection.toString();
       selection.removeAllRanges();
       return {
         reachesEnd: last.width > 0 && last.left >= viewport.left && last.right <= viewport.right,
         horizontal: el.scrollLeft,
         vertical: el.scrollHeight - el.clientHeight,
-        copyMatches,
+        copyMatches: copied === el.textContent,
+        copiedLength: copied.length,
       };
     });
     expect(end.horizontal).toBeGreaterThan(0);
     expect(end.vertical).toBe(0);
     expect(end.reachesEnd).toBe(true);
-    expect(end.copyMatches).toBe(true);
+    expect(end.copyMatches, `selected ${end.copiedLength} of ${text.length} characters`).toBe(true);
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   });

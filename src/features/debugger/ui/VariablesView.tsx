@@ -3,7 +3,16 @@ import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { call, commands, type DebugSessionId, type Variable } from "@/platform/ipc";
-import { Dialog, Icon, Tree, acquirePopup, showContextMenu, type MenuItem, type TreeHandle } from "@/ui";
+import {
+  Dialog,
+  Icon,
+  Tree,
+  acquirePopup,
+  selectableText,
+  showContextMenu,
+  type MenuItem,
+  type TreeHandle,
+} from "@/ui";
 import { formatMessage, tx } from "@/platform/i18n";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
@@ -595,7 +604,7 @@ function ValueDialog({
       className={styles.valuePopup}
     >
       <pre
-        className={styles.valuePopupValue}
+        className={clsx(styles.valuePopupValue, selectableText)}
         role="region"
         aria-label={tx("Value")}
         tabIndex={0}

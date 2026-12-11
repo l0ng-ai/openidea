@@ -110,7 +110,6 @@
   overflow: auto;
   color: var(--fg);
   white-space: pre;
-  user-select: text;
 }
 
 .valuePopupValue:focus-visible {
