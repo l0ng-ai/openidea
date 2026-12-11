@@ -381,6 +381,27 @@ it("fetches a rejected destination and reopens the exact Git Log commit and cust
   }
 });
 
+it("uses a newly typed Gerrit destination when the rejected branch has the same name", async () => {
+  const selection = { branch: "feature", revision: null, remote: "origin", target: "refs/for/master" };
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ review: [{ repo: "/p", selection }] }));
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject(selection));
+  fireEvent.change(target, { target: { value: "refs/for/maste" } });
+  fireEvent.change(target, { target: { value: "refs/for/master" } });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ ...selection, specialRef: true }));
+});
+
+it("reopens the exact reviewed branch when its short name starts with refs/heads/", async () => {
+  const selection = { branch: "feature", revision: null, remote: "origin", target: "refs/heads/master" };
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ review: [{ repo: "/p", selection }] }));
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]?.target).toBeDefined());
+  expect(mocks.inspect.mock.lastCall?.[0]?.target).toBe(selection.target);
+  expect(target).toHaveValue(selection.target);
+});
+
 it("pushes a typed Gerrit review ref as that ref, not as a branch of that name", async () => {
   render(<VcsDialogHost />);
   await act(() => showPushDialog());

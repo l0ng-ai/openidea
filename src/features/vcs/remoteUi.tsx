@@ -577,12 +577,7 @@ function MultiPushDialog({
   const [runHooks, setRunHooks] = useState(true);
   const [remotesOf, setRemotesOf] = useState<Record<string, string[]>>({});
   const [edits, setEdits] = useState<Record<string, { remote?: string; target?: TargetEdit }>>(() =>
-    Object.fromEntries(
-      (review ?? []).map(({ repo, selection }) => [
-        repo,
-        { remote: selection.remote, target: { text: selection.target, remote: null } },
-      ]),
-    ),
+    Object.fromEntries((review ?? []).map(({ repo, selection }) => [repo, { remote: selection.remote }])),
   );
   const edit = (root: string, change: { remote?: string; target?: TargetEdit }) =>
     setEdits((prev) => ({ ...prev, [root]: { ...prev[root], ...change } }));
@@ -680,15 +675,12 @@ function MultiPushDialog({
     "detached";
   const targetNameOf = (r: RepoPush) => {
     const target = edits[r.root]?.target;
-    return target ? editedTarget(target) : targetOf(r);
+    return target ? editedTarget(target) : (r.review?.target ?? targetOf(r));
   };
   const specialTarget = (r: RepoPush) => {
-    const reviewed = r.review;
-    if (reviewed && reviewed.remote === shownRemoteOf(r) && reviewed.target === targetNameOf(r)) {
-      return reviewed.specialRef;
-    }
     const typed = edits[r.root]?.target;
-    return typed ? typedSpecialRef(typed) : !!destinationOf(r)?.selection.specialRef;
+    if (typed) return typedSpecialRef(typed);
+    return r.review ? !!r.review.specialRef : !!destinationOf(r)?.selection.specialRef;
   };
   // A typed ref is checked like a branch name; a refspec destination is taken as configured.
   const targetError = (r: RepoPush) =>
@@ -993,7 +985,7 @@ function MultiPushDialog({
                         remotes={remotesOf[n.repo.root] ?? []}
                         remote={shownRemoteOf(n.repo)}
                         onRemote={(remote) => edit(n.repo.root, { remote })}
-                        target={targetField(edits[n.repo.root]?.target, shownRemoteOf(n.repo), targetOf(n.repo))}
+                        target={targetField(edits[n.repo.root]?.target, shownRemoteOf(n.repo), targetNameOf(n.repo))}
                         onTarget={(text, branch) =>
                           edit(n.repo.root, { target: { text, remote: shownRemoteOf(n.repo), branch } })
                         }
@@ -1245,18 +1237,16 @@ function PushDialog({
     (remote === trackedRemote ? trackedBranch : null) ??
     head ??
     (revision ? "detached" : null);
-  const [targetOverride, setTargetName] = useState<TargetEdit | null>(
-    reviewed ? { text: reviewed.target, remote: null } : null,
-  );
-  const targetName = targetField(targetOverride, remote, defaultTarget ?? "");
-  const target = targetOverride ? editedTarget(targetOverride) : defaultTarget;
-  const retarget = targetOverride !== null && target !== defaultTarget;
-  const sameReview = reviewed && remote === reviewed.remote && target === reviewed.target;
+  const [targetOverride, setTargetName] = useState<TargetEdit | null>(null);
+  const proposedTarget = reviewed?.target ?? defaultTarget;
+  const targetName = targetField(targetOverride, remote, proposedTarget ?? "");
+  const target = targetOverride ? editedTarget(targetOverride) : proposedTarget;
+  const retarget = target !== defaultTarget;
   const remoteBranchNames = useMemo(() => remoteTargetNames(branches, remote), [branches, remote]);
-  const specialRef = sameReview
-    ? !!reviewed.specialRef
-    : targetOverride
-      ? typedSpecialRef(targetOverride)
+  const specialRef = targetOverride
+    ? typedSpecialRef(targetOverride)
+    : reviewed
+      ? !!reviewed.specialRef
       : !!remoteDestination?.selection.specialRef;
   // A typed ref is checked like a branch name; a refspec destination is taken as configured.
   const targetError =

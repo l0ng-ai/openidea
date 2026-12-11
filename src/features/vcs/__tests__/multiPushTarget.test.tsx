@@ -454,6 +454,34 @@ it("pushes an up-to-date repository from its own Push… to another target branc
   expect(mocks.ops[0]?.repo).toBe("/p/b");
 });
 
+it.each([
+  { target: "refs/heads/master", edited: false },
+  { target: "refs/for/master", edited: true },
+])("preserves the reviewed target $target until it is explicitly edited ($edited)", async ({ target, edited }) => {
+  const a = { branch: "feat-x", revision: "selected-a", remote: "origin", target: "review/a" };
+  const b = { branch: "feat-x", revision: "selected-b", remote: "origin", target };
+  render(<VcsDialogHost />);
+  await act(() =>
+    showPushDialog({
+      review: [
+        { repo: "/p/a", selection: a },
+        { repo: "/p/b", selection: b },
+      ],
+    }),
+  );
+  const field = await screen.findByRole("combobox", { name: "Target branch of b" });
+  expect(field).toHaveValue(target);
+  if (edited) {
+    fireEvent.change(field, { target: { value: target.slice(0, -1) } });
+    fireEvent.change(field, { target: { value: target } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(2));
+  const op = mocks.ops.find(({ repo }) => repo === "/p/b")?.op;
+  expect(op).toMatchObject({ selection: edited ? { ...b, specialRef: true } : b });
+  if (!edited) expect(op).not.toHaveProperty("selection.specialRef");
+});
+
 it("pushes a typed Gerrit review ref as that ref", async () => {
   render(<VcsDialogHost />);
   await act(() => showPushDialog({ repo: "/p/b" }));
