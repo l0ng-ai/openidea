@@ -160,9 +160,28 @@ describe("package:mine", () => {
     useLogcat.setState({ query: "level:error" });
     await act(async () => void render(<LogcatView />));
     fireEvent.click(button());
-    expect(useLogcat.getState().query).toBe("package:mine level:error");
+    expect(useLogcat.getState().query).toBe("package:mine (level:error)");
     fireEvent.click(button());
-    expect(useLogcat.getState().query).toBe("package:mine level:error");
+    expect(useLogcat.getState().query).toBe("package:mine (level:error)");
+  });
+
+  it("keeps every alternative of an OR query inside the project's app", async () => {
+    useAndroidModules.setState({ modules: [{ applicationId: "com.example.app" } as AndroidModule] });
+    useLogcat.setState({ query: "tag:A | tag:B" });
+    await act(async () => void render(<LogcatView />));
+    expect(button()).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(button());
+    expect(useLogcat.getState().query).toBe("package:mine (tag:A | tag:B)");
+    expect(button()).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("replaces a query that excludes the project's app", async () => {
+    useAndroidModules.setState({ modules: [{ applicationId: "com.example.app" } as AndroidModule] });
+    useLogcat.setState({ query: "-package:mine" });
+    await act(async () => void render(<LogcatView />));
+    expect(button()).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(button());
+    expect(useLogcat.getState().query).toBe("package:mine");
   });
 
   it("says why package:mine shows nothing without an Android app module", async () => {

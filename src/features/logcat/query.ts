@@ -268,9 +268,25 @@ function compile(node: QueryNode, mine: readonly string[]): (line: LogcatLine) =
 
 const cache = new Map<string, LogFilter>();
 
-/** Whether the query names `package:mine` (which needs the project's applicationIds). */
-export function usesMine(query: string): boolean {
-  return /(^|[\s(&|!-])package:["']?mine["']?($|[\s)&|])/i.test(query);
+/**
+ * How the query uses `package:mine` (which needs the project's applicationIds): as a filter
+ * every line must pass (`"filter"`), elsewhere such as negated or in an OR (`"other"`), or not.
+ */
+export function mineUse(query: string): "filter" | "other" | "none" {
+  let node: QueryNode | null;
+  try {
+    node = new Parser(query.trim()).parse();
+  } catch {
+    return "none";
+  }
+  const isMine = (n: QueryNode) =>
+    n.kind === "term" && n.term.field === "package" && !n.term.regex && n.term.value.toLowerCase() === "mine";
+  const anyMine = (n: QueryNode): boolean =>
+    isMine(n) ||
+    (n.kind === "not" ? anyMine(n.node) : n.kind === "and" || n.kind === "or" ? n.nodes.some(anyMine) : false);
+  if (!node) return "none";
+  if (isMine(node) || (node.kind === "and" && node.nodes.some(isMine))) return "filter";
+  return anyMine(node) ? "other" : "none";
 }
 
 /**
