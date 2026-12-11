@@ -64,6 +64,7 @@ describe("profiler model", () => {
     expect(profilerSupports(cfg("make", []), true)).toBe(false);
     expect(profilerSupports(cfg("dotnet", ["run", "--project", "App.csproj"], "dotnet"), false)).toBe(true);
     expect(profilerSupports(cfg("dotnet", ["test"], "dotnet-test"), false)).toBe(false);
+    expect(profilerSupports({ ...cfg("dotnet", ["run"], "dotnet"), target: "ssh-box" }, false)).toBe(false);
   });
 
   it("offers allocation profiling only for JVM programs", () => {

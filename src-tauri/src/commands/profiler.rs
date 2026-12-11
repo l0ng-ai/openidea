@@ -39,11 +39,7 @@ async fn dotnet_config(state: &AppState, root: std::path::PathBuf, config: RunCo
     }
     let data = state.host.local_data_dir.clone();
     let trace = blocking(move || {
-        ide_tools::Tools::new(&data)
-            .info(DOTNET_TRACE, &[])
-            .ok()
-            .and_then(|t| t.path)
-            .ok_or_else(|| IdeError::missing_tool(DOTNET_TRACE))
+        ide_tools::Tools::new(&data).info(DOTNET_TRACE, &[])?.path.ok_or_else(|| IdeError::missing_tool(DOTNET_TRACE))
     })
     .await?;
     let resolve_root = root.clone();

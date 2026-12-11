@@ -152,19 +152,21 @@ pub(crate) fn add_speedscope(b: &mut TreeBuilder, json: &str) -> Result<(), Stri
         at: f64,
     }
     let file: File = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let name = |i: usize| file.shared.frames.get(i).map_or("", |f| f.name.as_str());
+    let name = |i: usize| file.shared.frames.get(i).map(|f| f.name.as_str());
     for profile in &file.profiles {
         let mut stack: Vec<usize> = Vec::new();
         let mut last = None;
         for e in &profile.events {
             if let Some(at) = last
                 && e.at > at
-                && stack.last().is_some_and(|&f| name(f) == "CPU_TIME")
-                && let Some(thread) = stack.iter().position(|&f| name(f).starts_with("Thread ("))
+                && stack.last().is_some_and(|&f| name(f) == Some("CPU_TIME"))
+                && let Some(thread) = stack.iter().position(|&f| name(f).is_some_and(|n| n.starts_with("Thread (")))
                 && let Some(frames) = stack.get(thread + 1..stack.len() - 1)
                 && !frames.is_empty()
+                // A frame index past `shared.frames` makes the interval unreadable: skip it.
+                && let Some(names) = frames.iter().map(|&f| name(f)).collect::<Option<Vec<_>>>()
             {
-                b.add_stack(frames.iter().map(|&f| FrameKey::named(name(f))), e.at - at);
+                b.add_stack(names.into_iter().map(FrameKey::named), e.at - at);
             }
             last = Some(e.at);
             match e.kind.as_str() {
