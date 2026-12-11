@@ -1391,9 +1391,6 @@ impl Host {
         agents
     }
 
-    /// Builds the skill-policy hook sessions resolve against: both settings layers, current
-    /// workspace trust, plugin skill dirs, and (when a project index exists) all non-ignored
-    /// indexed `SKILL.md` files for deep monorepo discovery.
     /// Lets `agents` list the changes of a task in a working copy of another version control
     /// system, found as the project's own are: in a trusted folder, with its settings.
     fn set_working_copy_hook(
@@ -1425,6 +1422,9 @@ impl Host {
         }));
     }
 
+    /// Builds the skill-policy hook sessions resolve against: both settings layers, current
+    /// workspace trust, plugin skill dirs, and (when a project index exists) all non-ignored
+    /// indexed `SKILL.md` files for deep monorepo discovery.
     fn make_skills_policy_hook(
         &self,
         settings: Arc<SettingsStore>,
