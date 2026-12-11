@@ -284,9 +284,33 @@ export function mineUse(query: string): "filter" | "other" | "none" {
   const anyMine = (n: QueryNode): boolean =>
     isMine(n) ||
     (n.kind === "not" ? anyMine(n.node) : n.kind === "and" || n.kind === "or" ? n.nodes.some(anyMine) : false);
+  // Every line must pass a term reached through ANDs only.
+  const required = (n: QueryNode): boolean => isMine(n) || (n.kind === "and" && n.nodes.some(required));
   if (!node) return "none";
-  if (isMine(node) || (node.kind === "and" && node.nodes.some(isMine))) return "filter";
+  if (required(node)) return "filter";
   return anyMine(node) ? "other" : "none";
+}
+
+/**
+ * The query restricted to the project's app: the rest of it in parentheses, unless it already
+ * uses `package:mine` some other way (negated, in an OR), which the app filter replaces.
+ */
+export function withMine(query: string): string {
+  const use = mineUse(query);
+  if (use === "filter") return query;
+  const rest = query.trim();
+  return rest && use === "none" ? `package:mine (${closeQuote(rest)})` : "package:mine";
+}
+
+/** Closes a quote left open at the end, which would otherwise swallow the closing parenthesis. */
+function closeQuote(query: string): string {
+  let open: string | null = null;
+  for (const c of query) {
+    if (open) {
+      if (c === open) open = null;
+    } else if (c === '"' || c === "'") open = c;
+  }
+  return open ? query + open : query;
 }
 
 /**

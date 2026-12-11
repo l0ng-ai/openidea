@@ -11,7 +11,7 @@ import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { Input, IconButton, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
 import { FILTER_LEVELS, LEVEL_CLASS, filterLines, shortTime } from "./model";
-import { compileQuery, mineUse } from "./query";
+import { compileQuery, mineUse, withMine } from "./query";
 import { MessageText } from "./MessageText";
 import { initAndroidModules, useAndroidModules } from "@/platform/android";
 import { forgetFilters, rememberFilter } from "./history";
@@ -162,15 +162,8 @@ export function LogcatView() {
   const filterError = useMemo(() => compileQuery(query, mine).error, [query, mine]);
   const mineFilter = mineUse(query);
   const noMine = !mine.length && mineFilter !== "none";
-  /**
-   * Android Studio's default filter: the project's own app, whatever its PID is now. The rest of
-   * the query is kept in parentheses, unless it already uses `package:mine` some other way.
-   */
-  const filterToApp = () => {
-    if (mineFilter === "filter") return applyFilter(query);
-    const rest = query.trim();
-    applyFilter(rest && mineFilter === "none" ? `package:mine (${rest})` : "package:mine");
-  };
+  /** Android Studio's default filter: the project's own app, whatever its PID is now. */
+  const filterToApp = () => applyFilter(withMine(query));
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
