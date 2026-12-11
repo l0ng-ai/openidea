@@ -357,7 +357,20 @@ pub struct OwnedWorktree {
 pub fn ownership_of(path: &Path) -> IdeResult<Option<OwnedWorktree>> {
     let Some(repo) = discover(path)? else { return Ok(None) };
     let [git_dir, common_dir] = repo.metadata_dirs()?;
-    if dunce::canonicalize(&git_dir).ok() == dunce::canonicalize(&common_dir).ok() {
+    // A linked worktree's own git dir differs from the shared common dir. Both must canonicalize:
+    // two failed canonicalizations would compare equal and let a broken repository pass as a
+    // plain one (or worse, mask a later marker check), so a failure is an error, not `None`.
+    let (git_canon, common_canon) =
+        match (dunce::canonicalize(&git_dir), dunce::canonicalize(&common_dir)) {
+            (Ok(g), Ok(c)) => (g, c),
+            _ => {
+                return Err(IdeError::internal(format!(
+                    "cannot canonicalize the git metadata of {}",
+                    path.display()
+                )))
+            }
+        };
+    if git_canon == common_canon {
         return Ok(None);
     }
     let Ok(bytes) = std::fs::read(git_dir.join(OWNERSHIP_MARKER)) else { return Ok(None) };
@@ -365,7 +378,7 @@ pub fn ownership_of(path: &Path) -> IdeResult<Option<OwnedWorktree>> {
     if marker.owner != OWNERSHIP_TAG {
         return Ok(None);
     }
-    let owner_root = dunce::canonicalize(&common_dir).ok().and_then(|d| d.parent().map(Path::to_path_buf));
+    let owner_root = common_canon.parent().map(Path::to_path_buf);
     let worktree_root = dunce::canonicalize(repo.root()).ok();
     if owner_root.as_deref() != Some(marker.repo_root.as_path())
         || worktree_root.as_deref() != Some(marker.worktree_root.as_path())

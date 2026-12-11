@@ -5,6 +5,7 @@ import type { RowTask } from "./shared";
 import { Entry } from "./messages";
 
 const base = {
+  index: 0,
   task: {
     id: "t1",
     provider: "jcode",
