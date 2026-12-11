@@ -270,12 +270,11 @@ export function deriveLocalSessionReport(
           removedLines: 0,
         });
       }
-      for (const tok of entry.text.split(/\s+/)) {
-        if (tok.startsWith("/") || tok.startsWith("$")) {
-          const name = tok.slice(1).replace(/[^a-zA-Z0-9_-]/g, "");
-          if (name && skillsCatalog.some((s) => s.skill.name.toLowerCase() === name.toLowerCase())) {
-            promptSkills.push({ turnIndex: Math.max(1, turnIndex), name });
-          }
+      const firstTok = entry.text.trimStart().split(/\s+/)[0] ?? "";
+      if (firstTok.startsWith("/") || firstTok.startsWith("$")) {
+        const name = firstTok.slice(1).replace(/[^a-zA-Z0-9_-]/g, "");
+        if (name && skillsCatalog.some((s) => s.skill.name.toLowerCase() === name.toLowerCase())) {
+          promptSkills.push({ turnIndex: Math.max(1, turnIndex), name });
         }
       }
     } else if (entry.type === "tool") {

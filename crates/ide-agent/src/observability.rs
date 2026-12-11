@@ -1121,15 +1121,15 @@ pub fn build_session_report(
                         removed_lines: 0,
                     });
                 }
-                // Detect explicit `/skill` or `$skill` invocations in user prompts.
+                // Only treat a leading `/skill` or `$skill` command token as a slash invocation
+                // (avoid false positives from literal mid-sentence mentions like "Explain /verify").
                 let turn_no = current_turn.max(1);
-                for tok in text.split_whitespace() {
-                    let candidate = tok.strip_prefix('/').or_else(|| tok.strip_prefix('$'));
-                    if let Some(raw) = candidate {
-                        let clean = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
-                        if let Some(sk) = skill_by_name.get(&clean.to_ascii_lowercase()) {
-                            prompt_skill_mentions.push((turn_no, sk.skill.name.clone()));
-                        }
+                if let Some(first_tok) = text.split_whitespace().next()
+                    && let Some(raw) = first_tok.strip_prefix('/').or_else(|| first_tok.strip_prefix('$'))
+                {
+                    let clean = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+                    if let Some(sk) = skill_by_name.get(&clean.to_ascii_lowercase()) {
+                        prompt_skill_mentions.push((turn_no, sk.skill.name.clone()));
                     }
                 }
             }
@@ -1217,12 +1217,12 @@ pub fn build_session_report(
             }
         }
     }
-    let resolve_subagent_turn = |sub_id: &str| -> u32 {
+    let resolve_subagent_turn = |sub_id: &str| -> Option<u32> {
         let mut cur = sub_id;
         let mut seen = BTreeSet::new();
         while seen.insert(cur) {
             if let Some(&t) = subagent_turn.get(cur) {
-                return t;
+                return Some(t);
             }
             if let Some(p) = subagent_parent.get(cur) {
                 cur = p.as_str();
@@ -1230,10 +1230,13 @@ pub fn build_session_report(
                 break;
             }
         }
-        current_turn.max(1)
+        None
     };
     for (id, title, status, tools, duration_ms) in nested_cards {
-        let turn_no = resolve_subagent_turn(&id);
+        let Some(turn_no) = resolve_subagent_turn(&id) else {
+            // Ancestor card was dropped during rollback: do not attribute orphaned subagent to a retained turn.
+            continue;
+        };
         if !subagent_cards.iter().any(|c| c.id == id) {
             subagent_cards.push(SubagentUsageSummary {
                 id,
@@ -1248,7 +1251,9 @@ pub fn build_session_report(
     }
 
     for (sub_id, _parent, sub_entries) in &snapshot.subagents {
-        let turn_no = resolve_subagent_turn(sub_id);
+        let Some(turn_no) = resolve_subagent_turn(sub_id) else {
+            continue;
+        };
         let mut sub_calls = 0u32;
         let mut sub_fails = 0u32;
         for (idx, entry) in sub_entries.iter().enumerate() {
@@ -1299,6 +1304,9 @@ pub fn build_session_report(
     }
 
     // 4. Reconcile authoritative server-verified `ide-mcp` invocations against OpenIDEA MCP calls.
+    // Pair by nearest start timestamp (not completion order) so concurrent same-tool calls finishing
+    // out of order do not cross-assign wait times, durations, or errors.
+    const MAX_START_SKEW_MS: f64 = 30_000.0;
     let mut matched_ide_records = vec![false; snapshot.ide_mcp_invocations.len()];
     for call in &mut all_calls {
         let is_openidea = call
@@ -1310,11 +1318,31 @@ pub fn build_session_report(
             continue;
         }
         let tool_name = call.attribution.mcp_tool.as_deref().unwrap_or(&call.attribution.raw_name);
-        if let Some((i, rec)) = snapshot.ide_mcp_invocations.iter().enumerate().find(|(i, rec)| {
-            !matched_ide_records[*i]
-                && rec.tool_name == tool_name
-                && (rec.turn_index == 0 || rec.turn_index == call.turn_index)
-        }) {
+        let best_match = snapshot
+            .ide_mcp_invocations
+            .iter()
+            .enumerate()
+            .filter(|(i, rec)| {
+                !matched_ide_records[*i]
+                    && rec.tool_name == tool_name
+                    && (rec.turn_index == 0 || rec.turn_index == call.turn_index)
+            })
+            .filter_map(|(i, rec)| {
+                let skew = match call.started_ms {
+                    Some(cs) if rec.started_ms > 0.0 => {
+                        let d = (cs - rec.started_ms).abs();
+                        if d > MAX_START_SKEW_MS {
+                            return None;
+                        }
+                        d
+                    }
+                    _ => 0.0,
+                };
+                Some((i, skew, rec))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+        if let Some((i, _, rec)) = best_match {
             matched_ide_records[i] = true;
             call.server_verified = true;
             call.duration_ms = u64::from(rec.duration_ms).max(call.duration_ms);
@@ -1701,8 +1729,9 @@ pub fn build_session_report(
         let applies = memory_applies_to_provider(mem.source, &task.provider);
         let loaded_at_startup = match &startup_mem_set {
             Some(ids) => ids.contains(mem.id.as_str()),
-            // Legacy task without a startup snapshot: avoid claiming files written after the task ended were loaded.
-            None => mem.modified_ms.is_none_or(|m| task.updated_ms <= 0.0 || m <= task.updated_ms),
+            // Without an explicit startup snapshot (idle or legacy task), keep load state unknown
+            // rather than retrospectively claiming catalog files were loaded at session start.
+            None => false,
         };
         let (read_count, write_count, turns_used) =
             op_counts.map(|(r, w, t)| (r, w, t.into_iter().collect::<Vec<_>>())).unwrap_or_default();
@@ -2120,13 +2149,20 @@ fn fallback_attribution(title: &str, kind: &str) -> AgentToolAttribution {
             ..Default::default()
         };
     }
-    let category = match kind {
-        "read" | "edit" | "execute" | "search" | "fetch" | "switch_mode" => AgentToolCategory::Builtin,
-        "think" => AgentToolCategory::Subagent,
-        _ => AgentToolCategory::Other,
+    let (category, canonical_name) = match kind {
+        "read" => (AgentToolCategory::Builtin, "read"),
+        "edit" => (AgentToolCategory::Builtin, "edit"),
+        "execute" => (AgentToolCategory::Builtin, "shell"),
+        "search" => (AgentToolCategory::Builtin, "search"),
+        "fetch" => (AgentToolCategory::Builtin, "fetch"),
+        "switch_mode" => (AgentToolCategory::Builtin, "switch_mode"),
+        "think" => (AgentToolCategory::Subagent, "subagent"),
+        _ => (AgentToolCategory::Other, "tool"),
     };
+    // Never copy raw display titles (such as `!` shell command lines containing arguments/tokens)
+    // into canonical `raw_name` / exported `gen_ai.tool.name`.
     AgentToolAttribution {
-        raw_name: if title.is_empty() { kind.to_owned() } else { title.to_owned() },
+        raw_name: canonical_name.to_owned(),
         category,
         confidence: AttributionConfidence::Inferred,
         ..Default::default()
@@ -2782,7 +2818,7 @@ pub fn export_otel_trace_json_with_cap(
                 TraceSpanKind::Subagent => ("invoke_agent", SPAN_KIND_INTERNAL),
                 _ => ("execute_tool", SPAN_KIND_CLIENT),
             };
-            let canonical_tool = span.tool_name.as_deref().unwrap_or(&span.label);
+            let canonical_tool = span.tool_name.as_deref().unwrap_or("tool");
             let mut attrs = vec![
                 otel_str("gen_ai.operation.name", op),
                 otel_int("openidea.turn.index", i64::from(span.turn_index)),
@@ -2798,8 +2834,13 @@ pub fn export_otel_trace_json_with_cap(
             if let Some(plugin) = &span.plugin_name {
                 attrs.push(otel_str("openidea.plugin.name", plugin));
             }
-            let span_name =
-                if op == "execute_tool" { format!("{op} {canonical_tool}") } else { format!("{op} {}", span.label) };
+            let span_name = match op {
+                "execute_tool" => format!("{op} {canonical_tool}"),
+                "chat" => format!("chat turn.{}", span.turn_index),
+                _ => "invoke_agent subagent".into(),
+            };
+            // Never leak raw tool stderr/output (which may contain credentials) into OTLP status.message.
+            let status_message = if span.status == AgentToolStatus::Failed { "tool execution failed" } else { "" };
             let child_span = json!({
                 "traceId": trace_id,
                 "spanId": span_id,
@@ -2811,7 +2852,7 @@ pub fn export_otel_trace_json_with_cap(
                 "attributes": attrs,
                 "status": {
                     "code": if span.status == AgentToolStatus::Failed { 2 } else { 1 },
-                    "message": span.error.clone().unwrap_or_default(),
+                    "message": status_message,
                 },
             });
             let span_len = serde_json::to_string(&child_span).map_or(0, |s| s.len() + 1);
@@ -3101,7 +3142,7 @@ mod tests {
             task: sample_task("t1", "claude"),
             entries: vec![
                 AgentEntry::User {
-                    text: "Run /verify and inspect kubernetes pod".into(),
+                    text: "/verify inspect kubernetes pod".into(),
                     attachments: Vec::new(),
                     images: Vec::new(),
                     sent_ms: Some(1_000_000.0),
@@ -3194,7 +3235,7 @@ mod tests {
                 result_bytes: 512,
                 turn_index: 1,
             }],
-            startup_memory_ids: None,
+            startup_memory_ids: Some(vec!["workspace::AGENTS.md".into()]),
         };
 
         let report = build_session_report(&snap, &catalog, ObservabilityScope::Session);
@@ -3702,5 +3743,158 @@ mod tests {
         // AGENTS.md absent from startup_memory_ids must not be marked LoadedOnly.
         let agents_md = report.memories.iter().find(|m| m.title == "AGENTS.md").unwrap();
         assert_eq!(agents_md.state, AssetUsageState::Unused);
+    }
+
+    #[test]
+    fn guards_prompt_mentions_orphaned_subagents_out_of_order_mcp_and_otel_redaction() {
+        let catalog = sample_catalog();
+        let snap = TaskObservabilitySnapshot {
+            task: sample_task("t4", "claude"),
+            entries: vec![
+                AgentEntry::User {
+                    // Mid-sentence mention must NOT count as an observed slash invocation.
+                    text: "Explain /verify without running it".into(),
+                    attachments: Vec::new(),
+                    images: Vec::new(),
+                    sent_ms: Some(1_000.0),
+                    done_ms: Some(5_000.0),
+                    steered: false,
+                    recovery: None,
+                    retry_attempt: None,
+                    turn_tokens: None,
+                },
+                // Two same-name openidea calls A (starts at 1100) and B (starts at 1500);
+                // B completes first so ide_mcp_invocations stores B before A.
+                AgentEntry::Tool {
+                    id: "call_a".into(),
+                    title: "openidea: read_file".into(),
+                    kind: "other".into(),
+                    status: AgentToolStatus::Completed,
+                    locations: Vec::new(),
+                    images: Vec::new(),
+                    output: None,
+                    diffs: Vec::new(),
+                    started_ms: Some(1_100.0),
+                    ended_ms: Some(2_500.0),
+                    command: None,
+                    description: None,
+                    attribution: Some(Box::new(AgentToolAttribution {
+                        raw_name: "mcp__openidea__read_file".into(),
+                        category: AgentToolCategory::Mcp,
+                        mcp_server: Some("openidea".into()),
+                        mcp_tool: Some("read_file".into()),
+                        confidence: AttributionConfidence::Observed,
+                        ..Default::default()
+                    })),
+                },
+                AgentEntry::Tool {
+                    id: "call_b".into(),
+                    title: "openidea: read_file".into(),
+                    kind: "other".into(),
+                    status: AgentToolStatus::Completed,
+                    locations: Vec::new(),
+                    images: Vec::new(),
+                    output: None,
+                    diffs: Vec::new(),
+                    started_ms: Some(1_500.0),
+                    ended_ms: Some(1_700.0),
+                    command: None,
+                    description: None,
+                    attribution: Some(Box::new(AgentToolAttribution {
+                        raw_name: "mcp__openidea__read_file".into(),
+                        category: AgentToolCategory::Mcp,
+                        mcp_server: Some("openidea".into()),
+                        mcp_tool: Some("read_file".into()),
+                        confidence: AttributionConfidence::Observed,
+                        ..Default::default()
+                    })),
+                },
+                // Raw shell command with secret argument + sensitive error line.
+                AgentEntry::Tool {
+                    id: "shell_1".into(),
+                    title: "curl -H 'Authorization: Bearer SUPER_SECRET_TOKEN' https://api.example".into(),
+                    kind: "execute".into(),
+                    status: AgentToolStatus::Failed,
+                    locations: Vec::new(),
+                    images: Vec::new(),
+                    output: Some("FAILED: api_key=LEAKED_KEY_12345\nmore lines".into()),
+                    diffs: Vec::new(),
+                    started_ms: Some(2_600.0),
+                    ended_ms: Some(2_900.0),
+                    command: None,
+                    description: None,
+                    attribution: None,
+                },
+            ],
+            // Orphaned nested subagent whose parent card was dropped during rollback.
+            subagents: vec![(
+                "orphan_child".into(),
+                Some("dropped_parent".into()),
+                vec![AgentEntry::Tool {
+                    id: "orphan_tool".into(),
+                    title: "Read orphan".into(),
+                    kind: "read".into(),
+                    status: AgentToolStatus::Completed,
+                    locations: Vec::new(),
+                    images: Vec::new(),
+                    output: None,
+                    diffs: Vec::new(),
+                    started_ms: Some(1_200.0),
+                    ended_ms: Some(1_300.0),
+                    command: None,
+                    description: None,
+                    attribution: None,
+                }],
+            )],
+            // B finished first (recorded first) with confirm_wait_ms = 50; A finished second with 700.
+            ide_mcp_invocations: vec![
+                McpInvocationRecord {
+                    tool_name: "read_file".into(),
+                    plugin: None,
+                    started_ms: 1_500.0,
+                    duration_ms: 200,
+                    confirm_wait_ms: 50,
+                    ok: true,
+                    error: None,
+                    result_bytes: 100,
+                    turn_index: 1,
+                },
+                McpInvocationRecord {
+                    tool_name: "read_file".into(),
+                    plugin: None,
+                    started_ms: 1_100.0,
+                    duration_ms: 1_400,
+                    confirm_wait_ms: 700,
+                    ok: true,
+                    error: None,
+                    result_bytes: 200,
+                    turn_index: 1,
+                },
+            ],
+            // Missing startup snapshot -> AGENTS.md must stay Unused (unknown), not LoadedOnly.
+            startup_memory_ids: None,
+        };
+
+        let report = build_session_report(&snap, &catalog, ObservabilityScope::Session);
+        // Literal `/verify` mid-sentence must NOT count as invoked.
+        let verify = report.skills.iter().find(|s| s.name == "verify").unwrap();
+        assert_eq!(verify.state, AssetUsageState::Unused);
+        assert_eq!(verify.invocations, 0);
+        // Orphaned subagent must NOT be counted in total calls.
+        assert_eq!(report.kpis.total_calls, 3);
+        // Missing startup snapshot must NOT mark AGENTS.md as LoadedOnly.
+        let agents_md = report.memories.iter().find(|m| m.title == "AGENTS.md").unwrap();
+        assert_eq!(agents_md.state, AssetUsageState::Unused);
+        // Out-of-order completion: call_a (started at 1100) gets wait_ms 700; call_b (1500) gets 50.
+        let span_a = report.waterfall.iter().find(|s| s.id == "call_a").unwrap();
+        let span_b = report.waterfall.iter().find(|s| s.id == "call_b").unwrap();
+        assert_eq!(span_a.wait_ms, 700);
+        assert_eq!(span_b.wait_ms, 50);
+        // OTel export must NOT contain raw shell args or leaked error output.
+        let (otel_json, _, _) = export_otel_trace_json(std::slice::from_ref(&report));
+        assert!(!otel_json.contains("SUPER_SECRET_TOKEN"), "raw shell args leaked into OTel export");
+        assert!(!otel_json.contains("LEAKED_KEY_12345"), "raw error line leaked into OTel export");
+        assert!(otel_json.contains("execute_tool shell"));
+        assert!(otel_json.contains("tool execution failed"));
     }
 }

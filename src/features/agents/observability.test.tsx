@@ -46,7 +46,7 @@ const sampleTask: AgentTask = {
 const sampleEntries: AgentEntry[] = [
   {
     type: "user",
-    text: "Run /verify and check staging pod logs",
+    text: "/verify check staging pod logs",
     attachments: [],
     images: [],
     sentMs: 1_000,

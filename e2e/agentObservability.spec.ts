@@ -65,7 +65,7 @@ const obsTask: AgentTask = {
 const obsEntries: AgentEntry[] = [
   {
     type: "user",
-    text: "Run /verify checks, inspect staging pods with Kubernetes plugin tools, and fix readiness.rs.",
+    text: "/verify inspect staging pods with Kubernetes plugin tools and fix readiness.rs.",
     attachments: [],
     images: [],
     sentMs: 1_000,
