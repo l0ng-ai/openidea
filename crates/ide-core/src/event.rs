@@ -11,6 +11,13 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// The file-parsing pass that the user can pause or resume.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
+pub struct IndexScan {
+    pub id: TaskId,
+    pub paused: bool,
+}
+
 /// The execution target recorded with an MCP agent run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -242,6 +249,8 @@ pub enum IdeEvent {
     },
     /// Project indexing state changed (dumb mode on/off).
     IndexState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scan: Option<IndexScan>,
         indexing: bool,
         files: u32,
         symbols: u32,

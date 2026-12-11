@@ -1,4 +1,7 @@
 {
+  "Pause Indexing": "暂停编制索引",
+  "Resume Indexing": "继续编制索引",
+  "Indexing Paused": "索引已暂停",
   "Cannot find this position in the current file": "在当前文件中找不到此位置",
   "The file could not be opened for navigation": "无法打开该文件进行导航",
   "This view is read-only": "此视图为只读",
