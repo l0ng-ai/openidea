@@ -91,16 +91,22 @@ fn a_finished_run_shows_where_the_cpu_went() {
     assert!(!main.starts_with("Process"), "{main}");
 }
 
-/// Runs the program for 4 s, ends it with `stop` (given the tracer's pid) and returns the profile.
-/// A run still alive a minute later is killed before the test fails.
-fn stopped_with(stop: impl Fn(u32) -> bool, kill: impl Fn(u32) -> bool) -> Option<Profile> {
+/// Runs the program for 4 s, ends it with `stop` and returns the profile. `watch` takes the
+/// just-started tracer (as a run does, for a Windows job); a run still alive a minute later is
+/// killed before the test fails.
+fn stopped_with<W>(
+    watch: impl FnOnce(&std::process::Child) -> W,
+    stop: impl FnOnce(W) -> bool,
+    kill: impl Fn(u32) -> bool,
+) -> Option<Profile> {
     let (dir, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (mut cmd, spec) = plan(dir.path(), out.path(), "2000000000")?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn().unwrap();
+    let watched = watch(&child);
     std::thread::sleep(std::time::Duration::from_secs(4));
-    assert!(stop(child.id()));
+    assert!(stop(watched));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while child.try_wait().unwrap().is_none() {
         if std::time::Instant::now() > deadline {
@@ -119,7 +125,6 @@ fn signal(signal: &'static str) -> impl Fn(u32) -> bool {
     move |pid| Command::new("kill").args([signal, "--", &format!("-{pid}")]).status().unwrap().success()
 }
 
-/// What Stop does on Windows: `taskkill /T /F` ends the tracer and the program at once.
 #[cfg(windows)]
 fn taskkill(pid: u32) -> bool {
     Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status().unwrap().success()
@@ -134,7 +139,7 @@ fn assert_prime_time(p: &Profile) {
 #[cfg(unix)]
 #[test]
 fn a_stopped_run_keeps_its_samples() {
-    if let Some(p) = stopped_with(signal("-INT"), signal("-KILL")) {
+    if let Some(p) = stopped_with(|c| c.id(), signal("-INT"), signal("-KILL")) {
         assert_prime_time(&p);
     }
 }
@@ -143,16 +148,18 @@ fn a_stopped_run_keeps_its_samples() {
 #[cfg(unix)]
 #[test]
 fn a_killed_tracer_is_converted_from_its_trace() {
-    if let Some(p) = stopped_with(signal("-KILL"), signal("-KILL")) {
+    if let Some(p) = stopped_with(|c| c.id(), signal("-KILL"), signal("-KILL")) {
         assert_prime_time(&p);
     }
 }
 
-/// Stop on Windows ends the whole tree before dotnet-trace converts its trace.
+/// Stop on Windows terminates the run's job (`ide_run::process::kill_tree`): the tracer and the
+/// program end at once, before dotnet-trace converts its trace.
 #[cfg(windows)]
 #[test]
 fn a_stopped_run_keeps_its_samples() {
-    if let Some(p) = stopped_with(taskkill, taskkill) {
+    let job = |c: &std::process::Child| ide_core::process::Job::for_child(c).expect("a job for the run");
+    if let Some(p) = stopped_with(job, |job| job.terminate(), taskkill) {
         assert_prime_time(&p);
     }
 }
