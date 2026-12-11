@@ -1557,6 +1557,24 @@ impl AgentManager {
         Ok(launch)
     }
 
+    /// The installs agent `id`'s Executable setting can choose (each with its `--version`,
+    /// so this spawns them) and the terminal sign-in command for the one it launches.
+    pub fn executables(&self, id: &str) -> IdeResult<AgentExecutables> {
+        let spec = self
+            .shared
+            .paths
+            .provider_specs()
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| IdeError::not_found(format!("unknown agent '{id}'")))?;
+        let base = spec.base_id().to_owned();
+        let managed = provider::builtin_spec(&base).zip(cli_update::package(&base)).and_then(|(builtin, pkg)| {
+            cli_update::managed_cli(&self.shared.paths.cli_dir.join(&base), pkg, &builtin.command)
+        });
+        let terminal_args = self.shared.terminal_auth_args.read().get(id).cloned();
+        Ok(spec.executables(managed, &self.shared.paths.project_root, terminal_args.as_deref()))
+    }
+
     /// Queries Copilot's default CLI sign-in status alongside authenticated `gh` accounts.
     pub async fn copilot_auth_status(&self) -> CopilotAuthStatus {
         let spec = self.shared.paths.provider_specs().into_iter().find(|p| p.id == "copilot");

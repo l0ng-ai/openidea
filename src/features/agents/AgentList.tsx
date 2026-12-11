@@ -8,6 +8,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   AgentConfigOption,
+  AgentExecutable,
+  AgentExecutables,
   AgentModelCatalog,
   AgentProvider,
   AgentRegistry,
@@ -25,6 +27,7 @@ import {
   Button,
   copyText,
   Dialog,
+  EditableCombo,
   Icon,
   IconButton,
   Input,
@@ -34,6 +37,7 @@ import {
   Select,
   Spinner,
   T,
+  type SelectOption,
 } from "@/ui";
 import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
@@ -1054,6 +1058,34 @@ function providerStatus(agent: AgentProvider): string {
   return agent.installed ? tx("Found on PATH") : tx("Not found on PATH");
 }
 
+/**
+ * The installs agent's Executable can choose and its terminal sign-in command, probed again
+ * (each install's `--version`) when its launch changes.
+ */
+function useExecutables(backend: CommandsBackend, agent: AgentProvider): AgentExecutables | null {
+  const [found, setFound] = useState<AgentExecutables | null>(null);
+  const load = backend.executables;
+  const launch = JSON.stringify([agent.program, agent.env]);
+  useEffect(() => {
+    if (!load) return;
+    let live = true;
+    load(agent.id).then(
+      (next) => live && setFound(next),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [load, agent.id, launch]);
+  return found;
+}
+
+function executableDetail(install: AgentExecutable): string | undefined {
+  return (
+    [install.version, install.managed ? tx("Installed by OpenIDEA") : null].filter(Boolean).join(" · ") || undefined
+  );
+}
+
 function ProviderSettings({
   agent,
   baseName,
@@ -1187,7 +1219,23 @@ function ProviderSettings({
     }
   }, [canSignInInIde]);
   const installCommand = value.trim() === current ? agent.cliInstallCommand : undefined;
-  const commandSpan = agent.loginHint ? (/`([^`]+)`/.exec(agent.loginHint)?.[1] ?? null) : null;
+  const executables = useExecutables(backend, agent);
+  const autoInstall = executables?.installs.find((install) => install.auto);
+  const autoPath =
+    autoInstall && (autoInstall.version ? `${autoInstall.path} (${autoInstall.version})` : autoInstall.path);
+  const autoLabel = tx`Auto-detect (${agent.defaultProgram})`;
+  const executableOptions: SelectOption[] = [
+    { value: "", label: autoLabel, verbatim: true, detail: autoInstall?.path, verbatimDetail: true },
+    ...(executables?.installs ?? []).map((install) => ({
+      value: install.path,
+      label: install.path,
+      verbatim: true,
+      detail: executableDetail(install),
+      verbatimDetail: true,
+    })),
+  ];
+  const loginCommand = executables?.loginCommand ?? undefined;
+  const commandSpan = agent.loginHint ? (loginCommand ?? /`([^`]+)`/.exec(agent.loginHint)?.[1] ?? null) : null;
   const defaultAccountLabel =
     activeCopilotStatus?.authenticated && activeCopilotStatus.login
       ? activeCopilotStatus.authType === "gh-cli"
@@ -1338,7 +1386,7 @@ function ProviderSettings({
               )}
               {agent.loginHint && (
                 <p className={styles.signInHint}>
-                  <LoginHint text={agent.loginHint} />
+                  <LoginHint text={agent.loginHint} command={loginCommand} />
                   {commandSpan && (
                     <IconButton
                       size="small"
@@ -1373,16 +1421,24 @@ function ProviderSettings({
             <Row
               label={<T>Executable</T>}
               htmlFor={`agent-executable-${agent.id}`}
-              hint={<T>Empty: found on PATH. Applies to new sessions.</T>}
+              hint={
+                autoPath ? (
+                  tx`Empty: uses ${autoPath}. Applies to new sessions.`
+                ) : (
+                  <T>Empty: found on PATH. Applies to new sessions.</T>
+                )
+              }
             >
               <div className={styles.field}>
-                <Input
+                <EditableCombo
                   id={`agent-executable-${agent.id}`}
-                  mono
                   value={value}
+                  options={executableOptions}
                   disabled={saving}
-                  placeholder={tx`Auto-detect (${agent.defaultProgram})`}
-                  onChange={(e) => set(e.target.value)}
+                  placeholder={autoLabel}
+                  aria-label={tx("Executable")}
+                  liveEdit
+                  onChange={set}
                 />
                 <IconButton
                   icon="folder-open"
@@ -1534,19 +1590,28 @@ const formatEnv = (env: Record<string, string>) =>
     .map(([k, v]) => `${k}=${v}`)
     .join("; ");
 
-/** Login hints are plain text with optional backtick-delimited command spans. */
-function LoginHint({ text }: { text: string }) {
+/**
+ * Login hints are plain text with optional backtick-delimited command spans; `command`
+ * replaces the first span (the agent's own executable and environment).
+ */
+function LoginHint({ text, command }: { text: string; command?: string }) {
   const translate = useTxTemplate();
-  return translate(text)
-    .split(/(`[^`]+`)/g)
-    .map((part, i) =>
-      i % 2 === 1 ? (
-        // oxlint-disable-next-line react/no-array-index-key -- code tokens can repeat; position is the identity
-        <code key={i}>{part.slice(1, -1)}</code>
-      ) : (
-        part
-      ),
-    );
+  const translated = translate(text);
+  // One span, so a long command wraps within the sentence rather than onto its own row.
+  return (
+    <span>
+      {(command ? translated.replace(/`[^`]+`/, () => `\`${command}\``) : translated)
+        .split(/(`[^`]+`)/g)
+        .map((part, i) =>
+          i % 2 === 1 ? (
+            // oxlint-disable-next-line react/no-array-index-key -- code tokens can repeat; position is the identity
+            <code key={i}>{part.slice(1, -1)}</code>
+          ) : (
+            part
+          ),
+        )}
+    </span>
+  );
 }
 
 function ExternalLink({ url, label }: { url: string; label: string }) {

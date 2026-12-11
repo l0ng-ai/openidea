@@ -6606,5 +6606,7 @@
   "Size project tabs to their names": "Size project tabs to their names",
   "Project tabs of a window group no longer share the row equally": "Project tabs of a window group no longer share the row equally",
   "Tests ({passed}/{total})": "Tests ({passed}/{total})",
-  "Passed": "Passed"
+  "Passed": "Passed",
+  "Empty: uses {autoPath}. Applies to new sessions.": "Empty: uses {autoPath}. Applies to new sessions.",
+  "Installed by OpenIDEA": "Installed by OpenIDEA"
 }

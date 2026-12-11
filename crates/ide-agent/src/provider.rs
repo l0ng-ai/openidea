@@ -3,8 +3,8 @@
 //! Registry, see `registry`).
 
 use crate::{
-    AcpImportOutcome, AgentCommandReadOnlyReason, AgentProvider, AgentSource, CustomAgentInput, EnvSecrets,
-    GhAuthAccount,
+    AcpImportOutcome, AgentCommandReadOnlyReason, AgentExecutable, AgentExecutables, AgentProvider, AgentSource,
+    CustomAgentInput, EnvSecrets, GhAuthAccount,
 };
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -195,13 +195,19 @@ impl ProviderSpec {
         Ok(resolved)
     }
 
-    fn resolve_for_launch_base(mut self, cwd: &Path, strip_ambient_tokens: bool) -> Self {
+    fn resolve_for_launch_base(self, cwd: &Path, strip_ambient_tokens: bool) -> Self {
+        self.resolve_launch(cwd, strip_ambient_tokens, true)
+    }
+
+    /// Without `pick_newest`, a bare command is looked up on `PATH` without comparing the
+    /// installs' versions: enough to know whether it starts, and spawns nothing.
+    fn resolve_launch(mut self, cwd: &Path, strip_ambient_tokens: bool, pick_newest: bool) -> Self {
         for (_, value) in &mut self.env {
             *value = expand_home(value);
         }
         if let Some(program) = self.managed_cli.take() {
             self.command = program;
-        } else if self.driver != Driver::Acp {
+        } else if pick_newest && self.driver != Driver::Acp {
             self.command = crate::native::newest_install(&self.command);
         }
         if is_copilot_provider(self.base_id()) {
@@ -228,7 +234,7 @@ impl ProviderSpec {
     /// Resolves the executable, arguments, and environment to run this agent's interactive
     /// sign-in flow directly in an IDE PTY without shell quoting.
     pub(crate) fn login_launch(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> IdeResult<LoginLaunch> {
-        let mut launch = self.resolve_login(cwd, terminal_auth_args).ok_or_else(|| {
+        let mut launch = self.resolve_login(cwd, terminal_auth_args, true).ok_or_else(|| {
             IdeError::unavailable(format!("{} cannot be signed in directly from OpenIDEA", self.name))
         })?;
         let mut env = launch.env.into_iter().collect();
@@ -237,7 +243,12 @@ impl ProviderSpec {
         Ok(launch)
     }
 
-    fn resolve_login(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> Option<LoginLaunch> {
+    fn resolve_login(
+        &self,
+        cwd: &Path,
+        terminal_auth_args: Option<&[String]>,
+        pick_newest: bool,
+    ) -> Option<LoginLaunch> {
         let search = ide_core::tool_path::search_path();
         let resolve_exe = |cmd: &str, env: &[(String, String)]| -> Option<PathBuf> {
             let spawned = ide_jsonrpc::resolve_spawn_program(cmd, env);
@@ -270,7 +281,7 @@ impl ProviderSpec {
                 .filter(|_| matches!(self.source, AgentSource::Registry { .. }))
                 .map(<[String]>::to_vec)
                 .or_else(|| builtin_login_args(&builtin))?;
-            let resolved = self.clone().resolve_for_launch_base(cwd, true);
+            let resolved = self.clone().resolve_launch(cwd, true, pick_newest);
             let program = resolve_exe(&resolved.command, &resolved.env)?;
             let mut env: BTreeMap<String, String> = resolved.env.into_iter().collect();
             if is_copilot_provider(self.base_id()) {
@@ -282,13 +293,73 @@ impl ProviderSpec {
         }
 
         let args = terminal_auth_args?.to_vec();
-        let resolved = self.clone().resolve_for_launch_base(cwd, true);
+        let resolved = self.clone().resolve_launch(cwd, true, pick_newest);
         let program = resolve_exe(&resolved.command, &resolved.env)?;
         Some(LoginLaunch { program, args, env: resolved.env.into_iter().collect() })
     }
 
     pub(crate) fn can_sign_in(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> bool {
-        self.resolve_login(cwd, terminal_auth_args).is_some()
+        self.resolve_login(cwd, terminal_auth_args, false).is_some()
+    }
+
+    /// The installs Executable offers (`managed`: the copy OpenIDEA installed, whether or not
+    /// it is in use) and the terminal sign-in command for the install the agent launches.
+    pub(crate) fn executables(
+        &self,
+        managed: Option<PathBuf>,
+        cwd: &Path,
+        terminal_auth_args: Option<&[String]>,
+    ) -> AgentExecutables {
+        let login_command = self.terminal_login_command(cwd, terminal_auth_args);
+        let Some(builtin) = builtin_spec(self.base_id()) else {
+            return AgentExecutables { installs: vec![], login_command };
+        };
+        // What an empty setting launches: the built-in command, through the managed install when there is one.
+        let mut auto = self.clone();
+        auto.command = builtin.command.clone();
+        auto.managed_cli = managed.as_deref().and_then(Path::to_str).map(str::to_owned);
+        let auto = auto.resolve_launch(cwd, false, true).command;
+        let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let auto = real(Path::new(&auto));
+        let search = provider_search_path(&self.env);
+        let found = managed
+            .into_iter()
+            .map(|p| {
+                let version = crate::native::install_version(&p);
+                (p, version, true)
+            })
+            .chain(crate::native::installs_in(&builtin.command, &search).into_iter().map(|(p, v)| (p, v, false)));
+        let mut seen = Vec::new();
+        let installs = found
+            .filter(|(p, ..)| {
+                let r = real(p);
+                let new = !seen.contains(&r);
+                seen.push(r);
+                new
+            })
+            .map(|(p, version, managed)| AgentExecutable {
+                auto: real(&p) == auto,
+                path: p.to_string_lossy().into_owned(),
+                version: version.map(|v| v.iter().map(u64::to_string).collect::<Vec<_>>().join(".")),
+                managed,
+            })
+            .collect();
+        AgentExecutables { installs, login_command }
+    }
+
+    /// The login hint's command with the program the agent launches and its environment, for
+    /// a terminal that has neither; `None` when the hint's own command already runs that.
+    fn terminal_login_command(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> Option<String> {
+        let launch = self.resolve_login(cwd, terminal_auth_args, true)?;
+        let bare = builtin_spec(self.base_id())
+            .and_then(|b| ide_core::process::find_executable(&b.command, &ide_core::tool_path::search_path()));
+        let same = bare.is_some_and(|b| {
+            dunce::canonicalize(&b).ok().zip(dunce::canonicalize(&launch.program).ok()).is_some_and(|(a, b)| a == b)
+        });
+        if same && launch.env.is_empty() {
+            return None;
+        }
+        Some(render_env_command(&launch, cfg!(windows)))
     }
 }
 
@@ -582,6 +653,32 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
         " in a terminal and sign in." => format!("Run `{command}` in a terminal and sign in."),
         _ => spec.login_hint.clone(),
     }
+}
+
+/// `launch` as one line for a shell: POSIX `NAME=value program args`, or PowerShell
+/// `$env:NAME='value'; & 'program' args`.
+fn render_env_command(launch: &LoginLaunch, windows: bool) -> String {
+    let command = render_shell_command(&launch.program, launch.args.iter().map(String::as_str), windows);
+    let mut line = String::new();
+    for (name, value) in &launch.env {
+        if windows {
+            line.push_str(&format!("$env:{name}='{}'; ", value.replace('\'', "''")));
+        } else if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_=./:@".contains(c)) {
+            line.push_str(&format!("{name}={value} "));
+        } else {
+            line.push_str(&format!("{name}='{}' ", value.replace('\'', "'\\''")));
+        }
+    }
+    line + &command
+}
+
+/// The directories a bare agent command is looked up in: the agent's own `PATH` (from its
+/// environment), then the IDE's search path.
+fn provider_search_path(env: &[(String, String)]) -> std::ffi::OsString {
+    let own = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| std::ffi::OsString::from(v));
+    let search = ide_core::tool_path::search_path();
+    let dirs: Vec<PathBuf> = own.iter().chain(std::iter::once(&search)).flat_map(std::env::split_paths).collect();
+    std::env::join_paths(dirs).unwrap_or(search)
 }
 
 pub(crate) fn render_shell_command<'a>(
@@ -2090,6 +2187,72 @@ github.com
         assert_eq!(launch.env.get("GITHUB_TOKEN").map(String::as_str), Some(""));
         assert_eq!(launch.env.get("GH_TOKEN").map(String::as_str), Some(""));
         assert_eq!(launch.env.get("COPILOT_GITHUB_TOKEN").map(String::as_str), Some(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executables_offer_the_managed_install_and_each_one_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &Path, version: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let managed = dir.path().join("managed/bin/claude");
+        let (old, new) = (dir.path().join("old/claude"), dir.path().join("new/claude"));
+        write(&managed, "3.0.1");
+        write(&old, "1.0.0");
+        write(&new, "2.0.0");
+        let path = std::env::join_paths([old.parent().unwrap(), new.parent().unwrap()]).unwrap();
+        let mut spec = builtin_spec("claude").unwrap();
+        spec.managed_cli = Some(managed.to_string_lossy().into_owned());
+        spec.env = vec![
+            ("PATH".into(), path.to_string_lossy().into_owned()),
+            ("CLAUDE_CONFIG_DIR".into(), "/home/me/.claude 4".into()),
+        ];
+        let found = spec.executables(Some(managed.clone()), dir.path(), None);
+        let ours: Vec<_> = found
+            .installs
+            .iter()
+            .filter(|i| i.path.starts_with(&*dir.path().to_string_lossy()))
+            .map(|i| (i.path.as_str(), i.version.as_deref(), i.managed, i.auto))
+            .collect();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let (managed_s, old_s, new_s) = (s(&managed), s(&old), s(&new));
+        assert_eq!(
+            ours,
+            [
+                (managed_s.as_str(), Some("3.0.1"), true, true),
+                (old_s.as_str(), Some("1.0.0"), false, false),
+                (new_s.as_str(), Some("2.0.0"), false, false),
+            ]
+        );
+        let login = found.login_command.unwrap();
+        assert!(login.contains("CLAUDE_CONFIG_DIR='/home/me/.claude 4' "), "{login}");
+        assert!(login.ends_with(&format!("'{managed_s}'")), "{login}");
+    }
+
+    #[test]
+    fn terminal_commands_carry_the_environment_for_either_shell() {
+        let launch = LoginLaunch {
+            program: PathBuf::from("/opt/my tools/codex"),
+            args: vec!["login".into()],
+            env: BTreeMap::from([
+                ("CODEX_HOME".into(), "/home/me/.codex-work".into()),
+                ("NOTE".into(), "it's".into()),
+                ("GH_TOKEN".into(), String::new()),
+            ]),
+        };
+        assert_eq!(
+            render_env_command(&launch, false),
+            "CODEX_HOME=/home/me/.codex-work GH_TOKEN='' NOTE='it'\\''s' '/opt/my tools/codex' login"
+        );
+        assert_eq!(
+            render_env_command(&launch, true),
+            "$env:CODEX_HOME='/home/me/.codex-work'; $env:GH_TOKEN=''; $env:NOTE='it''s'; & '/opt/my tools/codex' login"
+        );
     }
 
     fn write_agent(dir: &Path, id: &str, text: &str) {
