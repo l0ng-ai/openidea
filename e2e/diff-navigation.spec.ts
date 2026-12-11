@@ -119,6 +119,74 @@ test("includes and excludes original and working lines in a unified diff selecti
   await expect(toolbar).not.toContainText("0 included");
 });
 
+// #9508: the checkbox column emptied on every edit until the blocks were rechecked; when it came back
+// the text moved right and the caret stayed drawn where the text had been.
+const recheckCases = [
+  { name: "an edit is rechecked", from: "hunk", to: "hunk", long: false },
+  { name: "an edit is rechecked, with a long line", from: "hunk", to: "hunk", long: true },
+  { name: "the first change shows the column", from: "empty", to: "hunk", long: false },
+  { name: "an edit back to the original hides the column", from: "hunk", to: "empty", long: false },
+  { name: "a failed recheck hides the column", from: "hunk", to: "throw", long: false },
+] as const;
+for (const { name, from, to, long } of recheckCases) {
+  test(`keeps the caret at the typed text when ${name}`, async ({ workbench: page }) => {
+    await stubDesktop(page);
+    await page.evaluate(
+      async ({ from, long }) => {
+        const path = "/dev/acme-api/version.d.ts";
+        const first = long ? `interface Version { // ${"x".repeat(600)}` : "interface Version {";
+        const before = `${first}\n  id: string;\n}\n`;
+        const after = `${first}\n  id: string;\n  checksum?: string; // \n}\n`;
+        const state = window as unknown as { recheck: string };
+        state.recheck = from;
+        const handlers = window.__ipc.handlers;
+        handlers.vcs_file_at = () => before;
+        handlers.vcs_diff_hunks = () => {
+          if (state.recheck === "throw") throw new Error("unavailable");
+          if (state.recheck === "empty") return [];
+          return [{ kind: "added", start: 2, lines: 1, oldStart: 2, oldLines: 0, oldText: "" }];
+        };
+        handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+        const backendPath = "/src/editor/core/backend.ts";
+        const { docBackend } = await import(/* @vite-ignore */ backendPath);
+        (docBackend() as MemoryBackend).files.set(path, after);
+        const storePath = "/src/features/vcs/store.ts";
+        const { useVcs } = await import(/* @vite-ignore */ storePath);
+        const status = { path, relPath: "version.d.ts", unstaged: "modified", staged: null, renamedFrom: null };
+        useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+        const inputPath = "/src/features/vcs/diffInput.ts";
+        const { openDiff } = await import(/* @vite-ignore */ inputPath);
+        await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+      },
+      { from, long },
+    );
+
+    const right = page.locator(".cm-merge-b");
+    const marker = right.locator(".cm-include-hunk");
+    await expect(right.locator(".cm-content")).toBeVisible();
+    await expect(marker).toHaveCount(from === "hunk" ? 1 : 0);
+    await right.locator(".cm-line").nth(2).click();
+    await page.keyboard.press("End");
+    await page.evaluate((to) => ((window as unknown as { recheck: string }).recheck = to), to);
+    await page.keyboard.type("md");
+    // The column is back, or gone, once the edit has been rechecked.
+    if (to === "hunk") await expect(marker).toBeEnabled();
+    else await expect(right.locator(".cm-include-control")).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const content = document.querySelector(".cm-merge-b .cm-content") as HTMLElement & {
+            cmTile: { view: EditorView };
+          };
+          const view = content.cmTile.view;
+          const caret = view.dom.querySelector(".cm-cursor-primary")!.getBoundingClientRect();
+          return Math.round(Math.abs(caret.left - view.coordsAtPos(view.state.selection.main.head)!.left));
+        }),
+      )
+      .toBeLessThan(3);
+  });
+}
+
 test("a narrow diff keeps navigation, settings and the difference count visible", async ({ workbench: page }) => {
   const toolbar = await openChain(page);
   await page.setViewportSize({ width: 400, height: 600 });
