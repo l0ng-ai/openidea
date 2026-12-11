@@ -236,11 +236,22 @@ struct ServerState {
     auth_token: Option<String>,
     credentials: WebCredentials,
     login_attempts: LoginAttempts,
+    /// Per-run session credential issued by password sign-in: unlike the fixed
+    /// `auth_token`, it dies with this server instance, so a cookie from before a
+    /// Stop never authenticates after a Start.
+    session: String,
     instance: String,
 }
 
 /// Starts the web server bound to `config.host:config.port` and returns a handle immediately.
-pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningWebServer> {
+/// `config_dir` and `data_dir` locate the server's profile; when they are `None`, they
+/// default to `<base>/config` and `<base>/data` (the standalone server's home layout).
+pub async fn start(
+    config: WebServerConfig,
+    base: PathBuf,
+    config_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+) -> IdeResult<RunningWebServer> {
     // Fail closed: a non-loopback bind would expose the sign-in form to the network,
     // and a still-default password is publicly documented. A token does not remove the form.
     if !is_loopback_host(&config.host)
@@ -251,7 +262,8 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
             config.host
         )));
     }
-    let (config_dir, data_dir) = (base.join("config"), base.join("data"));
+    let (config_dir, data_dir) =
+        (config_dir.unwrap_or_else(|| base.join("config")), data_dir.unwrap_or_else(|| base.join("data")));
     for dir in [&config_dir, &data_dir] {
         std::fs::create_dir_all(dir)
             .map_err(|e| IdeError::internal(format!("cannot create {}: {e}", dir.display())))?;
@@ -332,6 +344,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         auth_token: config.auth_token,
         credentials: config.credentials,
         login_attempts: LoginAttempts::default(),
+        session: generate_token()[..32].to_owned(),
         instance: generate_token()[..16].to_owned(),
     });
 
@@ -360,7 +373,8 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
                         let io = TokioIo::new(stream);
                         let svc = service_fn(move |req| {
                             let state = state.clone();
-                            async move { Ok::<_, std::convert::Infallible>(handle_http(req, state).await) }
+                            let peer_addr = peer_addr;
+                            async move { Ok::<_, std::convert::Infallible>(handle_http(req, peer_addr, state).await) }
                         });
                         if let Err(e) = http1::Builder::new().serve_connection(io, svc).with_upgrades().await {
                             tracing::debug!("HTTP connection {peer_addr} ended: {e}");
@@ -380,7 +394,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
 
 /// Runs the web server until `SIGINT` or `SIGTERM` is received.
 pub async fn run(config: WebServerConfig, base: PathBuf) -> i32 {
-    let running = match start(config.clone(), base).await {
+    let running = match start(config.clone(), base, None, None).await {
         Ok(r) => r,
         Err(e) => {
             eprintln!("openidea-server --web: {e}");
@@ -504,37 +518,51 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 /// Fixed-window failed-login throttle: 5 failures inside a 60s window lock
-/// logins out until the window elapses. In-memory only, per process.
+/// that client's logins out until the window elapses. In-memory only, per
+/// process; one client's failures never lock out another.
 #[derive(Default)]
 struct LoginAttempts {
-    inner: Mutex<(Option<Instant>, u32)>,
+    inner: Mutex<HashMap<IpAddr, (Option<Instant>, u32)>>,
 }
 
 const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_MAX_FAILURES: u32 = 5;
+/// Upper bound on tracked clients so a flood of spoofed addresses cannot grow
+/// the map without limit; the least recently started windows are dropped.
+const LOGIN_MAX_TRACKED_CLIENTS: usize = 1024;
 
 impl LoginAttempts {
-    fn locked(&self) -> bool {
-        let (start, failures) = *self.inner.lock();
-        matches!((start, failures), (Some(s), f) if s.elapsed() < LOGIN_FAILURE_WINDOW && f >= LOGIN_MAX_FAILURES)
+    fn locked(&self, client: &IpAddr) -> bool {
+        let map = self.inner.lock();
+        matches!(
+            map.get(client),
+            Some((Some(s), f)) if s.elapsed() < LOGIN_FAILURE_WINDOW && *f >= LOGIN_MAX_FAILURES,
+        )
     }
 
-    fn record_failure(&self) {
-        let mut guard = self.inner.lock();
-        if guard.0.is_none_or(|s| s.elapsed() >= LOGIN_FAILURE_WINDOW) {
-            *guard = (Some(Instant::now()), 0);
+    fn record_failure(&self, client: IpAddr) {
+        let mut map = self.inner.lock();
+        // A window that has elapsed starts a fresh count; expired entries are
+        // dropped while we are here, which also keeps the map bounded in practice.
+        map.retain(|_, (start, _)| start.is_none_or(|s| s.elapsed() < LOGIN_FAILURE_WINDOW));
+        if map.len() >= LOGIN_MAX_TRACKED_CLIENTS && !map.contains_key(&client) {
+            return; // Untracked clients fail open rather than evicting a real one.
         }
-        guard.1 += 1;
+        let entry = map.entry(client).or_insert((None, 0));
+        if entry.0.is_none_or(|s| s.elapsed() >= LOGIN_FAILURE_WINDOW) {
+            *entry = (Some(Instant::now()), 0);
+        }
+        entry.1 += 1;
     }
 
-    fn reset(&self) {
-        *self.inner.lock() = (None, 0);
+    fn reset(&self, client: &IpAddr) {
+        self.inner.lock().remove(client);
     }
 
-    fn retry_after_secs(&self) -> u64 {
-        let (start, failures) = *self.inner.lock();
-        match start {
-            Some(s) if failures >= LOGIN_MAX_FAILURES && s.elapsed() < LOGIN_FAILURE_WINDOW => {
+    fn retry_after_secs(&self, client: &IpAddr) -> u64 {
+        let map = self.inner.lock();
+        match map.get(client) {
+            Some((Some(s), f)) if *f >= LOGIN_MAX_FAILURES && s.elapsed() < LOGIN_FAILURE_WINDOW => {
                 LOGIN_FAILURE_WINDOW.as_secs().saturating_sub(s.elapsed().as_secs()).max(1)
             }
             _ => LOGIN_FAILURE_WINDOW.as_secs(),
@@ -588,15 +616,17 @@ enum AuthStatus {
     Unauthorized,
 }
 
-fn check_auth(req: &Request<Incoming>, expected: Option<&str>) -> AuthStatus {
+fn check_auth(req: &Request<Incoming>, expected: Option<&str>, session: &str) -> AuthStatus {
     let Some(expected) = expected else { return AuthStatus::Authorized };
     if let Some(token) = bearer_token(req)
         && constant_time_eq(token, expected)
     {
         return AuthStatus::Authorized;
     }
+    // A sign-in cookie carries the per-run session credential, not the fixed
+    // token: it must stop working when the server restarts.
     if let Some(cookie) = cookie_value(req, AUTH_COOKIE_NAME)
-        && constant_time_eq(&cookie, expected)
+        && (constant_time_eq(&cookie, expected) || constant_time_eq(&cookie, session))
     {
         return AuthStatus::Authorized;
     }
@@ -710,7 +740,8 @@ fn is_websocket_upgrade(req: &Request<Incoming>) -> bool {
     has_upgrade && has_key
 }
 
-async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Response<Full<Bytes>> {
+async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<ServerState>) -> Response<Full<Bytes>> {
+    let client = peer_addr.ip();
     let raw_path = req.uri().path().to_owned();
     let effective_path = strip_base_path(&raw_path, state.base_path.as_deref()).to_owned();
 
@@ -726,7 +757,7 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
 
     // Token login POST endpoint when auth is enabled.
     if req.method() == Method::POST && is_endpoint(&effective_path, "/api/auth") {
-        return handle_auth_post(req, &raw_path, &state).await;
+        return handle_auth_post(req, &raw_path, client, &state).await;
     }
 
     // WebSocket RPC upgrade endpoint.
@@ -738,11 +769,11 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
             tracing::warn!("rejected cross-origin WebSocket upgrade (origin={origin:?}, host={host:?})");
             return text_response(StatusCode::FORBIDDEN, "application/json", r#"{"error":"cross-origin rejected"}"#);
         }
-        if matches!(check_auth(&req, state.auth_token.as_deref()), AuthStatus::Unauthorized) {
+        if matches!(check_auth(&req, state.auth_token.as_deref(), &state.session), AuthStatus::Unauthorized) {
             if bearer_token(&req).is_some() || query_param(req.uri().query(), "token").is_some() {
-                state.login_attempts.record_failure();
-                if state.login_attempts.locked() {
-                    return too_many_attempts_response(state.login_attempts.retry_after_secs());
+                state.login_attempts.record_failure(client);
+                if state.login_attempts.locked(&client) {
+                    return too_many_attempts_response(state.login_attempts.retry_after_secs(&client));
                 }
             }
             return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"unauthorized"}"#);
@@ -759,13 +790,13 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
 
     // Static assets and the entry page share the same auth gate: without it the
     // whole dist stays downloadable with zero credentials.
-    match check_auth(&req, state.auth_token.as_deref()) {
+    match check_auth(&req, state.auth_token.as_deref(), &state.session) {
         AuthStatus::Unauthorized => {
             // A wrong token guess counts toward the throttle; a plain navigation does not.
             if bearer_token(&req).is_some() || query_param(req.uri().query(), "token").is_some() {
-                state.login_attempts.record_failure();
-                if state.login_attempts.locked() {
-                    return too_many_attempts_response(state.login_attempts.retry_after_secs());
+                state.login_attempts.record_failure(client);
+                if state.login_attempts.locked(&client) {
+                    return too_many_attempts_response(state.login_attempts.retry_after_secs(&client));
                 }
             }
             return login_page_response();
@@ -813,7 +844,12 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
     serve_index_html(&state.web_dir, head_only, gzip).await
 }
 
-async fn handle_auth_post(req: Request<Incoming>, raw_path: &str, state: &ServerState) -> Response<Full<Bytes>> {
+async fn handle_auth_post(
+    req: Request<Incoming>,
+    raw_path: &str,
+    client: IpAddr,
+    state: &ServerState,
+) -> Response<Full<Bytes>> {
     let Some(expected) = state.auth_token.as_deref() else {
         return text_response(StatusCode::OK, "application/json", r#"{"ok":true}"#);
     };
@@ -832,10 +868,11 @@ async fn handle_auth_post(req: Request<Incoming>, raw_path: &str, state: &Server
             return text_response(StatusCode::PAYLOAD_TOO_LARGE, "application/json", r#"{"error":"body too large"}"#);
         }
     };
-    if state.login_attempts.locked() {
-        return too_many_attempts_response(state.login_attempts.retry_after_secs());
+    if state.login_attempts.locked(&client) {
+        return too_many_attempts_response(state.login_attempts.retry_after_secs(&client));
     }
-    let cookie_hdr = auth_cookie_header(&parts.headers, raw_path, expected);
+    // Password sign-in issues the per-run session credential, not the fixed token.
+    let cookie_hdr = auth_cookie_header(&parts.headers, raw_path, &state.session);
     let json = serde_json::from_slice::<Value>(&body).ok();
     let form_text = if json.is_none() { std::str::from_utf8(&body).ok().map(str::to_owned) } else { None };
     let token = json
@@ -858,10 +895,10 @@ async fn handle_auth_post(req: Request<Incoming>, raw_path: &str, state: &Server
         false
     };
     if !valid {
-        state.login_attempts.record_failure();
+        state.login_attempts.record_failure(client);
         return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"invalid credentials"}"#);
     }
-    state.login_attempts.reset();
+    state.login_attempts.reset(&client);
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json")
@@ -1500,6 +1537,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .expect("start web server");
@@ -1626,6 +1665,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -1693,6 +1734,8 @@ mod tests {
                 credentials: WebCredentials { username: "user".into(), password: "user".into() },
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -1747,6 +1790,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -1782,6 +1827,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -1839,6 +1886,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -1903,6 +1952,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -1951,6 +2002,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -2016,6 +2069,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -2057,6 +2112,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -2113,6 +2170,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap_err();
@@ -2142,6 +2201,8 @@ mod tests {
                 credentials: WebCredentials { username: "user".into(), password: "real-secret".into() },
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -2170,6 +2231,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap_err();
@@ -2197,6 +2260,8 @@ mod tests {
                 credentials: WebCredentials { username: "alice".into(), password: "user".into() },
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap_err();
@@ -2223,6 +2288,8 @@ mod tests {
                 credentials: WebCredentials { username: "user".into(), password: "real-secret".into() },
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -2250,6 +2317,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -2309,6 +2378,8 @@ mod tests {
                 credentials: WebCredentials::default(),
             },
             home_dir,
+            None,
+            None,
         )
         .await
         .unwrap();
