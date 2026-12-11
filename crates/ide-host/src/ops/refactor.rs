@@ -20,27 +20,18 @@ fn pairs(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
 }
 
 /// Tells the version control backend of each destination about the moves: a checkout
-/// (Subversion) records them so history follows the files, Git moves their index entries. A Git
-/// repository a file left for another one forgets it as after a Delete (an added file leaves it).
+/// (Subversion) records them so history follows the files, Git moves their index entries.
 pub(crate) fn record_moves(project: &crate::Project, moves: &[(PathBuf, PathBuf)]) {
     for (from, to) in moves {
-        let dest = project.with_backend_of(to, |r| {
-            if let Err(e) = r.file_moved(from, to) {
-                tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
-            }
-            Ok(r.root().to_path_buf())
-        });
-        let left = project.with_backend_of(from, |r| {
-            if r.as_git().is_some() && dest.as_deref().ok() != Some(r.root()) {
-                r.files_deleted(std::slice::from_ref(from))
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(e) = left {
-            tracing::debug!("vcs files_deleted {} after a move: {e}", from.display());
+        if let Err(e) = project.with_backend_of(to, |r| r.file_moved(from, to)) {
+            tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
         }
     }
+}
+
+/// `moves` with the files that go along with them (a Unity asset's `.meta`), read before the move.
+pub(crate) fn with_companions(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
+    pairs(&ide_workspace::file_ops::expand_moves(moves).unwrap_or_else(|_| moves.to_vec()))
 }
 
 /// `workspace/willRenameFiles` on every interested server (before the move), plus the
@@ -236,13 +227,13 @@ pub async fn refactor_move_files(
     let project = host.project(window)?;
     let p = project.clone();
     let moved = moves.clone();
+    let done = with_companions(&moves);
     let id = blocking(move || {
         let apply = |e: &WorkspaceEdit| p.documents.apply_file_move_edits(e);
         p.moves.perform(&p.documents, Some(&p.history), &moved, &edit, &label, &apply)
     })
     .await?;
     let p = project.clone();
-    let done = pairs(&moves);
     blocking(move || {
         record_moves(&p, &done);
         Ok(())

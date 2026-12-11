@@ -4146,13 +4146,50 @@ fn moving_a_folder_in_the_ide_moves_the_index_entries_below_it() {
         "src2/kept.txt",
         "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nkept\n",
     );
+    fx.write(
+        "src/deleted.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\ndeleted\n",
+    );
     fx.commit_all("base");
+    // Deleted before the move, without staging it: it stays a deletion at its old path.
+    std::fs::remove_file(fx.path("src/deleted.txt")).unwrap();
     fx.write("src/new.txt", "new\n");
     fx.write("src/untracked.txt", "untracked\n");
     fx.git(&["add", "src/new.txt"]);
     move_in_ide(&fx, "src", "lib/src");
     // `src2` shares a prefix with `src` but is another folder.
-    assert_eq!(status_all(&fx), "R  src/a.txt -> lib/src/a.txt\nA  lib/src/new.txt\n?? lib/src/untracked.txt");
+    assert_eq!(
+        status_all(&fx),
+        "R  src/a.txt -> lib/src/a.txt\nA  lib/src/new.txt\n D src/deleted.txt\n?? lib/src/untracked.txt"
+    );
+}
+
+/// The index already has the destination (staged, then deleted from disk) or a submodule is
+/// moved: the index stays as it was rather than losing an entry or a `.gitmodules` mapping.
+#[test]
+fn moving_onto_an_indexed_path_or_a_submodule_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write(
+        "a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "b.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nb\n",
+    );
+    let head = fx.commit_all("base");
+    fx.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{head},sub")]);
+    std::fs::create_dir(fx.path("sub")).unwrap();
+    fx.write(
+        "b.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nstaged\n",
+    );
+    fx.git(&["add", "b.txt"]);
+    std::fs::remove_file(fx.path("b.txt")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "a.txt", "b.txt");
+    move_in_ide(&fx, "sub", "sub2");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
 }
 
 /// A case-only rename on a worktree that ignores case: the index takes the new spelling.

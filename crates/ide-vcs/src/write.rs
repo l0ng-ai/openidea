@@ -558,10 +558,11 @@ pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()>
 
 /// A file or folder the IDE moved keeps its index entries under the new name, as `git mv` would
 /// have: an added file stays added (also intent-to-add), a committed one shows as renamed, and
-/// staged content stays staged. Paths Git does not track have no entries; conflicted ones are left
-/// as they are, as `git mv` refuses them.
+/// staged content stays staged. Left as they were: paths Git does not track, a move onto a path the
+/// index already has, conflicted entries (`git mv` refuses those), entries whose file was already
+/// gone from disk, and submodules (their `.gitmodules` mapping would need moving too).
 pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<()> {
-    use gix::index::entry::{Flags, Stage};
+    use gix::index::entry::{Flags, Mode, Stage};
     let from = r.rel_path(from)?;
     // As given: the index's spelling would be the old name in a case-only rename.
     let to = r.given_rel_path(to)?;
@@ -570,24 +571,35 @@ pub(crate) fn move_index_entries(r: &Repo, from: &Path, to: &Path) -> IdeResult<
     }
     let repo = r.gix()?;
     let index = repo.index_or_empty().map_err(gx)?;
+    fn under<'a>(path: &'a [u8], dir: &str) -> Option<&'a [u8]> {
+        path.strip_prefix(dir.as_bytes()).filter(|rest| rest.is_empty() || rest.starts_with(b"/"))
+    }
+    // The destination, a folder below it or one above it (a tracked symlink) is in the index.
+    if index.entries().iter().any(|e| {
+        let path: &[u8] = e.path(&index);
+        under(path, &to).is_some() || under(to.as_bytes(), &String::from_utf8_lossy(path)).is_some()
+    }) {
+        return Ok(());
+    }
     let mut info = Vec::new();
     let mut intent = Vec::new();
     for entry in index.entries() {
-        let path = entry.path(&index);
-        let Some(rest) = path.strip_prefix(from.as_bytes()).filter(|rest| rest.is_empty() || rest.starts_with(b"/"))
-        else {
-            continue;
-        };
+        let path: &[u8] = entry.path(&index);
+        let Some(rest) = under(path, &from) else { continue };
         if entry.stage() != Stage::Unconflicted {
             return Ok(());
         }
-        let id = entry.id.to_hex().to_string();
         let new = [to.as_bytes(), rest].concat();
+        let new_rel = String::from_utf8_lossy(&new).into_owned();
+        if entry.mode == Mode::COMMIT || std::fs::symlink_metadata(r.abs_path(&new_rel)).is_err() {
+            continue;
+        }
+        let id = entry.id.to_hex().to_string();
         info.extend_from_slice(format!("0 {id}\t").as_bytes());
         info.extend_from_slice(path);
         info.push(0);
         if entry.flags.contains(Flags::INTENT_TO_ADD) {
-            intent.push(String::from_utf8_lossy(&new).into_owned());
+            intent.push(new_rel);
         } else {
             info.extend_from_slice(format!("{:o} {id}\t", entry.mode.bits()).as_bytes());
             info.extend_from_slice(&new);

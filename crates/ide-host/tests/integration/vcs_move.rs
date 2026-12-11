@@ -1,5 +1,4 @@
-//! #9582: Rename/Move in the project tree carries Git's index entries along, as `git mv` does; a
-//! file moved into another repository leaves the first one as after a Delete.
+//! #9582: Rename/Move in the project tree carries Git's index entries along, as `git mv` does.
 
 use crate::common;
 
@@ -65,6 +64,37 @@ async fn renaming_in_the_project_tree_moves_the_index_entry_within_and_across_re
     rename("committed.txt", "renamed.txt").await.unwrap();
     rename("added.txt", "added2.txt").await.unwrap();
     rename("leaving.txt", "nested/leaving.txt").await.unwrap();
-    assert_eq!(git(&root, &["status", "--porcelain", "-uall"]), "A  added2.txt\nR  committed.txt -> renamed.txt");
+    // Another repository has no index entry to take: the file arrives unversioned, as before.
+    assert_eq!(
+        git(&root, &["status", "--porcelain", "-uall"]),
+        "A  added2.txt\nAD leaving.txt\nR  committed.txt -> renamed.txt"
+    );
     assert_eq!(git(&nested, &["status", "--porcelain", "-uall"]), "?? leaving.txt");
+}
+
+/// A Unity asset's `.meta` moves with it, on disk and in the index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renaming_a_unity_asset_moves_its_meta_in_the_index_too() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    init(&root);
+    std::fs::create_dir_all(root.join("Assets")).unwrap();
+    std::fs::create_dir_all(root.join("ProjectSettings")).unwrap();
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.62f1\n").unwrap();
+    std::fs::write(root.join("Assets/Player.cs"), "class Player {}\n").unwrap();
+    std::fs::write(
+        root.join("Assets/Player.cs.meta"),
+        "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\n",
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "base"]);
+    let (host, _project) = open(&base, &root, 1).await;
+    let (from, to) = (root.join("Assets/Player.cs"), root.join("Assets/Hero.cs"));
+    ide_host::ops::fs::fs_rename(&host, "main", from, to).await.unwrap();
+    assert_eq!(
+        git(&root, &["status", "--porcelain", "-uall"]),
+        "R  Assets/Player.cs -> Assets/Hero.cs\nR  Assets/Player.cs.meta -> Assets/Hero.cs.meta"
+    );
 }
