@@ -21,7 +21,14 @@ import { canSend, messageTokens, parseMention, resolveTyped, toPrompt, type File
 import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
-import { canForkAt, isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
+import {
+  canForkAt,
+  fileCheckpointExpired,
+  isBusy,
+  recoveryDividerLabel,
+  type ReplyTimes,
+  type ReplyTurn,
+} from "../model";
 import { useReadAloudWhenFinished } from "../readAloud";
 import { useRevealedText } from "../reveal";
 import {
@@ -397,8 +404,10 @@ export function UserMessage({
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";
   const { rollback = false } = task.capabilities ?? {};
+  const expired = turn !== null && fileCheckpointExpired(task, turn);
   // Editing and running again from a message need an agent that can drop turns.
-  const inPlace = !archived && rollback && turn !== null;
+  const canRewind = !archived && rollback && turn !== null;
+  const inPlace = canRewind && !expired;
   const canFork = turn !== null && canForkAt(task, turn, turnCount);
   const text = userMessageText(entry.text);
   const images = entry.images ?? NO_IMAGES;
@@ -424,12 +433,13 @@ export function UserMessage({
           <MessageActions>
             <IconButton size="small" icon="copy" title="Copy" onClick={() => void copyText(text)} />
             {inPlace && entry.text && <IconButton size="small" icon="edit" title="Edit" onClick={startEditing} />}
-            {inPlace && (
+            {canRewind && (
               <IconButton
                 size="small"
                 icon="diff-revert"
                 iconSize={14}
-                title="Roll Back to Here"
+                title={expired ? "File rollback is unavailable because this checkpoint expired." : "Roll Back to Here"}
+                disabled={expired}
                 action="agents.rollBackToMessage"
                 actionArg={{ task: task.id, turn }}
               />

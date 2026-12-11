@@ -12,6 +12,7 @@ fn compare_batches(left: &FsBatch, right: &FsBatch) {
             &left.vcs,
             &left.excluded_dirs,
             &left.ignored,
+            &left.ignored_changes,
             &left.ignore_rules
         ),
         (
@@ -21,6 +22,7 @@ fn compare_batches(left: &FsBatch, right: &FsBatch) {
             &right.vcs,
             &right.excluded_dirs,
             &right.ignored,
+            &right.ignored_changes,
             &right.ignore_rules
         )
     );
@@ -183,4 +185,30 @@ fn pipeline_comparison_preserves_batches_and_rule_changes() {
         assert_eq!(new.ignored, vec![root.join("file.ignored")]);
         assert_eq!(new.ignore_rules, vec![root]);
     }
+}
+
+/// Language servers get the ignored files with their transition, so a generated type file
+/// that appears can be added to their project and an edited one only re-read.
+#[test]
+fn ignored_files_carry_their_change_for_language_servers() {
+    let tmp = fixture(1);
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let filter = EventFilter::new(root.clone(), &[]);
+    let path = root.join("new.ignored");
+    std::fs::write(&path, "x").unwrap();
+    let batch = filter.batch(&[event(EventKind::Create(CreateKind::File), &root, "new.ignored")]);
+    assert_eq!(batch.ignored, vec![path.clone()]);
+    assert_eq!(batch.ignored_changes.created, vec![path.clone()]);
+
+    let batch = filter.batch(&[event(EventKind::Modify(ModifyKind::Any), &root, "new.ignored")]);
+    assert!(batch.ignored_changes.created.is_empty());
+    assert_eq!(batch.ignored_changes.modified, vec![path.clone()]);
+
+    std::fs::remove_file(&path).unwrap();
+    let batch = filter.batch(&[event(EventKind::Remove(RemoveKind::File), &root, "new.ignored")]);
+    assert_eq!(batch.ignored_changes.removed, vec![path.clone()]);
+
+    std::fs::create_dir(path).unwrap();
+    let batch = filter.batch(&[event(EventKind::Create(CreateKind::Folder), &root, "new.ignored")]);
+    assert!(batch.ignored_changes.is_empty());
 }
