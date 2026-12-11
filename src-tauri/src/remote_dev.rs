@@ -336,6 +336,11 @@ impl Connections {
         true
     }
 
+    /// True while no newer connect attempt or disconnect has superseded `attempt` for `window`.
+    pub fn is_latest(&self, window: &str, attempt: u64) -> bool {
+        self.attempts.lock().get(window).copied() == Some(attempt)
+    }
+
     /// Invalidates an in-flight connect attempt without dropping an already-active connection.
     pub fn cancel(&self, window: &str) {
         self.begin(window);
@@ -1064,9 +1069,11 @@ pub async fn remote_connect(
         }
         let Some(connection) = weak.upgrade() else { return };
         connection.forwards.lock().clear();
-        // Still the window's connection: not a disconnect or a replacement, so the window learns
-        // its project is unreachable instead of failing every command with "connection closed".
-        if current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
+        // Still the window's connection: not a disconnect or an in-flight transport switch, so
+        // the window learns its project is unreachable instead of failing every command.
+        if current.is_some_and(|c| Arc::ptr_eq(&c, &connection))
+            && app.state::<AppState>().remote_dev.is_latest(&auth_window, attempt)
+        {
             auth_plugins.forget_remote_loopbacks(&auth_window);
             if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
                 let taken_over = taken_over.load(Ordering::Acquire);

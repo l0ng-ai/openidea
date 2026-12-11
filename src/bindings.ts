@@ -1185,15 +1185,19 @@ export const commands = {
 	/**  Forgets a paired remote P2P host and drops its pooled QUIC connection. */
 	irohForgetHost: (hostId: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("iroh_forget_host", { hostId })),
 	/**  Lists all remote `openidea-server` hosts paired with this desktop over iroh P2P. */
-	irohHosts: () => __TAURI_INVOKE<IrohHostInfo[]>("iroh_hosts"),
+	irohHosts: () => __TAURI_INVOKE<IrohHostInfo_Serialize[]>("iroh_hosts"),
+	/**  Associates (or clears) a local SSH configuration ID on a paired P2P host for 1-click SSH ↔ P2P switching. */
+	irohLinkSsh: (hostId: string, sshConfig: string | null) => typedError<IrohHostInfo_Serialize, IdeError>(__TAURI_INVOKE("iroh_link_ssh", { hostId, sshConfig })),
 	/**  Returns live transport details (direct P2P vs relay + RTT) if this window is on an `iroh://` remote. */
 	irohLinkStatus: () => __TAURI_INVOKE<{
 	hostId: string,
 	direct: boolean,
 	rttMs: number | null,
 } | null>("iroh_link_status"),
+	/**  Pairs the remote host of the currently active SSH window for iroh P2P in one click (no manual ticket copy). */
+	irohPairCurrentSsh: () => typedError<IrohHostInfo_Serialize, IdeError>(__TAURI_INVOKE("iroh_pair_current_ssh")),
 	/**  Pairs this desktop with a remote `openidea-server` host using a one-time `openidea-pair:…` ticket. */
-	irohPairHost: (ticket: string) => typedError<IrohHostInfo, IdeError>(__TAURI_INVOKE("iroh_pair_host", { ticket })),
+	irohPairHost: (ticket: string) => typedError<IrohHostInfo_Serialize, IdeError>(__TAURI_INVOKE("iroh_pair_host", { ticket })),
 	/**  Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap). */
 	javaBuildWorkspace: (module: string, request: number | null) => typedError<JavaBuildStatus, IdeError>(__TAURI_INVOKE("java_build_workspace", { module, request })),
 	/**
@@ -2247,6 +2251,12 @@ export const commands = {
 	remoteOpen: (connection: FsConnection, path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("remote_open", { connection, path })),
 	remoteRename: (connection: FsConnection, from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_rename", { connection, from, to })),
 	remoteResolveRoot: (connection: FsConnection, path: string) => typedError<string, IdeError>(__TAURI_INVOKE("remote_resolve_root", { connection, path })),
+	/**  Installs and starts the per-user `openidea-server --serve` boot service on the connected SSH or P2P host. */
+	remoteServiceInstall: () => typedError<ServerServiceStatus, IdeError>(__TAURI_INVOKE("remote_service_install")),
+	/**  Checks whether the remote host has the idle-lightweight `openidea-server --serve` boot service installed. */
+	remoteServiceStatus: () => typedError<ServerServiceStatus, IdeError>(__TAURI_INVOKE("remote_service_status")),
+	/**  Uninstalls the per-user `openidea-server --serve` boot service from the connected SSH or P2P host. */
+	remoteServiceUninstall: () => typedError<ServerServiceStatus, IdeError>(__TAURI_INVOKE("remote_service_uninstall")),
 	/**
 	 *  Stops this window's remote project on its `openidea-server`, terminating its terminals, runs,
 	 *  language servers and agent sessions, then disconnects. The server exits when it has nothing
@@ -12826,10 +12836,22 @@ export type IpcBytes = string;
 export type IpcPath = string;
 
 /**  Summary of a paired P2P remote host exposed to the frontend. */
-export type IrohHostInfo = {
+export type IrohHostInfo = IrohHostInfo_Serialize | IrohHostInfo_Deserialize;
+
+/**  Summary of a paired P2P remote host exposed to the frontend. */
+export type IrohHostInfo_Deserialize = {
 	id: string,
 	name: string,
 	pairedAt: number,
+	sshConfig?: string | null,
+};
+
+/**  Summary of a paired P2P remote host exposed to the frontend. */
+export type IrohHostInfo_Serialize = {
+	id: string,
+	name: string,
+	pairedAt: number,
+	sshConfig?: string | null,
 };
 
 /**  Live transport diagnostics for an active `iroh://` remote window. */
@@ -18141,6 +18163,8 @@ export type ServerInfo = {
 	label?: string | null,
 };
 
+export type ServerPlatform = "macos" | "linux" | "windows" | "other";
+
 /**
  *  A refactoring checked by the server (Change Signature, Move, Extract Interface): problems to show, the edit when
  *  none is fatal, and the token that confirms going on despite warnings.
@@ -18149,6 +18173,16 @@ export type ServerRefactored = {
 	problems: RefactoringProblem[],
 	edit: WorkspaceEdit | null,
 	confirmation: string | null,
+};
+
+export type ServerServiceStatus = {
+	platform: ServerPlatform,
+	supported: boolean,
+	installed: boolean,
+	running: boolean,
+	unitPath: string | null,
+	linuxLingerEnabled: boolean | null,
+	hint: string | null,
 };
 
 export type ServerStatus = "starting" | "ready" | "busy" | "crashed" | "stopped" | "missing" | 

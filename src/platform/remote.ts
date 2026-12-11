@@ -412,6 +412,22 @@ export async function reconnectRemote(): Promise<void> {
   }
 }
 
+/**
+ * Switches this remote window live between transports (SSH ↔ P2P iroh) on the same remote host
+ * and project root, preserving the running host daemon, terminals, LSPs, and agent sessions.
+ */
+export async function switchRemoteTransport(nextTarget: RemoteTarget): Promise<void> {
+  const session = useRemote.getState().session;
+  if (!session) return;
+  useRemote.setState({ reconnecting: true });
+  try {
+    const r = await connectOrReplace(nextTarget, session.root, new Channel<RemoteProgress>());
+    await attachRemote(r, session.root);
+  } finally {
+    useRemote.setState({ reconnecting: false });
+  }
+}
+
 export async function disconnectRemote() {
   if (!isRemoteWindow()) return;
   await commands.closeProject();

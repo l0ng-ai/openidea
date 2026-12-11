@@ -442,7 +442,7 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());
             let mut dispatcher = build_dispatcher(&plugins, plugin_languages);
-            add_daemon_commands(&mut dispatcher, &phones, &recent);
+            add_daemon_commands(&mut dispatcher, &phones, &recent, &base);
             let shutdown = ide_core::CancellationToken::new();
             if serve_mode {
                 let stop = shutdown.clone();
@@ -489,6 +489,7 @@ fn add_daemon_commands(
     dispatcher: &mut Dispatcher,
     phones: &Arc<ide_host::phones::HostPhones>,
     recent: &Arc<ide_workspace::RecentProjects>,
+    base: &std::path::Path,
 ) {
     use ide_core::IdeError;
     let denied = || IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "a phone cannot do this");
@@ -552,6 +553,36 @@ fn add_daemon_commands(
         let path: String = c.arg("path").unwrap_or_else(|_| "~".into());
         let home = dirs::home_dir().unwrap_or_default();
         tokio::task::spawn_blocking(move || ide_host::phones::list_host_dir(&path, &home))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+    });
+    dispatcher.add("server_service_status", TrustClass::Always, move |_| async move {
+        let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
+        let home = dirs::home_dir().unwrap_or_default();
+        tokio::task::spawn_blocking(move || ide_host::server_boot::status(&exe, &home))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+    });
+    let service_base = base.to_path_buf();
+    dispatcher.add("server_service_install", TrustClass::Always, move |c| {
+        let base = service_base.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
+            let home = dirs::home_dir().unwrap_or_default();
+            tokio::task::spawn_blocking(move || ide_host::server_boot::install(&exe, &base, &home))
+                .await
+                .map_err(|e| IdeError::internal(e.to_string()))?
+        }
+    });
+    dispatcher.add("server_service_uninstall", TrustClass::Always, move |c| async move {
+        if ide_pair::scope_of(&c.window).is_some() {
+            return Err(denied());
+        }
+        let home = dirs::home_dir().unwrap_or_default();
+        tokio::task::spawn_blocking(move || ide_host::server_boot::uninstall(&home))
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?
     });

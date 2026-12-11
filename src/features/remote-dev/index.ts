@@ -3,7 +3,7 @@
  * dev container. The backend (`openidea-server`) runs there and this window routes its commands
  * to it (platform/remote.ts).
  */
-import { registerActions } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
 import { disconnectRemote, provideBackendBusyPrompt, stopRemoteBackend, useRemote } from "@/platform/remote";
 import { lazyComponent } from "@/ui";
 import { maybeEditorService, registerOverlay, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
@@ -127,6 +127,15 @@ export function activate(): () => void {
           await refreshRemoteResources(true);
           useRemoteResources.setState({ popupOpen: true });
         },
+      },
+      {
+        id: "remote.settings",
+        title: "Remote Development Settings…",
+        description: "Configure boot service, idle timeout, P2P pairing, and SSH/P2P transport switching.",
+        category: "File",
+        keywords: ["remote", "settings", "p2p", "iroh", "boot", "service", "switch", "ssh"],
+        when: "projectRemote",
+        run: () => void executeAction("file.settings", "tools.remoteDevelopment"),
       },
       {
         id: "remote.connect",

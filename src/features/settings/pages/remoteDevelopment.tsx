@@ -1,8 +1,11 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { requestTransportSwitch } from "@/features/remote-dev/connectWindow";
 import { tx, useTx } from "@/platform/i18n";
-import { useRemote } from "@/platform/remote";
+import { call, commands, type IrohHostInfo, type ServerServiceStatus } from "@/platform/ipc";
+import { localGlobalSettings, useRemote } from "@/platform/remote";
 import { DEFAULT_REMOTE_IDLE_MINUTES, MAX_REMOTE_IDLE_MINUTES, formatIdleDuration } from "@/platform/remoteIdle";
-import { Input, Select } from "@/ui";
+import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
+import { Button, Input, Select } from "@/ui";
 import { Row } from "../components/Form";
 import { useSetting } from "../components/context";
 import type { PageSpec } from "./spec";
@@ -133,12 +136,287 @@ function IdleTimeout() {
   );
 }
 
+function BootService() {
+  const tr = useTx();
+  const session = useRemote((s) => s.session);
+  const disconnected = useRemote((s) => s.lost !== null);
+  const eligible =
+    Boolean(session && !disconnected) && (session?.target.kind === "ssh" || session?.target.kind === "iroh");
+  const host = session?.host;
+  const [status, setStatus] = useState<ServerServiceStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!eligible) return;
+    let live = true;
+    void call(commands.remoteServiceStatus())
+      .then((res) => {
+        if (live) {
+          setStatus(res);
+          setError(null);
+        }
+      })
+      .catch((e: unknown) => {
+        if (live) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [eligible, host]);
+
+  const activeStatus = eligible ? status : null;
+  const activeError = eligible ? error : null;
+
+  const toggle = async () => {
+    if (!eligible || !activeStatus) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = activeStatus.installed
+        ? await call(commands.remoteServiceUninstall())
+        : await call(commands.remoteServiceInstall());
+      setStatus(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const statusText = !eligible
+    ? tr("Unavailable")
+    : !activeStatus
+      ? tr("Checking…")
+      : !activeStatus.supported
+        ? tr("Manual startup required")
+        : activeStatus.installed && activeStatus.running
+          ? tr("Installed (running)")
+          : activeStatus.installed
+            ? tr("Installed (stopped)")
+            : tr("Not installed");
+
+  const hint = !session
+    ? tr("Open Settings in an SSH or P2P remote window to opt into idle standby on host boot.")
+    : disconnected
+      ? tr("Reconnect to the remote host to configure its boot service.")
+      : !eligible
+        ? tr("The boot service applies only to SSH and P2P remote hosts.")
+        : activeError
+          ? activeError
+          : activeStatus?.hint
+            ? activeStatus.hint
+            : activeStatus?.unitPath
+              ? tr`Runs openidea-server --serve in idle standby with zero projects loaded (${activeStatus.unitPath}).`
+              : tr`Opt-in: registers a per-user login/boot service on ${host} so P2P connections survive reboots with zero projects loaded until you connect.`;
+
+  return (
+    <Row label="Start backend on host boot" hint={hint} disabled={!eligible}>
+      <span>{statusText}</span>
+      {eligible && activeStatus?.supported && (
+        <Button disabled={busy} onClick={() => void toggle()}>
+          {activeStatus.installed ? tr("Uninstall Boot Service") : tr("Install Boot Service")}
+        </Button>
+      )}
+    </Row>
+  );
+}
+
+function TransportSwitch() {
+  const tr = useTx();
+  const session = useRemote((s) => s.session);
+  const disconnected = useRemote((s) => s.lost !== null);
+  const reconnecting = useRemote((s) => s.reconnecting);
+  const isSsh = Boolean(session && !disconnected && session.target.kind === "ssh");
+  const isIroh = Boolean(session && !disconnected && session.target.kind === "iroh");
+  const eligible = isSsh || isIroh;
+  const sshConfigId = session?.target.kind === "ssh" ? session.target.config : null;
+  const irohHostId = session?.target.kind === "iroh" ? session.target.host : null;
+
+  const [hosts, setHosts] = useState<IrohHostInfo[]>([]);
+  const [sshConfigs, setSshConfigs] = useState<SshConfigValid[]>([]);
+  const [pickedSsh, setPickedSsh] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!eligible) return;
+    let live = true;
+    void commands
+      .irohHosts()
+      .then((found) => {
+        if (live) setHosts(found);
+      })
+      .catch(() => {});
+    void localGlobalSettings()
+      .then((s) => {
+        if (live) setSshConfigs(validateRemote(s).ssh.configs);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [eligible, sshConfigId, irohHostId]);
+
+  const linkedIroh = isSsh && sshConfigId ? (hosts.find((h) => h.sshConfig === sshConfigId) ?? null) : null;
+  const currentIroh = isIroh && irohHostId ? (hosts.find((h) => h.id === irohHostId) ?? null) : null;
+  const defaultSsh =
+    (currentIroh?.sshConfig && sshConfigs.some((c) => c.id === currentIroh.sshConfig) ? currentIroh.sshConfig : null) ??
+    sshConfigs[0]?.id ??
+    "";
+  const selectedSsh = sshConfigs.some((c) => c.id === pickedSsh) ? pickedSsh : defaultSsh;
+
+  const pairCurrentSsh = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await call(commands.irohPairCurrentSsh());
+      setHosts(await commands.irohHosts());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const switchToP2p = async () => {
+    if (!linkedIroh) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await requestTransportSwitch({ kind: "iroh", host: linkedIroh.id });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const switchToSsh = async () => {
+    if (!selectedSsh) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (irohHostId) {
+        await call(commands.irohLinkSsh(irohHostId, selectedSsh)).catch(() => {});
+      }
+      await requestTransportSwitch({ kind: "ssh", config: selectedSsh });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const forgetP2p = async () => {
+    if (!linkedIroh) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await call(commands.irohForgetHost(linkedIroh.id));
+      setHosts(await commands.irohHosts());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!eligible) {
+    const hint = !session
+      ? tr("Open Settings in an SSH or P2P remote window to pair for P2P or switch transports live.")
+      : disconnected
+        ? tr("Reconnect to the remote host to pair or switch transports.")
+        : tr("SSH and P2P transport switching applies only to SSH and P2P remote hosts.");
+    return (
+      <Row label="P2P (iroh) and transport" hint={hint} disabled>
+        <span>{tr("Unavailable")}</span>
+      </Row>
+    );
+  }
+
+  const disabled = busy || reconnecting;
+  if (isSsh) {
+    const hint = error
+      ? error
+      : linkedIroh
+        ? tr`Paired as ${linkedIroh.name}. Switching to P2P reuses the same running host daemon and keeps terminals, LSPs, and agent sessions alive.`
+        : tr("Pairs this SSH host for encrypted P2P (iroh) access in one click without copying a pairing code.");
+    return (
+      <Row label="P2P (iroh) and transport" hint={hint}>
+        {linkedIroh ? (
+          <>
+            <span>{tr`Paired (${linkedIroh.name})`}</span>
+            <Button disabled={disabled} onClick={() => void switchToP2p()}>
+              {tr("Switch to P2P")}
+            </Button>
+            <Button disabled={disabled} onClick={() => void forgetP2p()}>
+              {tr("Forget")}
+            </Button>
+          </>
+        ) : (
+          <Button disabled={disabled} onClick={() => void pairCurrentSsh()}>
+            {busy ? tr("Pairing…") : tr("Pair This Host for P2P")}
+          </Button>
+        )}
+      </Row>
+    );
+  }
+
+  const sshOptions = sshConfigs.map((c) => ({
+    value: c.id,
+    verbatim: true,
+    verbatimDetail: true,
+    label: c.name.trim() || sshLabel(c),
+    detail: sshLabel(c),
+  }));
+  const hint = error
+    ? error
+    : sshConfigs.length === 0
+      ? tr("Add an SSH configuration in Tools › SSH Configurations to switch this P2P window back to SSH.")
+      : tr(
+          "Switch this window back to SSH on the same running host daemon (for example on LAN or when SFTP file transfers are needed).",
+        );
+
+  return (
+    <Row label="P2P (iroh) and transport" hint={hint}>
+      {sshConfigs.length > 0 ? (
+        <>
+          <Select
+            aria-label={tr("SSH configuration for transport switch")}
+            value={selectedSsh || null}
+            options={sshOptions}
+            disabled={disabled}
+            onChange={setPickedSsh}
+          />
+          <Button disabled={disabled || !selectedSsh} onClick={() => void switchToSsh()}>
+            {tr("Switch to SSH")}
+          </Button>
+        </>
+      ) : (
+        <span>{tr("Connected via P2P (iroh)")}</span>
+      )}
+    </Row>
+  );
+}
+
 export const REMOTE_DEVELOPMENT_PAGE: PageSpec = {
   id: "tools.remoteDevelopment",
   title: "Remote Development",
   group: TOOLS_GROUP,
   order: 604,
-  keywords: ["SSH", "WSL", "dev container", "disconnect", "shutdown", "idle timeout"],
+  keywords: [
+    "SSH",
+    "WSL",
+    "dev container",
+    "P2P",
+    "iroh",
+    "boot service",
+    "switch transport",
+    "disconnect",
+    "shutdown",
+    "idle timeout",
+  ],
   sections: [
     {
       title: "Remote backend",
@@ -158,6 +436,18 @@ export const REMOTE_DEVELOPMENT_PAGE: PageSpec = {
             { value: "keep", label: "Keep backend running" },
             { value: "stop", label: "Stop backend" },
           ],
+        },
+        {
+          kind: "custom",
+          label: "Start backend on host boot",
+          keywords: ["Boot service", "P2P", "iroh", "systemd", "launchd", "standby"],
+          component: BootService,
+        },
+        {
+          kind: "custom",
+          label: "P2P (iroh) and transport",
+          keywords: ["P2P", "iroh", "Switch to P2P", "Switch to SSH", "Pair This Host for P2P"],
+          component: TransportSwitch,
         },
       ],
     },

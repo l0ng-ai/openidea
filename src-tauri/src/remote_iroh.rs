@@ -33,6 +33,9 @@ pub struct StoredIrohHost {
     pub name: String,
     pub addr: EndpointAddr,
     pub paired_at: u64,
+    /// Optional SSH configuration ID linked to this host for 1-click SSH ↔ P2P transport switching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_config: Option<String>,
 }
 
 /// Summary of a paired P2P remote host exposed to the frontend.
@@ -42,11 +45,13 @@ pub struct IrohHostInfo {
     pub id: String,
     pub name: String,
     pub paired_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_config: Option<String>,
 }
 
 impl From<&StoredIrohHost> for IrohHostInfo {
     fn from(h: &StoredIrohHost) -> Self {
-        Self { id: h.id.clone(), name: h.name.clone(), paired_at: h.paired_at }
+        Self { id: h.id.clone(), name: h.name.clone(), paired_at: h.paired_at, ssh_config: h.ssh_config.clone() }
     }
 }
 
@@ -154,6 +159,12 @@ impl RemoteIroh {
 
     /// Pairs this desktop with a remote `openidea-server` using its `openidea-pair:…` ticket.
     pub async fn pair_ticket(&self, raw_ticket: &str) -> IdeResult<IrohHostInfo> {
+        self.pair_ticket_with_ssh(raw_ticket, None).await
+    }
+
+    /// Pairs this desktop with a remote `openidea-server` and optionally links an SSH configuration ID
+    /// for 1-click SSH ↔ P2P switching.
+    pub async fn pair_ticket_with_ssh(&self, raw_ticket: &str, ssh_config: Option<String>) -> IdeResult<IrohHostInfo> {
         let ticket =
             Ticket::decode(raw_ticket.trim()).map_err(|e| IdeError::invalid(format!("invalid pairing code: {e}")))?;
         let endpoint = self.endpoint().await?;
@@ -168,12 +179,30 @@ impl RemoteIroh {
 
         let id = ticket.addr.id.to_string();
         let host_name = if welcome.desktop.trim().is_empty() { ticket.desktop } else { welcome.desktop };
-        let stored = StoredIrohHost { id: id.clone(), name: host_name, addr: ticket.addr, paired_at: now_secs() };
+        let linked_ssh = ssh_config.or_else(|| self.store.get(&id).and_then(|existing| existing.ssh_config));
+        let stored = StoredIrohHost {
+            id: id.clone(),
+            name: host_name,
+            addr: ticket.addr,
+            paired_at: now_secs(),
+            ssh_config: linked_ssh,
+        };
         self.store.upsert(stored.clone())?;
         let mut pool = self.pool.lock().await;
         if let Some(old) = pool.insert(id, conn) {
             old.close(0u32.into(), b"repaired");
         }
+        Ok(IrohHostInfo::from(&stored))
+    }
+
+    /// Associates (or clears) a local SSH configuration ID on a paired P2P host for 1-click switching.
+    pub fn link_ssh(&self, host_id: &str, ssh_config: Option<String>) -> IdeResult<IrohHostInfo> {
+        let mut stored = self
+            .store
+            .get(host_id)
+            .ok_or_else(|| IdeError::not_found(format!("P2P host '{host_id}' is not paired")))?;
+        stored.ssh_config = ssh_config.filter(|s| !s.trim().is_empty());
+        self.store.upsert(stored.clone())?;
         Ok(IrohHostInfo::from(&stored))
     }
 
@@ -389,7 +418,104 @@ pub fn iroh_link_status(window: Window, state: State<'_, AppState>) -> Option<Ir
     })
 }
 
-ide_command::desktop_domain!(iroh_bootstrap_list, iroh_forget_host, iroh_hosts, iroh_link_status, iroh_pair_host);
+/// Pairs the remote host of the currently active SSH window for iroh P2P in one click (no manual ticket copy).
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn iroh_pair_current_ssh(window: Window, state: State<'_, AppState>) -> IdeResult<IrohHostInfo> {
+    let conn = state
+        .remote_dev
+        .get(AppState::owner_window(window.label()))
+        .ok_or_else(|| IdeError::unavailable("This window is not connected to a remote host"))?;
+    let crate::remote_dev::RemoteTarget::Ssh { config } = &conn.target else {
+        return Err(IdeError::invalid("One-click P2P pairing requires an active SSH remote window."));
+    };
+    let reply = conn
+        .invoke(crate::remote_dev::SERVER_WINDOW, "pair_start".into(), serde_json::json!({ "timeoutSecs": 60 }))
+        .await?;
+    let ticket = reply
+        .get("ticket")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| IdeError::internal("remote host returned an invalid pairing ticket"))?;
+    state.iroh.pair_ticket_with_ssh(ticket, Some(config.clone())).await
+}
+
+/// Associates (or clears) a local SSH configuration ID on a paired P2P host for 1-click SSH ↔ P2P switching.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn iroh_link_ssh(
+    state: State<'_, AppState>,
+    host_id: String,
+    ssh_config: Option<String>,
+) -> IdeResult<IrohHostInfo> {
+    state.iroh.link_ssh(&host_id, ssh_config)
+}
+
+async fn invoke_remote_service(
+    window: &Window,
+    state: &AppState,
+    cmd: &str,
+) -> IdeResult<ide_host::server_boot::ServerServiceStatus> {
+    let conn = state
+        .remote_dev
+        .get(AppState::owner_window(window.label()))
+        .ok_or_else(|| IdeError::unavailable("This window is not connected to a remote host"))?;
+    match conn.target {
+        crate::remote_dev::RemoteTarget::Ssh { .. } | crate::remote_dev::RemoteTarget::Iroh { .. } => {}
+        _ => {
+            return Err(IdeError::invalid("The boot service is only available on SSH and P2P remote hosts."));
+        }
+    }
+    let val = conn.invoke(crate::remote_dev::SERVER_WINDOW, cmd.to_owned(), serde_json::json!({})).await?;
+    serde_json::from_value(val).map_err(|e| IdeError::internal(format!("invalid service status: {e}")))
+}
+
+/// Checks whether the remote host has the idle-lightweight `openidea-server --serve` boot service installed.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_service_status(
+    window: Window,
+    state: State<'_, AppState>,
+) -> IdeResult<ide_host::server_boot::ServerServiceStatus> {
+    invoke_remote_service(&window, &state, "server_service_status").await
+}
+
+/// Installs and starts the per-user `openidea-server --serve` boot service on the connected SSH or P2P host.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_service_install(
+    window: Window,
+    state: State<'_, AppState>,
+) -> IdeResult<ide_host::server_boot::ServerServiceStatus> {
+    invoke_remote_service(&window, &state, "server_service_install").await
+}
+
+/// Uninstalls the per-user `openidea-server --serve` boot service from the connected SSH or P2P host.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_service_uninstall(
+    window: Window,
+    state: State<'_, AppState>,
+) -> IdeResult<ide_host::server_boot::ServerServiceStatus> {
+    invoke_remote_service(&window, &state, "server_service_uninstall").await
+}
+
+ide_command::desktop_domain!(
+    iroh_bootstrap_list,
+    iroh_forget_host,
+    iroh_hosts,
+    iroh_link_ssh,
+    iroh_link_status,
+    iroh_pair_current_ssh,
+    iroh_pair_host,
+    remote_service_install,
+    remote_service_status,
+    remote_service_uninstall
+);
 
 #[cfg(test)]
 mod tests {
@@ -406,9 +532,18 @@ mod tests {
 
         let store = IrohHostStore::load(file.clone());
         assert!(store.list().is_empty());
-        store.upsert(StoredIrohHost { id: id.clone(), name: "home-box".into(), addr, paired_at: 12345 }).unwrap();
+        store
+            .upsert(StoredIrohHost {
+                id: id.clone(),
+                name: "home-box".into(),
+                addr,
+                paired_at: 12345,
+                ssh_config: Some("thinkpad-ssh".into()),
+            })
+            .unwrap();
         assert_eq!(store.list().len(), 1);
         assert_eq!(store.list()[0].name, "home-box");
+        assert_eq!(store.list()[0].ssh_config.as_deref(), Some("thinkpad-ssh"));
 
         let reloaded = IrohHostStore::load(file);
         assert_eq!(reloaded.get(&id).unwrap().name, "home-box");
