@@ -12,7 +12,6 @@ using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
-using Unity.CodeEditor;
 using Unity.Profiling;
 using UnityEditor;
 using UnityEditor.Compilation;
@@ -56,7 +55,6 @@ namespace OpenIdea.Unity.Editor
 		internal readonly IAssemblyNameProvider m_AssemblyNameProvider;
 		readonly IFileIO m_FileIOProvider;
 		readonly IGUIDGenerator m_GUIDGenerator;
-		IVisualStudioInstallation m_CurrentInstallation;
 
 		public ProjectGeneration() : this(Directory.GetParent(Application.dataPath).FullName)
 		{
@@ -95,12 +93,7 @@ namespace OpenIdea.Unity.Editor
 		{
 			using (solutionSyncMarker.Auto())
 			{
-				// We need the exact VS version/capabilities to tweak project generation (analyzers/langversion)
-				RefreshCurrentInstallation();
-
 				SetupProjectSupportedExtensions();
-
-				CreateExtraFiles(m_CurrentInstallation);
 
 				// Don't sync if we haven't synced before
 				var affected = affectedFiles as ICollection<string> ?? affectedFiles.ToArray();
@@ -140,11 +133,6 @@ namespace OpenIdea.Unity.Editor
 			}
 		}
 
-		private void CreateExtraFiles(IVisualStudioInstallation installation)
-		{
-			installation?.CreateExtraFiles(ProjectDirectory);
-		}
-
 		private bool HasFilesBeenModified(IEnumerable<string> affectedFiles, IEnumerable<string> reimportedFiles)
 		{
 			return affectedFiles.Any(ShouldFileBePartOfSolution) || reimportedFiles.Any(ShouldSyncOnReimportedAsset);
@@ -157,26 +145,13 @@ namespace OpenIdea.Unity.Editor
 			return extension == ".dll" || extension == ".asmdef";
 		}
 
-		private void RefreshCurrentInstallation()
-		{
-			var editor = CodeEditor.CurrentEditor as VisualStudioEditor;
-			editor?.TryGetVisualStudioInstallationForPath(CodeEditor.CurrentEditorInstallation, lookupDiscoveredInstallations: true, out m_CurrentInstallation);
-		}
-
 		static ProfilerMarker solutionSyncMarker = new ProfilerMarker("SolutionSynchronizerSync");
 
 		public void Sync()
 		{
-			// We need the exact VS version/capabilities to tweak project generation (analyzers/langversion)
-			RefreshCurrentInstallation();
-
 			SetupProjectSupportedExtensions();
 
 			(m_AssemblyNameProvider as AssemblyNameProvider)?.ResetPackageInfoCache();
-
-			// See https://devblogs.microsoft.com/setup/configure-visual-studio-across-your-organization-with-vsconfig/
-			// We create a .vsconfig file to make sure our ManagedGame workload is installed
-			CreateExtraFiles(m_CurrentInstallation);
 
 			var externalCodeAlreadyGeneratedProjects = OnPreGeneratingCSProjectFiles();
 
@@ -614,17 +589,8 @@ namespace OpenIdea.Unity.Editor
 			if (!string.IsNullOrEmpty(langVersion))
 				return langVersion;
 
-			var targetLanguageVersion = "latest"; // danger: latest is not the same absolute value depending on the VS version.
-			if (m_CurrentInstallation != null)
-			{
-				var vsLanguageSupport = m_CurrentInstallation.LatestLanguageVersionSupported;
-				var unityLanguageSupport = UnityInstallation.LatestLanguageVersionSupported(assembly);
-
-				// Use the minimal supported version between VS and Unity, so that compilation will work in both
-				targetLanguageVersion = (vsLanguageSupport <= unityLanguageSupport ? vsLanguageSupport : unityLanguageSupport).ToString(2); // (major, minor) only
-			}
-
-			return targetLanguageVersion;
+			// The language server reads whatever Unity's compiler accepts, so Unity's version decides.
+			return UnityInstallation.LatestLanguageVersionSupported(assembly).ToString(2); // (major, minor) only
 		}
 
 		private static IEnumerable<string> GetOtherArguments(ResponseFileData[] responseFileData, string name)
@@ -659,11 +625,7 @@ namespace OpenIdea.Unity.Editor
 
 		private void SetAnalyzerAndSourceGeneratorProperties(Assembly assembly, ResponseFileData[] responseFileData, ProjectProperties properties)
 		{
-			if (m_CurrentInstallation == null || !m_CurrentInstallation.SupportsAnalyzers)
-				return;
-
-			// Analyzers provided by VisualStudio
-			var analyzers = new List<string>(m_CurrentInstallation.GetAnalyzers());
+			var analyzers = new List<string>();
 			var additionalFilePaths = new List<string>();
 			var rulesetPath = string.Empty;
 			var analyzerConfigPath = string.Empty;
@@ -736,7 +698,7 @@ namespace OpenIdea.Unity.Editor
 				FlavoringProjectType = projectType + ":" + (int)projectType,
 				FlavoringBuildTarget = EditorUserBuildSettings.activeBuildTarget + ":" + (int)EditorUserBuildSettings.activeBuildTarget,
 				FlavoringUnityVersion = Application.unityVersion,
-				FlavoringPackageVersion = VisualStudioIntegration.PackageVersion(),
+				FlavoringPackageVersion = OpenIdeaEditor.PackageVersion(),
 			};
 
 			SetAnalyzerAndSourceGeneratorProperties(assembly, responseFileData, projectProperties);
@@ -846,7 +808,7 @@ namespace OpenIdea.Unity.Editor
 		internal virtual void SyncSolution(IEnumerable<Assembly> assemblies)
 		{
 			if (InvalidCharactersRegexPattern.IsMatch(ProjectDirectory))
-				Debug.LogWarning("Project path contains special characters, which can be an issue when opening Visual Studio");
+				Debug.LogWarning("Project path contains special characters, which can be an issue when opening the solution");
 
 			var solutionFile = SolutionFile();
 			var previousSolution = m_FileIOProvider.Exists(solutionFile) ? SolutionParser.ParseSolutionFile(solutionFile, m_FileIOProvider) : null;

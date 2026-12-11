@@ -12,6 +12,12 @@ using UnityEngine;
 
 namespace OpenIdea.Unity.Editor
 {
+	internal enum GeneratorStyle
+	{
+		SDK = 1,
+		Legacy = 2,
+	}
+
 	internal class SdkStyleProjectGeneration : ProjectGeneration
 	{
 		internal override GeneratorStyle Style => GeneratorStyle.SDK;
@@ -27,7 +33,6 @@ namespace OpenIdea.Unity.Editor
 		internal static readonly string[] SupportedCapabilities = new string[]
 		{
 			"Unity",                               // Allows to load the VSTU package and activate Unity specific features
-			"EnableOnDemandExcludedFolderLoading", // Lazy-load excluded folders in VS (useful for huge projects with many side assets)
 		};
 
 		internal static readonly string[] UnsupportedCapabilities = new string[]
