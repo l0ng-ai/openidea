@@ -37,6 +37,12 @@ function Fixture() {
       <style>{`* { box-sizing: border-box; } body { font-family: monospace; } button { margin: 4px; }`}</style>
       <button onClick={() => setRoots((nodes) => nodes.filter((node) => node.key !== "wide"))}>Delete widest</button>
       <button onClick={() => setRoots(shorten)}>Shorten same key</button>
+      <button onClick={() => setRoots([])}>Empty list</button>
+      <button
+        onClick={() => setRoots((nodes) => [...nodes, { key: `g${nodes.length}`, label: `g${nodes.length}.ts` }])}
+      >
+        Grow one
+      </button>
       <button onClick={() => setRoots((nodes) => [{ key: "folder", label: "folder", children: nodes }])}>
         Nest rows
       </button>
@@ -58,6 +64,7 @@ function Fixture() {
           overlayHorizontalScrollbar={new URLSearchParams(location.search).has("overlay")}
           indent={indent}
           speedSearchMode="filter"
+          empty={new URLSearchParams(location.search).has("empty") ? <span>Nothing</span> : undefined}
         />
       </div>
     </>

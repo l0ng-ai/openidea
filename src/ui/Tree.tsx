@@ -1152,11 +1152,25 @@ const observeVisibleViewport: typeof observeElementRect = (instance, notify) =>
   });
 
 // A scroll can settle after its pane hides, when the browser reports scrollTop as zero.
-const observeVisibleOffset: typeof observeElementOffset = (instance, notify) =>
-  observeElementOffset(instance, (offset, scrolling) => {
-    if (offset === 0 && instance.scrollElement?.closest("[hidden]")) {
+// That offset is read once the pane is shown, which may not send another scroll event.
+const observeVisibleOffset: typeof observeElementOffset = (instance, notify) => {
+  const element = instance.scrollElement;
+  const hidden = () => !!element?.closest("[hidden]");
+  const stop = observeElementOffset(instance, (offset, scrolling) => {
+    if (offset === 0 && hidden()) {
       notify(instance.scrollOffset ?? 0, false);
       return;
     }
     notify(offset, scrolling);
   });
+  const Observer = instance.targetWindow?.ResizeObserver;
+  if (!element || !Observer) return stop;
+  const shown = new Observer(() => {
+    if (!hidden() && element.scrollTop !== instance.scrollOffset) notify(element.scrollTop, false);
+  });
+  shown.observe(element);
+  return () => {
+    stop?.();
+    shown.disconnect();
+  };
+};
