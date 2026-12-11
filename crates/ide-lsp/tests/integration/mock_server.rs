@@ -1892,6 +1892,49 @@ async fn closing_labels_join_the_inlay_hints_until_the_next_edit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn diagnostics_of_a_swapped_revision_are_not_shown_for_the_working_copy() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, path) = h.open("a.mk", "let working = 1;\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    s.respond("textDocument/definition", Value::Null);
+    let publish = |message: &str, version: Option<i64>| {
+        let mut params = json!({ "uri": uri_of(&path), "diagnostics": [
+            { "range": {"start":{"line":0,"character":4},"end":{"line":0,"character":11}}, "message": message }] });
+        if let Some(v) = version {
+            params["version"] = json!(v);
+        }
+        s.peer().notify("textDocument/publishDiagnostics", params).unwrap();
+    };
+
+    // The diff pane swaps the file to the revision's text; nothing is found, so it stays swapped.
+    let _ = h.mgr.revision_definition(doc, "let revision = 1;\n", Pos::new(0, 5)).await;
+    assert!(h.mgr.is_swapped(&path));
+    let revision_version = s.notified("textDocument/didChange").last().unwrap()["textDocument"]["version"].as_i64();
+    publish("of the revision", None);
+    // Notifications are handled in order on the server's connection: give this one time to arrive.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // A later report on the working copy is what shows; the revision's never did.
+    assert!(h.mgr.restore_revision_path(&path, false, None));
+    publish("late, of the revision", revision_version);
+    publish("of the working copy", None);
+    eventually(|| shown(&h, &path, "mock").is_some()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let reports: Vec<Vec<String>> = h
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *path => {
+                Some(items.iter().map(|d| d.message.clone()).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reports, [vec!["of the working copy".to_owned()]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn diagnostics_become_events_and_feed_code_actions() {
     let h = harness(&[("mock", incremental_caps())]);
     let (doc, path) = h.open("a.mk", "let unused = 1;\nlet y = 2;\n");
