@@ -44,13 +44,17 @@ export function LiveTemplatesPage() {
   // While filtering, matching groups always show their contents (as IDEA's search does).
   const isFiltering = filter.trim().length > 0;
   const isExpanded = (group: string) => isFiltering || !folded.has(group);
-  const toggleGroup = (group: string) =>
+  const toggleGroup = (group: string) => {
+    // Filtering forces matching groups open; toggling then would only change state that
+    // surfaces after the filter is cleared, so ignore it while a filter is active.
+    if (isFiltering) return;
     setFolded((prev) => {
       const next = new Set(prev);
       if (next.has(group)) next.delete(group);
       else next.add(group);
       return next;
     });
+  };
 
   // Opened as `editor.liveTemplates#<id>` (Save as Live Template): select that template
   // and reveal its group even if it was folded before.
@@ -158,6 +162,7 @@ export function LiveTemplatesPage() {
                       className={clsx(styles.groupHeader, styles.groupToggle)}
                       aria-expanded={expanded}
                       aria-label={expanded ? tx`Collapse ${group}` : tx`Expand ${group}`}
+                      disabled={isFiltering}
                       onClick={() => toggleGroup(group)}
                     >
                       <Icon

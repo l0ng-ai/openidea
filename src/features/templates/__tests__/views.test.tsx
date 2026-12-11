@@ -47,9 +47,17 @@ describe("settings pages", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(within(java).queryByText("psvm")).toBeNull();
 
-    // Filtering reveals matches even when their group is folded.
+    // Filtering reveals matches even when their group is folded, and disables toggling so a
+    // stray click cannot change fold state that only surfaces after the filter is cleared.
     fireEvent.change(screen.getByLabelText("Filter templates"), { target: { value: "psvm" } });
-    expect(within(screen.getByRole("group", { name: "Java" })).getByText("psvm")).toBeInTheDocument();
+    const filteredJava = screen.getByRole("group", { name: "Java" });
+    const filteredToggle = within(filteredJava).getByRole("button");
+    expect(within(filteredJava).getByText("psvm")).toBeInTheDocument();
+    expect(filteredToggle).toBeDisabled();
+    fireEvent.click(filteredToggle);
+    fireEvent.change(screen.getByLabelText("Filter templates"), { target: { value: "" } });
+    expect(screen.getByRole("group", { name: "Java" }).querySelector('[aria-expanded="false"]')).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Java" })).queryByText("psvm")).toBeNull();
   });
 
   it("reveals the group of a template opened by id", async () => {
