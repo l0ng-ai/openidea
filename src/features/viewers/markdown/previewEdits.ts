@@ -14,7 +14,7 @@ export interface RenderedMarkdown {
 
 const prose = /^[\p{L}\p{N}\p{M}\n .,!?:;"'\u2019\u2013\u2014-]*$/u;
 const heading = /^(#{1,6}) +(.+)$/u;
-const headingId = new RegExp(`^<h[1-6] id="${ANCHOR_PREFIX}([^"]*)"`);
+const headingIds = new RegExp(`<h[1-6] id="${ANCHOR_PREFIX}([^"]*)"`, "g");
 
 export function changedPreviewBlock(preview: RenderedMarkdown, edit: MarkdownEdit) {
   if (typeof preview.markup === "string" || preview.source !== edit.before || edit.changes.empty) return null;
@@ -118,8 +118,9 @@ function headingPrefix(blocks: readonly MarkdownBlock[], index: number, before: 
     id === slug || (id.startsWith(slug + "-") && /^\d+$/.test(id.slice(slug.length + 1)));
   for (let i = 0; i < blocks.length; i++) {
     if (i === index) continue;
-    const id = headingId.exec(blocks[i]!.html)?.[1];
-    if (id && (collides(id, oldSlug) || collides(id, newSlug))) return null;
+    for (const [, id] of blocks[i]!.html.matchAll(headingIds)) {
+      if (id && (collides(id, oldSlug) || collides(id, newSlug))) return null;
+    }
   }
   return `<h${depth} id="${ANCHOR_PREFIX}${newSlug}">`;
 }
