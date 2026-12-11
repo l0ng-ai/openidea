@@ -68,6 +68,8 @@ export interface ToolWindowPlacement {
   /** Split area; unset: the contribution's `secondary` when on its own side, else primary. */
   split?: boolean;
   order?: number;
+  /** "Open In": the area the panel opens in, apart from the stripe button; used while the setting is on. */
+  openIn?: ToolWindowSlot;
 }
 
 export function slotOf(tw: Pick<ToolWindowContribution, "anchor" | "secondary">): ToolWindowSlot {
@@ -161,10 +163,51 @@ export function placed(
   return { ...tw, anchor: p.anchor, secondary, order: p.order ?? tw.order };
 }
 
+/** Settings › Appearance › Choose where tool windows open (off by default: a window opens where its button is, as in IDEA). */
+export function openInEnabled(): boolean {
+  return useProject.getState().settings?.appearance?.toolWindowOpenIn === true;
+}
+
+/** The area `tw` (placements applied) opens in: its "Open In" choice while enabled, else its stripe button's area. */
+export function panelSlotOf(
+  tw: ToolWindowContribution,
+  placements: Readonly<Record<string, ToolWindowPlacement>>,
+  enabled = openInEnabled(),
+): ToolWindowSlot {
+  return (enabled && placements[tw.id]?.openIn) || slotOf(tw);
+}
+
 /** The area a registered window docks in, with the user's placement applied. */
 export function slotOfId(id: string): ToolWindowSlot | undefined {
   const tw = useContributions.getState().toolWindows.get(id);
-  return tw && slotOf(placed(tw, useToolWindowLayout.getState().placements));
+  const { placements } = useToolWindowLayout.getState();
+  return tw && panelSlotOf(placed(tw, placements), placements);
+}
+
+/** The side `id`'s panel docks on, for views laid out by side; `fallback`: its contribution's anchor. */
+export function useToolWindowPanelAnchor(id: string, fallback: ToolWindowAnchor): ToolWindowAnchor {
+  const p = useToolWindowLayout((s) => s.placements[id]);
+  const enabled = useProject((s) => s.settings?.appearance?.toolWindowOpenIn === true);
+  return enabled && p?.openIn ? slotAnchor(p.openIn) : (p?.anchor ?? fallback);
+}
+
+/** Stripe button "Open In": the area the window opens in, or (null) where its button is. */
+export function setToolWindowOpenIn(id: string, slot: ToolWindowSlot | null) {
+  const tw = useContributions.getState().toolWindows.get(id);
+  if (!tw) return;
+  const s = useToolWindowLayout.getState();
+  const oldSlot = slotOfId(id)!;
+  const { openIn: _, ...rest } = s.placements[id] ?? { anchor: tw.anchor };
+  const placements = { ...s.placements, [id]: slot ? { ...rest, openIn: slot } : rest };
+  const newSlot = panelSlotOf(placed(tw, placements), placements);
+  const visible = { ...s.visible };
+  const moved = s.visible[oldSlot] === id && oldSlot !== newSlot;
+  if (moved) {
+    visible[oldSlot] = null;
+    visible[newSlot] = id;
+  }
+  const droppedMaximized = moved && s.maximized === slotAnchor(oldSlot) && slotAnchor(oldSlot) !== slotAnchor(newSlot);
+  update({ placements, visible, maximized: droppedMaximized ? null : s.maximized });
 }
 
 export function anchorOf(id: string): ToolWindowAnchor | undefined {
@@ -200,20 +243,23 @@ export function moveToolWindow(id: string, slot: ToolWindowSlot, before: string 
   const ids = members.map((w) => w.id);
   ids.splice(at >= 0 ? at : ids.length, 0, id);
   const placements: Record<string, ToolWindowPlacement> = { ...s.placements };
+  const openIn = s.placements[id]?.openIn;
   ids.forEach((wid, i) => {
     const order = (i + 1) * 10;
     placements[wid] =
       wid === id
-        ? { anchor: slotAnchor(slot), split: isSplitSlot(slot), order }
+        ? { anchor: slotAnchor(slot), split: isSplitSlot(slot), order, ...(openIn ? { openIn } : {}) }
         : { ...(s.placements[wid] ?? { anchor: contributions.get(wid)!.anchor }), order };
   });
+  // With an "Open In" area the panel stays where it is; only the button moves.
+  const newSlot = panelSlotOf(placed(contributions.get(id)!, placements), placements);
   const visible = { ...s.visible };
-  if (wasVisible && oldSlot !== slot) {
+  if (wasVisible && oldSlot !== newSlot) {
     visible[oldSlot] = null;
-    visible[slot] = id;
+    visible[newSlot] = id;
   }
   const oldAnchor = slotAnchor(oldSlot);
-  const droppedMaximized = wasVisible && s.maximized === oldAnchor && oldAnchor !== slotAnchor(slot);
+  const droppedMaximized = wasVisible && s.maximized === oldAnchor && oldAnchor !== slotAnchor(newSlot);
   let maximizedWindows = s.maximizedWindows;
   if (droppedMaximized && maximizedWindows[id]) {
     const next = { ...maximizedWindows };
@@ -379,7 +425,7 @@ export function sanitizePlacements(raw: unknown, version = LAYOUT_VERSION): Reco
   const out: Record<string, ToolWindowPlacement> = {};
   if (!raw || typeof raw !== "object") return out;
   for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
-    const p = v as { anchor?: unknown; split?: unknown; secondary?: unknown; order?: unknown } | null;
+    const p = v as { anchor?: unknown; split?: unknown; secondary?: unknown; order?: unknown; openIn?: unknown } | null;
     if (!p || !ANCHORS.includes(p.anchor as ToolWindowAnchor)) continue;
     const anchor = p.anchor as ToolWindowAnchor;
     const split =
@@ -394,6 +440,7 @@ export function sanitizePlacements(raw: unknown, version = LAYOUT_VERSION): Reco
       anchor,
       ...(split !== undefined ? { split } : {}),
       ...(typeof p.order === "number" && isFinite(p.order) ? { order: p.order } : {}),
+      ...(SLOTS.includes(p.openIn as ToolWindowSlot) ? { openIn: p.openIn as ToolWindowSlot } : {}),
     };
   }
   return out;
@@ -454,7 +501,7 @@ function reconcile(visible: SlotRecord, placements: Readonly<Record<string, Tool
     const id = visible[slot];
     const tw = id ? windows.get(id) : undefined;
     if (!tw) continue;
-    const home = slotOf(placed(tw, placements));
+    const home = panelSlotOf(placed(tw, placements), placements);
     if (home === slot) continue;
     out ??= { ...visible };
     out[slot] = null;
@@ -493,7 +540,7 @@ function hasRegisteredVisibleOn(
   for (const slot of [anchor, `${anchor}-split`] as const) {
     const id = visible[slot];
     const tw = id ? windows.get(id) : undefined;
-    if (tw && slotOf(placed(tw, placements)) === slot) return true;
+    if (tw && panelSlotOf(placed(tw, placements), placements) === slot) return true;
   }
   return false;
 }
@@ -504,40 +551,55 @@ function hasRegisteredVisibleOn(
  * visible window recorded in the wrong area moves to its own.
  */
 export function installToolWindowLayoutSync(): () => void {
-  return useContributions.subscribe((c, prev) => {
-    if (c.toolWindows === prev.toolWindows) return;
-    const s = useToolWindowLayout.getState();
-    const reconciled = reconcile(s.visible, s.placements);
-    const nextVisible = reconciled ?? s.visible;
-    const clearMaximized = !!s.maximized && !hasRegisteredVisibleOn(s.maximized, nextVisible, s.placements);
-    const staleFocused = !!s.focused && !c.toolWindows.has(s.focused);
-    const staleLastActive = !!s.lastActive && !c.toolWindows.has(s.lastActive);
-    if (staleFocused) setFocusedToolWindow(null);
-    if (reconciled || clearMaximized || staleLastActive) {
-      const patch: Partial<ToolWindowLayoutState> = {};
-      if (reconciled) {
-        const mounted = new Set(s.mounted);
-        for (const id of Object.values(reconciled)) if (id) mounted.add(id);
-        patch.visible = reconciled;
-        patch.mounted = mounted;
-      }
-      if (clearMaximized) patch.maximized = null;
-      if (staleLastActive) patch.lastActive = null;
-      update(patch, !!reconciled && !!s.scope && !s.distractionFreeStash);
-    } else publishVisibility();
-    if (staleFocused) focusEditor();
+  const offContributions = useContributions.subscribe((c, prev) => {
+    if (c.toolWindows !== prev.toolWindows) syncLayout();
   });
+  // Turning "Choose where tool windows open" on or off moves windows with an "Open In" area.
+  let openIn = openInEnabled();
+  const offSettings = useProject.subscribe(() => {
+    if (openIn === openInEnabled()) return;
+    openIn = !openIn;
+    syncLayout();
+  });
+  return () => {
+    offContributions();
+    offSettings();
+  };
+}
+
+/** Moves visible windows to their areas and drops stale state after registrations or Open In change. */
+function syncLayout() {
+  const c = useContributions.getState();
+  const s = useToolWindowLayout.getState();
+  const reconciled = reconcile(s.visible, s.placements);
+  const nextVisible = reconciled ?? s.visible;
+  const clearMaximized = !!s.maximized && !hasRegisteredVisibleOn(s.maximized, nextVisible, s.placements);
+  const staleFocused = !!s.focused && !c.toolWindows.has(s.focused);
+  const staleLastActive = !!s.lastActive && !c.toolWindows.has(s.lastActive);
+  if (staleFocused) setFocusedToolWindow(null);
+  if (reconciled || clearMaximized || staleLastActive) {
+    const patch: Partial<ToolWindowLayoutState> = {};
+    if (reconciled) {
+      const mounted = new Set(s.mounted);
+      for (const id of Object.values(reconciled)) if (id) mounted.add(id);
+      patch.visible = reconciled;
+      patch.mounted = mounted;
+    }
+    if (clearMaximized) patch.maximized = null;
+    if (staleLastActive) patch.lastActive = null;
+    update(patch, !!reconciled && !!s.scope && !s.distractionFreeStash);
+  } else publishVisibility();
+  if (staleFocused) focusEditor();
 }
 
 function publishVisibility() {
   const { visible, placements, maximized, detached } = useToolWindowLayout.getState();
   const effectiveMax = maximized && hasRegisteredVisibleOn(maximized, visible, placements) ? maximized : null;
   for (const tw of useContributions.getState().toolWindows.values()) {
-    const window = placed(tw, placements);
+    const slot = panelSlotOf(placed(tw, placements), placements);
     setContext(
       `toolWindow.${tw.id}.visible`,
-      detached.includes(tw.id) ||
-        ((!effectiveMax || effectiveMax === window.anchor) && visible[slotOf(window)] === tw.id),
+      detached.includes(tw.id) || ((!effectiveMax || effectiveMax === slotAnchor(slot)) && visible[slot] === tw.id),
     );
   }
 }

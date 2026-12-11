@@ -26,6 +26,7 @@ import {
   resizeActiveToolWindow,
   RESIZE_STEP,
   resetToolWindowPlacements,
+  setToolWindowOpenIn,
   setToolWindowSplit,
   slotOfId,
   toggleMaximizeToolWindow,
@@ -915,5 +916,74 @@ describe("hide open tool windows on shortcut", () => {
     activateToolWindow("terminal");
     expect(isToolWindowVisible("terminal")).toBe(true);
     expect(useToolWindowLayout.getState().focusRequest?.id).toBe("terminal");
+  });
+});
+
+describe("choose where tool windows open", () => {
+  const setOpenIn = (on: boolean) =>
+    useProject.setState({ settings: { appearance: { toolWindowOpenIn: on } } } as never);
+  afterEach(() => setOpenIn(false));
+
+  it("opens a window in its Open In area while its button stays in another group", () => {
+    setOpenIn(true);
+    moveToolWindow("terminal", "left");
+    setToolWindowOpenIn("terminal", "bottom");
+    showToolWindow("terminal");
+    const s = useToolWindowLayout.getState();
+    expect(s.visible.bottom).toBe("terminal");
+    expect(s.visible.left).toBe("project");
+    expect(s.placements.terminal).toMatchObject({ anchor: "left", split: false, openIn: "bottom" });
+    expect(getContext()["toolWindow.terminal.visible"]).toBe(true);
+
+    // Kept across a reload.
+    loadToolWindowLayout("/work/a");
+    expect(useToolWindowLayout.getState().placements.terminal).toMatchObject({ anchor: "left", openIn: "bottom" });
+    expect(slotOfId("terminal")).toBe("bottom");
+    expect(isToolWindowVisible("terminal")).toBe(true);
+
+    // Moving the button doesn't move the panel.
+    moveToolWindow("terminal", "left-split");
+    expect(useToolWindowLayout.getState().placements.terminal).toMatchObject({
+      anchor: "left",
+      split: true,
+      openIn: "bottom",
+    });
+    expect(useToolWindowLayout.getState().visible.bottom).toBe("terminal");
+    expect(useToolWindowLayout.getState().visible["left-split"]).toBeNull();
+  });
+
+  it("moves a visible window when its Open In area changes, and back to its button's area when cleared", () => {
+    setOpenIn(true);
+    showToolWindow("terminal");
+    setToolWindowOpenIn("terminal", "right");
+    expect(useToolWindowLayout.getState().visible.right).toBe("terminal");
+    expect(useToolWindowLayout.getState().visible.bottom).toBeNull();
+    setToolWindowOpenIn("terminal", null);
+    expect(useToolWindowLayout.getState().visible.bottom).toBe("terminal");
+    expect(useToolWindowLayout.getState().placements.terminal).not.toHaveProperty("openIn");
+  });
+
+  it("ignores Open In while the setting is off, and moves shown windows when it changes", () => {
+    disposers.push(installToolWindowLayoutSync());
+    hideToolWindow("project");
+    setOpenIn(true);
+    moveToolWindow("terminal", "left");
+    setToolWindowOpenIn("terminal", "bottom");
+    showToolWindow("terminal");
+    setOpenIn(false);
+    expect(slotOfId("terminal")).toBe("left");
+    expect(useToolWindowLayout.getState().visible.left).toBe("terminal");
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    setOpenIn(true);
+    expect(useToolWindowLayout.getState().visible.bottom).toBe("terminal");
+  });
+
+  it("keeps a valid stored Open In area and drops an invalid one", () => {
+    expect(sanitizePlacements({ terminal: { anchor: "left", openIn: "bottom" } })).toEqual({
+      terminal: { anchor: "left", openIn: "bottom" },
+    });
+    expect(sanitizePlacements({ terminal: { anchor: "left", openIn: "top" } })).toEqual({
+      terminal: { anchor: "left" },
+    });
   });
 });

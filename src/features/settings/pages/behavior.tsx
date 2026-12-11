@@ -626,6 +626,11 @@ function ToolWindowsGrid() {
             label="Hide open tool windows on shortcut"
             hint="Off, a shortcut focuses an unfocused tool window before hiding it"
           />
+          <BoundToggle
+            k="appearance.toolWindowOpenIn"
+            label="Choose where tool windows open"
+            hint="Adds Open In to a stripe button's menu; off, a tool window opens where its button is"
+          />
         </>
       }
     />

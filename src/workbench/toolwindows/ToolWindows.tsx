@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -47,14 +48,18 @@ import {
   MAX_SPLIT,
   MIN_SPLIT,
   moveToolWindow,
+  openInEnabled,
+  panelSlotOf,
   placed,
   resetToolWindowPlacements,
   hasStripeButton,
   removeFromStripe,
+  setToolWindowOpenIn,
   setToolWindowSize,
   setToolWindowSplit,
   showToolWindow,
   SLOTS,
+  slotAnchor,
   slotOf,
   toggleMaximizeToolWindow,
   toggleToolWindow,
@@ -90,23 +95,32 @@ export function useToolWindows(): ToolWindowContribution[] {
   );
 }
 
+/** The area a window (placements applied) opens in: its "Open In" area while that setting is on, else its button's. */
+export function usePanelSlot(): (w: ToolWindowContribution) => ToolWindowSlot {
+  const placements = useToolWindowLayout((s) => s.placements);
+  const enabled = useProject((s) => s.settings?.appearance?.toolWindowOpenIn === true);
+  return useCallback((w) => panelSlotOf(w, placements, enabled), [placements, enabled]);
+}
+
 /** Visible window per area, ignoring ids that aren't registered (yet) or don't dock there. */
 export function useEffectiveMaximized(windows: ToolWindowContribution[]): ToolWindowAnchor | null {
   const visible = useToolWindowLayout((s) => s.visible);
   const maximized = useToolWindowLayout((s) => s.maximized);
+  const panelSlot = usePanelSlot();
   return useMemo(() => {
     if (!maximized) return null;
     const hasVisible = ([maximized, `${maximized}-split`] as const).some((slot) => {
       const id = visible[slot];
-      return !!id && windows.some((w) => w.id === id && slotOf(w) === slot);
+      return !!id && windows.some((w) => w.id === id && panelSlot(w) === slot);
     });
     return hasVisible ? maximized : null;
-  }, [visible, windows, maximized]);
+  }, [visible, windows, maximized, panelSlot]);
 }
 
 export function useEffectiveVisible(windows: ToolWindowContribution[]): SlotRecord {
   const visible = useToolWindowLayout((s) => s.visible);
   const effectiveMaximized = useEffectiveMaximized(windows);
+  const panelSlot = usePanelSlot();
   return useMemo(() => {
     const out = {} as SlotRecord;
     for (const slot of SLOTS) {
@@ -114,13 +128,14 @@ export function useEffectiveVisible(windows: ToolWindowContribution[]): SlotReco
       out[slot] =
         id &&
         windows.some(
-          (w) => w.id === id && slotOf(w) === slot && (!effectiveMaximized || w.anchor === effectiveMaximized),
+          (w) =>
+            w.id === id && panelSlot(w) === slot && (!effectiveMaximized || slotAnchor(slot) === effectiveMaximized),
         )
           ? id
           : null;
     }
     return out;
-  }, [visible, windows, effectiveMaximized]);
+  }, [visible, windows, effectiveMaximized, panelSlot]);
 }
 
 // ---------------------------------------------------------------------------
@@ -170,12 +185,31 @@ function viewModeMenu(id: string, current: ToolWindowViewMode): MenuItem {
   };
 }
 
+/** "Open In" submenu (Settings › Appearance › Choose where tool windows open): the area the panel opens in. */
+function openInMenu(tw: ToolWindowContribution): MenuItem {
+  const current = useToolWindowLayout.getState().placements[tw.id]?.openIn;
+  return {
+    label: "Open In",
+    submenu: [
+      { label: "Where Its Button Is", checked: !current, run: () => setToolWindowOpenIn(tw.id, null) },
+      { kind: "separator" },
+      ...MOVE_TARGETS.map(([slot, label]): MenuItem => ({
+        id: slot,
+        label,
+        checked: slot === current,
+        run: () => setToolWindowOpenIn(tw.id, slot),
+      })),
+    ],
+  };
+}
+
 /** Stripe button context menu, as in IDEA: Hide (removes the button), Move to, Show Tool Window Names. */
 function stripeButtonMenu(tw: ToolWindowContribution, showNames: boolean): MenuItem[] {
   return [
     { label: "Hide", run: () => removeFromStripe(tw.id) },
     { kind: "separator" },
     moveToMenu(tw),
+    ...(openInEnabled() ? [openInMenu(tw)] : []),
     { kind: "separator" },
     {
       label: "Show Tool Window Names",
@@ -541,7 +575,8 @@ export function ToolWindowStripe({
   buttonWidth?: number;
 }) {
   const detached = useToolWindowLayout((s) => s.detached);
-  const isActive = (w: ToolWindowContribution) => visible[slotOf(w)] === w.id || detached.includes(w.id);
+  const panelSlot = usePanelSlot();
+  const isActive = (w: ToolWindowContribution) => visible[panelSlot(w)] === w.id || detached.includes(w.id);
   const stripeButtons = useToolWindowLayout((s) => s.stripeButtons);
   const onStripe = windows.filter((w) => hasStripeButton(w, stripeButtons) || isActive(w));
   const inSlot = (slot: ToolWindowSlot) => onStripe.filter((w) => slotOf(w) === slot);
@@ -720,7 +755,8 @@ export const ToolWindowAsPage = createContext(false);
 
 function ToolWindowActionsBar({ tw, className }: { tw: ToolWindowContribution; className?: string }) {
   const asPage = useContext(ToolWindowAsPage);
-  const maximized = useToolWindowLayout((s) => s.maximized === tw.anchor);
+  const panelSlot = usePanelSlot();
+  const maximized = useToolWindowLayout((s) => s.maximized === slotAnchor(panelSlot(tw)));
   const viewMode = useToolWindowLayout((s) => viewModeOf(tw.id, s.viewModes));
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -1157,6 +1193,7 @@ function SidePanel({
   const viewModes = useToolWindowLayout((s) => s.viewModes);
   const size = useToolWindowLayout((s) => s.sizes[anchor]);
   const maximized = useEffectiveMaximized(windows) === anchor;
+  const panelSlot = usePanelSlot();
   const undocked = (slot: ToolWindowSlot) => undockedIn(visible, slot, viewModes);
   const docked = (slot: ToolWindowSlot) => !!visible[slot] && !undocked(slot);
   const split = docked(anchor) && docked(`${anchor}-split`);
@@ -1167,7 +1204,7 @@ function SidePanel({
   const area = (slot: ToolWindowSlot, grow: number) => {
     const visibleId = visible[slot];
     const list = windows.filter(
-      (w) => slotOf(w) === slot && (mounted.has(w.id) || detached.includes(w.id) || w.id === visibleId),
+      (w) => panelSlot(w) === slot && (mounted.has(w.id) || detached.includes(w.id) || w.id === visibleId),
     );
     if (!list.length) return null;
     const over = undocked(slot);
@@ -1348,6 +1385,7 @@ export function ToolWindowLayout({ editor }: { editor: ReactNode }) {
   const windows = useToolWindows();
   const visible = useEffectiveVisible(windows);
   const maximized = useEffectiveMaximized(windows);
+  const panelSlot = usePanelSlot();
   const appearance = useToolWindowAppearance();
   const { bars, widescreen } = appearance;
   const stripes = useStripes();
@@ -1392,7 +1430,7 @@ export function ToolWindowLayout({ editor }: { editor: ReactNode }) {
         const slot = slotOf(w);
         return (
           (w.anchor === side || slot === lowerSlot(side)) &&
-          (hasStripeButton(w, stripeButtons) || visible[slot] === w.id)
+          (hasStripeButton(w, stripeButtons) || visible[panelSlot(w)] === w.id)
         );
       }));
   const leftStripe = showStripe("left");
