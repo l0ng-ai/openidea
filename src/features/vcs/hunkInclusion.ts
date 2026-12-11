@@ -374,8 +374,10 @@ export function inclusionGutter(
         try {
           hunks = await commands.vcsDiffHunks(base, text);
         } catch {
+          if (seq !== this.seq || !this.live) return;
           const { state } = this.view;
-          if (seq === this.seq && this.live && state.field(shownField) !== state.field(blocksField))
+          const shown = state.field(shownField);
+          if (shown.length && shown !== state.field(blocksField) && state.doc.toString() === text)
             this.view.dispatch({ effects: dropShown.of(null), ...redrawCaret(state) });
           return;
         }
