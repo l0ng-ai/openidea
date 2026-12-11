@@ -69,14 +69,23 @@ pub async fn web_server_start(app: AppHandle, state: State<'_, AppState>) -> Ide
     let identifier = app.config().identifier.clone();
     let config_dir = ide_host::data_dirs::config_dir(&identifier).map_err(IdeError::invalid)?;
     let data_dir = ide_host::data_dirs::data_dir(&identifier).map_err(IdeError::invalid)?;
-    let base = config_dir.parent().unwrap_or(&config_dir).to_owned();
-    if data_dir.parent() != Some(&base) {
-        tracing::warn!(
-            "embedded web server uses the config-side layout: config {} and data {} do not share a parent",
-            config_dir.display(),
-            data_dir.display()
-        );
+    // The embedded server shares this app's identifier-scoped profile: config and data
+    // come from the same layout as the desktop app, so two builds with different
+    // identifiers never share one server profile.
+    let (config_root, data_root) = (config_dir.parent(), data_dir.parent());
+    if config_root.is_some() && config_root == data_root {
+        let base = config_root.unwrap().to_owned();
+        let status = state.web_server.start_with_dirs(&settings, &base, &config_dir, &data_dir).await?;
+        state.sink.emit(IdeEvent::WebServerStatusChanged);
+        crate::tray::sync(&app);
+        return Ok(status);
     }
+    tracing::warn!(
+        "embedded web server uses the config-side layout: config {} and data {} do not share a parent",
+        config_dir.display(),
+        data_dir.display()
+    );
+    let base = config_dir.parent().unwrap_or(&config_dir).to_owned();
     let status = state.web_server.start(&settings, &base).await?;
     state.sink.emit(IdeEvent::WebServerStatusChanged);
     crate::tray::sync(&app);
