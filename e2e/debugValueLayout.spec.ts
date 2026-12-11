@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, stubDesktop, test } from "./fixtures";
 
 test.use({ reducedMotion: "reduce" });
@@ -8,8 +9,7 @@ const TRANSCRIPT = Array.from(
   (_, index) => `Event ${String(index + 1).padStart(3, "0")}\tSettlement record verified`,
 ).join("\n");
 
-test("the debugger's full value uses the editor font and fills the resized viewer", async ({ workbench: page }) => {
-  await page.setViewportSize({ width: 1320, height: 880 });
+async function showValue(page: Page, text: string) {
   await stubDesktop(page);
   await page.evaluate(
     async ({ name, transcript }) => {
@@ -50,12 +50,17 @@ test("the debugger's full value uses the editor font and fills the resized viewe
       });
       toolWindowService().show("debug", true);
     },
-    { name: NAME, transcript: TRANSCRIPT },
+    { name: NAME, transcript: text },
   );
   const debug = page.getByRole("region", { name: "Debug", exact: true });
   await debug.getByRole("tab", { name: "Threads & Variables", exact: true }).click();
   await debug.getByRole("treeitem").filter({ hasText: NAME }).getByTitle("Show", { exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: `Value of ${NAME}` });
+  return page.getByRole("dialog", { name: `Value of ${NAME}` });
+}
+
+test("the debugger's full value uses the editor font and fills the resized viewer", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1320, height: 880 });
+  const dialog = await showValue(page, TRANSCRIPT);
   const value = dialog.locator("pre");
   await expect(value).toHaveText(TRANSCRIPT, { useInnerText: false });
   await expect(value).toHaveCSS("font-size", "18px");
@@ -81,6 +86,22 @@ test("the debugger's full value uses the editor font and fills the resized viewe
   await value.evaluate((el) => (el.scrollTop = el.scrollHeight));
   expect(await value.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   expect(await value.textContent()).toBe(TRANSCRIPT);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});
+
+test("a long debugger value keeps its original lines and scrolls horizontally", async ({ workbench: page }) => {
+  const text = "营业部: Settlement record verified  ".repeat(2_000) + "END";
+  const dialog = await showValue(page, text);
+  const value = dialog.locator("pre");
+  await expect(value).toBeFocused();
+  expect(await value.textContent()).toBe(text);
+  const overflow = await value.evaluate((el) => {
+    el.scrollLeft = el.scrollWidth;
+    return { horizontal: el.scrollLeft, vertical: el.scrollHeight - el.clientHeight };
+  });
+  expect(overflow.horizontal).toBeGreaterThan(0);
+  expect(overflow.vertical).toBe(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 });
