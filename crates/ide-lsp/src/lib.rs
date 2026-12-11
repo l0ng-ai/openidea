@@ -342,7 +342,7 @@ pub struct LspManager {
     /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
     /// root, so navigation between them reaches workspace sources, not library copies.
     linked_build_roots: RwLock<Vec<PathBuf>>,
-    /// The projects of a workspace window (canonical), as a container or attached to the opened one.
+    /// The projects of a workspace window, as a container or attached to the opened one.
     java_workspace_projects: RwLock<Vec<PathBuf>>,
     /// Those of [`Self::java_workspace_projects`] with a `pom.xml` at their top, when there are two
     /// or more: they share one java-analyzer at the window's root, which imports each of them as a
@@ -772,10 +772,9 @@ impl LspManager {
         }
     }
 
-    /// The projects of the workspace window ([`Self::java_workspace_projects`]). A project whose
-    /// folder can't be resolved isn't shared: files are matched by their resolved folder.
-    pub fn set_java_workspace_projects(&self, projects: Vec<PathBuf>) {
-        let mut projects: Vec<PathBuf> = projects.iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
+    /// The projects of the workspace window ([`Self::java_workspace_projects`]). Their folders are
+    /// resolved when the members are picked, so a folder created later still joins.
+    pub fn set_java_workspace_projects(&self, mut projects: Vec<PathBuf>) {
         projects.sort();
         projects.dedup();
         *self.java_workspace_projects.write() = projects;
@@ -789,7 +788,9 @@ impl LspManager {
             !projects.is_empty()
                 && paths.into_iter().any(|p| {
                     p.file_name().is_some_and(|n| n == "pom.xml")
-                        && p.parent().and_then(|d| dunce::canonicalize(d).ok()).is_some_and(|d| projects.contains(&d))
+                        && p.parent()
+                            .and_then(|d| dunce::canonicalize(d).ok())
+                            .is_some_and(|d| projects.iter().any(|m| dunce::canonicalize(m).is_ok_and(|m| m == d)))
                 })
         };
         if relevant {
@@ -800,8 +801,16 @@ impl LspManager {
     /// Updates [`Self::java_workspace_members`]. java-analyzer gets its workspace folders only when
     /// it starts, so a changed set restarts it: open files attach to the servers the new set picks.
     fn recheck_java_workspace_members(&self) {
-        let members: Vec<PathBuf> =
-            self.java_workspace_projects.read().iter().filter(|p| p.join("pom.xml").is_file()).cloned().collect();
+        // Resolved, as files are matched by their resolved folder; one that doesn't exist yet isn't a member.
+        let mut members: Vec<PathBuf> = self
+            .java_workspace_projects
+            .read()
+            .iter()
+            .filter_map(|p| dunce::canonicalize(p).ok())
+            .filter(|p| p.join("pom.xml").is_file())
+            .collect();
+        members.sort();
+        members.dedup();
         let members = if members.len() >= 2 { members } else { Vec::new() };
         let changed = {
             let mut current = self.java_workspace_members.write();
@@ -816,6 +825,11 @@ impl LspManager {
 
     /// Stops every java-analyzer and attaches the open files to the servers they get now.
     async fn restart_java_analyzer(&self) {
+        // Like `reconfigure`: no start races a reconfiguration, and none follows a shutdown.
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) || !self.execution_allowed.load(Ordering::Acquire) {
+            return;
+        }
         let retired = {
             let _gate = self.injections.gate.lock();
             let mut servers = self.servers.lock();
