@@ -1382,6 +1382,7 @@ fn parse_token_label_and_custom_context_tiers_roundtrip() {
     assert_eq!(models::parse_token_label("1M"), Some(1_000_000));
     assert_eq!(models::parse_token_label("1.5M tokens"), Some(1_500_000));
     assert_eq!(models::parse_token_label("128k ctx"), Some(128_000));
+    assert_eq!(models::parse_token_label("GPT-4 128K"), Some(128_000));
     assert_eq!(models::parse_token_label("1,000,000"), Some(1_000_000));
     assert_eq!(models::parse_token_label("custom"), None);
 

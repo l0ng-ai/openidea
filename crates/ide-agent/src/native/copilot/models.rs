@@ -446,31 +446,48 @@ pub(super) fn entries_from_catalog_data(catalog: &crate::catalogs::CatalogData) 
 
 pub(super) fn parse_token_label(label: &str) -> Option<u32> {
     let bytes = label.as_bytes();
-    let start = bytes.iter().position(u8::is_ascii_digit)?;
-    let mut i = start;
-    let mut num = String::new();
-    let mut seen_dot = false;
+    let mut i = 0;
+    let mut last_suffixed = None;
+    let mut last_plain = None;
     while i < bytes.len() {
-        match bytes[i] {
-            b'0'..=b'9' => num.push(bytes[i] as char),
-            b',' => {}
-            b'.' if !seen_dot => {
-                seen_dot = true;
-                num.push('.');
-            }
-            _ => break,
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
         }
-        i += 1;
+        let mut num = String::new();
+        let mut seen_dot = false;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'0'..=b'9' => num.push(bytes[i] as char),
+                b',' => {}
+                b'.' if !seen_dot => {
+                    seen_dot = true;
+                    num.push('.');
+                }
+                _ => break,
+            }
+            i += 1;
+        }
+        let rest = label[i..].trim_start();
+        let unit = rest.as_bytes().first().copied().map(|b| b.to_ascii_uppercase());
+        let (factor, has_suffix) = match unit {
+            Some(b'M') => (1_000_000.0, true),
+            Some(b'K') => (1_000.0, true),
+            _ => (1.0, false),
+        };
+        if let Ok(v) = num.parse::<f64>() {
+            let scaled = (v * factor).round();
+            if scaled.is_finite() && scaled >= 1.0 && scaled <= f64::from(u32::MAX) {
+                let parsed = scaled as u32;
+                if has_suffix {
+                    last_suffixed = Some(parsed);
+                } else {
+                    last_plain = Some(parsed);
+                }
+            }
+        }
     }
-    let rest = label[i..].trim_start();
-    let factor = match rest.as_bytes().first().copied().map(|b| b.to_ascii_uppercase()) {
-        Some(b'M') => 1_000_000.0,
-        Some(b'K') => 1_000.0,
-        _ => 1.0,
-    };
-    let v: f64 = num.parse().ok()?;
-    let scaled = (v * factor).round();
-    (scaled.is_finite() && scaled >= 1.0 && scaled <= f64::from(u32::MAX)).then_some(scaled as u32)
+    last_suffixed.or(last_plain)
 }
 
 /// Parses `models.list` + optional `models.listTokenPriceUnits` into catalog entries,

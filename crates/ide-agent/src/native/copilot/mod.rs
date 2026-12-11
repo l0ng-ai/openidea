@@ -169,11 +169,6 @@ pub(crate) fn is_transient_timeout_or_network_text(text: &str) -> bool {
         || ["timed out", "timeout", "the agent did not answer"].iter().any(|k| lower.contains(k))
 }
 
-fn is_rate_limit_text(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    ["usage limit", "rate limit", "rate_limit", "quota", "too many requests", "429"].iter().any(|k| lower.contains(k))
-}
-
 /// Classifies an RPC error from Copilot headless setup into an `AcpFallback` policy.
 pub(crate) fn fallback_for_rpc_error(err: &RpcError, after_handshake: bool) -> AcpFallback {
     match err {
@@ -189,7 +184,7 @@ pub(crate) fn fallback_for_rpc_error(err: &RpcError, after_handshake: bool) -> A
             if crate::acp::auth_required(*code, message)
                 || crate::is_transient_network_error(err)
                 || crate::usage_limit(err).is_some()
-                || is_rate_limit_text(&details)
+                || crate::is_usage_limit_text(&details)
                 || is_transient_timeout_or_network_text(&details)
             {
                 AcpFallback::None
@@ -739,7 +734,9 @@ fn from_copilot(e: RpcError) -> ResponseError {
             let details = crate::with_details(message.clone(), data.as_ref());
             let transient = !protocol
                 && !is_auth
-                && (transient_net || is_transient_timeout_or_network_text(&details) || is_rate_limit_text(&details));
+                && (transient_net
+                    || is_transient_timeout_or_network_text(&details)
+                    || crate::is_usage_limit_text(&details));
             ResponseError { code, message, data, transient }
         }
         RpcError::Timeout => ResponseError {
@@ -1060,19 +1057,22 @@ impl CopilotShim {
         let shim = self.clone();
         self.runtime.spawn(async move {
             struct ClearRefreshActive<'a> {
-                queue: &'a Mutex<RefreshQueue>,
+                shim: &'a CopilotShim,
                 disarmed: bool,
             }
             impl Drop for ClearRefreshActive<'_> {
                 fn drop(&mut self) {
                     if !self.disarmed {
-                        let mut q = self.queue.lock();
+                        // Keep live queued sessions so the next refresh attempt still updates them,
+                        // while pruning any sessions that have since closed.
+                        let live: HashSet<String> = self.shim.state.lock().sessions.keys().cloned().collect();
+                        let mut q = self.shim.refresh_queue.lock();
                         q.active = false;
-                        q.sessions.clear();
+                        q.sessions.retain(|sid| live.contains(sid));
                     }
                 }
             }
-            let mut guard = ClearRefreshActive { queue: &shim.refresh_queue, disarmed: false };
+            let mut guard = ClearRefreshActive { shim: &shim, disarmed: false };
             let Ok(fresh) = shim.refresh_catalog().await else {
                 return;
             };
