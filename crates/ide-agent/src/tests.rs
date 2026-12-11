@@ -9686,7 +9686,7 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
 /// Other machines for swarm tests: one, `b1` ("Build 01"), whose agents are `agent`.
 struct FakeMachines {
     agent: Arc<FakeAgent>,
-    settings: ide_core::settings::AgentSwarmSettings,
+    settings: Mutex<ide_core::settings::AgentSwarmSettings>,
     checkouts: Mutex<Vec<(String, String)>>,
     /// The next checkout fails, as on a machine that can't be reached.
     fail_checkout: AtomicBool,
@@ -9702,7 +9702,7 @@ impl crate::machines::Machines for FakeMachines {
         vec![crate::machines::Machine { id: "b1".into(), label: "Build 01".into() }]
     }
     fn settings(&self) -> ide_core::settings::AgentSwarmSettings {
-        self.settings.clone()
+        self.settings.lock().clone()
     }
     fn has_program<'a>(&'a self, _: &'a str, program: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<bool>> {
         Box::pin(async move { Ok(program == "gemini") })
@@ -9785,7 +9785,7 @@ fn swarm_with_machine(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>) {
     }
     let machines = Arc::new(FakeMachines {
         agent: agent.clone(),
-        settings,
+        settings: Mutex::new(settings),
         checkouts: Mutex::default(),
         fail_checkout: AtomicBool::new(true),
         pushes: Mutex::default(),
@@ -10026,6 +10026,86 @@ async fn moving_a_working_member_ends_its_turn_before_its_commits_come_here() {
     let posts = mgr.swarm(&swarm).unwrap().posts;
     assert!(posts.iter().any(|p| p.text.starts_with("@api You now run on this computer")));
     assert_eq!(silent(&mgr), 1, "{posts:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_a_swarm_does_not_report_the_turns_it_stopped_as_silent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, _machines) = swarm_with_machine(root);
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let add = json!({ "action": "add", "members": [{ "name": "api", "brief": "wait" }] });
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let api = mgr.swarm(&swarm).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &api, AgentStatus::Running).await;
+
+    mgr.swarm_stop(&swarm).unwrap();
+    wait_for(&mgr, &api, AgentStatus::Ready).await;
+    // A few scheduler passes after the stopped turn ended.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let posts = mgr.swarm(&swarm).unwrap().posts;
+    assert!(!posts.iter().any(|p| p.text.contains("[silent]")), "{posts:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_member_that_can_no_longer_start_leaves_the_roster_and_its_boss_is_told() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, machines) = swarm_with_machine(root);
+    machines.fail_checkout.store(false, Ordering::Release);
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    // Build 01 has one place: `api` takes it and `docs` waits for it.
+    let add = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "wait", "agent": "gemini", "machine": "build-01" },
+        { "name": "docs", "brief": "again", "agent": "gemini", "machine": "build-01" }
+    ]});
+    let reply = mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    assert!(reply.contains("docs (waiting for a free place)"), "{reply}");
+    let api = mgr.swarm(&swarm).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &api, AgentStatus::Running).await;
+
+    // The user turns Build 01 off for swarms: `docs` can no longer start there.
+    machines.settings.lock().machines.get_mut("b1").unwrap().enabled = false;
+    let told = tokio::time::timeout(Duration::from_secs(10), async {
+        while !mgr
+            .swarm(&swarm)
+            .unwrap()
+            .posts
+            .iter()
+            .any(|p| p.text.starts_with("@coordinator [error] docs could not start"))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // `api` works until stopped: stop it before asserting, so a failure doesn't hang the test.
+    mgr.swarm_stop(&swarm).unwrap();
+    wait_for(&mgr, &api, AgentStatus::Ready).await;
+    let board = mgr.swarm(&swarm).unwrap();
+    assert!(told.is_ok(), "the coordinator hears that docs can't start: {:?}", board.posts);
+    assert!(board.swarm.members.iter().all(|m| m.name != "docs"), "{:?}", board.swarm.members);
 }
 
 #[tokio::test(flavor = "multi_thread")]
