@@ -119,6 +119,7 @@ import { markdownCommandGutter } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
 import { activateThreadDumps } from "./threadDump/actions";
+import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
 import { clearRuntimeCache } from "./runtimes";
 import {
   adoptTemporary,
@@ -760,6 +761,7 @@ export function activate(): () => void {
     registerExternalTools(),
     activateStackTrace(),
     activateThreadDumps(),
+    activateDotnetDiagnostics(),
     listenForApplicationDeactivation(),
     installBuildTomcatSync(),
     trackRecentConfigurations(),

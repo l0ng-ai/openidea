@@ -21,6 +21,7 @@ import { tx } from "@/platform/i18n";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import { isThreadDump, parseThreadDump, type ThreadDump } from "./threadDump/parse";
 import { threadDumpTab, type ThreadDumpSource, type ThreadDumpTab, type VirtualSource } from "./threadDump/store";
+import type { DotnetCountersTab, GcHeapTab } from "./dotnetDiagnostics/store";
 
 export interface TraceTab {
   kind: "trace";
@@ -29,8 +30,11 @@ export interface TraceTab {
   model: ConsoleModel;
 }
 
-/** A tab of the Run tool window that is not a run session: a stack trace or a thread dump. */
-export type StackTraceTab = TraceTab | ThreadDumpTab;
+/**
+ * A tab of the Run tool window that is not a run session: a stack trace, a thread dump, or the
+ * counters or a heap snapshot of a .NET program.
+ */
+export type StackTraceTab = TraceTab | ThreadDumpTab | DotnetCountersTab | GcHeapTab;
 
 interface StackTraceState {
   tabs: StackTraceTab[];
@@ -77,6 +81,22 @@ function openTab(tab: StackTraceTab): string {
   useStackTraces.setState((s) => ({ tabs: [...s.tabs, tab] }));
   useRun.setState({ activeSession: tab.id });
   return tab.id;
+}
+
+/** Opens a tab made by `make` with a fresh id; returns the id. */
+export function openRunTab(make: (id: string) => StackTraceTab): string {
+  return openTab(make(`trace-${++seq}`));
+}
+
+/** Replaces tab `id` of kind `kind`, e.g. with its latest counters. */
+export function updateRunTab<K extends StackTraceTab["kind"]>(
+  id: string,
+  kind: K,
+  update: (tab: Extract<StackTraceTab, { kind: K }>) => Extract<StackTraceTab, { kind: K }>,
+) {
+  useStackTraces.setState((s) => ({
+    tabs: s.tabs.map((t) => (t.id === id && t.kind === kind ? update(t as Extract<StackTraceTab, { kind: K }>) : t)),
+  }));
 }
 
 function addTrace(text: string, title: string): string {

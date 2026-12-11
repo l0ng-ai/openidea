@@ -2468,6 +2468,13 @@ impl DebugManager {
         jvm_memory::session_heap_dump(session, dir, cancel).await
     }
 
+    /// The program session `s` debugs, from the adapter's `process` event; `None` before it
+    /// came or when the program ran elsewhere.
+    pub fn debuggee_pid(&self, s: DebugSessionId) -> IdeResult<Option<u32>> {
+        let session = self.session(s)?;
+        Ok(u32::try_from(session.debuggee_pid.load(Ordering::Acquire)).ok().filter(|&p| p > 0))
+    }
+
     /// `Thread.print -l` of the session's JVM, taking the session's class-table turn, and on JDK
     /// 21+ the JSON dump written into `json_dir`. A JVM the debugger holds suspended is asked
     /// only when it is 17 or later and its listener already runs: otherwise the request would hang

@@ -896,6 +896,13 @@ export const commands = {
 	/**  Disk usage per volume name (`docker system df -v`). */
 	dockerVolumeSizes: (endpoint: DockerEndpoint) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("docker_volume_sizes", { endpoint })),
 	/**
+	 *  Streams the System.Runtime counters of `target`'s .NET program to `on_update` until the
+	 *  program exits or request `request` is cancelled; `dotnet-counters` then stops.
+	 */
+	dotnetCounters: (request: RequestId, target: DotnetTarget, onUpdate: Channel<DotnetCounters>) => typedError<null, IdeError>(__TAURI_INVOKE("dotnet_counters", { request, target, onUpdate })),
+	/**  Writes a `.gcdump` heap snapshot of `target`'s .NET program and reads its statistics. */
+	dotnetGcdump: (request: RequestId, target: DotnetTarget) => typedError<GcHeap, IdeError>(__TAURI_INVOKE("dotnet_gcdump", { request, target })),
+	/**
 	 *  "Clear caches": drops syntax trees and EditorConfig files of the window's
 	 *  project, shrinks the in-memory index and compacts its on-disk cache.
 	 *  Ends a process OpenIDEA started (a row of the memory breakdown) and its
@@ -9427,6 +9434,24 @@ export type DocumentTextChange = {
 /**  A `dotnet` command the .NET tool window runs on a solution or project file. */
 export type DotnetCommand = "build" | "clean" | "restore";
 
+/**
+ *  The latest value of each System.Runtime counter the Counters tab shows; `None` until the
+ *  runtime reported it. Rates are per second.
+ */
+export type DotnetCounters = {
+	pid: number,
+	/**  Percent of all CPUs. */
+	cpu: number | null,
+	workingSetMb: number | null,
+	gcHeapMb: number | null,
+	gen0Gcs: number | null,
+	gen1Gcs: number | null,
+	gen2Gcs: number | null,
+	threadPoolQueue: number | null,
+	threadPoolThreads: number | null,
+	exceptions: number | null,
+};
+
 export type DotnetStatus = {
 	/**  `dotnet` is on the project's search path. */
 	found: boolean,
@@ -9436,6 +9461,12 @@ export type DotnetStatus = {
 	effective: string | null,
 	globalJson: GlobalJson | null,
 };
+
+/**
+ *  The process the Counters tab or a heap snapshot is about: a Run session's (the .NET program
+ *  in its process tree) or the program a debug session debugs.
+ */
+export type DotnetTarget = { kind: "run"; run: RunId } | { kind: "debug"; session: DebugSessionId };
 
 export type DotnetTestDiscovery = {
 	/**  The test assembly; TRX reports name it as the tests' `codeBase`. */
@@ -10617,6 +10648,30 @@ export type FunctionBreakpoint = {
 	condition: string | null,
 	hitCondition: string | null,
 	enabled: boolean,
+};
+
+/**  `dotnet-gcdump report` of a captured heap: live objects by type, largest first. */
+export type GcHeap = {
+	pid: number,
+	/**  The `.gcdump` file, for PerfView or Visual Studio. */
+	file: IpcPath,
+	bytes: number,
+	objects: number,
+	types: GcHeapType[],
+};
+
+export type GcHeapType = {
+	name: string,
+	/**  The assembly file, e.g. `System.Private.CoreLib.dll`; empty when the report names none. */
+	module: string,
+	count: number,
+	/**
+	 *  Bytes of one object, as `dotnet-gcdump report` lists them (the type's size from the
+	 *  first object it saw, so strings and arrays of other lengths differ).
+	 */
+	size: number,
+	/**  `size` × `count`: exact for fixed-size types, an estimate for strings and arrays. */
+	total: number,
 };
 
 export type GeneralSettings = {

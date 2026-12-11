@@ -2,11 +2,14 @@
 
 use crate::state::AppState;
 use ide_command::desktop_command;
-use ide_core::{IdeError, IdeResult, RunId};
+use ide_core::{IdeError, IdeResult, RequestId, RunId};
 use ide_host::ops::blocking;
 use ide_host::ops::coverage::KEEP_RUNS;
+use ide_profiler::dotnet_diag::{DotnetCounters, DotnetTarget, GcHeap};
 use ide_profiler::{Profile, ProfileMode, ProfilePrepared, ProfileSpec};
 use ide_run::{RunConfig, RunInfo};
+use std::path::PathBuf;
+use tauri::ipc::Channel;
 use tauri::{State, Window};
 
 /// How to run `config` under a profiler, or which profiler is missing.
@@ -37,15 +40,7 @@ async fn dotnet_config(state: &AppState, root: std::path::PathBuf, config: RunCo
     if config.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
         return Err(IdeError::invalid("Profiling a .NET project runs on this machine only, not on a run target."));
     }
-    let data = state.host.local_data_dir.clone();
-    let trace = blocking(move || {
-        ide_tools::Tools::new(&data)
-            .info(DOTNET_TRACE, &[])
-            .ok()
-            .and_then(|t| t.path)
-            .ok_or_else(|| IdeError::missing_tool(DOTNET_TRACE))
-    })
-    .await?;
+    let trace = registry_tool(state, DOTNET_TRACE).await?;
     let resolve_root = root.clone();
     let mut config = blocking(move || ide_run::dotnet::resolve(&resolve_root, config)).await?;
     let target = ide_run::dotnet::target_path(&root, &config).await?;
@@ -55,6 +50,92 @@ async fn dotnet_config(state: &AppState, root: std::path::PathBuf, config: RunCo
 }
 
 const DOTNET_TRACE: &str = "dotnet-trace";
+
+/// The IDE-installed `name` or one on `PATH`; a missing one is offered for install.
+async fn registry_tool(state: &AppState, name: &'static str) -> IdeResult<PathBuf> {
+    let data = state.host.local_data_dir.clone();
+    blocking(move || {
+        ide_tools::Tools::new(&data)
+            .info(name, &[])
+            .ok()
+            .and_then(|t| t.path)
+            .map(ide_core::IpcPath::into_path_buf)
+            .ok_or_else(|| IdeError::missing_tool(name))
+    })
+    .await
+}
+
+/// The process of `target` the .NET program runs in or under: a local run's process, or the
+/// program a debug session launched.
+fn target_root(state: &AppState, target: DotnetTarget) -> IdeResult<u32> {
+    let exited = || IdeError::invalid("The process has exited.");
+    match target {
+        DotnetTarget::Run { run } => {
+            if state.host.remote.runs.contains(run) {
+                return Err(IdeError::invalid(".NET counters and heap snapshots run on this machine only."));
+            }
+            local_pid(false, &state.host.processes.list(), run).ok_or_else(exited)
+        }
+        DotnetTarget::Debug { session } => state.host.debugger.debuggee_pid(session)?.ok_or_else(exited),
+    }
+}
+
+/// A fresh folder under the project's cache for one counters session or heap snapshot.
+fn output_dir(state: &AppState, window: &Window, kind: &str) -> IdeResult<PathBuf> {
+    let cache = state.project(window.label())?.cache_dir.join(kind);
+    Ok(ide_run::wrap::new_output_dir(&cache, KEEP_RUNS)?)
+}
+
+/// Streams the System.Runtime counters of `target`'s .NET program to `on_update` until the
+/// program exits or request `request` is cancelled; `dotnet-counters` then stops.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn dotnet_counters(
+    window: Window,
+    state: State<'_, AppState>,
+    request: RequestId,
+    target: DotnetTarget,
+    on_update: Channel<DotnetCounters>,
+) -> IdeResult<()> {
+    let counters = registry_tool(&state, DOTNET_COUNTERS).await?;
+    let root = target_root(&state, target)?;
+    let dir = output_dir(&state, &window, "dotnet-counters")?;
+    let cancel = state.host.begin_project_request(window.label(), request);
+    let result = blocking(move || {
+        let pid = ide_profiler::dotnet_diag::find_process(&counters, root)?;
+        ide_profiler::dotnet_diag::monitor(&counters, pid, &dir, &cancel, |c| _ = on_update.send(c.clone()))
+    })
+    .await;
+    state.host.end_request(request);
+    result
+}
+
+/// Writes a `.gcdump` heap snapshot of `target`'s .NET program and reads its statistics.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn dotnet_gcdump(
+    window: Window,
+    state: State<'_, AppState>,
+    request: RequestId,
+    target: DotnetTarget,
+) -> IdeResult<GcHeap> {
+    let gcdump = registry_tool(&state, DOTNET_GCDUMP).await?;
+    let root = target_root(&state, target)?;
+    let dir = output_dir(&state, &window, "gcdumps")?;
+    let cancel = state.host.begin_project_request(window.label(), request);
+    let result = blocking(move || {
+        let pid = ide_profiler::dotnet_diag::find_process(&gcdump, root)?;
+        ide_profiler::dotnet_diag::gcdump(&gcdump, pid, &dir, &cancel)
+    })
+    .await;
+    state.host.end_request(request);
+    result
+}
+
+const DOTNET_COUNTERS: &str = "dotnet-counters";
+const DOTNET_GCDUMP: &str = "dotnet-gcdump";
 
 /// Reads the profile a profiled run left behind.
 #[desktop_command(trust = trusted)]
@@ -126,4 +207,10 @@ mod tests {
     }
 }
 
-ide_command::desktop_domain!(profiler_collect, profiler_gc_before_stop, profiler_prepare);
+ide_command::desktop_domain!(
+    dotnet_counters,
+    dotnet_gcdump,
+    profiler_collect,
+    profiler_gc_before_stop,
+    profiler_prepare
+);
