@@ -56,6 +56,8 @@ describe("JVM frame candidates", () => {
     const moved = "/p/app/src/main/kotlin/Config.kt";
     files[free] = files[paid] = "package com.acme.flavor\nobject Config";
     files[moved] = "package com.acme.moved\nobject Config";
+    const commented = "/p/lib/src/main/kotlin/Config.kt";
+    files[commented] = "/*\npackage com.acme.flavor\n*/\n// package com.acme.flavor\npackage org.other\nobject Config";
     try {
       expect((await nameCandidates(jvmFrameTarget("com.acme.flavor.Config", "Config.kt", 9))).sort()).toEqual([
         free,
@@ -82,6 +84,7 @@ describe("JVM frame candidates", () => {
       delete files[free];
       delete files[paid];
       delete files[moved];
+      delete files[commented];
     }
   });
 });
