@@ -13,6 +13,7 @@ import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { EditorArea } from "../EditorArea";
 import { ProjectButton, TitleItem, VcsFallback } from "../TitleBar";
+import { useToolbarLabelWidth } from "../toolbarLabelWidth";
 import { useContributions, type ToolWindowContribution } from "../contributions";
 import { showToolWindow } from "../toolwindows/store";
 import { ToolWindowAsPage, ToolWindowView, useToolWindowPageNavs } from "../toolwindows/ToolWindows";
@@ -264,6 +265,8 @@ export function MobileShell() {
   const nav = useToolWindowPageNavs((s) => (current && page !== "editor" ? s.navs.get(current) : undefined));
   // Tool windows stay mounted once shown, so a page keeps its state when the user comes back.
   const [visited, setVisited] = useState<string[]>([]);
+  const [switchers, setSwitchers] = useState<HTMLDivElement | null>(null);
+  useToolbarLabelWidth(switchers);
   if (current && windows.has(current) && !visited.includes(current)) setVisited([...visited, current]);
 
   useEffect(() => installMobileShellFollow(), []);
@@ -355,7 +358,7 @@ export function MobileShell() {
               <Icon name="chevron-left" size={22} />
             </button>
           ) : null}
-          <div className={styles.switchers}>
+          <div ref={setSwitchers} className={styles.switchers}>
             <ProjectButton />
             {branchWidget ? <TitleItem item={branchWidget} /> : <VcsFallback />}
           </div>
