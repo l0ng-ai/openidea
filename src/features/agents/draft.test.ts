@@ -41,6 +41,8 @@ it("keeps a model comparison in worktrees across a reload", () => {
     "local",
   );
   expect(savedDraft({ isolation: "worktree", compareTargets: targets.slice(0, 1) }).isolation).toBe("local");
+});
+
 it("resolves the default provider by pin, last used, then installation", () => {
   // A pinned settings id wins when installed.
   expect(resolveDefaultProvider(providers, "codex", "claude")).toBe("claude");

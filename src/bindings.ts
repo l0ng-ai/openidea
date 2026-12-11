@@ -344,6 +344,7 @@ export const commands = {
 	agentSubscribeMobile: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<string, IdeError>(__TAURI_INVOKE("agent_subscribe_mobile", { onEvent, subscriber })),
 	/**  Swaps accepted changes in the local checkout from `from_task` to `to_task`. */
 	agentSwapAcceptedChanges: (fromTask: string, toTask: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_swap_accepted_changes", { fromTask, toTask, paths })),
+	/**
 	 *  Streams the agent events of EVERY open project to `subscriber` (a window's cross-project
 	 *  view), a shared manager's tasks only once, and announces roots joining and leaving with
 	 *  `Subscribed`/`Unsubscribed`; returns the deduped task snapshot of all projects.
