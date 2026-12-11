@@ -454,6 +454,46 @@ it("pushes an up-to-date repository from its own Push… to another target branc
   expect(mocks.ops[0]?.repo).toBe("/p/b");
 });
 
+it("pushes a typed Gerrit review ref as that ref", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repo: "/p/b" }));
+
+  fireEvent.change(await screen.findByRole("combobox", { name: "Target branch of b" }), {
+    target: { value: "refs/for/main" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(1));
+  expect(mocks.ops[0]?.op).toMatchObject({
+    op: "pushSelected",
+    selection: { target: "refs/for/main", specialRef: true },
+    force_with_lease: false,
+  });
+});
+
+it("pushes a typed name of a remote branch called refs/... as that branch", async () => {
+  mocks.named.set("/p/b", {
+    name: "origin/refs/legacy",
+    remote: true,
+    current: false,
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    lastCommitMs: null,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repo: "/p/b" }));
+
+  const target = await screen.findByRole("combobox", { name: "Target branch of b" });
+  fireEvent.change(target, { target: { value: "refs/" } });
+  expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  fireEvent.change(target, { target: { value: "refs/legacy" } });
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(1));
+  expect(mocks.ops[0]?.op).toMatchObject({ op: "pushSelected", selection: { target: "refs/legacy" } });
+  expect(mocks.ops[0]?.op).not.toHaveProperty("selection.specialRef");
+});
+
 it("asks to confirm each forced target and pushes nothing when one is declined", async () => {
   mocks.ask.mockResolvedValueOnce({ button: "force", checked: false }).mockResolvedValueOnce({ button: null });
   await openPushDialog();

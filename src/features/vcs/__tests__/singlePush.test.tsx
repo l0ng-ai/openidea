@@ -381,6 +381,44 @@ it("fetches a rejected destination and reopens the exact Git Log commit and cust
   }
 });
 
+it("pushes a typed Gerrit review ref as that ref, not as a branch of that name", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  fireEvent.change(target, { target: { value: "refs/for/master" } });
+  await waitFor(() =>
+    expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master", specialRef: true }),
+  );
+  expect(screen.queryByRole("checkbox", { name: "Set upstream" })).toBeNull();
+  expect(screen.queryByText("New")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() =>
+    expect(mocks.remote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "pushSelected",
+        selection: expect.objectContaining({ remote: "origin", target: "refs/for/master", specialRef: true }),
+      }),
+    ),
+  );
+});
+
+it("checks a typed ref's name and pushes a remote branch named refs/... as that branch", async () => {
+  const branch = { current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null };
+  useVcs.setState({
+    branches: [{ ...branch, name: "origin/refs/legacy", remote: true }],
+    branchesLoaded: true,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  fireEvent.change(target, { target: { value: "refs/for/ma ster" } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Branch name contains invalid characters");
+  expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
+  fireEvent.change(target, { target: { value: "refs/legacy" } });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/legacy" }));
+  expect(mocks.inspect.mock.lastCall![0]).not.toHaveProperty("specialRef");
+});
+
 it("switches a Git Log push to the chosen remote's refspec and keeps a manually entered branch", async () => {
   mocks.remotes.mockReturnValue([{ name: "origin" }, { name: "fork" }]);
   const source = { branch: "topic", revision: "c1" };
