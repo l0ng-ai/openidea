@@ -1507,9 +1507,15 @@ pub(crate) fn on_disk(path: &Path, rel: &str) -> Option<Option<Entry>> {
 
 /// The entry of `path` at `rev`.
 fn at_rev(repo: &Repo, path: &Path, rev: &str) -> IdeResult<Option<Entry>> {
-    // `HEAD` could move between the two reads.
-    let head = if rev == "HEAD" { repo.head()?.1 } else { None };
-    let rev = head.as_deref().unwrap_or(rev);
+    // `HEAD` could move between the two reads. Without a commit it holds nothing.
+    let head;
+    let rev = if rev == "HEAD" {
+        let Some(commit) = repo.head()?.1 else { return Ok(None) };
+        head = commit;
+        head.as_str()
+    } else {
+        rev
+    };
     let Some(bytes) = repo.file_bytes_at(path, Some(rev))? else { return Ok(None) };
     let link = repo.diff_entry_at(path, rev)?.is_some_and(|entry| entry.mode == "120000");
     Ok(Some(Entry { link, bytes }))
