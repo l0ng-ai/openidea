@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Branch, BranchInfo, Commit, FileStatus } from "@/bindings";
 
 const vcsStatus = vi.fn();
+const vcsBranchInfo = vi.fn();
+const vcsRoots = vi.fn();
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -10,8 +12,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       vcsStatus: () => vcsStatus(),
-      vcsBranchInfo: async () => ({ status: "ok", data: info() }),
-      vcsRoots: async () => ({ status: "ok", data: [{ root: "/p", operation: null }] }),
+      vcsBranchInfo: (repo: string | null) => vcsBranchInfo(repo),
+      vcsRoots: () => vcsRoots(),
     },
   };
 });
@@ -445,7 +447,49 @@ describe("log ordering and staleness", () => {
 describe("status refresh", () => {
   beforeEach(() => {
     vcsStatus.mockReset();
+    vcsBranchInfo.mockReset().mockResolvedValue({ status: "ok", data: info() });
+    vcsRoots.mockReset().mockResolvedValue({ status: "ok", data: [{ root: "/p", operation: null }] });
     useVcs.setState({ available: true, branchesLoaded: false, stashesLoaded: false, status: [] });
+  });
+
+  it("does not leave another repository's branch metadata selected after a failed refresh", async () => {
+    const first = "/p/a";
+    const second = "/p/b";
+    useVcs.setState({
+      roots: [first, second],
+      repo: first,
+      branchRoot: first,
+      branch: info({ head: "feature-a", operation: "rebase" }),
+      operations: { [first]: "rebase" },
+      status: [fs("a/committed.ts", { staged: "modified" })],
+    });
+    vcsRoots.mockResolvedValue({
+      status: "ok",
+      data: [
+        { root: first, head: "feature-a", operation: null, kind: "git" },
+        { root: second, head: "feature-b", operation: "rebase", kind: "git" },
+      ],
+    });
+    vcsStatus.mockResolvedValue({ status: "ok", data: [] });
+    vcsBranchInfo.mockImplementation(async (repo) => {
+      if (repo === first) throw new Error("first repository refs unavailable");
+      return { status: "ok", data: info({ head: "feature-b", operation: "rebase" }) };
+    });
+
+    await refreshNow();
+    expect(useVcs.getState()).toMatchObject({
+      repo: first,
+      branchRoot: first,
+      branch: { head: "feature-a" },
+      status: [],
+      error: "first repository refs unavailable",
+    });
+
+    vcsBranchInfo.mockResolvedValueOnce({ status: "ok", data: info({ head: "feature-a" }) });
+    await refreshNow();
+    await vi.waitFor(() =>
+      expect(useVcs.getState()).toMatchObject({ repo: second, branchRoot: second, branch: { head: "feature-b" } }),
+    );
   });
 
   it("a refresh requested while one is running resolves only after a newer refresh", async () => {
