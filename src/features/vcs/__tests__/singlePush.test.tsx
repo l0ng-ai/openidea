@@ -422,21 +422,17 @@ it("keeps a Gerrit ref and a similarly named remote branch distinct", async () =
   expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master" });
 });
 
-it("checks a typed ref's name and pushes a remote branch named refs/... as that branch", async () => {
-  const branch = { current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null };
-  useVcs.setState({
-    branches: [{ ...branch, name: "origin/refs/legacy", remote: true }],
-    branchesLoaded: true,
-  });
+it("checks a typed ref's name and sends non-branch refs literally", async () => {
   render(<VcsDialogHost />);
   await act(() => showPushDialog());
   const target = await screen.findByRole("combobox", { name: "Target branch" });
   fireEvent.change(target, { target: { value: "refs/for/ma ster" } });
   expect(await screen.findByRole("alert")).toHaveTextContent("Branch name contains invalid characters");
   expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
-  fireEvent.change(target, { target: { value: "refs/legacy" } });
-  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/legacy" }));
-  expect(mocks.inspect.mock.lastCall![0]).not.toHaveProperty("specialRef");
+  fireEvent.change(target, { target: { value: "refs/notes/review" } });
+  await waitFor(() =>
+    expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/notes/review", specialRef: true }),
+  );
 });
 
 it("switches a Git Log push to the chosen remote's refspec and keeps a manually entered branch", async () => {

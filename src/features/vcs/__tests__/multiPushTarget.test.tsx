@@ -470,19 +470,19 @@ it("pushes a typed Gerrit review ref as that ref", async () => {
   });
 });
 
-it("keeps a new branch name outside the Gerrit namespace as a branch", async () => {
+it("normalizes a full branch ref for ordinary branch pushes", async () => {
   render(<VcsDialogHost />);
   await act(() => showPushDialog({ repo: "/p/b" }));
   fireEvent.change(await screen.findByRole("combobox", { name: "Target branch of b" }), {
-    target: { value: "refs/notes/review" },
+    target: { value: "refs/heads/review" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Push" }));
   await waitFor(() => expect(mocks.ops).toHaveLength(1));
-  expect(mocks.ops[0]?.op).toMatchObject({ op: "pushSelected", selection: { target: "refs/notes/review" } });
+  expect(mocks.ops[0]?.op).toMatchObject({ op: "pushSelected", selection: { target: "review" } });
   expect(mocks.ops[0]?.op).not.toHaveProperty("selection.specialRef");
 });
 
-it("pushes a typed name of a remote branch called refs/... as that branch", async () => {
+it("validates a typed ref and preserves an explicitly qualified branch name", async () => {
   mocks.named.set("/p/b", {
     name: "origin/refs/legacy",
     remote: true,
@@ -498,8 +498,7 @@ it("pushes a typed name of a remote branch called refs/... as that branch", asyn
   const target = await screen.findByRole("combobox", { name: "Target branch of b" });
   fireEvent.change(target, { target: { value: "refs/" } });
   expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
-  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  fireEvent.change(target, { target: { value: "refs/legacy" } });
+  fireEvent.change(target, { target: { value: "origin/refs/legacy" } });
   fireEvent.click(screen.getByRole("button", { name: "Push" }));
   await waitFor(() => expect(mocks.ops).toHaveLength(1));
   expect(mocks.ops[0]?.op).toMatchObject({ op: "pushSelected", selection: { target: "refs/legacy" } });

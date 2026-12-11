@@ -297,13 +297,20 @@ interface TargetEdit {
   branch?: boolean;
 }
 
-// A literal Gerrit destination is independent of the remote branch list. A branch selected
-// from the list or entered with the remote prefix still goes through the ordinary branch path.
-const typedGerritRef = (edit: TargetEdit) => !edit.branch && edit.text.trim().startsWith("refs/for/");
+const branchRefPrefix = "refs/heads/";
+
+// A typed full ref is independent of the remote branch list. Selecting a branch from the
+// list or typing its full refs/heads/ name uses the normal branch checks.
+function typedSpecialRef(edit: TargetEdit) {
+  const text = edit.text.trim();
+  return !edit.branch && text.startsWith("refs/") && !text.startsWith(branchRefPrefix);
+}
 
 function editedTarget(edit: TargetEdit) {
   const text = edit.text.trim();
-  return edit.branch || typedGerritRef(edit) ? text : stripRemotePrefix(text, edit.remote);
+  if (edit.branch || typedSpecialRef(edit)) return text;
+  if (text.startsWith(branchRefPrefix)) return text.slice(branchRefPrefix.length);
+  return stripRemotePrefix(text, edit.remote);
 }
 
 function targetField(edit: TargetEdit | undefined | null, remote: string | null, initial: string) {
@@ -681,8 +688,7 @@ function MultiPushDialog({
       return reviewed.specialRef;
     }
     const typed = edits[r.root]?.target;
-    if (typed && typedGerritRef(typed)) return true;
-    return !typed?.branch && targetNameOf(r) === targetOf(r) && !!destinationOf(r)?.selection.specialRef;
+    return typed ? typedSpecialRef(typed) : !!destinationOf(r)?.selection.specialRef;
   };
   // A typed ref is checked like a branch name; a refspec destination is taken as configured.
   const targetError = (r: RepoPush) =>
@@ -1249,8 +1255,9 @@ function PushDialog({
   const remoteBranchNames = useMemo(() => remoteTargetNames(branches, remote), [branches, remote]);
   const specialRef = sameReview
     ? !!reviewed.specialRef
-    : (targetOverride !== null && typedGerritRef(targetOverride)) ||
-      (!targetOverride?.branch && !retarget && !!remoteDestination?.selection.specialRef);
+    : targetOverride
+      ? typedSpecialRef(targetOverride)
+      : !!remoteDestination?.selection.specialRef;
   // A typed ref is checked like a branch name; a refspec destination is taken as configured.
   const targetError =
     remote && target !== null && (!specialRef || targetOverride !== null) ? validateBranchName(target, true, []) : null;
