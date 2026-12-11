@@ -453,6 +453,25 @@ fn a_failing_download_without_a_fresh_entry_still_names_its_source() {
     assert!(err.message.contains("acme.hello-1.0.0.oiplugin"), "{}", err.message);
 }
 
+#[test]
+fn a_failing_download_still_names_its_source_when_refresh_removes_the_offer() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (package, entry) = signed_hello(&market, "1.0.0", &key, &f.host);
+    f.host.set_market_url(Some(write_index(&market, &key, vec![entry], vec![], false)));
+    f.host.refresh_market().unwrap();
+
+    write_index(&market, &key, vec![], vec![], false);
+    std::fs::remove_file(&package).unwrap();
+
+    let err = f.host.download_market_plugin("acme.hello").unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert!(err.message.contains("acme.hello-1.0.0.oiplugin"), "{}", err.message);
+    assert!(f.host.market_plugins().is_empty());
+}
+
 /// A loopback HTTP server whose answer to every request `respond` writes; the URL of its index.
 fn serve_with(respond: impl Fn(&mut std::net::TcpStream) + Send + 'static) -> String {
     use std::io::{BufRead, BufReader};

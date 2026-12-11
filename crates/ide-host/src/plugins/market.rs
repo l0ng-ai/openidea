@@ -340,40 +340,28 @@ impl PluginHost {
     /// marketplace has since pruned that version's asset) reads the marketplace
     /// again and tries once more from the fresh entry.
     pub fn download_market_plugin(&self, id: &str) -> IdeResult<PathBuf> {
-        let kept = self.offered_entry(id);
-        match self.download_from_kept_index(id) {
-            Ok(dir) => Ok(dir),
-            Err(e) if e.kind == ErrorKind::Unavailable => {
-                // The kept index names an asset a newer release may have pruned:
-                // read the marketplace again, and try once more when it now offers
-                // another entry for `id`.
-                if self.refresh_market().is_err()
-                    || self.offered_entry(id).map(|e| (e.version, e.download)) == kept.map(|e| (e.version, e.download))
-                {
-                    return Err(e);
-                }
-                self.download_from_kept_index(id)
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    /// The entry for `id` the kept index offers, if any.
-    fn offered_entry(&self, id: &str) -> Option<IndexEntry> {
-        let index = self.market.read().clone()?;
-        index.offered().into_iter().find(|(e, _)| e.id == id).map(|(e, _)| e.clone())
-    }
-
-    /// The download of `id` from the index already kept, checked against it
-    /// (digest and signature), unpacked for the install page.
-    fn download_from_kept_index(&self, id: &str) -> IdeResult<PathBuf> {
         let url = self.market_url().ok_or_else(|| IdeError::unavailable("no plugin marketplace is configured"))?;
-        let index = self.market.read().clone().ok_or_else(|| IdeError::unavailable("refresh the marketplace first"))?;
+        let kept = self.market_download_entry(id)?;
+        let error = match self.download_market_entry(&url, &kept) {
+            Err(e) if e.kind == ErrorKind::Unavailable => e,
+            result => return result,
+        };
+        if self.refresh_market().is_ok()
+            && let Ok(fresh) = self.market_download_entry(id)
+            && (fresh.version != kept.version || fresh.download != kept.download)
+        {
+            return self.download_market_entry(&url, &fresh);
+        }
+        Err(error)
+    }
+
+    fn market_download_entry(&self, id: &str) -> IdeResult<IndexEntry> {
+        let kept = self.market.read();
+        let index = kept.as_ref().ok_or_else(|| IdeError::unavailable("refresh the marketplace first"))?;
         let (entry, compatible) = index
             .offered()
             .into_iter()
             .find(|(e, _)| e.id == id)
-            .map(|(e, ok)| (e.clone(), ok))
             .ok_or_else(|| IdeError::not_found(format!("{id} is not in the marketplace")))?;
         if !compatible {
             return Err(IdeError::unavailable(format!(
@@ -381,10 +369,14 @@ impl PluginHost {
                 entry.name, entry.version, entry.engine
             )));
         }
-        let download = resolve(&url, &entry.download);
+        Ok(entry.clone())
+    }
+
+    fn download_market_entry(&self, url: &str, entry: &IndexEntry) -> IdeResult<PathBuf> {
+        let download = resolve(url, &entry.download);
         // An index read by this version holds only downloads it may reach. The one kept by an
         // earlier version does not say where it was read: it is judged against the marketplace in use.
-        if !reachable_from(&url, &download) {
+        if !reachable_from(url, &download) {
             return Err(IdeError::invalid(format!(
                 "the marketplace's download of {} {} is not on the network",
                 entry.id, entry.version
@@ -413,7 +405,7 @@ impl PluginHost {
                     String::new()
                 }
             );
-            let fetched = self.fetch_market_package(&candidate.url, &entry, &archive);
+            let fetched = self.fetch_market_package(&candidate.url, entry, &archive);
             if let Some(mirror) = &candidate.mirror {
                 mirror::report(mirror, fetched.is_ok());
             }
