@@ -5844,7 +5844,7 @@ export type AppearanceSettings_Deserialize = {
 	showStatusBar?: boolean,
 	/**  The tab bar switching between open project windows; off hides it in every window. */
 	showProjectTabs?: boolean,
-	/**  The project window switcher in the left sidebar; off hides it in every window. */
+	/**  The project window switcher in the left sidebar; opt-in, so it starts off. */
 	showProjectWindowRail?: boolean,
 	/**
 	 *  View › Appearance › Navigation Bar: the file path breadcrumbs, shown in
@@ -5929,7 +5929,7 @@ export type AppearanceSettings_Serialize = {
 	showStatusBar: boolean,
 	/**  The tab bar switching between open project windows; off hides it in every window. */
 	showProjectTabs: boolean,
-	/**  The project window switcher in the left sidebar; off hides it in every window. */
+	/**  The project window switcher in the left sidebar; opt-in, so it starts off. */
 	showProjectWindowRail: boolean,
 	/**
 	 *  View › Appearance › Navigation Bar: the file path breadcrumbs, shown in

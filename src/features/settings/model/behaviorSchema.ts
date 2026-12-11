@@ -110,7 +110,7 @@ export interface AppearanceExtras {
   showStatusBar: boolean;
   /** The tab bar switching between open project windows. */
   showProjectTabs: boolean;
-  /** The project window switcher in the left sidebar. */
+  /** The project window switcher in the left sidebar; opt-in, off by default. */
   showProjectWindowRail: boolean;
   /** View › Appearance › Navigation Bar: the file path breadcrumbs, shown above
    * the editor, in the status bar, or not at all. */
@@ -209,7 +209,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showMainToolbar: true,
   showStatusBar: true,
   showProjectTabs: true,
-  showProjectWindowRail: true,
+  showProjectWindowRail: false,
   navigationBar: "statusBar",
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center" },
   presentationAssistant: {

@@ -109,10 +109,10 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ showProjectTabs: "no" }).showProjectTabs).toBe(true);
   });
 
-  it("defaults the sidebar project window switcher to on and honours the stored value", () => {
-    expect(validateAppearanceExtras({}).showProjectWindowRail).toBe(true);
-    expect(validateAppearanceExtras({ showProjectWindowRail: false }).showProjectWindowRail).toBe(false);
-    expect(validateAppearanceExtras({ showProjectWindowRail: "no" }).showProjectWindowRail).toBe(true);
+  it("defaults the sidebar project window switcher to off and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).showProjectWindowRail).toBe(false);
+    expect(validateAppearanceExtras({ showProjectWindowRail: true }).showProjectWindowRail).toBe(true);
+    expect(validateAppearanceExtras({ showProjectWindowRail: "no" }).showProjectWindowRail).toBe(false);
   });
 
   it("defaults Hide open tool windows on shortcut to off and honours the stored value", () => {

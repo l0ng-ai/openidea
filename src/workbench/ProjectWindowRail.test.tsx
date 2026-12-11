@@ -15,7 +15,7 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 beforeEach(() => {
   vi.mocked(executeAction).mockClear();
   localStorage.clear();
-  useProject.setState({ settings: null });
+  useProject.setState({ settings: { appearance: { showProjectWindowRail: true } } as unknown as Settings });
   useWindowGroup.setState({
     tabs: [
       { label: "main", name: "Frontend", root: "/front", current: true },
@@ -38,8 +38,11 @@ it("stays hidden while the group has a single window", () => {
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 
-it("hides the rail when the sidebar setting is off", () => {
+it("stays off until the sidebar setting is enabled", () => {
   useProject.setState({ settings: { appearance: { showProjectWindowRail: false } } as unknown as Settings });
+  render(<ProjectWindowRail showNames />);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  useProject.setState({ settings: null });
   render(<ProjectWindowRail showNames />);
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });

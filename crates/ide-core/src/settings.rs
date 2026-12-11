@@ -1355,7 +1355,7 @@ pub struct AppearanceSettings {
     pub show_status_bar: bool,
     /// The tab bar switching between open project windows; off hides it in every window.
     pub show_project_tabs: bool,
-    /// The project window switcher in the left sidebar; off hides it in every window.
+    /// The project window switcher in the left sidebar; opt-in, so it starts off.
     pub show_project_window_rail: bool,
     /// View › Appearance › Navigation Bar: the file path breadcrumbs, shown in
     /// the status bar by default, above the editor, or not at all.
@@ -1498,7 +1498,7 @@ impl Default for AppearanceSettings {
             show_main_toolbar: true,
             show_status_bar: true,
             show_project_tabs: true,
-            show_project_window_rail: true,
+            show_project_window_rail: false,
             navigation_bar: NavigationBarPosition::StatusBar,
             status_bar_widgets: BTreeMap::new(),
             main_toolbar: None,
@@ -2846,13 +2846,13 @@ mod tests {
     }
 
     #[test]
-    fn project_window_switchers_default_on_and_round_trip() {
+    fn project_window_switchers_round_trip_with_expected_defaults() {
         let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
         assert!(old.appearance.show_project_tabs);
-        assert!(old.appearance.show_project_window_rail);
+        assert!(!old.appearance.show_project_window_rail);
         let defaults = Settings::default().appearance;
         assert!(defaults.show_project_tabs);
-        assert!(defaults.show_project_window_rail);
+        assert!(!defaults.show_project_window_rail);
         for enabled in [false, true] {
             let mut settings = Settings::default();
             settings.appearance.show_project_tabs = enabled;

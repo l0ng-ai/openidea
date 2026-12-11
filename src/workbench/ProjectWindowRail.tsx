@@ -39,7 +39,7 @@ function run(work: Promise<unknown>) {
  */
 export function ProjectWindowRail({ showNames }: { showNames: boolean }) {
   const tabs = useWindowGroup((s) => s.tabs);
-  const hidden = useProject((s) => s.settings?.appearance?.showProjectWindowRail === false);
+  const hidden = useProject((s) => s.settings?.appearance?.showProjectWindowRail !== true);
   const tx = useTx();
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
   if (hidden || tabs.length < 2) return null;
