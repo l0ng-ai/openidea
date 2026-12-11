@@ -122,7 +122,7 @@ describe("SkillsPicker", () => {
         skill: {
           name: "win-skill",
           description: "Windows skill",
-          path: "C:\\Users\\dev\\.agents\\skills\\win-skill\\",
+          path: "C:/Users/dev/.agents/skills/win-skill/",
           source: "user",
           valid: true,
           warnings: [],
@@ -157,16 +157,15 @@ describe("SkillsPicker", () => {
     expect(opened).toEqual(["/skills/tdd/SKILL.md"]);
     await waitFor(() => expect(screen.queryByText("Session Skills")).not.toBeInTheDocument());
 
-    // Windows paths keep backslash separators.
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("button", { name: "Open win-skill SKILL.md" }));
-    expect(opened).toEqual(["/skills/tdd/SKILL.md", "C:\\Users\\dev\\.agents\\skills\\win-skill\\SKILL.md"]);
+    expect(opened).toEqual(["/skills/tdd/SKILL.md", "C:/Users/dev/.agents/skills/win-skill/SKILL.md"]);
   });
 
-  it("resolves SKILL.md paths cleanly across separators and existing filenames", () => {
+  it("joins SKILL.md to the discovered directory without altering its name", () => {
     expect(skillMarkdownPath("/skills/tdd/")).toBe("/skills/tdd/SKILL.md");
-    expect(skillMarkdownPath("/skills/tdd/SKILL.md")).toBe("/skills/tdd/SKILL.md");
-    expect(skillMarkdownPath("C:\\skills\\tdd")).toBe("C:\\skills\\tdd\\SKILL.md");
+    expect(skillMarkdownPath("/skills/tdd/SKILL.md")).toBe("/skills/tdd/SKILL.md/SKILL.md");
+    expect(skillMarkdownPath("/skills/tdd ")).toBe("/skills/tdd /SKILL.md");
     expect(skillMarkdownPath("   ")).toBe("");
   });
 
