@@ -131,6 +131,8 @@ pub trait DocumentObserver: Send + Sync {
         _full_text: &dyn Fn() -> String,
     ) {
     }
+    /// A virtual reload kept the same text. Its source may still have changed.
+    fn virtual_reloaded(&self, _doc: DocId, _uri: &str, _version: u32, _full_text: &dyn Fn() -> String) {}
     /// The same changes as the preceding [`DocumentObserver::changed`] call, in
     /// byte coordinates of the `\n`-normalized text (incremental re-parsing).
     fn edited(&self, _doc: DocId, _version: u32, _edits: &[ByteEdit]) {}
@@ -1671,11 +1673,21 @@ impl Documents {
             }
             ide_vfs::encode("", encoding, false)?;
             st.doc.set_line_ending(LineEnding::detect(text));
-            self.replace_locked(doc, st, text)?;
+            let changed = self.replace_locked(doc, st, text)?;
             st.encoding = encoding.to_owned();
             st.has_bom = has_bom;
             // Reloading is not an edit: the buffer matches its source again.
             self.set_dirty(doc, st, false);
+            if !changed
+                && st.observed
+                && let Some(uri) = st.uri.as_deref()
+            {
+                let text = OnceCell::new();
+                let full_text = || text.get_or_init(|| st.doc.text()).clone();
+                for observer in self.observers() {
+                    observer.virtual_reloaded(doc, uri, st.doc.version(), &full_text);
+                }
+            }
             Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
         })
     }

@@ -1797,8 +1797,7 @@ impl LspManager {
         self.schedule_injections(doc);
     }
 
-    /// Opens a read-only virtual document (`jdt://…`) on the server that
-    /// returned its URI (`didOpen` only: it is never changed or saved).
+    /// Opens a read-only virtual document on the server that provided its text.
     pub fn did_open_virtual(&self, doc: DocId, uri: &str, language: &LanguageId, version: u32, text: &str) {
         let _gate = self.injections.gate.lock();
         if self.docs.lock().contains_key(&doc) {
@@ -1858,14 +1857,7 @@ impl LspManager {
                 compose_detected && docs.values().any(|d| d.compose_detected && d.path == state.path);
             let mut servers = std::mem::take(&mut state.servers);
             for a in &mut servers {
-                if let Some(run) = a.server.running() {
-                    if run.opens_document(&state.language, &state.path) {
-                        let language_id = self.languages.server_language_id(&state.language, &a.server.name);
-                        let params = state.did_open_params(&language_id);
-                        user_did_open(&a.server, &run, &state.path, &state.uri, params);
-                    }
-                    a.opened_gen = Some(run.generation);
-                }
+                self.open_attachment(&state, a);
             }
             state.servers = servers;
             docs.insert(doc, state);
@@ -1896,6 +1888,17 @@ impl LspManager {
         }
     }
 
+    fn open_attachment(&self, doc: &DocState, attachment: &mut Attached) {
+        if let Some(run) = attachment.server.running() {
+            if run.opens_document(&doc.language, &doc.path) {
+                let language_id = self.languages.server_language_id(&doc.language, &attachment.server.name);
+                let params = doc.did_open_params(&language_id);
+                user_did_open(&attachment.server, &run, &doc.path, &doc.uri, params);
+            }
+            attachment.opened_gen = Some(run.generation);
+        }
+    }
+
     pub fn did_change(&self, doc: DocId, version: u32, changes: &[AppliedChange], full_text: &dyn Fn() -> String) {
         // The servers may be holding a revision's text while a jump is being
         // answered. That text is stale the moment the user edits; drop it so
@@ -1906,6 +1909,13 @@ impl LspManager {
         let _gate = self.injections.gate.lock();
         let mut docs = self.docs.lock();
         let Some(d) = docs.get_mut(&doc) else { return };
+        let jdt_uri = d.path.to_str().filter(|path| path.starts_with("jdt:"));
+        let new_text_server = jdt_uri
+            .and_then(|uri| self.jdt_text_owner(uri))
+            .filter(|server| !d.servers.iter().any(|a| a.server.id == server.id));
+        if jdt_uri.is_some() && changes.is_empty() && new_text_server.is_none() {
+            return;
+        }
         // One counter per file, above the swap's versions too: a change the
         // server sees as stale would be dropped, leaving its text on the
         // revision.
@@ -1913,6 +1923,33 @@ impl LspManager {
         d.changed = std::time::Instant::now();
         d.closing_labels = None;
         d.symbols = None;
+
+        if let Some(server) = new_text_server {
+            // Reload replaced the displayed source. Navigation on this DocId must use the
+            // provider of that text, and the old provider must not reopen it after a restart.
+            let old = std::mem::take(&mut d.servers);
+            for attachment in &old {
+                if let Some(run) = attachment.opened_gen.and_then(|g| attachment.server.running_gen(g))
+                    && run.opens_document(&d.language, &d.path)
+                    && let Err(e) =
+                        run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
+                {
+                    tracing::debug!("{}: didClose: {e}", attachment.server.name);
+                }
+            }
+            d.text = Arc::new(DocText::new(&full_text()));
+            let mut attachment = Attached { server: server.clone(), opened_gen: None };
+            self.open_attachment(d, &mut attachment);
+            d.servers = vec![attachment];
+            let path = d.path.clone();
+            drop(docs);
+            for attachment in old {
+                self.forget_pulled(&attachment.server, &path, attachment.server.running().as_ref());
+            }
+            self.ensure_started(&server);
+            self.schedule_pull(doc, None, Duration::ZERO);
+            return;
+        }
 
         // Servers that have this document open on their current instance.
         let targets: Vec<(Arc<Server>, Running, SyncKind, Encoding)> = d
@@ -5228,10 +5265,12 @@ impl LspManager {
     /// and commands to an instance with other text; else, also when that one cannot start, the
     /// one that last returned the URI.
     pub(crate) fn jdt_text_server(&self, uri: &str) -> Option<Arc<Server>> {
-        let id = self.jdt_text_servers.lock().get(uri).copied();
-        id.and_then(|id| self.servers.lock().iter().find(|s| s.id == id).cloned())
-            .filter(|s| !s.cannot_start())
-            .or_else(|| self.origin_server(uri))
+        self.jdt_text_owner(uri).filter(|s| !s.cannot_start()).or_else(|| self.origin_server(uri))
+    }
+
+    fn jdt_text_owner(&self, uri: &str) -> Option<Arc<Server>> {
+        let id = *self.jdt_text_servers.lock().get(uri)?;
+        self.servers.lock().iter().find(|s| s.id == id).cloned()
     }
 
     /// The source attachment the jdtls serving `jdt:` class `uri` resolves; `None` when the

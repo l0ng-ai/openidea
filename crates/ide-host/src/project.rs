@@ -3410,6 +3410,11 @@ impl DocumentObserver for LspObserver {
     ) {
         self.0.did_change(doc, version, changes, full_text);
     }
+    fn virtual_reloaded(&self, doc: ide_core::DocId, uri: &str, version: u32, full_text: &dyn Fn() -> String) {
+        if uri.starts_with("jdt:") {
+            self.0.did_change(doc, version, &[], full_text);
+        }
+    }
     fn saved(&self, doc: ide_core::DocId, _path: &Path, text: &str, _bytes: &[u8]) {
         self.0.did_save(doc, text);
     }

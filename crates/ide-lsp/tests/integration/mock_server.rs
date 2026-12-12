@@ -30,6 +30,7 @@ struct MockState {
     requests: Mutex<Vec<(String, Value)>>,
     /// The launch (1-based) that served each `workspace/executeCommand`, with the command.
     commands_by_launch: Mutex<Vec<(usize, String)>>,
+    hovers_by_launch: Mutex<Vec<usize>>,
     /// uri → text as reconstructed by the mock from didOpen/didChange.
     docs: Mutex<HashMap<String, String>>,
     responses: Mutex<HashMap<String, Value>>,
@@ -145,6 +146,8 @@ impl Handler for MockHandler {
         s.requests.lock().push((method.to_owned(), params.clone()));
         if method == "workspace/executeCommand" {
             s.commands_by_launch.lock().push((self.2, params["command"].as_str().unwrap_or_default().to_owned()));
+        } else if method == "textDocument/hover" {
+            s.hovers_by_launch.lock().push(self.2);
         }
         match method {
             "initialize" => {
@@ -6739,11 +6742,49 @@ async fn jdt_class_served_by_a_module() -> (Harness, Arc<MockState>, ServerId) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn jdt_reload_keeps_the_new_text_provider_when_the_old_module_restarts() {
+    assert_jdt_reload_switches_open_document_provider(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn jdt_reload_can_switch_provider_without_a_text_edit() {
+    assert_jdt_reload_switches_open_document_provider(true).await;
+}
+
+async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool) {
     let (h, state, module) = jdt_class_served_by_a_module().await;
+    struct DocumentSync(Arc<LspManager>);
+    impl ide_workspace::documents::DocumentObserver for DocumentSync {
+        fn opened(&self, info: &ide_workspace::DocumentInfo) {
+            self.0.did_open_virtual(info.id, info.uri.as_deref().unwrap(), &info.language, info.version, &info.text);
+        }
+        fn changed(
+            &self,
+            doc: DocId,
+            _: &Path,
+            version: u32,
+            changes: &[ide_text::AppliedChange],
+            full_text: &dyn Fn() -> String,
+        ) {
+            self.0.did_change(doc, version, changes, full_text);
+        }
+        fn virtual_reloaded(&self, doc: DocId, _: &str, version: u32, full_text: &dyn Fn() -> String) {
+            self.0.did_change(doc, version, &[], full_text);
+        }
+    }
+    let documents =
+        ide_workspace::Documents::new(Arc::new(ide_core::NullSink), Box::new(|_, _| LanguageId::new("java")));
+    documents.add_observer(Arc::new(DocumentSync(h.mgr.clone())));
+    let original = h.mgr.virtual_document(SERVED_JDT).await.unwrap();
+    let doc = documents
+        .open_virtual(SERVED_JDT, original.language_id, &original.text, &original.encoding, original.has_bom, true)
+        .unwrap()
+        .id;
+    assert_eq!(h.mgr.document_servers(doc), vec![module]);
+    let root = h.mgr.servers().into_iter().find(|s| s.name == "jdtls" && s.root.as_ref() == h.root).unwrap().id;
     let root_sources = h.root.join("root-sources.jar");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&root_sources).unwrap());
     zip.start_file("p/Outer.java", zip::write::SimpleFileOptions::default()).unwrap();
-    let root_source = "package p;\nclass Outer { /* ROOT */ }";
+    let root_source = if unchanged_text { original.text.as_str() } else { "package p;\nclass Outer { /* ROOT */ }" };
     std::io::Write::write_all(&mut zip, root_source.as_bytes()).unwrap();
     zip.finish().unwrap();
     let module_sources = h.root.join("lib-sources.jar");
@@ -6769,18 +6810,30 @@ async fn jdt_reload_keeps_the_new_text_provider_when_the_old_module_restarts() {
     }));
 
     h.mgr.stop(module).await.unwrap();
+    let opens = state.notified("textDocument/didOpen").len();
     let shown = h.mgr.reload_virtual(SERVED_JDT, "utf-8").await.unwrap();
     assert_eq!(shown.text, root_source);
+    documents.replace_virtual(doc, &shown.text, &shown.encoding, shown.has_bom).unwrap();
     h.open("app/src/Other.java", "class Other {}\n");
     eventually(|| {
         state.launches.load(Ordering::SeqCst) == 3 && h.statuses("jdtls").last() == Some(&ServerStatus::Ready)
     })
     .await;
+    h.mgr.hover(doc, Pos::new(1, 7), CancellationToken::new()).await.unwrap();
+    assert_eq!(*state.hovers_by_launch.lock(), vec![2]);
+    assert!(
+        state
+            .notified("textDocument/didOpen")
+            .iter()
+            .skip(opens)
+            .any(|p| p["textDocument"]["uri"] == SERVED_JDT && p["textDocument"]["text"] == root_source)
+    );
+    assert_eq!(h.mgr.document_servers(doc), vec![root]);
     let before = state.commands_by_launch.lock().len();
     let reloaded = h.mgr.reload_virtual(SERVED_JDT, "gbk").await.unwrap();
     let commands = state.commands_by_launch.lock()[before..].to_vec();
     assert_eq!(reloaded.text, root_source, "{commands:?}");
-    assert!(commands.iter().all(|(launch, _)| *launch == 2), "{commands:?}");
+    assert!(!commands.is_empty() && commands.iter().all(|(launch, _)| *launch == 2), "{commands:?}");
 }
 
 /// When the jdtls that served a `jdt:` class cannot start again, its commands take the root's route,
