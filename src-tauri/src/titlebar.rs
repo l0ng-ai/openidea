@@ -60,38 +60,55 @@ fn chrome_for(height: f64) -> Chrome {
     }
 }
 
-/// Whether a window is in, or on its way into, native full screen. `styleMask` cannot answer
-/// this: its full screen flag only turns on at `didEnterFullScreen`, after the resize.
-/// `leaving` is set at `willExit` so the buttons return before the animation, while the toolbar
-/// stays hidden until `didExit`.
-#[derive(Default)]
-struct Fullscreen {
-    entered: Cell<bool>,
-    leaving: Cell<bool>,
+/// AppKit's full-screen style bit lags entry and clears before the exit animation finishes.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Desktop,
+    Entering,
+    Fullscreen,
+    Leaving,
 }
+
+#[derive(Default)]
+struct Fullscreen(Cell<Phase>);
 
 impl Fullscreen {
     fn will_enter(&self) {
-        self.entered.set(true);
-        self.leaving.set(false);
+        self.0.set(Phase::Entering);
+    }
+
+    fn did_enter(&self) {
+        self.0.set(Phase::Fullscreen);
     }
 
     fn will_exit(&self) {
-        self.leaving.set(true);
+        self.0.set(Phase::Leaving);
     }
 
     fn did_exit(&self) {
-        self.entered.set(false);
-        self.leaving.set(false);
+        self.0.set(Phase::Desktop);
+    }
+
+    fn transitioning(&self) -> bool {
+        matches!(self.0.get(), Phase::Entering | Phase::Leaving)
+    }
+
+    fn recover_failed_entry(&self, fullscreen: bool) -> bool {
+        if self.0.get() != Phase::Entering || fullscreen {
+            return false;
+        }
+        self.did_exit();
+        true
     }
 
     fn toolbar_visible(&self) -> bool {
-        !self.entered.get()
+        self.0.get() == Phase::Desktop
     }
 
-    /// Buttons stay on the theme frame only while full screen is settled, not while leaving it.
+    /// Return the buttons before the exit animation, keeping the toolbar hidden until didExit.
     fn hosts_buttons(&self) -> bool {
-        self.entered.get() && !self.leaving.get()
+        matches!(self.0.get(), Phase::Entering | Phase::Fullscreen)
     }
 }
 
@@ -374,7 +391,7 @@ fn restore_buttons(buttons: &RefCell<Option<ButtonHost>>) {
 fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
     let state = Rc::new(Fullscreen::default());
     if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
-        state.will_enter();
+        state.did_enter();
     }
     let height = Rc::new(Cell::new(0.0));
     let buttons = Rc::new(RefCell::new(None));
@@ -387,7 +404,9 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
         let strip = strip.clone();
         let app = app.clone();
         let block = block2::RcBlock::new(move |_| {
+            let was_transitioning = state.transitioning();
             change(&state);
+            let settled = was_transitioning && !state.transitioning();
             if let Some(window) = weak.load() {
                 sync_chrome(&window, &state, height.get(), &buttons, &strip);
                 crate::macos::hide_tab_bar(&window);
@@ -396,6 +415,10 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
             // emit from here evaluates script in that table; send it from outside the notification.
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
+                if settled {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || crate::macos::flush_deferred_joins(&handle));
+                }
                 app.state::<crate::state::AppState>().sink.emit(ide_core::IdeEvent::WindowFullscreenChanged);
             });
         });
@@ -437,7 +460,7 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
     let observers = unsafe {
         [
             observe(NSWindowWillEnterFullScreenNotification, Fullscreen::will_enter),
-            observe(NSWindowDidEnterFullScreenNotification, Fullscreen::will_enter),
+            observe(NSWindowDidEnterFullScreenNotification, Fullscreen::did_enter),
             observe(NSWindowWillExitFullScreenNotification, Fullscreen::will_exit),
             observe(NSWindowDidExitFullScreenNotification, Fullscreen::did_exit),
             // A tab shown in its group: AppKit's tab bar moves to it, and it may be in full screen.
@@ -490,6 +513,34 @@ pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<(
     })
 }
 
+/// Main thread only, in the same turn as the native tab move.
+pub fn fullscreen_transitioning(label: &str) -> bool {
+    WINDOWS.with_borrow(|tracked| tracked.get(label).is_some_and(|window| window.state.transitioning()))
+}
+
+/// AppKit can fail entry without a didEnter or didExit notification (e.g. a locked screen).
+/// Tao sets fullscreen at willEnter and resets it in windowDidFailToEnterFullScreen.
+pub fn check_failed_entry(window: &tauri::WebviewWindow) {
+    if !WINDOWS.with_borrow(|windows| windows.get(window.label()).is_some_and(|t| t.state.0.get() == Phase::Entering)) {
+        return;
+    }
+    let window = window.clone();
+    tauri::async_runtime::spawn(async move {
+        // Recheck after the delegate has run. Time alone never makes a tab move safe.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let target = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Ok(fullscreen) = target.is_fullscreen() else { return };
+            let recovered = WINDOWS.with_borrow(|windows| {
+                windows.get(target.label()).is_some_and(|t| t.state.recover_failed_entry(fullscreen))
+            });
+            if recovered {
+                crate::macos::flush_deferred_joins(target.app_handle());
+            }
+        });
+    });
+}
+
 /// For each of `windows`: whether it is in native full screen or on its way in or out, and whether
 /// it is leaving (from `willExit` to `didExit`).
 pub fn fullscreen_states(windows: &[tauri::WebviewWindow]) -> tauri::Result<Vec<(bool, bool)>> {
@@ -497,7 +548,12 @@ pub fn fullscreen_states(windows: &[tauri::WebviewWindow]) -> tauri::Result<Vec<
     let labels: Vec<String> = windows.iter().map(|w| w.label().to_owned()).collect();
     let check = move || {
         WINDOWS.with_borrow(|tracked| {
-            let state = |l: &String| tracked.get(l).map(|t| (t.state.entered.get(), t.state.leaving.get()));
+            let state = |l: &String| {
+                tracked.get(l).map(|t| {
+                    let phase = t.state.0.get();
+                    (phase != Phase::Desktop, phase == Phase::Leaving)
+                })
+            };
             labels.iter().map(|l| state(l).unwrap_or_default()).collect()
         })
     };
@@ -584,6 +640,35 @@ mod tests {
         ] {
             assert_eq!(chrome_for(height), expected, "{height}");
         }
+    }
+
+    #[test]
+    fn tab_moves_wait_for_both_directions_of_a_fullscreen_transition() {
+        let state = Fullscreen::default();
+        assert!(!state.transitioning());
+        state.will_enter();
+        assert!(state.transitioning());
+        state.did_enter();
+        assert!(!state.transitioning());
+        assert!(state.hosts_buttons());
+        state.will_exit();
+        assert!(state.transitioning());
+        state.did_exit();
+        assert!(!state.transitioning());
+    }
+
+    #[test]
+    fn failed_entry_can_unblock_a_join_but_exit_always_waits_for_did_exit() {
+        let state = Fullscreen::default();
+        state.will_enter();
+        assert!(!state.recover_failed_entry(true));
+        assert!(state.transitioning());
+        assert!(state.recover_failed_entry(false));
+        assert!(!state.transitioning());
+        state.did_enter();
+        state.will_exit();
+        assert!(!state.recover_failed_entry(false));
+        assert!(state.transitioning());
     }
 
     #[test]

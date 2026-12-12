@@ -1,7 +1,7 @@
 //! macOS project tabs: native window tab groups behind the page's own tab bar.
 use crate::windows::{Launch, WindowsState};
 use ide_core::{IdeError, IdeResult};
-use ide_workspace::window_groups::{TabbingPreference, should_group_new_project};
+use ide_workspace::window_groups::{TabbingPreference, WindowGroup, WindowGroups, should_group_new_project};
 use objc2::{
     MainThreadMarker, msg_send,
     rc::Retained,
@@ -144,7 +144,48 @@ enum PrewarmOutcome {
     Waiting { generation: u64, rx: std::sync::mpsc::Receiver<()> },
 }
 
+/// Keep the first native anchor, but read membership and selection again when the animation ends.
+#[derive(Default)]
+struct DeferredJoins {
+    anchors: Vec<String>,
+}
+
+impl DeferredJoins {
+    fn defer<'a>(
+        &mut self,
+        anchor: &str,
+        mut members: impl Iterator<Item = &'a str> + Clone,
+        transitioning: impl Fn(&str) -> bool,
+    ) -> bool {
+        if !members.clone().any(transitioning) {
+            return false;
+        }
+        if !members.any(|member| self.anchors.iter().any(|a| a == member)) {
+            self.anchors.push(anchor.to_owned());
+        }
+        true
+    }
+
+    fn take_ready(
+        &mut self,
+        groups: &WindowGroups,
+        transitioning: impl Fn(&str) -> bool,
+    ) -> Vec<(String, WindowGroup)> {
+        let mut ready = Vec::new();
+        self.anchors.retain(|anchor| {
+            let Some(group) = groups.group(anchor) else { return false };
+            if group.members.iter().any(|member| transitioning(member)) {
+                return true;
+            }
+            ready.push((anchor.clone(), group.clone()));
+            false
+        });
+        ready
+    }
+}
+
 thread_local! {
+    static DEFERRED_JOINS: RefCell<DeferredJoins> = const { RefCell::new(DeferredJoins { anchors: Vec::new() }) };
     static NEXT_SWITCH_GENERATION: Cell<u64> = const { Cell::new(0) };
     static PENDING_TAB_SWITCH: RefCell<Option<PendingTabSwitch>> = const { RefCell::new(None) };
 }
@@ -241,6 +282,25 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
             if let Some(window) = native(member)
                 && !same_group(anchor_window, window)
             {
+                // AppKit can raise an uncatchable exception here during a full-screen transition.
+                // Check in this main-thread turn, including after a WebKit pre-warm.
+                if DEFERRED_JOINS.with_borrow_mut(|queue| {
+                    queue.defer(
+                        anchor.label(),
+                        members.iter().map(|w| w.label()),
+                        crate::titlebar::fullscreen_transitioning,
+                    )
+                }) {
+                    for window in members {
+                        crate::titlebar::check_failed_entry(window);
+                    }
+                    tracing::debug!(
+                        anchor = anchor.label(),
+                        member = member.label(),
+                        "deferring native tab join during fullscreen transition"
+                    );
+                    return;
+                }
                 anchor_window.addTabbedWindow_ordered(window, NSWindowOrderingMode::Above);
             }
         }
@@ -266,6 +326,26 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         }
     });
     true
+}
+
+/// Run on the main thread after the fullscreen notification has returned.
+pub fn flush_deferred_joins(app: &AppHandle) {
+    let state = app.state::<WindowsState>();
+    if state.quitting() {
+        return;
+    }
+    let ready = DEFERRED_JOINS
+        .with_borrow_mut(|queue| queue.take_ready(&state.groups.lock(), crate::titlebar::fullscreen_transitioning));
+    // Moving a tab can synchronously send more window notifications. Hold no locks or borrows.
+    for (anchor, group) in ready {
+        let Some(anchor) = app.get_webview_window(&anchor) else { continue };
+        let Some(target) = app.get_webview_window(&group.selected) else { continue };
+        let members: Vec<_> = group.members.iter().filter_map(|label| app.get_webview_window(label)).collect();
+        if !shown_tab(&target, &members) {
+            tracing::debug!(anchor = anchor.label(), target = target.label(), "resuming native tab join");
+            switch_tab_group_now(&members, &anchor, &target);
+        }
+    }
 }
 
 fn complete_pending_tab_switch(
@@ -689,6 +769,43 @@ mod tests {
     use objc2::runtime::AnyClass;
     use objc2_app_kit::NSEventModifierFlags;
     use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    #[test]
+    fn deferred_join_waits_for_every_transition_and_follows_the_latest_selection() {
+        let mut groups = super::WindowGroups::default();
+        let mut queue = super::DeferredJoins::default();
+        groups.join("a", "b").unwrap();
+        groups.select("a", "b").unwrap();
+        assert!(!queue.defer("a", ["a", "b"].into_iter(), |_| false));
+        assert!(queue.anchors.is_empty());
+        assert!(queue.defer("a", ["a", "b"].into_iter(), |label| label == "a"));
+        assert!(queue.take_ready(&groups, |label| label == "a").is_empty());
+        assert!(queue.take_ready(&groups, |label| label == "b").is_empty());
+
+        groups.join("b", "c").unwrap();
+        groups.select("a", "c").unwrap();
+        assert!(queue.defer("b", ["a", "b", "c"].into_iter(), |label| label == "c"));
+        assert!(queue.take_ready(&groups, |label| label == "c").is_empty());
+        assert_eq!(queue.take_ready(&groups, |_| false), vec![("a".into(), groups.group("c").unwrap().clone())]);
+        assert!(queue.take_ready(&groups, |_| false).is_empty());
+    }
+
+    #[test]
+    fn detached_windows_are_not_rejoined_and_unrelated_groups_can_finish() {
+        let mut groups = super::WindowGroups::default();
+        let mut queue = super::DeferredJoins::default();
+        groups.join("a", "b").unwrap();
+        groups.join("c", "d").unwrap();
+        assert!(queue.defer("a", ["a", "b"].into_iter(), |label| label == "a"));
+        assert!(queue.defer("c", ["c", "d"].into_iter(), |label| label == "d"));
+        assert_eq!(
+            queue.take_ready(&groups, |label| label == "a"),
+            vec![("c".into(), groups.group("c").unwrap().clone())]
+        );
+        groups.detach("b");
+        assert!(queue.take_ready(&groups, |_| false).is_empty());
+        assert!(queue.anchors.is_empty());
+    }
 
     #[test]
     fn native_window_cycle_matches_abc_and_pinyin_backtick_only() {
