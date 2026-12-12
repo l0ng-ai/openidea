@@ -78,6 +78,9 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "confirmTerminateOnClose"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
+    // Web server auth and listener: a downloaded project must not set a known
+    // password/token or widen the bind host of the machine's server.
+    &["webServer"],
     // MDX JSX execution policy: projects must never opt themselves into automatic execution.
     &["languages", "markdown", "mdxExecution"],
 ];

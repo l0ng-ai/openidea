@@ -37,6 +37,9 @@
     "category": "DeveloperTool",
     "copyright": "Copyright © 2026 OpenIDEA contributors",
     "license": "Apache-2.0",
+    "resources": {
+      "../dist": "web"
+    },
     "shortDescription": "An open-source IDE inspired by IntelliJ IDEA",
     "longDescription": "OpenIDEA is an open-source IDE inspired by IntelliJ IDEA. Not affiliated with JetBrains.",
     "macOS": {

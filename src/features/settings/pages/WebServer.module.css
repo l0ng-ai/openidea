@@ -1,0 +1,14 @@
+.status {
+  color: var(--fg-subtle);
+}
+.error {
+  color: var(--danger);
+}
+.url {
+  width: 100%;
+}
+.note {
+  margin: 0;
+  color: var(--fg-subtle);
+  overflow-wrap: anywhere;
+}

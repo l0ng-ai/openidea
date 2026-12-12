@@ -22,5 +22,11 @@ fn main() {
     // Tauri embeds the development Dock icon and the default window icon in the binary.
     println!("cargo:rerun-if-changed=icons/icon.icns");
     println!("cargo:rerun-if-changed=icons/32x32.png");
+    // Dev builds never run `pnpm build` (`pnpm tauri dev` only starts Vite), so the
+    // bundled web UI resource dir may not exist; create it so tauri_build does not
+    // fail. Release builds keep failing loudly: the tauri CLI always provides the
+    // real dist via beforeBuildCommand.
+    #[cfg(debug_assertions)]
+    let _ = std::fs::create_dir_all(root.join("dist"));
     tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows)).expect("tauri build");
 }

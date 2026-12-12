@@ -151,6 +151,14 @@ export interface ValidSettings extends WorkflowSettings {
   /** System Settings › HTTP Proxy (global). */
   proxy: ProxySettingsValid;
   remoteDevelopment: { idleTimeoutMinutes: number };
+  /** Remote Development › Web Server (global). */
+  webServer: {
+    username: string;
+    password: string;
+    token: string;
+    port: number;
+    host: string;
+  };
   /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
   toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean; vueLanguageServerVersion: string };
   /** Settings Sync (global): the repository and the categories that sync. */
@@ -311,6 +319,13 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
     disabledTools: [],
+  },
+  webServer: {
+    username: "user",
+    password: "user",
+    token: "",
+    port: 8787,
+    host: "127.0.0.1",
   },
   ...DEFAULT_WORKFLOW,
 };
@@ -663,6 +678,19 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         true,
       ),
     },
+    webServer: (() => {
+      const ws = obj(root.webServer);
+      // Credentials are compared verbatim by the backend (`password_or_default` keeps any
+      // non-empty string), so validation preserves non-empty values exactly too.
+      const credential = (v: unknown, d: string) => (typeof v === "string" && v ? v : d);
+      return {
+        username: credential(ws.username, d.webServer.username),
+        password: credential(ws.password, d.webServer.password),
+        token: typeof ws.token === "string" ? ws.token : "",
+        port: num(ws.port, d.webServer.port, { min: 1, max: 65535 }, true),
+        host: str(ws.host, d.webServer.host),
+      };
+    })(),
     ...validateWorkflow(root),
   };
 }

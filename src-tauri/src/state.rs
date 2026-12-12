@@ -5,7 +5,7 @@ use ide_workspace::RecentProjects;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 pub use ide_host::{Host, Project};
 
@@ -27,6 +27,8 @@ pub struct AppState {
     pub mobile: Arc<crate::mobile::Mobile>,
     /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
     pub built_in_server: crate::built_in_server::BuiltInServer,
+    /// The embedded web IDE server (`Settings › Tools › Web Server`).
+    pub web_server: crate::web_server::DesktopWebServer,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -95,7 +97,10 @@ impl AppState {
             tracing::warn!(%error, "cannot initialize the UI language");
         }
         let runtime = tauri::async_runtime::handle().inner().clone();
-        let global_sink = coalescing_sink(Arc::new(TauriSink { app: app.clone(), window: None }), runtime.clone());
+        let global_sink = with_tray_sync(
+            app.clone(),
+            coalescing_sink(Arc::new(TauriSink { app: app.clone(), window: None }), runtime.clone()),
+        );
         let languages = Arc::new(LanguageRegistry::load(Some(&config_dir.join("languages")))?);
         let sink_app = app.clone();
         let sink_runtime = runtime.clone();
@@ -112,9 +117,12 @@ impl AppState {
                     if let Some(sink) = sink_mobile.sink(window) {
                         return sink;
                     }
-                    coalescing_sink(
-                        Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
-                        sink_runtime.clone(),
+                    with_tray_sync(
+                        sink_app.clone(),
+                        coalescing_sink(
+                            Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
+                            sink_runtime.clone(),
+                        ),
                     )
                 }),
                 owner: Self::owner_window,
@@ -144,6 +152,7 @@ impl AppState {
             remote_dev: crate::remote_dev::Connections::default(),
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
+            web_server: crate::web_server::DesktopWebServer::default(),
             host,
             startup: Startup {
                 process_to_main,
@@ -217,6 +226,33 @@ impl AppState {
         self.remote_dev.disconnect(window);
         self.host.close_project_detached_with(window, reason);
     }
+}
+
+/// Emits through `sink`, then refreshes the tray when automations changed: a run that
+/// ends in the background flips `keep_alive` with no window event to sync the icon.
+/// After the emit, so no coalescing-sink lock is held (`tray::sync` runs from worker
+/// threads like the web server commands already do).
+fn with_tray_sync(app: AppHandle, sink: SharedSink) -> SharedSink {
+    Arc::new(move |event| {
+        let automations_changed = matches!(event, IdeEvent::AutomationsChanged);
+        sink.emit(event);
+        if automations_changed {
+            // A background run ending leaves a stale `keep_alive`: recompute the
+            // background reasons before the tray reads it, mirroring last-window-close.
+            if let (Some(state), Some(windows)) =
+                (app.try_state::<AppState>(), app.try_state::<crate::windows::WindowsState>())
+            {
+                let keep = crate::windows::project_window_labels(&app).is_empty()
+                    && state.host.automations.keeps_local_host_alive(&state.host)
+                    && state.web_server.is_running();
+                // `close_without_welcome` needs no recompute: it cannot change here.
+                if !keep {
+                    windows.keep_alive.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            crate::tray::sync(&app);
+        }
+    })
 }
 
 /// The OS's preferred UI language as a BCP 47 / POSIX locale tag.
