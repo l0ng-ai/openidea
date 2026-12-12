@@ -74,6 +74,7 @@ interface BuildState {
   expanded: Record<BuildTool, Set<string>>;
   /** Execute Goal / Task popup. */
   executeOpen: BuildTool | null;
+  starters: { path: string; session: number } | null;
   /** Project selected in each tree (Maven `pom`, Gradle build/project key): where commands run. */
   current: Partial<Record<BuildTool, string>>;
 }
@@ -89,6 +90,7 @@ export const useBuild = create<BuildState>(() => ({
   settings: DEFAULT_SETTINGS,
   expanded: { maven: new Set(), gradle: new Set() },
   executeOpen: null,
+  starters: null,
   current: {},
 }));
 
@@ -902,6 +904,7 @@ export function resetBuild() {
     sbtSyncing: false,
     error: null,
     executeOpen: null,
+    starters: null,
     current: {},
     settings: DEFAULT_SETTINGS,
     expanded: { maven: new Set(), gradle: new Set() },

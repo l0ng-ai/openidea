@@ -16,3 +16,4 @@ pub use model::{
     ChoiceOption, CreateRequest, Dependency, DependencyGroup, Field, FieldKind, GeneratorInfo, Requirement,
     ScaffoldEvent, Values,
 };
+pub use providers::spring_starters;
