@@ -160,7 +160,7 @@ pub fn apply_sbt_dependencies(cache_dir: &Path, builds: &mut [crate::sbt::SbtBui
 const MODEL_INIT_SCRIPT: &str = include_str!("gradle-model.gradle");
 
 const MAVEN_CACHE: &str = "maven.json";
-const MAVEN_CACHE_VERSION: u32 = 1;
+const MAVEN_CACHE_VERSION: u32 = 2;
 
 /// The goals that read the effective POM into `effective` and the verbose dependency trees;
 /// `repo` is the local repository the build resolves from and `maven` the version of the Maven
@@ -275,7 +275,62 @@ pub(crate) fn write_cache<T: Serialize>(dir: &Path, name: &str, value: &T) -> Id
 
 /// FNV-1a over the paths and contents of `files` (missing files count as empty).
 fn hash_files(files: &[PathBuf]) -> String {
-    hash_contents(files, |f| std::fs::read(f).unwrap_or_default())
+    hash_contents(files, |f| pom_fingerprint_bytes(std::fs::read(f).unwrap_or_default()))
+}
+
+/// Strip XML comments, not comment-shaped text in CDATA, processing instructions
+/// or declarations. Keep the original bytes when the edit is incomplete.
+fn pom_fingerprint_bytes(mut bytes: Vec<u8>) -> Vec<u8> {
+    use quick_xml::events::Event;
+    if !bytes.contains(&b'!') || std::str::from_utf8(&bytes).is_err() {
+        return bytes;
+    }
+    let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
+    reader.config_mut().check_comments = true;
+    let mut ranges = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Comment(body)) => {
+                // Reader offsets omit a leading UTF-8 BOM.
+                let end = bytes.len() - reader.get_ref().len();
+                let start = end - body.len() - "<!---->".len();
+                // Drop the line break a standalone comment introduces, but
+                // preserve text and indentation on lines shared with content.
+                let after = &bytes[end..];
+                let indent = bytes[..start].iter().rev().take_while(|b| matches!(b, b' ' | b'\t')).count();
+                let line = start - indent;
+                let tail = after.iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+                let rest = &after[tail..];
+                let between_tags = bytes[..line].trim_ascii_end().last().is_none_or(|b| *b == b'>')
+                    && rest.trim_ascii_start().first().is_none_or(|b| *b == b'<');
+                let range = if between_tags
+                    && (line == 0 || bytes[line - 1] == b'\n')
+                    && (rest.starts_with(b"\n") || rest.starts_with(b"\r\n"))
+                {
+                    line..end + tail + if rest[0] == b'\r' { 2 } else { 1 }
+                } else {
+                    start..end
+                };
+                ranges.push(range);
+            }
+            Ok(Event::DocType(_)) | Err(_) => return bytes,
+            Ok(Event::Eof) => break,
+            _ => {}
+        }
+    }
+    if ranges.is_empty() {
+        return bytes;
+    }
+    let mut read = 0;
+    let mut write = 0;
+    for range in ranges {
+        bytes.copy_within(read..range.start, write);
+        write += range.start - read;
+        read = range.end;
+    }
+    bytes.copy_within(read.., write);
+    bytes.truncate(write + bytes.len() - read);
+    bytes
 }
 
 /// Like IDEA's auto-import CRC: editing a comment or reformatting a build script
@@ -312,13 +367,15 @@ fn now_ms() -> f64 {
 /// Merges the cached effective build into `model`.
 pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) {
     let Some(cache) = read_cache::<MavenCache>(cache_dir, MAVEN_CACHE) else { return };
-    if cache.version != MAVEN_CACHE_VERSION {
+    if !matches!(cache.version, 1 | MAVEN_CACHE_VERSION) {
         return; // built by an older IDE: what it holds no longer matches the model
     }
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
-    // Another JDK can switch profiles of the same build files.
-    let changed = cache.hash != hash_files(&maven::build_files(root, model))
+    let files = maven::build_files(root, model);
+    // A v1 cache may already include comments. Don't invalidate it on upgrade.
+    let changed = (cache.hash != hash_files(&files)
+        && (cache.version != 1 || cache.hash != hash_contents(&files, |f| std::fs::read(f).unwrap_or_default())))
         || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations);
     model.stale = !cache.verbose || changed;
     // A cache older than the current build files: its effective-POM plugins and
@@ -868,6 +925,66 @@ mod tests {
         };
         sync_gradle(root, &root.join("cache"), &options, &CancellationToken::new(), &|_| {}).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("actual-env")).unwrap(), "/jdk21\n/gradle-cache\n");
+    }
+
+    #[test]
+    fn pom_comments_are_not_cdata_or_incomplete_edits() {
+        for text in [
+            "<p><![CDATA[<!-- x -->]]></p>",
+            "<p><?instruction <!-- x --> ?></p>",
+            "<p><!-- unfinished</p>",
+            "<p><!-- invalid -- comment --></p>",
+            "<!DOCTYPE p [<!-- x -->]><p/>",
+        ] {
+            assert_eq!(pom_fingerprint_bytes(text.as_bytes().to_vec()), text.as_bytes());
+        }
+        let bom = "\u{feff}<!-- note --><p/>";
+        assert_eq!(pom_fingerprint_bytes(bom.as_bytes().to_vec()), "\u{feff}<p/>".as_bytes());
+        let mixed = b"<p>first\n  <!-- note -->\nlast</p>";
+        assert_eq!(pom_fingerprint_bytes(mixed.to_vec()), b"<p>first\n  \nlast</p>");
+        let text = "<p>\r\n  <!-- a -->\r\n  <!-- b -->\r\n  <x a='>'/>\r\n</p>";
+        assert_eq!(pom_fingerprint_bytes(text.as_bytes().to_vec()), b"<p>\r\n  <x a='>'/>\r\n</p>");
+    }
+
+    #[test]
+    fn maven_sync_survives_comment_edits_but_not_build_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache_dir = root.join("cache");
+        let pom = root.join("pom.xml");
+        let plain =
+            "<project>\n  <groupId>g</groupId>\n  <artifactId>a</artifactId>\n  <version>1</version>\n</project>";
+        std::fs::write(&pom, plain).unwrap();
+        let model = maven::load_with_repo(root, None);
+        let cache = MavenCache {
+            version: MAVEN_CACHE_VERSION,
+            hash: hash_files(&maven::build_files(root, &model)),
+            verbose: true,
+            ..Default::default()
+        };
+        write_cache(&cache_dir, MAVEN_CACHE, &cache).unwrap();
+        let stale = |text: &str| {
+            std::fs::write(&pom, text).unwrap();
+            let mut model = maven::load_with_repo(root, None);
+            apply_maven_cache(root, &cache_dir, &mut model);
+            model.stale
+        };
+        let note = plain.replace("  <version>", "  <!-- old version -->\n  <version>");
+        assert!(!stale(&note));
+        assert!(!stale(&note.replace("old version", "updated\n     explanation")));
+        assert!(!stale(&plain.replace("</version>", "</version><!-- note -->")));
+        assert!(!stale(plain));
+        assert!(stale(&note.replace(">1<", ">2<")));
+        std::fs::write(&pom, &note).unwrap();
+        let old = MavenCache {
+            version: 1,
+            hash: hash_contents(std::slice::from_ref(&pom), |path| std::fs::read(path).unwrap()),
+            ..cache
+        };
+        write_cache(&cache_dir, MAVEN_CACHE, &old).unwrap();
+        assert!(!stale(&note));
+        assert!(stale(&note.replace(">1<", ">2<")));
+        assert!(stale(&plain.replace("<version>1</version>", "<!-- <version>1</version> -->")));
     }
 
     #[test]
