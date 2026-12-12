@@ -4,6 +4,7 @@
  */
 import { registerEditorContribution } from "@/editor/api";
 import { executeAction, executeActionOrThrow, getAction, registerActions } from "@/platform/actions";
+import { initAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
@@ -109,7 +110,14 @@ import {
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
 import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
-import { avdOf, chosenAndroidDevice, launchAvd, refreshAndroidDevices, stopEmulator } from "./androidDevices";
+import {
+  avdOf,
+  chosenAndroidDevice,
+  initAndroidDeviceProvider,
+  launchAvd,
+  refreshAndroidDevices,
+  stopEmulator,
+} from "./androidDevices";
 import { openAndroidPairDialog } from "./AndroidPairDialog";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
@@ -156,7 +164,7 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { selectedTarget } from "./sessionTargets";
-import { onDevice } from "./devices";
+import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
 
@@ -1500,9 +1508,13 @@ export function activate(): () => void {
         prevLocation = nextLocation;
         resetRuns(!wasRemote);
         useStackTraces.setState({ tabs: [], dialog: null });
+        void loadDeviceProviders();
         if (s.project) void loadConfigs();
       });
     })(),
+    // Here, not in the title bar: runs use the chosen device with the toolbar hidden too.
+    initAndroidModules(),
+    initAndroidDeviceProvider(),
   ];
 
   setBeforeLaunchRunner(runBeforeLaunch);
@@ -1523,6 +1535,7 @@ export function activate(): () => void {
     });
   });
   disposers.push(() => provideRunConfigurationLookup(undefined));
+  void loadDeviceProviders();
   if (hasProject()) void loadConfigs();
 
   disposers.push(watchSavesForAutoRerun());

@@ -155,6 +155,7 @@ async function waitOnline(name: string, root: string | null, signal?: AbortSigna
     throwIfLeft(name, root, signal);
     // oxlint-disable-next-line no-await-in-loop -- polls one listing at a time until the emulator is online
     const [, exit] = await Promise.all([refreshDevices(androidProvider), call(commands.androidEmulatorExit(name))]);
+    throwIfLeft(name, root, signal);
     const serial = last.serials.get(id);
     if (serial && online(id)?.running) return serial;
     if (exit !== null) throw new Error(exit);

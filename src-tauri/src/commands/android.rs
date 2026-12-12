@@ -108,18 +108,7 @@ pub async fn android_pair_wifi(
     address: String,
 ) -> IdeResult<Vec<String>> {
     let sdk = project_sdk(&state, &window);
-    blocking(move || {
-        let sdk = sdk.as_deref();
-        let mut answers = Vec::new();
-        if !code.trim().is_empty() {
-            answers.push(ide_android::pair(sdk, &pairing_address, &code)?);
-        }
-        if !address.trim().is_empty() {
-            answers.push(ide_android::connect(sdk, &address)?);
-        }
-        Ok(answers)
-    })
-    .await
+    blocking(move || ide_android::pair_wifi(sdk.as_deref(), &pairing_address, &code, &address)).await
 }
 
 /// Booted iOS Simulators; always empty off macOS.

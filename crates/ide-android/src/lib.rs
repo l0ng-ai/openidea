@@ -280,14 +280,26 @@ pub fn stop_emulator(sdk: Option<&Path>, serial: &str) -> IdeResult<()> {
     avd::stop_emulator(&adb_in(sdk)?, serial)
 }
 
-/// Pairs with a device over Wi-Fi (`adb pair`); returns what adb answered.
-pub fn pair(sdk: Option<&Path>, pairing_address: &str, code: &str) -> IdeResult<String> {
-    avd::pair(&adb_in(sdk)?, pairing_address, code)
-}
-
-/// Connects to a paired device over Wi-Fi (`adb connect`); returns what adb answered.
-pub fn connect(sdk: Option<&Path>, address: &str) -> IdeResult<String> {
-    avd::connect(&adb_in(sdk)?, address)
+/// Wi-Fi debugging: pairs with the code (skipped when `code` is empty), then connects to `address`
+/// (skipped when empty); returns what adb answered. A device that was paired but not connected
+/// fails with both answers: its code is used up, so only the connection is left to retry.
+pub fn pair_wifi(sdk: Option<&Path>, pairing_address: &str, code: &str, address: &str) -> IdeResult<Vec<String>> {
+    let adb = adb_in(sdk)?;
+    let mut answers = Vec::new();
+    if !code.trim().is_empty() {
+        answers.push(avd::pair(&adb, pairing_address, code)?);
+    }
+    if !address.trim().is_empty() {
+        match avd::connect(&adb, address) {
+            Ok(answer) => answers.push(answer),
+            Err(mut e) => {
+                answers.push(e.message);
+                e.message = answers.join("\n");
+                return Err(e);
+            }
+        }
+    }
+    Ok(answers)
 }
 
 fn start_emulator(emulator: &Path, avd: &str, cold_boot: bool) -> IdeResult<()> {
@@ -550,13 +562,22 @@ mod tests {
         // Found nowhere else: an SDK that exists only in settings.
         tool(
             "platform-tools/adb",
-            "case \"$*\" in\ndevices*) printf 'List of devices attached\\nSDKONLY1 device model:Only_Here\\n';;\n*) echo 'Successfully paired to 10.0.0.2:4000';;\nesac\n",
+            "case \"$*\" in\ndevices*) printf 'List of devices attached\\nSDKONLY1 device model:Only_Here\\n';;\npair*) echo 'Successfully paired to 10.0.0.2:4000';;\n*:5000) echo \"connected to $2\";;\n*) echo \"failed to connect to $2\";;\nesac\n",
         );
         tool("emulator/emulator", "echo Settings_AVD\n");
         let targets = run_targets(Some(sdk.path())).unwrap();
         assert_eq!(targets.devices.iter().map(|d| d.serial.as_str()).collect::<Vec<_>>(), ["SDKONLY1"]);
         assert_eq!(targets.avds.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Settings_AVD"]);
-        assert!(pair(Some(sdk.path()), "10.0.0.2:4000", "123456").unwrap().starts_with("Successfully paired"));
+
+        let wifi = |pairing, code, address| pair_wifi(Some(sdk.path()), pairing, code, address);
+        let (paired, connected) = ("Successfully paired to 10.0.0.2:4000", "connected to 10.0.0.2:5000");
+        assert_eq!(wifi("10.0.0.2:4000", "123456", "").unwrap(), [paired]);
+        assert_eq!(wifi("", "", "10.0.0.2:5000").unwrap(), [connected]);
+        assert_eq!(wifi("10.0.0.2:4000", "123456", "10.0.0.2:5000").unwrap(), [paired, connected]);
+        let half = wifi("10.0.0.2:4000", "123456", "10.0.0.2:6000").unwrap_err();
+        assert_eq!(half.message, format!("{paired}\nfailed to connect to 10.0.0.2:6000"));
+        let refused = wifi("", "", "10.0.0.2:6000").unwrap_err();
+        assert_eq!(refused.message, "failed to connect to 10.0.0.2:6000");
     }
 
     #[cfg(unix)]

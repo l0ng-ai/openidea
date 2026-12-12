@@ -11,6 +11,7 @@ import {
   launchAvd,
   stopEmulator,
 } from "./androidDevices";
+import { activate } from "./index";
 import { DeviceChooser } from "./DeviceChooser";
 import {
   BUILTIN,
@@ -334,6 +335,28 @@ describe("waiting for a started AVD", () => {
     expect(useDevices.getState().selected[KEY]).toBeUndefined();
   });
 
+  it("chooses nothing when the run is stopped during the poll that finds it online", async () => {
+    let answer: () => void = () => {};
+    vi.mocked(commands.androidRunTargets).mockImplementation(
+      () => new Promise((r) => (answer = () => r({ status: "ok", data: targets }))),
+    );
+    // Chosen already: the listing itself then picks nothing.
+    selectDevice(provider(), { id: "1A2B", name: "Pixel 8" } as never);
+    targets = {
+      devices: [dev("emulator-5554")],
+      avds: [avd("Pixel_9", "Pixel 9", 35, "emulator-5554")],
+      avdError: null,
+    };
+    const stop = new AbortController();
+    const waiting = launchAvd("Pixel_9", false, stop.signal);
+    const failed = expect(waiting).rejects.toThrow();
+    await vi.waitFor(() => expect(commands.androidRunTargets).toHaveBeenCalled());
+    stop.abort();
+    answer();
+    await failed;
+    expect(useDevices.getState().selected[KEY]?.id).toBe("1A2B");
+  });
+
   it("stops when the emulator exits, with what it printed", async () => {
     booting();
     vi.mocked(commands.androidEmulatorExit).mockImplementation(async () => ({
@@ -361,6 +384,29 @@ describe("waiting for a started AVD", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("with the toolbar hidden", () => {
+  it("runs use the device chosen for the open project, without a RunWidget", async () => {
+    dispose(); // only the feature's own registration
+    localStorage.setItem("openidea.run.device:/p", JSON.stringify({ [KEY]: { id: "P1", name: "Phone 1" } }));
+    localStorage.setItem("openidea.run.device:/q", JSON.stringify({ [KEY]: { id: "Q1", name: "Phone 2" } }));
+    targets = { devices: [dev("P1"), dev("Q1")], avds: [], avdError: null };
+    const deactivate = activate();
+    try {
+      useAndroidModules.setState({ modules: [appModule] });
+      const install = config([":app:installDebug"]);
+      await waitFor(() => expect(chosenDevice(install)?.device.id).toBe("P1"));
+      expect((await onDevice(install, "run")).env.ANDROID_SERIAL).toBe("P1");
+
+      useProject.setState({ project: { root: "/q" } as ProjectInfo });
+      useAndroidModules.setState({ modules: [appModule] });
+      await waitFor(() => expect(chosenDevice(install)?.device.id).toBe("Q1"));
+    } finally {
+      deactivate();
+    }
+    expect(useDevices.getState().builtins).toEqual([]);
   });
 });
 

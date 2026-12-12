@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { create } from "zustand";
 import { call, commands } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
@@ -36,6 +36,14 @@ function PairDialog() {
   const pairValid = isAddress(pairing) && /^\d{6}$/.test(code.trim());
   const connectValid = address.trim() === "" || isAddress(address);
   const ready = !busy && (pairs ? pairValid : isAddress(address)) && connectValid;
+  // Cancel works while pairing: what adb answers then must not touch a dialog opened since.
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
   const close = () => usePairDialog.setState({ open: false, onDone: null });
 
   const submit = async () => {
@@ -44,6 +52,7 @@ function PairDialog() {
     setError(null);
     try {
       await call(commands.androidPairWifi(pairs ? pairing.trim() : "", pairs ? code.trim() : "", address.trim()));
+      if (!shown.current) return;
       const done = usePairDialog.getState().onDone;
       close();
       done?.();

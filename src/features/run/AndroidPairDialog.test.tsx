@@ -53,6 +53,25 @@ describe("Pair Devices Using Wi-Fi", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("leaves a dialog opened after Cancel alone when the earlier pairing ends", async () => {
+    let answer: (v: never) => void = () => {};
+    vi.mocked(commands.androidPairWifi).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const done = vi.fn();
+    render(<AndroidPairDialog />);
+    act(() => openAndroidPairDialog());
+    fireEvent.change(screen.getByLabelText("Connect to address"), { target: { value: "192.168.1.5:40000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    act(() => openAndroidPairDialog(done));
+    fireEvent.change(screen.getByLabelText("Pairing address"), { target: { value: "10.0.0.2:4000" } });
+    await act(async () => answer({ status: "ok", data: [] } as never));
+    expect(screen.getByLabelText("Pairing address")).toHaveValue("10.0.0.2:4000");
+    expect(done).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  });
+
   it("connects an already paired device without a code", async () => {
     render(<AndroidPairDialog />);
     act(() => openAndroidPairDialog());
