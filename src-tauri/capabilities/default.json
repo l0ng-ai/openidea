@@ -12,7 +12,8 @@
     "deployment-*",
     "new-project-*",
     "clone-*",
-    "connect-*"
+    "connect-*",
+    "run-configs-*"
   ],
   "permissions": [
     "core:default",

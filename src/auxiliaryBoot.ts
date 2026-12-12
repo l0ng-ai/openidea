@@ -52,5 +52,10 @@ export async function bootAuxiliaryWindow(aux: { kind: AuxKind; parent: string }
       mountWindowRoot(bootCloneWindow(aux.parent));
       return;
     }
+    case "run-configs": {
+      const { bootRunConfigsWindow } = await import("./runConfigsWindowBoot");
+      mountWindowRoot(bootRunConfigsWindow(aux.parent));
+      return;
+    }
   }
 }

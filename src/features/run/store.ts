@@ -2202,6 +2202,7 @@ export function resetRuns(stopBackend = true) {
   for (const rt of runtimes.values()) cancelFlush(rt);
   runtimes.clear();
   pendingExits.clear();
+  pendingModifyCancels.clear();
   resetTomcatSessions();
   useRun.setState({
     configs: [],
@@ -2225,6 +2226,17 @@ export function resetRuns(stopBackend = true) {
   });
 }
 
+const pendingModifyCancels = new Map<string, () => void>();
+
+/** Settles all pending "Modify Run Configuration…" entries when the standalone window saves or closes. */
+export function settlePendingModify(saved: boolean) {
+  const cancels = [...pendingModifyCancels.values()];
+  pendingModifyCancels.clear();
+  if (!saved) {
+    for (const cancel of cancels) cancel();
+  }
+}
+
 /**
  * "Modify Run Configuration…": `config` becomes the selected temporary
  * configuration and the edit dialog opens on it with pending changes, so OK
@@ -2232,22 +2244,39 @@ export function resetRuns(stopBackend = true) {
  */
 export function modifyTemporary(config: RunConfig) {
   const adopted = adoptTemporary({ ...config, detected: false });
-  const unsub = useRun.subscribe((s, prev) => {
-    if (s.editorOpen || !prev.editorOpen) return;
-    unsub();
-    useRun.setState({ editDirty: false });
-    // Not saved: back to an ordinary (detected) temporary configuration.
+  const revertIfTemporary = () => {
     const st = useRun.getState();
-    if (st.temporary.includes(adopted.id))
+    if (st.temporary.includes(adopted.id)) {
       useRun.setState({ configs: st.configs.map((c) => (c.id === adopted.id ? { ...c, detected: true } : c)) });
+    }
     persistTemporary();
-  });
-  useRun.setState({
-    editorOpen: true,
-    chooserOpen: false,
-    editTarget: adopted.id,
-    editDirty: adopted.detected === false,
-  });
+  };
+  const openInPage = () => {
+    pendingModifyCancels.delete(adopted.id);
+    const unsub = useRun.subscribe((s, prev) => {
+      if (s.editorOpen || !prev.editorOpen) return;
+      unsub();
+      useRun.setState({ editDirty: false });
+      revertIfTemporary();
+    });
+    useRun.setState({
+      editorOpen: true,
+      chooserOpen: false,
+      editTarget: adopted.id,
+      editDirty: adopted.detected === false,
+    });
+  };
+  if (isTauri() && !isRemoteWindow()) {
+    pendingModifyCancels.set(adopted.id, revertIfTemporary);
+    void import("./runConfigsWindow")
+      .then((m) => m.openRunConfigsWindow({ target: adopted.id, dirty: true }))
+      .then((opened) => {
+        if (!opened) openInPage();
+      })
+      .catch(() => openInPage());
+    return;
+  }
+  openInPage();
 }
 
 const SAMPLE_LINES = [
