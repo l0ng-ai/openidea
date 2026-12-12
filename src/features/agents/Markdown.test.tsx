@@ -990,6 +990,7 @@ describe("symbol links", () => {
         ],
       ]),
     });
+    const lookupDelay: { pending?: Promise<void> } = {};
     mockIPC((cmd, args) => {
       if (cmd === "fs_probe") throw new Error("missing");
       if (cmd === "vcs_roots") {
@@ -1001,9 +1002,10 @@ describe("symbol links", () => {
       if (cmd !== "find_symbols_named") return null;
       const { names, within } = args as { names: string[]; within: string };
       askedWithin.push(within);
-      return worktreeSymbols.filter(
+      const found = worktreeSymbols.filter(
         (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
       );
+      return lookupDelay.pending ? lookupDelay.pending.then(() => found) : found;
     });
 
     const p2p = render(
@@ -1039,6 +1041,64 @@ describe("symbol links", () => {
       ),
     );
     expect(askedWithin).toEqual(["/all/openidea-iroh-p2p", "/all"]);
+
+    const qualified = render(
+      <Markdown
+        text={"Compare `openidea/src-tauri/src/remote_dev.rs::sync_plugin_packages`."}
+        cwd="/all"
+        projectRoot="/all"
+        isolation="local"
+        sessionKey="task-parent"
+        entryIndex={2}
+      />,
+    );
+    await waitFor(() =>
+      expect(code(qualified.container, "openidea/src-tauri/src/remote_dev.rs::sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    expect(askedWithin).toEqual(["/all/openidea-iroh-p2p", "/all", "/all/openidea"]);
+
+    const settled = "Run `sync_plugin_packages` on a separate stream.\n\nContinue output.";
+    const amended = settled + "\n\nSee `openidea/src-tauri/src/remote_dev.rs`.";
+    const updated = (text: string) => (
+      <Markdown text={text} cwd="/all" projectRoot="/all" isolation="local" sessionKey="task-parent" entryIndex={2} />
+    );
+    const fresh = render(updated(amended));
+    await waitFor(() =>
+      expect(code(fresh.container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    const streamed = render(updated(settled));
+    await waitFor(() =>
+      expect(code(streamed.container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    const initialSpan = code(streamed.container, "sync_plugin_packages");
+    streamed.rerender(updated(amended));
+    expect(code(streamed.container, "sync_plugin_packages")).toBe(initialSpan);
+    await waitFor(() =>
+      expect(code(streamed.container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea/src-tauri/src/remote_dev.rs",
+      ),
+    );
+
+    resetSymbolLinksForTests();
+    askedWithin.length = 0;
+    let finishLookup!: () => void;
+    lookupDelay.pending = new Promise<void>((resolve) => {
+      finishLookup = resolve;
+    });
+    const pending = render(updated(settled));
+    await waitFor(() => expect(askedWithin).toEqual(["/all/openidea-iroh-p2p"]));
+    const pendingSpan = code(pending.container, "sync_plugin_packages");
+    pending.rerender(updated(amended));
+    expect(code(pending.container, "sync_plugin_packages")).toBe(pendingSpan);
+    await act(async () => finishLookup());
+    expect(pendingSpan.dataset.path).toBeUndefined();
+    await waitFor(() => expect(pendingSpan.dataset.path).toBe("/all/openidea/src-tauri/src/remote_dev.rs"));
   });
 });
 

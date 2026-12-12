@@ -349,6 +349,11 @@ function mentionedPaths(
   for (const code of root.querySelectorAll("code")) {
     if (code.parentElement?.tagName === "PRE") continue;
     const text = code.textContent ?? "";
+    const symbolFile = symbolRefs.get(code)?.file;
+    if (symbolFile) {
+      addContext(pathLink(symbolFile, cwd, home)?.path);
+      continue;
+    }
     const relFile = pathLink(text, "", home)?.path;
     if (relFile) {
       addFile(relFile);
@@ -456,27 +461,36 @@ function planSignature(plan: ReturnType<typeof symbolLookupPlan>): string {
   return `${plan.within}\0${plan.sourceRoot}\0${plan.remapTo ?? ""}\0${plan.excludeFromRemap?.join("\0") ?? ""}`;
 }
 
-/** Links `spans` of the reply in `root` to their definitions: one index lookup for all their names. */
+interface SymbolLinkPass {
+  isCurrent(): boolean;
+  spansForContext(key: string): HTMLElement[];
+  didLookUp(span: HTMLElement): void;
+  retry(): void;
+}
+
+/** Links the reply's pending symbols to their definitions. */
 async function linkSymbols(
   root: HTMLElement,
-  spans: HTMLElement[],
+  pass: SymbolLinkPass,
   cwd: string,
   home: string | null,
   taskProjectRoot?: string | null,
   isolation?: AgentTask["isolation"],
   sessionKey?: string,
   entryIndex?: number,
-  onRetrySpan?: (code: HTMLElement) => void,
 ) {
   const plan = buildLookupPlan(cwd, taskProjectRoot, isolation);
-  if (!plan.within) return;
   const expectedPlanKey = planSignature(plan);
   const project = useProject.getState().project;
-  const repoRoots = plan.remapTo ? [] : await lookupRepoRoots(project?.root ?? cwd);
+  const repoRoots = plan.remapTo || !plan.within ? [] : await lookupRepoRoots(project?.root ?? cwd);
+  if (!pass.isCurrent()) return;
   const nestedRepos = nestedReposUnder(cwd, repoRoots);
   const entries = sessionKey ? useAgents.getState().entries.get(sessionKey) : undefined;
   const conversation = conversationContextTiers(entries, entryIndex, cwd, home);
   const mentioned = mentionedPaths(root, cwd, home, nestedRepos);
+  const contextTiers = [...conversation.currentTurn, ...conversation.priorTurns];
+  const spans = pass.spansForContext(JSON.stringify([expectedPlanKey, cwd, mentioned, conversation, repoRoots]));
+  if (!spans.length) return;
   const lookupFolders = contextLookupRoots(plan, cwd, mentioned.contextPaths, conversation, repoRoots);
   if (!lookupFolders.length) return;
   const refs = spans.map((code) => symbolRefs.get(code)!);
@@ -487,26 +501,35 @@ async function linkSymbols(
   let wtLookup = plan.remapTo ? await lookupLinkedWorktrees(plan.sourceRoot) : { ok: true, worktrees: [] };
   if (plan.remapTo && !wtLookup.ok) wtLookup = await lookupLinkedWorktrees(plan.sourceRoot);
   const unverifiedMembers = wtLookup.ok ? [] : (useProject.getState().project?.workspace?.projects ?? []);
-  const contextTiers = [...conversation.currentTurn, ...conversation.priorTurns];
   const targetContext = {
     replyPaths: mentioned.contextPaths,
     tiers: contextTiers,
     repoRoots,
   };
+  let needsRetry = false;
   await Promise.all(
     spans.map(async (code, at) => {
-      if (await fileChecks.get(code)) return;
+      if (await fileChecks.get(code)) {
+        if (pass.isCurrent()) pass.didLookUp(code);
+        return;
+      }
       const ref = refs[at]!;
       const raw = await answers.get(ref.name)!;
       const found = symbolsForTask(raw, plan, wtLookup.worktrees, unverifiedMembers);
       const targets = symbolTargets(ref, found, mentioned.files, cwd, targetContext);
-      if (!code.isConnected || planSignature(buildLookupPlan(cwd, taskProjectRoot, isolation)) !== expectedPlanKey) {
+      if (
+        !pass.isCurrent() ||
+        !code.isConnected ||
+        planSignature(buildLookupPlan(cwd, taskProjectRoot, isolation)) !== expectedPlanKey
+      ) {
         return;
       }
-      if (!targets.length) {
-        if (!wtLookup.ok && raw.length > 0) onRetrySpan?.(code);
-        return;
+      if (targets.length || wtLookup.ok || !raw.length) {
+        pass.didLookUp(code);
+      } else {
+        needsRetry = true;
       }
+      if (!targets.length) return;
       symbolLinked.add(code);
       if (targets.length > 1) {
         code.classList.add(styles.fileLink!);
@@ -517,6 +540,7 @@ async function linkSymbols(
       markPath(code, { path, line: range.start.line, col: range.start.col }, cwd, false);
     }),
   );
+  if (needsRetry && pass.isCurrent()) pass.retry();
 }
 
 const COPIED_MS = 2000;
@@ -788,79 +812,68 @@ export function Markdown({
     }
   });
   useEffect(() => (ref.current ? referenceHover(ref.current) : undefined), []);
-  /** Symbol spans already looked up (or being looked up). */
+  /** Symbol spans resolved using the last set of reply and session hints. */
   const looked = useRef(new WeakSet<Element>());
   const project = useProject((s) => s.project);
   const projectStructure = useProject((s) => s.settings?.projectStructure);
   const detectedRoots = useProjectRoots((s) => s.detected);
   const attachedRoots = useProjectRoots((s) => s.attached);
   const rootsProject = useProjectRoots((s) => s.root);
-  const lastPlanKey = useRef<string | null>(null);
-  // Symbols: once the text stops changing (a streamed reply changes its last block on every
-  // chunk), resolve its un-looked-up spans when the Markdown block comes into view.
-  // Re-evaluate if async project-roots loading changes the lookup plan (e.g. a detected `.git` worktree).
-  useEffect(() => {
+  const lastSymbolContext = useRef<string | null>(null);
+  // Resolve symbols once the visible reply settles. A new paint cancels the previous pass,
+  // including lookups for spans whose DOM was reused when a later paragraph changed the context.
+  useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const planKey = planSignature(buildLookupPlan(cwd, projectRoot, isolation));
-    if (lastPlanKey.current !== null && lastPlanKey.current !== planKey) {
-      looked.current = new WeakSet<Element>();
-      for (const code of root.querySelectorAll<HTMLElement>("code")) {
-        if (!symbolLinked.has(code)) continue;
-        symbolLinked.delete(code);
-        choices.delete(code);
-        delete code.dataset.path;
-        delete code.dataset.line;
-        delete code.dataset.col;
-        delete code.dataset.refPath;
-        delete code.dataset.refRel;
-        delete code.dataset.refLines;
-        code.removeAttribute("title");
-        code.classList.remove(styles.fileLink!);
-      }
-    }
-    lastPlanKey.current = planKey;
+    let current = true;
     let unobserve: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let retryAttempt = 0;
-    let cancelled = false;
-    const scheduleRetry = (span: HTMLElement) => {
-      looked.current.delete(span);
-      if (cancelled || retryTimer !== null || retryAttempt >= WORKTREE_RETRY_DELAYS_MS.length) return;
-      const delay = WORKTREE_RETRY_DELAYS_MS[retryAttempt++]!;
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        if (cancelled || !root.isConnected) return;
-        const pending = [...root.querySelectorAll<HTMLElement>("code")].filter(
-          (code) => symbolRefs.has(code) && !looked.current.has(code),
-        );
-        if (pending.length) lookUp(pending);
-      }, delay);
-    };
-    const lookUp = (spans: HTMLElement[]) => {
-      spans.forEach((span) => looked.current.add(span));
-      if (spans.length) {
-        void linkSymbols(root, spans, cwd, home, projectRoot, isolation, sessionKey, entryIndex, scheduleRetry);
-      }
-    };
     const timer = setTimeout(() => {
-      const spans = [...root.querySelectorAll<HTMLElement>("code")].filter(
-        (code) => symbolRefs.has(code) && !looked.current.has(code),
-      );
+      const spans = [...root.querySelectorAll<HTMLElement>("code")].filter((code) => symbolRefs.has(code));
       if (!spans.length) return;
+      const lookUp = () => {
+        const pass: SymbolLinkPass = {
+          isCurrent: () => current,
+          spansForContext(key) {
+            if (lastSymbolContext.current !== key) {
+              lastSymbolContext.current = key;
+              looked.current = new WeakSet<Element>();
+              for (const code of spans) {
+                if (!symbolLinked.delete(code)) continue;
+                choices.delete(code);
+                delete code.dataset.path;
+                delete code.dataset.line;
+                delete code.dataset.col;
+                delete code.dataset.refPath;
+                delete code.dataset.refRel;
+                delete code.dataset.refLines;
+                code.removeAttribute("title");
+                code.classList.remove(styles.fileLink!);
+              }
+            }
+            return spans.filter((code) => !looked.current.has(code));
+          },
+          didLookUp: (span) => looked.current.add(span),
+          retry() {
+            if (retryTimer !== null || retryAttempt >= WORKTREE_RETRY_DELAYS_MS.length) return;
+            const delay = WORKTREE_RETRY_DELAYS_MS[retryAttempt++]!;
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              if (current && root.isConnected) lookUp();
+            }, delay);
+          },
+        };
+        void linkSymbols(root, pass, cwd, home, projectRoot, isolation, sessionKey, entryIndex);
+      };
       if (typeof IntersectionObserver === "undefined") {
-        lookUp(spans);
+        lookUp();
         return;
       }
-      unobserve = observeMarkdownSymbols(root, () => {
-        const pending = [...root.querySelectorAll<HTMLElement>("code")].filter(
-          (code) => symbolRefs.has(code) && !looked.current.has(code),
-        );
-        lookUp(pending);
-      });
+      unobserve = observeMarkdownSymbols(root, lookUp);
     }, SETTLE_MS);
     return () => {
-      cancelled = true;
+      current = false;
       clearTimeout(timer);
       if (retryTimer !== null) clearTimeout(retryTimer);
       unobserve?.();
@@ -869,6 +882,7 @@ export function Markdown({
     text,
     cwd,
     home,
+    boardSeq,
     projectRoot,
     isolation,
     sessionKey,
