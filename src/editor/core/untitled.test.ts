@@ -247,6 +247,49 @@ describe("untitled editor input", () => {
     }
   });
 
+  it("binds the carried tab to the destination when its source open is still pending", async () => {
+    const source = await backend.openUntitled(null);
+    const destination = { ...source, id: source.id + 1, text: "carried draft", dirty: true };
+    const project = {
+      root: "/source",
+      name: "source",
+      displayName: "source",
+      trusted: true,
+      isGit: false,
+      settings: {},
+    };
+    useProject.setState({ project, lightEdit: false });
+    let releaseSource!: () => void;
+    const sourceReply = new Promise<void>((resolve) => {
+      releaseSource = resolve;
+    });
+    const open = vi
+      .spyOn(backend, "openUntitled")
+      .mockImplementationOnce(async () => {
+        await sourceReply;
+        return source;
+      })
+      .mockResolvedValueOnce(destination);
+    const openingSource = ctrl!.openInput(untitledInput(source.path), { focus: false });
+    try {
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+      useProject.setState({
+        project: { ...project, root: "/destination", carriedUntitled: { [source.path]: source.path } },
+      });
+      const openingDestination = ctrl!.ensureSlot(activeTab().id);
+      releaseSource();
+      await openingSource;
+      const slot = await openingDestination;
+      expect(slot?.model.doc).toBe(destination.id);
+      expect(slot?.currentState().doc.toString()).toBe("carried draft");
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseSource();
+      await openingSource;
+      useProject.setState({ project: null });
+    }
+  });
+
   it.each(["untitled:Untitled-1", "untitled:Untitled-2", null])(
     "binds a carried draft to the destination registry at %s",
     async (destination) => {
