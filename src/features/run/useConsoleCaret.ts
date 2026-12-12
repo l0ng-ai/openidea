@@ -36,13 +36,15 @@ export interface ConsoleCaretOptions {
   reveal(row: number, page: number): void;
   /** Called right before the caret sets the browser's selection. */
   markKeyboardSelection(): void;
+  /** The console's current stay in one document (`useConsoleSelection`): caret state is kept only for it. */
+  mount: object;
 }
 
 type Span = { anchor: CaretPosition; focus: CaretPosition };
 
 type CaretState = {
-  /** The document whose selection this state was derived from. */
-  doc: Document | null;
+  /** The console's stay in one document this state was derived from. */
+  mount: object | null;
   /** A move waiting for its row to mount; key repeat moves on from it, not from the stale DOM. */
   pending: Span | null;
   /** Where the keyboard last put the caret (a different selection is the user's own). */
@@ -52,8 +54,8 @@ type CaretState = {
   atEnd: boolean;
   revealSide: boolean;
 };
-const freshCaret = (doc: Document | null): CaretState => ({
-  doc,
+const freshCaret = (mount: object | null): CaretState => ({
+  mount,
   pending: null,
   placed: null,
   goal: null,
@@ -77,10 +79,9 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
   // A detached tool window moves the mounted console into its own document.
   const doc = useContext(PopupDocument) ?? document;
   const state = useRef<CaretState>(freshCaret(null));
-  /** The caret state, dropped when it was derived from another document's selection (the panel moved). */
+  /** The caret state, dropped when it was derived from an earlier stay in a document (the panel moved). */
   const live = () => {
-    const owner = host.current?.ownerDocument ?? null;
-    if (state.current.doc !== owner) state.current = freshCaret(owner);
+    if (state.current.mount !== options.mount) state.current = freshCaret(options.mount);
     return state.current;
   };
   /** The drawn caret: placed directly, as it follows layout rather than state. */

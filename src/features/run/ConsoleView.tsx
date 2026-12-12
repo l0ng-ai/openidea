@@ -386,8 +386,9 @@ export function ConsoleView({
     });
   const programmatic = useRef(false);
 
-  const { rangeExtractor, selecting, markKeyboardSelection, keyboardSelection } = useConsoleSelection(scrollRef, () =>
-    onFollowChange(false),
+  const { rangeExtractor, selecting, markKeyboardSelection, keyboardSelection, mount } = useConsoleSelection(
+    scrollRef,
+    () => onFollowChange(false),
   );
   const virtualizer = useVirtualizer({
     rangeExtractor,
@@ -478,6 +479,7 @@ export function ConsoleView({
       requestAnimationFrame(() => (programmatic.current = false));
     },
     markKeyboardSelection,
+    mount,
   });
 
   // Find (⌘F): search the whole buffer, not just the rendered rows.

@@ -120,5 +120,7 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
     selecting: selected !== null && selected.mount === mount && !selected.collapsed,
     markKeyboardSelection,
     keyboardSelection,
+    /** The panel's current stay in one document; state read from the selection is valid only for it. */
+    mount,
   };
 }
