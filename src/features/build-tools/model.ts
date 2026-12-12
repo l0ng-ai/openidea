@@ -412,9 +412,10 @@ export function nodeIcon(node: BuildNode): string {
       return "maven-project";
     case "lifecycle":
     case "plugins":
-    case "runConfigs":
     case "tasks":
       return "folder";
+    case "runConfigs":
+      return node.configs[0]?.kind === "maven" ? "build-task" : "folder";
     case "plugin":
       return "maven-plugin";
     case "goal":

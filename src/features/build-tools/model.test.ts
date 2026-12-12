@@ -201,7 +201,8 @@ describe("Maven tree", () => {
     const runs = mavenChildren(top[3]!, maven, configs)!.find((n) => n.kind === "runConfigs")!;
     const runItems = mavenChildren(runs, maven, configs)!;
     expect(labels(runItems)).toEqual(["core [test]"]);
-    expect(nodeIcon(runs)).toBe("folder");
+    expect(nodeIcon(top[2]!)).toBe("build-task");
+    expect(nodeIcon(runs)).toBe("build-task");
     expect(nodeIcon(runItems[0]!)).toBe("file-maven");
   });
 
@@ -458,6 +459,9 @@ describe("Gradle tree and runs", () => {
     const roots = gradleRoots([gradle]);
     expect(labels(roots)).toEqual(["gradle-demo"]);
     expect(labels(kids(roots[0]!))).toEqual(["Tasks", "Run Configurations", "app", "core"]);
+    const runs = kids(roots[0]!)[1]!;
+    expect(nodeIcon(runs)).toBe("folder");
+    expect(nodeIcon(kids(runs)[0]!)).toBe("build-task");
     const app = kids(roots[0]!)[2]!;
     const groups = kids(kids(app)[0]!);
     expect(labels(groups)).toEqual(["application", "build", "verification", "other"]);
