@@ -636,18 +636,54 @@ pub fn patch_server_xml(xml: &str, http: u16, shutdown: u16, secret: &str) -> Id
     patch_server_xml_with_ports(xml, TomcatPorts { http, https: None, ajp: None, shutdown }, secret)
 }
 
+enum InlineContexts<'a> {
+    KeepAll,
+    StripAll,
+    StripConflicting(&'a std::collections::HashSet<String>),
+}
+
+fn inline_context_name(path: Option<&str>) -> String {
+    let trimmed = path.unwrap_or_default().trim().trim_matches('/');
+    if trimmed.is_empty() { "ROOT".into() } else { trimmed.replace('/', "#") }
+}
+
 pub fn patch_server_xml_with_ports(xml: &str, ports: TomcatPorts, secret: &str) -> IdeResult<String> {
+    patch_server_xml_inner(xml, ports, secret, InlineContexts::KeepAll)
+}
+
+fn patch_server_xml_inner(
+    xml: &str,
+    ports: TomcatPorts,
+    secret: &str,
+    inline_contexts: InlineContexts<'_>,
+) -> IdeResult<String> {
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Vec::new());
     let mut http_found = false;
     let mut https_found = false;
     let mut ajp_found = false;
+    let mut host_depth: usize = 0;
+    let mut skip_context_depth: usize = 0;
     loop {
         let event = reader.read_event().map_err(invalid)?;
         if matches!(event, Event::Eof) {
             break;
         }
+        if skip_context_depth > 0 {
+            match event {
+                Event::Start(_) => skip_context_depth += 1,
+                Event::End(_) => skip_context_depth -= 1,
+                _ => {}
+            }
+            continue;
+        }
         let event = match event {
+            Event::End(ref tag) => {
+                if tag.name().as_ref() == "Host" {
+                    host_depth = host_depth.saturating_sub(1);
+                }
+                event.into_owned()
+            }
             Event::Start(ref tag) | Event::Empty(ref tag) => {
                 let name = tag.name().as_ref().to_owned();
                 let mut attrs: Vec<(String, String)> = tag
@@ -660,6 +696,23 @@ pub fn patch_server_xml_with_ports(xml: &str, ports: TomcatPorts, secret: &str) 
                         ))
                     })
                     .collect::<IdeResult<_>>()?;
+                if name == "Context" && host_depth > 0 {
+                    let strip = match inline_contexts {
+                        InlineContexts::KeepAll => false,
+                        InlineContexts::StripAll => true,
+                        InlineContexts::StripConflicting(deployed) => {
+                            let path =
+                                attrs.iter().find(|(key, _)| key.eq_ignore_ascii_case("path")).map(|(_, v)| v.as_str());
+                            deployed.contains(&inline_context_name(path))
+                        }
+                    };
+                    if strip {
+                        if matches!(event, Event::Start(_)) {
+                            skip_context_depth = 1;
+                        }
+                        continue;
+                    }
+                }
                 let (protocol, ssl, ajp) = {
                     let attr_val =
                         |k: &str| attrs.iter().find(|(key, _)| key.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str());
@@ -709,6 +762,9 @@ pub fn patch_server_xml_with_ports(xml: &str, ports: TomcatPorts, secret: &str) 
                         set("appBase", "webapps".into());
                         set("autoDeploy", "true".into());
                         set("deployOnStartup", "true".into());
+                        if matches!(event, Event::Start(_)) {
+                            host_depth += 1;
+                        }
                     }
                     _ => {}
                 }
@@ -1222,11 +1278,8 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(invalid)?.as_nanos()
     );
-    let server = patch_server_xml_with_ports(
-        &fs::read_to_string(source.join("conf/server.xml"))?,
-        TomcatPorts { http: port, https, ajp, shutdown },
-        &secret,
-    )?;
+    let raw_server_xml = fs::read_to_string(source.join("conf/server.xml"))?;
+    let ports = TomcatPorts { http: port, https, ajp, shutdown };
     // Build runs before prepare; retain each deployment's archive identity while recreating the runtime.
     let deployments = deployment_configs(config)?;
     let metadata: Vec<_> = deployments
@@ -1268,7 +1321,6 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         copy_tree(&source.join("webapps"), &base.join("webapps"))?;
     }
     let contexts = base.join("conf/Catalina/localhost");
-    fs::write(base.join("conf/server.xml"), server)?;
     let debug = config.extras.params.get("tomcatDebug").is_some_and(|v| v == "true");
     let mut deployed = std::collections::HashSet::new();
     for d in &deployments {
@@ -1283,6 +1335,10 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         let context_xml_content = deployed_context_xml_with_descriptor(&doc, custom_descriptor.as_deref(), !debug)?;
         fs::write(contexts.join(format!("{context}.xml")), context_xml_content)?;
     }
+    let inline_contexts =
+        if deploy_apps { InlineContexts::StripConflicting(&deployed) } else { InlineContexts::StripAll };
+    let server = patch_server_xml_inner(&raw_server_xml, ports, &secret, inline_contexts)?;
+    fs::write(base.join("conf/server.xml"), server)?;
     if let Some(jre) = config.extras.params.get("jre").filter(|s| !s.trim().is_empty()) {
         let jre = dunce::canonicalize(root.join(jre))?;
         config.env.insert("JAVA_HOME".into(), jre.to_string_lossy().into_owned());
@@ -2747,5 +2803,67 @@ mod tests {
         assert!(contexts.join("admin.xml").is_file());
         assert_eq!(deployment_action(root, &cache, &c, 0, "redeploy").unwrap(), infos[0]);
         assert!(contexts.join("ROOT.xml").is_file());
+    }
+
+    #[test]
+    fn strips_inline_contexts_in_server_xml_that_would_shadow_deployments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let home = root.join("tomcat");
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::create_dir_all(home.join("conf")).unwrap();
+        fs::write(home.join("bin/catalina.sh"), "").unwrap();
+        fs::write(home.join("bin/catalina.bat"), "").unwrap();
+        archive(
+            &home.join("lib/catalina.jar"),
+            &[("org/apache/catalina/util/ServerInfo.properties", "server.info=Apache Tomcat/8.5")],
+        );
+        let server = r#"<Server port="8005">
+  <Service>
+    <Connector port="8080"/>
+    <Engine name="Catalina">
+      <Host name="localhost">
+        <!-- <Context path="" docBase="commented"/> -->
+        <Context path="" docBase="C:/tomcat/webapps" debug="0" reloadable="true">
+          <Resource name="jdbc/test" auth="Container"/>
+        </Context>
+        <Context path="/other" docBase="C:/tomcat/other" />
+      </Host>
+    </Engine>
+  </Service>
+</Server>"#;
+        fs::write(home.join("conf/server.xml"), server).unwrap();
+        fs::create_dir_all(root.join("WebRoot/WEB-INF")).unwrap();
+        fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
+
+        let mut c = config();
+        for (k, v) in
+            [("tomcatHome", "tomcat"), ("deployment", "directory"), ("deploymentPath", "WebRoot"), ("contextPath", "/")]
+        {
+            c.extras.params.insert(k.into(), v.into());
+        }
+        let cache = root.join("cache");
+        prepare(root, &cache, &mut c).unwrap();
+
+        let base = effective_base_dir(root, &cache, &c).unwrap();
+        let patched = fs::read_to_string(base.join("conf/server.xml")).unwrap();
+        assert!(patched.contains(r#"<!-- <Context path="" docBase="commented"/> -->"#));
+        assert!(!patched.contains("C:/tomcat/webapps"), "default mode should strip inline root Context: {patched}");
+        assert!(!patched.contains("jdbc/test"), "nested elements of stripped Context should be removed: {patched}");
+        assert!(!patched.contains("C:/tomcat/other"), "default mode should strip all inline Contexts: {patched}");
+        assert!(base.join("conf/Catalina/localhost/ROOT.xml").is_file());
+
+        // When deployTomcatApps is enabled, keep non-conflicting inline Contexts but still strip conflicting ones.
+        c.extras.params.insert("deployTomcatApps".into(), "true".into());
+        prepare(root, &cache, &mut c).unwrap();
+        let patched_keep = fs::read_to_string(base.join("conf/server.xml")).unwrap();
+        assert!(
+            !patched_keep.contains("C:/tomcat/webapps"),
+            "conflicting inline root Context must still be stripped when deployTomcatApps=true: {patched_keep}"
+        );
+        assert!(
+            patched_keep.contains("C:/tomcat/other"),
+            "non-conflicting inline Context should remain when deployTomcatApps=true: {patched_keep}"
+        );
     }
 }
