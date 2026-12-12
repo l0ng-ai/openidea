@@ -99,8 +99,20 @@ fn place_on_monitor(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
     Ok(())
 }
 
+/// Background sync skips hidden full-screen tabs on Windows. Detach and Merge All reveal a
+/// remaining tab without going through `select`, so align it with `from` before it is shown.
+#[cfg(windows)]
+pub(super) fn align_hidden_fullscreen(from: &WebviewWindow, to: &WebviewWindow) {
+    if to.is_visible().unwrap_or(true) || !to.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    if let Err(error) = copy_frame(from, to) {
+        tracing::warn!("cannot align window {} with {}: {}", to.label(), from.label(), error.message);
+    }
+}
+
 /// Gives `to` the source window's outer frame before `to` is shown.
-pub(super) fn copy_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
+fn copy_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
     let host = frame_host(from)?;
     if host == FrameHost::Wayland {
         return Ok(());

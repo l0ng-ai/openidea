@@ -361,7 +361,8 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     // window), separate it from that native/frame group before merging.
     let state = app.state::<WindowsState>();
     let member_set: HashSet<&str> = members.iter().map(String::as_str).collect();
-    let (split_members, leftover_survivors): (Vec<String>, Vec<String>) = {
+    // Each survivor is paired with the selected member it replaces on screen.
+    let (split_members, leftover_survivors): (Vec<String>, Vec<(String, String)>) = {
         let groups = state.groups.lock();
         let mut split = Vec::new();
         let mut survivors = Vec::new();
@@ -377,7 +378,7 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
                 if member_set.contains(group.selected.as_str())
                     && let Some(survivor) = group.members.iter().find(|m| !member_set.contains(m.as_str()))
                 {
-                    survivors.push(survivor.clone());
+                    survivors.push((survivor.clone(), group.selected.clone()));
                 }
             }
         }
@@ -395,8 +396,14 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = &split_members;
-        for label in &leftover_survivors {
+        for (label, replaced) in &leftover_survivors {
             if let Some(window) = app.get_webview_window(label) {
+                #[cfg(windows)]
+                if let Some(from) = app.get_webview_window(replaced) {
+                    frames::align_hidden_fullscreen(&from, &window);
+                }
+                #[cfg(not(windows))]
+                let _ = replaced;
                 let _ = window.show();
             }
         }
@@ -433,15 +440,9 @@ pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
         if state.groups.lock().group(next.label()).is_some() {
             select(app, next.label(), next.label())?;
         }
-        // Background sync skips hidden full-screen tabs on Windows. Detach reveals one
-        // without going through select, so align it before showing the remaining group.
         #[cfg(windows)]
-        if let Some(from) = &window
-            && !next.is_visible().unwrap_or(true)
-            && next.is_fullscreen().unwrap_or(false)
-            && let Err(error) = frames::copy_frame(from, &next)
-        {
-            tracing::warn!("cannot align window {} with {caller}: {}", next.label(), error.message);
+        if let Some(from) = &window {
+            frames::align_hidden_fullscreen(from, &next);
         }
         #[cfg(not(target_os = "macos"))]
         next.show().map_err(err)?;
