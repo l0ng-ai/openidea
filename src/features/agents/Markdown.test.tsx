@@ -6,6 +6,7 @@ import { hostedSvg } from "../viewers/markdown/diagramHost";
 import { StrictMode } from "react";
 import { registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import type { SymbolMatch } from "@/platform/ipc";
 import { Markdown, markdownBlocks, markdownHtml } from "./Markdown";
 
@@ -493,7 +494,10 @@ describe("symbol links", () => {
       return index.filter((symbol) => names.includes(symbol.name));
     });
   });
-  afterEach(() => useProject.setState({ project: null }));
+  afterEach(() => {
+    useProject.setState({ project: null });
+    useProjectRoots.setState({ root: null, detected: [], attached: [] });
+  });
 
   const code = (container: HTMLElement, text: string) =>
     [...container.querySelectorAll<HTMLElement>("code")].find((span) => span.textContent === text)!;
@@ -605,6 +609,291 @@ describe("symbol links", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("narrows symbol links to the session worktree folder instead of listing sibling worktrees", async () => {
+    const worktreeSymbols: SymbolMatch[] = [
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/.dogfood-worktree/src-tauri/src/remote_dev.rs",
+        relPath: ".dogfood-worktree/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 1242, col: 0 }, end: { line: 1242, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+        relPath: "openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 1242, col: 0 }, end: { line: 1242, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/openidea/src-tauri/src/remote_dev.rs",
+        relPath: "openidea/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 973, col: 0 }, end: { line: 973, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    const askedWithin: string[] = [];
+    useProject.setState({ project: { root: "/all" } as never });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      askedWithin.push(within);
+      return worktreeSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+    const { container } = render(
+      <Markdown
+        text={"Run `sync_plugin_packages` on a separate stream."}
+        cwd="/all/openidea-iroh-p2p"
+        projectRoot="/all"
+        isolation="local"
+      />,
+    );
+    await waitFor(() =>
+      expect(code(container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    expect(askedWithin).toEqual(["/all/openidea-iroh-p2p"]);
+    fireEvent.click(code(container, "sync_plugin_packages"));
+    expect(chooseDeclaration).not.toHaveBeenCalled();
+    expect(openFile).toHaveBeenCalledWith("/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs", {
+      focus: true,
+      selection: { line: 1242, col: 0 },
+    });
+  });
+
+  it("remaps worktree tasks inside projectRoot and in multi-project workspaces to task.cwd", async () => {
+    const memberSymbols: SymbolMatch[] = [
+      {
+        name: "sync_member_state",
+        kind: "function",
+        container: null,
+        path: "/ws/api/src/remote_dev.rs",
+        relPath: "api/src/remote_dev.rs",
+        range: { start: { line: 41, col: 0 }, end: { line: 41, col: 17 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "sync_member_state",
+        kind: "function",
+        container: null,
+        path: "/ws/web/src/remote_dev.rs",
+        relPath: "web/src/remote_dev.rs",
+        range: { start: { line: 10, col: 0 }, end: { line: 10, col: 17 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    const askedWithin: string[] = [];
+    useProject.setState({
+      project: { root: "/ws", workspace: { projects: ["/ws/api", "/ws/web"] } } as never,
+    });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      askedWithin.push(within);
+      return memberSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+
+    const first = render(
+      <Markdown
+        text={"Call `sync_member_state`."}
+        cwd="/ws/api/.worktrees/fix"
+        projectRoot="/ws/api"
+        isolation="worktree"
+      />,
+    );
+    await waitFor(() =>
+      expect(code(first.container, "sync_member_state").dataset.path).toBe("/ws/api/.worktrees/fix/src/remote_dev.rs"),
+    );
+
+    const second = render(
+      <Markdown
+        text={"Call `sync_member_state`."}
+        cwd="/ws/api.worktrees/fix"
+        projectRoot="/ws/api"
+        isolation="worktree"
+      />,
+    );
+    await waitFor(() =>
+      expect(code(second.container, "sync_member_state").dataset.path).toBe("/ws/api.worktrees/fix/src/remote_dev.rs"),
+    );
+    expect(askedWithin).toEqual(["/ws/api"]);
+  });
+
+  it("resolves imported local sessions inside excluded .worktrees folders to the worktree copy", async () => {
+    const repoSymbols: SymbolMatch[] = [
+      {
+        name: "imported_symbol_fn",
+        kind: "function",
+        container: null,
+        path: "/repo/src/lib.rs",
+        relPath: "src/lib.rs",
+        range: { start: { line: 8, col: 0 }, end: { line: 8, col: 18 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    const askedWithin: string[] = [];
+    useProject.setState({ project: { root: "/repo" } as never });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      askedWithin.push(within);
+      return repoSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+    const { container } = render(
+      <Markdown
+        text={"Inspect `imported_symbol_fn`."}
+        cwd="/repo/.worktrees/imported-fix"
+        projectRoot="/repo"
+        isolation="local"
+      />,
+    );
+    await waitFor(() =>
+      expect(code(container, "imported_symbol_fn").dataset.path).toBe("/repo/.worktrees/imported-fix/src/lib.rs"),
+    );
+    expect(askedWithin).toEqual(["/repo"]);
+  });
+
+  it("retries symbol resolution when detected project roots finish loading after initial render", async () => {
+    const repoSymbols: SymbolMatch[] = [
+      {
+        name: "deferred_root_fn",
+        kind: "function",
+        container: null,
+        path: "/repo/src/lib.rs",
+        relPath: "src/lib.rs",
+        range: { start: { line: 12, col: 0 }, end: { line: 12, col: 16 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    const askedWithin: string[] = [];
+    useProject.setState({ project: { root: "/repo" } as never });
+    useProjectRoots.setState({ root: null, detected: [], attached: [] });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      askedWithin.push(within);
+      return repoSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+    const { container } = render(
+      <Markdown text={"Inspect `deferred_root_fn`."} cwd="/repo/custom/fix" projectRoot="/repo" isolation="local" />,
+    );
+    await waitFor(() => expect(askedWithin).toEqual(["/repo/custom/fix"]));
+    expect(code(container, "deferred_root_fn").dataset.path).toBeUndefined();
+
+    act(() => {
+      useProjectRoots.setState({
+        root: "/repo",
+        detected: [{ path: "custom/fix", kind: "excluded", detectedFrom: "custom/fix/.git" }],
+        attached: [],
+      });
+    });
+    await waitFor(() => expect(code(container, "deferred_root_fn").dataset.path).toBe("/repo/custom/fix/src/lib.rs"));
+    expect(askedWithin).toEqual(["/repo/custom/fix", "/repo"]);
+  });
+
+  it("retries vcsWorktrees once on transient failure and guards unverified nested members on persistent failure", async () => {
+    const extSymbols: SymbolMatch[] = [
+      {
+        name: "nested_wt_only_fn",
+        kind: "function",
+        container: null,
+        path: "/external/api/topics/other/src/a.ts",
+        relPath: "api/topics/other/src/a.ts",
+        range: { start: { line: 4, col: 0 }, end: { line: 4, col: 17 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "retry_ok_fn",
+        kind: "function",
+        container: null,
+        path: "/external/api/lib/b.ts",
+        relPath: "api/lib/b.ts",
+        range: { start: { line: 2, col: 0 }, end: { line: 2, col: 11 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    let wtCalls = 0;
+    useProject.setState({
+      project: {
+        root: "/ws",
+        workspace: { projects: ["/external/api", "/external/api/topics/other", "/external/api/lib"] },
+      } as never,
+    });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd === "vcs_worktrees") {
+        wtCalls++;
+        if (wtCalls <= 2) throw new Error("transient git lock");
+        return [{ path: "/external/api/topics/other", main: false, prunable: false }];
+      }
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      return extSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+
+    // Persistent failure (first two calls throw): nested member hits are withheld, then the
+    // scheduled backoff retry resolves the original mounted reply once vcsWorktrees recovers.
+    const mounted = render(
+      <Markdown
+        text={"Inspect `retry_ok_fn` and `nested_wt_only_fn`."}
+        cwd="/external/api.worktrees/fix"
+        projectRoot="/external/api"
+        isolation="worktree"
+      />,
+    );
+    await waitFor(() => expect(wtCalls).toBe(2));
+    expect(code(mounted.container, "retry_ok_fn").dataset.path).toBeUndefined();
+    expect(code(mounted.container, "nested_wt_only_fn").dataset.path).toBeUndefined();
+
+    // Scheduled retry recovers the original mounted reply: ordinary nested member `/external/api/lib`
+    // remaps cleanly while the sibling linked worktree stays excluded.
+    await waitFor(
+      () => expect(code(mounted.container, "retry_ok_fn").dataset.path).toBe("/external/api.worktrees/fix/lib/b.ts"),
+      { timeout: 3000 },
+    );
+    expect(code(mounted.container, "nested_wt_only_fn").dataset.path).toBeUndefined();
   });
 });
 
