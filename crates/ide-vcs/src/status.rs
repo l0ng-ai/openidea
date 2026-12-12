@@ -359,14 +359,23 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
     // On local macOS volumes, parallel stat calls beyond six workers cost both
     // CPU and wall time. Leave remote mounts and pathspec reads alone.
     #[cfg(target_os = "macos")]
-    let platform = platform.index_worktree_options_mut(|opts| {
-        if patterns.is_empty()
-            && std::thread::available_parallelism().is_ok_and(|n| n.get() > 6)
-            && local_volume(r.root())
-        {
-            opts.thread_limit = Some(6);
-        }
-    });
+    let platform = if patterns.is_empty()
+        && let Ok(available) = std::thread::available_parallelism()
+        && available.get() > 6
+    {
+        let available = available.get();
+        // One snapshot sizes the cap and feeds the status read.
+        let index = repo.index_or_empty().map_err(gx)?;
+        // With at most min(available, 11) entries gitoxide starts fewer than six workers; a cap could only add some.
+        let cap = index.entries().len() > available.min(11) && local_volume(r.root());
+        platform.index(gix::worktree::IndexPersistedOrInMemory::Persisted(index)).index_worktree_options_mut(|opts| {
+            if cap {
+                opts.thread_limit = Some(6);
+            }
+        })
+    } else {
+        platform
+    };
     // Literal pathspecs, as the Git command line runs these with `--literal-pathspecs`: a `*`
     // or `[` in a file name names that file, not a pattern. A path naming a folder still
     // covers what is below it (gitoxide matches the prefix at a `/`).
