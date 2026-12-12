@@ -122,7 +122,11 @@ pub(super) fn read_icon(pkg: &Package, path: &std::path::Path, max: usize) -> Re
     if svg.len() > max {
         return Err(format!("{}: larger than {} KiB", path.display(), max >> 10));
     }
-    sanitize_svg(&svg).map_err(|e| format!("{}: {e}", path.display()))
+    let clean = sanitize_svg(&svg).map_err(|e| format!("{}: {e}", path.display()))?;
+    if clean.len() > max {
+        return Err(format!("{}: sanitized icon larger than {} KiB", path.display(), max >> 10));
+    }
+    Ok(clean)
 }
 
 /// The manifest's `icon` / `icon-dark`, read and sanitised.

@@ -285,11 +285,25 @@ fn web_tabs_reject_unsanitized_package_svg_icon() {
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><script>alert(1)</script></svg>"#,
     )
     .unwrap();
+    // 12,000 `"` chars inside a single-quoted `data-x` attribute is ~12 KiB on disk (< 64 KiB),
+    // but escaping each `"` to `&quot;` expands the sanitized SVG past 64 KiB.
+    std::fs::write(
+        src.join("web/icons/expanded.svg"),
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" data-x='{}'/>"#, "\"".repeat(12_000)),
+    )
+    .unwrap();
     let (host, _) = new_host(&tmp.path().join("plugins"));
     host.install_from_dir(&src, &Consent::default()).unwrap();
     let err = host.run_command(ID, "open-icon", Some("ch:evil|#evil|web/icons/evil.svg"), win("main")).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
     assert!(err.message.contains("<script>"), "{}", err.message);
+
+    let err = host.run_command(ID, "open-icon", Some("ch:big|#big|web/icons/expanded.svg"), win("main")).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(err.message.contains("64 KiB"), "{}", err.message);
+    let err = host.run_command(ID, "update-icon", Some("ch:big|web/icons/expanded.svg|-"), win("main")).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(err.message.contains("64 KiB"), "{}", err.message);
 }
 
 #[test]
@@ -313,6 +327,45 @@ fn web_tab_events_are_forwarded_for_remote_projects() {
         tab: tab.clone(),
         icon_svg: Some(clean_svg.into()),
     }));
+    // Remote SVG carrying stripped metadata (`<desc><style>...`) MUST be replaced with sanitized output.
+    let sneaky_svg = "<svg><desc><style>html{display:none}</style></desc></svg>";
+    let sanitized_open = remote_host::sanitize_forwarded(PluginEvent::OpenWebTab {
+        plugin_id: ID.into(),
+        tab: tab.clone(),
+        icon_svg: Some(sneaky_svg.into()),
+    })
+    .expect("sneaky OpenWebTab sanitized");
+    let PluginEvent::OpenWebTab { icon_svg: open_svg, .. } = sanitized_open else {
+        panic!("expected OpenWebTab");
+    };
+    assert_eq!(open_svg.as_deref(), Some("<svg></svg>"));
+    assert!(!open_svg.as_deref().unwrap().contains("<style>"));
+    assert!(!open_svg.as_deref().unwrap().contains("<desc>"));
+
+    let sanitized_update = remote_host::sanitize_forwarded(PluginEvent::UpdateWebTab {
+        plugin_id: ID.into(),
+        tab_id: "conversation".into(),
+        key: "ch:C1".into(),
+        patch: ide_plugin::WebTabPatch { icon: Some("web/icons/brand.svg".into()), ..Default::default() },
+        icon_svg: Some(sneaky_svg.into()),
+    })
+    .expect("sneaky UpdateWebTab sanitized");
+    let PluginEvent::UpdateWebTab { icon_svg: update_svg, .. } = sanitized_update else {
+        panic!("expected UpdateWebTab");
+    };
+    assert_eq!(update_svg.as_deref(), Some("<svg></svg>"));
+
+    // Expanding past 64 KiB during re-sanitization is refused.
+    let expanding_svg = format!(r#"<svg data-x='{}'/>"#, "\"".repeat(12_000));
+    assert!(
+        remote_host::sanitize_forwarded(PluginEvent::OpenWebTab {
+            plugin_id: ID.into(),
+            tab: tab.clone(),
+            icon_svg: Some(expanding_svg),
+        })
+        .is_none()
+    );
+
     // Unsanitized SVG or mislabeled raster data from a remote server is refused.
     assert!(!remote_host::forwarded(&PluginEvent::OpenWebTab {
         plugin_id: ID.into(),

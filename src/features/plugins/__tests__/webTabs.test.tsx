@@ -630,7 +630,7 @@ describe("plugin webTabs (API 1.23)", () => {
     });
     expect(pluginWebTabIcon(input)).toBe("review-comment");
 
-    // 6. Client-side defence-in-depth ignores non-raster / SVG data URIs in restored EditorInput.data.
+    // 6. Client-side defence-in-depth ignores non-raster / SVG data URIs and non-string persisted fields.
     const unsafeRestored: EditorInput = {
       kind: PLUGIN_WEB_TAB_EDITOR_KIND,
       key: webTabInputKey(plugin.id, "conversation", "ch:restored"),
@@ -643,6 +643,37 @@ describe("plugin webTabs (API 1.23)", () => {
       },
     };
     expect(pluginWebTabIcon(unsafeRestored)).toBe("review-comment");
+
+    // Malformed persisted session fields (e.g. `iconSvg: {}`) must not throw during icon lookup or hydration.
+    const corruptedKey = webTabInputKey(plugin.id, "conversation", "ch:corrupted");
+    const corruptedRestored: EditorInput = {
+      kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+      key: corruptedKey,
+      data: {
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:corrupted",
+        title: "Corrupted",
+        icon: [] as unknown as string,
+        iconSvg: {} as unknown as string,
+        iconData: 42 as unknown as string,
+        badge: 99 as unknown as "accent",
+        badgeTooltip: {} as unknown as string,
+      },
+    };
+    expect(pluginWebTabIcon(corruptedRestored)).toBe("review-comment");
+    render(
+      <ToolWindowShownProvider value={true}>
+        <PluginWebTabEditor input={corruptedRestored} />
+      </ToolWindowShownProvider>,
+    );
+    expect(useWebTabs.getState().tabs[corruptedKey]).toMatchObject({
+      icon: null,
+      iconSvg: null,
+      iconData: null,
+      badge: null,
+      badgeTooltip: null,
+    });
   });
 
   it("keeps plain-text accessible names, tooltips, and icons across Tabs, HiddenTabsPopup, and overflow menu", () => {

@@ -31,9 +31,19 @@ export function webTabSvgIconName(pluginId: string, svg: string): string {
   return `ext:${pluginId}/webTabSvg-${svgHash(svg)}`;
 }
 
+const TAB_BADGES = new Set<string>(["none", "neutral", "accent", "warning", "danger", "success"]);
+
+function optString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function optTabBadge(value: unknown): TabBadge | null {
+  return typeof value === "string" && TAB_BADGES.has(value) ? (value as TabBadge) : null;
+}
+
 /** Registers sanitized package SVG markup as an external icon and returns its `ext:` name. */
 export function registerWebTabSvgIcon(pluginId: string, svg: string | null | undefined): string | null {
-  if (!svg || !svg.trimStart().startsWith("<svg")) return null;
+  if (typeof svg !== "string" || !svg.trimStart().startsWith("<svg")) return null;
   const name = webTabSvgIconName(pluginId, svg);
   if (!registeredSvgIcons.has(name)) {
     registeredSvgIcons.set(name, registerExternalIcons([[name, svg]]));
@@ -108,13 +118,13 @@ export function webTabInputKey(pluginId: string, tabId: string, key: string): st
 
 /** Built-in icon name if recognized, else `null`. */
 export function resolveBuiltinTabIcon(icon: string | null | undefined): string | null {
-  if (!icon) return null;
+  if (typeof icon !== "string" || !icon) return null;
   return BUILTIN_ICONS.has(icon) ? icon : null;
 }
 
 /** Client-side defence-in-depth guard for a validated leading raster `iconData` URI. */
 export function resolveWebTabIconData(iconData: string | null | undefined): string | null {
-  if (!iconData || iconData.length > MAX_WEB_TAB_ICON_DATA_URI) return null;
+  if (typeof iconData !== "string" || !iconData || iconData.length > MAX_WEB_TAB_ICON_DATA_URI) return null;
   return RASTER_DATA_URI_RE.test(iconData) ? iconData : null;
 }
 
@@ -205,12 +215,12 @@ export function ensureWebTabState(inputKey: string, data: PluginWebTabInputData)
     tabId: data.tabId,
     key: data.key,
     title: data.title,
-    icon: data.icon ?? null,
-    iconSvg: data.iconSvg ?? null,
-    iconData: data.iconData ?? null,
-    params: data.params ?? null,
-    badge: data.badge ?? null,
-    badgeTooltip: data.badgeTooltip ?? null,
+    icon: optString(data.icon),
+    iconSvg: optString(data.iconSvg),
+    iconData: optString(data.iconData),
+    params: optString(data.params),
+    badge: optTabBadge(data.badge),
+    badgeTooltip: optString(data.badgeTooltip),
   };
   if (state.iconSvg) registerWebTabSvgIcon(state.pluginId, state.iconSvg);
   useWebTabs.setState((s) => (s.tabs[inputKey] ? s : { tabs: { ...s.tabs, [inputKey]: state } }));

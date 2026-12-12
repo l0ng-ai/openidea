@@ -141,36 +141,43 @@ pub fn package_digest(dir: &Path, files: &[PathBuf]) -> IdeResult<String> {
     Ok(ledger::package_hash(dir, &all)?)
 }
 
-/// Whether a plugin event means something to a remote window (the desktop
-/// owns the plugin list, themes and consent). The desktop checks it again on
-/// arrival: a server may send anything, and only what acts on the remote project
-/// passes. A command may only be another plugin command, which runs on the server.
-pub fn forwarded(event: &PluginEvent) -> bool {
-    match event {
-        PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id),
+fn sanitize_web_tab_svg(icon: Option<&str>, icon_svg: &mut Option<String>) -> bool {
+    let Some(raw) = icon_svg.as_deref() else {
+        return true;
+    };
+    if !icon.is_some_and(ide_plugin::is_web_tab_svg_path) || raw.len() > super::icons::MAX_SVG {
+        return false;
+    }
+    let Ok(clean) = super::icons::sanitize_svg(raw) else {
+        return false;
+    };
+    if clean.len() > super::icons::MAX_SVG {
+        return false;
+    }
+    *icon_svg = Some(clean);
+    true
+}
+
+/// Validates a remote [`PluginEvent`] and re-sanitizes any embedded SVG markup before delivery.
+/// Returns `None` for events a remote server must not trigger on the desktop.
+pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
+    match &mut event {
+        PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id).then_some(event),
         PluginEvent::OpenWebTab { tab, icon_svg, .. } => {
-            return ide_plugin::validate_web_tab(tab).is_ok()
-                && icon_svg.as_deref().is_none_or(|svg| {
-                    tab.icon.as_deref().is_some_and(ide_plugin::is_web_tab_svg_path)
-                        && svg.len() <= super::icons::MAX_SVG
-                        && super::icons::sanitize_svg(svg).is_ok()
-                });
+            return (ide_plugin::validate_web_tab(tab).is_ok() && sanitize_web_tab_svg(tab.icon.as_deref(), icon_svg))
+                .then_some(event);
         }
         PluginEvent::UpdateWebTab { tab_id, key, patch, icon_svg, .. } => {
-            return !tab_id.trim().is_empty()
-                && tab_id.len() <= 64
-                && !tab_id.chars().any(char::is_control)
+            let valid_id = !tab_id.trim().is_empty() && tab_id.len() <= 64 && !tab_id.chars().any(char::is_control);
+            return (valid_id
                 && ide_plugin::validate_web_tab_key(key).is_ok()
                 && ide_plugin::validate_web_tab_patch(patch).is_ok()
-                && icon_svg.as_deref().is_none_or(|svg| {
-                    patch.icon.as_deref().is_some_and(ide_plugin::is_web_tab_svg_path)
-                        && svg.len() <= super::icons::MAX_SVG
-                        && super::icons::sanitize_svg(svg).is_ok()
-                });
+                && sanitize_web_tab_svg(patch.icon.as_deref(), icon_svg))
+            .then_some(event);
         }
         _ => {}
     }
-    matches!(
+    let ok = matches!(
         event,
         PluginEvent::RunTargetsChanged
             | PluginEvent::WindowRequest { .. }
@@ -211,7 +218,17 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
             | PluginEvent::EndpointsChanged { .. }
-    )
+    );
+    ok.then_some(event)
+}
+
+/// Whether a plugin event means something to a remote window (the desktop
+/// owns the plugin list, themes and consent). The desktop checks it again on
+/// arrival via [`sanitize_forwarded`]: a server may send anything, and only
+/// what acts on the remote project passes. A command may only be another plugin
+/// command, which runs on the server.
+pub fn forwarded(event: &PluginEvent) -> bool {
+    sanitize_forwarded(event.clone()).is_some()
 }
 
 /// `plugin.<plugin id>.<command id>`, as the workbench names plugin commands.
@@ -355,7 +372,7 @@ impl RemotePlugins {
         let peer: Arc<dyn PeerHandle> = peer;
         let sink_peer = peer.clone();
         let sink = move |client: Option<&str>, event: PluginEvent| {
-            if forwarded(&event)
+            if let Some(event) = sanitize_forwarded(event)
                 && let Some(p) = sink_peer.current()
             {
                 let _ = p.notify(EVENT_NOTIFICATION, PluginEventMessage { window: client.map(str::to_owned), event });
