@@ -7,6 +7,7 @@ use super::{PluginEditor, PluginHost, PluginOutputLine};
 use crate::ops::blocking;
 use ide_command::command;
 use ide_core::{DocId, IdeError, IdeResult};
+use ide_plugin::review::{ReviewReply, ReviewRequest};
 use ide_plugin::{EditorContext, Invocation, ServiceTab, View, ViewEvent, Viewport};
 use std::sync::Arc;
 
@@ -77,6 +78,94 @@ pub async fn plugin_view_event(
     let plugins = plugins.clone();
     let invocation = view_invocation(host, window, doc, editor)?;
     blocking(move || plugins.view_event(&plugin_id, &view, event, invocation)).await
+}
+
+pub struct ReviewWindow {
+    client: String,
+    lifetime: ide_core::CancellationToken,
+}
+
+impl PluginHost {
+    /// Capture before resolving the project or crossing the blocking boundary.
+    pub fn review_window(&self, window: &str) -> IdeResult<ReviewWindow> {
+        let mut windows = self.review_windows.lock();
+        if self.shared.client_closed(window) {
+            return Err(IdeError::cancelled());
+        }
+        let lifetime = windows.entry(window.to_owned()).or_default().clone();
+        Ok(ReviewWindow { client: window.to_owned(), lifetime })
+    }
+
+    pub(super) fn close_reviews(&self, window: &str) {
+        // Queue the drop before a reopened window can acquire a new lifetime.
+        let mut windows = self.review_windows.lock();
+        let Some(lifetime) = windows.remove(window) else { return };
+        lifetime.cancel();
+        for plugin in self.plugins.read().values() {
+            if let Some(actor) = plugin.runtime.lock().as_ref() {
+                let window = window.to_owned();
+                actor.post(move |runtime| runtime.close_reviews(&window), |_| {});
+            }
+        }
+    }
+
+    pub fn review(
+        &self,
+        id: &str,
+        view: &str,
+        mount: String,
+        request: ReviewRequest,
+        window: ReviewWindow,
+        root: std::path::PathBuf,
+    ) -> IdeResult<ReviewReply> {
+        if window.lifetime.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let invocation =
+            Invocation { client: Some(window.client), workspace_root: Some(root), ..Invocation::default() };
+        if !self
+            .ui
+            .items(super::ui_points::VIEWS, Some(id))
+            .iter()
+            .any(|item| item.key == view && item.decl["review"] == true)
+        {
+            return Err(IdeError::not_found("unknown review view"));
+        }
+        let view = view.to_owned();
+        let reply = self.code_call(id, invocation, "reviewing changes", move |rt, inv| {
+            if window.lifetime.is_cancelled() {
+                return Err(ide_plugin::CallError::Guest(ide_plugin::GuestError::Stale));
+            }
+            let reply = rt.review(&view, &mount, request.clone(), inv)?;
+            if window.lifetime.is_cancelled() {
+                return Err(ide_plugin::CallError::Guest(ide_plugin::GuestError::Stale));
+            }
+            Ok(reply)
+        })?;
+        if let ReviewReply::Diff(diff) | ReviewReply::Opened { diff, .. } = &reply {
+            super::execution::validate_file_diff(diff).map_err(|err| IdeError::invalid(err.to_string()))?;
+        }
+        if let ReviewReply::Opened { name: Some(name), .. } = &reply {
+            super::execution::label(name, 256).map_err(|err| IdeError::invalid(err.to_string()))?;
+        }
+        Ok(reply)
+    }
+}
+
+#[command(trust = trusted)]
+pub async fn plugin_review(
+    host: &crate::Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    view: String,
+    mount: String,
+    request: ReviewRequest,
+) -> IdeResult<ReviewReply> {
+    let plugins = plugins.clone();
+    let scope = plugins.review_window(window)?;
+    let root = host.project(window)?.root.clone();
+    blocking(move || plugins.review(&plugin_id, &view, mount, request, scope, root)).await
 }
 
 /// The Services pane of node `key` of a plugin's `location = "services"` view.
@@ -151,6 +240,7 @@ mod tests {
 
 ide_command::domain!(
     plugins_views:
+    plugin_review,
     plugin_service_detail,
     plugin_service_log,
     plugin_view_event,

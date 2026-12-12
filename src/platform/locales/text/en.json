@@ -1,4 +1,5 @@
 {
+  "Select a file to preview its diff": "Select a file to preview its diff",
   "Spring request mappings": "Spring request mappings",
   "The program is no longer paused at the evaluation frame": "The program is no longer paused at the evaluation frame",
   "java-analyzer can assign fields and array elements only in the stopped thread's top frame": "java-analyzer can assign fields and array elements only in the stopped thread's top frame",

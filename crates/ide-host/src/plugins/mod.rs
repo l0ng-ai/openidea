@@ -418,6 +418,7 @@ pub struct PluginHost {
     providers: Arc<providers::Providers>,
     navigation: Mutex<navigation::NavigationIndex>,
     endpoints: Mutex<endpoints::Endpoints>,
+    review_windows: Mutex<BTreeMap<String, ide_core::CancellationToken>>,
     web_ptys: Mutex<BTreeMap<String, Vec<web::WebPtySession>>>,
     diagnostic_projects: Mutex<Vec<diagnostics::ProjectState>>,
     /// Validated UI declarations of installed packages (start-up reuses them).
@@ -569,6 +570,7 @@ impl PluginHost {
             providers,
             navigation: Mutex::default(),
             endpoints: Mutex::default(),
+            review_windows: Mutex::default(),
             web_ptys: Mutex::default(),
             diagnostic_projects: Mutex::default(),
             index,
@@ -916,8 +918,19 @@ impl PluginHost {
             .cloned()
             .collect();
         let ids: BTreeSet<&str> = visible.iter().map(|p| p.id()).collect();
-        let ui: Vec<UiContribution> =
-            self.ui.snapshot().into_iter().filter(|c| ids.contains(c.plugin_id.as_str())).collect();
+        let ui: Vec<UiContribution> = self
+            .ui
+            .snapshot_with_ids()
+            .into_iter()
+            .filter(|(_, c)| ids.contains(c.plugin_id.as_str()))
+            .map(|(seq, mut c)| {
+                // An identical declaration can now belong to a fresh Wasm instance.
+                if c.point == ui_points::VIEWS && c.decl["review"] == true {
+                    c.decl["reviewGeneration"] = seq.to_string().into();
+                }
+                c
+            })
+            .collect();
         let mut plugins: Vec<PluginInfo> = visible.iter().map(|p| self.info(p)).collect();
         plugins.sort_by_key(|p| p.name.to_lowercase());
         PluginsSnapshot { plugins, active_theme: self.active_theme(), ui }
@@ -2145,6 +2158,7 @@ impl PluginHost {
         self.queues.lock().retain(|(_, client), _| client.as_deref() != Some(label));
         self.shared.external_watches.remove_client(label);
         self.shared.forget_client(label);
+        self.close_reviews(label);
         self.forget_web_ptys(label);
     }
 
@@ -2153,6 +2167,7 @@ impl PluginHost {
     /// targets and run configurations, and delivers
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
+        self.close_reviews(window);
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
         // Timers set for the window's project don't outlive it.
@@ -3518,7 +3533,7 @@ impl PluginHost {
         };
         {
             let mut runtime = plugin.runtime.lock();
-            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || actor.is_busy() {
+            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || actor.is_busy() || actor.has_reviews() {
                 return false;
             }
             *runtime = None;

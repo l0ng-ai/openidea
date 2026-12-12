@@ -106,6 +106,7 @@ import {
   pluginWebTabIcon,
   pluginWebTabTitle,
 } from "./views/webTabEditor";
+import { ChangeReview } from "./views/ChangeReview";
 import { PluginView } from "./views/PluginView";
 import { pluginServiceProvider } from "./views/serviceProvider";
 import { WebView } from "./views/WebView";
@@ -656,6 +657,8 @@ interface ViewDecl {
   icon?: string | null;
   location: ToolWindowAnchor | "services";
   detail?: boolean;
+  review?: boolean;
+  reviewGeneration?: string;
   header?: "default" | "none" | null;
   web?: string;
   group?: string | null;
@@ -774,6 +777,14 @@ function projectView(pluginId: string, decl: ViewDecl, index: number): () => voi
             view={decl.id}
             label={decl.title}
             header={decl.header === "none" ? "none" : "default"}
+          />
+        ) : decl.review ? (
+          <ChangeReview
+            key={decl.reviewGeneration}
+            pluginId={pluginId}
+            view={decl.id}
+            label={decl.title}
+            itemMenu={itemMenu}
           />
         ) : (
           <PluginView pluginId={pluginId} view={decl.id} detail={decl.detail} label={decl.title} itemMenu={itemMenu} />

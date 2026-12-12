@@ -78,6 +78,7 @@ impl<R> Pending<R> {
 }
 
 pub struct Actor {
+    has_reviews: Arc<AtomicBool>,
     tx: Mutex<Option<mpsc::Sender<Job>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     cancel: Arc<CallCancel>,
@@ -100,7 +101,9 @@ impl Actor {
         let crash = Arc::new(Mutex::new(None));
         let last_used = Arc::new(AtomicU64::new(0));
         let epoch = Instant::now();
+        let has_reviews = Arc::new(AtomicBool::new(false));
         let thread = {
+            let has_reviews = has_reviews.clone();
             let (alive, busy, last_used, crash) = (alive.clone(), busy.clone(), last_used.clone(), crash.clone());
             std::thread::Builder::new().name(format!("plugin:{name}")).spawn(move || {
                 let mut slot = Some(runtime);
@@ -115,6 +118,7 @@ impl Actor {
                         alive.store(false, Ordering::Release);
                         slot = None;
                     }
+                    has_reviews.store(slot.as_ref().is_some_and(Runtime::has_reviews), Ordering::Release);
                     last_used.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
                     busy.store(false, Ordering::Release);
                     if slot.is_none() {
@@ -130,6 +134,7 @@ impl Actor {
             })?
         };
         Ok(Self {
+            has_reviews,
             tx: Mutex::new(Some(tx)),
             thread: Mutex::new(Some(thread)),
             cancel,
@@ -364,6 +369,11 @@ impl Actor {
 
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Acquire)
+    }
+
+    /// Live guest resources cannot survive an idle reclaim.
+    pub fn has_reviews(&self) -> bool {
+        self.has_reviews.load(Ordering::Acquire)
     }
 
     /// Time since the last call ended (or since start).

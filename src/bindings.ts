@@ -1889,6 +1889,7 @@ export const commands = {
 	pluginReleasePackagePreview: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_release_package_preview", { path })),
 	/**  Re-reads a plugin from disk (after rebuilding a dev plugin). */
 	pluginReload: (id: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_reload", { id })),
+	pluginReview: (pluginId: string, view: string, mount: string, request: ReviewRequest) => typedError<ReviewReply, IdeError>(__TAURI_INVOKE("plugin_review", { pluginId, view, mount, request })),
 	/**  Revokes one host remembered through net:ask. */
 	pluginRevokeNetHost: (id: string, host: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_revoke_net_host", { id, host })),
 	/**  Goes back to the version the last update of `id` replaced. */
@@ -17437,6 +17438,38 @@ export type ResumeInterruptedPolicy =
 "window" | 
 /**  Settle quietly to Ready with no Interrupted markers or balloons. */
 "off";
+
+export type ReviewFile = {
+	name: string,
+	comparisonKey: string,
+	status: ReviewStatus,
+};
+
+export type ReviewModel = {
+	rows: ReviewRow[],
+	directory: boolean,
+	toolbar: ViewButton[],
+	status: string | null,
+};
+
+export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback" } | { kind: "model"; value: ReviewModel } | { kind: "message"; value: string } | { kind: "diff"; value: FileDiff } | { kind: "opened"; value: {
+	diff: FileDiff,
+	name: string | null,
+} } | { kind: "done" };
+
+export type ReviewRequest = { kind: "open" } | { kind: "render" } | { kind: "preview"; value: ReviewTarget } | { kind: "activate"; value: ReviewTarget } | { kind: "tree"; value: ViewEvent } | { kind: "groupByDirectory"; value: boolean } | { kind: "expandAll" } | { kind: "collapseAll" } | { kind: "locate"; value: string } | { kind: "close" };
+
+export type ReviewRow = {
+	item: ViewTreeItem,
+	file: ReviewFile | null,
+};
+
+export type ReviewStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "typeChanged";
+
+export type ReviewTarget = {
+	rowKey: string,
+	comparisonKey: string,
+};
 
 /**  A file changed across several commits: its content at `before` ↔ at `after`. */
 export type RevisionChange = {

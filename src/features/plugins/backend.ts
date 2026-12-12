@@ -8,6 +8,8 @@ import { sandboxFrameUrl } from "@/platform/sandboxFrame";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   ActiveTheme,
+  ReviewRequest,
+  ReviewReply,
   RunAnythingItem,
   CapabilityInfo,
   CatalogPlugin,
@@ -164,6 +166,7 @@ export interface PluginsBackend {
   installedIntellijThemes(): Promise<InstalledIntellijTheme[]>;
   /** Writes a generated package (`name`: its id); the folder to install from. */
   stagePackage(name: string, files: { path: string; text: string }[]): Promise<string>;
+  review(pluginId: string, view: string, mount: string, request: ReviewRequest): Promise<ReviewReply>;
   /** Content of a plugin view (`doc`: the document of a custom editor). */
   renderView(pluginId: string, view: string, viewport: Viewport | null, doc: number | null): Promise<View>;
   viewEvent(pluginId: string, view: string, event: ViewEvent, doc: number | null, editor?: PluginEditor): Promise<void>;
@@ -397,6 +400,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   readIntellijTheme: (path) => call(commands.pluginReadIntellijTheme(path)),
   installedIntellijThemes: () => call(commands.pluginInstalledIntellijThemes()),
   stagePackage: (name, files) => call(commands.pluginStagePackage(name, files)),
+  review: (pluginId, view, mount, request) => call(commands.pluginReview(pluginId, view, mount, request)),
   // A tool window's calls (no `doc`) carry the window's active editor.
   renderView: (pluginId, view, viewport, doc) =>
     call(commands.pluginViewRender(pluginId, view, viewport, doc, doc == null ? editorContext() : null)),
@@ -825,6 +829,7 @@ export function createMemoryPluginsBackend(
     stagePackage: async () => {
       throw new IpcError({ kind: "unavailable", message: "installing a generated plugin requires the desktop app" });
     },
+    review: async () => ({ kind: "fallback" }),
     renderView: async (pluginId, view) => ({
       toolbar: [],
       body: { kind: "message", value: `${pluginId} · ${view} (plugin views need the desktop app)` },

@@ -3390,6 +3390,87 @@ fn conditional_and_grouped_views_need_api_1_3() {
 }
 
 #[test]
+fn change_review_binds_snapshots_and_activation_to_the_live_mount() {
+    use ide_plugin::review::{ReviewReply as Reply, ReviewRequest as Request, ReviewTarget};
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("change-review"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let call = |window: &str, id: &str, request| {
+        f.host.review("change-review", "changes", id.into(), request, f.host.review_window(window)?, f.project.clone())
+    };
+    let open = |window| {
+        let Reply::Mounted(id) = call(window, "", Request::Open).unwrap() else { panic!("missing mount") };
+        assert!(matches!(call(window, &id, Request::Render).unwrap(), Reply::Model(_)));
+        id
+    };
+    let a = open("main");
+    let b = open("second");
+    assert_ne!(a, b);
+    assert!(call("second", &a, Request::Render).is_err());
+    let pair = |n| ReviewTarget { row_key: "config".into(), comparison_key: format!("config:1-{n}") };
+    let preview = |window, id, n| {
+        let Reply::Diff(diff) = call(window, id, Request::Preview(pair(n))).unwrap() else { panic!("missing preview") };
+        assert_eq!(diff.right, Some(format!("timeout = {n}0\n")));
+        diff
+    };
+    preview("main", &a, 2);
+    for event in [
+        ide_plugin::ViewEvent::DeleteRows { rows: vec![0] },
+        ide_plugin::ViewEvent::Button { id: "undeclared".into() },
+        ide_plugin::ViewEvent::Activate { key: "config".into() },
+    ] {
+        assert!(call("main", &a, Request::Tree(event)).is_err());
+    }
+    call("main", &a, Request::Tree(ide_plugin::ViewEvent::Button { id: "pair".into() })).unwrap();
+    call("main", &a, Request::Render).unwrap();
+    assert!(call("main", &a, Request::Preview(pair(2))).is_err());
+    assert!(call("main", &a, Request::Activate(pair(2))).is_err());
+    assert!(call("main", &a, Request::Locate(pair(2).comparison_key)).is_err());
+    let current = preview("main", &a, 3);
+    let Reply::Opened { diff, .. } = call("main", &a, Request::Activate(pair(3))).unwrap() else {
+        panic!("missing Diff")
+    };
+    assert_eq!(diff, current);
+    preview("second", &b, 2);
+    call("main", &a, Request::Close).unwrap();
+    assert!(call("main", &a, Request::Activate(pair(3))).is_err());
+    preview("second", &b, 2);
+    f.host.forget_client("second");
+    assert!(call("second", &b, Request::Render).is_err());
+}
+
+#[test]
+fn change_review_rejects_queued_opens_after_teardown_and_rebinds_on_reload() {
+    use ide_plugin::review::{ReviewReply, ReviewRequest};
+    let f = fixture(Limits::default());
+    f.install(&sample("change-review"));
+    let window = || f.host.review_window("main").unwrap();
+    let open =
+        |scope| f.host.review("change-review", "changes", String::new(), ReviewRequest::Open, scope, f.project.clone());
+    let queued = window();
+    f.host.forget_client("main");
+    assert!(f.host.review_window("main").is_err());
+    f.host.reopen_client("main");
+    assert!(open(queued).is_err());
+    let queued = window();
+    f.host.project_closed(&f.project, "main");
+    assert!(open(queued).is_err());
+
+    let generation = || {
+        f.host.list(None).ui.into_iter().find(|c| c.plugin_id == "change-review" && c.key == "changes").unwrap().decl["reviewGeneration"].as_str().unwrap().to_owned()
+    };
+    let before = generation();
+    let ReviewReply::Mounted(old) = open(window()).unwrap() else { panic!("missing mount") };
+    assert_eq!(generation(), before);
+    f.host.reload("change-review").unwrap();
+    assert_ne!(generation(), before);
+    assert!(
+        f.host.review("change-review", "changes", old, ReviewRequest::Render, window(), f.project.clone()).is_err()
+    );
+    assert!(matches!(open(window()).unwrap(), ReviewReply::Mounted(_)));
+}
+
+#[test]
 fn grouped_views_fixture_renders_and_scopes_context_and_reveal() {
     let f = fixture(Limits::default());
     let info = f.install(&sample("grouped-views"));

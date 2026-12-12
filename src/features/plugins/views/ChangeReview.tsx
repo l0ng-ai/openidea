@@ -1,0 +1,410 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { FileDiff, ReviewModel, ReviewReply, ReviewRequest, ReviewTarget } from "@/bindings";
+import { executeAction } from "@/platform/actions";
+import { tx, VerbatimTextContext } from "@/platform/i18n";
+import { editorService, useContributions } from "@/workbench/contributions";
+import {
+  Button,
+  EmptyState,
+  IconButton,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
+  Tree,
+  fileIconName,
+  showContextMenu,
+  type TreeHandle,
+} from "@/ui";
+import { pluginsBackend } from "../backend";
+import { pluginDiffData } from "./contentTab";
+import { PluginView, openItemMenu, viewItemProps, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
+import { currentViewLocation, useViewLocation, useViewRevision } from "./viewStore";
+import styles from "./ChangeReview.module.css";
+import viewStyles from "./PluginView.module.css";
+
+type Request = (request: ReviewRequest) => Promise<ReviewReply>;
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export function ChangeReview(props: PluginViewProps) {
+  const location = useViewLocation();
+  return (
+    <VerbatimTextContext.Provider value={true}>
+      <ReviewMount key={JSON.stringify([props.pluginId, props.view, location])} {...props} />
+    </VerbatimTextContext.Provider>
+  );
+}
+
+function ReviewMount(props: PluginViewProps) {
+  const { pluginId, view } = props;
+  const [mount, setMount] = useState<string | null>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    const backend = pluginsBackend();
+    let closed = false;
+    let id: string | undefined;
+    function close() {
+      if (id) void backend.review(pluginId, view, id, { kind: "close" }).catch(console.warn);
+    }
+    void backend.review(pluginId, view, "", { kind: "open" }).then(
+      (reply) => {
+        if (reply.kind === "mounted") id = reply.value;
+        if (closed) close();
+        else setMount(id ?? null);
+      },
+      (e: unknown) => {
+        if (!closed) setError(message(e));
+      },
+    );
+    return () => {
+      closed = true;
+      close();
+    };
+  }, [pluginId, view]);
+  const request = useMemo(
+    () => (mount ? (action: ReviewRequest) => pluginsBackend().review(pluginId, view, mount, action) : null),
+    [pluginId, view, mount],
+  );
+  if (error) return <EmptyState title={tx("The plugin could not show this view")}>{error}</EmptyState>;
+  if (mount === null) return <PluginView {...props} />;
+  if (!mount || !request) return <EmptyState title={tx("Loading")} />;
+  return <ReviewPane pluginId={pluginId} view={view} itemMenu={props.itemMenu} mount={mount} request={request} />;
+}
+
+function snapshot(diff: FileDiff, name: string, mount: string, comparison: string) {
+  const data = pluginDiffData(diff, name, name);
+  return {
+    ...data,
+    path: data.path.replace("plugin-diff:/", `plugin-diff:/review/${mount}/${encodeURIComponent(comparison)}/`),
+  };
+}
+
+function ReviewPane({
+  pluginId,
+  view,
+  itemMenu,
+  mount,
+  request,
+}: {
+  pluginId: string;
+  view: string;
+  itemMenu: PluginViewProps["itemMenu"];
+  mount: string;
+  request: Request;
+}) {
+  const [model, setModel] = useState<ReviewModel>();
+  const [selected, setSelected] = useState<string>();
+  const [previewEnabled, setPreviewEnabled] = useState(true);
+  const [preview, setPreview] = useState<FileDiff | string>();
+  const [error, setError] = useState<string>();
+  const [reveal, setReveal] = useState<string>();
+  const tree = useRef<TreeHandle>(null);
+  const options = useRef<HTMLButtonElement>(null);
+  const Diff = useContributions((state) => state.editorKinds.get("diff")?.component);
+  const revision = useViewRevision(pluginId, view);
+  const location = useViewLocation();
+  const live = useRef(false);
+  const generation = useRef(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const queue = useRef(Promise.resolve());
+  const files = useMemo(
+    () => new Map(model?.rows.flatMap(({ item, file }) => (file ? [[item.key, file] as const] : []))),
+    [model],
+  );
+  const roots = useMemo(() => treeNodes(model?.rows.map((row) => row.item) ?? []), [model]);
+  const file = selected && files.get(selected);
+  const target = useMemo(
+    () => (selected && file ? { rowKey: selected, comparisonKey: file.comparisonKey } : null),
+    [selected, file],
+  );
+
+  // Serialize stateful guest events. A slow preview never holds up the next UI selection.
+  function enqueue(action: () => Promise<void>) {
+    const mine = generation.current;
+    queue.current = queue.current
+      .then(() => {
+        if (live.current && location === currentViewLocation()) return action();
+      })
+      .catch((e: unknown) => {
+        if (live.current && mine === generation.current && location === currentViewLocation()) setError(message(e));
+      });
+  }
+
+  function invalidate() {
+    generation.current++;
+    setPreview(undefined);
+    setError(undefined);
+  }
+
+  function refresh(action?: ReviewRequest) {
+    invalidate();
+    const mine = generation.current;
+    setRefreshing(true);
+    enqueue(async () => {
+      try {
+        if (action) await request(action);
+        if (!live.current || mine !== generation.current) return;
+        const result = await request({ kind: "render" });
+        if (!live.current || mine !== generation.current || result.kind !== "model") return;
+        const data = result.value;
+        setModel(data);
+        setSelected((key) => (data.rows.some((row) => row.item.key === key) ? key : undefined));
+        if (action?.kind === "locate") {
+          const row = data.rows.find((r) => r.file?.comparisonKey === action.value);
+          if (!row) {
+            setError(tx("File not found"));
+            return;
+          }
+          setSelected(row.item.key);
+          setReveal(row.item.key);
+        }
+      } finally {
+        if (live.current && mine === generation.current) setRefreshing(false);
+      }
+    });
+  }
+
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      generation.current++;
+    };
+  }, []);
+  useEffect(() => {
+    refresh();
+  }, [revision]);
+
+  useEffect(() => {
+    if (!target || !previewEnabled || refreshing) return;
+    let cancelled = false;
+    const mine = generation.current;
+    setPreview(undefined);
+    const current = () =>
+      !cancelled && live.current && mine === generation.current && location === currentViewLocation();
+    void request({ kind: "preview", value: target }).then(
+      (reply) => {
+        if (current() && (reply.kind === "message" || reply.kind === "diff")) setPreview(reply.value);
+      },
+      (e: unknown) => {
+        if (current()) setPreview(message(e));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [request, target, previewEnabled, location, refreshing]);
+
+  useLayoutEffect(() => {
+    if (reveal && tree.current?.reveal(reveal)) {
+      tree.current.focus();
+      setReveal(undefined);
+    }
+  }, [reveal, model]);
+
+  function select(key: string) {
+    if (refreshing || key === selected) return;
+    invalidate();
+    setSelected(key);
+    enqueue(async () => {
+      await request({ kind: "tree", value: { kind: "select", key } });
+    });
+  }
+
+  function activate(key: string) {
+    const entry = files.get(key);
+    if (refreshing || !entry) return;
+    const value: ReviewTarget = { rowKey: key, comparisonKey: entry.comparisonKey };
+    const mine = generation.current;
+    setError(undefined);
+    enqueue(async () => {
+      if (mine !== generation.current) return;
+      const reply = await request({ kind: "activate", value });
+      if (
+        live.current &&
+        mine === generation.current &&
+        reply.kind === "opened" &&
+        location === currentViewLocation()
+      ) {
+        await executeAction(
+          "vcs.openDiff",
+          snapshot(reply.value.diff, reply.value.name ?? entry.name, mount, value.comparisonKey),
+        );
+      }
+    });
+  }
+
+  function locateOpened() {
+    const active = editorService().activeInput?.();
+    const prefix = `plugin-diff:/review/${mount}/`;
+    if (active?.kind !== "diff") return;
+    const path = active.path;
+    if (typeof path !== "string" || !path.startsWith(prefix)) return;
+    const key = path.slice(prefix.length).split("/")[0];
+    if (key) refresh({ kind: "locate", value: decodeURIComponent(key) });
+  }
+  if (!model) return <EmptyState title={error ?? tx("Loading")} />;
+  const expanded = new Set(model.rows.filter((r) => r.item.expanded).map((r) => r.item.key));
+  const identity = JSON.stringify([pluginId, view]);
+  const togglePreview = () => {
+    setPreview(undefined);
+    setPreviewEnabled((on) => !on);
+  };
+
+  const fileTree = (
+    <Tree<TreeNode>
+      handleRef={tree}
+      aria-label={tx("Changes")}
+      roots={roots}
+      getKey={(node) => node.item.key}
+      getLabel={(node) => node.item.label}
+      getChildren={(node) => (node.children.length ? node.children : node.item.expandable ? undefined : [])}
+      isExpandable={(node) => !!node.children.length || node.item.expandable}
+      getIcon={(node, isExpanded) => {
+        const file = files.get(node.item.key);
+        if (file) return fileIconName(node.item.label);
+        if (node.item.icon === "folder") return isExpanded ? "folder-open" : "folder";
+        return node.item.icon ?? undefined;
+      }}
+      getDetail={(node) => node.item.detail}
+      getTooltip={(node) => files.get(node.item.key)?.name}
+      getColor={(node) => {
+        const status = files.get(node.item.key)?.status;
+        if (!status) return undefined;
+        if (status === "conflicted") return "var(--vcs-conflict)";
+        if (status === "renamed" || status === "copied" || status === "typeChanged") return "var(--vcs-modified)";
+        return `var(--vcs-${status})`;
+      }}
+      expanded={expanded}
+      selected={new Set(selected ? [selected] : [])}
+      onExpandedChange={(_, node, isExpanded) =>
+        refresh({ kind: "tree", value: { kind: isExpanded ? "expand" : "collapse", key: node.item.key } })
+      }
+      onSelectionChange={(_, node) => {
+        if (node) select(node.item.key);
+      }}
+      onActivate={(node) => activate(node.item.key)}
+      onContextMenu={itemMenu ? (node, _, e) => node && openItemMenu(e, itemMenu, node.item.key) : undefined}
+      multiSelect={false}
+      speedSearchField
+      className={styles.tree}
+    />
+  );
+  return (
+    <div
+      {...viewItemProps(pluginId, itemMenu, selected)}
+      className={styles.root}
+      data-readonly-review
+      aria-busy={refreshing}
+    >
+      <div className={styles.toolbar} role="toolbar" aria-label={tx("Changes")}>
+        {model.toolbar.map((button) =>
+          button.icon ? (
+            <IconButton
+              key={button.id}
+              icon={button.icon}
+              title={button.label}
+              size="small"
+              disabled={!button.enabled}
+              onClick={() => refresh({ kind: "tree", value: { kind: "button", id: button.id } })}
+            />
+          ) : (
+            <Button
+              key={button.id}
+              variant="ghost"
+              size="small"
+              disabled={!button.enabled}
+              onClick={() => refresh({ kind: "tree", value: { kind: "button", id: button.id } })}
+            >
+              {button.label}
+            </Button>
+          ),
+        )}
+        <IconButton
+          ref={options}
+          icon="eye"
+          title={tx("View Options")}
+          size="small"
+          aria-haspopup="menu"
+          onClick={() => {
+            const rect = options.current?.getBoundingClientRect();
+            if (rect)
+              showContextMenu({ x: rect.left, y: rect.bottom }, [
+                { kind: "header", label: tx("Group By") },
+                {
+                  label: tx("Directory"),
+                  checked: model.directory,
+                  run: () => refresh({ kind: "groupByDirectory", value: !model.directory }),
+                },
+                { kind: "separator" },
+                {
+                  label: tx("Show Diff Preview"),
+                  checked: previewEnabled,
+                  run: togglePreview,
+                },
+              ]);
+          }}
+        />
+        <IconButton
+          icon="editor-preview"
+          title={tx("Preview Diff")}
+          size="small"
+          pressed={previewEnabled}
+          onClick={togglePreview}
+        />
+        <IconButton icon="locate" title={tx("Select Opened File")} size="small" onClick={locateOpened} />
+        <IconButton
+          icon="expand-all"
+          title={tx("Expand All")}
+          size="small"
+          onClick={() => refresh({ kind: "expandAll" })}
+        />
+        <IconButton
+          icon="collapse-all"
+          title={tx("Collapse All")}
+          size="small"
+          onClick={() => refresh({ kind: "collapseAll" })}
+        />
+      </div>
+      {error && (
+        <div className={viewStyles.error} role="alert">
+          {error}
+        </div>
+      )}
+      <div className={styles.content}>
+        {previewEnabled ? (
+          <SplitGroup orientation="vertical" storageKey={`openidea.plugins.readonlyReview.${identity}`}>
+            <SplitPanel id={`${identity}-tree`} defaultSize="50%" minSize="100px">
+              {fileTree}
+            </SplitPanel>
+            <SplitHandle />
+            <SplitPanel id={`${identity}-preview`} minSize="100px">
+              {preview && typeof preview !== "string" && file && target && Diff ? (
+                <Diff
+                  key={target.comparisonKey}
+                  input={{
+                    kind: "diff",
+                    key: target.comparisonKey,
+                    data: { ...snapshot(preview, file.name, mount, target.comparisonKey), embedded: true },
+                  }}
+                />
+              ) : (
+                <EmptyState
+                  title={
+                    typeof preview === "string"
+                      ? preview
+                      : target
+                        ? tx("Loading")
+                        : tx("Select a file to preview its diff")
+                  }
+                />
+              )}
+            </SplitPanel>
+          </SplitGroup>
+        ) : (
+          fileTree
+        )}
+      </div>
+      {model.status && <div className={viewStyles.status}>{model.status}</div>}
+    </div>
+  );
+}

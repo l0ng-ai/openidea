@@ -1,0 +1,100 @@
+package openidea:plugin@1.23.0;
+
+interface change-review-types {
+    use view-types.{button, tree-item, view-event};
+    use views.{file-diff};
+
+    enum change-status {
+        added, modified, deleted, renamed, copied, untracked, conflicted,
+        type-changed,
+    }
+
+    enum grouping { directory, flat }
+
+    record file {
+        item: tree-item,
+        /// Display and syntax hint only.
+        file-name: string,
+        status: change-status,
+        /// Unique in this view instance. Stable through reordering or regrouping.
+        /// A different source, stage pair or snapshot gets a different key.
+        comparison-key: string,
+    }
+
+    variant row { group(tree-item), file(file) }
+
+    record target {
+        /// Current tree-item key, for selection within this tree.
+        row-key: string,
+        /// Opaque comparison identity, for exact immutable sides and Locate.
+        comparison-key: string,
+    }
+
+    variant preview-body { message(string), diff(file-diff) }
+
+    record preview {
+        target: target,
+        body: preview-body,
+    }
+
+    record review {
+        /// Parent before child. Row keys are unique within this instance.
+        rows: list<row>,
+        grouping: grouping,
+        /// Additional plugin buttons such as Refresh or a conflict pair selector.
+        toolbar: list<button>,
+        status: option<string>,
+    }
+
+    variant event {
+        /// Allowed cases: select, activate, expand, collapse on a current row,
+        /// and button for a currently declared, enabled toolbar button.
+        /// The host filters before dispatch. Reject any other case as invalid.
+        tree(view-event),
+        set-grouping(grouping),
+        expand-all,
+        collapse-all,
+        /// Exact comparison-key from a Diff opened by this instance.
+        /// Expose the matching row and its ancestors on the next render, or
+        /// return not-found. The host selects only an exact key match.
+        locate(string),
+    }
+}
+
+interface change-review-provider {
+    use invocation.{invocation};
+    use types.{error};
+    use change-review-types.{review, event, target, preview};
+
+    /// One handle per mounted view in a particular project window. The host
+    /// owns selection, preview visibility and pending requests for that handle.
+    /// Drop it on unmount, project replacement or stop. Plugin state follows
+    /// the handle lifetime, even for two windows opening the same project.
+    resource review-view {
+        render: func(ctx: borrow<invocation>) -> result<review, error>;
+        handle: func(event: event, ctx: borrow<invocation>) -> result<_, error>;
+        /// Only requested for the current file when its preview is visible.
+        read-preview: func(target: target, ctx: borrow<invocation>) -> result<preview, error>;
+    }
+
+    /// Called once per mount. None delegates this view to the existing provider.
+    open: func(view: string, ctx: borrow<invocation>) -> result<option<own<review-view>>, error>;
+}
+
+interface change-review-views {
+    use types.{error};
+    use views.{file-diff};
+    use change-review-types.{target};
+
+    /// Only during activation of that target on the invoking review instance.
+    /// The host binds origin and request generation to that invocation. It
+    /// validates both keys before opening a tab. file-name is display-only.
+    open-diff: func(target: target, diff: file-diff,
+                    file-name: option<string>) -> result<_, error>;
+}
+
+/// Compose with the base plugin world, alongside views-provider if needed.
+world change-review {
+    import change-review-views;
+    export change-review-provider;
+}
