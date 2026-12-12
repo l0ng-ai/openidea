@@ -142,7 +142,35 @@ async fn an_edit_of_the_file_mailmap_file_names_reaches_the_log() {
     assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
 }
 
-const OTHER_MAPPING: &str = "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n";
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relative_mailmap_inside_git_info_reaches_the_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (host, root, seen) = project(&base, |root| {
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join(".git/info/mailmap"), "# none yet\n").unwrap();
+        git(root, &["config", "mailmap.file", ".git/info/mailmap"]);
+    })
+    .await;
+    let mailmap = root.join(".git/info/mailmap");
+    assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_a_configured_mailmap_symlink_target_reaches_the_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let target = base.join("authors.map");
+    std::fs::write(&target, "# none yet\n").unwrap();
+    let (host, root, seen) = project(&base, |root| {
+        let link = root.join("authors.link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        git(root, &["config", "mailmap.file", link.to_str().unwrap()]);
+    })
+    .await;
+    assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&target, MAPPING).unwrap()).await;
+}
 
 /// `mailmap.file` pointed from one existing map to another: no map was edited.
 #[tokio::test(flavor = "multi_thread")]
@@ -151,7 +179,7 @@ async fn naming_another_mailmap_file_reaches_the_log() {
     let base = dunce::canonicalize(temp.path()).unwrap();
     let (old, new) = (base.join("old.map"), base.join("new.map"));
     std::fs::write(&old, "# none\n").unwrap();
-    std::fs::write(&new, OTHER_MAPPING).unwrap();
+    std::fs::write(&new, MAPPING).unwrap();
     let (host, root, seen) = project(&base, |root| git(root, &["config", "mailmap.file", old.to_str().unwrap()])).await;
     let repo = root.clone();
     assert_follows_the_edit(&host, &root, &seen, || git(&repo, &["config", "mailmap.file", new.to_str().unwrap()]))
@@ -166,7 +194,7 @@ async fn naming_another_mailmap_file_reaches_a_log_opened_in_a_subfolder() {
     let base = dunce::canonicalize(temp.path()).unwrap();
     let (old, new) = (base.join("old.map"), base.join("new.map"));
     std::fs::write(&old, "# none\n").unwrap();
-    std::fs::write(&new, OTHER_MAPPING).unwrap();
+    std::fs::write(&new, MAPPING).unwrap();
     let (host, root, seen) =
         project_in(&base, |root| git(root, &["config", "mailmap.file", old.to_str().unwrap()]), Some("sub"), true)
             .await;

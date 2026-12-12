@@ -23,15 +23,17 @@ pub struct MetadataWatch {
 /// The files of a watched directory that count.
 #[derive(Clone, Debug, PartialEq)]
 enum Scope {
-    /// `HEAD`, `index` and `packed-refs`.
-    Metadata,
     /// Every non-lock file below it, watched recursively (`refs`).
     Refs,
-    /// These files only (mailmaps).
+    /// These files only (Git metadata and mailmaps can share a folder).
     Files(BTreeSet<OsString>),
     /// The watched path itself: a mailmap on macOS, where a non-recursive watch of its folder
     /// still receives that folder's whole subtree from FSEvents (a mailmap in the home folder).
     File,
+}
+
+fn metadata() -> Scope {
+    Scope::Files(["HEAD", "index", "packed-refs", "config", "config.worktree"].map(OsString::from).into())
 }
 
 impl MetadataWatch {
@@ -77,35 +79,35 @@ impl MetadataWatch {
         let mut watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
         let covered = dunce::canonicalize(covered).unwrap_or_else(|_| covered.to_path_buf());
         let mut wanted = BTreeMap::new();
+        let mut git_dirs = BTreeSet::new();
         for repo in repos {
             let Ok([git_dir, common_dir]) = repo.metadata_dirs() else { continue };
-            for (dir, scope) in [
-                (git_dir, Scope::Metadata),
-                (common_dir.clone(), Scope::Metadata),
-                (common_dir.join("refs"), Scope::Refs),
-            ] {
-                if let Ok(dir) = dunce::canonicalize(&dir)
-                    && !watched_by_project(&covered, &dir)
-                {
+            for (dir, scope) in
+                [(git_dir, metadata()), (common_dir.clone(), metadata()), (common_dir.join("refs"), Scope::Refs)]
+            {
+                let Ok(dir) = dunce::canonicalize(&dir) else { continue };
+                if scope != Scope::Refs {
+                    git_dirs.insert(dir.clone());
+                }
+                if !watched_by_project(&covered, &dir) {
                     wanted.insert(dir, scope);
                 }
             }
         }
-        // A mailmap inside a git directory would put a non-recursive watch on a folder below a
-        // recursive `refs` one, which replaces it on Linux.
-        let git_dirs: Vec<_> = repos
-            .iter()
-            .flat_map(|repo| repo.metadata_dirs().into_iter().flatten())
-            .flat_map(dunce::canonicalize)
-            .collect();
         for repo in repos {
-            for file in repo.mailmap_files().into_iter().filter(|f| !git_dirs.iter().any(|d| f.starts_with(d))) {
-                if cfg!(target_os = "macos") {
-                    if !watched_by_project(&covered, &file) {
-                        wanted.entry(file).or_insert(Scope::File);
+            for file in repo.mailmap_files() {
+                // The project watcher ignores e.g. .git/info/mailmap. Leave refs to the
+                // recursive watch, which a non-recursive one below it would replace on Linux.
+                if let Some(dir) = file.ancestors().find(|dir| git_dirs.contains(*dir)) {
+                    if file.starts_with(dir.join("refs")) {
+                        continue;
                     }
+                } else if watched_by_project(&covered, &file) {
+                    continue;
+                }
+                if cfg!(target_os = "macos") {
+                    wanted.entry(file).or_insert(Scope::File);
                 } else if let (Some(dir), Some(name)) = (file.parent(), file.file_name())
-                    && !watched_by_project(&covered, dir)
                     && let Scope::Files(names) =
                         wanted.entry(dir.to_path_buf()).or_insert(Scope::Files(BTreeSet::new()))
                 {
@@ -159,9 +161,6 @@ fn watched_by_project(root: &Path, dir: &Path) -> bool {
 
 fn is_metadata(dirs: &BTreeMap<PathBuf, Scope>, path: &Path) -> bool {
     dirs.iter().any(|(dir, scope)| match (path.strip_prefix(dir), scope) {
-        (Ok(rest), Scope::Metadata) => {
-            rest.to_str().is_some_and(|r| matches!(r, "HEAD" | "index" | "packed-refs" | "config" | "config.worktree"))
-        }
         (Ok(rest), Scope::Refs) => {
             !rest.as_os_str().is_empty() && !path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".lock"))
         }
@@ -199,7 +198,7 @@ mod tests {
     #[test]
     fn metadata_files_count_and_locks_and_objects_do_not() {
         let dirs = BTreeMap::from([
-            (PathBuf::from("/r/.git"), Scope::Metadata),
+            (PathBuf::from("/r/.git"), metadata()),
             (PathBuf::from("/r/.git/refs"), Scope::Refs),
             (PathBuf::from("/home"), Scope::Files(BTreeSet::from([".mailmap".into(), "authors.lock".into()]))),
             (PathBuf::from("/elsewhere/authors.map"), Scope::File),

@@ -609,6 +609,7 @@ export function closeLogTab(id: string) {
   if (s.shownLog === id) showLogView("log");
   cancelLogRequests(id);
   parked.delete(id);
+  staleAuthors.delete(id);
   useGitLog.setState((l) => ({
     logTabs: l.logTabs.filter((t) => t.id !== id),
     tab: l.tab === id ? "log" : l.tab,
@@ -659,6 +660,7 @@ export function installGitLog(): () => void {
       cancelLogRequests();
       loadPromises.clear();
       parked.clear();
+      staleAuthors.clear();
       useGitLog.setState((l) => ({
         ...initialLog(),
         bookmarks: {},
@@ -684,6 +686,8 @@ export function installGitLog(): () => void {
   // Loaded rows show the authors of the old mapping, and the User filter matched by it.
   const offMailmap = onIdeEvent("mailmapChanged", (e) => {
     forgetLogUsers(e.root);
+    // The picker uses the default repository until root discovery completes.
+    forgetLogUsers(null);
     const ofRepo = (repo: string | null | undefined) => (repo ?? e.root) === e.root;
     for (const [id, view] of parked) {
       if (!logRepositoryScope(logState(id)).repositories.some(ofRepo)) continue;

@@ -71,7 +71,6 @@ pub(crate) struct LogIndex {
     /// Log refresh without a restart.
     mailmap: gix::mailmap::Snapshot,
     mailmap_stamp: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
-    mailmap_loaded: bool,
     /// Bumped when the mailmap is reloaded: views filtered by author belong to one mapping.
     pub mailmap_generation: u64,
 }
@@ -305,18 +304,28 @@ impl LogIndex {
         self.get_with_table(repo, id, None)
     }
 
-    /// Reloads the mailmap when one of `files` (see [`crate::Repo::mailmap_files`]) changed since
+    /// Reloads the mailmap when one of [`crate::Repo::mailmap_files`] changed since
     /// the last read, so a Log refresh applies an edit with no restart. Called once per top-level
     /// operation, not per commit.
-    pub(crate) fn mailmap(&mut self, repo: &gix::Repository, files: &[PathBuf]) -> &gix::mailmap::Snapshot {
-        let stamp: Vec<_> = files.iter().cloned().zip(crate::repo::stamp(files)).collect();
-        if !self.mailmap_loaded || stamp != self.mailmap_stamp {
+    pub(crate) fn mailmap(&mut self, repo: &gix::Repository, r: &crate::Repo) {
+        let dirty = r.mailmap_dirty.swap(false, std::sync::atomic::Ordering::Acquire);
+        let files = r.mailmap_files();
+        let stamp: Vec<_> = files.iter().cloned().zip(crate::repo::stamp(&files)).collect();
+        if dirty || stamp != self.mailmap_stamp {
+            // gix opens relative mailmap.file paths from the process directory. Point its
+            // in-memory snapshot at the same worktree-relative file we watch.
+            let mut repo = repo.clone();
+            if let Ok(Some(path)) = repo.config_snapshot().trusted_path("mailmap.file")
+                && path.is_relative()
+                && let Some(file) = files.get(1)
+                && let Ok(path) = gix::path::into_bstr(file.as_path())
+            {
+                let _ = repo.config_snapshot_mut().set_value(&gix::config::tree::Mailmap::FILE, path.as_ref());
+            }
             self.mailmap = repo.open_mailmap();
             self.mailmap_stamp = stamp;
             self.mailmap_generation += 1;
-            self.mailmap_loaded = true;
         }
-        &self.mailmap
     }
 
     /// The commit with the author mapped through `.mailmap`, as `git log --format=%aN` shows it.
@@ -652,10 +661,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(repo.log(&canonical).unwrap().len(), 2);
+
+        // A watcher event is authoritative even when the writer preserves size and mtime.
+        let file = dunce::canonicalize(dir).unwrap().join(".mailmap");
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, "Different Name <different@example.com> Variant Name <variant@example.com>\n").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+        assert!(repo.mailmap_changed(&[file]));
+        assert_eq!(repo.log(&canonical).unwrap().len(), 1);
     }
 
     #[test]
     fn user_filter_follows_an_edit_of_the_file_mailmap_file_names() {
+        check_configured_mailmap(false);
+        check_configured_mailmap(true);
+    }
+
+    fn check_configured_mailmap(relative: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("repo");
         std::fs::create_dir(&dir).unwrap();
@@ -663,9 +685,9 @@ mod tests {
         git(dir, &["init", "-q"]);
         git_as(dir, "Canonical Name", "canonical@example.com", &["commit", "--allow-empty", "-qm", "canonical"]);
         git_as(dir, "Variant Name", "variant@example.com", &["commit", "--allow-empty", "-qm", "variant"]);
-        let mailmap = tmp.path().join("authors.map");
+        let mailmap = if relative { dir } else { tmp.path() }.join("authors.map");
         std::fs::write(&mailmap, "# none yet\n").unwrap();
-        git(dir, &["config", "mailmap.file", mailmap.to_str().unwrap()]);
+        git(dir, &["config", "mailmap.file", if relative { "authors.map" } else { mailmap.to_str().unwrap() }]);
         let repo = crate::Repo::discover(dir).unwrap().unwrap();
         // Restricted Mode reads no repository config, `mailmap.file` included.
         repo.set_execution_allowed(true);

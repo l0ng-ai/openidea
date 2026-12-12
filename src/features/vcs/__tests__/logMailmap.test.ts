@@ -151,11 +151,12 @@ describe("a .mailmap edit (#9598)", () => {
     expect(useGitLog.getState().commits.map((commit) => commit.id)).toEqual(["b1"]);
   });
 
-  it("lists the authors again within five minutes", async () => {
-    expect(await fetchLogUsers("/repo")).toEqual(["Old Name <old@example.com>"]);
+  it.each(["/repo", null])("lists the authors again within five minutes for %s", async (repo) => {
+    if (repo === null) useVcs.setState({ repo: null, roots: [] });
+    expect(await fetchLogUsers(repo)).toEqual(["Old Name <old@example.com>"]);
     api.users.mockResolvedValue(ok(["New Name <new@example.com>"]));
     await mailmapEdited();
-    expect(await fetchLogUsers("/repo")).toEqual(["New Name <new@example.com>"]);
+    expect(await fetchLogUsers(repo)).toEqual(["New Name <new@example.com>"]);
   });
 
   it("answers a caller still waiting from before the edit with the new list", async () => {

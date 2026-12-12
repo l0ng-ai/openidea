@@ -1226,6 +1226,8 @@ pub struct Repo {
     blames: blame::BlameCache,
     /// [`Repo::mailmap_files`], until a config file changes.
     mailmaps: std::sync::Mutex<Option<Vec<PathBuf>>>,
+    /// A watcher saw an edit, even if size and mtime are unchanged. Never block it on a Log walk.
+    mailmap_dirty: std::sync::atomic::AtomicBool,
 }
 
 impl Repo {
@@ -1459,7 +1461,14 @@ impl Repo {
         if !self.execution_allowed.load(std::sync::atomic::Ordering::Acquire) {
             files.truncate(1);
         }
-        let files: Vec<_> = files.into_iter().map(canonical).collect();
+        let mut files: Vec<_> = files.into_iter().map(canonical).collect();
+        // Git follows symlinks for mailmap.file only. Watch both a replaced link and its target.
+        if let Some(file) = files.get(1)
+            && let Ok(target) = dunce::canonicalize(file)
+            && target != *file
+        {
+            files.push(target);
+        }
         *cached = Some(files.clone());
         files
     }
@@ -1471,7 +1480,15 @@ impl Repo {
         let config = changed.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree"));
         let before = if config { self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()).take() } else { None };
         let renamed = before.is_some_and(|before| before != self.mailmap_files());
-        renamed || (!changed.is_empty() && self.mailmap_files().iter().any(|file| changed.contains(file)))
+        let files = self.mailmap_files();
+        if !renamed && !files.iter().any(|file| changed.contains(file)) {
+            return false;
+        }
+        if files.get(1).is_some_and(|file| changed.contains(file)) {
+            *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        self.mailmap_dirty.store(true, std::sync::atomic::Ordering::Release);
+        true
     }
     /// Adds `commit` to the list `blame.ignoreRevsFile` names, so annotate skips it; with none
     /// configured, to `.git-blame-ignore-revs` at the worktree root, which the local config then names.
