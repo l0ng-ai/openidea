@@ -98,7 +98,7 @@ pub fn load_linked_with_jdk(
     maven_jdk_version: Option<u32>,
     skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
-    let poms = maven::project_poms(root, &settings.linked_projects, skip_maven_dir);
+    let poms = maven::project_poms(root, &settings.linked_projects, settings.auto_discover, skip_maven_dir);
     let maven = (!poms.is_empty()).then(|| {
         let activation =
             maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
@@ -171,7 +171,10 @@ pub fn maven_external_roots(
     trusted: bool,
 ) -> Vec<PathBuf> {
     let mut dirs = maven::external_pom_dirs(root, &settings.linked_projects);
-    if trusted {
+    if trusted
+        && (settings.auto_discover
+            || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml"))
+    {
         let activation = maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), None);
         dirs.extend(maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects));
     }
@@ -357,6 +360,37 @@ mod tests {
     }
 
     #[test]
+    fn maven_discovery_can_be_disabled_without_losing_explicit_reactors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (dir, body) in [("example", ""), ("app", "<modules><module>core</module></modules>"), ("app/core", "")] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pom.xml"), format!("<project>{body}</project>")).unwrap();
+        }
+        let mut settings: ide_core::settings::MavenSettings =
+            serde_json::from_value(serde_json::json!({"autoDiscover": false})).unwrap();
+        assert!(!maven::has_projects(root, &settings));
+        let load = |settings: &ide_core::settings::MavenSettings| {
+            load_linked_with_jdk(root, &root.join("cache"), None, settings, &Default::default(), None, |_| {
+                panic!("automatic discovery is off")
+            })
+        };
+        assert!(load(&settings).maven.is_none());
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        assert!(!maven::has_projects(root, &settings));
+        assert!(load(&settings).maven.is_none());
+        settings.linked_projects.push("app/pom.xml".into());
+        assert!(maven::has_projects(root, &settings));
+        let model = load(&settings).maven.unwrap();
+        assert_eq!(
+            model.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(),
+            ["app/pom.xml", "app/core/pom.xml"]
+        );
+        let legacy = serde_json::from_value(serde_json::json!({"linkedProjects": []})).unwrap();
+        assert!(maven::has_projects(root, &legacy));
+    }
+
+    #[test]
     fn reactor_modules_outside_the_root_are_content_roots_of_a_trusted_project() {
         let temp = tempfile::tempdir().unwrap();
         let base = dunce::canonicalize(temp.path()).unwrap();
@@ -391,6 +425,12 @@ mod tests {
             (base.join("service-a"), base.join("service-c"), base.join("service-d"), base.join("service-e"));
         assert_eq!(roots(&settings, true), [a.clone(), d.clone(), e.clone()]);
         assert!(roots(&settings, false).is_empty(), "Restricted Mode does not widen the index");
+        settings.auto_discover = false;
+        assert!(roots(&settings, true).is_empty());
+        settings.linked_projects.push("pom.xml".into());
+        assert_eq!(roots(&settings, true), [a.clone(), d.clone(), e.clone()]);
+        settings.linked_projects.clear();
+        settings.auto_discover = true;
 
         settings.active_profiles = "extra".into();
         assert_eq!(roots(&settings, true), [a.clone(), c.clone(), d.clone(), e.clone()]);

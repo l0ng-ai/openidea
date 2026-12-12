@@ -85,6 +85,9 @@ fn exact_file_names_keep_all_source_candidates() {
     assert!(candidates.iter().all(|path| path.file_name().unwrap() == "Orders.kt"));
     assert_eq!(candidates, idx.files_named("Orders.kt"));
     assert!(idx.files_named("Missing.kt").is_empty());
+    assert!(idx.source_candidates("Orders.kt", 65).is_none());
+    assert_eq!(idx.source_candidates("Orders.kt", 66).unwrap().len(), 66);
+    assert_eq!(idx.source_candidates("Missing.kt", 0), Some(Vec::new()));
 }
 
 fn symbols(idx: &ProjectIndex, q: &str, filter: SymbolFilter) -> Vec<String> {

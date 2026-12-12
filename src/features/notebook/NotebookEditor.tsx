@@ -15,7 +15,7 @@ import { focusedCellEditor } from "@/editor/api";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
-import { Button, Dialog, EmptyState, IconButton, Select, Spinner, type SelectOption } from "@/ui";
+import { Button, Dialog, EmptyState, IconButton, Select, selectableText, Spinner, type SelectOption } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
 import { CellTiming } from "./CellTiming";
@@ -285,7 +285,9 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
               <details>
                 <summary>{tx("Uncommitted source edits")}</summary>
                 {session.pendingSources().map(({ cell, source }) => (
-                  <pre key={cell}>{source}</pre>
+                  <pre key={cell} className={selectableText}>
+                    {source}
+                  </pre>
                 ))}
               </details>
             )}

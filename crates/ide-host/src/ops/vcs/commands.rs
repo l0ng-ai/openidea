@@ -2280,7 +2280,9 @@ pub async fn vcs_stage_hunks(host: &Host, window: &str, path: PathBuf, hunks: Ve
     let project = host.project(window)?;
     blocking(move || {
         let encoding = project.vcs_encoding(&path, Some(":0"))?;
-        let current = project.documents.load_file_as(&path, encoding.charset.name())?.text;
+        // The index side is decoded with this conversion; read the working file the same way.
+        let current =
+            project.documents.load_file_as(&path, encoding.charset.name(), encoding.has_ascii_conversion())?.text;
         project.with_repo_of(&path, |r| {
             let selected: Vec<usize> = hunks.iter().map(|&h| h as usize).collect();
             r.stage_hunks(&path, &current, &selected, encoding)

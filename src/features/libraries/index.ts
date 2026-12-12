@@ -80,7 +80,7 @@ const GROUP_ICONS: Record<string, string> = {
   cargo: "file-cargo",
   go: "file-go",
   goModules: "file-gomod",
-  maven: "maven-project",
+  maven: "folder-library",
   gradle: "file-gradle",
   classpath: "file-java",
   ruby: "file-ruby",

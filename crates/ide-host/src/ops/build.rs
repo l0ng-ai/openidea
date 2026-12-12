@@ -1,6 +1,9 @@
 //! Maven / Gradle tool windows (the build model and its background sync) and
 //! Build › Build Project (compiling with the project's build system).
 mod source_encoding;
+mod starters;
+pub use starters::SpringStarters;
+pub(crate) use starters::StarterSession;
 pub(super) mod workspace;
 
 use super::dependencies::{MavenCentralArtifacts, MavenCentralGroups, MavenCentralVersions};
@@ -33,6 +36,13 @@ const MAVEN_MODULE_CACHE_TTL: Duration = Duration::from_millis(250);
 type MavenModuleCache = HashMap<String, (Instant, Vec<ide_build::maven::ModulePom>)>;
 static MAVEN_MODULES: OnceLock<Mutex<MavenModuleCache>> = OnceLock::new();
 
+fn plan_settings(root: &Path, settings: &Settings) -> compile::PlanSettings {
+    compile::PlanSettings {
+        cmake: ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).and_then(|p| p.into_iter().next()),
+        auto_discover_maven: settings.languages.java.maven.auto_discover,
+    }
+}
+
 fn maven_modules(
     project: &Project,
     settings: &Settings,
@@ -42,7 +52,7 @@ fn maven_modules(
         "{}\0{:?}\0{:?}\0{:?}\0{:?}",
         project.root.display(),
         project.build_cache_dir(),
-        settings.languages.java.maven.linked_projects,
+        (settings.languages.java.maven.auto_discover, &settings.languages.java.maven.linked_projects),
         options.profiles,
         options.jdk_version
     );
@@ -701,9 +711,7 @@ pub async fn build_sync(
     let p = project.clone();
     let config = host.config_dir.clone();
     let result = blocking(move || {
-        let scopes = workspace::scopes(&p, &config)?;
-        let selected: Vec<_> =
-            scopes.iter().filter(|scope| workspace::selected(scope, &p.root, tool, build_dir.as_deref())).collect();
+        let selected = workspace::selected_scopes(&p, &config, tool, build_dir.as_deref())?;
         if selected.is_empty() {
             return Err(IdeError::not_found("Build project is no longer linked"));
         }
@@ -1296,6 +1304,34 @@ pub async fn maven_dependency_completion(
     result
 }
 
+/// Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked.
+#[command(trust = trusted)]
+pub async fn maven_spring_starters(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    request: RequestId,
+) -> IdeResult<SpringStarters> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || starters::load(&project, &path, &cancel, ide_scaffold::spring_starters)).await;
+    host.end_request(request);
+    result
+}
+
+/// Update direct dependencies in one undoable edit against the POM the picker displayed.
+#[command(trust = trusted)]
+pub async fn maven_edit_starters(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    stamp: String,
+    selected: Vec<String>,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || starters::apply(&project, &path, &stamp, &selected)).await
+}
+
 /// Adds an `<exclusion>` of `exclusion` to the declaration of the direct dependency
 /// `dependency` of the Maven module `pom`, through the open document when there is one
 /// (saved). Returns the declaration; nothing changes when it already excludes it.
@@ -1480,7 +1516,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
+                        Some(plan_settings(&root, &settings)),
                         None,
                         &token,
                     )?,
@@ -1525,8 +1561,9 @@ pub async fn build_run(
             }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
+            let mut reader = ide_workspace::ProjectSettingsReader::new(&config_dir);
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {
-                let settings = ide_workspace::SettingsStore::load(&config_dir, Some(member)).effective();
+                let settings = reader.effective(member);
                 let member_cache = workspace::cache_at(&root, &cache, member);
                 let model = with_profiles(load(member, &member_cache, &settings), &member_cache);
                 launch_caches.push(member_cache);
@@ -1536,7 +1573,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        ide_run::cmake_profiles(member, &settings.cmake, &settings.toolchains).as_deref(),
+                        Some(plan_settings(member, &settings)),
                         None,
                         &token,
                     )?,
@@ -1559,7 +1596,7 @@ pub async fn build_run(
                 &model,
                 kind,
                 file.as_deref(),
-                ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
+                Some(plan_settings(&root, &settings)),
                 Some(&cache),
                 &token,
             ) {
@@ -2230,6 +2267,30 @@ mod build_tool_settings_tests {
     }
 
     #[test]
+    fn build_project_does_not_fall_back_to_an_ignored_root_pom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.maven.auto_discover = false;
+        let plan = |settings: &Settings| {
+            let model = load(root, &root.join("cache"), settings);
+            compile::plan(
+                root,
+                &model,
+                BuildKind::Build,
+                None,
+                Some(plan_settings(root, settings)),
+                None,
+                &ide_core::CancellationToken::new(),
+            )
+        };
+        assert!(plan(&settings).is_err());
+        settings.languages.java.maven.linked_projects.push("pom.xml".into());
+        assert_eq!(plan(&settings).unwrap().system, compile::BuildSystem::Maven);
+    }
+
+    #[test]
     fn maven_discovery_respects_exclusions_but_keeps_links_and_modules() {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
@@ -2559,10 +2620,12 @@ ide_command::domain!(
     gradle_unlink_projects,
     maven_dependency_completion,
     maven_dependency_declaration,
+    maven_edit_starters,
     maven_exclude_dependency,
     maven_goto_declaration,
     maven_local_repository,
     maven_managed_declarations,
+    maven_spring_starters,
     sbt_sync,
     toolchain_check,
     toolchains_detect,

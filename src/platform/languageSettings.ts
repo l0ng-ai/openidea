@@ -260,6 +260,7 @@ export interface LanguagesValid {
       userSettings: string;
       toolchains: string;
       localRepository: string;
+      autoDiscover: boolean;
       unlinkedProjects: string[];
       linkedProjects: string[];
       daemon: boolean;
@@ -387,6 +388,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
       userSettings: "",
       toolchains: "",
       localRepository: "",
+      autoDiscover: true,
       unlinkedProjects: [],
       linkedProjects: [],
       daemon: false,
@@ -628,6 +630,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
         userSettings: text(maven.userSettings, d.java.maven.userSettings),
         toolchains: text(maven.toolchains, d.java.maven.toolchains),
         localRepository: text(maven.localRepository, d.java.maven.localRepository),
+        autoDiscover: bool(maven.autoDiscover, d.java.maven.autoDiscover),
         unlinkedProjects: folders(maven.unlinkedProjects),
         linkedProjects: folders(maven.linkedProjects),
         daemon: bool(maven.daemon, d.java.maven.daemon),

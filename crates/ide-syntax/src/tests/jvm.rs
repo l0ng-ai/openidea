@@ -6,6 +6,20 @@ fn presentation(language: &str, text: &str) -> JvmPresentation {
 }
 
 #[test]
+fn superclass_names_come_from_the_selected_type_and_its_imports() {
+    for (language, source, expected) in [
+        ("java", "package a; class Other {} class Foo extends @Mark Base {}", "a.Base"),
+        ("java", "package a; import b.Base; class Foo extends Base {}", "b.Base"),
+        ("kotlin", "package a\nimport b.Base as Parent\nclass Foo : Parent()", "b.Base"),
+        ("kotlin", "class Foo : Runnable, a.b.Base()", "a.b.Base"),
+        ("kotlin", "class Foo : a.b.Base()", "a.b.Base"),
+    ] {
+        let (_, names) = service().jvm_declaration(&Snapshot::text(&lang(language), source), "Foo", &none()).unwrap();
+        assert_eq!(names.qualified_base().as_deref(), Some(expected), "{source}");
+    }
+}
+
+#[test]
 fn jvm_declaration_kinds() {
     for (language, source, kind) in [
         ("java", "public class Foo {}", Class),
@@ -15,6 +29,10 @@ fn jvm_declaration_kinds() {
         ("java", "record Foo(int x) {}", Record),
         ("java", "@interface Foo {}", Annotation),
         ("java", "class Foo extends java.lang.RuntimeException {}", Exception),
+        ("java", "class Foo extends vendor.UnknownException {}", Class),
+        ("java", "class Foo extends MissingError {}", Class),
+        ("java", "import java.io.IOException; class Foo extends IOException {}", Exception),
+        ("java", "class Foo extends Box<RuntimeException> {}", Class),
         ("kotlin", "class Foo", Class),
         ("kotlin", "abstract class Foo", AbstractClass),
         ("kotlin", "interface Foo", Interface),

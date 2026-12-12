@@ -1,9 +1,20 @@
 /** Controls the running Unity Editor of a Unity project (its OpenIDEA package answers). */
 import { registerActions } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { registerTitleItem } from "@/workbench/contributions";
 import { UnityTitleItem } from "./UnityTitleItem";
-import { CAN_PLAY, CONNECTED, PLAYING, PROJECT, sendToUnity, useUnity, watchUnityEditor } from "./store";
+import {
+  CAN_PLAY,
+  CONNECTED,
+  PACKAGE,
+  PLAYING,
+  PROJECT,
+  addPackage,
+  sendToUnity,
+  useUnity,
+  watchUnityEditor,
+} from "./store";
 
 const connected = () => {
   const { state } = useUnity.getState();
@@ -17,6 +28,8 @@ function trackProject(): () => void {
   const sync = () => {
     const { project } = useProject.getState();
     const next = project?.unity ? project.root : null;
+    // An unreadable manifest keeps the action: it says what is wrong.
+    setContext(PACKAGE, !!project?.unity && project.trusted && project.unity.package !== "installed");
     if (next === root) return;
     dispose.forEach((d) => d());
     root = next;
@@ -38,6 +51,7 @@ function trackProject(): () => void {
   const unsubscribe = useProject.subscribe(sync);
   return () => {
     unsubscribe();
+    setContext(PACKAGE, false);
     dispose.forEach((d) => d());
   };
 }
@@ -90,6 +104,16 @@ export function activate(): () => void {
         visibleWhen: PROJECT,
         keywords: ["import", "compile", "reload"],
         run: () => sendToUnity("refresh"),
+      },
+      {
+        id: "unity.addPackage",
+        title: "Add or Update OpenIDEA Package",
+        description: "Adds the OpenIDEA package to the Unity project's manifest, or raises its version",
+        category: "Unity",
+        when: PACKAGE,
+        visibleWhen: PACKAGE,
+        keywords: ["install", "manifest", "upm"],
+        run: addPackage,
       },
     ]),
     trackProject(),

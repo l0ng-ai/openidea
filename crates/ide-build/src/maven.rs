@@ -81,6 +81,9 @@ pub struct MavenProject {
     pub display_name: String,
     /// `groupId:artifactId:version` of the parent POM.
     pub parent: Option<String>,
+    /// Version managed by a Spring Boot parent or imported BOM in this POM.
+    #[specta(optional)]
+    pub spring_boot_version: Option<String>,
     /// `pom` paths of this aggregator's modules.
     pub modules: Vec<String>,
     /// Listed as a module of another project here.
@@ -468,6 +471,46 @@ fn module_names(e: &Element) -> Vec<String> {
 fn read_build(e: &Element, plugins: &mut Vec<RawPlugin>, managed: &mut Vec<RawPlugin>) {
     plugins.extend(e.list("build/plugins", "plugin").into_iter().filter_map(read_plugin));
     managed.extend(e.list("build/pluginManagement/plugins", "plugin").into_iter().filter_map(read_plugin));
+}
+
+impl RawPom {
+    fn spring_boot_version(&self) -> Option<String> {
+        let parent = self
+            .parent
+            .as_ref()
+            .filter(|p| p.group_id == "org.springframework.boot" && p.artifact_id == "spring-boot-starter-parent");
+        let imports = self.managed.iter().filter(|dep| {
+            dep.group_id == "org.springframework.boot"
+                && dep.artifact_id == "spring-boot-dependencies"
+                && dep.kind.as_deref() == Some("pom")
+                && dep.scope.as_deref() == Some("import")
+        });
+        let mut versions = parent
+            .into_iter()
+            .map(|p| p.version.as_str())
+            .chain(imports.map(|dep| dep.version.as_deref().unwrap_or_default()));
+        let mut version = versions.next()?;
+        if versions.next().is_some() {
+            return None;
+        }
+        // Only local, literal properties may supply a version sent to Initializr.
+        for _ in 0..10 {
+            let Some(key) = version.strip_prefix("${").and_then(|s| s.strip_suffix('}')) else { break };
+            let mut values = self.properties.iter().filter(|(k, _)| k == key);
+            version = &values.next()?.1;
+            if values.next().is_some() {
+                return None;
+            }
+        }
+        let valid = version.len() <= 64
+            && version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b));
+        valid.then(|| version.to_owned())
+    }
+}
+
+pub(crate) fn spring_boot_version(project: &Element) -> Option<String> {
+    read_raw(project).spring_boot_version()
 }
 
 fn read_raw(project: &Element) -> RawPom {
@@ -1560,7 +1603,8 @@ pub fn load(root: &Path) -> MavenModel {
 /// [`load`] with the POMs `settings` link (Add Maven Projects).
 pub fn load_linked(root: &Path, settings: &ide_core::settings::MavenSettings) -> MavenModel {
     let activation = ProfileActivation::new(root, settings, &[], None);
-    load_with_activation(root, default_local_repo(), &activation, &settings.linked_projects)
+    let poms = project_poms(root, &settings.linked_projects, settings.auto_discover, |_| false);
+    load_from_poms(root, default_local_repo(), &activation, &settings.linked_projects, poms)
 }
 
 pub(crate) fn load_with_repo(root: &Path, local_repo: Option<PathBuf>) -> MavenModel {
@@ -1859,12 +1903,18 @@ pub fn has_projects_skipping(
     settings: &ide_core::settings::MavenSettings,
     skip_dir: impl Fn(&Path) -> bool,
 ) -> bool {
-    !top_level_poms(root, skip_dir).is_empty() || !linked_poms(root, &settings.linked_projects).is_empty()
+    (settings.auto_discover && !top_level_poms(root, skip_dir).is_empty())
+        || !linked_poms(root, &settings.linked_projects).is_empty()
 }
 
 /// Exclusions apply only to the walk. Explicit links and declared modules are read by path.
-pub(crate) fn project_poms(root: &Path, linked: &[String], skip_dir: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let mut tops = top_level_poms(root, skip_dir);
+pub(crate) fn project_poms(
+    root: &Path,
+    linked: &[String],
+    auto_discover: bool,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut tops = if auto_discover { top_level_poms(root, skip_dir) } else { Vec::new() };
     for pom in linked_poms(root, linked) {
         if !tops.contains(&pom) {
             tops.push(pom);
@@ -1909,7 +1959,7 @@ pub fn load_with_activation(
     activation: &ProfileActivation,
     linked: &[String],
 ) -> MavenModel {
-    load_from_poms(root, local_repo, activation, linked, project_poms(root, linked, |_| false))
+    load_from_poms(root, local_repo, activation, linked, project_poms(root, linked, true, |_| false))
 }
 
 pub(crate) fn load_from_poms(
@@ -2093,6 +2143,7 @@ pub(crate) fn load_from_poms(
             display_name: pom.name.as_deref().map(i).filter(|n| !n.is_empty()).unwrap_or_else(|| artifact_id.clone()),
             artifact_id,
             packaging,
+            spring_boot_version: pom.spring_boot_version(),
             parent: pom.parent.as_ref().map(|p| format!("{}:{}:{}", p.group_id, p.artifact_id, i(&p.version))),
             modules: module_ids,
             aggregated,

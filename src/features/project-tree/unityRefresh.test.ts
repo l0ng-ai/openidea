@@ -25,7 +25,7 @@ const project = (root = "/game"): ProjectInfo => ({
   trusted: false,
   isGit: false,
   settings: {} as ProjectInfo["settings"],
-  unity: { editorVersion: "2022.3.62f1", projects: [], solutions: [] },
+  unity: { editorVersion: "2022.3.62f1", projects: [], solutions: [], package: "installed" },
 });
 let dispose: () => void;
 beforeEach(() => {
@@ -72,4 +72,16 @@ it("discards a late reply after switching to another project", async () => {
   resolve(project());
   await vi.advanceTimersByTimeAsync(0);
   expect(useProjectTree.getState()).toMatchObject({ root: "/app", unity: null, mode: "project" });
+});
+
+it.each([
+  ["manifest.json", 1],
+  ["com.openidea.ide", 1],
+  ["com.openidea.ide/package.json", 1],
+  ["a/Runtime/A.cs", 0],
+])("reads the project again when its Unity packages change (%s)", async (path, calls) => {
+  current.mockResolvedValue({ ...project(), unity: { ...project().unity, package: "missing" } });
+  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [`/game/Packages/${path}`], removed: [] });
+  await vi.advanceTimersByTimeAsync(160);
+  expect(current).toHaveBeenCalledTimes(calls);
 });

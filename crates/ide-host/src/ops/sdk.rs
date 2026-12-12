@@ -334,7 +334,7 @@ fn build_libraries(
     let mut groups = Vec::new();
     // Dependency Analyzer stores reports in each member's cache. Each member may
     // also use its own Gradle home and Maven repository.
-    for scope in super::build::workspace::scopes_at(root, cache, config, settings).unwrap_or_default() {
+    for scope in super::build::workspace::scopes_in(root, cache, config, settings).unwrap_or_default() {
         if cancel.is_cancelled() {
             break;
         }

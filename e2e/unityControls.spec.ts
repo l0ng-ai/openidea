@@ -7,16 +7,19 @@ import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 const CONNECTED = { kind: "connected", playing: false, paused: false, compiling: false, compileErrors: false };
 
-async function openUnityProject(page: Page) {
+async function openUnityProject(page: Page, unityPackage = "installed") {
   await stubDesktop(page);
-  await page.evaluate(async (state) => {
-    window.__ipc.handlers.unity_editor_state = () => state;
-    window.__ipc.handlers.unity_editor_command = () => null;
-    const projectModule = "/src/platform/project.ts";
-    const { useProject } = await import(/* @vite-ignore */ projectModule);
-    const unity = { editorVersion: "6000.7.0f1", solutions: [], projects: [] };
-    useProject.setState({ project: { ...useProject.getState().project, unity } });
-  }, CONNECTED);
+  await page.evaluate(
+    async ([state, unityPackage]) => {
+      window.__ipc.handlers.unity_editor_state = () => state;
+      window.__ipc.handlers.unity_editor_command = () => null;
+      const projectModule = "/src/platform/project.ts";
+      const { useProject } = await import(/* @vite-ignore */ projectModule);
+      const unity = { editorVersion: "6000.7.0f1", solutions: [], projects: [], package: unityPackage };
+      useProject.setState({ project: { ...useProject.getState().project, unity } });
+    },
+    [CONNECTED, unityPackage] as const,
+  );
 }
 
 const emit = (page: Page, state: object) =>
@@ -79,4 +82,25 @@ test("a disabled control says why, and a narrow window keeps them all in view", 
   await expect.poll(() => header.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
   for (const button of await controls(page).getByRole("button").all())
     await expect(button).toBeInViewport({ ratio: 1 });
+});
+
+test("the Unity pane offers the package from the keyboard, also when narrow", async ({ workbench: page }) => {
+  await openUnityProject(page, "missing");
+  await page.evaluate(() => (window.__ipc.handlers.unity_add_package = () => "missing"));
+  const notice = page.getByRole("status").filter({ hasText: "does not have the OpenIDEA package" });
+  const add = notice.getByRole("button", { name: "Add Package" });
+  await add.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => ipcCalls(page, "unity_add_package")).toHaveLength(1);
+  await expect(page.getByText("Switch to Unity to install it.")).toBeVisible();
+  await expect(page.getByRole("tree", { name: "Project" })).toBeFocused();
+
+  await page.setViewportSize({ width: 800, height: 600 });
+  for (const button of await notice.getByRole("button").all()) await expect(button).toBeInViewport({ ratio: 1 });
+  expect(await notice.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+
+  await notice.getByRole("button", { name: "Don't Show Again" }).click();
+  await expect(notice).toHaveCount(0);
+  await controls(page).getByRole("button", { name: "Connected to Unity Editor" }).click();
+  await expect(page.getByRole("menuitem", { name: "Add or Update OpenIDEA Package" })).toBeVisible();
 });
