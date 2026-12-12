@@ -297,6 +297,8 @@ fn refreshes_for_saved_assets_only_and_stops_with_the_project() {
 
     opened.trusted.store(false, Ordering::Release);
     opened.wait_for(UnityEditorState::NotRunning);
+    eventually(|| Arc::strong_count(&opened.editor) == 1, || "polling to stop in Restricted Mode".into());
+    assert!(!opened.editor.imports(&root.path().join("Assets/Player.cs")));
     opened.trusted.store(true, Ordering::Release);
     opened.wait_for(connected(""));
 
@@ -335,8 +337,15 @@ fn sends_nothing_once_the_project_closes_or_loses_trust_during_a_question() {
 
 #[test]
 fn follows_unity_projects_only() {
+    let _port = PORT.lock();
+    let me = std::process::id();
     let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("Library")).unwrap();
+    write_instance(temp.path(), me);
+    let fake = FakeEditor::start(me, temp.path(), Some(""));
     let opened = Opened::new(temp.path());
+    assert!(opened.editor.send(UnityCommand::Play).is_err());
+    assert_eq!(fake.datagrams.load(Ordering::Acquire), 0);
     assert!(!opened.editor.imports(&temp.path().join("Assets/Player.cs")));
     assert_eq!(Arc::strong_count(&opened.editor), 1);
 }

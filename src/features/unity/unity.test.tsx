@@ -45,13 +45,14 @@ const connected = (over: Partial<Extract<UnityEditorState, { kind: "connected" }
 const emit = (event: IdeEvent) =>
   act(() => mocks.listeners.get(event.type)?.forEach((listener) => listener(event as never)));
 const state = (value: UnityEditorState) => emit({ type: "unityEditor", state: value } as IdeEvent);
-const open = (root: string | null, unity = true) =>
+const open = (root: string | null, unity = true, trusted = true) =>
   act(() =>
     useProject.setState({
       project: root
         ? ({
             root,
             name: root,
+            trusted,
             unity: unity ? { editorVersion: null, solutions: [], projects: [] } : null,
           } as unknown as ProjectInfo)
         : null,
@@ -167,11 +168,33 @@ describe("Unity controls", () => {
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ body: "The Unity Editor did not answer" }));
   });
 
-  it("read the state again when the project becomes trusted", async () => {
-    mocks.editorState.mockImplementationOnce(() =>
-      Promise.resolve({ status: "error", error: { message: "untrusted" } }),
-    );
+  it("do not send a pending refresh to another project after saving", async () => {
     open("/Game");
+    state(connected());
+    mocks.saveAll.mockImplementationOnce(async () => {
+      open("/AnotherGame");
+      state(connected());
+    });
+    await executeAction("unity.refresh");
+    expect(mocks.command).not.toHaveBeenCalled();
+  });
+
+  it("ignore late editor events after the project loses trust", () => {
+    open("/Game");
+    render(<UnityTitleItem />);
+    state(connected());
+    emit({ type: "projectTrustChanged", root: "/Other", trusted: false } as IdeEvent);
+    expect(off(play())).toBe(false);
+    emit({ type: "projectTrustChanged", root: "/Game", trusted: false } as IdeEvent);
+    state(connected());
+    expect(off(play())).toBe(true);
+    expect(why(play())).toContain("Restricted Mode");
+    expect(mocks.editorState).toHaveBeenCalledTimes(1);
+  });
+
+  it("read the state again when the project becomes trusted", async () => {
+    open("/Game", true, false);
+    expect(mocks.editorState).not.toHaveBeenCalled();
     render(<UnityTitleItem />);
     expect(off(play())).toBe(true);
     mocks.editorState.mockImplementation(() => ok(connected()));

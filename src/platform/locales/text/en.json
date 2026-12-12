@@ -6657,5 +6657,6 @@
   "Available in Play mode": "Available in Play mode",
   "Unity Settings…": "Unity Settings…",
   "Refresh Unity assets after saving a file": "Refresh Unity assets after saving a file",
-  "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.": "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences."
+  "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.": "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.",
+  "Unity controls are disabled in Restricted Mode.": "Unity controls are disabled in Restricted Mode."
 }

@@ -141,7 +141,7 @@ async fn controls_the_running_editor_and_refreshes_it_after_a_save() {
     host.set_project_trust(&root, true, false).await.unwrap();
     let playing = UnityEditorState::Connected { playing: true, paused: false, compiling: false, compile_errors: false };
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while ops::unity::unity_editor_state(&host, "main").unwrap() != playing {
+    while ops::unity::unity_editor_state(&host, "main").await.unwrap() != playing {
         assert!(std::time::Instant::now() < deadline, "not connected");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -164,5 +164,9 @@ async fn controls_the_running_editor_and_refreshes_it_after_a_save() {
         let refresh = received.recv_timeout(Duration::from_secs(4)).ok();
         assert_eq!(refresh, expected.then(|| (8, String::new())));
     }
+    host.set_project_trust(&root, false, false).await.unwrap();
+    assert_eq!(ops::unity::unity_editor_state(&host, "main").await.unwrap(), UnityEditorState::NotRunning);
+    assert!(ops::unity::unity_editor_command(&host, "main", UnityCommand::Stop).await.is_err());
+    assert!(received.try_recv().is_err());
     host.close_project("main");
 }

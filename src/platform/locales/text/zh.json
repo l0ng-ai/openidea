@@ -13537,5 +13537,6 @@
   "Available in Play mode": "在播放模式下可用",
   "Unity Settings…": "Unity 设置…",
   "Refresh Unity assets after saving a file": "保存文件后刷新 Unity 资源",
-  "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.": "已连接的 Unity 编辑器会导入 Assets 和 Packages 下的更改并编译；如果其偏好设置关闭了 Auto Refresh，则不会刷新。"
+  "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.": "已连接的 Unity 编辑器会导入 Assets 和 Packages 下的更改并编译；如果其偏好设置关闭了 Auto Refresh，则不会刷新。",
+  "Unity controls are disabled in Restricted Mode.": "受限模式下无法使用 Unity 控件。"
 }

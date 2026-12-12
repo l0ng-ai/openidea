@@ -81,10 +81,17 @@ impl UnityEditor {
         Arc::new(Self { root, sink, trusted, closed, inner: Mutex::default(), wake: Condvar::new() })
     }
 
-    /// The current state, following the Editor from the first call until the project closes.
+    fn allowed(&self) -> bool {
+        !self.closed.is_cancelled() && self.trusted.load(Ordering::Acquire)
+    }
+
+    /// Start following a trusted Unity project, including after leaving Restricted Mode.
     pub fn follow(self: &Arc<Self>) -> UnityEditorState {
+        if !self.allowed() || !is_project(&self.root) {
+            return UnityEditorState::NotRunning;
+        }
         let mut inner = self.inner.lock();
-        if !inner.following && is_project(&self.root) {
+        if !inner.following {
             let this = self.clone();
             match std::thread::Builder::new().name("unity-editor".into()).spawn(move || this.run()) {
                 Ok(_) => inner.following = true,
@@ -96,7 +103,8 @@ impl UnityEditor {
 
     /// Whether saving `path` gives a followed Editor something to import.
     pub fn imports(&self, path: &Path) -> bool {
-        self.inner.lock().following
+        self.allowed()
+            && self.inner.lock().following
             && path.strip_prefix(&self.root).is_ok_and(|rel| rel.starts_with("Assets") || rel.starts_with("Packages"))
     }
 
@@ -124,19 +132,21 @@ impl UnityEditor {
     /// The Editor, as long as the project is open and trusted: also once Unity answered, which takes
     /// up to [`ANSWER`], so that nothing is sent after either ended.
     fn look(&self) -> Found {
-        let allowed = || !self.closed.is_cancelled() && self.trusted.load(Ordering::Acquire);
-        if !allowed() {
+        if !self.allowed() || !is_project(&self.root) {
             return Found::NotRunning;
         }
         let found = look(&self.root);
-        if allowed() { found } else { Found::NotRunning }
+        if self.allowed() { found } else { Found::NotRunning }
     }
 
     fn run(&self) {
         let mut answered: Option<(u32, Instant)> = None;
         while !self.closed.is_cancelled() {
             let found = self.look();
-            if self.closed.is_cancelled() {
+            let mut inner = self.inner.lock();
+            if !self.allowed() {
+                // A later trusted follow starts a fresh worker without any queued refresh.
+                *inner = Inner::default();
                 return;
             }
             let state = match &found {
@@ -151,7 +161,6 @@ impl UnityEditor {
                 Found::Silent(_) | Found::OtherProject => UnityEditorState::NotConnected,
             };
 
-            let mut inner = self.inner.lock();
             let changed = std::mem::replace(&mut inner.state, state) != state;
             let now = Instant::now();
             match &found {

@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent, type UnityCommand, type UnityEditorState } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { editorService, notifications } from "@/workbench/contributions";
 
 export const PROJECT = "unity.project";
@@ -10,11 +11,12 @@ export const CONNECTED = "unity.connected";
 export const PLAYING = "unity.playing";
 export const CAN_PLAY = "unity.canPlay";
 
+type State = UnityEditorState | { kind: "restricted" };
 const NONE: UnityEditorState = { kind: "notRunning" };
 
-export const useUnity = create<{ state: UnityEditorState }>(() => ({ state: NONE }));
+export const useUnity = create<{ state: State }>(() => ({ state: NONE }));
 
-function show(state: UnityEditorState) {
+function show(state: State) {
   useUnity.setState({ state });
   const connected = state.kind === "connected";
   setContext(CONNECTED, connected);
@@ -25,19 +27,26 @@ function show(state: UnityEditorState) {
 /** Follows the Unity Editor of the open project until the returned function is called. */
 export function watchUnityEditor(): () => void {
   // A later event, request or the end of watching makes an answer outdated.
+  const project = useProject.getState().project;
+  let trusted = project?.trusted;
   let current = 0;
   const load = () => {
     const request = ++current;
+    if (!trusted) return show({ kind: "restricted" });
     const answer = (state: UnityEditorState) => request === current && show(state);
-    // Restricted Mode: not followed until the project is trusted.
     call(commands.unityEditorState()).then(answer, () => answer(NONE));
   };
   setContext(PROJECT, true);
   const offState = onIdeEvent("unityEditor", (e) => {
+    if (!trusted) return;
     current++;
     show(e.state);
   });
-  const offTrust = onIdeEvent("projectTrustChanged", load);
+  const offTrust = onIdeEvent("projectTrustChanged", (e) => {
+    if (e.root !== project?.root) return;
+    trusted = e.trusted;
+    load();
+  });
   load();
   return () => {
     current++;
@@ -49,10 +58,12 @@ export function watchUnityEditor(): () => void {
 }
 
 /** Why the Unity actions are off, or null while they work. */
-export function disconnectedReason(state: UnityEditorState): string | null {
+export function disconnectedReason(state: State): string | null {
   switch (state.kind) {
     case "connected":
       return null;
+    case "restricted":
+      return tx("Unity controls are disabled in Restricted Mode.");
     case "reconnecting":
       return tx("Unity is busy or reloading scripts");
     case "notRunning":
@@ -66,7 +77,11 @@ export function disconnectedReason(state: UnityEditorState): string | null {
 
 export async function sendToUnity(command: UnityCommand) {
   try {
-    if (command === "refresh") await editorService().saveAll({ skipUntitled: true });
+    if (command === "refresh") {
+      const root = useProject.getState().project?.root;
+      await editorService().saveAll({ skipUntitled: true });
+      if (useProject.getState().project?.root !== root || useUnity.getState().state.kind !== "connected") return;
+    }
     await call(commands.unityEditorCommand(command));
   } catch (err) {
     notifications().notify({
