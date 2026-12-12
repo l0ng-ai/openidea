@@ -1557,6 +1557,7 @@ pub fn remote_cancel_connect(window: Window, state: State<'_, AppState>) {
 pub fn remote_disconnect(window: Window, state: State<'_, AppState>) {
     state.host.mcp_reports.remove_remote(AppState::owner_window(window.label()));
     state.remote_dev.disconnect(AppState::owner_window(window.label()));
+    state.mobile.projects_changed();
     crate::window_groups::notify_changed(window.app_handle());
 }
 

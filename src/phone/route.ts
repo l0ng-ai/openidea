@@ -35,6 +35,10 @@ export interface PhoneStatus {
   connected: boolean;
 }
 
+export function phoneError(error: unknown): string {
+  return error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+}
+
 /** The phone backend's own commands and Tauri's (`plugin:…`) run on the phone. */
 function runsOnPhone(cmd: string): boolean {
   return cmd.startsWith("plugin:") || cmd.startsWith("phone_") || cmd === "remote_invoke";
@@ -42,6 +46,26 @@ function runsOnPhone(cmd: string): boolean {
 
 let served = new Set<string>();
 let activeSession: PhoneSession | undefined;
+
+// Only a reload triggered by a lost workbench connection should reconnect on its own.
+const reconnectKey = "openidea.phone.reconnect";
+
+export function reloadPhoneSession() {
+  if (activeSession) {
+    const { host, desktop, id } = activeSession;
+    sessionStorage.setItem(reconnectKey, host ? `host:${desktop}` : `desktop:${id}`);
+  }
+  location.reload();
+}
+
+export function takePhoneReconnect(status: PhoneStatus) {
+  const target = sessionStorage.getItem(reconnectKey);
+  sessionStorage.removeItem(reconnectKey);
+  if (target?.startsWith("host:") && status.hosts.includes(target.slice(5)))
+    return { name: target.slice(5), host: true };
+  const desktop = status.desktops.find((d) => target === `desktop:${d.id}`);
+  return desktop && { name: desktop.id, host: false };
+}
 
 export function phoneServes(command: string): boolean {
   return served.has(command);
@@ -82,6 +106,9 @@ export function routeToDesktop(session: PhoneSession) {
           throw { kind: "cancelled", message: "Project changed", data: null };
         return desktopInvoke(cmd, args, options);
       });
+    }
+    if (cmd === "open_project" && served.has("mobile_close_project")) {
+      return desktopInvoke(cmd, { ...args, keepOpen: true }, options);
     }
     const request = desktopInvoke(cmd, args, options);
     if (cmd === "agent_subscribe" || cmd === "agent_subscribe_mobile")

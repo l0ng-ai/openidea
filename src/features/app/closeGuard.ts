@@ -101,6 +101,8 @@ export interface CloseInput {
   confirmTerminateAgents?: boolean;
   /** Active AI agent tasks this close would pause. */
   agentTasks?: readonly RunningAgentTask[];
+  /** The paired phone already confirmed saving and closing this project. */
+  saveConfirmed?: boolean;
   dirty: number;
   project: string | null;
 }
@@ -197,7 +199,8 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
   try {
     session = await deps.prepareClose?.();
     const dirty = input.dirty + (session?.dirty ?? 0);
-    if (dirty > 0) {
+    if (input.saveConfirmed) await deps.saveAll();
+    else if (dirty > 0) {
       const r = await deps.ask({
         title: t("app.unsaved.title"),
         body: t("app.unsaved.body", { count: dirty, project: input.project ?? t("app.title.default") }),
@@ -515,9 +518,10 @@ export async function confirmLeave(
   deps: CloseDeps = defaultDeps,
   project = (useProject.getState().project?.displayName || useProject.getState().project?.name) ?? null,
   keepUntitled = true,
+  saveConfirmed = false,
 ): Promise<boolean> {
   if (!(await closeDocumentWindows())) return false;
-  const stopsProject = !isRemoteWindow() && !(await isShared(deps));
+  const stopsProject = !saveConfirmed && !isRemoteWindow() && !(await isShared(deps));
   const confirmTerminate = stopsProject && workflowSettings().run.confirmTerminate;
   const confirmTerminateAgents = stopsProject && confirmTerminateAgentsEnabled(useProject.getState().settings);
   // Untitled buffers follow the window into another project: they are neither counted nor
@@ -538,6 +542,7 @@ export async function confirmLeave(
       processes: confirmTerminate ? await processNames(deps) : [],
       confirmTerminateAgents,
       agentTasks: confirmTerminateAgents ? await agentTasksForClose(deps) : [],
+      saveConfirmed,
       dirty: dirtyCount() - untitled.size,
       project,
     },
@@ -587,7 +592,9 @@ export function installCloseGuard(deps: CloseDeps = defaultDeps): () => void {
     useProject.subscribe((s, prev) => {
       if (s.project?.root !== prev.project?.root || s.lightEdit !== prev.lightEdit) dirtyDocs.clear();
     }),
-    provideLeaveProjectGuard((keepUntitled) => confirmLeave(deps, undefined, keepUntitled)),
+    provideLeaveProjectGuard((keepUntitled, saveConfirmed) =>
+      confirmLeave(deps, undefined, keepUntitled, saveConfirmed),
+    ),
   ];
   let unlisten: (() => void) | undefined;
   let disposed = false;
