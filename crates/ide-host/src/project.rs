@@ -122,7 +122,10 @@ pub struct Project {
     pub(crate) content_watchers: Mutex<Vec<(PathBuf, Watcher)>>,
     /// Watchers of folders outside the project that language servers registered file
     /// watchers for (a virtualenv elsewhere, a path dependency).
+    #[cfg(not(windows))]
     lsp_watchers: Mutex<Vec<(PathBuf, Watcher)>>,
+    #[cfg(windows)]
+    lsp_watchers: Mutex<ide_vfs::RecursiveWatchSet>,
     pub(crate) _scratch_watcher: Option<Watcher>,
     /// Git metadata of repositories whose git directory lies outside the project folder.
     pub(crate) git_metadata: Option<Arc<ide_vcs::MetadataWatch>>,
@@ -1114,7 +1117,7 @@ impl Host {
             tsc_watch: Some(tsc_watch),
             watcher,
             content_watchers: Mutex::new(content_watchers),
-            lsp_watchers: Mutex::new(Vec::new()),
+            lsp_watchers: Mutex::default(),
             _scratch_watcher: scratch_watcher,
             git_metadata,
             _db_sources_watch: db_sources_watch,
@@ -1556,7 +1559,7 @@ impl Host {
             tsc_watch: None,
             watcher: Arc::new(watcher),
             content_watchers: Mutex::new(Vec::new()),
-            lsp_watchers: Mutex::new(Vec::new()),
+            lsp_watchers: Mutex::default(),
             _scratch_watcher: None,
             git_metadata: None,
             _db_sources_watch: None,
@@ -2885,6 +2888,7 @@ fn extra_content_roots(
 /// Local History follow its changes like the project folder's.
 impl Project {
     /// Watches `roots` (outside the project) for the language servers that asked to.
+    #[cfg(not(windows))]
     fn watch_for_language_servers(&self, roots: Vec<PathBuf>) {
         let mut watchers = self.lsp_watchers.lock();
         watchers.retain(|(r, _)| roots.contains(r));
@@ -2904,6 +2908,27 @@ impl Project {
                 Err(e) => tracing::warn!("language server watcher {}: {e}", root.display()),
             }
         }
+    }
+
+    #[cfg(windows)]
+    fn watch_for_language_servers(&self, roots: Vec<PathBuf>) {
+        let lsp = Arc::downgrade(&self.lsp);
+        let closed = self.closed.clone();
+        let mut watchers = self.lsp_watchers.lock();
+        let roots = if closed.is_cancelled() { Vec::new() } else { roots };
+        watchers.replace(roots, move |batch| {
+            if !closed.is_cancelled()
+                && let Some(lsp) = lsp.upgrade()
+            {
+                watched_files_changed(&lsp, batch);
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn stop_language_server_watches(&self) {
+        let watches = std::mem::take(&mut *self.lsp_watchers.lock());
+        drop(watches);
     }
 }
 
