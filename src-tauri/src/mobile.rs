@@ -35,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// How long a pairing code stays valid.
 const TICKET_TTL: Duration = Duration::from_secs(300);
@@ -43,6 +43,15 @@ const TICKET_TTL: Duration = Duration::from_secs(300);
 const PROJECTS_COMMAND: &str = "recent_projects";
 /// A phone asks to reach a remote host directly (`location`: one of its remote projects).
 const HOST_ALLOW_COMMAND: &str = "mobile_host_allow";
+/// The projects open on the desktop, its windows' and the phones' (the title bar project popup's list).
+const OPEN_PROJECTS_COMMAND: &str = "window_open_projects";
+/// A phone closes project `location` in every desktop window that shows it.
+const CLOSE_COMMAND: &str = "mobile_close_project";
+/// The desktop action a phone's close runs, and its argument: the phone has confirmed the close.
+const CLOSE_PROJECT_ACTION: &str = "file.closeProject";
+const CLOSE_CONFIRMED: &str = "confirmed";
+/// How long a phone's close waits for the desktop windows to leave the project.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Commands after which a phone's project is recorded in the recent projects.
 const RECORDED_COMMANDS: [&str; 1] = ["open_project"];
 
@@ -173,6 +182,16 @@ async fn serve(app: AppHandle, session: Session) {
             Ok(projects)
         }
     });
+    let open = app.clone();
+    dispatcher.add(OPEN_PROJECTS_COMMAND, TrustClass::Always, move |c| {
+        let app = open.clone();
+        async move { Ok(open_projects(&app, &c.window)) }
+    });
+    let closing = app.clone();
+    dispatcher.add(CLOSE_COMMAND, TrustClass::Always, move |c| {
+        let app = closing.clone();
+        async move { close_on_desktop(&app, &c.arg::<String>("location")?).await }
+    });
     // Projects a phone opens are recent projects of this desktop too, as the desktop's own windows record them.
     for command in RECORDED_COMMANDS {
         let recording = app.clone();
@@ -208,6 +227,76 @@ async fn serve(app: AppHandle, session: Session) {
             state.host.close_project_detached(&window);
         }
     }
+}
+
+/// The location of the project `window` shows: a local folder, or `ssh://…` / `wsl://…` through
+/// the window's (a desktop window's or a phone's) connection to a remote host.
+fn window_location(state: &AppState, window: &str) -> Option<String> {
+    if let Some(c) = state.remote_dev.get(window) {
+        return Some(crate::remote_dev::remote_location(&c.target, &c.root));
+    }
+    if let Some(r) = state.mobile.remote.lock().get(window) {
+        return Some(crate::remote_dev::remote_location(&r.connection.target, &r.connection.root));
+    }
+    let project = state.host.project(window).ok().filter(|p| !p.light)?;
+    Some(ide_core::ipc_path::to_ipc(&project.root))
+}
+
+/// The projects open in the desktop's windows and the phones', each once; `current` marks the
+/// one phone window `window` shows.
+fn open_projects(app: &AppHandle, window: &str) -> Vec<crate::commands::window::OpenProject> {
+    let state = app.state::<AppState>();
+    let current = window_location(&state, window);
+    let phones: Vec<String> = state.mobile.remote.lock().keys().cloned().collect();
+    let mut windows = crate::windows::project_window_labels(app);
+    windows.extend(state.host.windows().into_iter().chain(phones).filter(|w| scope_of(w).is_some()));
+    let mut seen = HashSet::new();
+    windows
+        .iter()
+        .filter_map(|w| window_location(&state, w))
+        .filter(|location| seen.insert(location.clone()))
+        .map(|location| {
+            let (root, remote) = match crate::remote_dev::parse_remote_location(&location) {
+                Some((target, root)) => (root, Some(target)),
+                None => (location.clone(), None),
+            };
+            let name = root.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+            crate::commands::window::OpenProject {
+                name,
+                root: PathBuf::from(root),
+                current: current.as_deref() == Some(location.as_str()),
+                remote,
+            }
+        })
+        .collect()
+}
+
+/// Closes project `location` in each desktop window showing it, as File › Close Project there
+/// would without asking: the phone has asked already. Resolves once they have left it.
+async fn close_on_desktop(app: &AppHandle, location: &str) -> IdeResult<()> {
+    let state = app.state::<AppState>();
+    let showing = || -> Vec<String> {
+        crate::windows::project_window_labels(app)
+            .into_iter()
+            .filter(|w| window_location(&state, w).as_deref() == Some(location))
+            .collect()
+    };
+    let windows = showing();
+    for window in &windows {
+        let route = crate::menu::MenuRoute { action: CLOSE_PROJECT_ACTION.into(), arg: Some(CLOSE_CONFIRMED.into()) };
+        let _ = app.emit_to(window.as_str(), crate::menu::MENU_EVENT, &route);
+    }
+    if !windows.is_empty() {
+        tracing::info!(location, windows = windows.len(), "phone closed a project on the desktop");
+    }
+    let deadline = tokio::time::Instant::now() + CLOSE_TIMEOUT;
+    while !showing().is_empty() {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(IdeError::unavailable(format!("{location} is still open on {}", desktop_name())));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Ok(())
 }
 
 /// Answers a phone window's call on its remote project, through the desktop's connection: the

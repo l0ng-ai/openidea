@@ -4,11 +4,13 @@
  * a project is open.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import clsx from "clsx";
 import { listen } from "@tauri-apps/api/event";
 import { commands, type ProjectInfo, type RecentProject } from "@/platform/ipc";
 import { tx, useTx } from "@/platform/i18n";
 import { localGlobalSettings, parseRemoteLocation, targetName } from "@/platform/remote";
-import { Button, Icon, Input, T } from "@/ui";
+import { Button, Icon, IconButton, Input, T } from "@/ui";
+import { MessagesHost } from "@/workbench/messages";
 import { Spinner } from "@/ui/Spinner";
 import {
   allowHost,
@@ -34,6 +36,8 @@ import {
   lastPhoneProject,
   onPhoneProjectsChanged,
   openPhoneProject,
+  closeEverywhere,
+  openPhoneLocations,
 } from "./project";
 import styles from "./PhoneGate.module.css";
 
@@ -163,6 +167,8 @@ export function PhoneGate({
 
   return (
     <div hidden={!visible} className={styles.gate} data-phone-bar-surface={visible ? "" : undefined}>
+      {/* The workbench, which shows the prompts otherwise, is not mounted while the gate shows. */}
+      {visible && <MessagesHost />}
       {screen.kind === "loading" && <Waiting />}
       {screen.kind === "pair" && (
         <PairScreen
@@ -428,10 +434,21 @@ function ProjectsScreen({
     };
   }, [visible, session]);
   const [opening, setOpening] = useState<string | null>(null);
+  // Where the desktop (or another phone) has a project open; the rest are only recent.
+  const [openPaths, setOpenPaths] = useState<ReadonlySet<string>>(new Set());
+  const [closing, setClosing] = useState<string | null>(null);
+  const close = (p: RecentProject) => {
+    setClosing(p.path);
+    setError(null);
+    closeEverywhere(p.path, p.name)
+      .then(async () => setOpenPaths(await openPhoneLocations()))
+      .catch((e: unknown) => setError(message(e)))
+      .finally(() => setClosing(null));
+  };
   // Back into the project after a reload of the page: no list to show meanwhile.
   const [reopening, setReopening] = useState(() => lastPhoneProject() !== null);
   const [error, setError] = useState<string | null>(initialError ?? null);
-  const open = (path: string) => {
+  const open_ = (path: string) => {
     setOpening(path);
     setError(null);
     const direct = directPhoneProject(path);
@@ -458,14 +475,14 @@ function ProjectsScreen({
     let initial = true;
     const refresh = () => {
       const id = ++request;
-      void commands
-        .recentProjects()
-        .then((p) => {
+      void Promise.all([commands.recentProjects(), openPhoneLocations()])
+        .then(([p, open]) => {
           if (!live || id !== request) return;
           setProjects(p);
+          setOpenPaths(open);
           // A reload of the page (not a new start of the app) goes back into its project.
           const again = lastPhoneProject();
-          if (initial && again && p.some((x) => x.path === again)) open(again);
+          if (initial && again && p.some((x) => x.path === again)) open_(again);
           else setReopening(false);
           initial = false;
         })
@@ -483,6 +500,54 @@ function ProjectsScreen({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
+  const row = (p: RecentProject, open: boolean) => {
+    const remote = parseRemoteLocation(p.path);
+    const host =
+      remote && (remote.target.kind === "ssh" ? hostLabels.get(remote.target.config) : targetName(remote.target));
+    const path = remote?.path ?? homeDisplayPath(p.path, session.home);
+    return (
+      <li key={p.path} className={clsx(styles.row, !open && styles.closed)}>
+        <button
+          type="button"
+          className={styles.project}
+          disabled={p.missing || opening !== null || closing !== null}
+          onClick={() => open_(p.path)}
+        >
+          <Icon name={remote ? "remote" : "folder"} size={20} />
+          <span className={styles.projectText}>
+            <span className={styles.nameLine}>
+              <span className={styles.projectName}>{p.name}</span>
+              {p.branch && (
+                <span className={styles.branch}>
+                  <Icon name="branch" size={12} />
+                  <span>{p.branch}</span>
+                </span>
+              )}
+            </span>
+            <span className={styles.projectPath} title={p.path}>
+              {host ? `${host} · ${path}` : path}
+            </span>
+          </span>
+          {opening === p.path ? <Spinner /> : !open && <Icon name="chevron-right" size={14} />}
+        </button>
+        {open &&
+          (closing === p.path ? (
+            <span className={styles.rowAction}>
+              <Spinner />
+            </span>
+          ) : (
+            <IconButton
+              icon="close"
+              size="large"
+              className={styles.rowAction}
+              title={t("Close Project")}
+              disabled={opening !== null || closing !== null}
+              onClick={() => close(p)}
+            />
+          ))}
+      </li>
+    );
+  };
   if (reopening) {
     const name = projects?.find((p) => p.path === opening)?.name;
     return <Waiting>{name ? tx`Opening ${name}…` : tx`Opening the project…`}</Waiting>;
@@ -526,42 +591,28 @@ function ProjectsScreen({
         </p>
       )}
       <div className={styles.scroll}>
-        <ul className={styles.list} aria-label={t("Projects")}>
-          {projects?.map((p) => {
-            const remote = parseRemoteLocation(p.path);
-            const host =
-              remote &&
-              (remote.target.kind === "ssh" ? hostLabels.get(remote.target.config) : targetName(remote.target));
-            const path = remote?.path ?? homeDisplayPath(p.path, session.home);
-            return (
-              <li key={p.path}>
-                <button
-                  type="button"
-                  className={styles.project}
-                  disabled={p.missing || opening !== null}
-                  onClick={() => open(p.path)}
-                >
-                  <Icon name={remote ? "remote" : "folder"} size={20} />
-                  <span className={styles.projectText}>
-                    <span className={styles.nameLine}>
-                      <span className={styles.projectName}>{p.name}</span>
-                      {p.branch && (
-                        <span className={styles.branch}>
-                          <Icon name="branch" size={12} />
-                          <span>{p.branch}</span>
-                        </span>
-                      )}
-                    </span>
-                    <span className={styles.projectPath} title={p.path}>
-                      {host ? `${host} · ${path}` : path}
-                    </span>
-                  </span>
-                  {opening === p.path ? <Spinner /> : <Icon name="chevron-right" size={14} />}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        {projects && projects.some((p) => openPaths.has(p.path)) && (
+          <>
+            <h2 className={styles.sectionTitle}>
+              <T>Open Projects</T>
+            </h2>
+            <ul className={styles.list} aria-label={t("Open Projects")}>
+              {projects.filter((p) => openPaths.has(p.path)).map((p) => row(p, true))}
+            </ul>
+          </>
+        )}
+        {projects && projects.some((p) => !openPaths.has(p.path)) && (
+          <>
+            {openPaths.size > 0 && (
+              <h2 className={clsx(styles.sectionTitle, styles.sectionGap)}>
+                <T>Recent Projects</T>
+              </h2>
+            )}
+            <ul className={styles.list} aria-label={t("Recent Projects")}>
+              {projects.filter((p) => !openPaths.has(p.path)).map((p) => row(p, false))}
+            </ul>
+          </>
+        )}
         {!session.host && projects && (
           <DirectHosts projects={projects} saved={hosts} labels={hostLabels} onHost={onHost} onAllowed={onAllowed} />
         )}

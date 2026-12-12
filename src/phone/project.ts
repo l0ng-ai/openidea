@@ -1,6 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
-import { parseRemoteLocation } from "@/platform/remote";
-import { call, commands } from "@/platform/ipc";
+import { parseRemoteLocation, remoteLocation } from "@/platform/remote";
+import { call, commands, type OpenProject } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
+import { closeOnDesktop } from "./route";
 
 const key = "openidea.phone.project";
 
@@ -57,4 +59,36 @@ export async function openPhoneProject(path: string) {
 export function onPhoneProjectsChanged(refresh: () => void) {
   const off = listen("phone://recent-projects-changed", refresh);
   return () => void off.then((unlisten) => unlisten());
+}
+
+/** A project open on the desktop or a phone (`window_open_projects`): its recent-list location. */
+export const openLocation = (p: OpenProject) => (p.remote ? remoteLocation(p.remote, p.root) : p.root);
+
+/**
+ * Closes project `location` everywhere it is open on the desktop, after asking: the phone leaves
+ * it first when it shows it, so the desktop's close is the last and stops its processes and agents.
+ * Resolves true once it is closed.
+ */
+export async function closeEverywhere(location: string, name: string): Promise<boolean> {
+  const { ask } = await import("@/workbench/messages");
+  const r = await ask({
+    title: tx`Close Project '${name}'?`,
+    body: tx`It closes on the computer too: its run and debug processes stop, running agent tasks pause, and unsaved changes are saved.`,
+    buttons: [{ id: "close", label: tx`Close Project`, primary: true }],
+    icon: "warning",
+  });
+  if (r.button !== "close") return false;
+  if (lastPhoneProject() === location) {
+    const { executeAction } = await import("@/platform/actions");
+    await executeAction("phone.projectsAndConnections");
+    if (lastPhoneProject() === location) return false;
+  }
+  await closeOnDesktop(location);
+  return true;
+}
+
+/** The locations of the projects open on the desktop and the phones; none from a desktop that can't tell. */
+export async function openPhoneLocations(): Promise<ReadonlySet<string>> {
+  const list = await call(commands.windowOpenProjects()).catch(() => [] as OpenProject[]);
+  return new Set(list.map(openLocation));
 }

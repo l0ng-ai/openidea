@@ -119,3 +119,8 @@ export async function allowHost(location: string): Promise<string> {
   await invokeRuntime<null>("phone_host_save", { name: host.name, addr: host.addr });
   return host.name;
 }
+
+/** Closes project `location` in every desktop window that shows it, once the phone has confirmed. */
+export async function closeOnDesktop(location: string): Promise<void> {
+  await desktopInvoke("mobile_close_project", { location });
+}

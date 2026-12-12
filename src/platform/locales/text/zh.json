@@ -13506,6 +13506,8 @@
   "Tests ({passed}/{total})": "测试 ({passed}/{total})",
   "Empty: uses {autoPath}. Applies to new sessions.": "留空则使用 {autoPath}。对新会话生效。",
   "Installed by OpenIDEA": "由 OpenIDEA 安装",
+  "Close Project '{name}'?": "关闭项目“{name}”？",
+  "It closes on the computer too: its run and debug processes stop, running agent tasks pause, and unsaved changes are saved.": "电脑上的这个项目也会关闭：运行和调试进程会停止，运行中的 Agent 任务会暂停，未保存的更改会先保存。",
   "Items are deleted permanently.": "项目将被永久删除。",
   "Delete Permanently": "永久删除",
   "Can't move '{name}' to the Trash: {reason}. Delete it permanently?": "无法将 '{name}' 移到回收站：{reason}。要永久删除它吗？",
