@@ -6,10 +6,10 @@
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { editorsFor, useEditorRegistry } from "@/editor/api";
+import { editorsFor, onEditorEvent, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
-import { call, commands, IpcError, nextRequestId, type OutlineItem, type Pos } from "@/platform/ipc";
+import { call, commands, IpcError, nextRequestId, onIdeEvent, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import { useTasks } from "@/workbench/tasks";
@@ -28,6 +28,7 @@ import { allKeys, applyViewFilter, keyOutline, onlyWidgets, sortOutline, withInh
 interface OutlineState {
   path: string | null;
   doc: number | null;
+  language: string | null;
   items: OutlineItem[] | null;
   /** The Dart server's widget tree of a Flutter file; the Structure view prefers it over `items`. */
   flutter: OutlineItem[] | null;
@@ -42,6 +43,7 @@ interface OutlineState {
 export const useOutline = create<OutlineState>(() => ({
   path: null,
   doc: null,
+  language: null,
   items: null,
   flutter: null,
   loading: false,
@@ -49,6 +51,9 @@ export const useOutline = create<OutlineState>(() => ({
   inheritedSupported: false,
   inherited: null,
 }));
+
+export const isMarkdownOutline = (state: Pick<OutlineState, "language">) =>
+  state.language === "markdown" || state.language === "mdx";
 
 const IDLE_MS = 500;
 let consumers = 0;
@@ -151,11 +156,12 @@ async function loadFlutter(doc: number, language: string) {
 async function load(doc: number, path: string, language: string) {
   const my = ++seq;
   useOutline.setState((s) =>
-    s.path === path
+    s.path === path && s.doc === doc && s.language === language
       ? { loading: true }
       : {
           path,
           doc,
+          language,
           items: null,
           flutter: null,
           loading: true,
@@ -188,6 +194,7 @@ function start(): () => void {
       useOutline.setState({
         path: null,
         doc: null,
+        language: null,
         items: null,
         flutter: null,
         loading: false,
@@ -203,6 +210,12 @@ function start(): () => void {
   reloadNow();
   const unsubActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active?.ctx.doc !== prev.active?.ctx.doc || s.active?.ctx.path !== prev.active?.ctx.path) reloadNow();
+  });
+  const unsubLanguage = onIdeEvent("docLanguage", ({ doc, language }) => {
+    const ctx = current();
+    if (ctx?.doc !== doc) return;
+    clearTimeout(timer);
+    void load(doc, ctx.path, language);
   });
   const unsubInherited = useStructureOptions.subscribe((s, prev) => {
     if (s.showInherited !== prev.showInherited) reloadNow();
@@ -231,6 +244,7 @@ function start(): () => void {
     unsubFlutter();
     unsubIndex();
     unsubActive();
+    unsubLanguage();
     unsubInherited();
     unsubEdits();
   };
@@ -298,7 +312,29 @@ useStructureOptions.subscribe((s) =>
   }),
 );
 
-export const useCollapsedStructure = create<{ keys: ReadonlySet<string> }>(() => ({ keys: new Set() }));
+// Keep explicit folds with the open document. Symbols added by a later outline use the language default.
+export const useStructureExpansion = create<{ byDoc: ReadonlyMap<number, ReadonlyMap<string, boolean>> }>(() => ({
+  byDoc: new Map(),
+}));
+
+export function setStructureExpansion(
+  doc: number | null,
+  keys: readonly string[],
+  expanded: ReadonlySet<string> | boolean,
+) {
+  if (doc === null || !keys.length) return;
+  const state = new Map(keys.map((key) => [key, typeof expanded === "boolean" ? expanded : expanded.has(key)]));
+  useStructureExpansion.setState(({ byDoc }) => ({ byDoc: new Map(byDoc).set(doc, state) }));
+}
+
+onEditorEvent((event) => {
+  if (event.type !== "docClosed") return;
+  const { byDoc } = useStructureExpansion.getState();
+  if (!byDoc.has(event.doc)) return;
+  const next = new Map(byDoc);
+  next.delete(event.doc);
+  useStructureExpansion.setState({ byDoc: next });
+});
 
 const outlinePreferences = (s: StructureOptions) => ({
   alphabetical: s.alphabetical,
@@ -316,43 +352,44 @@ function outlineNodes(
   flutter: OutlineState["flutter"],
   inherited: OutlineState["inherited"],
   options: ReturnType<typeof outlinePreferences>,
+  markdown: boolean,
 ) {
   const nodes = sortOutline(
     applyViewFilter(withInherited(keyOutline(flutter ?? items ?? []), options.showInherited ? inherited : null), {
       fields: options.showFields,
       nonPublic: options.showNonPublic,
     }),
-    options.alphabetical,
-    options.sortByVisibility,
+    !markdown && options.alphabetical,
+    !markdown && options.sortByVisibility,
   );
   return flutter && options.showOnlyWidgets ? onlyWidgets(nodes) : nodes;
 }
 
 /** Snapshot builder for query-event transitions, which cannot call hooks. */
 export function getOutlineNodes(widgets = false, overrides?: Partial<OutlinePreferences>) {
-  const { items, flutter, inheritedSupported, inherited } = useOutline.getState();
+  const state = useOutline.getState();
+  const { items, flutter, inheritedSupported, inherited } = state;
   const options = { ...outlinePreferences(useStructureOptions.getState()), ...overrides };
-  return outlineNodes(items, widgets ? flutter : null, inheritedSupported ? inherited : null, options);
+  return outlineNodes(
+    items,
+    widgets ? flutter : null,
+    inheritedSupported ? inherited : null,
+    options,
+    isMarkdownOutline(state),
+  );
 }
 
 export function useOutlineNodes(widgets = false, overrides?: Partial<OutlinePreferences>) {
   const items = useOutline((s) => s.items);
   const flutter = useOutline((s) => (widgets ? s.flutter : null));
   const inherited = useOutline((s) => (s.inheritedSupported ? s.inherited : null));
+  const markdown = useOutline(isMarkdownOutline);
   const options = useStructureOptions(useShallow(outlinePreferences));
   const effective = useMemo(() => (overrides ? { ...options, ...overrides } : options), [options, overrides]);
-  return useMemo(() => outlineNodes(items, flutter, inherited, effective), [items, flutter, inherited, effective]);
-}
-
-function collapseStructure() {
-  const { items, flutter, inheritedSupported, inherited } = useOutline.getState();
-  const options = {
-    ...outlinePreferences(useStructureOptions.getState()),
-    alphabetical: false,
-    sortByVisibility: false,
-  };
-  const nodes = outlineNodes(items, flutter, inheritedSupported ? inherited : null, options);
-  useCollapsedStructure.setState({ keys: new Set(allKeys(nodes)) });
+  return useMemo(
+    () => outlineNodes(items, flutter, inherited, effective, markdown),
+    [items, flutter, inherited, effective, markdown],
+  );
 }
 
 export function useStructureHeaderMenu(): MenuItem[] {
@@ -364,9 +401,13 @@ export function useStructureHeaderMenu(): MenuItem[] {
     {
       label: "Expand All",
       icon: "expand-all",
-      run: () => useCollapsedStructure.setState({ keys: new Set() }),
+      run: () => setStructureExpansion(useOutline.getState().doc, allKeys(getOutlineNodes(true)), true),
     },
-    { label: "Collapse All", icon: "collapse-all", run: collapseStructure },
+    {
+      label: "Collapse All",
+      icon: "collapse-all",
+      run: () => setStructureExpansion(useOutline.getState().doc, allKeys(getOutlineNodes(true)), false),
+    },
     { kind: "separator" },
     {
       label: "Autoscroll to Source",
