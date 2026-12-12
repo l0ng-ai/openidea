@@ -74,8 +74,8 @@ export function settingsActions(open: (page?: string, newProjects?: boolean) => 
       title: "Start Web Server",
       category: "Tools",
       keywords: ["web ide", "server", "share"],
-      run: () => {
-        if (isTauri()) void call(commands.webServerStart()).catch(() => undefined);
+      run: async () => {
+        if (isTauri()) await call(commands.webServerStart());
       },
     },
     {
@@ -83,8 +83,8 @@ export function settingsActions(open: (page?: string, newProjects?: boolean) => 
       title: "Stop Web Server",
       category: "Tools",
       keywords: ["web ide", "server", "share"],
-      run: () => {
-        if (isTauri()) void call(commands.webServerStop()).catch(() => undefined);
+      run: async () => {
+        if (isTauri()) await call(commands.webServerStop());
       },
     },
   ];
