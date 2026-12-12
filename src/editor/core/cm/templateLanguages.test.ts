@@ -171,6 +171,72 @@ describe("template literal languages", () => {
     );
   });
 
+  /** The style bodies in `doc` get the tokens a `.css` file with the same text gets. */
+  function expectComponentCss(doc: string, bodies: string[]) {
+    const got = tokens("Angular TypeScript", doc);
+    for (const body of bodies) for (const token of tokens("CSS", body)) expect(got, body).toContainEqual(token);
+  }
+
+  it.each([
+    "@Component({ styles: [`:host { display: block; }`, '.title { color: red; }'] }) class A {}",
+    "@Component({ styles: `:host { display: block; }\n.title { color: red; }` }) class A {}",
+    '@Component({ template: \'<p class="title"></p>\', "styles": [":host { display: block; }", `.title { color: red; }`] }) class A {}',
+    "@ng.Component({ styles: /* host */ [`:host { display: block; }`, `.title { color: red; }`] }) export class A {}",
+  ])("highlights CSS in Angular component styles: %s", (doc) => {
+    expectComponentCss(doc, [":host { display: block; }", ".title { color: red; }"]);
+  });
+
+  it("keeps substitutions in component styles TypeScript", () => {
+    const doc = "@Component({ styles: [`.title { color: ${theme.accent}; }`] }) class A {}";
+    expectComponentCss(doc, [".title { color: "]);
+    expectTokens("Angular TypeScript", doc, [["accent", t.propertyName]]);
+  });
+
+  it("matches a fresh parse after editing component styles and decorator context", () => {
+    const rules = Array.from({ length: 160 }, (_, i) => `  .item-${i} { margin: ${i}px; }`).join("\n");
+    const extensions = [supports["Angular TypeScript"]!];
+    const parsed = (state: EditorState) => {
+      const out: string[] = [];
+      const tree = ensureSyntaxTree(state, state.doc.length, 5000)!;
+      highlightTree(tree, openideaHighlightStyle, (from, to, cls) =>
+        out.push(`${from}:${state.sliceDoc(from, to)}:${cls}`),
+      );
+      return out;
+    };
+    let state = EditorState.create({
+      doc: `@Component({\n  template: '<p></p>',\n  styles: [\`\n${rules}\n\`],\n})\nexport class A {}`,
+      extensions,
+    });
+    parsed(state);
+    for (const [search, replacement] of [
+      ["Component", "Other"],
+      ["Other", "Component"],
+      ["styles:", "other:"],
+      ["other:", "styles:"],
+      ["margin: 1px", "padding: 1px"],
+    ]) {
+      const from = state.doc.toString().indexOf(search!);
+      state = state.update({ changes: { from, to: from + search!.length, insert: replacement } }).state;
+      expect(parsed(state), `${search} → ${replacement}`).toEqual(
+        parsed(EditorState.create({ doc: state.doc, extensions })),
+      );
+    }
+  });
+
+  it.each([
+    "@Other({ styles: [`.title { color: red; }`] }) class A {}",
+    "@Component({ styleUrls: [`.title { color: red; }`] }) class A {}",
+    "@Component({ nested: { styles: [`.title { color: red; }`] } }) class A {}",
+    "@Component({ styles: [`.title { color: red; }` + suffix] }) class A {}",
+    "@Component(options, { styles: [`.title { color: red; }`] }) class A {}",
+    "const styles = [`.title { color: red; }`];",
+  ])("keeps other strings plain: %s", (doc) => {
+    expect(tokens("Angular TypeScript", doc)).toContainEqual({
+      text: "`.title { color: red; }`",
+      cls: openideaHighlightStyle.style([t.string]),
+    });
+  });
+
   it.each([
     ["css", "tag", "const a = css`color: red;`;", "`color: red;`"],
     ["GraphQL", "note", "const a = /* GraphQL */ `query Q { a }`;", "`query Q { a }`"],
