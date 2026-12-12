@@ -871,14 +871,13 @@ function ModelSettings({
     <div className={styles.quickSettings}>
       {settings.map((o) => {
         const label = tx(settingName(o));
+        const description = isOpenIDEAAuthored(o) ? tx(o.description ?? undefined) : (o.description ?? undefined);
         if (switchValues(o)) {
           return (
             <div key={o.id} className={clsx(styles.quickRow, styles.quickToggleRow)}>
-              <span
-                className={styles.quickLabel}
-                title={isOpenIDEAAuthored(o) ? tx(o.description ?? undefined) : (o.description ?? undefined)}
-              >
+              <span className={styles.quickLabel}>
                 {label}
+                {description && <span className={styles.quickDetail}>{description}</span>}
               </span>
               <ConfigPicker option={o} value={o.current} onChange={onChange} framed />
             </div>
@@ -887,10 +886,7 @@ function ModelSettings({
         const currentValue = settingValue(o)?.value ?? null;
         return (
           <div key={o.id} className={styles.quickRow}>
-            <span
-              className={styles.quickLabel}
-              title={isClientApproval(o) ? tx(o.description ?? undefined) : (o.description ?? undefined)}
-            >
+            <span className={styles.quickLabel} title={description}>
               {label}
             </span>
             <SelectListbox

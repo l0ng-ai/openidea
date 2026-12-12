@@ -503,6 +503,13 @@
 .quickToggleRow .quickLabel {
   padding: 0;
 }
+.quickDetail {
+  display: block;
+  margin-top: 2px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-weight: 400;
+}
 .modelEffortPopup [role="option"] .modelRowConfigure {
   opacity: 0;
 }
