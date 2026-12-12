@@ -21,6 +21,7 @@ fn jvm_declaration_kinds() {
         ("kotlin", "enum class Foo { A }", Enum),
         ("kotlin", "annotation class Foo", Annotation),
         ("kotlin", "class Foo : RuntimeException()", Exception),
+        ("kotlin", "abstract class Foo : RuntimeException()", AbstractClass),
         ("kotlin", "object Foo {}", Object),
         ("kotlin", "data class Foo(val x: Int)", Class),
     ] {

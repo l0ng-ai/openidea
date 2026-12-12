@@ -17,7 +17,8 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   processor wrote, with the source of its originating element when there is one), `output-text`,
   then `done`. `ready` and `fatal` concern the server. On JDKs before 18, whose javac drops
   originating elements, the server wraps the annotation processors' `Filer` to find that source
-  (`Origins.java`). `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
+  (`Origins.java`); Lombok's processors stay unwrapped, as Lombok before 1.18.2 generates
+  nothing when its environment is not javac's own. `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
   `=true` turns it on for a newer JDK.
 
 - `ai.openidea.javac.maven.BuildModel` (`maven/`): a Maven core extension, loaded with

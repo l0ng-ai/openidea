@@ -64,6 +64,12 @@ export type MenuItem =
       run?: (row?: HTMLElement) => void;
       /** Run instead of `run` on ⌘-click (macOS) / Ctrl-click, e.g. "only this one" in a multi-choice filter. */
       runWithModifier?: () => void;
+      /**
+       * Leave the menu open after running, as IntelliJ keeps popups open for toggles
+       * (`KeepPopupOnPerform`): a choice in a multi-choice filter. The menu's owner passes the
+       * items again with the new `checked` states.
+       */
+      keepOpen?: boolean;
       /** Tooltip of the whole row (the label's own tooltip shows a truncated label). */
       hint?: string;
       /** The pointer or the keyboard made it the active item (not on opening the menu). */
@@ -88,6 +94,7 @@ interface Resolved {
   danger?: boolean;
   run?: (row?: HTMLElement) => void;
   runWithModifier?: () => void;
+  keepOpen?: boolean;
   hint?: string;
   onActive?: () => void;
   submenu?: MenuItem[];
@@ -263,7 +270,7 @@ export function MenuList({
       return;
     }
     const row = itemRefs.current[i] ?? undefined;
-    onDone();
+    if (!item!.keepOpen) onDone();
     if (item!.runWithModifier && modifiers && hasPrimaryModifier(modifiers)) item!.runWithModifier();
     else item!.run?.(row);
   };

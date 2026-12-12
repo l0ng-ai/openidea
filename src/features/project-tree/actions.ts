@@ -63,6 +63,7 @@ import {
   revealPath,
   setViewMode,
   setViewOption,
+  segmentTarget,
   showIndividualFolders,
   useProjectTree,
 } from "./store";
@@ -79,7 +80,7 @@ function nodesFrom(arg: unknown): ProjectNode[] {
   return paths.map((p) => {
     const key = model.keyOfPath.get(p);
     const n = key ? model.byKey.get(key) : undefined;
-    if (n && n.path === p) return n;
+    if (n) return segmentTarget(n, p);
     const dir = useProjectTree.getState().listings.has(p);
     return {
       key: p,

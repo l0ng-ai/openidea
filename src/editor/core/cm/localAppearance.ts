@@ -17,6 +17,7 @@ export const GUTTER_ICON_GROUPS = [
   { id: "inheritors" },
   { id: "supers" },
   { id: "colors" },
+  { id: "springRequests" },
 ] as const;
 
 export type GutterIconGroup = (typeof GUTTER_ICON_GROUPS)[number]["id"];

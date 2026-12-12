@@ -78,6 +78,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "confirmTerminateOnClose"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
+    &["database", "globalSqlDialect"],
     // MDX JSX execution policy: projects must never opt themselves into automatic execution.
     &["languages", "markdown", "mdxExecution"],
 ];
@@ -965,6 +966,17 @@ mod tests {
     }
 
     #[test]
+    fn swarm_member_efforts_can_be_saved_and_cleared() {
+        let cfg = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(cfg.path(), None);
+        let key = "agents.swarm.memberEfforts";
+        store.set(SettingsScope::Global, key, json!({"codex": "high"})).unwrap();
+        assert_eq!(store.reload().agents.swarm.member_efforts["codex"], "high");
+        store.set(SettingsScope::Global, key, json!({})).unwrap();
+        assert!(store.reload().agents.swarm.member_efforts.is_empty());
+    }
+
+    #[test]
     fn mcp_registry_url_can_be_saved_and_cleared() {
         let cfg = tempfile::tempdir().unwrap();
         let store = SettingsStore::load(cfg.path(), None);
@@ -1119,6 +1131,42 @@ mod tests {
             global_only.set(SettingsScope::Project, "editor.fontSize", json!(1)).unwrap_err().kind,
             ide_core::error::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn sql_dialect_settings_round_trip_across_scopes() {
+        use ide_core::workflow_settings::{SqlDialectRuleKind, SqlFileDialect};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert!(store.effective().database.global_sql_dialect.is_none());
+        assert!(store.effective().database.sql_dialect_rules.is_empty());
+        store.set(SettingsScope::Global, "database.globalSqlDialect", json!("postgres")).unwrap();
+        store.set(SettingsScope::Project, "database.projectSqlDialect", json!("oracle")).unwrap();
+        store
+            .set(
+                SettingsScope::Project,
+                "database.sqlDialectRules",
+                json!([
+                    {"kind": "pattern", "match": "*.psql", "dialect": "postgres"},
+                    {"kind": "file", "match": "", "dialect": null}
+                ]),
+            )
+            .unwrap();
+        let loaded = SettingsStore::load(&cfg, Some(&proj));
+        let db = loaded.effective().database;
+        assert_eq!(db.global_sql_dialect, Some(SqlFileDialect::Postgres));
+        assert_eq!(db.project_sql_dialect, Some(SqlFileDialect::Oracle));
+        assert_eq!(db.sql_dialect_rules[0].kind, SqlDialectRuleKind::Pattern);
+        assert_eq!(db.sql_dialect_rules[0].matcher, "*.psql");
+        assert_eq!(db.sql_dialect_rules[0].dialect, Some(SqlFileDialect::Postgres));
+        assert_eq!(db.sql_dialect_rules[1].dialect, None);
+        assert!(loaded.set(SettingsScope::Project, "database.globalSqlDialect", json!("generic")).is_err());
+        let db = loaded.set(SettingsScope::Project, "database.projectSqlDialect", Json::Null).unwrap().database;
+        assert_eq!(db.project_sql_dialect, None);
+        assert_eq!(db.global_sql_dialect, Some(SqlFileDialect::Postgres));
     }
 
     #[test]

@@ -14,6 +14,11 @@ const windowTakeLaunch = vi.fn();
 const windowCompleteLaunch = vi.fn();
 const wslResolve = vi.fn();
 const windowOpenRemote = vi.fn();
+// The phone opens a project through the paired desktop's `open_project`.
+const phoneOpenProject = vi.fn(async (path: string) => ({
+  status: "ok",
+  data: { root: path, name: path, trusted: true, isGit: false, settings: {} },
+}));
 const cancelClose = vi.fn();
 const notify = vi.fn();
 const listen = vi.fn();
@@ -61,6 +66,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       windowCompleteLaunch: () => windowCompleteLaunch(),
       wslResolve: (p: string) => wslResolve(p),
       windowOpenRemote: (...a: unknown[]) => windowOpenRemote(...a),
+      openProject: (p: string) => phoneOpenProject(p),
       lightEditOpen: (p: string) => lightEditOpen(p),
       fsReadDir: (p: string) => fsReadDir(p),
       fsEntryKind: (p: string) => fsEntryKind(p),
@@ -192,6 +198,25 @@ describe("openProjectInWindow", () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
     await openProjectInWindow("/p/a", false);
     expect(windowOpenProject).toHaveBeenCalledWith("/p/a", true, [], false);
+  });
+
+  it("opens in the phone's one window, also a project New Project just created (no desktop windows)", async () => {
+    vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+    useProject.setState(projectState("/p/b") as never);
+    try {
+      await openProjectInWindow("/p/untitled8", true);
+      await openProjectWithPolicy("/p/other");
+      // A worktree or a plugin asking for a new window.
+      const openPath = windowActions().find((a) => a.id === "file.openProjectPath")!;
+      await openPath.run({ arg: { path: "/p/worktree", newWindow: true } } as never);
+      expect(windowOpenProject).not.toHaveBeenCalled();
+      expect(phoneOpenProject.mock.calls.map(([p]) => p)).toEqual(["/p/untitled8", "/p/other", "/p/worktree"]);
+      expect(useProject.getState().project?.root).toBe("/p/worktree");
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      sessionStorage.removeItem("openidea.phone.project");
+      vi.unstubAllEnvs();
+    }
   });
 
   it("does nothing locally when another window was focused", async () => {

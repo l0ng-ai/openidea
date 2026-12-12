@@ -14,7 +14,7 @@ import type {
   AgentUsage,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
-import { imagesInPromptOrder } from "./composerImages";
+import { imagePlaceholders, imagesInPromptOrder } from "./composerImages";
 
 export interface FileRef {
   /** Absolute path (in the task's directory). */
@@ -629,6 +629,29 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
   };
 }
 
+export function queuedPromptText(prompt: AgentPrompt, roots: ReferenceRoots): string {
+  const text = imagePlaceholders(prompt.text, prompt.images)
+    .reverse()
+    .reduce((preview, { from, to }) => preview.slice(0, from) + preview.slice(to), prompt.text);
+  if (!prompt.files.length) return text.trim();
+
+  const references = new Set<string>();
+  for (const file of prompt.files) {
+    references.add(file.replaceAll("\\", "/").replace(/\/$/, ""));
+    const reference = referenceOf(roots, file);
+    if (reference) references.add(reference.rel);
+  }
+  return messageTokens(text)
+    .filter(({ kind, value }) => {
+      if (kind !== "file") return true;
+      const path = parseMention(value)?.rel.replaceAll("\\", "/").replace(/\/$/, "");
+      return path === undefined || !references.has(path);
+    })
+    .map(({ value }) => value)
+    .join("")
+    .trim();
+}
+
 /**
  * The shell command of a message starting with `!` (Claude Code's bash mode): it runs in the
  * task's folder instead of going to the agent. `null` for any other message.
@@ -734,6 +757,8 @@ const isBypassOptionValue = (category: string | null | undefined, value: string)
   return false;
 };
 
+export const TASK_ONLY_APPROVAL = "openidea.approval";
+
 /** The settings that approve everything without asking (a bypass mode, permissions, or approvals), by option id. */
 export function bypassDefaults(config: readonly AgentConfigOption[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -743,7 +768,8 @@ export function bypassDefaults(config: readonly AgentConfigOption[]): Record<str
   const permissions = config.find((o) => o.category === "permissions");
   const allowAll = permissions?.values.find((v) => /^(on|true)$/i.test(v.value));
   if (permissions && allowAll) out[permissions.id] = allowAll.value;
-  const approval = config.find((o) => o.category === "approval");
+  // Newly supported client-side approvals require a task-level choice.
+  const approval = config.find((o) => o.category === "approval" && o.id !== TASK_ONLY_APPROVAL);
   if (approval?.values.some((v) => v.value === "bypass")) out[approval.id] = "bypass";
   return out;
 }

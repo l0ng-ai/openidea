@@ -16,8 +16,6 @@ import {
 } from "./store";
 import styles from "./Agents.module.css";
 
-/** At most this many matching sessions are shown at once, newest first. */
-const LISTED_MAX = 50;
 const ROW = 24;
 
 interface Row {
@@ -30,6 +28,8 @@ interface Row {
   updatedMs: number;
   /** Open in another app, which would keep writing to it too. */
   inUse: boolean;
+  /** Has a transcript to copy; a session an ACP agent lists can only be imported. */
+  forkable: boolean;
 }
 
 interface Selection {
@@ -88,6 +88,7 @@ function ImportSessionsDialog() {
         folder: folderOf(s.cwd ?? null, root),
         updatedMs: s.updatedMs ?? 0,
         inUse: s.inUse,
+        forkable: s.forkable,
       }))
       .filter((r) => !importing.has(r.key))
       .filter(
@@ -98,8 +99,8 @@ function ImportSessionsDialog() {
           r.sessionId.toLowerCase().includes(q),
       );
   }, [external, importing, query, root]);
-  const rows = useMemo(() => matched.slice(0, LISTED_MAX), [matched]);
-  const view = frozen ?? rows;
+  // Every match is listed: the list is virtual, so a long history costs only the rows on screen.
+  const view = frozen ?? matched;
 
   // The lead is drawn as selected: keep it on a selected row the list still shows, else on none.
   let lead = view.findIndex((r) => r.key === sel.leadKey);
@@ -110,7 +111,8 @@ function ImportSessionsDialog() {
   const busy = progress !== null;
   const shown = !loading && !externalError;
   // Importing a session another app has open would let both write to it: a fork is a safe copy.
-  const forkByDefault = chosen.some((r) => r.inUse);
+  const canFork = chosen.every((r) => r.forkable);
+  const forkByDefault = canFork && chosen.some((r) => r.inUse);
 
   const select = (index: number, e?: KeyboardEvent | MouseEvent) => {
     if (busy) return;
@@ -132,7 +134,7 @@ function ImportSessionsDialog() {
     });
   };
   const runChosen = (fork: boolean) => {
-    if (busy || !shown || !chosen.length) return;
+    if (busy || !shown || !chosen.length || (fork && !canFork)) return;
     setFrozen(chosen);
     setSel({ leadKey: chosen[0]!.key, anchorKey: chosen[0]!.key, keys: new Set(chosen.map((r) => r.key)) });
     const total = chosen.length;
@@ -209,10 +211,6 @@ function ImportSessionsDialog() {
             <span className={styles.chooserHint}>
               <T>Another app has this session open. Fork copies it so both can continue.</T>
             </span>
-          ) : shown && matched.length > LISTED_MAX ? (
-            <span className={styles.chooserHint}>
-              <T>Only the 50 most recent sessions are shown.</T>
-            </span>
           ) : null}
         </span>
       }
@@ -222,7 +220,7 @@ function ImportSessionsDialog() {
           label: forkLabel,
           role: forkByDefault ? "default" : undefined,
           onClick: forkChosen,
-          disabled: busy || !shown || !chosen.length,
+          disabled: busy || !shown || !chosen.length || !canFork,
         },
         {
           label: importLabel,

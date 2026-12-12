@@ -5,10 +5,10 @@ wit_bindgen::generate!({
     inline: "
         package fixture:misbehave;
         world misbehave {
-            include openidea:plugin/plugin-syntax@1.22.0;
-            export openidea:plugin/providers@1.22.0;
-            export openidea:plugin/file-actions@1.22.0;
-            export openidea:plugin/syntax-decorations-provider@1.22.0;
+            include openidea:plugin/plugin-syntax@1.23.0;
+            export openidea:plugin/providers@1.23.0;
+            export openidea:plugin/file-actions@1.23.0;
+            export openidea:plugin/syntax-decorations-provider@1.23.0;
         }
     ",
     path: "../../../../../wit",
@@ -49,6 +49,7 @@ impl commands::Guest for Misbehave {
     fn run(id: String, ctx: &Invocation, arg: Option<String>) -> Result<Option<String>, types::Error> {
         match id.as_str() {
             "echo" => Ok(arg),
+            "message" => action_answer(arg.as_deref().unwrap_or("message-info")).map(Some),
             "panic" => panic!("boom"),
             "spin" => {
                 let mut x: u64 = 0;
@@ -316,6 +317,15 @@ fn action_answer(kind: &str) -> Result<String, types::Error> {
         "pick-many" => ui::pick_many("Choose services", &items)?.map(|keys| keys.join(",")),
         "input" => ui::input("Service name", Some("Service"))?,
         "confirm" => ui::confirm("Rewrite", "Apply this rewrite?")?.then(|| "confirmed".into()),
+        "message-info" | "message-warning" | "message-error" => {
+            let level = match kind {
+                "message-info" => types::NotificationLevel::Info,
+                "message-warning" => types::NotificationLevel::Warning,
+                _ => types::NotificationLevel::Error,
+            };
+            ui::message(level, "Plugin message", "Message body\nSecond line")?;
+            Some("message closed".into())
+        }
         "input-multiline" => ui::input_multiline("Not allowed", None)?,
         "reveal" => {
             views::reveal("missing")?;
@@ -344,6 +354,7 @@ impl providers::Guest for Misbehave {
     fn completion(doc: Document, _at: types::Position, _trigger: Option<String>) -> Vec<CompletionItem> {
         if doc.text == "prompt-provider" {
             assert!(matches!(action_answer("input"), Err(types::Error::Invalid(_))));
+            assert!(matches!(action_answer("message-info"), Err(types::Error::Invalid(_))));
         }
         behave(&doc.text);
         // `rich`: a snippet that also adds an import.
@@ -379,6 +390,9 @@ impl providers::Guest for Misbehave {
                 "pick-many",
                 "input",
                 "confirm",
+                "message-info",
+                "message-warning",
+                "message-error",
                 "input-multiline",
                 "reveal",
                 "open-url",

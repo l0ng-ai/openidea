@@ -69,6 +69,8 @@ nextjs:
 nuxt:
   - npx --yes create-nuxt@latest my-app --template minimal --packageManager npm --no-install --gitInit=false --no-modules
   - npm install
+openidea-plugin:
+  - openidea-plugin new my-app --template command --id my-app
 phoenix:
   - mix archive.install hex phx_new --force
   - mix phx.new my-app --app my_app --no-install --database postgres

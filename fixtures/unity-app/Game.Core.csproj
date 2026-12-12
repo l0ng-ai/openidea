@@ -43,6 +43,9 @@
     <UnityVersion>6000.0.62f1</UnityVersion>
   </PropertyGroup>
   <ItemGroup>
+    <Analyzer Include="UnityStubs/Managed/Analyzers/Microsoft.Unity.Analyzers.dll" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="Assets/Core/Health.cs" />
   </ItemGroup>
   <ItemGroup>

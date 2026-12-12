@@ -16,7 +16,7 @@ import { shortcutLabel } from "@/platform/keymap";
 import { whenSynced } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { docOf, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
-import { offsetToPos, offsetsToRange } from "@/editor/lsp/positions";
+import { offsetToPos, offsetsToRange, rangeToOffsets } from "@/editor/lsp/positions";
 import { showHint, showPendingHint } from "@/editor/lsp/hint";
 import { foreground } from "@/editor/lsp/foreground";
 import { caretAnchor, openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
@@ -41,6 +41,7 @@ import {
   applyIntroduceAction,
   chooseExpressionFirst,
   chooseOccurrences,
+  consumePostfixIntroduce,
   introducesName,
 } from "./serverIntroduce";
 import { safeDelete } from "./safeDelete";
@@ -127,10 +128,16 @@ export function groupActions(actions: readonly CodeAction[]): {
  * Applies the single action, or lets the user pick one. Introduce / Extract
  * actions offer IDEA's occurrences choice and rename the new name in place.
  */
-function runActions(view: EditorView, title: string, actions: readonly CodeAction[], id: RefactoringId | null = null) {
-  if (id && EXPRESSION_REFACTORINGS.has(id) && chooseOccurrences(view, actions, id)) return;
+function runActions(
+  view: EditorView,
+  title: string,
+  actions: readonly CodeAction[],
+  id: RefactoringId | null = null,
+  caretAfterCommit = false,
+) {
+  if (id && EXPRESSION_REFACTORINGS.has(id) && chooseOccurrences(view, actions, id, caretAfterCommit)) return;
   const apply = (a: CodeAction) =>
-    id && introducesName(id) ? applyIntroduceAction(view, a, id) : applyCodeAction(view, a);
+    id && introducesName(id) ? applyIntroduceAction(view, a, id, caretAfterCommit) : applyCodeAction(view, a);
   if (actions.length === 1) return apply(actions[0]!);
   openPopup({
     kind: "list",
@@ -163,7 +170,10 @@ function errorAround(view: EditorView): string | null {
   return error;
 }
 
-/** IDEA's reason for `r` being unavailable, given the server's answer. */
+/**
+ * IDEA's reason for `r` being unavailable, given the server's answer, in the UI language:
+ * [cannotPerform] wraps it in a sentence the hint translates as a whole.
+ */
 export async function unavailableReason(
   view: EditorView,
   r: Refactoring,
@@ -172,16 +182,16 @@ export async function unavailableReason(
 ): Promise<string> {
   const ctx = docOf(view);
   const lang = await languageName(ctx?.language ?? "");
-  if (answer.status === "notReady") return `No language server for ${lang} is running`;
+  if (answer.status === "notReady") return tx`No language server for ${lang} is running`;
   if (answer.status === "error") return answer.message;
   const disabled = actions.find((a) => a.disabledReason && classifyAction(a) === r.id)?.disabledReason;
   if (disabled) return disabled;
   if (r.kind && !kindAdvertised(answer.query.advertisedKinds, r.kind)) {
-    return `The language server for ${lang} doesn't support ${r.label.replace(/…$/, "")}`;
+    return tx`The language server for ${lang} doesn't support ${tx(r.label).replace(/…$/, "")}`;
   }
   const error = errorAround(view);
-  const reason = r.reason(!view.state.selection.main.empty);
-  return error ? `${reason} (fix the error first: ${error})` : reason;
+  const reason = tx(r.reason(!view.state.selection.main.empty));
+  return error ? tx`${reason} (fix the error first: ${error})` : reason;
 }
 
 let menuRun: AbortController | null = null;
@@ -192,6 +202,8 @@ let menuHint: (() => void) | null = null;
 export async function runRefactoring(view: EditorView, id: RefactoringId): Promise<void> {
   const r = refactoring(id);
   const ctx = docOf(view);
+  // Consume the postfix `.var` marker up front, before any await, so it can't leak into a later run.
+  const postfixCaret = consumePostfixIntroduce(view);
   if (!ctx) return;
   if (ctx.readOnly) {
     showHint(view, cannotPerform("The file is read-only"));
@@ -224,6 +236,7 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
     );
     return;
   }
+  if (EXPRESSION_REFACTORINGS.has(id)) await selectStatementExpression(view);
   // IDEA picks the expression first (and the server then extracts exactly that one).
   if (EXPRESSION_REFACTORINGS.has(id) && view.state.selection.main.empty) {
     if (await chooseExpressionFirst(view, () => runRefactoring(view, id))) return;
@@ -250,7 +263,7 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
   const all = answer.status === "ok" ? answer.query.actions : [];
   const actions = groupActions(all).mapped.get(id) ?? [];
   if (actions.length) {
-    await runActions(view, r.label.replace(/…$/, ""), actions, id);
+    await runActions(view, r.label.replace(/…$/, ""), actions, id, postfixCaret);
     return;
   }
   const introduce = INTRODUCE[id];
@@ -274,6 +287,37 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
     void executeAction("tools.promptInstall", { name: companion.server, refactoring: tx(r.label).replace(/…$/, "") });
   }
   showHint(view, cannotPerform(await unavailableReason(view, r, answer, all)));
+}
+
+/** A selected statement `expr;` or `return expr;`, without its keyword and semicolon. */
+const STATEMENT = /^(\s*(?:return\s+)?)([\s\S]*?)\s*;\s*$/;
+
+/**
+ * IDEA extracts from a selected expression statement or `return` statement the expression in
+ * it; a server is only asked about the expression itself.
+ */
+export async function selectStatementExpression(view: EditorView): Promise<void> {
+  const ctx = docOf(view);
+  const sel = view.state.selection.main;
+  if (!ctx || sel.empty) return;
+  const doc = view.state.doc;
+  const m = STATEMENT.exec(doc.sliceString(sel.from, sel.to));
+  if (!m?.[2]) return;
+  const from = sel.from + m[1]!.length;
+  const to = from + m[2].length;
+  let at;
+  try {
+    at = await structure.expressionAt(ctx.doc, offsetsToRange(doc, from, to));
+  } catch {
+    return;
+  }
+  if (!at.exact || !at.statement || view.state.doc !== doc || !view.state.selection.main.eq(sel)) return;
+  const statement = rangeToOffsets(doc, at.statement.range);
+  const selected = doc.sliceString(sel.from, sel.to);
+  const start = sel.from + (selected.length - selected.trimStart().length);
+  const end = sel.to - (selected.length - selected.trimEnd().length);
+  if (statement.from !== start || statement.to !== end) return;
+  view.dispatch({ selection: { anchor: from, head: to } });
 }
 
 /** Whether Rename (and so Safe Delete) has a symbol to act on at the caret. */
@@ -373,6 +417,7 @@ export async function refactorThis(view: EditorView, rename: (view: EditorView) 
   thisRun?.abort();
   const run = (thisRun = new AbortController());
   await whenSynced(view);
+  await selectStatementExpression(view);
   const state = view.state;
   let items: ListPopupItem[];
   try {

@@ -205,17 +205,16 @@ describe("tools store", () => {
 
   it("groups tools by language and filters by text and missing tools", () => {
     const langs = groupByLanguage(sampleTools());
-    // Popular languages first, then by name.
     expect(langs.map((l) => l.name)).toEqual([
-      "JavaScript",
-      "TypeScript",
-      "Python",
-      "C++",
       "C",
+      "C++",
       "Go",
-      "Rust",
+      "JavaScript",
       "Kotlin",
+      "Python",
       "Ruby",
+      "Rust",
+      "TypeScript",
       "Zig",
     ]);
     const go = langs.find((l) => l.name === "Go")!;
@@ -235,6 +234,12 @@ describe("tools store", () => {
     expect(filterLanguages(langs, "dlv", false).map((l) => l.name)).toEqual(["Go"]);
     expect(filterLanguages(langs, "codelldb", false).map((l) => l.name)).toEqual(["C++", "C", "Rust"]);
     expect(filterLanguages(langs, "", true).map((l) => l.name)).not.toContain("TypeScript");
+  });
+
+  it("sorts language labels using the supplied locale", () => {
+    const tools = [{ ...sampleTools()[0]!, languages: ["Ö Language", "Z Language"] }];
+    expect(groupByLanguage(tools, "en-US").map((language) => language.name)).toEqual(["Ö Language", "Z Language"]);
+    expect(groupByLanguage(tools, "sv-SE").map((language) => language.name)).toEqual(["Z Language", "Ö Language"]);
   });
 
   it("still reports a missing Python analyzer when Ruff and refactorings are installed", () => {
@@ -767,7 +772,7 @@ describe("LanguageServersPage", () => {
     renderPage();
     await open(user, "Go");
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByLabelText("Rust tools")).toBeInTheDocument();
+    expect(screen.getByLabelText("JavaScript tools")).toBeInTheDocument();
   });
 
   it("filters to languages missing tools and by tool name", async () => {

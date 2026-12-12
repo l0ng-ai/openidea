@@ -16,6 +16,7 @@
 
 use crate::Host;
 use crate::catalogue::TrustClass;
+use crate::clients::{ClientKind, Clients};
 use crate::ops::{self, Emit};
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_jsonrpc::{Handler, Peer, codes};
@@ -102,8 +103,8 @@ impl Drop for ChannelDropGuard {
     }
 }
 
-/// Holds the active client [`Peer`]: once for `--stdio` ([`OnceLock<Peer>`]) or
-/// rebound across client reconnects for a persistent daemon ([`PeerSlot`]).
+/// Holds the active client [`Peer`]: once for `--stdio` ([`OnceLock<Peer>`]), or the clients
+/// of a persistent daemon ([`crate::clients::Clients`]).
 pub trait PeerHandle: Send + Sync + 'static {
     fn current(&self) -> Option<Peer>;
     fn install(&self, peer: Peer) -> (u64, Option<Peer>);
@@ -122,42 +123,6 @@ impl PeerHandle for OnceLock<Peer> {
 
     fn clear(&self, _: u64) -> bool {
         true
-    }
-}
-
-/// Rebindable client connection slot for a persistent `openidea-server` daemon.
-#[derive(Default)]
-pub struct PeerSlot {
-    inner: parking_lot::RwLock<Option<(u64, Peer)>>,
-    seq: std::sync::atomic::AtomicU64,
-}
-
-impl PeerSlot {
-    #[cfg(unix)]
-    pub(crate) fn remove(&self) -> Option<Peer> {
-        self.inner.write().take().map(|(_, p)| p)
-    }
-}
-
-impl PeerHandle for PeerSlot {
-    fn current(&self) -> Option<Peer> {
-        self.inner.read().as_ref().map(|(_, p)| p.clone())
-    }
-
-    fn install(&self, peer: Peer) -> (u64, Option<Peer>) {
-        let id = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let previous = self.inner.write().replace((id, peer)).map(|(_, p)| p);
-        (id, previous)
-    }
-
-    fn clear(&self, generation: u64) -> bool {
-        let mut guard = self.inner.write();
-        if guard.as_ref().is_some_and(|(id, _)| *id == generation) {
-            *guard = None;
-            true
-        } else {
-            false
-        }
     }
 }
 
@@ -210,13 +175,16 @@ fn peer_channel_sink(peer: Arc<dyn PeerHandle>) -> ChannelSink {
     })
 }
 
-type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type HandlerFn = Arc<dyn Fn(Call) -> BoxFuture<IdeResult<Value>> + Send + Sync>;
+/// Answers a call itself instead of its command ([`Dispatcher::intercept`]), or returns `None`.
+pub type Interceptor = Arc<dyn Fn(&Call, &str) -> Option<BoxFuture<IdeResult<Value>>> + Send + Sync>;
 
 /// Commands the server answers, by name, each with the trust class it declares.
 #[derive(Default, Clone)]
 pub struct Dispatcher {
     handlers: HashMap<&'static str, (TrustClass, HandlerFn)>,
+    interceptor: Option<Interceptor>,
 }
 
 impl Dispatcher {
@@ -273,6 +241,14 @@ impl Dispatcher {
     {
         let handler = Self::wrap_handler(f);
         self.handlers.insert(name, (trust, handler));
+        self
+    }
+
+    /// Lets `interceptor` answer calls before their commands do: a client's window whose project
+    /// is elsewhere (a phone's window on a remote project the desktop is connected to) forwards
+    /// them there, and the place that runs them decides on trust.
+    pub fn intercept(&mut self, interceptor: Interceptor) -> &mut Self {
+        self.interceptor = Some(interceptor);
         self
     }
 
@@ -343,6 +319,7 @@ pub async fn serve_scoped<R, W, P>(
         peer: slot.clone(),
         daemon: None,
         scope: scope.clone(),
+        stop: Default::default(),
     });
     let p = Peer::connect(reader, writer, handler);
     let (generation, previous) = slot.install(p.clone());
@@ -360,35 +337,44 @@ pub async fn serve_scoped<R, W, P>(
     }
 }
 
-/// The daemon owns the peer and handles replacement and disconnect serially.
+/// One client of a persistent daemon. Returns its connection and its generation in `clients`;
+/// the daemon cleans up after it when the connection closes.
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn connect_persistent<R, W>(
     host: Arc<Host>,
     dispatcher: Dispatcher,
-    peer: Arc<PeerSlot>,
+    clients: Arc<Clients>,
     shutdown: ide_core::CancellationToken,
     idle_policy: RemoteIdlePolicy,
+    kind: ClientKind,
     reader: R,
     writer: W,
-) -> Peer
+) -> (Peer, u64)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     // Streaming ids belong to the calling connection, not the next window to attach.
     let connection = Arc::new(OnceLock::new());
+    let client = Arc::new(OnceLock::new());
+    let scope = match &kind {
+        ClientKind::Phone(scope) => Some(scope.clone()),
+        _ => None,
+    };
     let handler = Arc::new(ServerHandler {
         host,
         dispatcher,
         peer: connection.clone(),
-        daemon: Some((shutdown, idle_policy)),
-        scope: None,
+        daemon: Some(DaemonClient { shutdown, idle_policy, clients: clients.clone(), generation: client.clone() }),
+        scope,
+        stop: Default::default(),
     });
     let p = Peer::connect(reader, writer, handler);
     let _ = connection.set(p.clone());
-    let (_, previous) = peer.install(p.clone());
-    debug_assert!(previous.is_none());
-    p
+    let generation = clients.add(p.clone(), kind);
+    let _ = client.set(generation);
+    (p, generation)
 }
 
 /// Sends a window's events to the client as `event` notifications.
@@ -437,6 +423,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::LspMessageRequest { .. }
         | IdeEvent::LspMessageRequestDone { .. }
         | IdeEvent::LspShowDocument { .. }
+        | IdeEvent::TerminalOpened { .. }
         | IdeEvent::TerminalExited { .. }
         | IdeEvent::RunExited { .. }
         | IdeEvent::Debug { .. }
@@ -470,7 +457,68 @@ struct ServerHandler {
     /// The prefix of the windows this client may name (see [`serve_scoped`]).
     scope: Option<String>,
     peer: Arc<dyn PeerHandle>,
-    daemon: Option<(ide_core::CancellationToken, RemoteIdlePolicy)>,
+    daemon: Option<DaemonClient>,
+    /// A `shutdown` request stops the whole daemon once answered.
+    stop: std::sync::atomic::AtomicBool,
+}
+
+/// A client of a persistent daemon.
+struct DaemonClient {
+    shutdown: ide_core::CancellationToken,
+    idle_policy: RemoteIdlePolicy,
+    clients: Arc<Clients>,
+    generation: Arc<OnceLock<u64>>,
+}
+
+impl DaemonClient {
+    fn generation(&self) -> u64 {
+        self.generation.get().copied().unwrap_or_default()
+    }
+
+    fn kind(&self) -> ClientKind {
+        self.clients.kind(self.generation()).unwrap_or(ClientKind::Pending)
+    }
+
+    /// `initialize` from this connection: who it is, replacing that client's earlier connection.
+    fn initialize(&self, host: &Arc<Host>, params: &Value) -> IdeResult<()> {
+        if matches!(self.kind(), ClientKind::Phone(_)) {
+            return Ok(());
+        }
+        let name = params.get("client").and_then(Value::as_str).map(str::to_owned);
+        let _one = self.clients.transition();
+        for (kind, old) in self.clients.identify(self.generation(), name)? {
+            // Await an acknowledgement before tearing down the old transport.
+            let _ = host.runtime.block_on(tokio::time::timeout(
+                std::time::Duration::from_millis(750),
+                old.request::<_, ()>(SESSION_REPLACED, (), None),
+            ));
+            old.kill();
+            self.clients.left_during_transition(host, &kind);
+        }
+        Ok(())
+    }
+
+    /// `shutdown` from this connection: a desktop window that names itself stops its projects,
+    /// and the daemon stops when nothing else needs it. Gives whether the daemon stops.
+    fn shutdown(&self, host: &Arc<Host>) -> bool {
+        let kind = self.kind();
+        match &kind {
+            ClientKind::Desktop(Some(_)) => {}
+            ClientKind::Desktop(None) => return true,
+            ClientKind::Pending | ClientKind::Phone(_) => return false,
+        }
+        let mine = |w: &str| kind.server_window("").is_ok_and(|prefix| w.starts_with(&prefix));
+        let projects = crate::unique(host.projects.read().values().cloned());
+        for project in projects {
+            let windows = project.views.windows();
+            if windows.iter().any(|w| mine(w)) {
+                for window in windows {
+                    host.close_project_detached_with(&window, ide_agent::AgentShutdownReason::BackendStop);
+                }
+            }
+        }
+        !self.clients.others(self.generation()) && host.projects().is_empty() && !self.clients.keep_alive()
+    }
 }
 
 pub(crate) fn server_info(idle_policy: Option<RemoteIdlePolicy>) -> ServerInfo {
@@ -493,16 +541,24 @@ impl Handler for ServerHandler {
     fn on_notification(&self, _method: &str, _params: Value) {}
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
-        if self.daemon.as_ref().is_some_and(|(shutdown, _)| shutdown.is_cancelled()) {
+        if self.daemon.as_ref().is_some_and(|d| d.shutdown.is_cancelled()) {
             return Err((codes::INTERNAL_ERROR, "remote backend is stopping".into()));
         }
         let internal = |e: serde_json::Error| (codes::INTERNAL_ERROR, e.to_string());
         match method {
             "initialize" => {
-                serde_json::to_value(server_info(self.daemon.as_ref().map(|(_, policy)| *policy))).map_err(internal)
+                if let Some(daemon) = &self.daemon {
+                    daemon.initialize(&self.host, &params).map_err(error_reply)?;
+                }
+                serde_json::to_value(server_info(self.daemon.as_ref().map(|d| d.idle_policy))).map_err(internal)
             }
             "commands" => serde_json::to_value(self.dispatcher.commands()).map_err(internal),
-            "shutdown" => Ok(Value::Null),
+            "shutdown" => {
+                if let Some(daemon) = &self.daemon {
+                    self.stop.store(daemon.shutdown(&self.host), std::sync::atomic::Ordering::Release);
+                }
+                Ok(Value::Null)
+            }
             "invoke" => {
                 let call: Invoke =
                     serde_json::from_value(params).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
@@ -512,17 +568,30 @@ impl Handler for ServerHandler {
                         format!("window {} belongs to another client", call.window),
                     )));
                 }
-                let Some((trust, handler)) = self.dispatcher.handlers.get(call.cmd.as_str()).cloned() else {
-                    return Err((codes::METHOD_NOT_FOUND, format!("command {} is not available remotely", call.cmd)));
+                let window = match &self.daemon {
+                    Some(daemon) => {
+                        // A client that calls before `initialize` (an earlier version) gives no name.
+                        if daemon.kind() == ClientKind::Pending {
+                            daemon.initialize(&self.host, &Value::Null).map_err(error_reply)?;
+                        }
+                        daemon.kind().server_window(&call.window).map_err(error_reply)?
+                    }
+                    None => call.window,
                 };
-                self.host.authorize(&call.window, trust).map_err(error_reply)?;
                 let c = Call {
                     host: self.host.clone(),
-                    window: call.window,
+                    window,
                     args: call.args,
                     channel_sink: peer_channel_sink(self.peer.clone()),
                 };
                 // Requests run on blocking-capable threads: wait for the command here.
+                if let Some(answer) = self.dispatcher.interceptor.as_ref().and_then(|i| i(&c, &call.cmd)) {
+                    return self.host.runtime.block_on(answer).map_err(error_reply);
+                }
+                let Some((trust, handler)) = self.dispatcher.handlers.get(call.cmd.as_str()).cloned() else {
+                    return Err((codes::METHOD_NOT_FOUND, format!("command {} is not available remotely", call.cmd)));
+                };
+                self.host.authorize(&c.window, trust).map_err(error_reply)?;
                 self.host.runtime.block_on(handler(c)).map_err(error_reply)
             }
             _ => Err((codes::METHOD_NOT_FOUND, format!("unknown method {method}"))),
@@ -531,9 +600,10 @@ impl Handler for ServerHandler {
 
     fn after_response(&self, method: &str) {
         if method == "shutdown"
-            && let Some((shutdown, _)) = &self.daemon
+            && let Some(daemon) = &self.daemon
+            && self.stop.load(std::sync::atomic::Ordering::Acquire)
         {
-            shutdown.cancel();
+            daemon.shutdown.cancel();
         }
     }
 }

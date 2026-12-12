@@ -173,6 +173,12 @@ test("manages multi-level skills in Settings and per-session overrides via Compo
     async ({ claudeProvider, sampleTask, initialSkills }) => {
       const storeModule = "/src/features/agents/store.ts";
       const store = await import(/* @vite-ignore */ storeModule);
+      const backendModule = "/src/editor/core/backend.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backendModule);
+      (docBackend() as { files: Map<string, string> }).files.set(
+        "/dev/openidea/.agents/skills/verify/SKILL.md",
+        "---\nname: verify\ndescription: Build, launch and drive OpenIDEA through the Tauri MCP bridge\n---\n\n# verify\n",
+      );
 
       let skills = structuredClone(initialSkills);
       let currentTask = structuredClone(sampleTask);
@@ -349,6 +355,24 @@ test("manages multi-level skills in Settings and per-session overrides via Compo
 
   await sessionPopup.getByRole("button", { name: "Reset" }).click();
   await expect(sessionPopup.getByRole("button", { name: "Reset" })).toHaveCount(0);
+
+  // Clicking Open on a skill opens its SKILL.md directly in the editor and closes Session Skills.
+  await expect(sessionPopup.getByRole("button", { name: "Open repo-untrusted SKILL.md" })).toHaveCount(0);
+  await sessionPopup.getByRole("button", { name: "Open verify SKILL.md" }).click();
+  await expect(sessionPopup).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "SKILL.md" })).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Editor for /dev/openidea/.agents/skills/verify/SKILL.md" }),
+  ).toContainText("name: verify");
+
+  // Reopen Session Skills from the composer, then jump from `Skills…` gear icon to Settings › Agents › Skills.
+  await page.getByRole("tab", { name: sampleTask.title }).click();
+  await expect(composerBox).toBeVisible();
+  await composerBox.click();
+  await page.keyboard.type("/sk");
+  await expect(page.getByRole("listbox", { name: "Commands" })).toContainText("/skills");
+  await page.keyboard.press("Enter");
+  await expect(sessionPopup).toBeVisible();
 
   // Jump from `Skills…` gear icon to Settings › Agents › Skills.
   await sessionPopup.getByRole("button", { name: "Skills…" }).click();

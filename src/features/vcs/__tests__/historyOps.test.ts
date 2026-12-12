@@ -68,6 +68,7 @@ describe("Git Log commit actions", () => {
     expect(menuOrder(items)).toEqual([
       "vcs.log.copyRevision",
       "vcs.log.maximizeCommitMessage",
+      "vcs.log.copyCommitMessage",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "-",
@@ -117,6 +118,7 @@ describe("Git Log commit actions", () => {
     expect(menuOrder(commitMenu(c, [c], "/repo/file.ts"))).toEqual([
       "vcs.log.copyRevision",
       "vcs.log.maximizeCommitMessage",
+      "vcs.log.copyCommitMessage",
       "-",
       "Show Repository at Revision",
       "vcs.log.showFileAtRevision",
@@ -196,6 +198,7 @@ describe("Git Log commit actions", () => {
     const multi = (compare: string[]) => [
       "vcs.log.copyRevision",
       "vcs.log.maximizeCommitMessage",
+      "vcs.log.copyCommitMessage",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "-",
@@ -226,6 +229,7 @@ describe("Git Log commit actions", () => {
     expect(enabled).toEqual([
       "vcs.log.copyRevision",
       "vcs.log.maximizeCommitMessage",
+      "vcs.log.copyCommitMessage",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "vcs.log.compareVersions",

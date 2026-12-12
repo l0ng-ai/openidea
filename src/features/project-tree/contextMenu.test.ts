@@ -387,8 +387,10 @@ describe("project view context menu", () => {
       "-",
       "Compare With…",
       "-",
+      "Mark File as",
       "File Color",
     ]);
+    expect(sub(items, "Mark File as")).toEqual(["Excluded"]);
     expect(sub(items, "Refactor")).toEqual(["Rename…", "Move File…", "Copy File…", "-", "Safe Delete…"]);
     expect(sub(items, "File Color")).toEqual([
       "Blue",
@@ -518,6 +520,17 @@ describe("project view context menu", () => {
       "Unmark as Sources Root",
     ]);
     expect(marks("src", "build", "assets")).toEqual(["Test Sources Root", "Resources Root", "Test Resources Root"]);
+  });
+
+  it("marks files as excluded, cancels it, and offers nothing inside an excluded folder", () => {
+    useProject.setState({ settings: { projectStructure: { excluded: ["build", "package-lock.json"] } } as never });
+    const marks = (...names: string[]) =>
+      sub(contextMenuItems(names.map((name) => node(`${ROOT}/${name}`))), "Mark File as");
+    expect(marks("package.json")).toEqual(["Excluded"]);
+    expect(marks("package-lock.json")).toEqual(["Cancel Exclusion"]);
+    // A mixed selection gets Excluded, which keeps the excluded one excluded.
+    expect(marks("package.json", "package-lock.json")).toEqual(["Excluded"]);
+    expect(labels(contextMenuItems([node(`${ROOT}/build/out.js`)]))).not.toContain("Mark File as");
   });
 
   it("does not mark a subset when the selection contains a protected or non-directory row", () => {

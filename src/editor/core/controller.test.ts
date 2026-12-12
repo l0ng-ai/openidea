@@ -1301,9 +1301,55 @@ describe("editor action when clauses", () => {
   ])("%s leaves keys to a tool window's speed search, e.g. ⌘⌫ to Delete Line", (_, when) => {
     expect(evaluateWhen(when, { ...editorBehind, toolWindowFocus: true })).toBe(false);
   });
+
+  it.each([
+    ["TEXT_WHEN", TEXT_WHEN],
+    ["EDITOR_WHEN", EDITOR_WHEN],
+  ])("%s leaves keys to a focused preview, e.g. ⌥⌘L in Find in Files", (_, when) => {
+    expect(evaluateWhen(when, { ...editorBehind, toolWindowFocus: false, embeddedEditorFocus: true })).toBe(false);
+  });
 });
 
 describe("non-file tabs and split panes in Back / Forward", () => {
+  it("keeps the restored caret when a Vim editor regains focus", async () => {
+    const from = "/p/caller.ts";
+    const to = "/p/callee.ts";
+    const source = "import { callee } from './callee';\n\n    callee(123);\n    callee(456);\n";
+    const controller = (ctrl = new EditorController(
+      createMemoryBackend({ [from]: source, [to]: "export function callee(arg: number) {}" }),
+    ));
+    controller.start();
+    onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+    const mount = () => {
+      const slot = controller.activeSlot!;
+      const view = slot.mount(host);
+      controller.onMounted(slot);
+      view.focus();
+      return { slot, view };
+    };
+    const nextFrame = () => new Promise(requestAnimationFrame);
+
+    await controller.openFile(from);
+    const { slot: caller, view } = mount();
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).from + 7 }, userEvent: "select.pointer" });
+    view.dispatch({ selection: { anchor: view.state.doc.line(4).from + 8 }, userEvent: "select.pointer" });
+    await controller.openFile(to, { selection: { line: 0, col: 16 } });
+    caller.unmount();
+    const { slot: callee } = mount();
+    await nextFrame();
+
+    await controller.back();
+    callee.unmount();
+    mount();
+    await nextFrame();
+    await nextFrame();
+    expect(controller.activePath()).toBe(from);
+    expect(caller.caret()).toMatchObject({ line: 3, col: 8 });
+  });
+
   it("skips Vim-only motion when walking IDE Back and Forward", async () => {
     const text = Array.from({ length: 8 }, (_, index) => `line ${index}`).join("\n");
     const controller = (ctrl = new EditorController(createMemoryBackend({ "/p/a.txt": text, "/p/b.txt": text })));

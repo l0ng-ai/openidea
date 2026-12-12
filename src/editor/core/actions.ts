@@ -24,8 +24,8 @@ import {
 } from "@codemirror/commands";
 import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
-import { executeAction, registerActions, type Action } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { executeAction, registerActions, type Action, type ActionContext } from "@/platform/actions";
+import { getContext, type ContextKeys } from "@/platform/context";
 import { focusedCellEditor, focusedDiffPane } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
 import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
@@ -143,7 +143,13 @@ import {
 } from "./cm/verticalMotion";
 import { pasteAsPlainText, pasteFromHistory, unwrapAtCaret } from "./extras";
 import { cyclicExpandWord } from "./wordCompletion";
-import { copyReferenceToClipboard, declaredName, qualifiedReference, referenceOffset } from "./copyReference";
+import {
+  copyReferenceToClipboard,
+  declaredName,
+  propertiesKey,
+  qualifiedReference,
+  referenceOffset,
+} from "./copyReference";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { declarationChain } from "./view/outline";
 import { recordClipboard } from "./clipboardHistory";
@@ -196,7 +202,7 @@ import { shortcutLabel } from "@/platform/keymap";
  */
 export const TEXT_WHEN =
   "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
-const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 const SOURCE_SEARCH_WHEN = `${EDITOR_WHEN} && !markdownPreviewOnly`;
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
 /** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
@@ -231,6 +237,18 @@ function withTextView(run: (view: EditorView) => unknown, editable: boolean) {
     const view = focusedDiffPane(editable);
     if (view) run(view);
   };
+}
+
+/**
+ * Another CodeMirror field (the agent composer) has focus, not the editor an edit would change. A
+ * disabled action leaves the key to that field. Plain inputs, in a popup or not (Find, Rename,
+ * Search Everywhere), need no check: the dispatcher already keeps editor keys out of them.
+ */
+function otherEditorFocused(ctx: ContextKeys): boolean {
+  if (ctx.diffEditorFocus || ctx.embeddedEditorFocus || focusedCellEditor()) return false;
+  const el = typeof document !== "undefined" ? document.activeElement : null;
+  const field = el?.closest(".cm-editor");
+  return !!field && field !== activeSlot()?.view?.dom;
 }
 
 function withView(run: (view: EditorView, slot: EditorSlot | null) => unknown) {
@@ -683,6 +701,9 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
   const selection = state.selection.main;
   const line = state.doc.lineAt(selection.from);
   const meta = slot.model.getMeta();
+  // A `.properties` entry: its key, wherever on the line the caret is (IDEA's Properties plugin).
+  const key = meta.language === "properties" ? propertiesKey(line.text) : null;
+  if (key) return key;
   const root = useProject.getState().project?.root ?? null;
   const fallback = qualifiedReference({
     language: meta.language,
@@ -713,7 +734,7 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
     } else {
       try {
         const targets = await lspRequest(() =>
-          commands.lspGoto(meta.doc, { line: position.number - 1, col: offset - position.from }, "definition"),
+          commands.lspGoto(meta.doc, { line: position.number - 1, col: offset - position.from }, "definition", true),
         );
         if (targets.length === 1) {
           const target = targets[0]!;
@@ -991,6 +1012,9 @@ export function registerEditorActions(): () => void {
       ...text(id, title, run, extra),
       when: `${TEXT_WHEN} || diffEditorFocus || embeddedEditorFocus`,
       run: withTextView(run, editable),
+      ...(editable && {
+        enabled: (c: ActionContext) => !otherEditorFocused(c.ctx) && (extra.enabled?.(c) ?? true),
+      }),
     });
   const edit = diffText(true);
   const caret = diffText(false);
@@ -1812,6 +1836,7 @@ export function registerEditorActions(): () => void {
       category: "Find",
       icon: "replace",
       when: SOURCE_SEARCH_WHEN,
+      keyWhen: "!markdownPreviewShortcutFocus",
       run: () => openFindBar(useTabs.getState().activePane, true),
     },
     {
@@ -2290,7 +2315,7 @@ export function registerEditorActions(): () => void {
       icon: "copy",
       when: "textEditorActive",
       // ⇧⌘C / Ctrl+Shift+C stays with the terminal (copy) and other tool windows.
-      keyWhen: "editorFocus || !toolWindowFocus",
+      keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
       run: () => {
         const p = ctrl.activePath();
         if (p) copyEditorPath(pathToCopy("absolute", p) ?? p);
@@ -2302,7 +2327,7 @@ export function registerEditorActions(): () => void {
       category: "Edit",
       icon: "copy",
       when: "textEditorActive",
-      keyWhen: "editorFocus || !toolWindowFocus",
+      keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
       run: withView(copyPathReferencePopup),
     },
     {

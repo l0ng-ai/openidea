@@ -2,6 +2,7 @@
 export {
   activeSession,
   adoptTab,
+  adoptTerminal,
   applySettingsToAll,
   applyThemeToAll,
   closeAll,

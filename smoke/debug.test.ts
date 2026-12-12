@@ -82,6 +82,8 @@ interface Case {
   filledValue?: RegExp;
   /** An expression evaluated there (Evaluate Expression), and its value. */
   evaluate: [string, RegExp];
+  /** A statement executed there, followed by an expression that observes its side effect. */
+  statements?: { execute: string; observe: [string, RegExp] }[];
   /** A server: the breakpoint is in this request's handler, and the session is stopped at the end. */
   request?: string;
   /** JVM languages: the live instances of a class the paused program holds (Memory tab). */
@@ -154,6 +156,7 @@ const CASES: Record<string, Case> = {
     file: "src/main/java/com/example/orders/App.java",
     variable: "book",
     evaluate: ["book.size()", /^3$/],
+    statements: [{ execute: "unused = 7;", observe: ["unused", /^7$/] }],
     memory: { className: "com.example.orders.OrderBook", instances: 1 },
     heap: { className: "com.example.orders.OrderBook", instances: 1 },
     instances: { className: "com.example.orders.OrderBook", count: 1, field: "orders" },
@@ -162,6 +165,34 @@ const CASES: Record<string, Case> = {
       at: "return orders.stream().filter(",
       next: 'System.out.println("alice placed',
     },
+  },
+  "java-analyzer": {
+    fixture: "java-app",
+    setup: (root) => {
+      const file = join(root, "src/main/java/com/example/orders/App.java");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8").replace(
+          "int unused = 42;",
+          'int unused = 42;\n        args = new String[]{"before", "before"};',
+        ),
+      );
+    },
+    tools: ["java-analyzer"],
+    settings: { "languageServers.jdtls.enabled": false },
+    adapter: "java-analyzer",
+    file: "src/main/java/com/example/orders/App.java",
+    variable: "book",
+    evaluate: ["book.size()", /^3$/],
+    statements: [
+      { execute: 'args[1] = "sadas"', observe: ["args[1]", /^"sadas"$/] },
+      { execute: "unused = unused + 1;", observe: ["unused", /^43$/] },
+      {
+        execute: '{ unused = 1; unused = unused + 2; args[unused - 2] = "after"; }',
+        observe: ["args[1]", /^"after"$/],
+      },
+      { execute: "args[0] = args[1]; book.size();", observe: ["args[0]", /^"after"$/] },
+    ],
   },
   kotlin: {
     ...kotlin,
@@ -437,6 +468,13 @@ async function smoke(language: string) {
   // The value, not kotlin-lsp's "Collecting data…" placeholder.
   const value = await evaluate(c.evaluate[0], "repl", s);
   expect(value.value, c.evaluate[0]).toMatch(c.evaluate[1]);
+  for (const statement of c.statements ?? []) {
+    // oxlint-disable-next-line no-await-in-loop -- execute a statement before observing its side effect.
+    await evaluate(statement.execute, "repl", s);
+    // oxlint-disable-next-line no-await-in-loop -- each observation belongs to the preceding statement.
+    const observed = await evaluate(statement.observe[0], "repl", s);
+    expect(observed.value, statement.execute).toMatch(statement.observe[1]);
+  }
   if (c.adapter === "gdb") {
     const expression = await evaluate(c.variable, "watch", s);
     expect(expression.value).toBeTruthy();

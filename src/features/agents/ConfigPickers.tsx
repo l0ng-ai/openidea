@@ -10,15 +10,13 @@ import { useTx } from "@/platform/i18n";
 import { Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
-import { useAgentSettings } from "@/platform/agentSettings";
 import {
   isContextOption,
   isUncategorizedBooleanOption,
-  limitParts,
   mainOptions,
-  meterTone,
   modelConfigOptions,
   modeIcon,
+  TASK_ONLY_APPROVAL,
 } from "./composerModel";
 import { togglePinnedModel, useAgents } from "./store";
 import styles from "./Composer.module.css";
@@ -37,7 +35,7 @@ export function configPickerOptions(
   descriptions = true,
 ): SelectOption[] {
   if (option.category !== "model") {
-    return option.values.map((v) => agentValueOption(v));
+    return option.values.map((v) => pickerValueOption(option, v));
   }
   const pinnedSet = new Set(pinned);
   const seenValues = new Set<string>();
@@ -119,9 +117,14 @@ export function configPickerOptions(
   ];
 }
 
-/** An agent-reported value: its name and description show as the agent wrote them in every UI language. */
-function agentValueOption(v: AgentConfigOption["values"][number]): SelectOption {
-  return { value: v.value, label: v.name, verbatim: true, detail: v.description ?? undefined, verbatimDetail: true };
+function isClientApproval(option: AgentConfigOption): boolean {
+  return option.id === TASK_ONLY_APPROVAL || option.id === "openidea.cursor.approval";
+}
+
+/** Agent text is shown verbatim. Approval text supplied by OpenIDEA uses the catalog. */
+function pickerValueOption(option: AgentConfigOption, v: AgentConfigOption["values"][number]): SelectOption {
+  const verbatim = !isClientApproval(option);
+  return { value: v.value, label: v.name, verbatim, detail: v.description ?? undefined, verbatimDetail: verbatim };
 }
 
 /** The on and off values for options presented as switches. */
@@ -158,7 +161,7 @@ function modeApprovalSwitch(option: AgentConfigOption): ModeApprovalSwitch | nul
         on: on.value,
         off: off.value,
         label: on.name || option.name,
-        verbatimLabel: !!on.name,
+        verbatimLabel: !!on.name && !isClientApproval(option),
         chipLabel: "Bypass",
       };
     }
@@ -257,8 +260,6 @@ interface ConfigPickerProps {
   config: readonly AgentConfigOption[];
   /** Chosen values that override `current`, by option id. */
   values?: Record<string, string>;
-  /** Provider id, used to surface its subscription usage limits inside the model popup. */
-  provider?: string;
   onChange: ChangeOption;
   modelRefresh?: ModelRefresh;
 }
@@ -280,11 +281,13 @@ function composerOptions(config: readonly AgentConfigOption[], draft = false) {
 
 /** On phones the composer presents its provider and settings together. */
 export function ComposerConfigPickers({
+  provider,
   agentName,
   agentPicker,
   extraControls,
   ...props
 }: ConfigPickerProps & {
+  provider?: string;
   agentName: string;
   agentPicker: (phone: boolean) => ReactNode;
   extraControls?: (phone: boolean) => ReactNode;
@@ -295,12 +298,13 @@ export function ComposerConfigPickers({
       <>
         {agentPicker(false)}
         {extraControls?.(false)}
-        <ConfigPickers key={props.provider} {...props} />
+        <ConfigPickers key={provider} {...props} />
       </>
     );
   return (
     <PhoneConfigPickers
       {...props}
+      provider={provider}
       agentName={agentName}
       agentPicker={agentPicker(true)}
       extraControls={extraControls?.(true)}
@@ -317,7 +321,7 @@ function PhoneConfigPickers({
   agentName,
   agentPicker,
   extraControls,
-}: ConfigPickerProps & { agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
+}: ConfigPickerProps & { provider?: string; agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
   const tx = useTx();
   const [page, setPage] = useState<"settings" | "access" | null>(null);
   const options = composerOptions(config, modelRefresh?.draft).map((o) => ({
@@ -391,7 +395,6 @@ function PhoneConfigPickers({
                   <ModelPicker
                     model={o}
                     modelValue={o.current}
-                    provider={provider}
                     settings={[]}
                     onChange={onChange}
                     modelRefresh={modelRefresh}
@@ -417,7 +420,7 @@ function PhoneConfigPickers({
   );
 }
 
-export function ConfigPickers({ config, values, provider, onChange, modelRefresh }: ConfigPickerProps) {
+export function ConfigPickers({ config, values, onChange, modelRefresh }: ConfigPickerProps) {
   const tx = useTx();
   const [open, setOpen] = useState(false);
   const [overflow, setOverflow] = useState<OverflowLayout>({ compactDetail: false, collapsedCount: 0 });
@@ -523,7 +526,12 @@ export function ConfigPickers({ config, values, provider, onChange, modelRefresh
   const modeIndex = mode ? collapsible.indexOf(mode) : -1;
   const modeVisible = modeIndex >= 0 && modeIndex < collapsible.length - collapsedCount;
   const approval = secondary.find((o) => o.category === "approval" || o.category === "mode");
-  const summary = secondary.map((o) => `${tx(o.name)}: ${selected(o, valueOf(o))?.name ?? tx("Default")}`).join(" · ");
+  const summary = secondary
+    .map((o) => {
+      const label = selected(o, valueOf(o))?.name;
+      return `${tx(o.name)}: ${(isClientApproval(o) ? tx(label) : label) ?? tx("Default")}`;
+    })
+    .join(" · ");
   return (
     <>
       {inline.map((o) => {
@@ -540,7 +548,6 @@ export function ConfigPickers({ config, values, provider, onChange, modelRefresh
               <ModelPicker
                 model={o}
                 modelValue={valueOf(o)}
-                provider={provider}
                 settings={(tuckedEffort ? [tuckedEffort, ...modelConfigs] : modelConfigs)
                   .filter((opt) => opt.values.length > 0)
                   .map((opt) => ({ ...opt, current: valueOf(opt) }))}
@@ -634,7 +641,8 @@ function ConfigPicker({
     <Select
       variant={framed ? "framed" : "ghost"}
       className={clsx(planActive && styles.chipActive)}
-      aria-label={option.name}
+      aria-label={isClientApproval(option) ? tx(option.name) : option.name}
+      title={isClientApproval(option) ? tx(option.description ?? undefined) : undefined}
       value={value}
       placeholder={tx(option.name)}
       options={configPickerOptions(option).map((opt) => ({
@@ -679,7 +687,7 @@ function settingValue(option: AgentConfigOption) {
 function settingsSummary(options: AgentConfigOption[], tx: ReturnType<typeof useTx>, includeInactiveSwitches = false) {
   const format = (o: AgentConfigOption) => {
     const current = settingValue(o);
-    const label = current?.name ?? tx("Default");
+    const label = (isClientApproval(o) ? tx(current?.name) : current?.name) ?? tx("Default");
     const sw = switchValues(o);
     if (sw) {
       const isOn = current?.value === sw.on;
@@ -698,14 +706,12 @@ function settingsSummary(options: AgentConfigOption[], tx: ReturnType<typeof use
 function ModelPicker({
   model,
   modelValue,
-  provider,
   settings,
   onChange,
   modelRefresh,
 }: {
   model: AgentConfigOption;
   modelValue: string | null;
-  provider?: string;
   settings: AgentConfigOption[];
   onChange: ChangeOption;
   modelRefresh?: ModelRefresh;
@@ -831,7 +837,6 @@ function ModelPicker({
                 {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
               </p>
             )}
-            {provider && <ModelLimitsFooter provider={provider} />}
             {modelRefresh && <ModelRefreshFooter key={modelRefresh.retryAtMs} {...modelRefresh} />}
           </>
         )}
@@ -864,7 +869,10 @@ function ModelSettings({
         if (switchValues(o)) {
           return (
             <div key={o.id} className={clsx(styles.quickRow, styles.quickToggleRow)}>
-              <span className={styles.quickLabel} title={o.description ?? undefined}>
+              <span
+                className={styles.quickLabel}
+                title={isClientApproval(o) ? tx(o.description ?? undefined) : (o.description ?? undefined)}
+              >
                 {label}
               </span>
               <ConfigPicker option={o} value={o.current} onChange={onChange} framed />
@@ -874,14 +882,17 @@ function ModelSettings({
         const currentValue = settingValue(o)?.value ?? null;
         return (
           <div key={o.id} className={styles.quickRow}>
-            <span className={styles.quickLabel} title={o.description ?? undefined}>
+            <span
+              className={styles.quickLabel}
+              title={isClientApproval(o) ? tx(o.description ?? undefined) : (o.description ?? undefined)}
+            >
               {label}
             </span>
             <SelectListbox
               aria-label={label}
               alignDetails
               value={currentValue}
-              options={o.values.map((v) => agentValueOption(v))}
+              options={o.values.map((v) => pickerValueOption(o, v))}
               onChoose={(v) => {
                 if (v !== currentValue) onChange(o.id, v);
                 if (only) onDone();
@@ -901,43 +912,6 @@ function LoadingSettingsChip() {
     <span className={clsx(styles.chip, styles.chipLoading)} title={tx("Loading model settings…")}>
       <Spinner size={12} label={tx("Loading model settings…")} />
     </span>
-  );
-}
-
-function ModelLimitsFooter({ provider }: { provider: string }) {
-  const tx = useTx();
-  const { showUsageLimits } = useAgentSettings();
-  const limits = useAgents((s) => s.limits.get(provider));
-  const [now] = useState(Date.now);
-  if (!showUsageLimits || !limits?.length) return null;
-  const items = limits.map((limit) => ({ window: limit.window, ...limitParts(limit, now) }));
-  return (
-    <div className={styles.modelLimitsFooter} role="group" aria-label={tx("Usage limits")}>
-      {items.map((item) => {
-        const tone = meterTone(item.percent);
-        return (
-          <div key={item.window} className={styles.modelLimitRow} data-tone={tone}>
-            <div className={styles.modelLimitMeta}>
-              <span className={styles.modelLimitName}>{item.name}</span>
-              <span className={styles.modelLimitRight}>
-                {item.resetIn && <span className={styles.modelLimitReset}>{item.resetIn}</span>}
-                <span className={styles.modelLimitPercent}>{item.percent}%</span>
-              </span>
-            </div>
-            <div className={styles.modelLimitTrack} aria-hidden="true">
-              <span
-                className={clsx(
-                  styles.modelLimitFill,
-                  tone === "danger" && styles.modelLimitDanger,
-                  tone === "warning" && styles.modelLimitWarning,
-                )}
-                style={{ width: `${Math.min(100, Math.max(0, item.percent))}%` }}
-              />
-            </div>
-          </div>
-        );
-      })}
-    </div>
   );
 }
 
@@ -1011,12 +985,10 @@ function ModePicker({
   const current = selected(mode, modeValue);
   const on = allowAllValue === toggle.on;
   const isPlan = !on && !!current?.value && modeIcon(current.value) === "todo";
-  const approvalText =
-    allowAll.category === "approval"
-      ? (selected(allowAll, allowAllValue)?.name ?? (on ? tx("On") : tx("Off")))
-      : on
-        ? tx("On")
-        : tx("Off");
+  const approvalName = allowAll.category === "approval" ? selected(allowAll, allowAllValue)?.name : undefined;
+  const localApproval = isClientApproval(allowAll);
+  const approvalText = (localApproval ? tx(approvalName) : approvalName) ?? (on ? tx("On") : tx("Off"));
+  const approvalHelp = allowAll.description ?? undefined;
   const summary = `${tx(mode.name)}: ${current?.name ?? tx("Default")} · ${tx(allowAll.name)}: ${approvalText}`;
   return (
     <>
@@ -1067,7 +1039,7 @@ function ModePicker({
           ))}
         </div>
         <div className={styles.modeFooter}>
-          <span title={allowAll.description ?? undefined}>{switchLabel}</span>
+          <span title={localApproval ? tx(approvalHelp) : approvalHelp}>{switchLabel}</span>
           <Toggle
             checked={on}
             aria-label={switchLabel}

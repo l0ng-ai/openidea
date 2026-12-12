@@ -1585,6 +1585,20 @@ fn pom_name_ok(path: &str) -> bool {
     if cfg!(windows) { name.eq_ignore_ascii_case("pom.xml") } else { name == "pom.xml" }
 }
 
+/// Directories of linked `pom.xml` files inside `root` (canonical), each Maven project the
+/// user linked in the opened folder.
+pub fn internal_pom_dirs(root: &Path, linked: &[String]) -> Vec<PathBuf> {
+    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut out = Vec::new();
+    for pom in linked_poms(root, linked) {
+        let Some(dir) = pom.parent() else { continue };
+        if dir.starts_with(&base) && !out.iter().any(|have| have == dir) {
+            out.push(dir.to_path_buf());
+        }
+    }
+    out
+}
+
 /// Directories of linked `pom.xml` files that sit outside `root` (the opened project
 /// stays the root). Callers keep the outermost directory only. Modules a POM declares
 /// outside its own directory are not included: a linked file cannot widen the indexed

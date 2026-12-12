@@ -18,7 +18,11 @@ test.describe("compacted folders", () => {
   });
 
   async function folderMenu(page: Page, name: string) {
-    await page.getByRole("treeitem", { name, exact: true }).click({ button: "right" });
+    const row = page.getByRole("treeitem", { name, exact: true });
+    await expect(row).toBeVisible();
+    const bounds = (await row.boundingBox())!;
+    // Hit the row beyond its label so no compacted segment is selected.
+    await row.click({ button: "right", position: { x: bounds.width - 12, y: bounds.height / 2 } });
   }
 
   async function revealFolders(page: Page) {
@@ -87,6 +91,28 @@ test.describe("compacted folders", () => {
   test("creates a folder in the deepest folder of a compacted row", async ({ workbench: page }) => {
     await createItem(page, "TEST/123/456", "Directory", "new-dir");
     await expect.poll(() => namesIn(page, "/TEST/123/456")).toContain("new-dir");
+  });
+
+  test("creates a folder under the clicked segment of a compacted row", async ({ workbench: page }) => {
+    const label = page.getByText("TEST/123/456", { exact: true });
+    await label.click({ button: "right", position: { x: 8, y: 7 } });
+    await page.getByRole("menuitem", { name: "New", exact: true }).hover();
+    await page.getByRole("menuitem", { name: "Directory", exact: true }).click();
+    const input = page.getByRole("textbox", { name: "New folder name" });
+    await input.fill("new-dir");
+    await input.press("Enter");
+    await expect.poll(() => namesIn(page, "/TEST")).toContain("new-dir");
+  });
+
+  test("keyboard New uses the directory selected within a compacted row", async ({ workbench: page }) => {
+    await page.getByText("TEST/123/456", { exact: true }).click({ position: { x: 8, y: 7 } });
+    await page.keyboard.press("Meta+n");
+    const popup = page.getByRole("dialog", { name: "New", exact: true });
+    await popup.getByText("Directory", { exact: true }).click();
+    const input = page.getByRole("textbox", { name: "New folder name" });
+    await input.fill("keyboard-dir");
+    await input.press("Enter");
+    await expect.poll(() => namesIn(page, "/TEST")).toContain("keyboard-dir");
   });
 
   test("pastes a file into the deepest folder of a compacted row", async ({ workbench: page }) => {
@@ -313,6 +339,47 @@ test("a real mouse drag still shows the drag label until release", async ({ work
   await expect(dragLabel).toHaveCount(0);
 });
 
+test("a file drag highlights the hovered row and keeps the arrow cursor", async ({ workbench: page }) => {
+  const rows = page.getByRole("tree", { name: "Project" });
+  for (const name of ["src", "main", "resources"]) {
+    await rows.getByRole("treeitem", { name, exact: true }).click();
+    await page.keyboard.press("ArrowRight");
+  }
+  const folder = rows.getByRole("treeitem", { name: "resources", exact: true });
+  const target = rows.getByRole("treeitem", { name: "application.yml", exact: true }).locator("[data-project-path]");
+  const folderContent = folder.locator("[data-project-path]");
+  const destination = (await folderContent.getAttribute("data-project-path"))!;
+  const source = rows.getByRole("treeitem", { name: "README.md", exact: true }).locator("[data-project-path]");
+  const point = async (item: typeof target) => {
+    const box = (await item.boundingBox())!;
+    return { x: box.x + 18, y: box.y + box.height / 2 };
+  };
+  await expect(target).toBeVisible();
+  await source.scrollIntoViewIfNeeded();
+  const from = await point(source);
+  const to = await point(target);
+  const directory = await point(folderContent);
+
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 8, from.y);
+  await expect(source).toHaveCSS("box-shadow", "none");
+  await page.mouse.move(directory.x, directory.y, { steps: 4 });
+  await expect(folderContent).toHaveCSS("box-shadow", /inset/);
+  await page.mouse.move(to.x, to.y);
+  await expect(target).toHaveCSS("cursor", "default");
+  await expect(target).toHaveCSS("box-shadow", /inset/);
+  await expect(folderContent).toHaveCSS("box-shadow", "none");
+  await page.mouse.up();
+
+  const move = page.getByRole("dialog", { name: "Move", exact: true });
+  await expect(move.getByRole("textbox", { name: "Target directory" })).toHaveValue(destination);
+  await expect(target).toHaveCSS("box-shadow", "none");
+  await move.getByRole("button", { name: "Refactor" }).click();
+  await expect(folder).toHaveAttribute("aria-expanded", "true");
+  await expect(source).toHaveAttribute("data-project-path", destination + "/README.md");
+});
+
 test("Copy aligns the file fields and keeps the open-in-editor option in the footer", async ({ workbench: page }) => {
   await page.getByRole("treeitem", { name: "README.md", exact: true }).click();
   await page.keyboard.press("F5");
@@ -337,4 +404,28 @@ test("Copy aligns the file fields and keeps the open-in-editor option in the foo
   await dialog.getByRole("button", { name: "OK", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("tab", { name: "release-notes.md" })).toBeVisible();
+});
+
+test("tinted rows don't widen the tree past its vertical scrollbar", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1100, height: 360 });
+  await page.evaluate(async () => {
+    const fsModule = "/src/features/project-tree/fs.ts";
+    const storeModule = "/src/features/project-tree/store.ts";
+    const { projectFs } = await import(/* @vite-ignore */ fsModule);
+    const { useProjectTree, loadDir } = await import(/* @vite-ignore */ storeModule);
+    const root = useProjectTree.getState().root;
+    for (let i = 0; i < 30; i++) await projectFs(root).createFile(`${root}/many/f${i}.txt`);
+    await loadDir(root, true);
+    await loadDir(root + "/many", true);
+  });
+  const tree = page.getByRole("tree", { name: "Project" });
+  await expect(tree).toHaveAttribute("data-scrollbar-shown", "");
+  const overflow = await tree.evaluate((el) => {
+    const tinted = [...el.querySelectorAll("[data-row]")].filter(
+      (row) => getComputedStyle(row, "::before").content !== "none",
+    );
+    return { tinted: tinted.length, overflow: el.scrollWidth - el.clientWidth };
+  });
+  expect(overflow.tinted).toBeGreaterThan(0);
+  expect(overflow.overflow).toBeLessThanOrEqual(0);
 });

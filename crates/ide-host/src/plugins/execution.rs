@@ -1506,7 +1506,7 @@ impl PluginHost {
                 Err(ide_plugin::Refusal::Denied(cap)) => {
                     return Err(IdeError::new(ide_core::error::ErrorKind::PermissionDenied, format!("denied {cap}")));
                 }
-                Err(ide_plugin::Refusal::Invalid(_)) => {
+                Err(ide_plugin::Refusal::Invalid(_) | ide_plugin::Refusal::NotFound(_)) => {
                     let write_caps: Vec<_> = read_caps
                         .iter()
                         .filter_map(|c| match c {
