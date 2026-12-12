@@ -786,11 +786,14 @@ export async function syncTool(
           )
         : [buildDir];
     let next = model;
-    for (const member of roots) {
-      // An attached primary has a null owner for profile lookup. Passing
-      // null to buildSync would instead reload every workspace member.
-      const dir = staleRoots ? (member ?? root) : member;
-      if (staleRoots && !staleRoots.includes(member ?? root)) continue;
+    // A scoped reload sends only its stale members; an attached primary (null owner) then
+    // sends its folder, since null would reload every workspace member.
+    const requests = roots
+      .filter((member) => !staleRoots || staleRoots.includes(member ?? root))
+      .map((member) => ({ member, dir: staleRoots ? (member ?? root) : member }));
+    // With an attached primary every reply is kept, as before.
+    const replies = roots.includes(null) ? -1 : requests.length - 1;
+    for (const [i, { member, dir }] of requests.entries()) {
       if (useBuild.getState().root !== root || useBuild.getState().syncing[tool]?.request !== request) return;
       const profiles =
         tool === "maven" && model?.maven
@@ -799,8 +802,11 @@ export async function syncTool(
               settings.maven.profiles,
             )
           : [];
+      // Only the last model is kept: the members before it skip building theirs.
+      const skipModel = replies >= 0 && i < replies;
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
-      next = await call(commands.buildSync(tool, request, offline, profiles, dir, channel));
+      const reply = await call(commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel));
+      if (!skipModel) next = reply;
     }
     if (!next) return;
     if (useBuild.getState().root !== root || gen !== generation) return;
