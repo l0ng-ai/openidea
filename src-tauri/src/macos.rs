@@ -291,9 +291,6 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
                         crate::titlebar::fullscreen_transitioning,
                     )
                 }) {
-                    for window in members {
-                        crate::titlebar::check_failed_entry(window);
-                    }
                     tracing::debug!(
                         anchor = anchor.label(),
                         member = member.label(),

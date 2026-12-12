@@ -90,16 +90,10 @@ impl Fullscreen {
         self.0.set(Phase::Desktop);
     }
 
+    // A cancelled entry can already report is_fullscreen() == false while AppKit still
+    // rejects moving tabs. Only a completion notification makes the move safe.
     fn transitioning(&self) -> bool {
         matches!(self.0.get(), Phase::Entering | Phase::Leaving)
-    }
-
-    fn recover_failed_entry(&self, fullscreen: bool) -> bool {
-        if self.0.get() != Phase::Entering || fullscreen {
-            return false;
-        }
-        self.did_exit();
-        true
     }
 
     fn toolbar_visible(&self) -> bool {
@@ -518,29 +512,6 @@ pub fn fullscreen_transitioning(label: &str) -> bool {
     WINDOWS.with_borrow(|tracked| tracked.get(label).is_some_and(|window| window.state.transitioning()))
 }
 
-/// AppKit can fail entry without a didEnter or didExit notification (e.g. a locked screen).
-/// Tao sets fullscreen at willEnter and resets it in windowDidFailToEnterFullScreen.
-pub fn check_failed_entry(window: &tauri::WebviewWindow) {
-    if !WINDOWS.with_borrow(|windows| windows.get(window.label()).is_some_and(|t| t.state.0.get() == Phase::Entering)) {
-        return;
-    }
-    let window = window.clone();
-    tauri::async_runtime::spawn(async move {
-        // Recheck after the delegate has run. Time alone never makes a tab move safe.
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let target = window.clone();
-        let _ = window.run_on_main_thread(move || {
-            let Ok(fullscreen) = target.is_fullscreen() else { return };
-            let recovered = WINDOWS.with_borrow(|windows| {
-                windows.get(target.label()).is_some_and(|t| t.state.recover_failed_entry(fullscreen))
-            });
-            if recovered {
-                crate::macos::flush_deferred_joins(target.app_handle());
-            }
-        });
-    });
-}
-
 /// For each of `windows`: whether it is in native full screen or on its way in or out, and whether
 /// it is leaving (from `willExit` to `didExit`).
 pub fn fullscreen_states(windows: &[tauri::WebviewWindow]) -> tauri::Result<Vec<(bool, bool)>> {
@@ -655,20 +626,6 @@ mod tests {
         assert!(state.transitioning());
         state.did_exit();
         assert!(!state.transitioning());
-    }
-
-    #[test]
-    fn failed_entry_can_unblock_a_join_but_exit_always_waits_for_did_exit() {
-        let state = Fullscreen::default();
-        state.will_enter();
-        assert!(!state.recover_failed_entry(true));
-        assert!(state.transitioning());
-        assert!(state.recover_failed_entry(false));
-        assert!(!state.transitioning());
-        state.did_enter();
-        state.will_exit();
-        assert!(!state.recover_failed_entry(false));
-        assert!(state.transitioning());
     }
 
     #[test]
