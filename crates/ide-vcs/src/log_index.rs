@@ -8,7 +8,7 @@ use gix::bstr::ByteSlice;
 use ide_core::IdeResult;
 use redb::{Database, ReadOnlyTable, ReadableDatabase, TableDefinition};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::SystemTime;
 
@@ -70,9 +70,9 @@ pub(crate) struct LogIndex {
     /// `.mailmap` as of `mailmap_stamp`: kept out of the caches, so an edit shows on the next
     /// Log refresh without a restart.
     mailmap: gix::mailmap::Snapshot,
-    mailmap_stamp: Option<(SystemTime, u64)>,
+    mailmap_stamp: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
     mailmap_loaded: bool,
-    /// Bumped when `.mailmap` is reloaded: views filtered by author belong to one mapping.
+    /// Bumped when the mailmap is reloaded: views filtered by author belong to one mapping.
     pub mailmap_generation: u64,
 }
 
@@ -305,13 +305,11 @@ impl LogIndex {
         self.get_with_table(repo, id, None)
     }
 
-    /// Reloads `.mailmap` when the file changed since the last read, so a Log refresh applies an
-    /// edit with no restart. Called once per top-level operation, not per commit.
-    pub(crate) fn mailmap(&mut self, repo: &gix::Repository) -> &gix::mailmap::Snapshot {
-        let stamp = repo
-            .workdir()
-            .and_then(|root| std::fs::metadata(root.join(".mailmap")).ok())
-            .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+    /// Reloads the mailmap when one of `files` (see [`crate::write::mailmap_files`]) changed since
+    /// the last read, so a Log refresh applies an edit with no restart. Called once per top-level
+    /// operation, not per commit.
+    pub(crate) fn mailmap(&mut self, repo: &gix::Repository, files: &[PathBuf]) -> &gix::mailmap::Snapshot {
+        let stamp: Vec<_> = files.iter().cloned().zip(crate::repo::stamp(files)).collect();
         if !self.mailmap_loaded || stamp != self.mailmap_stamp {
             self.mailmap = repo.open_mailmap();
             self.mailmap_stamp = stamp;
@@ -654,6 +652,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(repo.log(&canonical).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn user_filter_follows_an_edit_of_the_file_mailmap_file_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.as_path();
+        git(dir, &["init", "-q"]);
+        git_as(dir, "Canonical Name", "canonical@example.com", &["commit", "--allow-empty", "-qm", "canonical"]);
+        git_as(dir, "Variant Name", "variant@example.com", &["commit", "--allow-empty", "-qm", "variant"]);
+        let mailmap = tmp.path().join("authors.map");
+        std::fs::write(&mailmap, "# none yet\n").unwrap();
+        git(dir, &["config", "mailmap.file", mailmap.to_str().unwrap()]);
+        let repo = crate::Repo::discover(dir).unwrap().unwrap();
+        // Restricted Mode reads no repository config, `mailmap.file` included.
+        repo.set_execution_allowed(true);
+        let canonical = crate::LogQuery {
+            authors: vec!["Canonical Name <canonical@example.com>".into()],
+            authors_exact: true,
+            summary_only: true,
+            ..Default::default()
+        };
+        assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+        std::fs::write(&mailmap, "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n")
+            .unwrap();
+        let commits = repo.log(&canonical).unwrap();
+        assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Canonical Name", "Canonical Name"]);
     }
 
     #[test]

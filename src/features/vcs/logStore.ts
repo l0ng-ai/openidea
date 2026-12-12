@@ -7,7 +7,7 @@ import { setContext } from "@/platform/context";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import type { Branch, BranchInfo, Commit, LogQuery } from "@/bindings";
-import { call, commands, nextRequestId, type RequestId } from "@/platform/ipc";
+import { call, commands, nextRequestId, onIdeEvent, type RequestId } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   logOptions,
@@ -26,6 +26,7 @@ import { toggleBookmark, updateBookmarks, useBookmarks } from "@/features/search
 import { commitBookmarkPath, parseCommitBookmark } from "./logBookmarks";
 import { stripSlash } from "./model";
 import { chooseRepositoryRevision } from "./RevisionChooser";
+import { forgetLogUsers } from "./log/logUsers";
 
 /** Date filter: commits made (committer time) after / before the given times (epoch ms). */
 export interface LogDateFilter {
@@ -678,6 +679,13 @@ export function installGitLog(): () => void {
       if (commits.length || loading || done || error !== null) void reloadLog({ preserve: comparisons.has(shownLog) });
     }
   });
+  // Loaded rows show the authors of the old mapping, and the User filter matched by it.
+  const offMailmap = onIdeEvent("mailmapChanged", (e) => {
+    forgetLogUsers(e.root);
+    for (const [id, view] of parked) parked.set(id, { ...freshView(view.filters), options: view.options });
+    const { commits, loading, done, error } = useGitLog.getState();
+    if (commits.length || loading || done || error !== null) void reloadLog({ preserve: true, join: false });
+  });
   return () => {
     saveLogSession(useVcs.getState().root);
     cancelLogRequests();
@@ -685,6 +693,7 @@ export function installGitLog(): () => void {
     unsubscribeOptions();
     unsubscribeBookmarks();
     unsubscribeVcs();
+    offMailmap();
     document.removeEventListener("focusin", trackFocus);
     setContext("vcsLogFocus", false);
   };
@@ -1061,9 +1070,12 @@ export async function toggleCherryHighlight() {
   await refreshCherryHighlight(id);
 }
 
-/** Reloads history, optionally keeping the current view until its replacement arrives. */
+/**
+ * Reloads history, optionally keeping the current view until its replacement arrives. Without
+ * `join`, rows already loaded are fetched again rather than reused below the new ones.
+ */
 export function reloadLog(
-  { preserve = false }: { preserve?: boolean } = {},
+  { preserve = false, join = true }: { preserve?: boolean; join?: boolean } = {},
   id = useGitLog.getState().shownLog,
 ): Promise<void> {
   cancelLogRequests(id);
@@ -1080,7 +1092,7 @@ export function reloadLog(
   void currentUser().then((user) => {
     if (logState(id).generation === generation) setViewState(id, { user });
   });
-  return loadPage(true, id);
+  return loadPage(true, id, false, join);
 }
 
 export function loadMore(id = useGitLog.getState().shownLog): Promise<void> {
@@ -1091,7 +1103,7 @@ export function loadNewer(id = useGitLog.getState().shownLog): Promise<void> {
   return loadPage(false, id, true);
 }
 
-function loadPage(replace: boolean, id: string, before = false): Promise<void> {
+function loadPage(replace: boolean, id: string, before = false, join = true): Promise<void> {
   const s = logState(id);
   if (!replace && !before && s.done) return Promise.resolve();
   const existing = loadPromises.get(id);
@@ -1148,6 +1160,7 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
           if (logState(id).generation !== gen) return [];
           const previous = s.commits.filter((c) => commitRepo(c) === repo);
           const boundary =
+            join &&
             replace &&
             roots.length === 1 &&
             previous.length &&

@@ -1441,6 +1441,22 @@ impl Repo {
             self.blames.forget();
         }
     }
+    /// The mailmaps Git reads for this worktree (`.mailmap` at its root, the file `mailmap.file`
+    /// names), with their folders resolved as watchers report paths. Either may not exist.
+    pub fn mailmap_files(&self) -> Vec<PathBuf> {
+        let Ok(repo) = self.gix() else { return Vec::new() };
+        let canonical =
+            |file: PathBuf| match (file.parent().and_then(|dir| dunce::canonicalize(dir).ok()), file.file_name()) {
+                (Some(dir), Some(name)) => dir.join(name),
+                _ => file,
+            };
+        write::mailmap_files(self, &repo).into_iter().map(canonical).collect()
+    }
+    /// Whether `changed` touches a mailmap of [`Self::mailmap_files`]: commits already listed then
+    /// show other authors, and the User filter matches other commits.
+    pub fn mailmap_changed(&self, changed: &[PathBuf]) -> bool {
+        !changed.is_empty() && self.mailmap_files().iter().any(|file| changed.contains(file))
+    }
     /// Adds `commit` to the list `blame.ignoreRevsFile` names, so annotate skips it; with none
     /// configured, to `.git-blame-ignore-revs` at the worktree root, which the local config then names.
     pub fn ignore_blame_revision(&self, commit: &str) -> IdeResult<()> {

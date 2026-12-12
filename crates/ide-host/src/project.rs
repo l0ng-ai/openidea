@@ -891,7 +891,9 @@ impl Host {
                         );
                     }
                     let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
-                    forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &batch.ignored, &vcs].concat());
+                    let touched = [&changed[..], &batch.removed, &batch.ignored, &vcs].concat();
+                    forget_blames(repos.read().all(), &touched);
+                    emit_mailmap_changed(&sink, repos.read().all(), &touched);
                     if git_dirs {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
                     } else if !vcs.is_empty() {
@@ -3709,6 +3711,7 @@ fn git_metadata_watch(
         if let Some(repos) = repos.upgrade() {
             let guard = repos.read();
             forget_blames(guard.all(), &changed);
+            emit_mailmap_changed(&sink, guard.all(), &changed);
             emit_vcs_changed(&sink, &root, guard.all(), &changed);
         } else {
             sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
@@ -3831,6 +3834,13 @@ fn forget_blames(repos: &[Arc<Repo>], changed: &[PathBuf]) {
     }
     for repo in repos {
         repo.forget_blames_on_change(changed);
+    }
+}
+
+/// Tells the Log which repositories' commits show other authors now.
+fn emit_mailmap_changed(sink: &SharedSink, repos: &[Arc<Repo>], changed: &[PathBuf]) {
+    for repo in repos.iter().filter(|repo| repo.mailmap_changed(changed)) {
+        sink.emit(IdeEvent::MailmapChanged { root: repo.root().to_path_buf().into() });
     }
 }
 
