@@ -2912,6 +2912,10 @@ export const commands = {
 	 */
 	toolsUpdates: (request: RequestId) => typedError<ToolUpdate[], IdeError>(__TAURI_INVOKE("tools_updates", { request })),
 	undoWorkspaceEdit: (id: number) => typedError<null, IdeError>(__TAURI_INVOKE("undo_workspace_edit", { id })),
+	/**  Sends `command` once the Editor confirmed that it has this project open. */
+	unityEditorCommand: (command: UnityCommand) => typedError<null, IdeError>(__TAURI_INVOKE("unity_editor_command", { command })),
+	/**  Follows the Unity Editor while the project is open and trusted. Changes arrive as `IdeEvent::UnityEditor`. */
+	unityEditorState: () => typedError<UnityEditorState, IdeError>(__TAURI_INVOKE("unity_editor_state")),
 	vcsAcceptConflictSide: (paths: string[], side: ConflictSide) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_accept_conflict_side", { paths, side })),
 	vcsAddToIgnore: (paths: string[], destination: IgnoreDestination) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_add_to_ignore", { paths, destination })),
 	vcsAddWorktree: (repo: string | null, path: string, commitish: string, newBranch: string | null, copyConfig: boolean | null, setup: {
@@ -12043,6 +12047,8 @@ oomConfigPath?: string | null }) & { actions?: never; baseVersion?: never; body?
 ({ type: "direnv"; root: IpcPath; status: DirenvStatus }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  The project's `flutter daemon` changed state, or a device came or went. */
 ({ type: "flutterDevices"; list: FlutterDeviceList }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  The Unity Editor that has the project open started, stopped, or changed state. */
+({ type: "unityEditor"; state: UnityEditorState }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  Files or directories changed on disk (after debouncing, ignore rules applied). */
 ({ type: "fsChanged"; created: IpcPath[]; modified: IpcPath[]; removed: IpcPath[]; 
 /**  Subtrees whose ignore rules changed, after the matchers were rebuilt. */
@@ -12201,6 +12207,8 @@ oomConfigPath?: string | null }) & { actions?: never; baseVersion?: never; body?
 ({ type: "direnv"; root: IpcPath; status: DirenvStatus }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  The project's `flutter daemon` changed state, or a device came or went. */
 ({ type: "flutterDevices"; list: FlutterDeviceList }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  The Unity Editor that has the project open started, stopped, or changed state. */
+({ type: "unityEditor"; state: UnityEditorState }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  Files or directories changed on disk (after debouncing, ignore rules applied). */
 ({ type: "fsChanged"; created: IpcPath[]; modified: IpcPath[]; removed: IpcPath[]; 
 /**  Subtrees whose ignore rules changed, after the matchers were rebuilt. */
@@ -13509,6 +13517,7 @@ export type LanguagesSettings_Deserialize = {
 	zig?: ZigSettings,
 	flutter?: FlutterSettings,
 	swift?: SwiftSettings,
+	unity?: UnitySettings,
 };
 
 export type LanguagesSettings_Serialize = {
@@ -13534,6 +13543,7 @@ export type LanguagesSettings_Serialize = {
 	zig: ZigSettings,
 	flutter: FlutterSettings,
 	swift: SwiftSettings,
+	unity: UnitySettings,
 };
 
 export type LargeCommitFile = {
@@ -20294,11 +20304,34 @@ export type UnfetchedBranch = {
 	advertisedCommit: string,
 };
 
+export type UnityCommand = 
+/**  Imports changed files, whatever Unity's Auto Refresh preference says. */
+"refresh" | "play" | "stop" | "pause" | "unpause" | "step";
+
+/**  The connection to the Unity Editor that has the project open (its OpenIDEA package answers). */
+export type UnityEditorState = 
+/**  No Unity Editor has the project open. */
+{ kind: "notRunning" } | 
+/**  Unity runs without an answer: no package, an older one, or another script editor selected. */
+{ kind: "notConnected" } | 
+/**  Unity answered a moment ago: it reloads scripts, enters Play mode or is busy. */
+{ kind: "reconnecting" } | { kind: "connected"; playing: boolean; paused: boolean; compiling: boolean; 
+/**  The scripts don't compile, so Unity refuses to enter Play mode. */
+compileErrors: boolean };
+
 export type UnityProjectInfo = {
 	editorVersion: string | null,
 	/**  File names relative to the Unity root, in stable order. */
 	solutions: string[],
 	projects: string[],
+};
+
+export type UnitySettings = {
+	/**
+	 *  The running Unity Editor imports changes after a file of the project is saved, as its own
+	 *  Auto Refresh preference allows.
+	 */
+	refreshOnSave?: boolean,
 };
 
 /**  A located engine, shown so a project without run configurations says why. */

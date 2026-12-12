@@ -313,6 +313,7 @@ export class DocModel {
    * release must drop the local model and backend ref without autosave / keep-dirty.
    */
   handoffRelease = false;
+  private ownerGeneration = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private saving: Promise<void> = Promise.resolve();
   private backendDirty: DocDirtyEvent | null = null;
@@ -442,7 +443,19 @@ export class DocModel {
     return this.manager.settings()?.editor;
   }
 
+  private takeOwnership() {
+    this.ownerGeneration++;
+    this.handoffRelease = false;
+  }
+
+  /** A new view can open and close again while an earlier release waits for edits to sync. */
+  releaseGuard() {
+    const generation = this.ownerGeneration;
+    return () => generation === this.ownerGeneration && !this.closed && !this.inUse();
+  }
+
   addSlot(slot: EditorSlot) {
+    this.takeOwnership();
     this.slots.add(slot);
     // An attachment can load and refresh the document before its first editor opens.
     if (this.meta.language === "go" && this.slots.size === 1 && !this.initialFolds) this.scheduleRefresh(0);
@@ -456,9 +469,13 @@ export class DocModel {
     this.slots.delete(slot);
     if (this.lastFocused === slot) this.lastFocused = null;
     if (!this.inUse()) this.manager.release(this);
+    // The handoff covered only the tab that moved: while another tab or attached view still shows
+    // the document, its later release saves or keeps the changes as usual.
+    else this.handoffRelease = false;
   }
 
   attach(target: DocAttachmentTarget) {
+    this.takeOwnership();
     this.attachments.add(target);
   }
 
@@ -1095,9 +1112,10 @@ export class DocumentManager {
   /** Called when the last slot of a model goes away. */
   release(model: DocModel) {
     if (model.closed || model.inUse()) return;
+    const canRelease = model.releaseGuard();
     // Defer so that "close tab + reopen in split" in one tick keeps the model.
     queueMicrotask(async () => {
-      if (model.inUse() || model.closed) return;
+      if (!canRelease()) return;
       const handoff = model.handoffRelease;
       model.handoffRelease = false;
       const files = this.settings()?.files;
@@ -1113,9 +1131,9 @@ export class DocumentManager {
       // cover them. An untitled buffer was asked about when its tab closed.
       // Handoff to an aux editor: the sibling window already references the same document.
       if (!handoff && model.getMeta().dirty && !isUntitledUri(model.path)) return;
-      if (model.inUse()) return;
+      if (!canRelease()) return;
       await model.sync.whenIdle();
-      if (model.inUse() || model.closed) return;
+      if (!canRelease()) return;
       this.forget(model);
       try {
         await this.backend.close(model.doc);
