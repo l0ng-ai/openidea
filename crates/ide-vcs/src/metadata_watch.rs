@@ -115,23 +115,36 @@ impl MetadataWatch {
         }
         // Not held while notify (un)watches: on macOS that waits for the event thread, whose
         // callback locks `dirs`.
-        let dirs = self.dirs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // Published before the new watches start, so what they report at once counts.
+        let dirs = std::mem::replace(&mut *self.dirs.lock().unwrap_or_else(|e| e.into_inner()), wanted.clone());
         for dir in dirs.keys().filter(|d| !wanted.contains_key(*d)) {
             let _ = watcher.unwatch(dir);
         }
-        wanted.retain(|dir, scope| {
-            // A folder watched for a mailmap may since have become a repository's `refs`.
-            match dirs.get(dir) {
-                Some(old) if (*old == Scope::Refs) == (*scope == Scope::Refs) => return true,
-                Some(_) => {
-                    let _ = watcher.unwatch(dir);
+        let failed: Vec<_> = wanted
+            .iter()
+            .filter(|(dir, scope)| {
+                // A folder watched for a mailmap may since have become a repository's `refs`.
+                match dirs.get(*dir) {
+                    Some(old) if (*old == Scope::Refs) == (**scope == Scope::Refs) => return false,
+                    Some(_) => {
+                        let _ = watcher.unwatch(dir);
+                    }
+                    None => {}
                 }
-                None => {}
+                let mode = if **scope == Scope::Refs { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+                watcher
+                    .watch(dir, mode)
+                    .map_err(|e| tracing::debug!("Git metadata watcher {}: {e}", dir.display()))
+                    .is_err()
+            })
+            .map(|(dir, _)| dir.clone())
+            .collect();
+        if !failed.is_empty() {
+            let mut dirs = self.dirs.lock().unwrap_or_else(|e| e.into_inner());
+            for dir in &failed {
+                dirs.remove(dir);
             }
-            let mode = if *scope == Scope::Refs { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
-            watcher.watch(dir, mode).map_err(|e| tracing::debug!("Git metadata watcher {}: {e}", dir.display())).is_ok()
-        });
-        *self.dirs.lock().unwrap_or_else(|e| e.into_inner()) = wanted;
+        }
     }
 
     pub fn watched_dirs(&self) -> Vec<PathBuf> {

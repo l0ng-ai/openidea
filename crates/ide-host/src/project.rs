@@ -893,13 +893,9 @@ impl Host {
                     let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
                     let touched = [&changed[..], &batch.removed, &batch.ignored, &vcs].concat();
                     forget_blames(repos.read().all(), &touched);
-                    emit_mailmap_changed(&sink, repos.read().all(), &touched);
-                    // `mailmap.file` may now name a file outside the project.
-                    if let Some(watch) = git_metadata.as_deref()
-                        && vcs.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree"))
-                    {
-                        watch.set_repos(repos.read().all(), &root);
-                    }
+                    let watch =
+                        git_metadata.as_deref().filter(|_| names_config(&vcs)).map(|watch| (watch, root.as_path()));
+                    emit_mailmap_changed(&sink, repos.read().all(), &touched, watch);
                     if git_dirs {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
                     } else if !vcs.is_empty() {
@@ -3724,13 +3720,13 @@ fn git_metadata_watch(
             if let Some(repos) = repos.upgrade() {
                 let guard = repos.read();
                 forget_blames(guard.all(), &changed);
-                emit_mailmap_changed(&sink, guard.all(), &changed);
-                // `mailmap.file` may now name another file.
-                if let Some(watch) = this.get().and_then(std::sync::Weak::upgrade)
-                    && changed.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree"))
-                {
-                    watch.set_repos(guard.all(), &root);
-                }
+                let watch = this.get().and_then(std::sync::Weak::upgrade).filter(|_| names_config(&changed));
+                emit_mailmap_changed(
+                    &sink,
+                    guard.all(),
+                    &changed,
+                    watch.as_deref().map(|watch| (watch, root.as_path())),
+                );
                 emit_vcs_changed(&sink, &root, guard.all(), &changed);
             } else {
                 sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
@@ -3859,10 +3855,26 @@ fn forget_blames(repos: &[Arc<Repo>], changed: &[PathBuf]) {
     }
 }
 
+/// A Git config among `paths`, which may name another `mailmap.file`.
+fn names_config(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree"))
+}
+
 /// Tells the Log which repositories' commits show other authors now.
-fn emit_mailmap_changed(sink: &SharedSink, repos: &[Arc<Repo>], changed: &[PathBuf]) {
-    for repo in repos.iter().filter(|repo| repo.mailmap_changed(changed)) {
-        sink.emit(IdeEvent::MailmapChanged { root: repo.root().to_path_buf().into() });
+fn emit_mailmap_changed(
+    sink: &SharedSink,
+    repos: &[Arc<Repo>],
+    changed: &[PathBuf],
+    watch: Option<(&ide_vcs::MetadataWatch, &Path)>,
+) {
+    let roots: Vec<_> = repos.iter().filter(|repo| repo.mailmap_changed(changed)).map(|repo| repo.root()).collect();
+    // `mailmap.file` may now name another file: watched before the Log rereads it, so an edit
+    // made meanwhile is reported.
+    if let Some((watch, covered)) = watch {
+        watch.set_repos(repos, covered);
+    }
+    for root in roots {
+        sink.emit(IdeEvent::MailmapChanged { root: root.to_path_buf().into() });
     }
 }
 
