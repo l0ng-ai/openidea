@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="OpenIDEA">
+  <defs>
+    <linearGradient id="oi-a" gradientUnits="userSpaceOnUse" x1="256" y1="256" x2="256" y2="30">
+      <stop offset="0" stop-color="#6B4DFF"/><stop offset="1" stop-color="#21D0FF"/>
+    </linearGradient>
+    <linearGradient id="oi-b" gradientUnits="userSpaceOnUse" x1="256" y1="256" x2="256" y2="30">
+      <stop offset="0" stop-color="#FF2E7E"/><stop offset="1" stop-color="#FF9A3C"/>
+    </linearGradient>
+    <linearGradient id="oi-c" gradientUnits="userSpaceOnUse" x1="256" y1="256" x2="256" y2="30">
+      <stop offset="0" stop-color="#1C7CFF"/><stop offset="1" stop-color="#1FE3A0"/>
+    </linearGradient>
+    <radialGradient id="oi-core" cx="0.32" cy="0.28" r="0.95">
+      <stop offset="0" stop-color="#2D2A45"/><stop offset="1" stop-color="#0D0C15"/>
+    </radialGradient>
+    <filter id="oi-shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="4" stdDeviation="7" flood-color="#0B0A1A" flood-opacity="0.35"/>
+    </filter>
+    <path id="oi-blade" d="M256 256 L150 92 L372 30 L466 236 Z"/>
+  </defs>
+  <g transform="translate(256 256) scale(0.94) translate(-247 -265)">
+    <g filter="url(#oi-shadow)">
+      <use href="#oi-blade" fill="url(#oi-a)" opacity="0.93"/>
+      <use href="#oi-blade" fill="url(#oi-b)" opacity="0.93" transform="rotate(120 256 256)"/>
+      <use href="#oi-blade" fill="url(#oi-c)" opacity="0.93" transform="rotate(240 256 256)"/>
+    </g>
+    <circle cx="256" cy="256" r="112" fill="url(#oi-core)" filter="url(#oi-shadow)"/>
+    <circle cx="227" cy="256" r="45" fill="none" stroke="#FFFFFF" stroke-width="24"/>
+    <rect x="297" y="200" width="24" height="112" rx="4" fill="#FFFFFF"/>
+  </g>
+</svg>
