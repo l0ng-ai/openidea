@@ -874,11 +874,7 @@ impl Documents {
                     match (saved.file, untouched || replaced || last) {
                         // The opened file holds part of this restore's write, and its bytes are in
                         // the copy: the rollback after it may write it in place again.
-                        (Some(file), false) => {
-                            if let Ok(bytes) = fs::read(&saved.path) {
-                                written.insert(file, blake3::hash(&bytes));
-                            }
-                        }
+                        (Some(file), false) if written.contains_key(&file) => {}
                         // A file found at the path is never replaced, and one the rollback could not
                         // put back keeps the copy, which recover keeps and names.
                         _ => left.push(Left { path: saved.path.clone(), replaced, damaged: !untouched }),
@@ -1298,6 +1294,13 @@ fn restore_in_place(
         // When putting the bytes back fails too, the copy stays; a failed rollback keeps the
         // folder and names it.
         if put(&now).is_err() {
+            // The rollback may write it in place again only while it holds nothing but part of
+            // what was written here: a write through another link since is left to recover.
+            let mut held = Vec::new();
+            let read = handle.seek(std::io::SeekFrom::Start(0)).and_then(|_| handle.read_to_end(&mut held));
+            if read.is_ok() && (before.starts_with(&held) || now.starts_with(&held)) {
+                written.insert(file, blake3::hash(&held));
+            }
             return Err(InPlaceError { untouched: false, ..error });
         }
         let _ = fs::remove_file(&copy);
@@ -1740,9 +1743,7 @@ mod tests {
         }
     }
 
-    /// A hard-linked file that can't be opened or written is reported, not replaced, which would cut
-    /// it off from its other links. The bytes it held are on disk, in a folder a crash leaves
-    /// alone, before the truncate; a write that fails puts them back.
+    /// A hard-linked file whose write fails is reported and put back.
     #[cfg(unix)]
     #[test]
     fn a_failed_in_place_undo_puts_the_file_back() {
@@ -1855,6 +1856,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn replace_old(paths: &[&Path]) -> WorkspaceEdit {
         WorkspaceEdit {
             files: paths
@@ -1957,11 +1959,11 @@ mod tests {
 
     /// Undo whose write and put-back both fail leaves the file to the rollback, which writes the
     /// refactored bytes back in place so the other link is not left cut short. When that fails
-    /// too, the copy of those bytes is kept and named.
+    /// too, or another program wrote through the link meanwhile, the copy is kept and named.
     #[cfg(unix)]
     #[test]
     fn a_file_cut_short_by_undo_is_put_back_in_place_by_its_rollback() {
-        for failures in [2, usize::MAX] {
+        for (failures, external) in [(2, false), (usize::MAX, false), (2, true)] {
             let tmp = tempfile::tempdir().unwrap();
             let file = tmp.path().join("a.txt");
             let link = tmp.path().join("b.txt");
@@ -1970,29 +1972,36 @@ mod tests {
             let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
             docs.apply_workspace_edit(&replace_old(&[&file])).unwrap();
             let id = docs.workspace_edits.lock().next;
-            let count = std::cell::Cell::new(0);
+            let (count, other) = (std::cell::Cell::new(0), link.clone());
             set_in_place_hook(move |at, _| {
-                if at == "truncated" && count.replace(count.get() + 1) < failures {
-                    return Err(std::io::Error::other("injected write failure"));
+                if at != "truncated" {
+                    return Ok(());
                 }
-                Ok(())
+                let n = count.replace(count.get() + 1);
+                if external && n == 1 {
+                    fs::write(&other, "external\n")?;
+                }
+                if n < failures { Err(std::io::Error::other("injected write failure")) } else { Ok(()) }
             });
             let error = docs.undo_workspace_edit(id).unwrap_err();
             set_in_place_hook(|_, _| Ok(()));
             let recovery = error.message.split("Recovery files: ").nth(1);
-            if failures == 2 {
+            if failures == 2 && !external {
                 assert!(recovery.is_none(), "{}", error.message);
                 assert_eq!(fs::read_to_string(&file).unwrap(), "new\n");
                 assert_eq!(fs::read_to_string(&link).unwrap(), "new\n", "the link is whole again");
-            } else {
-                let recovery = recovery.expect("the copy is kept");
-                let kept = fs::read_dir(recovery)
-                    .unwrap()
-                    .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
-                    .any(|text| text == "new\n");
-                assert!(kept, "{}", error.message);
-                fs::remove_dir_all(recovery).unwrap();
+                continue;
             }
+            if external {
+                assert_eq!(fs::read_to_string(&link).unwrap(), "external\n", "the other program's write stays");
+            }
+            let recovery = recovery.expect("the copy is kept");
+            let kept = fs::read_dir(recovery)
+                .unwrap()
+                .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
+                .any(|text| text == "new\n");
+            assert!(kept, "{}", error.message);
+            fs::remove_dir_all(recovery).unwrap();
         }
     }
 
