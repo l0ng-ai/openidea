@@ -245,10 +245,13 @@ fn with_tray_sync(app: AppHandle, sink: SharedSink) -> SharedSink {
             if let (Some(state), Some(windows)) =
                 (app.try_state::<AppState>(), app.try_state::<crate::windows::WindowsState>())
             {
-                let keep = crate::windows::project_window_labels(&app).is_empty()
-                    && state.host.automations.keeps_local_host_alive(&state.host)
-                    && state.web_server.is_running();
-                // `close_without_welcome` needs no recompute: it cannot change here.
+                // Same combination as last-window-close in `lib.rs`: any reason keeps
+                // the host alive (windows, automations, the web server, or the
+                // `close_without_welcome` policy, which cannot change here but still holds).
+                let keep = !crate::windows::project_window_labels(&app).is_empty()
+                    || state.host.automations.keeps_local_host_alive(&state.host)
+                    || state.web_server.is_running()
+                    || state.host.global_settings.effective().general.close_without_welcome;
                 if !keep {
                     windows.keep_alive.store(false, std::sync::atomic::Ordering::SeqCst);
                 }
