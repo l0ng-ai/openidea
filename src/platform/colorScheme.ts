@@ -1063,7 +1063,9 @@ const italicFromCss = (value: string | undefined): boolean | undefined => {
  * An attribute's token, then the tokens it falls back to: its `inherit`, then that Language Defaults
  * attribute's own `inherit` (Java's Constant → Static field → Instance field).
  */
-export function inheritChain(attr: AttributeDef): string[] {
+export function inheritChain(attr: AttributeDef, suffix = ""): string[] {
+  // A doc comment has its own colours and effects but sits inside the block comment's font.
+  if (attr.token === "doc-comment" && (suffix === "-bold" || suffix === "-italic")) return ["doc-comment", "comment"];
   const chain = attr.token ? [attr.token] : [];
   for (let parent = attr.inherit; parent && !chain.includes(parent);) {
     chain.push(parent);
@@ -1090,7 +1092,12 @@ export function resolvedAttribute(
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
   // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
-  const vars = resolvedSchemeTokens(id, customs, redGreen, attr.language ? baseOverrides : undefined, themeTokens);
+  const inherited = attr.language
+    ? baseOverrides
+    : attr.id === "docComment" && baseOverrides?.lineComment
+      ? { lineComment: baseOverrides.lineComment }
+      : undefined;
+  const vars = resolvedSchemeTokens(id, customs, redGreen, inherited, themeTokens);
   if (attr.language) {
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
@@ -1106,9 +1113,10 @@ export function resolvedAttribute(
 
   const token = attr.token;
   // An inheriting token's own value, else its parent's, and so on up the chain.
-  const chain = inheritChain(attr);
   const syn = (suffix: string) =>
-    chain.map((t) => vars.get(`--syn-${t}${suffix}`)).find((value) => value !== undefined);
+    inheritChain(attr, suffix)
+      .map((t) => vars.get(`--syn-${t}${suffix}`))
+      .find((value) => value !== undefined);
   const foreground = attr.fg ? (attr.inherit ? syn("") : vars.get(attr.fg)) : undefined;
   const background = attr.bg ? vars.get(attr.bg) : token ? syn("-bg") : undefined;
   const stripe = attr.stripe ? vars.get(attr.stripe) : undefined;
