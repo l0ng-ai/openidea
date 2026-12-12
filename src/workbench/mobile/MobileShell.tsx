@@ -440,7 +440,7 @@ export function MobileShell() {
   }, []);
 
   return (
-    <div className={styles.shell} data-mobile-shell="">
+    <div className={clsx(styles.shell, nav && styles.detail)} data-mobile-shell="">
       {nav ? (
         // A tool window at a sub-page: the top bar is its navigation bar.
         <header className={clsx(styles.appBar, styles.navBar)}>
@@ -517,7 +517,7 @@ export function MobileShell() {
           <Balloons />
         </main>
       </ToolWindowAsPage.Provider>
-      <TabBar tabs={tabs} current={tabPage} editing={editing} />
+      {!nav && <TabBar tabs={tabs} current={tabPage} editing={editing} />}
     </div>
   );
 }

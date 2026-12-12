@@ -181,3 +181,75 @@ test("the edge swipe moves only the innermost Settings detail and restores the s
   await expect(row).toBeFocused();
   await expect(path).toHaveCount(0);
 });
+
+test("agent conversations and New Task hide the tab bar until returning to the list", async ({ page }) => {
+  await page.goto("/");
+  const tabs = page.getByRole("navigation", { name: "Tool Windows" });
+  await tabs.getByRole("button", { name: "Agents", exact: true }).tap();
+  await page.evaluate(async () => {
+    const path = "/src/features/agents/store.ts";
+    const { useAgents } = await import(path);
+    const task = {
+      id: "mobile-chat",
+      title: "Review mobile layout",
+      provider: "codex",
+      isolation: "local",
+      status: "ready",
+      cwd: "/dev/acme-api",
+      config: [],
+      commands: [],
+      queue: [],
+      createdMs: 0,
+      updatedMs: 0,
+    };
+    useAgents.setState({
+      loaded: true,
+      error: null,
+      tasks: new Map([[task.id, task]]),
+      entries: new Map([
+        [
+          task.id,
+          [
+            { type: "user", text: "Review this layout.", attachments: [] },
+            { type: "agent", text: "Review complete." },
+          ],
+        ],
+      ]),
+      docked: null,
+      homeOpen: false,
+    });
+  });
+  const task = page.getByRole("button", { name: /Review mobile layout/ });
+  await task.tap();
+  const detail = page.locator("[data-phone-detail]");
+  await expect(detail.getByText("Review complete.")).toBeInViewport();
+  await expect(tabs).toBeHidden();
+  const copy = detail.getByRole("button", { name: "Copy Markdown", exact: true });
+  await expect(copy).toBeVisible();
+  expect((await copy.boundingBox())!.width).toBeGreaterThanOrEqual(36);
+  await page.setViewportSize({ width: 320, height: 667 });
+  await expect(detail).toBeInViewport({ ratio: 0.99 });
+  expect(await detail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  await expect(back).toBeVisible();
+  const touch = await finger(page);
+  await touch.down(5);
+  await touch.move(168);
+  await expect.poll(async () => (await detail.boundingBox())!.x).toBeGreaterThan(140);
+  await touch.cancel();
+  await expect(detail).not.toHaveAttribute("data-swiping", "x");
+  await expect(tabs).toBeHidden();
+  await expect(detail).toBeInViewport({ ratio: 0.99 });
+  await touch.down(5);
+  await touch.move(240);
+  await expect.poll(async () => (await detail.boundingBox())!.x).toBeGreaterThan(210);
+  await touch.up();
+  await expect(tabs).toBeVisible();
+  await expect(task).toBeVisible();
+  await page.getByRole("button", { name: "New Task", exact: true }).first().tap();
+  await expect(back).toBeVisible();
+  await expect(tabs).toBeHidden();
+  await back.tap();
+  await expect(tabs).toBeVisible();
+  await expect(task).toBeVisible();
+});

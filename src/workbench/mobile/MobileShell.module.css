@@ -216,10 +216,20 @@
   display: none;
 }
 
+/* The tab bar normally supplies this inset. The keyboard already covers the home indicator. */
+:global(:root:not([data-keyboard])) .detail {
+  padding-bottom: max(var(--island-gap), env(safe-area-inset-bottom));
+}
+
 /* The top bar as a sub-page's navigation bar: back, centred title, actions. */
 .navBar {
+  --toolbar-icon-button-size: 44px;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) minmax(44px, auto);
+}
+.navBar > .iconButton {
+  width: 44px;
+  height: 44px;
 }
 .navTitle {
   min-width: 0;
@@ -228,6 +238,7 @@
   align-items: center;
 }
 .navTitleText {
+  font-size: var(--fs-input-large);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
