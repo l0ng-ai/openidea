@@ -123,3 +123,27 @@ test("a hardware keyboard types into an editor opened for reading", async ({ wor
   await expect(content).toHaveAttribute("inputmode", "none");
   expect(await text()).toBe("one\ntwo");
 });
+
+// A tablet without a keyboard: Edit, just before Split Right, turns editing on, and Done back off.
+test("a tablet turns editing on and off from the editor tab row", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicesPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    const { editorService } = await import(/* @vite-ignore */ servicesPath);
+    docBackend().files.set("/dev/acme-api/notes.txt", "one\ntwo");
+    await editorService().openFile("/dev/acme-api/notes.txt");
+  });
+  const content = page.locator(".cm-editor .cm-content").first();
+  await expect(content).toHaveAttribute("inputmode", "none");
+
+  const edit = page.getByRole("button", { name: "Edit", exact: true });
+  const split = page.getByRole("button", { name: "Split Right", exact: true });
+  await expect(split).toBeVisible();
+  expect((await edit.boundingBox())!.x).toBeLessThan((await split.boundingBox())!.x);
+
+  await edit.tap();
+  await expect(content).not.toHaveAttribute("inputmode", "none");
+  await page.getByRole("button", { name: "Done", exact: true }).tap();
+  await expect(content).toHaveAttribute("inputmode", "none");
+});
