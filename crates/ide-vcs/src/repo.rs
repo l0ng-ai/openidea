@@ -323,7 +323,8 @@ impl Repo {
         blob_at(&repo, &indexed, rev)
     }
 
-    /// Raw bytes of the selected commit or index entry, bounded before loading its blob.
+    /// Bytes of the selected commit or index entry, bounded before loading its blob. An LFS pointer
+    /// is resolved to the content it stands for.
     pub fn file_bytes_at_bounded(&self, path: &Path, rev: &str, max: usize) -> IdeResult<Option<Vec<u8>>> {
         let _scope = self.execution_scope();
         let repo = self.gix()?;
@@ -337,13 +338,22 @@ impl Repo {
             if header.size() > max as u64 {
                 return Err(IdeError::invalid(format!("{} is too large to preview", path.display())));
             }
-            return Ok(Some(repo.find_object(id).map_err(gx)?.detach().data));
+            let data = repo.find_object(id).map_err(gx)?.detach().data;
+            return self.resolve_lfs(data, &given, id, max).map(Some);
         }
         // A partial clone may only have the tree. Keep Git's on-demand fetch under
         // the repository's execution policy and cap the bytes captured from it.
         let args = ["cat-file", "blob", &id.to_string()];
         let out = crate::cli::run_bounded(self.root(), &args, &ide_core::CancellationToken::new(), max)?;
-        Ok(Some(out.stdout))
+        self.resolve_lfs(out.stdout, &given, id, max).map(Some)
+    }
+
+    /// `blob` itself, or the content it points to when it is an LFS pointer.
+    fn resolve_lfs(&self, blob: Vec<u8>, rel: &str, id: gix::ObjectId, max: usize) -> IdeResult<Vec<u8>> {
+        match crate::lfs::pointer_size(&blob) {
+            Some(size) => self.lfs_smudged(rel, &id.to_string(), size, max),
+            None => Ok(blob),
+        }
     }
 
     pub fn diff_entry_at(&self, path: &Path, rev: &str) -> IdeResult<Option<DiffEntry>> {

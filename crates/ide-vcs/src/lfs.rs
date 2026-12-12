@@ -48,6 +48,21 @@ impl Repo {
         Ok(LfsStatus { installed, pointers })
     }
 
+    /// The content of the LFS-tracked blob `id` (a pointer declaring `size` bytes) at `rel`, as the
+    /// smudge filter yields it. At most `max` bytes are read.
+    pub(crate) fn lfs_smudged(&self, rel: &str, id: &str, size: u64, max: usize) -> IdeResult<Vec<u8>> {
+        // Filters are programs named by the repository's config.
+        if !crate::execution_allowed() {
+            return Err(IdeError::unavailable("Git LFS requires a trusted project"));
+        }
+        if size > max as u64 {
+            return Err(IdeError::invalid(format!("{rel} is too large to preview")));
+        }
+        let path = format!("--path={rel}");
+        let args = ["cat-file", "--filters", &path, id];
+        Ok(cli::run_bounded(self.root(), &args, &CancellationToken::new(), max)?.stdout)
+    }
+
     /// Downloads the LFS objects of the checked-out commit and replaces the pointer files,
     /// first setting up the repository's LFS filters and hooks when no Git config has them.
     pub fn pull_lfs(&self, cancel: &CancellationToken, on_output: &dyn Fn(String)) -> IdeResult<()> {
@@ -74,10 +89,48 @@ impl Repo {
 
 /// The LFS pointer format: the version line, then `oid sha256:…` and `size …`.
 fn is_pointer(path: &Path) -> bool {
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_POINTER)
-        && std::fs::File::open(path).and_then(|mut file| file.read_to_string(&mut text)).is_ok()
-        && text.starts_with(POINTER)
-        && text.contains("\noid sha256:")
-        && text.contains("\nsize ")
+        && std::fs::File::open(path).and_then(|mut file| file.read_to_end(&mut bytes)).is_ok()
+        && pointer_size(&bytes).is_some()
+}
+
+/// The content size an LFS pointer declares, `None` when `bytes` is not a pointer.
+pub(crate) fn pointer_size(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() as u64 > MAX_POINTER {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let rest = text.strip_prefix(POINTER)?;
+    let mut lines = rest.split('\n');
+    lines.next()?.strip_prefix("oid sha256:")?;
+    lines.find_map(|line| line.strip_prefix("size ")?.parse().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OID: &str = "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
+
+    fn pointer(body: &str) -> Vec<u8> {
+        format!("{POINTER}{body}").into_bytes()
+    }
+
+    #[test]
+    fn reads_the_declared_size() {
+        assert_eq!(pointer_size(&pointer(&format!("{OID}\nsize 12345\n"))), Some(12345));
+    }
+
+    #[test]
+    fn rejects_what_is_not_a_pointer() {
+        assert_eq!(pointer_size(&pointer("size 12\n")), None, "no oid");
+        assert_eq!(pointer_size(&pointer(&format!("{OID}\n"))), None, "no size");
+        assert_eq!(pointer_size(&pointer(&format!("{OID}\nsize abc\n"))), None, "size not numeric");
+        assert_eq!(pointer_size(&pointer(&format!("{OID}\nsize -1\n"))), None, "size negative");
+        assert_eq!(pointer_size(format!("version https://example.com/v1\n{OID}\nsize 1\n").as_bytes()), None);
+        assert_eq!(pointer_size(&[0xff, 0xfe, 0x00]), None);
+        let padded = pointer(&format!("{OID}\nsize 1\n{}", "x".repeat(MAX_POINTER as usize)));
+        assert_eq!(pointer_size(&padded), None, "oversized");
+    }
 }
