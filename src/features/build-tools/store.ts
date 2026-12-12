@@ -209,7 +209,12 @@ let generation = 0;
 /** External build-file changes seen, and how many a finished model load has acted on. */
 let externalChanges = 0;
 let handledChanges = 0;
+/** A load found Maven stale after an external change while this sync ran: recheck once it drains. */
 let pendingMavenCheck = false;
+/** The Maven sync the user stopped: no load still in flight may defer to it. */
+let stoppedMaven: RequestId | null = null;
+/** Generation of the recheck load a drained sync started (0: none); a newer load takes it over. */
+let recheckGen = 0;
 
 /**
  * A build file changed outside the editor (VCS update, another tool): the next model load
@@ -273,15 +278,21 @@ export async function loadModel(): Promise<void> {
     useBuild.setState({ model, configs, loading: false, error: null });
     const external = seen > handledChanges;
     handledChanges = seen;
-    if (external || pendingMavenCheck) {
+    const recheck = recheckGen !== 0 && gen >= recheckGen;
+    if (recheck) recheckGen = 0;
+    if (external || recheck) {
       const maven = model.maven;
-      const stale = maven?.stale && maven.syncedAt !== null;
-      pendingMavenCheck = !!stale && !!useBuild.getState().syncing.maven;
-      if (stale && !pendingMavenCheck) void syncTool("maven");
+      const stale = !!maven?.stale && maven.syncedAt !== null;
+      const busy = useBuild.getState().syncing.maven;
+      pendingMavenCheck = stale && !!busy && busy.request !== stoppedMaven;
+      if (stale && !busy) void syncTool("maven");
     }
     if (external && model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
   } catch (e) {
-    if (gen === generation) useBuild.setState({ loading: false, error: e instanceof Error ? e.message : String(e) });
+    if (gen === generation) {
+      recheckGen = 0;
+      useBuild.setState({ loading: false, error: e instanceof Error ? e.message : String(e) });
+    }
   }
 }
 
@@ -736,7 +747,13 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
   if (!root || useProject.getState().project?.trusted === false || !isTauri() || state.syncing[tool]) return;
   const request = nextRequestId();
   const taskId = `build-sync:${tool}`;
-  const cancel = () => void commands.cancelRequest(request);
+  const cancel = () => {
+    if (tool === "maven") {
+      stoppedMaven = request;
+      pendingMavenCheck = false;
+    }
+    void commands.cancelRequest(request);
+  };
   const setSync = (s: SyncState | undefined) => useBuild.setState((st) => ({ syncing: { ...st.syncing, [tool]: s } }));
   setSync({ request, message: TITLES[tool], fraction: null });
   upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: null, done: false, cancel });
@@ -819,16 +836,21 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
       } else if (tool === "maven" && pendingMavenCheck && useBuild.getState().root === root) {
         // A queued sync may already have covered the edit. Check the fresh model
         // after the queue drains, before starting another Maven process.
+        pendingMavenCheck = false;
         void loadModel();
+        recheckGen = generation;
       }
     }
   }
 }
 
 export function cancelSync(tool: BuildTool) {
-  if (tool === "maven") pendingMavenCheck = false;
   queuedSyncs.delete(tool);
   const s = useBuild.getState().syncing[tool];
+  if (tool === "maven") {
+    pendingMavenCheck = false;
+    stoppedMaven = s?.request ?? null;
+  }
   if (!s) return;
   const taskId = `build-sync:${tool}`;
   if (useTasks.getState().tasks.some((t) => t.id === taskId && t.cancel)) cancelTask(taskId);
@@ -885,6 +907,7 @@ export async function syncSbt(): Promise<void> {
 export function resetBuild() {
   generation++;
   handledChanges = externalChanges;
+  recheckGen = 0;
   clearTimeout(profileReload);
   profileReload = undefined;
   profileRoots.clear();

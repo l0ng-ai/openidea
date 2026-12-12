@@ -199,3 +199,40 @@ it("checks the model once the queued Maven member sync finishes", async () => {
   await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
   expect(mocks.sync).toHaveBeenCalledTimes(2);
 });
+
+it("does not recheck a Maven reload stopped before it finished on its own", async () => {
+  await openWorkspace();
+  const sync = deferred<BuildModel>();
+  mocks.sync.mockReturnValueOnce(sync.promise);
+  const first = syncTool("maven", members[0]);
+  const response = deferred<BuildModel>();
+  mocks.model.mockReturnValueOnce(response.promise);
+  noteExternalBuildChange();
+  const load = loadModel();
+  cancelSync("maven");
+  response.resolve(workspaceModel(true));
+  await load;
+  mocks.model.mockClear();
+  mocks.model.mockResolvedValue(workspaceModel(true));
+  sync.resolve(workspaceModel(true));
+  await first;
+  await new Promise((r) => setTimeout(r, 0));
+  expect(mocks.model).not.toHaveBeenCalled();
+  expect(mocks.sync).toHaveBeenCalledTimes(1);
+});
+
+it("does not carry a failed recheck over to a later load", async () => {
+  await openWorkspace();
+  const sync = deferred<BuildModel>();
+  mocks.sync.mockReturnValueOnce(sync.promise);
+  const first = syncTool("maven", members[0]);
+  mocks.model.mockResolvedValue(workspaceModel(true));
+  noteExternalBuildChange();
+  await loadModel();
+  mocks.model.mockRejectedValueOnce(new Error("read failed"));
+  sync.resolve(workspaceModel(false));
+  await first;
+  await new Promise((r) => setTimeout(r, 0));
+  await loadModel();
+  expect(mocks.sync).toHaveBeenCalledTimes(1);
+});
