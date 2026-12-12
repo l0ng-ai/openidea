@@ -739,14 +739,24 @@ export async function openTargets(
   anchor: { x: number; y: number },
   title: string,
   symbol: string,
-  items: (targets: readonly DeclarationTarget[]) => Promise<ListPopupItem[]> = locationItems,
-  note?: string,
+  {
+    items = locationItems,
+    note,
+    isCurrent,
+  }: {
+    items?: (targets: readonly DeclarationTarget[]) => Promise<ListPopupItem[]>;
+    note?: string;
+    isCurrent?: () => boolean;
+  } = {},
 ) {
+  if (isCurrent && !isCurrent()) return;
   if (targets.length === 1) {
     await navigateTo(targets[0]!);
     return;
   }
-  openPopup({ kind: "list", anchor, title, items: await items(targets), pin: pinToFind(symbol, targets, note) });
+  const rows = await items(targets);
+  if (isCurrent && !isCurrent()) return;
+  openPopup({ kind: "list", anchor, title, items: rows, pin: pinToFind(symbol, targets, note) });
 }
 
 // ---------------------------------------------------------------------------
