@@ -375,6 +375,7 @@ export class DocModel {
           });
         },
         onSynced: () => this.applyBackendClean(),
+        keepLocalOnResync: () => isUntitledUri(this.path),
         onDiscarded: (reason) => {
           logError(`document ${this.path}: unsaved edits replaced by the file's content`, reason);
           manager.notify({
@@ -823,13 +824,15 @@ export class DocModel {
         });
         if (changes.length) slot.dispatchLocal({ changes, userEvent: "input.save" });
       }
-      await this.sync.whenIdle();
+      const draft = isUntitledUri(this.path);
+      const synced = draft ? await this.sync.flushDraft() : await this.sync.whenIdle();
       if (this.closed) return;
-      if (isUntitledUri(this.path)) {
+      if (draft) {
         // An untitled buffer has no path to write to: autosave is a no-op and
         // an explicit save asks for one (Save As re-points the buffer, or stays
         // dirty on Cancel).
         if (reason === "auto") return;
+        if (!synced) throw new Error(tx("Untitled files were not saved"));
         await this.manager.saveAs(this);
         return;
       }

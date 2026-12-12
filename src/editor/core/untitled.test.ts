@@ -338,6 +338,43 @@ describe("untitled editor input", () => {
     },
   );
 
+  it("keeps the draft open when the backend could not acknowledge its edits", async () => {
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    vi.spyOn(backend, "edit").mockRejectedValue(new Error("edit failed"));
+    vi.spyOn(backend, "snapshot").mockRejectedValue(new Error("snapshot failed"));
+    slot.dispatchLocal({ changes: { from: 0, insert: "pending draft" } });
+    await expect(ctrl!.prepareClose()).rejects.toThrow("Untitled files were not saved");
+    expect(slot.currentState().doc.toString()).toBe("pending draft");
+    expect(slot.model.sync.idle).toBe(false);
+  });
+
+  it("retains rejected untitled edits when a recovery snapshot succeeds", async () => {
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    vi.spyOn(backend, "edit").mockRejectedValueOnce(new Error("edit failed"));
+    slot.dispatchLocal({ changes: { from: 0, insert: "unsent draft" } });
+    await expect(ctrl!.prepareClose()).rejects.toThrow("Untitled files were not saved");
+    expect(slot.currentState().doc.toString()).toBe("unsent draft");
+    expect(slot.model.sync.idle).toBe(false);
+    const retry = await ctrl!.prepareClose();
+    try {
+      expect((await backend.snapshot(slot.model.doc)).text).toBe("unsent draft");
+    } finally {
+      retry.cancel();
+    }
+  });
+
+  it("blocks Save As while draft edits remain unconfirmed", async () => {
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    vi.spyOn(backend, "edit").mockRejectedValue(new Error("edit failed"));
+    slot.dispatchLocal({ changes: { from: 0, insert: "pending draft" } });
+    await expect(slot.model.save("explicit")).rejects.toThrow("Untitled files were not saved");
+    expect(save).not.toHaveBeenCalled();
+    expect(slot.currentState().doc.toString()).toBe("pending draft\n");
+  });
+
   it("reuses the buffer for a re-opened untitled name and shares it across tabs", async () => {
     const info = await backend.openUntitled(null);
     const twice = await backend.openUntitled("untitled:Untitled-1");
