@@ -1480,11 +1480,22 @@ impl PartialEq for Entry {
 
 /// Whether `path` is a link; one that can't be looked at counts as one, so nothing goes through it.
 fn is_link(path: &Path) -> bool {
+    link_where(path, |meta| meta.file_type().is_symlink())
+}
+
+/// Whether `path` could send a path through it elsewhere. On Windows that is every reparse point
+/// (not only a symbolic link or a junction), which is what keeps a write inside the checkout; a
+/// file the system compresses in place is one too, though it is no link to read or save.
+fn redirects(path: &Path) -> bool {
+    #[cfg(windows)]
+    return link_where(path, is_reparse_point);
+    #[cfg(not(windows))]
+    is_link(path)
+}
+
+fn link_where(path: &Path, test: impl Fn(&std::fs::Metadata) -> bool) -> bool {
     match path.symlink_metadata() {
-        #[cfg(windows)]
-        Ok(meta) => is_reparse_point(&meta),
-        #[cfg(not(windows))]
-        Ok(meta) => meta.file_type().is_symlink(),
+        Ok(meta) => test(&meta),
         // Missing, or below a file: nothing there to be a link.
         Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
     }
@@ -1494,7 +1505,7 @@ fn is_link(path: &Path) -> bool {
 /// one, nothing at `path` is in the checkout.
 fn links_above<'a>(path: &'a Path, native: &Path) -> impl Iterator<Item = &'a Path> {
     let folders = native.components().count().saturating_sub(1);
-    path.ancestors().skip(1).take(folders).filter(|folder| is_link(folder))
+    path.ancestors().skip(1).take(folders).filter(|folder| redirects(folder))
 }
 
 fn under_link(path: &Path, native: &Path) -> bool {
@@ -2066,12 +2077,15 @@ fn put_in(path: &Path, content: Option<Entry>) -> IdeResult<()> {
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    // No read access: a file another process shares for writing only is still written.
     let mut file = std::fs::OpenOptions::new()
-        .read(true)
         .write(true)
         .create(true)
         .truncate(false)
+        .access_mode(GENERIC_WRITE | FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     if is_reparse_point(&file.metadata()?) {
