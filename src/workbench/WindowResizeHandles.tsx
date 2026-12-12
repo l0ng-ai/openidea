@@ -34,8 +34,9 @@ async function start(dir: Dir) {
 export function WindowResizeHandles() {
   // A frameless window needs them; a decorated one already has native borders.
   const frameless = usePlatform((s) => s.framelessTitleBar);
+  const nativeFrame = usePlatform((s) => s.nativeFrame);
   const gtkEdges = usePlatform((s) => s.os === "linux" && s.wayland);
-  const enabled = isTauri() && frameless && !gtkEdges;
+  const enabled = isTauri() && frameless && !nativeFrame && !gtkEdges;
   // A maximized or full-screen window has nothing to resize; the edges belong to the content.
   const [sized, setSized] = useState(false);
   useEffect(() => {

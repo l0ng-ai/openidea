@@ -1361,6 +1361,9 @@ pub struct AppearanceSettings {
     pub menu_icons: bool,
     /// `hamburger` | `merged` | `toolbar` (a separate row): main menu presentation in the frameless title bar.
     pub main_menu_style: String,
+    /// Linux only: use the desktop's own window title bar instead of the frameless one the page
+    /// draws. Applied when a window is created, so it takes effect after a restart.
+    pub native_title_bar: bool,
     /// A lone Alt press focuses or opens the main menu (IDEA `ide.windows.main.menu.focus.on.alt`).
     pub main_menu_alt: bool,
     pub menu_mnemonics: bool,
@@ -1516,6 +1519,7 @@ impl Default for AppearanceSettings {
             dnd_with_alt_only: false,
             menu_icons: true,
             main_menu_style: "hamburger".into(),
+            native_title_bar: false,
             main_menu_alt: true,
             menu_mnemonics: true,
             settings_in_separate_window: true,
@@ -3052,6 +3056,15 @@ mod tests {
             settings.agents.defaults,
             BTreeMap::from([("claude".into(), BTreeMap::from([("model".into(), "opus".into())]))])
         );
+    }
+
+    #[test]
+    fn native_title_bar_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"compactMode":true}}"#).unwrap();
+        assert!(!old.appearance.native_title_bar);
+        let on: Settings = serde_json::from_str(r#"{"appearance":{"nativeTitleBar":true}}"#).unwrap();
+        assert!(on.appearance.native_title_bar);
+        assert_eq!(serde_json::to_value(on).unwrap()["appearance"]["nativeTitleBar"], true);
     }
 
     #[test]

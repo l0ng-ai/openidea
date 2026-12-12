@@ -13088,6 +13088,8 @@
   "'{title}' failed: {reason}": "“{title}”失败：{reason}",
   "Hidden": "已隐藏",
   "Not listed in Search Everywhere or the Keymap": "不在随处搜索和键位映射中列出",
+  "Use native window title bar": "使用原生窗口标题栏",
+  "Window frames come from your desktop environment. The main menu stays in the toolbar. Takes effect after restarting OpenIDEA.": "窗口边框由桌面环境提供，主菜单仍在工具栏中。重启 OpenIDEA 后生效。",
   "Sync with Local…": "与本地同步…",
   "Change Limits…": "更改限制…",
   "Change Limits — {containerName}": "更改限制 — {containerName}",
