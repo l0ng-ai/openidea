@@ -1941,7 +1941,7 @@ fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-/// Keep the parent folders open without delete sharing until the write completes.
+/// Keep the parent folders open with read sharing only until the write completes.
 #[cfg(windows)]
 fn put_at(root: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
     let _held = match hold_parent(root, native, content.is_some())? {
@@ -1967,23 +1967,21 @@ enum Held {
     Linked,
 }
 
-/// Opens `path`, the folder or file, for searching it and reading its attributes. Nothing can
-/// rename or delete it while the handle lives (it is shared for reading and writing, not for
-/// deletion). A handle that asks for attributes alone isn't counted when sharing is checked, so
-/// it asks to traverse too, which a folder that can be searched but not listed still allows. A
-/// reparse point is opened as itself.
+/// Deny delete sharing to prevent renames and write sharing to prevent turning an empty folder
+/// into a reparse point in place. Ask to traverse because attributes alone don't participate in
+/// sharing checks. A reparse point is opened as itself.
 #[cfg(windows)]
 fn hold(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_TRAVERSE: u32 = 0x20;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
-    const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    const FILE_SHARE_READ: u32 = 0x1;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
     std::fs::OpenOptions::new()
         .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ_WRITE)
+        .share_mode(FILE_SHARE_READ)
         .custom_flags(flags)
         .open(path)
 }
@@ -3567,6 +3565,31 @@ mod tests {
                 .arg(target)
                 .output()
                 .is_ok_and(|out| out.status.success())
+        }
+
+        #[test]
+        fn a_new_empty_parent_denies_write_access_only_while_held() {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const ERROR_SHARING_VIOLATION: i32 = 32;
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let anchor = hold_root(&root).unwrap();
+            let Held::Folders(held) = hold_parent(&root, Path::new("new/f.txt"), true).unwrap() else {
+                panic!("new parent not held")
+            };
+            let parent = root.join("new");
+            let open_writer = |path: &Path| {
+                std::fs::OpenOptions::new().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)
+            };
+            for path in [&root, &parent] {
+                assert_eq!(open_writer(path).unwrap_err().raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+            }
+            drop(held);
+            drop(anchor);
+            for path in [&root, &parent] {
+                open_writer(path).unwrap();
+            }
         }
 
         /// The window between looking at a folder and writing into it is closed: a folder that is
