@@ -78,7 +78,7 @@ const MANIFEST: &str = "app/src/main/AndroidManifest.xml";
 #[test]
 fn aapt_link_errors_go_to_the_source_layout() {
     let (_tmp, root) = project(&[("app/src/main/res/layout/activity_main.xml", LAYOUT)]);
-    let at = "app/src/main/res/layout/activity_main.xml:7:1";
+    let at = "app/src/main/res/layout/activity_main.xml:7:5";
     let found = read(&root, "link-layout");
     assert!(found[0].2.starts_with("'middle' is incompatible with attribute gravity"), "{found:?}");
     check(
@@ -86,6 +86,12 @@ fn aapt_link_errors_go_to_the_source_layout() {
         &[(Error, at, "resource color/nope not found."), (Error, at, "resource string/missing not found.")],
     );
     check(&read(&root, "agp9-link"), &[(Error, at, "resource string/missing not found.")]);
+    // No column: the text of the line is marked.
+    let out = messages(
+        &root,
+        &format!("ERROR: {}:7: AAPT: error: x", root.join("app/src/main/res/layout/activity_main.xml").display()),
+    );
+    assert_eq!(out[0].range.unwrap().end.col, "    android:text=\"@string/missing\" />".len() as u32);
 }
 
 #[test]
@@ -99,7 +105,7 @@ fn the_merge_log_names_the_overlay_a_layout_came_from() {
         ("app/src/free/res/layout/activity_main.xml", LAYOUT),
         (blame, log),
     ]);
-    assert_eq!(read(&root, "link-layout")[1].1, "app/src/free/res/layout/activity_main.xml:7:1");
+    assert_eq!(read(&root, "link-layout")[1].1, "app/src/free/res/layout/activity_main.xml:7:5");
 }
 
 /// The log and the merged file of the same build as `link-values.txt`, in which the merge was
@@ -166,7 +172,7 @@ fn aapt_errors_of_a_library_go_to_the_library() {
     let (_tmp, root) = project(&[("core/src/main/res/layout/row.xml", LAYOUT)]);
     check(
         &read(&root, "link-lib"),
-        &[(Error, "core/src/main/res/layout/row.xml:7:1", "resource string/core_missing not found.")],
+        &[(Error, "core/src/main/res/layout/row.xml:7:5", "resource string/core_missing not found.")],
     );
 }
 
@@ -214,8 +220,8 @@ fn resource_merger_errors() {
     check(
         &read(&root, "values-dup2"),
         &[
-            (Error, "app/src/main/res/values/strings.xml:4:1", "Duplicate resources: string/greeting"),
-            (Error, "app/src/main/res/values/more.xml:2:1", "Duplicate resources: string/greeting"),
+            (Error, "app/src/main/res/values/strings.xml:4:5", "Duplicate resources: string/greeting"),
+            (Error, "app/src/main/res/values/more.xml:2:5", "Duplicate resources: string/greeting"),
         ],
     );
     assert_eq!(read(&root, "agp9-values")[0].1, "app/src/main/res/values/more.xml:2:22");

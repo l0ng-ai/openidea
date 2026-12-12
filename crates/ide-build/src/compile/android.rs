@@ -394,6 +394,17 @@ impl AndroidSources {
         {
             raw.line = raw.path.as_deref().and_then(|p| only_line_with(Path::new(p), &format!("name=\"{name}\"")));
         }
+        // AAPT2 and KSP give no column: mark the text of the line, not its indentation.
+        if raw.col.is_none()
+            && let (Some(path), Some(line)) = (&raw.path, raw.line)
+            && let Some(text) =
+                std::fs::read_to_string(path).ok().and_then(|t| t.lines().nth(line as usize - 1).map(str::to_owned))
+        {
+            let col = |text: &str| u32::try_from(text.chars().count() + 1).ok();
+            raw.unit = ColUnit::Char;
+            raw.col = col(&text[..text.len() - text.trim_start().len()]);
+            (raw.end_line, raw.end_col) = (Some(line), col(text.trim_end()));
+        }
     }
 
     fn place_file(&self, raw: &mut RawMessage, path: &str, depth: u8) {
