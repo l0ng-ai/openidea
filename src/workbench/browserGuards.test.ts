@@ -71,14 +71,46 @@ describe("browser guards: context menu", () => {
     run("Copy");
     await vi.waitFor(() => expect(clipboard.written).toEqual(["hello"]));
     run("Cut");
-    await vi.waitFor(() => expect(exec).toHaveBeenCalledWith("delete"));
-    expect(clipboard.written).toEqual(["hello", "hello"]);
+    expect(exec).toHaveBeenCalledWith("cut");
+    expect(document.activeElement).toBe(input);
     clipboard.text = "a\r\nb";
     run("Paste");
     await vi.waitFor(() => expect(exec).toHaveBeenCalledWith("insertText", false, "a\nb"));
     expect(document.activeElement).toBe(input);
     run("Select All");
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 11]);
+  });
+
+  it("cuts the selection it copies, before focus can move to another field", async () => {
+    const edits: string[][] = [];
+    const exec = vi.fn((command: string) => (edits.push([command, document.activeElement!.id]), true));
+    document.execCommand = exec;
+    document.body.innerHTML = `<input id="i" value="hello world"><input id="j" value="other text">`;
+    const input = document.getElementById("i") as HTMLInputElement;
+    const other = document.getElementById("j") as HTMLInputElement;
+    const cut = () => {
+      hideContextMenu();
+      rightClick(input);
+      const item = useContextMenuStore.getState().menu!.items.find((i) => "label" in i && i.label === "Cut");
+      (item as { run: () => void }).run();
+    };
+    input.setSelectionRange(0, 5);
+    cut();
+    other.focus();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(edits).toEqual([["cut", "i"]]);
+
+    exec.mockClear();
+    input.setSelectionRange(0, 5);
+    rightClick(input);
+    input.remove();
+    other.focus();
+    other.setSelectionRange(0, 5);
+    (
+      useContextMenuStore.getState().menu!.items.find((i) => "label" in i && i.label === "Cut") as { run: () => void }
+    ).run();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(exec).not.toHaveBeenCalled();
   });
 
   it("offers only what a read-only, password or empty field allows", () => {

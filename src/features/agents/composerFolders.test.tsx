@@ -9,6 +9,7 @@ import chipStyles from "./ReferenceChip.module.css";
 import { CHANGES_DRAG, FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
 import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
+import { installImeKeyGuard } from "@/platform/ime";
 
 const findFiles = vi.fn();
 const findDirs = vi.fn();
@@ -422,6 +423,38 @@ describe("Composer editing", () => {
     fireEvent.compositionEnd(box);
     expect(textOf(box)).toBe("@中文");
   });
+
+  it.each([false, true])(
+    "keeps the IME commit key available to the browser (compositionend first: %s)",
+    async (ended) => {
+      const uninstall = installImeKeyGuard(window, { windowsEditorCommits: true });
+      try {
+        const box = renderComposer();
+        act(() => box.focus());
+        if (ended) {
+          fireEvent.compositionStart(box, { data: "" });
+          fireEvent.compositionUpdate(box, { data: "nihao" });
+          fireEvent.compositionEnd(box, { data: "你好" });
+        }
+        expect(fireEvent.keyDown(box, { key: "Enter", keyCode: 229 })).toBe(true);
+        expect(textOf(box)).toBe("");
+
+        const commit = { bubbles: true, cancelable: true, inputType: "insertText", data: "你好" };
+        expect(fireEvent(box, new InputEvent("beforeinput", commit))).toBe(true);
+        await act(async () => {
+          // jsdom cannot perform the native contenteditable edit after beforeinput.
+          const inserted = document.createTextNode("你好");
+          box.querySelector(".cm-line")!.replaceChildren(inserted);
+          document.getSelection()?.collapse(inserted, inserted.length);
+          fireEvent(box, new InputEvent("input", commit));
+        });
+        await vi.waitFor(() => expect(textOf(box)).toBe("你好"));
+        expect(composerDraft(ID).text).toBe("你好");
+      } finally {
+        uninstall();
+      }
+    },
+  );
 
   it("pastes plain text as text", async () => {
     const box = renderComposer();

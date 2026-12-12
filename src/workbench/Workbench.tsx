@@ -167,7 +167,7 @@ export function Workbench() {
         )}
       </div>
       {openingPath && <ProjectOpening path={openingPath} />}
-      <OverlayHost />
+      <OverlayHost showBalloons={!(project && phone)} />
       <WindowResizeHandles />
     </div>
   );

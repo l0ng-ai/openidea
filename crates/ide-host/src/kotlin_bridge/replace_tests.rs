@@ -104,37 +104,58 @@ struct Fixture {
     bridge: Arc<KotlinBridge>,
     tasks: Arc<Mutex<Vec<TaskUpdate>>>,
     failures: Arc<Mutex<Vec<String>>>,
+    diagnostics: Arc<Mutex<Vec<(PathBuf, bool)>>>,
 }
 
 fn start(importing: bool, refused: &[usize]) -> Fixture {
+    start_in(importing, refused, "")
+}
+
+fn start_in(importing: bool, refused: &[usize], linked: &str) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(tmp.path()).unwrap();
     let root = base.join("p");
-    std::fs::create_dir_all(root.join("src/main/kotlin")).unwrap();
+    let reactor = root.join(linked);
+    let kotlin = if linked.is_empty() {
+        reactor.clone()
+    } else {
+        std::fs::create_dir_all(reactor.join("app")).unwrap();
+        std::fs::write(
+            reactor.join("pom.xml"),
+            "<project><groupId>g</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>app</module></modules></project>",
+        )
+        .unwrap();
+        reactor.join("app")
+    };
+    std::fs::create_dir_all(kotlin.join("src/main/kotlin")).unwrap();
     std::fs::write(
-        root.join("pom.xml"),
+        kotlin.join("pom.xml"),
         "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>",
     )
     .unwrap();
-    std::fs::write(root.join("src/main/kotlin/K.kt"), "class K\n").unwrap();
+    std::fs::write(kotlin.join("src/main/kotlin/K.kt"), "class K\n").unwrap();
     std::fs::write(
-        root.join("mvnw"),
+        reactor.join("mvnw"),
         "#!/bin/sh\nfor a; do case \"$a\" in -Dopenidea.kotlin.staging=*) echo '[]' > \"$(dirname \"${a#*=}\")/modules.json\";; esac; done\n",
     )
     .unwrap();
-    std::fs::set_permissions(root.join("mvnw"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(reactor.join("mvnw"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let jdtls = Arc::new(Jdtls::default());
     jdtls.importing.store(importing, Ordering::SeqCst);
     *jdtls.refused.lock() = refused.to_vec();
     let tasks: Arc<Mutex<Vec<_>>> = Arc::default();
     let failures: Arc<Mutex<Vec<String>>> = Arc::default();
+    let diagnostics: Arc<Mutex<Vec<_>>> = Arc::default();
     let sink: SharedSink = Arc::new({
-        let (tasks, failures) = (tasks.clone(), failures.clone());
+        let (tasks, failures, diagnostics) = (tasks.clone(), failures.clone(), diagnostics.clone());
         move |e: IdeEvent| match e {
             IdeEvent::Task { title, message, done, .. } if title == BuildTask::TITLE => {
                 tasks.lock().push((message, done))
             }
             IdeEvent::Notify { body, .. } => failures.lock().push(body.unwrap_or_default()),
+            IdeEvent::Diagnostics { path, source, items } if source == SOURCE => {
+                diagnostics.lock().push((path.into(), !items.is_empty()));
+            }
             _ => {}
         }
     });
@@ -154,17 +175,27 @@ fn start(importing: bool, refused: &[usize]) -> Fixture {
             })
             .collect()
     }));
+    let settings = SettingsStore::load(&base.join("config"), Some(&root));
+    if !linked.is_empty() {
+        settings
+            .set(
+                ide_workspace::settings::SettingsScope::Project,
+                "languages.java.maven.linkedProjects",
+                json!([format!("{linked}/pom.xml")]),
+            )
+            .unwrap();
+    }
     let bridge = KotlinBridge::new(
         root,
         base.join("cache"),
         &base.join("data"),
-        Arc::new(SettingsStore::load(&base.join("config"), None)),
+        Arc::new(settings),
         lsp.clone(),
         sink,
         Arc::new(AtomicBool::new(true)),
     );
     bridge.start(&tokio::runtime::Handle::current());
-    Fixture { _tmp: tmp, jdtls, lsp, bridge, tasks, failures }
+    Fixture { _tmp: tmp, jdtls, lsp, bridge, tasks, failures, diagnostics }
 }
 
 impl Drop for Fixture {
@@ -266,6 +297,24 @@ async fn a_snapshot_refused_every_time_is_reported_once_and_dropped() {
 }
 
 #[tokio::test]
+async fn linked_reactor_failure_is_visible_until_the_next_success() {
+    let f = start_in(false, &[0, 1, 2, 3], "JavaSource");
+    for attempt in 1..=1 + RETRY_DELAYS.len() {
+        until("the next attempt", || f.jdtls.replaces().len() == attempt).await;
+        skip(PAST_RETRY).await;
+    }
+    until("the build failure", || !f.failures.lock().is_empty()).await;
+    let pom = f.bridge.root.join("JavaSource/pom.xml");
+    assert_eq!(*f.diagnostics.lock(), [(pom.clone(), true)]);
+
+    f.bridge.schedule();
+    f.until_published(6).await;
+    until("the diagnostic to clear after publishing", || f.diagnostics.lock().len() == 2).await;
+    assert_eq!(*f.diagnostics.lock(), [(pom.clone(), true), (pom, false)]);
+    f.bridge.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_restart_during_the_import_waits_for_the_new_instance() {
     let f = start(true, &[]);
     f.until_running().await;
@@ -316,4 +365,30 @@ async fn closing_the_project_ends_the_wait_at_once() {
     assert!(f.jdtls.replaces().is_empty());
     assert!(f.failures.lock().is_empty());
     assert!(f.tasks.lock().last().is_some_and(|(_, done)| *done), "the status bar task ends");
+}
+
+#[tokio::test]
+async fn deleting_the_linked_pom_clears_the_diagnostic_when_withdrawal_is_refused() {
+    let f = start_in(false, &[1, 2, 3, 4, 5, 6, 7, 8], "JavaSource");
+    let attempts = 1 + RETRY_DELAYS.len();
+    for attempt in 2..=1 + attempts {
+        until("the next install attempt", || f.jdtls.replaces().len() == attempt).await;
+        skip(PAST_RETRY).await;
+    }
+    let pom = f.bridge.root.join("JavaSource/pom.xml");
+    until("the diagnostic to appear", || !f.diagnostics.lock().is_empty()).await;
+    assert_eq!(*f.diagnostics.lock(), [(pom.clone(), true)]);
+
+    std::fs::remove_file(&pom).unwrap();
+    std::fs::remove_file(f.bridge.root.join("JavaSource/app/pom.xml")).unwrap();
+    f.bridge.files_changed(std::iter::once(&pom));
+    until("the first withdrawal attempt", || f.jdtls.replaces().len() == 2 + attempts).await;
+    assert_eq!(*f.diagnostics.lock(), [(pom.clone(), true), (pom.clone(), false)]);
+    skip(PAST_RETRY).await;
+    for attempt in 3 + attempts..=1 + 2 * attempts {
+        until("the next withdrawal attempt", || f.jdtls.replaces().len() == attempt).await;
+        skip(PAST_RETRY).await;
+    }
+    f.bridge.shutdown().await;
+    assert_eq!(*f.diagnostics.lock(), [(pom.clone(), true), (pom, false)]);
 }

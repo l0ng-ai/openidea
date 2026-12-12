@@ -1366,10 +1366,19 @@ pub async fn lsp_goto_implementation(
 /// classes and disk class files. Cached per project.
 #[command(trust = trusted)]
 pub async fn lsp_virtual_document(host: &Host, window: &str, uri: String) -> IdeResult<VirtualDocument> {
+    virtual_document_content(host, window, &uri).await.map(|content| content.document)
+}
+
+pub(super) async fn virtual_document_content(
+    host: &Host,
+    window: &str,
+    uri: &str,
+) -> IdeResult<ide_lsp::VirtualDocumentContent> {
     if uri.starts_with("git-revision:") {
-        return crate::ops::vcs::revision_virtual_document(host, window, &uri, None).await;
+        let document = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
+        return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
     }
-    host.project(window)?.lsp.virtual_document(&uri).await
+    host.project(window)?.lsp.virtual_document_with_provider(uri).await
 }
 
 const JAVA_SOURCE_ATTACHMENTS_FILE: &str = "java-source-attachments.json";

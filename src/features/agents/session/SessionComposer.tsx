@@ -94,7 +94,7 @@ import { PermissionLine } from "./QuestionForm";
 import { Elapsed } from "./WorkingRow";
 import { useNow } from "./shared";
 import { useSwarmMentions } from "../swarmMentions";
-import { WorkingSubagents } from "./toolEntries";
+import { PlanList, WorkingSubagents } from "./toolEntries";
 
 const STOP_PENDING_MAX_MS = 10_000;
 /** Ignore stray clicks on the button that replaces Stop right after cancellation lands. */
@@ -405,23 +405,7 @@ function ActivityBar({
       )}
       {openDrawer === "plan" && plan && (
         <div className={styles.activityDrawer}>
-          {plan.items.map((item, i) => (
-            <div
-              // oxlint-disable-next-line react/no-array-index-key -- plan items can repeat; position is the identity
-              key={i}
-              className={clsx(
-                styles.planItem,
-                item.status === "completed" && styles.planDone,
-                item.status === "in_progress" && styles.planCurrent,
-              )}
-            >
-              <Icon
-                name={item.status === "completed" ? "check" : item.status === "in_progress" ? "run" : "minus"}
-                size={12}
-              />
-              {item.content}
-            </div>
-          ))}
+          <PlanList items={plan.items} />
         </div>
       )}
       {openDrawer === "edits" && changes && changes.length > 0 && (

@@ -17,6 +17,7 @@ import { resolveGoRef, signatureRef } from "./docLinks/go";
 import { docUrlResolver } from "./docLinks";
 import { signatureNameTarget } from "./docLinks/signature";
 import type { DocTarget } from "./docLinks/symbols";
+import { languageSemantics } from "./semantic/languages";
 import { lspRequest } from "./lsp";
 import { readFileLines, withDocument } from "./files";
 
@@ -226,6 +227,19 @@ export function docLinkHandler(host: DocHost): DocLinkHandler {
   };
 }
 
+// Signature links search the declaration in the source. Display-only breaks must not extend that search.
+const sourceLines = new WeakMap<HTMLElement, number>();
+
+export function prepareDocSignature(code: HTMLElement, language: string | null) {
+  const format = languageSemantics(language)?.formatDocSignature;
+  if (!format) return;
+  const text = (code.textContent ?? "").trimEnd();
+  const formatted = format(text);
+  if (formatted === text) return;
+  sourceLines.set(code.parentElement!, text.split("\n").length);
+  code.textContent = formatted;
+}
+
 /** The signature block of gopls documentation, whose type names `linkSignatureTypes` follows. */
 const GO_SIGNATURE = ":scope > pre:first-of-type > code.language-go";
 /** Names in other languages' signatures worth asking about (grammars without type names tag them as variables). */
@@ -264,7 +278,7 @@ export function linkSignatureTypes(dom: HTMLElement, host: DocHost, entry: DocEn
     if (!ref) {
       ref = (async () => {
         const decl = await entry.source?.().catch(() => null);
-        const lines = (block.textContent ?? "").trimEnd().split("\n").length;
+        const lines = sourceLines.get(block) ?? (block.textContent ?? "").trimEnd().split("\n").length;
         return decl ? signatureNameTarget(decl, name.textContent ?? "", lines) : null;
       })().catch(() => null);
       refs.set(name, ref);

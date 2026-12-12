@@ -6,6 +6,7 @@ use ide_vcs::{ChangeKind, LogQuery, Repo};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, UNIX_EPOCH};
@@ -669,7 +670,7 @@ pub(crate) fn changes(cwd: &Path, base: &str) -> IdeResult<Vec<AgentChange>> {
 
 /// Files renamed since `rev`, by their new repository-relative path: the old path, as a deletion
 /// to roll back along with the rename.
-pub(crate) fn rename_sources(cwd: &Path, rev: &str) -> IdeResult<BTreeMap<String, AgentChange>> {
+fn rename_sources(cwd: &Path, rev: &str) -> IdeResult<BTreeMap<String, AgentChange>> {
     if spans_repos(cwd) {
         return Ok(BTreeMap::new());
     }
@@ -1387,34 +1388,51 @@ pub(crate) fn stamp(path: &Path) -> Stamp {
 
 /// The files already changed in `cwd` against `HEAD`, stamped so later edits to them show.
 pub(crate) fn snapshot(cwd: &Path) -> IdeResult<BTreeMap<String, Stamp>> {
-    // Paths and stamps only: no diff and no line counts, which read every untracked file
-    // and held up starting a task in a checkout with many of them.
+    Ok(snapshot_with_untracked(cwd)?.before)
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CheckoutSnapshot {
+    pub before: BTreeMap<String, Stamp>,
+    pub untracked: BTreeSet<String>,
+}
+
+pub(crate) fn snapshot_with_untracked(cwd: &Path) -> IdeResult<CheckoutSnapshot> {
+    let Some(at) = snapshot_repos(cwd)? else { return Ok(CheckoutSnapshot::default()) };
+    snapshot_files(&at)
+}
+
+fn snapshot_repos(cwd: &Path) -> IdeResult<Option<TurnRepos>> {
     if let Some((base, repos)) = nested_repos(cwd)? {
-        let roots: Vec<PathBuf> = repos.iter().map(|r| r.root().to_path_buf()).collect();
-        let mut out = BTreeMap::new();
-        for repo in &repos {
-            for s in repo.status()? {
-                if let Some(rel) = nested_rel(&base, repo, &roots, &s.path) {
-                    out.insert(rel, stamp(&s.path));
+        return Ok(Some(TurnRepos { base, repos, nested: true }));
+    }
+    Ok(Repo::discover(cwd)?.map(|repo| TurnRepos { base: repo.root().to_path_buf(), repos: vec![repo], nested: false }))
+}
+
+fn snapshot_files(at: &TurnRepos) -> IdeResult<CheckoutSnapshot> {
+    // Status and stamps only: no diffs or line counts, which would read every untracked file.
+    let roots: Vec<PathBuf> = at.repos.iter().map(|r| r.root().to_path_buf()).collect();
+    let mut before = BTreeMap::new();
+    let mut untracked = BTreeSet::new();
+    for repo in &at.repos {
+        for status in repo.status()? {
+            let rel = if at.nested { nested_rel(&at.base, repo, &roots, &status.path) } else { Some(status.rel_path) };
+            if let Some(rel) = rel {
+                if status.staged.is_none() && status.unstaged == Some(ChangeKind::Untracked) {
+                    untracked.insert(rel.clone());
                 }
-                if let Some(old) = &s.renamed_from
-                    && let Some(rel) = nested_rel(&base, repo, &roots, &repo.root().join(old))
-                {
-                    out.entry(rel).or_insert(None);
+                before.insert(rel, stamp(&status.path));
+            }
+            if let Some(old) = status.renamed_from {
+                let rel =
+                    if at.nested { nested_rel(&at.base, repo, &roots, &repo.root().join(old)) } else { Some(old) };
+                if let Some(rel) = rel {
+                    before.entry(rel).or_insert(None);
                 }
             }
         }
-        return Ok(out);
     }
-    let Some(repo) = Repo::discover(cwd)? else { return Ok(BTreeMap::new()) };
-    let mut out = BTreeMap::new();
-    for s in repo.status()? {
-        out.insert(s.rel_path, stamp(&s.path));
-        if let Some(old) = s.renamed_from {
-            out.entry(old).or_insert(None);
-        }
-    }
-    Ok(out)
+    Ok(CheckoutSnapshot { before, untracked })
 }
 
 /// The files whose state changed between two snapshots of a checkout: edited, new, deleted,
@@ -1463,6 +1481,9 @@ impl PartialEq for Entry {
 /// Whether `path` is a link; one that can't be looked at counts as one, so nothing goes through it.
 fn is_link(path: &Path) -> bool {
     match path.symlink_metadata() {
+        #[cfg(windows)]
+        Ok(meta) => is_reparse_point(&meta),
+        #[cfg(not(windows))]
         Ok(meta) => meta.file_type().is_symlink(),
         // Missing, or below a file: nothing there to be a link.
         Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
@@ -1581,13 +1602,9 @@ fn has_link_copy(copy: &Path) -> bool {
     ["link", "dirlink"].iter().any(|sidecar| copy.with_extension(sidecar).is_file())
 }
 
-/// Whether `path` is a link, or a file small enough to keep a copy of.
-fn can_copy(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink() || m.is_file() && m.len() <= SAVED_MAX)
-}
-
 /// Files larger than this that were changed before the task keep no copy: they can't be rolled back.
 const SAVED_MAX: u64 = 8 * 1024 * 1024;
+const COPY_PASS_MAX: u64 = 256 * 1024 * 1024;
 
 fn saved_name(rel: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -1599,25 +1616,84 @@ fn saved_name(rel: &str) -> String {
 /// Copies the files in `before` (already changed in the checkout at `cwd` when the task started)
 /// into `dir`, so rolling back the task's changes to them restores the user's own edits.
 /// Whether anything was saved.
-pub(crate) fn save_before(cwd: &Path, before: &BTreeMap<String, Stamp>, dir: &Path) -> IdeResult<bool> {
-    let root = match nested_repos(cwd)? {
-        Some((base, _)) => base,
-        None => match Repo::discover(cwd)? {
-            Some(repo) => repo.root().to_path_buf(),
-            None => return Ok(false),
-        },
-    };
-    let mut saved = false;
+pub(crate) fn save_before(cwd: &Path, snapshot: &CheckoutSnapshot, dir: &Path) -> IdeResult<bool> {
+    let Some(at) = snapshot_repos(cwd)? else { return Ok(false) };
+    Ok(!save_checkpoint_copies(&at.base, &snapshot.before, &snapshot.untracked, dir, |rel, _, _| saved_name(rel))?
+        .0
+        .is_empty())
+}
+
+/// Copies the files of `before` that can be copied into `dir`, under the names `copy_name` gives
+/// (its last argument: whether the file is a link). Returns those saved and, of them, the links.
+fn save_checkpoint_copies(
+    root: &Path,
+    before: &BTreeMap<String, Stamp>,
+    untracked: &BTreeSet<String>,
+    dir: &Path,
+    copy_name: impl Fn(&str, &Stamp, bool) -> String,
+) -> IdeResult<(BTreeSet<String>, BTreeSet<String>)> {
+    let mut saved = BTreeSet::new();
+    let mut links = BTreeSet::new();
+    let mut candidates = Vec::new();
     for (rel, stamp) in before {
+        if stamp.is_none() {
+            continue;
+        }
         let path = root.join(rel);
-        if stamp.is_none() || !can_copy(&path) {
+        let meta = std::fs::symlink_metadata(&path).ok();
+        let link = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+        let copy = dir.join(copy_name(rel, stamp, link));
+        if link {
+            links.insert(rel.clone());
+        }
+        if if link { has_link_copy(&copy) } else { copy.is_file() } {
+            saved.insert(rel.clone());
+            continue;
+        }
+        // A link is kept as the target it names, which costs nothing of the budget.
+        if let Some(meta) = meta
+            && (link || meta.is_file() && meta.len() <= SAVED_MAX)
+        {
+            let len = if link { 0 } else { meta.len() };
+            candidates.push((untracked.contains(rel), len, rel, path, copy, link));
+        }
+    }
+    candidates.sort_unstable_by_key(|(untracked, len, rel, ..)| (*untracked, *len, *rel));
+
+    let mut remaining = COPY_PASS_MAX;
+    let mut skipped = 0;
+    let mut skipped_bytes = 0u64;
+    for (_, len, rel, path, copy, link) in candidates {
+        if len > remaining {
+            skipped += 1;
+            skipped_bytes = skipped_bytes.saturating_add(len);
             continue;
         }
         std::fs::create_dir_all(dir)?;
-        keep_copy(&path, &dir.join(saved_name(rel)))?;
-        saved = true;
+        let kept = if link { keep_copy(&path, &copy) } else { copy_checkpoint(&path, &copy, dir, len) };
+        if kept.is_ok() {
+            remaining -= len;
+            saved.insert(rel.clone());
+        }
     }
-    Ok(saved)
+    if skipped > 0 {
+        tracing::info!(directory = %dir.display(), skipped, skipped_bytes, "agent checkpoint copy budget reached");
+    }
+    // One that can't be copied is not saved, link or not.
+    links.retain(|rel| saved.contains(rel));
+    Ok((saved, links))
+}
+
+fn copy_checkpoint(path: &Path, copy: &Path, dir: &Path, len: u64) -> io::Result<()> {
+    // Bound the read even if a build grows the source after the size check. Publish only
+    // complete copies so a later turn cannot reuse a partial file.
+    let mut source = std::fs::File::open(path)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    if io::copy(&mut source.by_ref().take(len), &mut temp)? != len || source.read(&mut [0])? != 0 {
+        return Err(io::Error::other("checkpoint source changed size while copying"));
+    }
+    temp.persist(copy)?;
+    Ok(())
 }
 
 fn restore_content(
@@ -1651,7 +1727,7 @@ fn restore_content(
 
 /// The folder the files of nested repositories are named from, once looked up (`Some(None)`:
 /// there is none), so a batch of files looks it up once.
-pub(crate) type NestedBase = Option<Option<PathBuf>>;
+type NestedBase = Option<Option<PathBuf>>;
 
 /// Where `change` is below the checkout: its `rel_path`, unless that was written for the user
 /// (the files of nested repositories are named from the folder holding them).
@@ -1668,19 +1744,33 @@ fn native_rel(nested_base: &mut NestedBase, cwd: &Path, change: &AgentChange) ->
         .ok_or_else(|| IdeError::invalid(format!("{} is not below {}", change.rel_path, cwd.display())))
 }
 
-/// Rolls `change` back: to the copy saved when the task started when the file had changes
-/// then (`before`, `saved` holding the copies), otherwise to `rev` (removed when `rev` lacks
-/// it, or when there is no `rev`: the repository had no commits).
-pub(crate) fn restore(
-    nested_base: &mut NestedBase,
+/// Resolve the entire selection, including rename sources, before changing any files.
+pub(crate) fn plan_selected<'a>(
     cwd: &Path,
     rev: Option<&str>,
-    change: &AgentChange,
+    changes: impl IntoIterator<Item = &'a AgentChange>,
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
-) -> IdeResult<()> {
-    let native = native_rel(nested_base, cwd, change)?;
-    put(&change.path.0, &native, &change.rel_path, restore_content(cwd, rev, change, before, saved)?)
+) -> IdeResult<Vec<PutBack>> {
+    let sources = match rev {
+        Some(rev) => rename_sources(cwd, rev)?,
+        None => Default::default(),
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut nested_base = None;
+    for change in changes {
+        for change in std::iter::once(change).chain(sources.get(&change.rel_path)) {
+            if !seen.insert(change.rel_path.clone()) {
+                continue;
+            }
+            let content = restore_content(cwd, rev, change, before, saved)?;
+            let native = native_rel(&mut nested_base, cwd, change)?;
+            out.push(PutBack { rel: change.rel_path.clone(), native, path: change.path.0.clone(), content });
+        }
+    }
+    check_links(&out)?;
+    Ok(out)
 }
 
 /// The files the task changed since it started, with what to put back. Fails, changing
@@ -1692,26 +1782,7 @@ pub(crate) fn plan_restore(
     touched: Option<&BTreeSet<String>>,
 ) -> IdeResult<Vec<PutBack>> {
     let changes = made_by_task(at.changes(before, None)?, touched);
-    let rev = at.rev()?;
-    let sources = match rev.as_deref() {
-        Some(rev) => rename_sources(at.cwd(), rev)?,
-        None => Default::default(),
-    };
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    let mut nested_base = NestedBase::default();
-    for change in &changes {
-        for change in std::iter::once(change).chain(sources.get(&change.rel_path)) {
-            if !seen.insert(change.rel_path.clone()) {
-                continue;
-            }
-            let content = restore_content(at.cwd(), rev.as_deref(), change, before, saved)?;
-            let native = native_rel(&mut nested_base, at.cwd(), change)?;
-            out.push(PutBack { rel: change.rel_path.clone(), native, path: change.path.0.clone(), content });
-        }
-    }
-    check_links(&out)?;
-    Ok(out)
+    plan_selected(at.cwd(), at.rev()?.as_deref(), &changes, before, saved)
 }
 
 /// Fails, before anything is put back, when `planned` writes into a linked folder it doesn't
@@ -1727,11 +1798,8 @@ fn check_links(planned: &[PutBack]) -> IdeResult<()> {
     Ok(())
 }
 
-/// Puts `content` at `path`, which is `native` below the checkout (named `rel` to the user), or
-/// removes what is there when there is none. Never writes or removes through a link.
 #[cfg(unix)]
-fn put(path: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
-    let root = checkout_root(path, native)?;
+fn put_at(root: &std::os::fd::OwnedFd, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
     let (dir, name) = match open_parent(root, native, content.is_some())? {
         Parent::Open(dir, name) => (dir, name),
         Parent::Absent => return Ok(()),
@@ -1745,15 +1813,23 @@ fn put(path: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResu
     put_in(&dir, &name, content)
 }
 
-/// The folder `native` is relative to, given where `native` was found.
-fn checkout_root<'a>(path: &'a Path, native: &Path) -> IdeResult<&'a Path> {
-    let parts = native.components();
-    if parts.clone().any(|part| !matches!(part, std::path::Component::Normal(_))) {
-        return Err(IdeError::invalid(format!("{} is not a path inside the checkout", native.display())));
+/// All mutations in one rollback share a checkout. Resolve its spelling once, before writing.
+fn checkout_root(planned: &[PutBack]) -> IdeResult<PathBuf> {
+    let first = &planned[0];
+    let root = first
+        .path
+        .ancestors()
+        .nth(first.native.components().count())
+        .ok_or_else(|| IdeError::invalid(format!("{} is outside the checkout", first.path.display())))?;
+    for file in planned {
+        if file.native.as_os_str().is_empty()
+            || file.native.components().any(|c| !matches!(c, std::path::Component::Normal(_)))
+            || file.path.strip_prefix(root).ok() != Some(file.native.as_path())
+        {
+            return Err(IdeError::invalid(format!("{} is outside the checkout", file.path.display())));
+        }
     }
-    path.ancestors()
-        .nth(parts.count())
-        .ok_or_else(|| IdeError::invalid(format!("{} is not inside {}", native.display(), path.display())))
+    Ok(dunce::canonicalize(root)?)
 }
 
 /// Where the folder of a file is, looked up from the checkout without following a link.
@@ -1766,20 +1842,11 @@ enum Parent {
     Linked,
 }
 
-/// Opens the folder `name`, in `at` (the checkout itself when `None`), without following a link
-/// when `nofollow`. A folder that can be searched but not read is opened with a search-only handle
-/// where the system has one.
+/// Open a directory without following links, using a search-only handle where available.
 #[cfg(unix)]
-fn open_dir(
-    at: Option<&std::os::fd::OwnedFd>,
-    name: &Path,
-    nofollow: bool,
-) -> rustix::io::Result<std::os::fd::OwnedFd> {
+fn open_dir(at: Option<&std::os::fd::OwnedFd>, name: &Path) -> rustix::io::Result<std::os::fd::OwnedFd> {
     use rustix::fs::{Mode, OFlags};
-    let mut flags = OFlags::DIRECTORY | OFlags::CLOEXEC;
-    if nofollow {
-        flags |= OFlags::NOFOLLOW;
-    }
+    let flags = OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let open = |flags: OFlags| match at {
         Some(dir) => rustix::fs::openat(dir, name, flags, Mode::empty()),
         None => rustix::fs::open(name, flags, Mode::empty()),
@@ -1791,11 +1858,9 @@ fn open_dir(
     }
 }
 
-/// Opens the folder of `native` one step at a time from the checkout's handle (the checkout
-/// itself may be reached through a link), never following a link, so nothing can swap a folder
-/// for a link between the check and the write. Missing folders are made when `create`.
+/// Walk from the checkout handle without following links. Make missing folders when `create`.
 #[cfg(unix)]
-fn open_parent(root: &Path, native: impl AsRef<Path>, create: bool) -> IdeResult<Parent> {
+fn open_parent(root: &std::os::fd::OwnedFd, native: impl AsRef<Path>, create: bool) -> IdeResult<Parent> {
     use rustix::fs::{AtFlags, FileType, Mode};
     use rustix::io::Errno;
     let native = native.as_ref();
@@ -1804,9 +1869,9 @@ fn open_parent(root: &Path, native: impl AsRef<Path>, create: bool) -> IdeResult
     else {
         return Err(IdeError::invalid(format!("{} is not a path inside the checkout", native.display())));
     };
-    let mut dir = open_dir(None, root, false).map_err(io_err)?;
+    let mut dir = root.try_clone()?;
     for folder in folders {
-        dir = match open_dir(Some(&dir), Path::new(folder), true) {
+        dir = match open_dir(Some(&dir), Path::new(folder)) {
             Ok(next) => next,
             Err(Errno::NOENT) if !create => return Ok(Parent::Absent),
             Err(Errno::NOENT) => {
@@ -1814,7 +1879,7 @@ fn open_parent(root: &Path, native: impl AsRef<Path>, create: bool) -> IdeResult
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(e) => return Err(io_err(e)),
                 }
-                open_dir(Some(&dir), Path::new(folder), true).map_err(io_err)?
+                open_dir(Some(&dir), Path::new(folder)).map_err(io_err)?
             }
             // A link, or something that isn't a folder.
             Err(e @ (Errno::LOOP | Errno::NOTDIR)) => {
@@ -1842,8 +1907,11 @@ fn io_err(e: rustix::io::Errno) -> IdeError {
 fn put_in(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, content: Option<Entry>) -> IdeResult<()> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     use std::io::Write;
-    let is_link = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
-        .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink);
+    let is_link = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => FileType::from_raw_mode(stat.st_mode) == FileType::Symlink,
+        Err(rustix::io::Errno::NOENT) => false,
+        Err(error) => return Err(io_err(error)),
+    };
     if content.as_ref().is_none_or(|entry| entry.link) || is_link {
         match rustix::fs::unlinkat(dir, name, AtFlags::empty()) {
             Err(e) if e != rustix::io::Errno::NOENT => return Err(std::io::Error::from(e).into()),
@@ -1866,15 +1934,16 @@ fn put_in(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, content: Option<En
     Ok(())
 }
 
-/// Puts `content` at `path`, which is `native` below the checkout (named `rel` to the user), or
-/// removes what is there when there is none. Never writes or removes through a link.
-///
-/// Windows has no handle-relative file calls in the standard library, so the folders are held
-/// instead: each one is opened without following a link, in a way that lets nothing rename or
-/// delete it while it is open, and the write goes by path once all of them are held.
 #[cfg(windows)]
-fn put(path: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
-    let root = checkout_root(path, native)?;
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Keep the parent folders open without delete sharing until the write completes.
+#[cfg(windows)]
+fn put_at(root: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
     let _held = match hold_parent(root, native, content.is_some())? {
         Held::Folders(folders) => folders,
         Held::Absent => return Ok(()),
@@ -1885,13 +1954,13 @@ fn put(path: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResu
             };
         }
     };
-    put_in(path, content)
+    put_in(&root.join(native), content)
 }
 
 /// The folders of a file, looked up from the checkout without following a link.
 #[cfg(windows)]
 enum Held {
-    /// Every folder from the checkout down to the file's own, open.
+    /// The folders below the checkout, held until the leaf operation completes.
     Folders(Vec<std::fs::File>),
     Absent,
     /// A link (a symbolic link or a junction) stands in for one of the folders.
@@ -1902,16 +1971,16 @@ enum Held {
 /// rename or delete it while the handle lives (it is shared for reading and writing, not for
 /// deletion). A handle that asks for attributes alone isn't counted when sharing is checked, so
 /// it asks to traverse too, which a folder that can be searched but not listed still allows. A
-/// link is opened as itself, not followed, unless `follow`.
+/// reparse point is opened as itself.
 #[cfg(windows)]
-fn hold(path: &Path, follow: bool) -> std::io::Result<std::fs::File> {
+fn hold(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_TRAVERSE: u32 = 0x20;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
     const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    let flags = FILE_FLAG_BACKUP_SEMANTICS | if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
     std::fs::OpenOptions::new()
         .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ_WRITE)
@@ -1919,14 +1988,21 @@ fn hold(path: &Path, follow: bool) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-/// Holds the folders of `native` one step at a time from the checkout (which may itself be reached
-/// through a link), never following a link. A held folder can't be swapped for a link, and the
-/// one below it is only looked at once the folder above is held, so nothing can redirect the write
-/// between the check and the write. Missing folders are made when `create`.
+#[cfg(windows)]
+fn hold_root(root: &Path) -> IdeResult<std::fs::File> {
+    let handle = hold(root)?;
+    let meta = handle.metadata()?;
+    if is_reparse_point(&meta) || !meta.is_dir() {
+        return Err(IdeError::invalid(format!("{} is not a checkout folder", root.display())));
+    }
+    Ok(handle)
+}
+
+/// Walk from the held checkout, keeping each parent open before looking up its children.
 #[cfg(windows)]
 fn hold_parent(root: &Path, native: &Path, create: bool) -> IdeResult<Held> {
     use std::io::ErrorKind;
-    let mut folders = vec![hold(root, true)?];
+    let mut folders = Vec::new();
     let mut at = root.to_path_buf();
     let names: Vec<_> = native.iter().collect();
     let Some((_, dirs)) = names.split_last() else {
@@ -1934,7 +2010,7 @@ fn hold_parent(root: &Path, native: &Path, create: bool) -> IdeResult<Held> {
     };
     for name in dirs {
         at.push(name);
-        let folder = match hold(&at, false) {
+        let folder = match hold(&at) {
             Ok(folder) => folder,
             Err(e) if e.kind() == ErrorKind::NotFound && !create => return Ok(Held::Absent),
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -1943,12 +2019,12 @@ fn hold_parent(root: &Path, native: &Path, create: bool) -> IdeResult<Held> {
                     Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                     Err(e) => return Err(e.into()),
                 }
-                hold(&at, false)?
+                hold(&at)?
             }
             Err(e) => return Err(e.into()),
         };
         let kind = folder.metadata()?;
-        if kind.file_type().is_symlink() {
+        if is_reparse_point(&kind) {
             return Ok(Held::Linked);
         }
         if !kind.is_dir() {
@@ -1995,9 +2071,10 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    if file.metadata()?.file_type().is_symlink() {
+    if is_reparse_point(&file.metadata()?) {
         return Err(std::io::Error::other(format!("{} became a link while it was being written", path.display())));
     }
     file.set_len(0)?;
@@ -2095,32 +2172,9 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
     } else {
         at.repos[0].head()?.1
     };
-    // As the turn's end is read, so the two compare.
-    let before = snapshot(cwd)?;
-    let mut saved = BTreeSet::new();
-    let mut links = BTreeSet::new();
-    for (rel, stamp) in &before {
-        let path = at.base.join(rel);
-        if stamp.is_none() || !can_copy(&path) {
-            continue;
-        }
-        let link = is_link(&path);
-        let copy = dir.join(turn_copy_name(rel, stamp, link));
-        if link {
-            links.insert(rel.clone());
-        }
-        if if link { has_link_copy(&copy) } else { copy.is_file() } {
-            saved.insert(rel.clone());
-            continue;
-        }
-        std::fs::create_dir_all(dir)?;
-        // One that can't be copied is listed but can't be rolled back, as a large one.
-        if keep_copy(&path, &copy).is_ok() {
-            saved.insert(rel.clone());
-        }
-    }
-    // One that can't be copied is not saved, link or not.
-    links.retain(|rel| saved.contains(rel));
+    // Read status with the same repository settings as at the turn's end.
+    let CheckoutSnapshot { before, untracked } = snapshot_with_untracked(cwd)?;
+    let (saved, links) = save_checkpoint_copies(&at.base, &before, &untracked, dir, turn_copy_name)?;
     Ok(TurnStart { head, heads, before, saved, links, changed: None, stamped: true })
 }
 
@@ -2186,6 +2240,14 @@ pub(crate) fn put_back(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<Vec<(String, Stamp)>> {
+    if planned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = checkout_root(&planned)?;
+    #[cfg(unix)]
+    let root = open_dir(None, &root).map_err(io_err)?;
+    #[cfg(windows)]
+    let _anchor = hold_root(&root)?;
     // Removals first so a case-only rename on a case-insensitive disk ends at its old name, and
     // links last: Windows makes a link to a folder a folder link only when the folder is there.
     planned.sort_by_key(|f| (f.content.is_some(), f.content.as_ref().is_some_and(|entry| entry.link)));
@@ -2194,7 +2256,7 @@ pub(crate) fn put_back(
         let should_restamp = matches!(before.get(&file.rel), Some(Some(_)))
             && file.content.is_some()
             && saved.and_then(|d| saved_copy(d, &file.rel)) == file.content;
-        put(&file.path, &file.native, &file.rel, file.content)?;
+        put_at(&root, &file.native, &file.rel, file.content)?;
         if should_restamp {
             restamped.push((file.rel, stamp(&file.path)));
         }
@@ -2398,6 +2460,70 @@ fn unique_slug(base: &str, taken: impl Fn(&str) -> bool) -> String {
 mod tests {
     use super::*;
 
+    fn put(path: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
+        let item = PutBack { path: path.into(), native: native.into(), rel: rel.into(), content };
+        put_back(vec![item], &BTreeMap::new(), None)?;
+        Ok(())
+    }
+
+    fn restore(
+        cwd: &Path,
+        rev: Option<&str>,
+        change: &AgentChange,
+        before: &BTreeMap<String, Stamp>,
+        saved: Option<&Path>,
+    ) -> IdeResult<()> {
+        let plan = plan_selected(cwd, rev, [change], before, saved)?;
+        put_back(plan, before, saved)?;
+        Ok(())
+    }
+
+    #[test]
+    fn baseline_keeps_completed_copies_when_a_source_grows_after_measurement() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(repo.path()).unwrap();
+        let copies = tempfile::tempdir().unwrap();
+        let dir = copies.path();
+        git(&root, &["init", "-q", "-b", "main"]);
+        for rel in ["a.txt", "b.txt", "z.txt"] {
+            std::fs::write(root.join(rel), "base").unwrap();
+        }
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        std::fs::write(root.join("a.txt"), "mine").unwrap();
+        std::fs::write(root.join("b.txt"), "longer edit").unwrap();
+        std::fs::write(root.join("z.txt"), "later removed").unwrap();
+        let snapshot = snapshot_with_untracked(&root).unwrap();
+        assert!(snapshot.untracked.is_empty());
+        std::fs::remove_file(root.join("z.txt")).unwrap();
+
+        let saved = save_checkpoint_copies(&root, &snapshot.before, &snapshot.untracked, dir, |rel, _, _| {
+            // The last path reaches name resolution after b.txt is measured, before copying starts.
+            if rel == "z.txt" {
+                std::fs::write(root.join("b.txt"), "edit grew after measurement").unwrap();
+            }
+            saved_name(rel)
+        })
+        .unwrap()
+        .0;
+        assert_eq!(saved, BTreeSet::from(["a.txt".into()]));
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1, "no partial copy left behind");
+
+        let at = TaskBase::Local { cwd: root.clone(), start: None };
+        let before = &snapshot.before;
+        std::fs::write(root.join("a.txt"), "agent edit").unwrap();
+        let error = plan_restore(&at, before, Some(dir), None).err().expect("missing copy must fail preflight");
+        assert!(error.message.contains("b.txt"));
+        assert!(error.message.contains("weren't saved"));
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "agent edit");
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "edit grew after measurement");
+
+        let changes = at.changes(before, None).unwrap();
+        let change = changes.iter().find(|change| change.rel_path == "a.txt").unwrap();
+        restore(&root, None, change, before, Some(dir)).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "mine");
+    }
+
     #[test]
     fn removing_is_retried_while_a_file_is_still_in_use() {
         use std::io::{Error, ErrorKind};
@@ -2581,7 +2707,7 @@ mod tests {
 
         let rev = at.rev().unwrap();
         for change in &changed {
-            restore(&mut None, &root, rev.as_deref(), change, &before, None).unwrap();
+            restore(&root, rev.as_deref(), change, &before, None).unwrap();
         }
         for repo in [&root, &nested, &deeper] {
             assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\n");
@@ -3408,8 +3534,10 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(tmp.path()).unwrap();
             std::fs::create_dir(root.join("zdir")).unwrap();
-            // Making links needs a privilege some machines don't give.
-            if std::os::windows::fs::symlink_dir("zdir", root.join("alink")).is_err() {
+            // Making links needs a privilege some machines don't give; CI has it, and a skip there
+            // would pass without proving anything.
+            if let Err(e) = std::os::windows::fs::symlink_dir("zdir", root.join("alink")) {
+                assert!(std::env::var_os("CI").is_none(), "CI can't make links, so this test proves nothing: {e}");
                 return;
             }
             let copy = root.join("copy");
@@ -3495,19 +3623,24 @@ mod tests {
             std::fs::create_dir_all(&repo).unwrap();
             std::fs::create_dir_all(outside.join("deep")).unwrap();
             if !junction(&outside, &repo.join("sub")) {
+                assert!(std::env::var_os("CI").is_none(), "CI could not create the junction");
                 return;
             }
 
+            assert!(hold_root(&repo.join("sub")).is_err());
+            let anchor = hold_root(&repo).unwrap();
+            assert!(std::fs::rename(&repo, root.join("moved")).is_err());
+            drop(anchor);
+            std::fs::rename(&repo, root.join("moved")).unwrap();
+            std::fs::rename(root.join("moved"), &repo).unwrap();
             assert!(matches!(hold_parent(&repo, Path::new("sub/deep/f.txt"), true).unwrap(), Held::Linked));
             assert!(matches!(hold_parent(&repo, Path::new("sub/f.txt"), false).unwrap(), Held::Linked));
             assert!(matches!(hold_parent(&repo, Path::new("gone/f.txt"), false).unwrap(), Held::Absent));
             assert!(!outside.join("f.txt").exists());
             // The checkout itself may be reached through a link.
             if junction(&repo, &root.join("alias")) {
-                assert!(matches!(
-                    hold_parent(&root.join("alias"), Path::new("made/f.txt"), true).unwrap(),
-                    Held::Folders(_)
-                ));
+                let rel = "made/f.txt";
+                put(&root.join("alias").join(rel), Path::new(rel), rel, file(b"new")).unwrap();
                 assert!(repo.join("made").is_dir());
             }
 
@@ -3554,6 +3687,24 @@ mod tests {
         use super::*;
         use std::os::unix::fs::symlink;
 
+        #[test]
+        fn rollback_keeps_the_checkout_opened_through_an_alias() {
+            let tmp = tempfile::tempdir().unwrap();
+            let [repo, alias, outside] = ["repo", "alias", "outside"].map(|name| tmp.path().join(name));
+            std::fs::create_dir(&repo).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            symlink(&repo, &alias).unwrap();
+            let item =
+                PutBack { rel: "f".into(), native: "f".into(), path: alias.join("f"), content: Some(Entry::default()) };
+            let root = checkout_root(std::slice::from_ref(&item)).unwrap();
+            let anchor = open_dir(None, &root).unwrap();
+            std::fs::remove_file(&alias).unwrap();
+            symlink(&outside, &alias).unwrap();
+            put_at(&anchor, &item.native, &item.rel, item.content).unwrap();
+            assert!(repo.join("f").exists());
+            assert!(!outside.join("f").exists());
+        }
+
         /// The window between looking at a folder and writing into it is closed: a folder that is
         /// swapped for a link once it is open is not followed.
         #[test]
@@ -3571,7 +3722,8 @@ mod tests {
                 Some(Entry { link: true, bytes: b"x".to_vec(), ..Default::default() }),
                 None,
             ] {
-                let Parent::Open(dir, name) = open_parent(&repo, "sub/f.txt", false).unwrap() else {
+                let Parent::Open(dir, name) = open_parent(&open_dir(None, &repo).unwrap(), "sub/f.txt", false).unwrap()
+                else {
                     panic!("not opened")
                 };
                 // What an attacker does once the folder has been looked at.
@@ -3632,14 +3784,14 @@ mod tests {
             let changed = at.changes(&before, None).unwrap();
             let nested_change = changed.iter().find(|c| c.rel_path == "libs/validation/a/b.txt").unwrap();
 
-            restore(&mut None, &root, at.rev().unwrap().as_deref(), nested_change, &before, None).unwrap();
+            restore(&root, at.rev().unwrap().as_deref(), nested_change, &before, None).unwrap();
             assert_eq!(std::fs::read_to_string(nested.join("a\\b.txt")).unwrap(), "one\n");
             assert!(!root.join("libs/validation/a").exists());
 
             // Where the folder holding the nested repositories can't be found, nothing is guessed.
             std::fs::write(nested.join("a\\b.txt"), "two\n").unwrap();
             let elsewhere = tempfile::tempdir().unwrap();
-            assert!(restore(&mut None, elsewhere.path(), Some("HEAD"), nested_change, &before, None).is_err());
+            assert!(restore(elsewhere.path(), Some("HEAD"), nested_change, &before, None).is_err());
             assert_eq!(std::fs::read_to_string(nested.join("a\\b.txt")).unwrap(), "two\n");
         }
 
@@ -3773,13 +3925,15 @@ mod tests {
             std::fs::create_dir_all(outside.join("deep")).unwrap();
             symlink(&outside, repo.join("sub")).unwrap();
 
-            assert!(matches!(open_parent(&repo, "sub/deep/f.txt", true).unwrap(), Parent::Linked));
-            assert!(matches!(open_parent(&repo, "sub/f.txt", false).unwrap(), Parent::Linked));
-            assert!(matches!(open_parent(&repo, "gone/f.txt", false).unwrap(), Parent::Absent));
+            let anchor = open_dir(None, &repo).unwrap();
+            assert!(matches!(open_parent(&anchor, "sub/deep/f.txt", true).unwrap(), Parent::Linked));
+            assert!(matches!(open_parent(&anchor, "sub/f.txt", false).unwrap(), Parent::Linked));
+            assert!(matches!(open_parent(&anchor, "gone/f.txt", false).unwrap(), Parent::Absent));
             assert!(!outside.join("f.txt").exists());
             // The checkout itself may be reached through a link.
             symlink(&repo, root.join("alias")).unwrap();
-            assert!(matches!(open_parent(&root.join("alias"), "made/f.txt", true).unwrap(), Parent::Open(..)));
+            let rel = "made/f.txt";
+            put(&root.join("alias").join(rel), Path::new(rel), rel, Some(Entry::default())).unwrap();
             assert!(repo.join("made").is_dir());
         }
 
@@ -3831,8 +3985,9 @@ mod tests {
 
         /// Runs `agent` as the first turn of a task in `f`'s checkout, then rolls it back.
         fn run(f: &Fixture, how: Rollback, agent: impl FnOnce()) -> IdeResult<()> {
-            let before = snapshot(&f.repo)?;
-            save_before(&f.repo, &before, &f.saved)?;
+            let snap = snapshot_with_untracked(&f.repo)?;
+            save_before(&f.repo, &snap, &f.saved)?;
+            let before = snap.before;
             let start = head_commit(&f.repo)?;
             let turn = start_turn(&f.repo, &f.turns)?;
             agent();
@@ -3840,12 +3995,9 @@ mod tests {
             match how {
                 Rollback::Task => {
                     let rev = at.rev()?;
-                    let sources = rename_sources(&f.repo, rev.as_deref().unwrap())?;
-                    for change in at.changes(&before, None)? {
-                        for change in std::iter::once(&change).chain(sources.get(&change.rel_path)) {
-                            restore(&mut None, &f.repo, rev.as_deref(), change, &before, Some(&f.saved))?;
-                        }
-                    }
+                    let changes = at.changes(&before, None)?;
+                    let plan = plan_selected(&f.repo, rev.as_deref(), &changes, &before, Some(&f.saved))?;
+                    put_back(plan, &before, Some(&f.saved))?;
                 }
                 Rollback::Planned => {
                     put_back(plan_restore(&at, &before, Some(&f.saved), None)?, &before, Some(&f.saved))?;
@@ -3976,7 +4128,7 @@ mod tests {
             let at = TaskBase::Local { cwd: f.repo.clone(), start: rev.clone() };
             let changes = at.changes(&before, None).unwrap();
             let file = changes.iter().find(|c| c.rel_path == "sub/c.txt").unwrap();
-            restore(&mut None, &f.repo, rev.as_deref(), file, &before, None).unwrap_err();
+            restore(&f.repo, rev.as_deref(), file, &before, None).unwrap_err();
             assert_eq!(std::fs::read_to_string(f.outside.join("c.txt")).unwrap(), "theirs\n");
         }
     }

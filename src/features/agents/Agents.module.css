@@ -344,6 +344,10 @@
 .external > .row {
   flex: none;
 }
+.external > .row:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
 
 /* Keep the import list height stable while filtering. */
 .chooser {

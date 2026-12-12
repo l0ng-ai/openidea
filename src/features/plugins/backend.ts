@@ -151,6 +151,7 @@ export interface PluginsBackend {
   marketDownload(id: string): Promise<string>;
   /** Unpacks a package file (`.oiplugin` or `.zip`); the folder to install from. */
   unpackPackage(path: string): Promise<string>;
+  releasePackagePreview(path: string): Promise<void>;
   /** Goes back to the version the last update replaced. */
   rollBack(id: string): Promise<PluginInfo>;
   /** File picker for a package: an `.oiplugin`, a `.zip` or a folder's `plugin.toml`; `null` when cancelled. */
@@ -371,6 +372,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   marketDownload: (id) => call(commands.pluginMarketDownload(id)),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
+  releasePackagePreview: async (path) => {
+    await call(commands.pluginReleasePackagePreview(path));
+  },
   rollBack: (id) => call(commands.pluginRollBack(id)),
   pickPackage: async () => {
     const { open } = await import("@/platform/dialog");
@@ -808,6 +812,7 @@ export function createMemoryPluginsBackend(
     unpackPackage: async (path) => {
       throw new IpcError({ kind: "unavailable", message: `unpacking ${path} requires the desktop app` });
     },
+    releasePackagePreview: async () => {},
     rollBack: async (id) => {
       throw new IpcError({ kind: "notFound", message: `${id} has no earlier version to roll back to` });
     },

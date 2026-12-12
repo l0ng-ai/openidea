@@ -17,6 +17,28 @@ async function openFile(page: Page, path: string, text: string) {
 
 const PEOPLE = "name,city\nZhang Wei,Beijing\nLi Na,Shanghai\nWang Fang,Shenzhen\n";
 
+test("editing a single-column CSV preserves empty records", async ({ workbench: page }) => {
+  await openFile(page, "/dev/acme-api/people.csv", 'name\nAlice\n""\nBob\n');
+  const data = page.getByRole("tab", { name: "Data", exact: true });
+  const text = page.getByRole("tab", { name: "Text", exact: true });
+  const table = page.getByRole("grid", { name: "Table view of the file" });
+  const cellEditor = table.getByRole("textbox", { name: "Edit name" });
+  const lines = page.locator(".cm-content .cm-line");
+  await data.click();
+  await table.getByRole("gridcell", { name: "Bob", exact: true }).dblclick();
+  await cellEditor.fill("Bobby");
+  await cellEditor.press("Enter");
+  await text.click();
+  await expect(lines).toHaveText(["name", "Alice", '""', "Bobby", ""]);
+
+  await data.click();
+  await table.getByRole("gridcell", { name: "Bobby", exact: true }).dblclick();
+  await cellEditor.fill("");
+  await cellEditor.press("Enter");
+  await text.click();
+  await expect(lines).toHaveText(["name", "Alice", '""', '""', ""]);
+});
+
 test("⌘F in a CSV file's Data tab searches the table, not the hidden text", async ({ workbench: page }) => {
   await openFile(page, "/dev/acme-api/people.csv", PEOPLE);
   await page.getByRole("tab", { name: "Data", exact: true }).click();

@@ -431,6 +431,7 @@ class FakeCommands implements CommandsBackend {
   refreshModels?: CommandsBackend["refreshModels"];
   previewCopilotModels?: CommandsBackend["previewCopilotModels"];
   chooseExecutable = vi.fn(async () => "/chosen/agent");
+  executables?: CommandsBackend["executables"];
   saveCustom = vi.fn(async () => {});
   setAdditionalArgs = vi.fn<CommandsBackend["setAdditionalArgs"]>();
   removeCustom = vi.fn(async () => {});
@@ -500,7 +501,7 @@ describe("Built-in executable overrides", () => {
     return screen.findByRole("region", { name });
   };
   const apply = () => screen.getByRole("button", { name: "Apply" });
-  const field = () => screen.getByRole("textbox", { name: "Executable" });
+  const field = () => screen.getByRole("combobox", { name: "Executable" });
 
   it("shows the remote command before installing and enables sign-in once the CLI is found", async () => {
     enableRemote({
@@ -698,7 +699,7 @@ describe("Built-in executable overrides", () => {
     commands.providers.mockRejectedValue(new IpcError({ kind: "unavailable", message: "restricted" }));
     render(<AgentRegistryPage backend={new FakeBackend()} commandBackend={commands} />);
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("restricted"));
-    expect(screen.queryByRole("textbox", { name: "Executable" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Executable" })).toBeNull();
   });
 
   it("retries loading providers after an initial failure", async () => {
@@ -1242,7 +1243,7 @@ describe("Built-in executable overrides", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(commands.saved).toEqual([]);
     act(() => openSettings(REGISTRY_PAGE));
-    expect(await screen.findByRole("textbox", { name: "Executable" })).toHaveValue("/saved/claude");
+    expect(await screen.findByRole("combobox", { name: "Executable" })).toHaveValue("/saved/claude");
     expect(apply()).toBeDisabled();
   });
 
@@ -1288,11 +1289,11 @@ describe("Built-in executable overrides", () => {
       expect(apply()).toBeEnabled();
       if (mounted) {
         act(() => selectPage(REGISTRY_PAGE));
-        expect(await screen.findByRole("textbox", { name: "Executable" })).toHaveValue("/custom/claude");
+        expect(await screen.findByRole("combobox", { name: "Executable" })).toHaveValue("/custom/claude");
       }
       await act(async () => fireEvent.click(apply()));
       act(() => selectPage(REGISTRY_PAGE));
-      expect(await screen.findByRole("textbox", { name: "Executable" })).toHaveValue("/custom/claude");
+      expect(await screen.findByRole("combobox", { name: "Executable" })).toHaveValue("/custom/claude");
       expect(screen.getByRole("option", { name: /Claude Code Custom/ })).toBeInTheDocument();
       expect(commands.saved).toEqual([["claude", "/custom/claude"]]);
       expect(apply()).toBeDisabled();
@@ -1368,7 +1369,7 @@ describe("Built-in executable overrides", () => {
     ];
     render(<AgentRegistryPage backend={new FakeBackend()} commandBackend={commands} />);
     expect(await screen.findByText("npx -y adapter")).toBeInTheDocument();
-    expect(screen.queryByRole("textbox", { name: "Executable" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Executable" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Browse…" })).toBeNull();
     expect(
       screen.getByText(
@@ -1376,6 +1377,42 @@ describe("Built-in executable overrides", () => {
       ),
     ).toBeInTheDocument();
     expect(commands.saved).toEqual([]);
+  });
+
+  it("offers the installs found and names the one auto-detection uses", async () => {
+    const commands = new FakeCommands();
+    commands.list = [
+      {
+        ...claudeProvider("claude"),
+        canSignIn: true,
+        env: { CLAUDE_CONFIG_DIR: "/home/me/.claude-4" },
+      },
+    ];
+    commands.executables = vi.fn(async () => ({
+      installs: [
+        { path: "/home/me/.local/bin/claude", version: "2.1.3", managed: false, auto: true },
+        { path: "/opt/homebrew/bin/claude", version: "1.0.9", managed: false, auto: false },
+      ],
+      loginProgram: "/home/me/.local/bin/claude",
+    }));
+    const panel = within(await openCommands(commands));
+    expect(
+      await panel.findByText("Empty: uses /home/me/.local/bin/claude (2.1.3). Applies to new sessions."),
+    ).toBeInTheDocument();
+    const hint = panel.getByText(/Sign-in executable: \/home\/me\/\.local\/bin\/claude/);
+    expect(hint).toHaveTextContent("Sign in here to use the configured environment.");
+    expect(hint).not.toHaveTextContent("/home/me/.claude-4");
+    expect(panel.queryByRole("button", { name: "Copy command" })).not.toBeInTheDocument();
+    fireEvent.keyDown(field(), { key: "ArrowDown" });
+    const popup = await screen.findByRole("listbox", { name: "Executable" });
+    expect(field()).toHaveAttribute("aria-controls", popup.id);
+    const list = within(popup);
+    expect(list.getByRole("option", { name: /Auto-detect \(claude\)/ })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(list.getByRole("option", { name: /\/opt\/homebrew\/bin\/claude/ }));
+    expect(field()).toHaveValue("/opt/homebrew/bin/claude");
+    expect(commands.saved).toEqual([]);
+    await act(async () => fireEvent.click(apply()));
+    expect(commands.saved).toEqual([["claude", "/opt/homebrew/bin/claude"]]);
   });
 
   it("stages a browsed executable", async () => {
