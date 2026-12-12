@@ -145,14 +145,13 @@ fn watched_by_project(root: &Path, dir: &Path) -> bool {
 }
 
 fn is_metadata(dirs: &BTreeMap<PathBuf, Scope>, path: &Path) -> bool {
-    if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".lock")) {
-        return false;
-    }
     dirs.iter().any(|(dir, scope)| match (path.strip_prefix(dir), scope) {
         (Ok(rest), Scope::Metadata) => {
             rest.to_str().is_some_and(|r| matches!(r, "HEAD" | "index" | "packed-refs" | "config" | "config.worktree"))
         }
-        (Ok(rest), Scope::Refs) => !rest.as_os_str().is_empty(),
+        (Ok(rest), Scope::Refs) => {
+            !rest.as_os_str().is_empty() && !path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".lock"))
+        }
         (Ok(rest), Scope::Files(names)) => names.contains(rest.as_os_str()),
         (Ok(rest), Scope::File) => rest.as_os_str().is_empty(),
         (Err(_), _) => false,
@@ -189,8 +188,9 @@ mod tests {
         let dirs = BTreeMap::from([
             (PathBuf::from("/r/.git"), Scope::Metadata),
             (PathBuf::from("/r/.git/refs"), Scope::Refs),
-            (PathBuf::from("/home"), Scope::Files(BTreeSet::from([".mailmap".into()]))),
+            (PathBuf::from("/home"), Scope::Files(BTreeSet::from([".mailmap".into(), "authors.lock".into()]))),
             (PathBuf::from("/elsewhere/authors.map"), Scope::File),
+            (PathBuf::from("/maps/authors.lock"), Scope::File),
         ]);
         for (path, expected) in [
             ("/r/.git/HEAD", true),
@@ -211,6 +211,9 @@ mod tests {
             ("/elsewhere/authors.map", true),
             ("/elsewhere/authors.map/x", false),
             ("/elsewhere/other.map", false),
+            // A mailmap named like a lock file is still the configured one.
+            ("/home/authors.lock", true),
+            ("/maps/authors.lock", true),
         ] {
             assert_eq!(is_metadata(&dirs, Path::new(path)), expected, "{path}");
         }
