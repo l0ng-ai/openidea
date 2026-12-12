@@ -22,10 +22,11 @@ export function allocationProfilerSupports(
 
 /**
  * Whether a profiler is known for `config` (cheap; the backend decides for real):
- * Node.js programs and npm scripts, Python, JVM applications, and on Linux native
- * programs and `cargo run`.
+ * Node.js programs and npm scripts, Python, JVM applications, .NET projects (dotnet-trace),
+ * and on Linux native programs and `cargo run`.
  */
 export function profilerSupports(config: Pick<RunConfig, "command" | "args" | "kind">, linux = isLinux()): boolean {
+  if (config.kind === "dotnet") return true;
   const program = programName(config.command);
   if (["node", "npx", "tsx", "ts-node", "npm", "pnpm", "yarn", "java"].includes(program)) return true;
   if (program === "cargo") return linux && config.args.find((a) => !a.startsWith("+")) === "run";

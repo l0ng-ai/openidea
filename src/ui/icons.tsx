@@ -599,6 +599,8 @@ const ICONS = {
   "mute-breakpoint": "run/muteBreakpoints",
   "view-breakpoints": "run/viewBreakpoints",
   "heap-snapshot": "actions/profileMemory",
+  // .NET Counters: the same axis-and-bars glyph as a query result chart.
+  counters: "openidea/database/chart",
   "stream-trace": "openidea/general/streamTrace",
   // Build tools (Maven / Gradle tool windows)
   "maven-project": "maven/mavenProject",

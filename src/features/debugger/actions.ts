@@ -906,6 +906,37 @@ export function registerDebugActions(): () => void {
       },
     },
     {
+      id: "debug.dotnetCounters",
+      title: "Show .NET Counters",
+      category: "Debug",
+      icon: "counters",
+      keywords: ["dotnet-counters", "counters", "cpu", "gc", "memory"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetCounters", { target: { kind: "debug", session: root.id }, name: root.name });
+      },
+    },
+    {
+      id: "debug.dotnetHeapSnapshot",
+      title: "Capture .NET Heap Snapshot",
+      category: "Debug",
+      icon: "heap-snapshot",
+      keywords: ["dotnet-gcdump", "gcdump", "memory", "heap", "snapshot"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetHeapSnapshot", {
+          target: { kind: "debug", session: root.id },
+          name: root.name,
+        });
+      },
+    },
+    {
       id: "debug.startPageProfile",
       title: "Start CPU Profile",
       description: "Record where the debugged page spends its time",

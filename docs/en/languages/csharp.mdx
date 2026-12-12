@@ -179,6 +179,19 @@ The xUnit, NUnit and MSTest templates already reference `coverlet.collector`. Wh
 
 Each run writes its results to its own temporary directory, so older reports in `TestResults` are never mixed in, and the reports of several test projects are merged. A stopped run shows no coverage. Remove your own `--results-directory` from the test arguments for coverage runs.
 
+## Profiling
+
+**Profile** on a .NET Project configuration builds the project and runs its output assembly under [dotnet-trace](https://github.com/dotnet/diagnostics) (MIT), installed as a .NET tool when you accept the notification. The CPU samples open in the [Profiler](/en/guide/profiler) tool window when the program exits or you stop it. Run targets (SSH, containers) and `dotnet test` configurations are not profiled.
+
+### Counters and heap snapshots
+
+While a .NET Project configuration runs, two buttons on the Run tool window's toolbar watch its program; the Debug tool window's **More** menu has the same actions for a program under netcoredbg:
+
+- **Show .NET Counters** opens a **Counters** tab with the System.Runtime counters of [dotnet-counters](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-counters): CPU usage, working set, GC heap size, gen 0/1/2 collections, thread pool queue length and threads, and exceptions. The tool writes its values in batches, so they update every second or two. Watching stops when the program exits, when you click **Stop Watching**, or when you close the tab.
+- **Capture .NET Heap Snapshot** writes a `.gcdump` with [dotnet-gcdump](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-gcdump) (taking one runs a full garbage collection in the program) and lists the live objects by type, with their count and size. For paths to roots, open the file in PerfView or Visual Studio; the toolbar reveals it.
+
+Both tools are MIT-licensed .NET tools, installed from the tool registry when you accept the notification (they need the .NET 8 SDK or newer). They attach to the first .NET program the run started, also under `dotnet run` (while it still builds, they wait for the program); a .NET process that program starts in turn is not watched. Run targets (SSH, containers) are not supported.
+
 ## Debugging
 
 Running a .NET Project configuration, or a project file from the Project view, with **Debug** builds the project, asks MSBuild for its output assembly (`TargetPath`, in the Debug configuration) and launches it under netcoredbg.

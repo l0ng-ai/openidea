@@ -366,6 +366,8 @@ docker_set_registry_password                 always             project_host bin
 docker_settings                              always             project_host bindings async
 docker_snapshot                              trusted            project_host bindings async
 docker_volume_sizes                          trusted            project_host bindings async
+dotnet_counters                              trusted            desktop      bindings async
+dotnet_gcdump                                trusted            desktop      bindings async
 end_process                                  trusted            desktop      bindings async
 env_reload                                   always             project_host bindings async
 file_dialog_needs_gtk                        always             desktop      bindings async

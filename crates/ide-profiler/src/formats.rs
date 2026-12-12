@@ -121,6 +121,64 @@ fn source_location(entry: &Value) -> Option<(PathBuf, u32)> {
 }
 
 /// Adds a V8 CPU profile (`node --cpu-prof`), weighted by sampled time in milliseconds.
+/// A speedscope file from `dotnet-trace`: one evented profile per thread, each stack starting
+/// with `Process… / (Non-Activities) / Threads / Thread (id)` and ending in `CPU_TIME` while the
+/// thread ran managed code. Only those intervals count: a blocked or sleeping thread's time
+/// (`UNMANAGED_CODE_TIME`) is not CPU time. Weights are milliseconds.
+pub(crate) fn add_speedscope(b: &mut TreeBuilder, json: &str) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        shared: Shared,
+        profiles: Vec<SpeedscopeProfile>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Shared {
+        frames: Vec<Named>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Named {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct SpeedscopeProfile {
+        #[serde(default)]
+        events: Vec<Event>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Event {
+        #[serde(rename = "type")]
+        kind: String,
+        frame: usize,
+        at: f64,
+    }
+    let file: File = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let name = |i: usize| file.shared.frames.get(i).map_or("", |f| f.name.as_str());
+    for profile in &file.profiles {
+        let mut stack: Vec<usize> = Vec::new();
+        let mut last = None;
+        for e in &profile.events {
+            if let Some(at) = last
+                && e.at > at
+                && stack.last().is_some_and(|&f| name(f) == "CPU_TIME")
+            {
+                let start = stack.iter().position(|&f| name(f).starts_with("Thread (")).map_or(0, |i| i + 1);
+                let frames = &stack[start..stack.len() - 1];
+                if !frames.is_empty() {
+                    b.add_stack(frames.iter().map(|&f| FrameKey::named(name(f))), e.at - at);
+                }
+            }
+            last = Some(e.at);
+            match e.kind.as_str() {
+                "O" => stack.push(e.frame),
+                // A trace cut short by Stop can close frames it never opened.
+                "C" => _ = stack.pop(),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn add_cpuprofile(b: &mut TreeBuilder, json: &str) -> Result<(), String> {
     let v: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let nodes = v.get("nodes").and_then(Value::as_array).ok_or("no nodes")?;

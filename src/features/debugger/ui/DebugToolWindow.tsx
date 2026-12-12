@@ -105,6 +105,8 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "action", action: "debug.resetFrame", icon: "reset-frame" },
   { kind: "separator" },
   { kind: "action", action: "debug.dumpThreads", icon: "thread-dump" },
+  { kind: "action", action: "debug.dotnetCounters", icon: "counters" },
+  { kind: "action", action: "debug.dotnetHeapSnapshot", icon: "heap-snapshot" },
 ];
 
 function MoreActions() {
