@@ -120,6 +120,33 @@ fn an_interpreter_outside_detection_is_named_like_a_detected_one() {
     assert_eq!(crate::python_interpreter_sdk(&elsewhere, Some(&root)).unwrap().name, "Python 3.12 (.venv)");
 }
 
+#[test]
+#[cfg(unix)]
+fn old_python_without_isolated_mode_is_discovered() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_interpreter(tmp.path(), "python23");
+    std::fs::write(&python, "#!/bin/sh\n[ \"$1\" = '-c' ] || exit 1\necho 2.3.3\n").unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let sdk = crate::python_interpreter_sdk(&python, None).unwrap();
+    assert_eq!(sdk.name, "Python 2.3");
+    assert_eq!(sdk.version.as_deref(), Some("2.3.3"));
+}
+
+#[test]
+#[cfg(windows)]
+fn configured_python_23_executable_is_discovered() {
+    let Some(path) = std::env::var_os("OPENIDEA_TEST_PYTHON_23").map(std::path::PathBuf::from) else { return };
+    if !path.is_file() {
+        return;
+    }
+
+    let sdk = crate::python_interpreter_sdk(&path, None).expect("Python 2.3 interpreter should be discoverable");
+    assert_eq!(sdk.version.as_deref(), Some("2.3.3"));
+}
+
 #[cfg(unix)]
 fn working_python(path: &Path) {
     use std::os::unix::fs::PermissionsExt;

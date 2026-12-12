@@ -710,13 +710,7 @@ pub fn python_interpreter_sdk(path: &Path, root: Option<&Path>) -> Option<Sdk> {
     }
     // Run Python code: --version and pyvenv.cfg can still work after the base
     // installation (including its standard library) has been removed.
-    let version =
-        query(&path, &["-I", "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"], VERSION_TIMEOUT)?;
-    if version.split('.').count() != 3
-        || !version.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-    {
-        return None;
-    }
+    let version = python_code_version(&path)?;
     let source = if let Some(home) = venv_of(&path) {
         let pipenv_home = root.and_then(pipenv_env_python).and_then(|p| venv_of(&p));
         if pipenv_home.is_some_and(|p| dunce::canonicalize(p).is_ok_and(|p| dunce::canonicalize(&home).ok() == Some(p)))
@@ -746,7 +740,20 @@ pub(crate) fn hatch_sdk(path: &Path, project: &Path, name: &str) -> Option<Sdk> 
 fn python_version(path: &Path) -> Option<String> {
     query(path, &["--version"], VERSION_TIMEOUT)
         .and_then(|v| v.strip_prefix("Python ").map(str::to_owned))
+        .or_else(|| query(path, &["-V"], VERSION_TIMEOUT).and_then(|v| v.strip_prefix("Python ").map(str::to_owned)))
+        .or_else(|| python_code_version(path))
         .or_else(|| pyvenv_version(path))
+}
+
+const PYTHON_VERSION_CODE: &str = "import sys; print('.'.join(map(str, sys.version_info[:3])))";
+
+fn python_code_version(path: &Path) -> Option<String> {
+    let output = query(path, &["-I", "-c", PYTHON_VERSION_CODE], VERSION_TIMEOUT)
+        .or_else(|| query(path, &["-c", PYTHON_VERSION_CODE], VERSION_TIMEOUT))?;
+    let version = output.trim();
+    let parts: Vec<_> = version.split('.').collect();
+    (parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())))
+        .then(|| version.to_owned())
 }
 
 fn python_sdk_with_version(
