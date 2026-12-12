@@ -871,6 +871,62 @@ mod tests {
     }
 
     #[test]
+    fn inherited_pom_changes_invalidate_the_child_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let shared = tmp.path().join("shared");
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let parent = shared.join("pom.xml");
+        let write_version = |version: &str| {
+            std::fs::write(
+                &parent,
+                format!(
+                    "<project><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>\
+                 <properties><lib.version>{version}</lib.version></properties></project>"
+                ),
+            )
+            .unwrap();
+        };
+        write_version("1");
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>
+            <relativePath>../shared/pom.xml</relativePath></parent><artifactId>child</artifactId>
+            <dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId>
+            <version>${lib.version}</version></dependency></dependencies></project>"#,
+        )
+        .unwrap();
+        let load = || maven::load_with_repo(&root, None);
+        let original = load();
+        let cached = MavenCache {
+            version: MAVEN_CACHE_VERSION,
+            hash: hash_files(&maven::build_files(&root, &original)),
+            verbose: true,
+            projects: vec![CachedMavenProject {
+                key: original.projects[0].key(),
+                dependencies: original.projects[0].dependencies.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        write_cache(&cache, MAVEN_CACHE, &cached).unwrap();
+        let read = || {
+            let mut model = load();
+            apply_maven_cache(&root, &cache, &mut model);
+            model
+        };
+        assert!(!read().stale);
+        write_version("2");
+        let changed = read();
+        assert!(changed.stale);
+        assert_eq!(changed.projects[0].dependencies[0].version.as_deref(), Some("2"));
+        std::fs::remove_file(parent).unwrap();
+        assert!(read().stale);
+    }
+
+    #[test]
     fn caches_merge_and_go_stale() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("p");
