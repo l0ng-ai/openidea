@@ -684,10 +684,9 @@ export function installGitLog(): () => void {
     forgetLogUsers(e.root);
     const ofRepo = (repo: string | null | undefined) => (repo ?? e.root) === e.root;
     for (const [id, view] of parked) {
+      if (!logRepositoryScope(logState(id)).repositories.some(ofRepo)) continue;
       if (!view.commits.length) parked.set(id, { ...freshView(view.filters), options: view.options });
-      // A User filter may match commits of this repository now that it listed none before.
-      else if (view.filters.authors.length || view.commits.some((c) => ofRepo(commitRepo(c))))
-        void reloadLog({ preserve: true, join: false }, id);
+      else void reloadLog({ preserve: true, join: false }, id);
     }
     const state = useGitLog.getState();
     const { commits, loading, done, error } = state;

@@ -20,7 +20,16 @@ vi.mock("@/platform/ipc", async (original) => {
 
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { fetchLogUsers, resetLogUsers } from "../log/logUsers";
-import { emptyFilters, installGitLog, reloadLog, setLogFilters, useGitLog } from "../logStore";
+import {
+  emptyFilters,
+  installGitLog,
+  logState,
+  openLogTab,
+  reloadLog,
+  selectGitTab,
+  setLogFilters,
+  useGitLog,
+} from "../logStore";
 import { useVcs } from "../store";
 
 const ok = <T>(data: T) => ({ status: "ok" as const, data });
@@ -38,6 +47,7 @@ const c = (id: string, author: string, parents: string[] = []): Commit => ({
 
 let stop: () => void;
 beforeEach(() => {
+  localStorage.clear();
   resetLogUsers();
   api.log.mockReset().mockResolvedValue(ok([]));
   api.refs.mockReset().mockResolvedValue(ok({}));
@@ -82,6 +92,40 @@ describe("a .mailmap edit (#9598)", () => {
     await Promise.resolve();
     expect(api.log).not.toHaveBeenCalled();
     expect(useGitLog.getState().loading).toBe(false);
+  });
+
+  it("reloads a Log in another tab in place, keeping its selection", async () => {
+    api.log.mockResolvedValue(ok([c("b", "Old Name", ["a"]), c("a", "Old Name")]));
+    await reloadLog();
+    useGitLog.setState({ selected: "a", selection: ["a"] });
+    openLogTab("log", "Other");
+    await vi.waitFor(() => expect(useGitLog.getState().loading).toBe(false));
+    api.log.mockResolvedValue(ok([c("b", "New Name", ["a"]), c("a", "New Name")]));
+    await mailmapEdited();
+    await vi.waitFor(() =>
+      expect(logState("log").commits.map((commit) => commit.author)).toEqual(["New Name", "New Name"]),
+    );
+    selectGitTab("log");
+    expect(useGitLog.getState().selected).toBe("a");
+    expect(useGitLog.getState().commits.map((commit) => commit.author)).toEqual(["New Name", "New Name"]);
+  });
+
+  it("leaves a Log of another repository in another tab alone", async () => {
+    useVcs.setState({ roots: ["/a", "/b"] });
+    setLogFilters({ repositories: ["/b"] });
+    api.log.mockResolvedValue(ok([c("b1", "Someone")]));
+    await vi.waitFor(() => expect(useGitLog.getState().commits.map((commit) => commit.id)).toEqual(["b1"]));
+    useGitLog.setState({ selected: "b1", selection: ["b1"] });
+    openLogTab("log", "Other", "toolWindow", ["/a"]);
+    await vi.waitFor(() => expect(useGitLog.getState().loading).toBe(false));
+    api.log.mockClear();
+    emitLocalIdeEvent({ type: "mailmapChanged", root: "/a" });
+    await vi.waitFor(() => expect(useGitLog.getState().loading).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(api.log.mock.calls.filter(([repo]) => repo === "/b")).toEqual([]);
+    selectGitTab("log");
+    expect(useGitLog.getState().selected).toBe("b1");
+    expect(useGitLog.getState().commits.map((commit) => commit.id)).toEqual(["b1"]);
   });
 
   it("lists the authors again within five minutes", async () => {

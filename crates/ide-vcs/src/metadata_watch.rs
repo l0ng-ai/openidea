@@ -29,6 +29,9 @@ enum Scope {
     Refs,
     /// These files only (mailmaps).
     Files(BTreeSet<OsString>),
+    /// The watched path itself: a mailmap on macOS, where a non-recursive watch of its folder
+    /// still receives that folder's whole subtree from FSEvents (a mailmap in the home folder).
+    File,
 }
 
 impl MetadataWatch {
@@ -94,7 +97,11 @@ impl MetadataWatch {
             .collect();
         for repo in repos {
             for file in repo.mailmap_files().into_iter().filter(|f| !git_dirs.iter().any(|d| f.starts_with(d))) {
-                if let (Some(dir), Some(name)) = (file.parent(), file.file_name())
+                if cfg!(target_os = "macos") {
+                    if !watched_by_project(&covered, &file) {
+                        wanted.entry(file).or_insert(Scope::File);
+                    }
+                } else if let (Some(dir), Some(name)) = (file.parent(), file.file_name())
                     && !watched_by_project(&covered, dir)
                     && let Scope::Files(names) =
                         wanted.entry(dir.to_path_buf()).or_insert(Scope::Files(BTreeSet::new()))
@@ -141,6 +148,7 @@ fn is_metadata(dirs: &BTreeMap<PathBuf, Scope>, path: &Path) -> bool {
         (Ok(rest), Scope::Metadata) => rest.to_str().is_some_and(|r| matches!(r, "HEAD" | "index" | "packed-refs")),
         (Ok(rest), Scope::Refs) => !rest.as_os_str().is_empty(),
         (Ok(rest), Scope::Files(names)) => names.contains(rest.as_os_str()),
+        (Ok(rest), Scope::File) => rest.as_os_str().is_empty(),
         (Err(_), _) => false,
     })
 }
@@ -176,6 +184,7 @@ mod tests {
             (PathBuf::from("/r/.git"), Scope::Metadata),
             (PathBuf::from("/r/.git/refs"), Scope::Refs),
             (PathBuf::from("/home"), Scope::Files(BTreeSet::from([".mailmap".into()]))),
+            (PathBuf::from("/elsewhere/authors.map"), Scope::File),
         ]);
         for (path, expected) in [
             ("/r/.git/HEAD", true),
@@ -193,6 +202,9 @@ mod tests {
             ("/home/.mailmap.lock", false),
             ("/home/HEAD", false),
             ("/home/sub/.mailmap", false),
+            ("/elsewhere/authors.map", true),
+            ("/elsewhere/authors.map/x", false),
+            ("/elsewhere/other.map", false),
         ] {
             assert_eq!(is_metadata(&dirs, Path::new(path)), expected, "{path}");
         }
@@ -237,6 +249,38 @@ mod tests {
         }
     }
 
+    /// A folder watched for a mailmap that later turns out to be a repository's `refs` is
+    /// watched again, recursively.
+    #[test]
+    fn a_mailmap_folder_that_becomes_refs_still_reports_branch_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (a, b) = (base.join("a"), base.join("b"));
+        for dir in [&a, &b] {
+            std::fs::create_dir(dir).unwrap();
+            git(dir, &["init", "-q", "-b", "main"]);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        }
+        git(&b, &["branch", "team/topic"]);
+        git(&a, &["config", "mailmap.file", b.join(".git/refs/authors.map").to_str().unwrap()]);
+        let a = Arc::new(Repo::discover(&a).unwrap().unwrap());
+        a.set_execution_allowed(true);
+        let b_repo = Arc::new(Repo::discover(&b).unwrap().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let watch = {
+            let seen = seen.clone();
+            MetadataWatch::new(move |paths| seen.lock().unwrap().extend(paths)).unwrap()
+        };
+        let covered = base.join("elsewhere");
+        watch.set_repos(std::slice::from_ref(&a), &covered);
+        watch.set_repos(&[a.clone(), b_repo], &covered);
+        std::thread::sleep(Duration::from_millis(300));
+        git(&b, &["commit", "-q", "--allow-empty", "-m", "on main"]);
+        git(&b, &["branch", "-f", "team/topic", "HEAD"]);
+        let topic = b.join(".git/refs/heads/team/topic");
+        assert!(wait_for(&seen, |p| p.contains(&topic)), "{:?}", seen.lock().unwrap());
+    }
+
     #[test]
     fn the_project_watcher_reports_its_git_dirs_but_not_submodule_ones() {
         let root = Path::new("/p");
@@ -264,8 +308,10 @@ mod tests {
         watch.set_repos(std::slice::from_ref(&repo), &root);
         assert!(watch.watched_dirs().is_empty());
         watch.set_repos(std::slice::from_ref(&repo), &root.join("elsewhere"));
-        // The git directory, `refs` and the worktree root for its `.mailmap`.
-        assert_eq!(watch.watched_dirs().len(), 3, "{:?}", watch.watched_dirs());
+        // The git directory, `refs` and, but on macOS, the worktree root for its `.mailmap`. macOS
+        // watches the file itself, which doesn't exist here.
+        let mailmap = usize::from(!cfg!(target_os = "macos"));
+        assert_eq!(watch.watched_dirs().len(), 2 + mailmap, "{:?}", watch.watched_dirs());
         watch.set_repos(&[], &root);
         assert!(watch.watched_dirs().is_empty());
     }
