@@ -4,7 +4,7 @@ import { PhoneLinkStatus } from "@/phone/PhoneLinkStatus";
 import { onPhoneProjectsChanged } from "@/phone/project";
 import { executeAction, useActions } from "@/platform/actions";
 import { call, commands, isTauri, type OpenProject, type RecentProject } from "@/platform/ipc";
-import { HighlightedText, Icon, Popup, showContextMenu, type IconName, T } from "@/ui";
+import { HighlightedText, Icon, IconButton, Popup, showContextMenu, type IconName, T } from "@/ui";
 import type { ProjectPopupProps } from "@/workbench/contributions";
 import { askRemoveRecent, ProjectBadge, projectAppearanceMenu, recentMenu, unavailableTitle } from "./RecentList";
 import { filterRecent, loadRecent, openRecent, useRecent, type RecentMatch } from "./recent";
@@ -89,8 +89,8 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
     if (!e) return;
     onClose();
     if (e.kind === "action") void executeAction(e.id);
-    // An open project goes to its window.
-    else if (e.open && !parseRemoteLocation(e.m.project.path))
+    // An open project goes to its window; the phone opens it alongside the desktop's.
+    else if (e.open && !import.meta.env.VITE_OPENIDEA_PHONE && !parseRemoteLocation(e.m.project.path))
       void call(commands.windowOpenProject(e.m.project.path, false, [], false)).catch(() => undefined);
     // Opening a remote location focuses the window already connected to it.
     else void openRecent(e.m.project, override);
@@ -187,7 +187,23 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
                   <span className={styles.label}>{tx(e.label)}</span>
                 </>
               ) : (
-                <ProjectRow m={e.m} active={i === current} />
+                <>
+                  <ProjectRow m={e.m} active={i === current} closed={phone && !e.open} />
+                  {phone && e.open && (
+                    <IconButton
+                      icon="close"
+                      className={styles.close}
+                      title={tx("Close Project")}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onClose();
+                        void import("@/phone/project")
+                          .then((m) => m.closeEverywhere(e.m.project.path, e.m.project.name))
+                          .catch((error: unknown) => console.warn("cannot close the project", error));
+                      }}
+                    />
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -212,7 +228,10 @@ function Header({ first, children }: { first: boolean; children: ReactNode }) {
   );
 }
 
-function ProjectRow({ m, active }: { m: RecentMatch; active: boolean }) {
+/** On the phone the popup lists what the desktop has open; the other recent projects look closed. */
+const phone = !!import.meta.env.VITE_OPENIDEA_PHONE;
+
+function ProjectRow({ m, active, closed = false }: { m: RecentMatch; active: boolean; closed?: boolean }) {
   return (
     <>
       <ProjectBadge
@@ -223,7 +242,7 @@ function ProjectRow({ m, active }: { m: RecentMatch; active: boolean }) {
       />
       <span className={styles.text} title={unavailableTitle(m.project)}>
         <HighlightedText
-          className={clsx(styles.name, m.project.missing && styles.unavailable)}
+          className={clsx(styles.name, (m.project.missing || closed) && styles.unavailable)}
           text={m.project.name}
           indices={m.nameMatch}
           tone={active ? "accent" : "strong"}

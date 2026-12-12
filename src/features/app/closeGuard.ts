@@ -117,6 +117,8 @@ export interface CloseDeps {
   runningProcesses: () => Promise<readonly string[]>;
   /** Active AI agent tasks in this window. */
   runningAgentTasks?: () => Promise<readonly RunningAgentTask[]>;
+  /** Whether another window (a desktop window, a paired phone) shows this project too: leaving it stops nothing. */
+  projectShared?: () => Promise<boolean>;
   /** Arms or clears one-shot auto-resume on `ids` for the next reopen. */
   armAutoResumeAgents?: (ids: string[], enabled: boolean) => Promise<void>;
   /** Stops them, gracefully first and SIGKILL when asked, as IDEA's close does. */
@@ -252,6 +254,7 @@ const defaultDeps: CloseDeps = {
   },
   runningProcesses: async () => (await liveProcesses()).map((p) => p.name),
   runningAgentTasks: () => liveAgentTasks(),
+  projectShared: () => commands.projectShared(),
   armAutoResumeAgents: (ids, enabled) => setAgentAutoResumeOnce(ids, enabled),
   terminate: (kill) => stopRunningProcesses(kill),
   waitForProcesses: async () => {
@@ -284,6 +287,11 @@ async function terminateForClose(names: readonly string[], deps: CloseDeps): Pro
 /** Process names this close would terminate; an unavailable feature list never blocks closing. */
 async function processNames(deps: CloseDeps): Promise<string[]> {
   return [...new Set(await deps.runningProcesses().catch(() => []))].filter(Boolean);
+}
+
+/** A failed check asks as if the project closes with this window. */
+async function isShared(deps: CloseDeps): Promise<boolean> {
+  return (await deps.projectShared?.().catch(() => false)) ?? false;
 }
 
 async function agentTasksForClose(deps: CloseDeps): Promise<readonly RunningAgentTask[]> {
@@ -407,8 +415,11 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
         if (r.checked) await deps.rememberRemoteClose?.(r.button).catch(() => {});
       }
     }
-    const confirmTerminate = !remote.session && workflowSettings().run.confirmTerminate;
-    const confirmTerminateAgents = (!remote.session || stop) && confirmTerminateAgentsEnabled(s.settings);
+    // Another window keeps a shared project running; quitting or stopping the backend ends it anyway.
+    const stopsProject = quitting || stop || !(await isShared(deps));
+    const confirmTerminate = !remote.session && stopsProject && workflowSettings().run.confirmTerminate;
+    const confirmTerminateAgents =
+      (!remote.session || stop) && stopsProject && confirmTerminateAgentsEnabled(s.settings);
     const ok = await decideClose(
       {
         quitting,
@@ -506,8 +517,9 @@ export async function confirmLeave(
   keepUntitled = true,
 ): Promise<boolean> {
   if (!(await closeDocumentWindows())) return false;
-  const confirmTerminate = !isRemoteWindow() && workflowSettings().run.confirmTerminate;
-  const confirmTerminateAgents = !isRemoteWindow() && confirmTerminateAgentsEnabled(useProject.getState().settings);
+  const stopsProject = !isRemoteWindow() && !(await isShared(deps));
+  const confirmTerminate = stopsProject && workflowSettings().run.confirmTerminate;
+  const confirmTerminateAgents = stopsProject && confirmTerminateAgentsEnabled(useProject.getState().settings);
   // Untitled buffers follow the window into another project: they are neither counted nor
   // saved then (the window keeps them open). Closing to Welcome drops them, so they count.
   const untitled = new Set(keepUntitled ? (maybeEditorService()?.untitledDirtyDocumentIds?.() ?? []) : []);

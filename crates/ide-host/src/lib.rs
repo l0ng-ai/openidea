@@ -1060,6 +1060,23 @@ mod tests {
         host.close_project("main");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_is_shared_while_another_window_shows_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+        assert!(!ops::project::project_shared(&host, "main"));
+        host.open_project("mobile-a-main", &root).unwrap();
+        assert!(ops::project::project_shared(&host, "main"));
+        assert!(ops::project::project_shared(&host, "mobile-a-main"));
+        host.close_project("mobile-a-main");
+        assert!(!ops::project::project_shared(&host, "main"));
+        host.close_project("main");
+    }
+
     async fn minimal_debug_adapter<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
         stream: S,
     ) {

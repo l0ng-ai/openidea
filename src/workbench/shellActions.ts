@@ -71,8 +71,11 @@ export function registerShellActions(): () => void {
       title: "Close Project",
       category: "File",
       when: "projectOpen",
-      run: async () => {
-        if (!useProject.getState().project || !(await confirmLeaveProject(false))) return;
+      // `confirmed`: a paired phone closes the project here and has asked already; save instead of asking.
+      run: async ({ arg }) => {
+        if (!useProject.getState().project) return;
+        if (arg === "confirmed") await maybeEditorService()?.saveAll({ skipUntitled: true });
+        else if (!(await confirmLeaveProject(false))) return;
         try {
           await closeProject();
         } catch (e) {
