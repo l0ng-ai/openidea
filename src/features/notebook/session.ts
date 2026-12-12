@@ -1,5 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
-import { ChangeSet, type EditorState, Text } from "@codemirror/state";
+import { ChangeSet, type EditorState, Text, type Transaction } from "@codemirror/state";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
@@ -9,7 +9,6 @@ import type {
   NotebookOutputEvent,
   Sdk,
   RequestId,
-  TextChange,
 } from "@/bindings";
 import { minimalChanges } from "@/editor/core/sync/diff";
 import { tx } from "@/platform/i18n";
@@ -135,21 +134,62 @@ export function caretAfterHistory(before: string, after: string, head: number): 
   return positionOf(after, after.length - suffix);
 }
 
-/** Map typing over the disk change as DocSync does. A whole-cell replacement has no edit
- * positions, so only combine changes separated by a line break in the original source. */
-function rebaseSource(base: string, typed: string, disk: string): string | null {
-  if (base === disk) return typed;
-  if (typed === base || typed === disk) return disk;
-  const local = minimalChanges(base, typed);
-  const remote = minimalChanges(base, disk);
-  // Repeated lines can place the same insertion or deletion on opposite sides of a newline.
-  const changesLines = ({ from, to, insert }: TextChange) =>
-    insert.includes("\n") || base.slice(from, to).includes("\n");
-  if (local.some(changesLines) || remote.some(changesLines)) return null;
-  const [first, second] = local[0]!.from < remote[0]!.from ? [local, remote] : [remote, local];
-  if (!base.slice(first.at(-1)!.to, second[0]!.from).includes("\n")) return null;
-  const mapped = ChangeSet.of(local, base.length, "\n").map(ChangeSet.of(remote, base.length, "\n"), true);
-  return mapped.apply(Text.of(disk.split("\n"))).toString();
+/** Repeated text can put the same insertion or deletion on either side of a disk change.
+ * Include equivalent positions when checking for a collision, but map the actual edit. */
+function touchesDisk(base: string, local: ChangeSet, disk: ChangeSet): boolean {
+  let conflict = false;
+  local.iterChanges((from, to, _start, _end, inserted) => {
+    const repeat = from === to ? inserted.toString() : inserted.length === 0 ? base.slice(from, to) : "";
+    if (repeat) {
+      let left = repeat.length - 1;
+      let right = 0;
+      while (from > 0 && base[from - 1] === repeat[left]) {
+        from--;
+        left = left === 0 ? repeat.length - 1 : left - 1;
+      }
+      while (to < base.length && base[to] === repeat[right]) {
+        to++;
+        right = (right + 1) % repeat.length;
+      }
+    }
+    if (disk.touchesRange(from, to)) conflict = true;
+  });
+  return conflict;
+}
+
+/** One disk diff per cell. Each transaction is relative to the previous keystroke, including
+ * when edits to another cell split the typing into several queue entries. */
+class SourceRebase {
+  private readonly disk: ChangeSet;
+  private local: ChangeSet;
+  private remote: ChangeSet;
+
+  constructor(
+    private base: string,
+    private source: string,
+  ) {
+    this.remote = this.disk = ChangeSet.of(minimalChanges(base, source), base.length, "\n");
+    this.local = ChangeSet.empty(base.length);
+  }
+
+  apply(typed: string, changes: readonly ChangeSet[]): string | null {
+    if (this.base === this.source) return typed;
+    if (typed === this.source) return typed;
+    for (const change of changes) {
+      if (change.length !== this.remote.length) return null;
+      let overlap = false;
+      change.iterChangedRanges((from, to) => {
+        if (this.remote.touchesRange(from, to)) overlap = true;
+      });
+      if (overlap) return null;
+      this.local = this.local.compose(change);
+      this.remote = this.remote.map(change);
+    }
+    if (!changes.length || touchesDisk(this.base, this.local, this.disk)) return null;
+    const text = Text.of(typed.split("\n"));
+    if (this.local.apply(Text.of(this.base.split("\n"))).toString() !== typed) return null;
+    return this.remote.apply(text).toString();
+  }
 }
 
 /** One session/queue per file; tabs and mounted React views do not own its lifetime. */
@@ -174,6 +214,7 @@ export class NotebookSession {
   private loading: Promise<void> | null = null;
   private pending: Pending[] = [];
   private reloading = Promise.resolve();
+  private reloadEdits: Map<Pending, ChangeSet[]> | null = null;
   private pumping: Promise<void> | null = null;
   private blocked = false;
   private disposed = false;
@@ -388,21 +429,34 @@ export class NotebookSession {
   private async reloadExternal() {
     const snapshot = this.state.snapshot;
     if (!snapshot || this.disposed || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
+    const edits = new Map<Pending, ChangeSet[]>();
+    this.reloadEdits = edits;
     // A closed or retired notebook has nothing to take; Reload from Disk still works.
     const reloaded = await this.backend.reloadExternal(snapshot.id).catch(() => null);
+    this.reloadEdits = null;
     if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
     // The pump waits for this reload, but typing stays visible over the old snapshot.
+    const rebases = new Map<string, SourceRebase>();
     for (const item of this.pending) {
       const { edit } = item;
       if (edit.type !== "setSource") continue;
-      const before = snapshot.cells.find((cell) => cell.id === edit.cell);
-      const after = reloaded.cells.find((cell) => cell.id === edit.cell);
-      const source =
-        before && after && before.cellType === after.cellType
-          ? rebaseSource(before.source, edit.source, after.source)
-          : null;
-      if (source === null) item.conflict = true;
-      else item.edit = { ...edit, source };
+      let rebase = rebases.get(edit.cell);
+      if (!rebase) {
+        const before = snapshot.cells.find((cell) => cell.id === edit.cell);
+        const after = reloaded.cells.find((cell) => cell.id === edit.cell);
+        if (!before || !after || before.cellType !== after.cellType) {
+          item.conflict = true;
+          break;
+        }
+        rebase = new SourceRebase(before.source, after.source);
+        rebases.set(edit.cell, rebase);
+      }
+      const source = rebase.apply(edit.source, edits.get(item) ?? []);
+      if (source === null) {
+        item.conflict = true;
+        break;
+      }
+      item.edit = { ...edit, source };
     }
     this.editors.clear();
     this.output.reset();
@@ -449,7 +503,7 @@ export class NotebookSession {
       return source === cell.source ? cell : { ...cell, source };
     });
   }
-  edit(edit: NotebookEdit) {
+  edit(edit: NotebookEdit, transactions?: readonly Transaction[]) {
     if (this.disposed || this.state.frozen || !this.state.snapshot) return;
     if (this.state.running && edit.type !== "setSource") {
       this.reportOperation(new Error("Stop execution before changing notebook structure."), "mutation");
@@ -467,6 +521,12 @@ export class NotebookSession {
     )
       last.edit = edit;
     else this.pending.push({ edit, committed: false });
+    if (this.reloadEdits && transactions) {
+      const item = this.pending.at(-1)!;
+      const edits = this.reloadEdits.get(item) ?? [];
+      for (const tr of transactions) if (tr.docChanged) edits.push(tr.changes);
+      this.reloadEdits.set(item, edits);
+    }
     this.publish();
     if (!this.blocked) void this.pump().catch(() => {});
   }

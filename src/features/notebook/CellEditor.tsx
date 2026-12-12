@@ -168,7 +168,7 @@ export function CellEditor({
           setContext("editorTextFocus", update.view.hasFocus);
         }
         if (update.docChanged && update.transactions.some((tr) => !tr.annotation(external))) {
-          session.edit({ type: "setSource", cell: id, source: update.state.doc.toString() });
+          session.edit({ type: "setSource", cell: id, source: update.state.doc.toString() }, update.transactions);
         }
       }),
     ];

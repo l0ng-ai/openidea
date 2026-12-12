@@ -175,13 +175,18 @@ describe("shared notebook mutation session", () => {
     await session.load();
     changedOnDisk(session.path);
     await started.promise;
-    const type = (source: string) => session.edit({ type: "setSource", cell: cell.id, source });
+    let state = EditorState.create({ doc: base });
+    const type = (from: number, insert: string, to = from) => {
+      const tr = state.update({ changes: { from, to, insert } });
+      state = tr.state;
+      session.edit({ type: "setSource", cell: cell.id, source: state.doc.toString() }, [tr]);
+    };
     return { m, session, type, answer };
   }
 
   it("applies typing during an external reload on top of the change on disk", async () => {
     const { m, session, type, answer } = await duringReload("a = 1\nb = 2", "a = 10\nb = 2");
-    type("a = 1\nb = 2!");
+    type("a = 1\nb = 2".length, "!");
     answer.resolve();
     await session.save();
     expect(session.getState().error).toBeNull();
@@ -192,10 +197,10 @@ describe("shared notebook mutation session", () => {
   it("keeps typing visible and holds Save until the external reload answers", async () => {
     const { m, session, type, answer } = await duringReload("😀\nold", "😀\nnew");
     const edit = vi.spyOn(m.backend, "edit");
-    type("😀a\nold");
+    type(2, "a");
     const saved = session.save();
     await Promise.resolve();
-    type("😀ab\nold");
+    type(3, "b");
     expect(session.cells()[0]!.source).toBe("😀ab\nold");
     expect(edit).not.toHaveBeenCalled();
     answer.resolve();
@@ -205,9 +210,32 @@ describe("shared notebook mutation session", () => {
     await session.close();
   });
 
+  it("maps successive edits through a separate change on the same line", async () => {
+    const { m, session, type, answer } = await duringReload("x = 1 + y", "x = 100 + y");
+    type(9, "z");
+    type(10, "!");
+    answer.resolve();
+    await session.save();
+    expect(m.read().cells[0]!.source).toBe("x = 100 + yz!");
+    await session.close();
+  });
+
+  it.each([
+    ["insertion", "abXcd", 2],
+    ["deletion start", "ad", 1],
+    ["deletion end", "ad", 3],
+  ])("blocks typing touching a disk %s", async (_, disk, at) => {
+    const { m, session, type, answer } = await duringReload("abcd", disk);
+    type(at, "!");
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(m.read().cells[0]!.source).toBe(disk);
+    await session.close();
+  });
+
   it("does not duplicate identical insertions during reload", async () => {
     const { m, session, type, answer } = await duringReload("x = 1", "x = 11");
-    type("x = 11");
+    type(4, "1");
     answer.resolve();
     await session.save();
     expect(m.read().cells[0]!.source).toBe("x = 11");
@@ -219,7 +247,8 @@ describe("shared notebook mutation session", () => {
     ["delete", "x = 1\nwork()\nwork()\n", "x = 1\nwork()\n", "x = 10\nwork()\n"],
   ])("keeps the draft when both sides %s a repeated line during reload", async (_, base, typed, disk) => {
     const { m, session, type, answer } = await duringReload(base, disk);
-    type(typed);
+    if (typed.length > base.length) type(base.length, "work()\n");
+    else type(typed.length, "", base.length);
     answer.resolve();
     await session.settled();
     expect(m.read().cells[0]!.source).toBe(disk);
@@ -231,7 +260,7 @@ describe("shared notebook mutation session", () => {
 
   it("keeps the pending source available to copy when the cell disappeared on disk", async () => {
     const { m, session, type, answer } = await duringReload("original", null);
-    type("unsaved");
+    type(0, "unsaved", "original".length);
     answer.resolve();
     await expect(session.save()).rejects.toThrow("changed on disk");
     expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: "unsaved" }]);
@@ -242,12 +271,12 @@ describe("shared notebook mutation session", () => {
   it("retains overlapping edits as a conflict across Save and Retry until explicit discard", async () => {
     const { m, session, type, answer } = await duringReload("f(1, 1)", "g(1, 1, 1)");
     const save = vi.spyOn(m.backend, "save");
-    type("f(1, 1, 1)");
+    type(6, ", 1");
     answer.resolve();
     await expect(session.save()).rejects.toThrow("changed on disk");
     expect(session.getState().error).toContain("changed on disk");
     expect(session.cells()[0]!.source).toBe("f(1, 1, 1)");
-    type("f(1, 1, 1)!");
+    type(10, "!");
     await expect(session.flush()).rejects.toThrow("changed on disk");
     expect(session.isDirty()).toBe(true);
     expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: "f(1, 1, 1)!" }]);

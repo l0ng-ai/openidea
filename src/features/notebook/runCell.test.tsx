@@ -6,6 +6,7 @@ import { StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { NotebookCell, NotebookEdit, NotebookSnapshot } from "@/bindings";
 import type * as Ipc from "@/platform/ipc";
+import { selectableText } from "@/ui/selectableText";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -16,7 +17,7 @@ import { activate } from ".";
 import { NotebookEditor } from "./NotebookEditor";
 import { NotebookSession, notebookBackend } from "./session";
 
-const held = vi.hoisted(() => ({ sessions: new Map<string, unknown>() }));
+const held = vi.hoisted(() => ({ sessions: new Map<string, unknown>(), fileChanged: () => {} }));
 vi.mock("./session", async (original) => ({
   ...(await original<typeof import("./session")>()),
   notebookSession: (path: string) => held.sessions.get(path),
@@ -24,7 +25,10 @@ vi.mock("./session", async (original) => ({
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof Ipc>()),
-  onIdeEvent: () => () => {},
+  onIdeEvent: (type: string, listener: (event: unknown) => void) => {
+    if (type === "fsChanged") held.fileChanged = () => listener({ created: [], modified: [PATH] });
+    return () => {};
+  },
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof TauriCore>()),
@@ -96,6 +100,7 @@ function notebook(path: string, cells: NotebookCell[]) {
   held.sessions.set(path, session);
   return {
     session,
+    backend,
     execute,
     edit,
     ran: () => execute.mock.calls.map(([, ids]) => ids).flat(),
@@ -156,6 +161,38 @@ async function focusText(n: number, scope?: ReturnType<typeof within>) {
   await vi.waitFor(() => expect(getContext().editorTextFocus).toBe(true));
   return view;
 }
+
+it("keeps typing in the cell editor through a separate change on disk", async () => {
+  const scope = await open();
+  const view = editorIn(region(1, scope));
+  const snapshot = await main.backend.get("document:" + PATH);
+  snapshot.version++;
+  snapshot.cells[0]!.source = "value = 1";
+  let release!: () => void;
+  main.backend.reloadExternal = () => new Promise((resolve) => (release = () => resolve(snapshot)));
+  await act(async () => {
+    held.fileChanged();
+    await Promise.resolve();
+    view.dispatch({ changes: { from: 5, insert: "!" }, selection: { anchor: 6 } });
+    release();
+    await main.session.settled();
+  });
+  expect(view.state.doc.toString()).toBe("value = 1!");
+  expect(view.state.selection.main.head).toBe(10);
+});
+
+it("makes a retained source draft selectable in the notebook alert", async () => {
+  const scope = await open();
+  main.edit.mockRejectedValueOnce(new Error("Save blocked"));
+  const view = editorIn(region(1, scope));
+  await act(async () => {
+    view.dispatch({ changes: { from: 5, insert: "!" } });
+    await main.session.settled();
+  });
+  const alert = scope.getByRole("alert");
+  fireEvent.click(within(alert).getByText("Uncommitted source edits"));
+  expect(within(alert).getByText("a = 1!")).toHaveClass(selectableText);
+});
 
 const CTRL = { ctrlKey: true };
 const SHIFT = { shiftKey: true };
