@@ -749,7 +749,7 @@ export async function linkSbtProjects() {
     title: tx`Link sbt Projects`,
     directory: false,
     defaultPath: root,
-    filters: [{ name: "sbt build files", extensions: ["sbt"] }],
+    filters: [{ name: tx`sbt build files`, extensions: ["sbt"] }],
   });
   if (!paths.length || useProject.getState().project?.root !== root || gen !== generation) return;
   const model = await call(commands.sbtLinkProjects(paths));
@@ -771,8 +771,11 @@ export async function unlinkSbtProjects(buildDir: string | null) {
     !build ||
     !(await confirm({
       title: "Unlink sbt project?",
-      message:
-        "Remove this build from sbt? Files will remain in the Project view; link its build.sbt again to restore it.",
+      // Outside-root builds are not registered in the Project view, so they promise
+      // only that the files stay on disk.
+      message: /^(?:[A-Za-z]:[\\/]|\/)/.test(build.dir)
+        ? "Remove this build from sbt? Its files stay on disk; link its build.sbt again to restore it."
+        : "Remove this build from sbt? Files will remain in the Project view; link its build.sbt again to restore it.",
       ok: "Unlink",
     }))
   )

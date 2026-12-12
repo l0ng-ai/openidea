@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   model: vi.fn(),
   configs: vi.fn(),
   notify: vi.fn(),
+  show: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -45,6 +46,7 @@ vi.mock("@/workbench/messages", () => ({ confirm: mocks.confirm }));
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   notifications: () => ({ notify: mocks.notify, expire: vi.fn() }),
+  toolWindowService: () => ({ show: mocks.show }),
 }));
 vi.mock("@/ui", async (original) => ({
   ...(await original<typeof import("@/ui")>()),

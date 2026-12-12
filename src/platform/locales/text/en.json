@@ -3440,6 +3440,7 @@
   "Opens Settings › Build, Execution, Deployment › sbt": "Opens Settings › Build, Execution, Deployment › sbt",
   "Unlink sbt Project": "Unlink sbt Project",
   "Unlink sbt project?": "Unlink sbt project?",
+  "Remove this build from sbt? Its files stay on disk; link its build.sbt again to restore it.": "Remove this build from sbt? Its files stay on disk; link its build.sbt again to restore it.",
   "Remove this build from sbt? Files will remain in the Project view; link its build.sbt again to restore it.": "Remove this build from sbt? Files will remain in the Project view; link its build.sbt again to restore it.",
   "sbt home": "sbt home",
   "Auto (sbt script of the build, else sbt on PATH)": "Auto (sbt script of the build, else sbt on PATH)",

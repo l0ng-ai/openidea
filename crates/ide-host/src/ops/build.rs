@@ -747,6 +747,20 @@ fn linked_sbt_paths(
     Ok(linked)
 }
 
+/// One lock per project root, so overlapping `set_sbt_projects` calls each start from
+/// the link list the previous call saved.
+static SBT_LINK_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn sbt_link_lock(root: &Path) -> Arc<Mutex<()>> {
+    SBT_LINK_LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(root.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 async fn set_sbt_projects(host: &Host, window: &str, paths: Vec<String>, link: bool) -> IdeResult<BuildModel> {
     host.require_trust(window)?;
     let project = host.project(window)?;
@@ -754,6 +768,13 @@ async fn set_sbt_projects(host: &Host, window: &str, paths: Vec<String>, link: b
         if ide_workspace::workspace::Workspace::load(&project.root)?.is_some() {
             return Err(IdeError::invalid("Open a workspace member as a project to link sbt builds"));
         }
+        // Read, compute and write of the saved links are one unit per project: overlapping
+        // link/unlink requests must not each start from the list the previous one replaced.
+        let link_lock = sbt_link_lock(&project.root);
+        let _links = link_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Another window may have saved links since this window's cache was read: start from
+        // the files, not the stale cache.
+        project.settings.reload();
         let linked = linked_sbt_paths(&project.root, &project.settings.effective().languages.sbt, &paths, link)?;
         let key = "languages.sbt.linkedProjects";
         let settings =

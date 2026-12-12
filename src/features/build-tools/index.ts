@@ -266,6 +266,17 @@ export function activate(): () => void {
     });
     toolWindowService().show("gradle", true);
   };
+  const showSbt = () => {
+    registered.sbt ??= registerToolWindow({
+      id: "sbt",
+      title: "sbt",
+      icon: "toolwindow-sbt",
+      anchor: "right",
+      order: 12,
+      component: SbtView,
+    });
+    toolWindowService().show("sbt", true);
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const scheduleLoad = () => {
     clearTimeout(timer);
@@ -699,8 +710,11 @@ export function activate(): () => void {
           "Choose one or more build.sbt files inside or outside the opened project. The opened folder stays the project root.",
         category: "sbt",
         icon: "plus",
-        when: SBT_WHEN,
-        run: () => linkSbtProjects(),
+        when: "projectOpen && !workspaceOpen",
+        run: async () => {
+          showSbt();
+          await linkSbtProjects();
+        },
       },
       {
         id: "sbt.unlinkProjects",

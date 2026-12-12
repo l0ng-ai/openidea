@@ -36,3 +36,32 @@ async fn sbt_links_are_validated_persisted_and_unlinked_without_removing_files()
     assert_eq!(model.sbt[0].dir, "b");
     host.shutdown().await;
 }
+
+/// Two windows of one root each cache the settings when they open. A link saved by one
+/// window must survive the next save of the other, which starts from a stale cache: the
+/// update reads the files under the per-root link lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_saved_by_one_window_survives_another_windows_stale_cache() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("workspace");
+    for dir in [root.join("a"), base.join("external"), base.join("external2")] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("build.sbt"), "").unwrap();
+    }
+    let config = base.join("config");
+    let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..common::host_config(&base) });
+    host.open_project("a", &root).unwrap();
+    host.open_project("b", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let external = base.join("external").to_string_lossy().into_owned();
+    ops::build::sbt_link_projects(&host, "a", vec![external.clone()]).await.unwrap();
+    let saved = || ide_workspace::SettingsStore::load(&config, Some(&root)).effective().languages.sbt.linked_projects;
+    // "a" is auto-discovered under the root; the link appends the outside build.
+    assert_eq!(saved(), Some(vec!["a".into(), external.clone()]));
+    // Window "b" still holds the settings it read when it opened, before "a" saved.
+    let external2 = base.join("external2").to_string_lossy().into_owned();
+    ops::build::sbt_link_projects(&host, "b", vec![external2.clone()]).await.unwrap();
+    assert_eq!(saved(), Some(vec!["a".into(), external, external2]));
+    host.shutdown().await;
+}

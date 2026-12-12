@@ -92,6 +92,7 @@ pub fn load_linked(
 }
 
 /// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles.
+#[allow(clippy::too_many_arguments)]
 pub fn load_linked_with_jdk(
     root: &Path,
     cache_dir: &Path,
@@ -449,9 +450,7 @@ mod tests {
                 &Default::default(),
                 &Default::default(),
                 None,
-                |_| {
-                    panic!("automatic discovery is off")
-                },
+                |_| panic!("automatic discovery is off"),
             )
         };
         assert!(load(&settings).maven.is_none());
