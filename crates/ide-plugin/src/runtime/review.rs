@@ -368,6 +368,8 @@ impl Runtime {
                 let event = mount.event(event)?;
                 let (result, opened) = self.call(inv, self.limits.timeout, |e, store| {
                     let ctx = store.data_mut().new_invocation()?;
+                    store.data_mut().interactive = true;
+                    store.data_mut().user_invoked = true;
                     store.data_mut().review_activation = activation;
                     let result = e.review.as_ref().unwrap().review_view().call_handle(
                         &mut *store,

@@ -658,6 +658,7 @@ interface ViewDecl {
   location: ToolWindowAnchor | "services";
   detail?: boolean;
   review?: boolean;
+  reviewGeneration?: string;
   header?: "default" | "none" | null;
   web?: string;
   group?: string | null;
@@ -778,7 +779,13 @@ function projectView(pluginId: string, decl: ViewDecl, index: number): () => voi
             header={decl.header === "none" ? "none" : "default"}
           />
         ) : decl.review ? (
-          <ChangeReview pluginId={pluginId} view={decl.id} label={decl.title} itemMenu={itemMenu} />
+          <ChangeReview
+            key={decl.reviewGeneration}
+            pluginId={pluginId}
+            view={decl.id}
+            label={decl.title}
+            itemMenu={itemMenu}
+          />
         ) : (
           <PluginView pluginId={pluginId} view={decl.id} detail={decl.detail} label={decl.title} itemMenu={itemMenu} />
         ),

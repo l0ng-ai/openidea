@@ -15,6 +15,7 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
     let directory = true;
     let expanded = true;
     let stage = 2;
+    let mount = 0;
     const item = (key: string, label: string) => ({
       key,
       label,
@@ -37,7 +38,9 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
         };
         switch (request.kind) {
           case "open":
-            return { kind: "mounted", value: "1" };
+            directory = true;
+            expanded = true;
+            return { kind: "mounted", value: String(++mount) };
           case "render":
             return {
               kind: "model",
@@ -125,4 +128,16 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
   await expect(pane.getByRole("treeitem")).toHaveCount(2);
   await button("Preview Diff").click();
   await expect(preview).toHaveCount(0);
+
+  // The manifest is identical after reload. Only the host registration changed.
+  await page.evaluate(async () => {
+    const store = "/src/features/plugins/store.ts";
+    const { usePlugins } = await import(/* @vite-ignore */ store);
+    const [item] = usePlugins.getState().ui;
+    usePlugins.setState({ ui: [{ ...item, decl: { ...item.decl, reviewGeneration: "2" } }] });
+  });
+  await expect(pane.getByRole("treeitem")).toHaveCount(3);
+  await button("Collapse All").click();
+  await expect(file).toBeHidden();
+  await expect(pane.getByRole("alert")).toHaveCount(0);
 });

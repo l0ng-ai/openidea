@@ -4,6 +4,7 @@ import type { ReviewReply, FileDiff } from "@/bindings";
 import * as actions from "@/platform/actions";
 import { registerEditorKind } from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
+import { focusedViewItem } from "../views/PluginView";
 import { ChangeReview } from "../views/ChangeReview";
 
 beforeEach(() => {
@@ -170,4 +171,20 @@ it("isolates two mounts of the same project through reversed replies and close d
   expect(b.container.textContent).toContain("Stage 3");
   b.activate();
   await waitFor(() => expect(actions.executeAction).toHaveBeenCalledTimes(3));
+});
+
+it("offers the selected row to shortcuts and the clicked row to context menus", async () => {
+  setup();
+  const itemMenu = vi.fn((key: string) => [{ kind: "action" as const, action: "test.inspect", args: key }]);
+  const { container } = render(<ChangeReview pluginId="test" view="changes" itemMenu={itemMenu} />);
+  const row = await within(container).findByText("config.toml");
+  expect(focusedViewItem("test", "test.inspect", row)).toBeNull();
+  fireEvent.mouseDown(row, { button: 0 });
+  fireEvent.click(row);
+  expect(focusedViewItem("test", "test.inspect", row)).toBe("config");
+  expect(focusedViewItem("other", "test.inspect", row)).toBeNull();
+  expect(focusedViewItem("test", "test.missing", row)).toBeNull();
+  itemMenu.mockClear();
+  expect(fireEvent.contextMenu(row)).toBe(false);
+  expect(itemMenu).toHaveBeenCalledWith("config");
 });

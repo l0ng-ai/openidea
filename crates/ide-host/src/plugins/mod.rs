@@ -418,6 +418,7 @@ pub struct PluginHost {
     providers: Arc<providers::Providers>,
     navigation: Mutex<navigation::NavigationIndex>,
     endpoints: Mutex<endpoints::Endpoints>,
+    review_windows: Mutex<BTreeMap<String, ide_core::CancellationToken>>,
     web_ptys: Mutex<BTreeMap<String, Vec<web::WebPtySession>>>,
     diagnostic_projects: Mutex<Vec<diagnostics::ProjectState>>,
     /// Validated UI declarations of installed packages (start-up reuses them).
@@ -569,6 +570,7 @@ impl PluginHost {
             providers,
             navigation: Mutex::default(),
             endpoints: Mutex::default(),
+            review_windows: Mutex::default(),
             web_ptys: Mutex::default(),
             diagnostic_projects: Mutex::default(),
             index,
@@ -916,8 +918,19 @@ impl PluginHost {
             .cloned()
             .collect();
         let ids: BTreeSet<&str> = visible.iter().map(|p| p.id()).collect();
-        let ui: Vec<UiContribution> =
-            self.ui.snapshot().into_iter().filter(|c| ids.contains(c.plugin_id.as_str())).collect();
+        let ui: Vec<UiContribution> = self
+            .ui
+            .snapshot_with_ids()
+            .into_iter()
+            .filter(|(_, c)| ids.contains(c.plugin_id.as_str()))
+            .map(|(seq, mut c)| {
+                // An identical declaration can now belong to a fresh Wasm instance.
+                if c.point == ui_points::VIEWS && c.decl["review"] == true {
+                    c.decl["reviewGeneration"] = seq.to_string().into();
+                }
+                c
+            })
+            .collect();
         let mut plugins: Vec<PluginInfo> = visible.iter().map(|p| self.info(p)).collect();
         plugins.sort_by_key(|p| p.name.to_lowercase());
         PluginsSnapshot { plugins, active_theme: self.active_theme(), ui }

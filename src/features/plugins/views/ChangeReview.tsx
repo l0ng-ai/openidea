@@ -17,7 +17,7 @@ import {
 } from "@/ui";
 import { pluginsBackend } from "../backend";
 import { pluginDiffData } from "./contentTab";
-import { PluginView, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
+import { PluginView, openItemMenu, viewItemProps, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
 import { currentViewLocation, useViewLocation, useViewRevision } from "./viewStore";
 import styles from "./ChangeReview.module.css";
 import viewStyles from "./PluginView.module.css";
@@ -67,7 +67,7 @@ function ReviewMount(props: PluginViewProps) {
   if (error) return <EmptyState title={tx("The plugin could not show this view")}>{error}</EmptyState>;
   if (mount === null) return <PluginView {...props} />;
   if (!mount || !request) return <EmptyState title={tx("Loading")} />;
-  return <ReviewPane pluginId={pluginId} view={view} mount={mount} request={request} />;
+  return <ReviewPane pluginId={pluginId} view={view} itemMenu={props.itemMenu} mount={mount} request={request} />;
 }
 
 function snapshot(diff: FileDiff, name: string, mount: string, comparison: string) {
@@ -81,11 +81,13 @@ function snapshot(diff: FileDiff, name: string, mount: string, comparison: strin
 function ReviewPane({
   pluginId,
   view,
+  itemMenu,
   mount,
   request,
 }: {
   pluginId: string;
   view: string;
+  itemMenu: PluginViewProps["itemMenu"];
   mount: string;
   request: Request;
 }) {
@@ -281,13 +283,19 @@ function ReviewPane({
         if (node) select(node.item.key);
       }}
       onActivate={(node) => activate(node.item.key)}
+      onContextMenu={itemMenu ? (node, _, e) => node && openItemMenu(e, itemMenu, node.item.key) : undefined}
       multiSelect={false}
       speedSearchField
       className={styles.tree}
     />
   );
   return (
-    <div className={styles.root} data-readonly-review aria-busy={refreshing}>
+    <div
+      {...viewItemProps(pluginId, itemMenu, selected)}
+      className={styles.root}
+      data-readonly-review
+      aria-busy={refreshing}
+    >
       <div className={styles.toolbar} role="toolbar" aria-label={tx("Changes")}>
         {model.toolbar.map((button) =>
           button.icon ? (

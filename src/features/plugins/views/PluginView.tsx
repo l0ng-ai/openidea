@@ -67,6 +67,16 @@ const ROW_HEIGHT = 24;
 /** Each rendered view root → its item menu, read when a command runs from a shortcut. */
 const viewMenus = new WeakMap<Element, (key: string) => MenuItem[]>();
 
+export function viewItemProps(pluginId: string, itemMenu: PluginViewProps["itemMenu"], selected?: string) {
+  return {
+    ref: (el: HTMLDivElement | null) => {
+      if (el && itemMenu) viewMenus.set(el, itemMenu);
+    },
+    "data-plugin-view": pluginId,
+    "data-selected-key": selected,
+  };
+}
+
 const offers = (items: MenuItem[], action: string): boolean =>
   items.some((i) =>
     i.kind === "action"
@@ -188,15 +198,7 @@ function PluginViewContent({
   // (`focusedViewItem`); only a key the view still shows.
   const currentKey = selection && items?.some((i) => i.key === selection.key) ? selection.key : undefined;
   return (
-    <div
-      ref={(el) => {
-        if (el && itemMenu) viewMenus.set(el, itemMenu);
-      }}
-      className={styles.view}
-      aria-label={label}
-      data-plugin-view={pluginId}
-      data-selected-key={currentKey}
-    >
+    <div {...viewItemProps(pluginId, itemMenu, currentKey)} className={styles.view} aria-label={label}>
       {content.toolbar.length > 0 && (
         <div className={styles.toolbar} role="toolbar">
           {content.toolbar.map((b) =>
@@ -374,7 +376,7 @@ export function treeNodes(items: readonly ViewTreeItem[]): TreeNode[] {
   return roots;
 }
 
-function openItemMenu(
+export function openItemMenu(
   e: ReactMouseEvent | MouseEvent,
   itemMenu: ((key: string) => MenuItem[]) | undefined,
   key: string,

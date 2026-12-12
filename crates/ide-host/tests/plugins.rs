@@ -3396,9 +3396,7 @@ fn change_review_binds_snapshots_and_activation_to_the_live_mount() {
     let info = f.install(&sample("change-review"));
     assert!(info.error.is_none(), "{:?}", info.error);
     let call = |window: &str, id: &str, request| {
-        let mut inv = f.inv();
-        inv.client = Some(window.into());
-        f.host.review("change-review", "changes", id.into(), request, inv)
+        f.host.review("change-review", "changes", id.into(), request, f.host.review_window(window)?, f.project.clone())
     };
     let open = |window| {
         let Reply::Mounted(id) = call(window, "", Request::Open).unwrap() else { panic!("missing mount") };
@@ -3439,6 +3437,37 @@ fn change_review_binds_snapshots_and_activation_to_the_live_mount() {
     preview("second", &b, 2);
     f.host.forget_client("second");
     assert!(call("second", &b, Request::Render).is_err());
+}
+
+#[test]
+fn change_review_rejects_queued_opens_after_teardown_and_rebinds_on_reload() {
+    use ide_plugin::review::{ReviewReply, ReviewRequest};
+    let f = fixture(Limits::default());
+    f.install(&sample("change-review"));
+    let window = || f.host.review_window("main").unwrap();
+    let open =
+        |scope| f.host.review("change-review", "changes", String::new(), ReviewRequest::Open, scope, f.project.clone());
+    let queued = window();
+    f.host.forget_client("main");
+    assert!(f.host.review_window("main").is_err());
+    f.host.reopen_client("main");
+    assert!(open(queued).is_err());
+    let queued = window();
+    f.host.project_closed(&f.project, "main");
+    assert!(open(queued).is_err());
+
+    let generation = || {
+        f.host.list(None).ui.into_iter().find(|c| c.plugin_id == "change-review" && c.key == "changes").unwrap().decl["reviewGeneration"].as_str().unwrap().to_owned()
+    };
+    let before = generation();
+    let ReviewReply::Mounted(old) = open(window()).unwrap() else { panic!("missing mount") };
+    assert_eq!(generation(), before);
+    f.host.reload("change-review").unwrap();
+    assert_ne!(generation(), before);
+    assert!(
+        f.host.review("change-review", "changes", old, ReviewRequest::Render, window(), f.project.clone()).is_err()
+    );
+    assert!(matches!(open(window()).unwrap(), ReviewReply::Mounted(_)));
 }
 
 #[test]
