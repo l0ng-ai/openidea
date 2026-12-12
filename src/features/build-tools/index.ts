@@ -206,9 +206,9 @@ function apply(model: BuildModel | null, registered: Registered) {
   for (const member of new Set(model?.maven?.projects.map((p) => p.projectRoot ?? null))) {
     const key = JSON.stringify(["maven", root, member]);
     if (model?.maven?.syncedAt == null && !synced.has(key)) {
+      synced.add(key);
       const owner = member ?? root;
       if (owner && model?.maven?.currentRoots?.includes(owner)) continue;
-      synced.add(key);
       const atRoot = model?.maven?.projects.some(
         (p) => (p.projectRoot ?? null) === member && (p.dir === "" || p.dir === member),
       );

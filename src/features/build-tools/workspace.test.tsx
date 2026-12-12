@@ -335,3 +335,32 @@ it("keeps initial imports for an older server without member cache information",
   });
   expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual(members);
 });
+
+it("does not import a skipped Maven member when it goes stale while the new one imports", async () => {
+  const [cached, added] = members as [string, string];
+  const partial = (currentRoots: string[]) => ({
+    ...model,
+    maven: { ...model.maven!, syncedAt: null, stale: true, currentRoots },
+  });
+  mocks.model.mockResolvedValue(partial([cached]));
+  let finish!: (value: BuildModel) => void;
+  mocks.sync.mockReturnValueOnce(new Promise<BuildModel>((resolve) => (finish = resolve)));
+  mocks.sync.mockResolvedValue(model);
+  mocks.sync.mockClear();
+  await act(async () => {
+    useProject.setState({
+      project: {
+        root: "/partial",
+        trusted: true,
+        workspace: { version: 1, name: "Partial", projects: members },
+      } as ProjectInfo,
+    });
+  });
+  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual([added]);
+  mocks.model.mockResolvedValue(partial([]));
+  await act(async () => {
+    await loadModel();
+  });
+  await act(async () => finish({ ...model, maven: { ...model.maven!, stale: true } }));
+  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual([added]);
+});
