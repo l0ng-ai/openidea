@@ -1,4 +1,5 @@
-﻿import { expect, test } from "./fixtures";
+﻿import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test("Plugin management keeps the selected details reachable when Settings narrows", async ({ workbench: page }) => {
   const name = "ReconciliationTimelineInspectorEnterprise";
@@ -61,18 +62,26 @@ test("Plugin management keeps the selected details reachable when Settings narro
   await expect(settings.getByRole("heading", { name: "Harbor Night Theme", exact: true })).toBeVisible();
 });
 
-test("plugin secrets keep their labels, status and actions visible in narrow details", async ({ workbench: page }) => {
+async function openPluginSecrets(page: Page, saveError?: string) {
   const label = "Personal access token for merge requests";
-  await page.evaluate(async (label) => {
-    const path = "/src/features/plugins/backend.ts";
-    const { createMemoryPluginsBackend, setPluginsBackend } = await import(/* @vite-ignore */ path);
-    const backend = createMemoryPluginsBackend();
-    const { plugins } = await backend.list();
-    const pluginId = "review";
-    const plugin = { ...plugins[0], id: pluginId, name: "Review", contributions: [{ point: "secrets", label }] };
-    const ui = [{ pluginId, point: "secrets", key: "token", decl: { name: "token", label } }];
-    setPluginsBackend({ ...backend, list: async () => ({ plugins: [plugin], activeTheme: null, ui }) });
-  }, label);
+  await page.evaluate(
+    async ({ label, saveError }) => {
+      const path = "/src/features/plugins/backend.ts";
+      const { createMemoryPluginsBackend, setPluginsBackend } = await import(/* @vite-ignore */ path);
+      const backend = createMemoryPluginsBackend();
+      const { plugins } = await backend.list();
+      const pluginId = "review";
+      const plugin = { ...plugins[0], id: pluginId, name: "Review", contributions: [{ point: "secrets", label }] };
+      const ui = [{ pluginId, point: "secrets", key: "token", decl: { name: "token", label } }];
+      if (saveError) {
+        backend.setSecret = async () => {
+          throw new Error(saveError);
+        };
+      }
+      setPluginsBackend({ ...backend, list: async () => ({ plugins: [plugin], activeTheme: null, ui }) });
+    },
+    { label, saveError },
+  );
   await page.setViewportSize({ width: 960, height: 760 });
   await page.keyboard.press("Meta+,");
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
@@ -80,6 +89,11 @@ test("plugin secrets keep their labels, status and actions visible in narrow det
   await settings.getByRole("tab", { name: "Installed", exact: true }).click();
   const secrets = settings.getByRole("list", { name: "Secrets" });
   const input = secrets.getByLabel(`Value of ${label}`);
+  return { secrets, input, label };
+}
+
+test("plugin secrets keep their labels, status and actions visible in narrow details", async ({ workbench: page }) => {
+  const { secrets, input, label } = await openPluginSecrets(page);
   await input.fill("fixture");
   await input.press("Enter");
   await expect(secrets.getByText("Stored")).toBeVisible();
@@ -95,4 +109,34 @@ test("plugin secrets keep their labels, status and actions visible in narrow det
       );
     }),
   );
+});
+
+test("a long secret save error wraps below the controls without clipping", async ({ workbench: page }) => {
+  const message = "Could not save the secret because the system keychain is locked. Unlock it and try again.";
+  const { secrets, input } = await openPluginSecrets(page, message);
+  const save = secrets.getByRole("button", { name: "Save" });
+  await input.fill("fixture");
+  await save.click();
+
+  const error = secrets.getByRole("alert");
+  await expect(error).toHaveText(message);
+  await expect(input).toHaveValue("fixture");
+  await expect(save).toBeEnabled();
+  const field = (await input.boundingBox())!;
+  const button = (await save.boundingBox())!;
+  const box = (await error.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(Math.max(field.y + field.height, button.y + button.height));
+  expect(box.x).toBeCloseTo(field.x, 0);
+  expect(box.x + box.width).toBeCloseTo(button.x + button.width, 0);
+
+  const layout = await error.evaluate((el) => {
+    const text = document.createRange();
+    text.selectNodeContents(el);
+    return {
+      lines: text.getClientRects().length,
+      clipped: el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight,
+    };
+  });
+  expect(layout.lines).toBeGreaterThan(1);
+  expect(layout.clipped).toBe(false);
 });
