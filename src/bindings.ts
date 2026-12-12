@@ -8151,6 +8151,7 @@ export type DataSource_Deserialize = {
 	port?: number | null,
 	database?: string,
 	user?: string,
+	auth?: DbAuth,
 	/**  SQLite database file (absolute, or relative to the project root). */
 	file?: IpcPath | null,
 	ssl?: DbSslMode,
@@ -8199,6 +8200,7 @@ export type DataSource_Serialize = {
 	port: number | null,
 	database: string,
 	user: string,
+	auth?: DbAuth,
 	/**  SQLite database file (absolute, or relative to the project root). */
 	file: IpcPath | null,
 	ssl: DbSslMode,
@@ -8269,6 +8271,13 @@ export type DateFormatSettings = {
 	/**  "Today", "Yesterday", "5 min ago". */
 	pretty?: boolean,
 };
+
+/**  How a data source signs in (DataGrip's Authentication choice). */
+export type DbAuth = 
+/**  The user and password of the data source. */
+"userPassword" | 
+/**  The signed-in Windows account (SQL Server integrated security, Windows only). */
+"windows";
 
 export type DbCatalogDatabase = {
 	name: string,
