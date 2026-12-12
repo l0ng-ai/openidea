@@ -1609,14 +1609,16 @@ fn restore_content(
 /// Where `change` is below the checkout: its `rel_path`, unless that was written for the user
 /// (the files of nested repositories are named from the folder holding them).
 /// `nested_base` holds that folder once found.
-fn native_rel(nested_base: &mut Option<Option<PathBuf>>, cwd: &Path, change: &AgentChange) -> PathBuf {
-    if change.repo.is_some() {
-        let base = nested_base.get_or_insert_with(|| nested_repos(cwd).ok().flatten().map(|(base, _)| base));
-        if let Some(rel) = base.as_deref().and_then(|base| change.path.0.strip_prefix(base).ok()) {
-            return rel.to_path_buf();
-        }
+/// Fails, rather than going by the name written for the user, when that folder can't be found.
+fn native_rel(nested_base: &mut Option<Option<PathBuf>>, cwd: &Path, change: &AgentChange) -> IdeResult<PathBuf> {
+    if change.repo.is_none() {
+        return Ok(PathBuf::from(&change.rel_path));
     }
-    PathBuf::from(&change.rel_path)
+    let base = nested_base.get_or_insert_with(|| nested_repos(cwd).ok().flatten().map(|(base, _)| base));
+    base.as_deref()
+        .and_then(|base| change.path.0.strip_prefix(base).ok())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| IdeError::invalid(format!("{} is not below {}", change.rel_path, cwd.display())))
 }
 
 /// Rolls `change` back: to the copy saved when the task started when the file had changes
@@ -1629,7 +1631,7 @@ pub(crate) fn restore(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<()> {
-    let native = native_rel(&mut None, cwd, change);
+    let native = native_rel(&mut None, cwd, change)?;
     put(&change.path.0, &native, &change.rel_path, restore_content(cwd, rev, change, before, saved)?)
 }
 
@@ -1656,7 +1658,7 @@ pub(crate) fn plan_restore(
                 continue;
             }
             let content = restore_content(at.cwd(), rev.as_deref(), change, before, saved)?;
-            let native = native_rel(&mut nested_base, at.cwd(), change);
+            let native = native_rel(&mut nested_base, at.cwd(), change)?;
             out.push(PutBack { rel: change.rel_path.clone(), native, path: change.path.0.clone(), content });
         }
     }
@@ -3284,6 +3286,37 @@ mod tests {
 
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
             assert!(!root.join("a").exists());
+        }
+
+        /// The same through a nested repository, where the file is listed under a name with a `/`
+        /// in place of the `\\`.
+        #[test]
+        fn a_nested_file_with_a_backslash_is_restored_where_it_is() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let nested = root.join("libs/validation");
+            for repo in [&root, &nested] {
+                std::fs::create_dir_all(repo).unwrap();
+                git(repo, &["init", "-q", "-b", "main"]);
+                std::fs::write(repo.join("a\\b.txt"), "one\n").unwrap();
+                git(repo, &["add", "."]);
+                git(repo, &["commit", "-q", "-m", "init"]);
+            }
+            let before = snapshot(&root).unwrap();
+            std::fs::write(nested.join("a\\b.txt"), "two\n").unwrap();
+            let at = TaskBase::Local { cwd: root.clone(), start: None };
+            let changed = at.changes(&before, None).unwrap();
+            let nested_change = changed.iter().find(|c| c.rel_path == "libs/validation/a/b.txt").unwrap();
+
+            restore(&root, at.rev().unwrap().as_deref(), nested_change, &before, None).unwrap();
+            assert_eq!(std::fs::read_to_string(nested.join("a\\b.txt")).unwrap(), "one\n");
+            assert!(!root.join("libs/validation/a").exists());
+
+            // Where the folder holding the nested repositories can't be found, nothing is guessed.
+            std::fs::write(nested.join("a\\b.txt"), "two\n").unwrap();
+            let elsewhere = tempfile::tempdir().unwrap();
+            assert!(restore(elsewhere.path(), Some("HEAD"), nested_change, &before, None).is_err());
+            assert_eq!(std::fs::read_to_string(nested.join("a\\b.txt")).unwrap(), "two\n");
         }
 
         /// A folder the plan replaces with a file is not a link in the way of what goes below it.
