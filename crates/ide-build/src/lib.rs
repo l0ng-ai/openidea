@@ -5,6 +5,7 @@
 //! and merges what the last sync ([`sync_maven`] / [`sync_gradle`], which run
 //! Maven / Gradle in the background) cached for the project.
 
+pub mod android;
 pub mod application_update;
 pub mod compile;
 pub mod gradle;
@@ -85,17 +86,19 @@ pub fn load_linked(
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
 ) -> BuildModel {
-    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, None)
+    load_linked_with(root, cache_dir, maven_repo, settings, gradle_settings, None, &Default::default())
 }
 
-/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles.
-pub fn load_linked_with_jdk(
+/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles, and the Android
+/// build variants (`languages.android.buildVariants`) whose unit test tasks come first.
+pub fn load_linked_with(
     root: &Path,
     cache_dir: &Path,
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
     maven_jdk_version: Option<u32>,
+    android_variants: &std::collections::BTreeMap<String, String>,
 ) -> BuildModel {
     let maven = maven::has_projects(root, settings).then(|| {
         let activation =
@@ -119,7 +122,9 @@ pub fn load_linked_with_jdk(
     let gradle = gradle::load_linked(root, gradle_settings)
         .into_iter()
         .map(|mut g| {
-            sync::apply_gradle_cache(root, &gradle::cache_dir(cache_dir, &g.dir), &mut g);
+            let cache = gradle::cache_dir(cache_dir, &g.dir);
+            sync::apply_gradle_cache(root, &cache, &mut g);
+            android::add_unit_test_tasks(root, &mut g, &sync::reported_gradle_projects(&cache), android_variants);
             g
         })
         .collect();
@@ -178,17 +183,39 @@ pub fn maven_external_roots(
 }
 
 /// Source, resource and build folders of the last Gradle sync, with the folder of the
-/// project reporting each; all absolute.
+/// project reporting each; all absolute. Android modules give the folders of the build variant
+/// `variants` maps their Gradle path to (else their first `debug` one).
 pub fn gradle_source_roots(
     root: &Path,
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
+    variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = gradle::linked_dirs_cached(root, settings)
+    gradle::reported_source_roots(&reported_gradle_projects(root, cache_dir, settings), variants)
+}
+
+/// The projects every linked Gradle build reported at its last sync.
+pub fn reported_gradle_projects(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<gradle::ReportedProject> {
+    gradle::linked_dirs_cached(root, settings)
         .iter()
         .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
-        .collect::<Vec<_>>();
-    gradle::reported_source_roots(&reported)
+        .collect()
+}
+
+/// The Android modules of the last Gradle sync, with their selected build variants.
+pub fn android_modules(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::Settings,
+) -> Vec<android::AndroidModule> {
+    android::modules(
+        &reported_gradle_projects(root, cache_dir, &settings.languages.java.gradle),
+        &settings.languages.android.build_variants,
+    )
 }
 
 /// Source, resource and build folders of the last sbt sync of every build under `root`,

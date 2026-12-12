@@ -336,6 +336,83 @@ async fn gradle_sync() {
     }
 }
 
+/// `fixtures/android-app` without `local.properties`: the SDK reaches Gradle as `ANDROID_HOME` only
+/// through the project environment; the sync reports both modules, and switching the build
+/// variant moves the source roots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "project smoke: needs Gradle 8.13–8.14, a JDK 17+ and an Android SDK with platforms;android-36"]
+async fn android_gradle_sync() {
+    let p = open("android-app").await;
+    let _ = std::fs::remove_file(p.root.join("local.properties"));
+    let sdk = ide_core::project_env::for_dir(&p.root)
+        .iter()
+        .find(|(k, _)| k == "ANDROID_HOME")
+        .and_then(|(_, v)| v.clone())
+        .expect("an Android SDK (ANDROID_HOME or the default folder)");
+    let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
+    let model = ops::build::build_sync(
+        &p.host,
+        WINDOW,
+        ide_build::BuildTool::Gradle,
+        ide_core::RequestId(1),
+        false,
+        vec![],
+        None,
+        progress,
+    )
+    .await
+    .unwrap();
+    assert_eq!(model.gradle[0].sync_error, None, "SDK {sdk:?}");
+
+    // The first `Test` task running `app/src/test`: the selected variant's.
+    let unit_test_task = |model: &ide_build::BuildModel| {
+        let app = model.gradle[0].projects.iter().find(|p| p.path == ":app").unwrap();
+        let tasks = app.test_tasks.as_ref().unwrap();
+        tasks
+            .iter()
+            .find(|t| t.source_folders.iter().any(|f| f == "app/src/test/kotlin"))
+            .map(|t| t.name.clone())
+            .unwrap()
+    };
+    assert_eq!(unit_test_task(&model), "testFreeDebugUnitTest");
+
+    let modules = ops::build::android_modules(&p.host, WINDOW).await.unwrap();
+    let selected: Vec<_> = modules.iter().map(|m| (m.path.as_str(), m.selected.as_str())).collect();
+    assert_eq!(selected, [(":app", "freeDebug"), (":core", "debug")]);
+    assert_eq!(modules[0].launcher_activity.as_deref(), Some("com.example.notes.MainActivity"));
+    let status = ops::build::android_sdk_status(&p.host, WINDOW).await.unwrap();
+    assert_eq!(status.missing, Vec::<String>::new(), "{status:?}");
+
+    let kind = |roots: &[ide_workspace::roots::SourceFolder], path: &str| {
+        roots.iter().find(|r| r.path == path).map(|r| r.kind)
+    };
+    let roots = ops::project::project_roots(&p.host, WINDOW).unwrap().roots;
+    assert_eq!(kind(&roots, "app/src/free/kotlin"), Some(RootKind::Source));
+    assert_eq!(kind(&roots, "app/src/debug/kotlin"), Some(RootKind::Source));
+    assert_eq!(kind(&roots, "app/src/androidTest/kotlin"), Some(RootKind::Test));
+    assert_eq!(kind(&roots, "app/src/paid/kotlin"), None, "another variant's folder");
+    assert_eq!(kind(&roots, "app/src/release/res"), None);
+
+    ops::project::settings_set(
+        &p.host,
+        WINDOW,
+        ide_workspace::settings::SettingsScope::Project,
+        "languages.android.buildVariants".into(),
+        r#"{":app":"paidRelease"}"#.into(),
+    )
+    .unwrap();
+    let roots = ops::project::project_roots(&p.host, WINDOW).unwrap().roots;
+    assert_eq!(kind(&roots, "app/src/paid/kotlin"), Some(RootKind::Source));
+    assert_eq!(kind(&roots, "app/src/release/res"), Some(RootKind::Resources));
+    assert_eq!(kind(&roots, "app/src/free/kotlin"), None);
+    assert_eq!(kind(&roots, "app/src/androidTest/kotlin"), None, "release is not the test build type");
+    let app = ops::build::android_modules(&p.host, WINDOW).await.unwrap().remove(0);
+    assert_eq!(app.assemble_task.as_deref(), Some(":app:assemblePaidRelease"));
+    assert_eq!(app.application_id.as_deref(), Some("com.example.notes"));
+    let model = ops::build::build_model(&p.host, WINDOW).await.unwrap();
+    assert_eq!(unit_test_task(&model), "testPaidReleaseUnitTest");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "project smoke: needs python3"]
 async fn python_venv() {

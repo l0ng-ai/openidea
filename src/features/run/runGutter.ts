@@ -8,6 +8,7 @@ import { RangeSet, StateEffect, StateField, type EditorState, type Extension } f
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
 import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
+import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";
@@ -239,6 +240,12 @@ export function runGutter(ctx: EditorDocContext): Extension {
   const detector = ViewPlugin.fromClass(
     class {
       timer: ReturnType<typeof setTimeout> | undefined;
+      // Only the build model tells an Android module, whose device tests have no Run icon.
+      readonly offModel = /\.(java|kt)$/.test(path)
+        ? useBuildModel.subscribe((s, prev) => {
+            if (s.model !== prev.model) this.schedule(0);
+          })
+        : () => {};
       readonly unsubscribe: () => void;
       readonly offServers: () => void;
       readonly offConfigs: () => void;
@@ -297,6 +304,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
           .finally(() => (this.resolving = false));
       }
       destroy() {
+        this.offModel();
         clearTimeout(this.timer);
         this.destroyed = true;
         this.offServers();

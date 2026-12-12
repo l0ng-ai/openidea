@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
+import { useBuildModel } from "@/platform/buildModel";
 import { testsBySubproject } from "./gradleSubprojects";
 
 const cfg = (args: string[], over: Partial<RunConfig> = {}): RunConfig => ({
@@ -40,6 +41,22 @@ describe("Gradle tests by subproject", () => {
       "com.b.BetaTest$Inner.two",
       "--continue",
     ]);
+  });
+
+  it("runs an Android module's tests with its selected variant's task", async () => {
+    const task = { name: "testDebugUnitTest", sourceFolders: ["alpha/src/test/java"] };
+    const project = { path: ":alpha", name: "alpha", dir: "alpha", testTasks: [task], android: true };
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects: [project] }] } } as never);
+    try {
+      const derived = cfg(["test", "--tests", "com.a.AlphaTest.one"]);
+      expect((await testsBySubproject(derived, [["com.a.AlphaTest", "one()"]], find)).args).toEqual([
+        ":alpha:testDebugUnitTest",
+        "--tests",
+        "com.a.AlphaTest.one",
+      ]);
+    } finally {
+      useBuildModel.setState({ model: null } as never);
+    }
   });
 
   it("keeps the other options and needs no --continue for one subproject", async () => {

@@ -14,7 +14,7 @@ import { ipcPath, isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
 import { applicationConfig, jvmModuleDir } from "./application";
-import { gradleTestFolder, inGradleModule } from "./gradleModuleTests";
+import { gradleTestFolder, inGradleModule, androidTestUnavailable } from "./gradleModuleTests";
 import { formatArgs } from "./configs";
 import { goGenerateConfig } from "./goGenerate";
 import { goTestParts } from "./goArguments";
@@ -1253,6 +1253,11 @@ export function fileTargets(
 ): RunTarget[] {
   input = scopedInput(input);
   const s = { inProject: isProjectPath(input), rel: relTo(input.path, input.root) };
+  if (s.inProject && /\.(java|kt)$/.test(s.rel) && androidTestUnavailable(jvmModuleDir(s.rel, input.configs), s.rel))
+    return [
+      ...detectRunTargets(content, s.rel).filter((t) => t.kind === "main"),
+      ...(/\.java$/.test(input.path) ? inheritedRunTargets(input.path, content).filter((t) => t.kind === "main") : []),
+    ];
   const rust = /\.rs$/.test(input.path);
   if (/\.(c|cpp|cc|cxx)$/.test(input.path)) {
     // Tests of a CMake test executable built from this file (GoogleTest, Catch2, doctest).
@@ -1544,6 +1549,7 @@ export function produceDirectory(input: ContextInput): Produced | null {
     const base = closest(["gradle", "maven"]);
     if (base) {
       const module = jvmModuleDir(rel + "/x.java", input.configs);
+      if (base.kind === "gradle" && androidTestUnavailable(module, rel)) return null;
       // Maven runs in the module directory.
       const moduleBase =
         base.kind === "gradle" ? inGradleModule(base, module, rel) : { ...base, cwd: module || base.cwd };
