@@ -1,0 +1,16 @@
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:checkFreeDebugDuplicateClasses'.
+> A failure occurred while executing com.android.build.gradle.internal.tasks.CheckDuplicatesRunnable
+   > Duplicate class com.gone.Gone found in modules a.jar -> a (a.jar) and b.jar -> b (b.jar)
+     
+     Learn how to fix dependency resolution errors at https://d.android.com/r/tools/classpath-sync-errors
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 4s

@@ -1,0 +1,46 @@
+/p/app/src/main/AndroidManifest.xml Error:
+	uses-sdk:minSdkVersion 24 cannot be smaller than version 30 declared in library [:core] /p/core/build/intermediates/merged_manifest/debug/processDebugManifest/AndroidManifest.xml as the library might be using APIs not available in 24
+	Suggestion: use a compatible library with a minSdk of at most 24,
+		or increase this project's minSdk version to at least 30,
+		or use tools:overrideLibrary="com.example.core" to force usage (may lead to runtime failures)
+/p/app/src/main/AndroidManifest.xml Error:
+	uses-sdk:minSdkVersion 24 cannot be smaller than version 30 declared in library [:core] /p/core/build/intermediates/merged_manifest/debug/processDebugManifest/AndroidManifest.xml as the library might be using APIs not available in 24
+	Suggestion: use a compatible library with a minSdk of at most 24,
+		or increase this project's minSdk version to at least 30,
+		or use tools:overrideLibrary="com.example.core" to force usage (may lead to runtime failures)
+
+FAILURE: Build completed with 2 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:processFreeDebugMainManifest'.
+> Manifest merger failed : uses-sdk:minSdkVersion 24 cannot be smaller than version 30 declared in library [:core] /p/core/build/intermediates/merged_manifest/debug/processDebugManifest/AndroidManifest.xml as the library might be using APIs not available in 24
+  	Suggestion: use a compatible library with a minSdk of at most 24,
+  		or increase this project's minSdk version to at least 30,
+  		or use tools:overrideLibrary="com.example.core" to force usage (may lead to runtime failures)
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:processPaidDebugMainManifest'.
+> Manifest merger failed : uses-sdk:minSdkVersion 24 cannot be smaller than version 30 declared in library [:core] /p/core/build/intermediates/merged_manifest/debug/processDebugManifest/AndroidManifest.xml as the library might be using APIs not available in 24
+  	Suggestion: use a compatible library with a minSdk of at most 24,
+  		or increase this project's minSdk version to at least 30,
+  		or use tools:overrideLibrary="com.example.core" to force usage (may lead to runtime failures)
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+BUILD FAILED in 2s

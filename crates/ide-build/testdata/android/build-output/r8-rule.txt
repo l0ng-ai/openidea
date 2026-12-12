@@ -1,0 +1,16 @@
+ERROR: /p/app/rules.pro:2:1-7: R8: Unknown option "-keeep"
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:minifyFreeReleaseWithR8'.
+> A failure occurred while executing com.android.build.gradle.internal.tasks.R8Task$R8Runnable
+   > Compilation failed to complete, position: Text range from: 'offset: 23, line: 2, column: 1', to: 'offset: 29, line: 2, column: 7', origin: /p/app/rules.pro
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 4s

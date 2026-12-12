@@ -1,0 +1,27 @@
+/p/app/src/main/AndroidManifest.xml Error:
+	uses-sdk:minSdkVersion 24 cannot be smaller than version 30 declared in library [:core] /p/core/build/intermediates/merged_manifest/debug/processDebugManifest/AndroidManifest.xml as the library might be using APIs not available in 24
+	Suggestion: use a compatible library with a minSdk of at most 24,
+		or increase this project's minSdk version to at least 30,
+		or use tools:overrideLibrary="com.example.core" to force usage (may lead to runtime failures)
+/p/app/src/main/AndroidManifest.xml:5:9-35 Error:
+	Attribute application@allowBackup value=(true) from AndroidManifest.xml:5:9-35
+	is also present at [:core] AndroidManifest.xml:8:9-36 value=(false).
+	Suggestion: add 'tools:replace="android:allowBackup"' to <application> element at AndroidManifest.xml:4:5-17:19 to override.
+/p/app/src/main/AndroidManifest.xml:6:9-41 Error:
+	Attribute application@label value=(@string/app_name) from AndroidManifest.xml:6:9-41
+	is also present at [:core] AndroidManifest.xml:9:9-29 value=(Core).
+	Suggestion: add 'tools:replace="android:label"' to <application> element at AndroidManifest.xml:4:5-17:19 to override.
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:processFreeDebugMainManifest'.
+> Manifest merger failed with multiple errors, see logs
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 19s
