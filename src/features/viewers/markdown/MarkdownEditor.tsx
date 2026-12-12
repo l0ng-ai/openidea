@@ -1632,7 +1632,7 @@ function MarkdownPreview({
       <div className={styles.previewPane}>
         <div
           ref={ref}
-          className={clsx(styles.preview, hideNativeScrollbar, selectableText)}
+          className={clsx(styles.preview, hideNativeScrollbar, shown && selectableText)}
           style={
             {
               "--markdown-preview-font-size": `${fontSize}px`,
