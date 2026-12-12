@@ -1,5 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
-import type { EditorState } from "@codemirror/state";
+import { ChangeSet, type EditorState, Text } from "@codemirror/state";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
@@ -10,6 +10,8 @@ import type {
   Sdk,
   RequestId,
 } from "@/bindings";
+import { minimalChanges } from "@/editor/core/sync/diff";
+import { tx } from "@/platform/i18n";
 import { call, commands, IpcError, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { notifyEditorDocumentChanged } from "@/workbench/contributions";
 import { object, OutputReducer } from "./outputs";
@@ -49,7 +51,7 @@ export const notebookBackend = {
   cancel: (request: RequestId) => commands.cancelRequest(request),
 };
 
-type Pending = { edit: NotebookEdit | { type: "undo" } | { type: "redo" }; committed: boolean };
+type Pending = { edit: NotebookEdit | { type: "undo" } | { type: "redo" }; committed: boolean; conflict?: boolean };
 type ErrorOwner = "load" | "mutation" | "save" | "execution" | "kernel" | "environment" | "reload" | "other";
 
 const PYTHON_KEY = "openidea.notebook.python:";
@@ -132,6 +134,19 @@ export function caretAfterHistory(before: string, after: string, head: number): 
   return positionOf(after, after.length - suffix);
 }
 
+/** Map typing over the disk change as DocSync does. A whole-cell replacement has no edit
+ * positions, so only combine changes separated by a line break in the original source. */
+function rebaseSource(base: string, typed: string, disk: string): string | null {
+  if (base === disk) return typed;
+  if (typed === base || typed === disk) return disk;
+  const local = minimalChanges(base, typed);
+  const remote = minimalChanges(base, disk);
+  const [first, second] = local[0]!.from < remote[0]!.from ? [local, remote] : [remote, local];
+  if (!base.slice(first.at(-1)!.to, second[0]!.from).includes("\n")) return null;
+  const mapped = ChangeSet.of(local, base.length, "\n").map(ChangeSet.of(remote, base.length, "\n"), true);
+  return mapped.apply(Text.of(disk.split("\n"))).toString();
+}
+
 /** One session/queue per file; tabs and mounted React views do not own its lifetime. */
 export class NotebookSession {
   private state: NotebookViewState = {
@@ -153,6 +168,7 @@ export class NotebookSession {
   private listeners = new Set<() => void>();
   private loading: Promise<void> | null = null;
   private pending: Pending[] = [];
+  private reloading = Promise.resolve();
   private pumping: Promise<void> | null = null;
   private blocked = false;
   private disposed = false;
@@ -343,7 +359,7 @@ export class NotebookSession {
       const paths = new Set([this.path, snapshot.path]);
       const offFiles = onIdeEvent("fsChanged", (event) => {
         if (!this.disposed && [...event.created, ...event.modified].some((p) => paths.has(p)))
-          void this.reloadExternal();
+          this.reloading = this.reloading.then(() => this.reloadExternal());
       });
       this.stopEvents = () => {
         offKernel();
@@ -366,16 +382,26 @@ export class NotebookSession {
    */
   private async reloadExternal() {
     const snapshot = this.state.snapshot;
-    if (!snapshot || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
-    try {
-      const reloaded = await this.backend.reloadExternal(snapshot.id);
-      if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
-      this.editors.clear();
-      this.output.reset();
-      this.accept(reloaded);
-    } catch {
-      // A closed or retired notebook has nothing to take; Reload from Disk still works.
+    if (!snapshot || this.disposed || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
+    // A closed or retired notebook has nothing to take; Reload from Disk still works.
+    const reloaded = await this.backend.reloadExternal(snapshot.id).catch(() => null);
+    if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
+    // The pump waits for this reload, but typing stays visible over the old snapshot.
+    for (const item of this.pending) {
+      const { edit } = item;
+      if (edit.type !== "setSource") continue;
+      const before = snapshot.cells.find((cell) => cell.id === edit.cell);
+      const after = reloaded.cells.find((cell) => cell.id === edit.cell);
+      const source =
+        before && after && before.cellType === after.cellType
+          ? rebaseSource(before.source, edit.source, after.source)
+          : null;
+      if (source === null) item.conflict = true;
+      else item.edit = { ...edit, source };
     }
+    this.editors.clear();
+    this.output.reset();
+    this.accept(reloaded);
   }
   async detectEnvironments(refreshServers = false) {
     // Saved servers answer over the network, or not at all: local interpreters do not wait.
@@ -442,10 +468,14 @@ export class NotebookSession {
   private inflight: Pending | null = null;
   private pump(): Promise<void> {
     if (this.pumping) return this.pumping;
-    this.pumping = Promise.resolve()
+    this.pumping = this.reloading
       .then(async () => {
         while (this.pending.length && !this.disposed) {
           const item = this.pending[0]!;
+          if (item.conflict)
+            throw new Error(
+              tx("A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk."),
+            );
           this.inflight = item;
           let snapshot = this.state.snapshot!;
           if (!item.committed) {
@@ -683,6 +713,9 @@ export class NotebookSession {
     if (!this.state.snapshot) return;
     try {
       await this.flush();
+    } catch (error) {
+      // Keep the draft dirty so closing can still offer Discard. Save will reject it again.
+      if (!this.pending[0]?.conflict) throw error;
     } finally {
       await this.drain();
     }

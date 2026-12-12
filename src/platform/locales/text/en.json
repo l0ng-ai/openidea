@@ -4298,6 +4298,7 @@
   "Convert": "Convert",
   "Convert to Python File": "Convert to Python File",
   "Convert to Jupyter Notebook": "Convert to Jupyter Notebook",
+  "A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk.": "A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk.",
   "Could not convert to a Python file": "Could not convert to a Python file",
   "Could not convert to a Jupyter notebook": "Could not convert to a Jupyter notebook",
   "Only nbformat 4 notebooks can be converted": "Only nbformat 4 notebooks can be converted",

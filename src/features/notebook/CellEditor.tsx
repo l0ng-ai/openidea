@@ -29,6 +29,7 @@ import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/cor
 import { effectiveIndent, indentExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { lineCommentStyle } from "@/editor/core/cm/comments";
 import { codeSoftWraps } from "@/editor/core/cm/prefs";
+import { minimalChanges } from "@/editor/core/sync/diff";
 import { editorPrefs, lineCommentStyleFor } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import type { EditorSettings } from "@/platform/ipc";
@@ -202,9 +203,10 @@ export function CellEditor({
   useLayoutEffect(() => {
     const editor = view.current;
     if (!editor) return;
-    if (editor.state.doc.toString() !== source)
+    const current = editor.state.doc.toString();
+    if (current !== source)
       editor.dispatch({
-        changes: { from: 0, to: editor.state.doc.length, insert: source },
+        changes: minimalChanges(current, source),
         annotations: external.of(true),
       });
     editor.dispatch({ effects: readonly.current.reconfigure(EditorState.readOnly.of(frozen)) });

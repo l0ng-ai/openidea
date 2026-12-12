@@ -10947,6 +10947,7 @@
   "Convert": "转换",
   "Convert to Python File": "转换为 Python 文件",
   "Convert to Jupyter Notebook": "转换为 Jupyter Notebook",
+  "A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk.": "磁盘上的笔记本单元格已更改。请复制待提交的编辑内容，然后从磁盘重新加载笔记本。",
   "Could not convert to a Python file": "无法转换为 Python 文件",
   "Could not convert to a Jupyter notebook": "无法转换为 Jupyter Notebook",
   "Only nbformat 4 notebooks can be converted": "只能转换 nbformat 4 格式的 notebook",

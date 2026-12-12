@@ -158,6 +158,98 @@ describe("shared notebook mutation session", () => {
     expect(session.getState().snapshot?.cells[0]?.source).toBe("mine");
   });
 
+  async function duringReload(base: string, disk: string | null) {
+    const m = model();
+    const cell = m.read().cells[0]!;
+    m.replace({ ...m.read(), cells: [{ ...cell, source: base }] });
+    const answer = deferred<void>();
+    const started = deferred<void>();
+    m.backend.reloadExternal = async () => {
+      m.replace({ ...m.read(), version: 2, cells: disk === null ? [] : [{ ...cell, source: disk }] });
+      const reloaded = structuredClone(m.read());
+      started.resolve();
+      await answer.promise;
+      return reloaded;
+    };
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    changedOnDisk(session.path);
+    await started.promise;
+    const type = (source: string) => session.edit({ type: "setSource", cell: cell.id, source });
+    return { m, session, type, answer };
+  }
+
+  it("applies typing during an external reload on top of the change on disk", async () => {
+    const { m, session, type, answer } = await duringReload("a = 1\nb = 2", "a = 10\nb = 2");
+    type("a = 1\nb = 2!");
+    answer.resolve();
+    await session.save();
+    expect(session.getState().error).toBeNull();
+    expect(m.read().cells[0]!.source).toBe("a = 10\nb = 2!");
+    await session.close();
+  });
+
+  it("keeps typing visible and holds Save until the external reload answers", async () => {
+    const { m, session, type, answer } = await duringReload("😀\nold", "😀\nnew");
+    const edit = vi.spyOn(m.backend, "edit");
+    type("😀a\nold");
+    const saved = session.save();
+    await Promise.resolve();
+    type("😀ab\nold");
+    expect(session.cells()[0]!.source).toBe("😀ab\nold");
+    expect(edit).not.toHaveBeenCalled();
+    answer.resolve();
+    await saved;
+    expect(m.read().cells[0]!.source).toBe("😀ab\nnew");
+    expect(session.isDirty()).toBe(false);
+    await session.close();
+  });
+
+  it("does not duplicate identical insertions during reload", async () => {
+    const { m, session, type, answer } = await duringReload("x = 1", "x = 11");
+    type("x = 11");
+    answer.resolve();
+    await session.save();
+    expect(m.read().cells[0]!.source).toBe("x = 11");
+    await session.close();
+  });
+
+  it("keeps the pending source available to copy when the cell disappeared on disk", async () => {
+    const { m, session, type, answer } = await duringReload("original", null);
+    type("unsaved");
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: "unsaved" }]);
+    expect(m.read().cells).toEqual([]);
+    await session.close();
+  });
+
+  it("retains overlapping edits as a conflict across Save and Retry until explicit discard", async () => {
+    const { m, session, type, answer } = await duringReload("f(1, 1)", "g(1, 1, 1)");
+    const save = vi.spyOn(m.backend, "save");
+    type("f(1, 1, 1)");
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(session.getState().error).toContain("changed on disk");
+    expect(session.cells()[0]!.source).toBe("f(1, 1, 1)");
+    type("f(1, 1, 1)!");
+    await expect(session.flush()).rejects.toThrow("changed on disk");
+    expect(session.isDirty()).toBe(true);
+    expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: "f(1, 1, 1)!" }]);
+    expect(save).not.toHaveBeenCalled();
+    expect(m.read().cells[0]!.source).toBe("g(1, 1, 1)");
+    // The editor can still offer Discard when closing the last tab.
+    await session.prepareClose();
+    expect(session.isDirty()).toBe(true);
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    m.backend.reload = m.backend.get;
+    await session.discard();
+    expect(session.getState().error).toBeNull();
+    expect(session.cells()[0]!.source).toBe("g(1, 1, 1)");
+    expect(session.isDirty()).toBe(false);
+    await session.close();
+  });
+
   it("lists local interpreters without waiting for saved Jupyter servers", async () => {
     const m = model();
     let answer: (servers: JupyterServer[]) => void = () => {};
