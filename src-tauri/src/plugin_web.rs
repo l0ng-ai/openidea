@@ -109,6 +109,10 @@ fn frame_host_response(csp: &str) -> Response<Vec<u8>> {
         .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
+fn cache_control(immutable: bool, frames: Option<&[String]>) -> &'static str {
+    if !immutable || frames.is_some() { "no-cache" } else { "public, max-age=31536000, immutable" }
+}
+
 fn serve(plugins: &ide_host::plugins::PluginHost, path: &str) -> Response<Vec<u8>> {
     let decoded = percent_encoding::percent_decode_str(path.trim_start_matches('/')).decode_utf8_lossy();
     if decoded == FRAME_HOST_PATH {
@@ -120,7 +124,7 @@ fn serve(plugins: &ide_host::plugins::PluginHost, path: &str) -> Response<Vec<u8
     let Some((plugin, rest)) = decoded.split_once('/') else { return status(StatusCode::NOT_FOUND) };
     match plugins.web_file(plugin, rest) {
         Ok(file) => {
-            let cache = if file.frames.is_some() { "no-cache" } else { "public, max-age=31536000, immutable" };
+            let cache = cache_control(file.immutable, file.frames.as_deref());
             let mut response = Response::builder()
                 .header(header::CONTENT_TYPE, file.mime)
                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
@@ -188,6 +192,14 @@ mod tests {
         let tag = sandbox.split("SANDBOX_FRAME_TAG =").nth(1).and_then(|s| s.split('"').nth(1)).unwrap();
         assert!(FRAME_HOST.contains(&format!("d.tag !== \"{tag}\"")), "{FRAME_HOST}");
         assert!(frame.contains(&format!("FRAME_HOST_PATH = \"{FRAME_HOST_PATH}\"")));
+    }
+
+    #[test]
+    fn mutable_and_frame_pages_disable_immutable_caching() {
+        assert_eq!(cache_control(true, None), "public, max-age=31536000, immutable");
+        assert_eq!(cache_control(false, None), "no-cache");
+        assert_eq!(cache_control(true, Some(&[])), "no-cache");
+        assert_eq!(cache_control(false, Some(&[])), "no-cache");
     }
 
     #[test]
