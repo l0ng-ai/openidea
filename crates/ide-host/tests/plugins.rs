@@ -920,6 +920,62 @@ fn background_tasks_scale_and_renew_cpu_fuel_budget() {
 }
 
 #[test]
+fn fs_read_range_reads_large_files_under_the_existing_grants() {
+    use std::fs::{File, OpenOptions};
+    use std::io::{Seek, SeekFrom, Write};
+
+    let f = fixture(Limits { timeout: Duration::from_secs(30), ..Limits::default() });
+    f.host.install_from_dir(&sample("private-dir"), &Consent::default()).unwrap();
+    let run = |cmd: &str, arg: Option<&str>| f.host.run_command("test.private-dir", cmd, arg, Invocation::default());
+    let dir = PathBuf::from(run("directory", None).unwrap().unwrap());
+    let file = dir.join("events.bin");
+    const SIZE: u64 = 100 << 20;
+    let mut writer = File::create(&file).unwrap();
+    writer.write_all(&[0, 255, 1, 2]).unwrap();
+    writer.seek(SeekFrom::Start(SIZE - 4)).unwrap();
+    writer.write_all(&[3, 4, 5, 6]).unwrap();
+    drop(writer);
+
+    let read = |path: &Path, offset: u64, max: u32| {
+        f.host.run_command(
+            "test.private-dir",
+            "read-range",
+            Some(&format!("{offset}\n{max}\n{}", path.display())),
+            Invocation::default(),
+        )
+    };
+    let oversized = run("read-bytes", file.to_str()).unwrap_err();
+    assert_eq!(oversized.kind, ErrorKind::InvalidInput);
+    assert!(oversized.message.contains("larger than 16 MiB"), "{oversized}");
+    assert_eq!(read(&file, 0, 4).unwrap().unwrap(), format!("0 {SIZE} 4 [0, 255, 1, 2]"));
+    assert_eq!(read(&file, SIZE - 4, 8).unwrap().unwrap(), format!("{} {SIZE} 4 [3, 4, 5, 6]", SIZE - 4));
+    assert_eq!(read(&file, 0, u32::MAX).unwrap().unwrap(), format!("0 {SIZE} {} [0, 255, 1, 2]", 16 << 20));
+    assert_eq!(read(&file, u64::MAX, 4).unwrap().unwrap(), format!("{SIZE} {SIZE} 0 []"));
+
+    let mut writer = OpenOptions::new().append(true).open(&file).unwrap();
+    writer.write_all(&[7, 8]).unwrap();
+    drop(writer);
+    assert_eq!(read(&file, SIZE, 8).unwrap().unwrap(), format!("{SIZE} {} 2 [7, 8]", SIZE + 2));
+
+    OpenOptions::new().write(true).open(&file).unwrap().set_len(2).unwrap();
+    assert_eq!(read(&file, SIZE + 2, 8).unwrap().as_deref(), Some("2 2 0 []"));
+
+    let outside = f._tmp.path().join("outside.bin");
+    std::fs::write(&outside, b"ungranted").unwrap();
+    let denied = read(&outside, 0, 4).unwrap_err();
+    assert_eq!(denied.kind, ErrorKind::PermissionDenied);
+    assert!(denied.message.contains("fs.read:"), "{denied}");
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.bin");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert_eq!(read(&link, 0, 4).unwrap_err().kind, ErrorKind::PermissionDenied);
+    }
+    assert_eq!(read(&dir.join("missing.bin"), 0, 4).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(read(&dir, 0, 0).unwrap_err().kind, ErrorKind::InvalidInput);
+}
+
+#[test]
 fn private_directory_is_owned_persistent_and_removed_on_uninstall() {
     let f = fixture(Limits {
         timeout: Duration::from_secs(30),

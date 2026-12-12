@@ -22,6 +22,14 @@ id = "read"
 title = "Read file"
 
 [[contributes.commands]]
+id = "read-bytes"
+title = "Read file bytes"
+
+[[contributes.commands]]
+id = "read-range"
+title = "Read a byte range"
+
+[[contributes.commands]]
 id = "write"
 title = "Write file"
 
