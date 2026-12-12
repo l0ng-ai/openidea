@@ -938,12 +938,14 @@ async fn discover(
                 )),
                 config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                 levels: found
-                    .efforts
+                    .settings
                     .into_iter()
-                    .map(|(model, option)| {
-                        let levels = option
-                            .map(|o| config::options_of(&serde_json::json!({ "configOptions": [o] })))
-                            .unwrap_or_default();
+                    .map(|(model, options)| {
+                        let levels = if options.is_empty() {
+                            Vec::new()
+                        } else {
+                            config::options_of(&serde_json::json!({ "configOptions": options }))
+                        };
                         (model, levels)
                     })
                     .collect(),
