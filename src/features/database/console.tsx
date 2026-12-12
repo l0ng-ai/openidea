@@ -36,6 +36,7 @@ import { call, commands, type DbSessionContext, type DbStatementOutcome } from "
 import { shortcutLabel } from "@/platform/keymap";
 import { Icon, IconButton, Select, Toolbar, lazyComponent } from "@/ui";
 import { useProject } from "@/platform/project";
+import { useProjectViewRoots } from "@/workbench/contributions";
 import {
   activeSchema,
   parseSchemaTreeValue,
@@ -100,7 +101,7 @@ import type { ResultTab } from "./store";
 const TEMPLATE_CONTEXT_KEY = "openideaTemplateContexts";
 
 import { confirmUnsafe, executionMarks, runField, setPreview, trackExecution } from "./executionMarks";
-import { configuredSqlFileDialect, SQL_LANGUAGE } from "./sqlLanguage";
+import { configuredSqlFileDialect, DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { jdbcDialect } from "./vendors";
 export { SQL_LANGUAGE };
 const ROW_LIMITS = ["100", "500", "1000", "5000", "50000"];
@@ -1035,10 +1036,14 @@ function dialectColours(path: string): Extension {
       };
       const stopDatabase = useDatabase.subscribe(update);
       const stopSettings = useProject.subscribe(update);
+      const stopRoots = useProjectViewRoots.subscribe((state, previous) => {
+        if (state.roots.get(DB_CONSOLES_ROOT)?.path !== previous.roots.get(DB_CONSOLES_ROOT)?.path) update();
+      });
       return {
         destroy: () => {
           stopDatabase();
           stopSettings();
+          stopRoots();
         },
       };
     }),

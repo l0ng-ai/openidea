@@ -5,7 +5,9 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONTRIBUTED_FORMAT, type ContributedFormatter, type EditorDocContext } from "@/editor/api";
 import { useProject } from "@/platform/project";
+import { registerProjectViewRoot } from "@/workbench/contributions";
 import { consoleExtension } from "./console";
+import { DB_CONSOLES_ROOT } from "./sqlLanguage";
 import { consoleSource, useDatabase } from "./store";
 
 const root = "/repo";
@@ -54,6 +56,20 @@ describe("SQL dialects in standalone editors", () => {
     },
   );
 
+  it("applies explicit dialect rules to ordinary console.sql files inside the project", () => {
+    const path = "/repo/consoles/db/reports/console.sql";
+    useProject.setState({
+      project: { root } as never,
+      settings: {
+        database: {
+          sqlDialectRules: [{ kind: "file", match: "consoles/db/reports/console.sql", dialect: "oracle" }],
+        },
+      } as never,
+    });
+    const state = EditorState.create({ doc: oracle, extensions: [StandardSQL.extension, consoleExtension(ctx(path))] });
+    expect(strings(state)).toContain("q'[it's; intact]'");
+  });
+
   it("updates the parser on settings changes without reopening the SQL file", () => {
     const path = `${root}/standalone.sql`;
     const view = new EditorView({
@@ -68,6 +84,31 @@ describe("SQL dialects in standalone editors", () => {
       expect(strings(view.state)).not.toContain(literal);
     } finally {
       view.destroy();
+    }
+  });
+
+  it("leaves a managed console in its source dialect once its host root loads", () => {
+    const path = "/data/consoles/db/reports/console_1.sql";
+    const literal = "q'[it's; intact]'";
+    useProject.setState({ settings: { database: { globalSqlDialect: "oracle" } } as never });
+    useDatabase.setState({ sources: [{ id: "reports", driver: "postgres" }] });
+    const view = new EditorView({
+      state: EditorState.create({ doc: oracle, extensions: [StandardSQL.extension, consoleExtension(ctx(path))] }),
+    });
+    let dispose = () => {};
+    try {
+      expect(strings(view.state)).toContain(literal);
+      dispose = registerProjectViewRoot({
+        id: DB_CONSOLES_ROOT,
+        label: "Consoles",
+        path: "/data/consoles/db",
+        icon: "db-consoles",
+      });
+      expect(consoleSource(path)).toBe("reports");
+      expect(strings(view.state)).not.toContain(literal);
+    } finally {
+      view.destroy();
+      dispose();
     }
   });
 });
