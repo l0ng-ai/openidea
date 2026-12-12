@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const commit = vi.hoisted(() => vi.fn());
+const refresh = vi.hoisted(() => vi.fn());
 const dialog = vi.hoisted(() => vi.fn());
 const reloadLog = vi.hoisted(() => vi.fn());
 
@@ -23,6 +24,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
   };
 });
+vi.mock("../store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../store")>()),
+  refreshNow: refresh,
+}));
 vi.mock("../logStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../logStore")>()),
   reloadLog,
@@ -53,6 +58,7 @@ beforeEach(() => {
   localStorage.clear();
   useProject.setState({ settings: null });
   commit.mockClear();
+  refresh.mockReset();
   dialog.mockClear();
   reloadLog.mockClear();
   useVcs.setState({
@@ -105,6 +111,27 @@ describe("Commit from the Commit window to a Subversion root", () => {
     // No target at all: the backend is never asked to commit "nothing chosen".
     expect(currentPlan().repositories).toEqual([]);
     await commitChanges();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("does not submit a Subversion commit when refresh retargets an active Git Amend", async () => {
+    const gitFile = file("/p/app/main.ts");
+    const svnFile = file("/p/wc/a.txt");
+    useVcs.setState({
+      roots: ["/p/app", "/p/wc"],
+      kinds: { "/p/app": "git", "/p/wc": "subversion" },
+      status: [gitFile],
+    });
+    useCommit.setState({ amend: true });
+    expect(currentPlan().repositories).toEqual(["/p/app"]);
+
+    refresh.mockImplementationOnce(async () => {
+      useVcs.setState({ status: [svnFile] });
+      expect(currentPlan().repositories).toEqual(["/p/wc"]);
+    });
+
+    await commitChanges();
+    expect(refresh).toHaveBeenCalled();
     expect(commit).not.toHaveBeenCalled();
   });
 

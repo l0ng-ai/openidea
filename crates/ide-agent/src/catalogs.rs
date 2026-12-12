@@ -6,7 +6,7 @@ use crate::{
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -25,6 +25,7 @@ type Key = (PathBuf, PathBuf, String);
 #[derive(Default)]
 pub struct AgentCatalogs {
     state: Mutex<State>,
+    copilot_catalogs: Arc<native::copilot::CatalogCache>,
     /// Orders model requests by when they were made, not when they reach `state`.
     tickets: std::sync::atomic::AtomicU64,
     #[cfg(test)]
@@ -37,6 +38,7 @@ struct State {
     entries: HashMap<Key, Entry>,
     subscribers: Vec<Weak<Shared>>,
     generation: u64,
+    claimed_sessions: HashSet<Key>,
 }
 
 struct Entry {
@@ -72,7 +74,7 @@ pub(crate) struct CatalogData {
 }
 
 impl CatalogData {
-    fn model_option(&self) -> Option<&AgentConfigOption> {
+    pub(crate) fn model_option(&self) -> Option<&AgentConfigOption> {
         self.config.iter().find(|o| o.category.as_deref() == Some("model"))
     }
 
@@ -88,8 +90,20 @@ pub(crate) struct SavedCatalog {
     fingerprint: String,
     #[serde(default)]
     schema: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unused_session: Option<ReservedSession>,
     #[serde(flatten)]
     catalog: CatalogData,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReservedSession {
+    pub id: String,
+    pub default_model: Option<crate::AgentConfigChoice>,
+    pub reset_model: Option<String>,
+    #[serde(default)]
+    pub needs_model_restore: bool,
 }
 
 #[derive(PartialEq)]
@@ -164,7 +178,45 @@ impl Drop for KillPeer {
     }
 }
 
+pub(crate) struct DiscoverySession<'a> {
+    shared: &'a Shared,
+    key: Key,
+    pub id: String,
+    pub default_model: Option<crate::AgentConfigChoice>,
+}
+
+impl DiscoverySession<'_> {
+    /// A task owns this session now. Remove the persisted reservation before its first prompt.
+    pub fn consume(self) -> Result<(), String> {
+        let mut cache = self.shared.known.lock();
+        let root = self.shared.root_key();
+        let saved = cache
+            .get_mut(&self.key.2)
+            .and_then(|known| known.catalogs.get_mut(&root))
+            .ok_or("The discovery reservation disappeared.")?;
+        if saved.unused_session.as_ref().map(|session| session.id.as_str()) != Some(&self.id) {
+            return Err("The discovery reservation changed.".into());
+        }
+        let reservation = saved.unused_session.take();
+        if let Err(e) = self.shared.write_known(&cache) {
+            cache.get_mut(&self.key.2).unwrap().catalogs.get_mut(&root).unwrap().unused_session = reservation;
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DiscoverySession<'_> {
+    fn drop(&mut self) {
+        self.shared.paths.catalogs.state.lock().claimed_sessions.remove(&self.key);
+    }
+}
+
 impl AgentCatalogs {
+    pub(crate) fn copilot_catalogs(&self) -> &Arc<native::copilot::CatalogCache> {
+        &self.copilot_catalogs
+    }
+
     fn now(&self) -> Instant {
         let now = Instant::now();
         #[cfg(test)]
@@ -226,6 +278,70 @@ impl AgentCatalogs {
             .get(&Self::key(shared, provider))
             .and_then(|e| e.catalog.clone())
             .unwrap_or_else(|| Self::saved(shared, provider))
+    }
+
+    /// Returns a cached catalog (in-memory or persisted `models.json`) only when its schema
+    /// and launch fingerprint match `spec`, safe for cold-start seeding of native drivers.
+    pub(crate) fn cached_matching(&self, shared: &Shared, spec: &provider::ProviderSpec) -> Option<CatalogData> {
+        let context = LaunchContext::new(spec.clone(), &shared.paths.project_root);
+        if let Some(entry) = self.state.lock().entries.get(&Self::key(shared, &spec.id))
+            && entry.context == context
+            && let Some(catalog) = entry.catalog.as_ref().filter(|c| c.refreshed_at_ms.is_some())
+        {
+            return Some(catalog.clone());
+        }
+        let cache = shared.known.lock();
+        let saved = cache.get(&spec.id)?.catalogs.get(&shared.root_key())?;
+        (saved.schema == CATALOG_SCHEMA && saved.fingerprint == context.fingerprint()).then(|| saved.catalog.clone())
+    }
+
+    pub(crate) fn is_reserved_session(shared: &Shared, provider: &str, session_id: &str) -> bool {
+        shared
+            .known
+            .lock()
+            .get(provider)
+            .and_then(|known| known.catalogs.get(&shared.root_key()))
+            .and_then(|saved| saved.unused_session.as_ref())
+            .map(|session| session.id.as_str())
+            == Some(session_id)
+    }
+
+    /// Claim an unused ACP session for one task; discovery and other tasks cannot claim it
+    /// until this task either consumes it or releases the claim after a failed resume.
+    pub(crate) fn claim_session<'a>(
+        &self,
+        shared: &'a Shared,
+        spec: &provider::ProviderSpec,
+        cwd: &std::path::Path,
+        fingerprint: &str,
+    ) -> Option<DiscoverySession<'a>> {
+        if cwd != dunce::canonicalize(&shared.paths.project_root).ok()?.as_path() {
+            return None;
+        }
+        let key = Self::key(shared, &spec.id);
+        let mut state = self.state.lock();
+        if state.claimed_sessions.contains(&key) || state.entries.get(&key).is_some_and(|entry| entry.flight.is_some())
+        {
+            return None;
+        }
+        let cache = shared.known.lock();
+        let saved = cache.get(&spec.id)?.catalogs.get(&shared.root_key())?;
+        if saved.fingerprint != fingerprint || saved.schema < CATALOG_SCHEMA {
+            return None;
+        }
+        let reserved = saved.unused_session.as_ref().filter(|session| !session.needs_model_restore)?;
+        let id = reserved.id.clone();
+        let default_model = saved
+            .catalog
+            .model_option()
+            .and_then(|model| Some(crate::AgentConfigChoice { id: model.id.clone(), value: model.current.clone()? }))
+            .or_else(|| reserved.default_model.clone());
+        state.claimed_sessions.insert(key.clone());
+        Some(DiscoverySession { shared, key, id, default_model })
+    }
+
+    pub(crate) fn launch_fingerprint(spec: &provider::ProviderSpec, root: &std::path::Path) -> String {
+        LaunchContext::new(spec.clone(), root).fingerprint()
     }
 
     /// The entry a chat may switch to: exactly what the picker offers from the cached catalog,
@@ -381,6 +497,7 @@ impl AgentCatalogs {
         model: Option<&str>,
         ticket: u64,
     ) -> (AgentModelCatalog, Option<watch::Receiver<bool>>) {
+        let acp = spec.driver == provider::Driver::Acp;
         let key = Self::key(shared, &spec.id);
         let context = LaunchContext::new(spec.clone(), &shared.paths.project_root);
         let now = self.now();
@@ -404,7 +521,13 @@ impl AgentCatalogs {
                 .map(|at| self.epoch_ms() - at)
                 .filter(|age| *age >= 0.0 && *age < FRESH_FOR.as_millis() as f64)
                 .map(|age| Duration::from_secs_f64(age / 1000.0));
-            let successful = age.and_then(|age| now.checked_sub(age));
+            let successful = if acp && matching && saved.as_ref().is_some_and(|s| s.catalog.refreshed_at_ms.is_some()) {
+                // ACP discovery can create a session. A matching catalog is reusable across
+                // restarts until a manual refresh or a model needs more information.
+                Some(now)
+            } else {
+                age.and_then(|age| now.checked_sub(age))
+            };
             let completed = age.filter(|age| *age < COOLDOWN).and_then(|age| now.checked_sub(age));
             let retry_at_ms = completed
                 .and_then(|_| saved.as_ref().and_then(|s| s.catalog.refreshed_at_ms))
@@ -438,10 +561,11 @@ impl AgentCatalogs {
         }
         state.generation += 1;
         let generation = state.generation;
+        let claimed = state.claimed_sessions.contains(&key);
         let entry = state.entries.get_mut(&key).expect("catalog entry");
         let empty = CatalogData::default();
         let catalog = entry.catalog.as_ref().unwrap_or(&empty);
-        let fresh = entry.successful.is_some_and(|at| now.duration_since(at) < FRESH_FOR);
+        let fresh = entry.successful.is_some_and(|at| acp || now.duration_since(at) < FRESH_FOR);
         let target = model
             .filter(|model| {
                 (catalog.lists(model) && !catalog.thought_levels.contains_key(*model))
@@ -472,7 +596,7 @@ impl AgentCatalogs {
             Some(model) => entry.model_failures.get(model).is_some_and(|f| now.duration_since(f.completed) < COOLDOWN),
             None => entry.completed.is_some_and(|at| now.duration_since(at) < COOLDOWN),
         };
-        let eligible = !cooling && (target.is_some() || force || !fresh);
+        let eligible = !claimed && !cooling && (target.is_some() || force || !fresh);
         let mut start = None;
         if entry.flight.is_none() && eligible {
             let (done, ready) = watch::channel(false);
@@ -485,7 +609,18 @@ impl AgentCatalogs {
             entry.retry_at_ms = None;
             // Every flight has its own generation, including superseded model selections.
             entry.generation = generation;
-            start = Some((entry.generation, target, done));
+            let reserved = if acp {
+                shared
+                    .known
+                    .lock()
+                    .get(&spec.id)
+                    .and_then(|known| known.catalogs.get(&shared.root_key()))
+                    .filter(|saved| saved.schema >= CATALOG_SCHEMA && saved.fingerprint == entry.context.fingerprint())
+                    .and_then(|saved| saved.unused_session.clone())
+            } else {
+                None
+            };
+            start = Some((entry.generation, target, reserved, done));
         }
         let snapshot = self.snapshot(shared, &spec.id, entry);
         let flight = entry.flight.clone();
@@ -493,13 +628,14 @@ impl AgentCatalogs {
         if superseded && start.is_none() {
             self.broadcast(shared, &snapshot);
         }
-        if let Some((generation, model, done)) = start {
+        if let Some((generation, model, reserved, done)) = start {
             self.broadcast(shared, &snapshot);
             let coordinator = self.clone();
             let shared = shared.clone();
             let flight_key = key.clone();
             let task = shared.runtime.clone().spawn(async move {
-                let result = discover(&shared, spec, model.as_deref()).await;
+                let reserve = |session| coordinator.reserve_session(&shared, &flight_key, generation, session);
+                let result = discover(&shared, spec, model.as_deref(), reserved.as_ref(), Some(&reserve)).await;
                 let current = {
                     let shared = shared.clone();
                     let provider_id = flight_key.2.clone();
@@ -529,6 +665,35 @@ impl AgentCatalogs {
             }
         }
         (snapshot, flight)
+    }
+
+    fn reserve_session(
+        &self,
+        shared: &Shared,
+        key: &Key,
+        generation: u64,
+        session: ReservedSession,
+    ) -> Result<(), String> {
+        let state = self.state.lock();
+        let entry =
+            state.entries.get(key).filter(|e| e.generation == generation).ok_or("Model discovery was superseded")?;
+        let fingerprint = entry.context.fingerprint();
+        let mut cache = shared.known.lock();
+        let saved =
+            cache.entry(key.2.clone()).or_default().catalogs.entry(shared.root_key()).or_insert_with(|| SavedCatalog {
+                fingerprint: fingerprint.clone(),
+                schema: CATALOG_SCHEMA,
+                catalog: CatalogData::default(),
+                unused_session: None,
+            });
+        if saved.fingerprint != fingerprint || saved.schema < CATALOG_SCHEMA {
+            saved.fingerprint = fingerprint;
+            saved.schema = CATALOG_SCHEMA;
+            saved.catalog.refreshed_at_ms = None;
+            saved.catalog.thought_levels.clear();
+        }
+        saved.unused_session = Some(session);
+        shared.write_known(&cache)
     }
 
     fn complete(
@@ -583,11 +748,32 @@ impl AgentCatalogs {
                 if let Some(commands) = found.commands {
                     known.commands.insert(shared.root_key(), commands);
                 }
+                let root = shared.root_key();
+                let reserved = known.catalogs.get_mut(&root).and_then(|saved| {
+                    if saved.fingerprint == entry.context.fingerprint() { saved.unused_session.take() } else { None }
+                });
+                // Resume can report a changed model. Keep the original selection for
+                // new tasks while retaining levels read from the actual model.
+                if let Some(session) = &reserved
+                    && let Some(default) = &session.default_model
+                    && let Some(model) =
+                        catalog.config.iter_mut().find(|o| o.id == default.id && o.category.as_deref() == Some("model"))
+                    && model.values.iter().any(|value| value.value == default.value)
+                {
+                    model.current = Some(default.value.clone());
+                    model.default_value = session
+                        .reset_model
+                        .as_ref()
+                        .filter(|reset| model.values.iter().any(|value| &value.value == *reset))
+                        .cloned()
+                        .or_else(|| model.current.clone());
+                }
                 known.catalogs.insert(
-                    shared.root_key(),
+                    root,
                     SavedCatalog {
                         fingerprint: entry.context.fingerprint(),
                         schema: CATALOG_SCHEMA,
+                        unused_session: reserved,
                         catalog: catalog.clone(),
                     },
                 );
@@ -710,7 +896,7 @@ impl crate::AgentManager {
         if !account.is_empty() {
             spec.env.push((provider::COPILOT_GITHUB_ACCOUNT_ENV.into(), account.to_owned()));
         }
-        match discover(&self.shared, spec, model).await {
+        match discover(&self.shared, spec, model, None, None).await {
             Ok(found) => Ok(AgentModelCatalog {
                 provider: "copilot".into(),
                 config: self.shared.config_for_new_task(found.config, "copilot"),
@@ -737,9 +923,11 @@ async fn discover(
     shared: &Arc<Shared>,
     spec: provider::ProviderSpec,
     model: Option<&str>,
+    reserved: Option<&ReservedSession>,
+    reserve: Option<&(dyn Fn(ReservedSession) -> Result<(), String> + Sync)>,
 ) -> Result<Discovered, String> {
     match spec.driver {
-        provider::Driver::Acp => acp::discover::run(shared, &spec, model).await,
+        provider::Driver::Acp => acp::discover::run(shared, &spec, model, reserved, reserve).await,
         provider::Driver::Codex => native::codex::discover(spec, shared.paths.project_root.clone()).await,
         provider::Driver::Claude => {
             let found = native::claude::discover(spec.clone(), shared.paths.project_root.clone()).await?;
@@ -764,9 +952,15 @@ async fn discover(
         provider::Driver::Copilot => {
             if shared.uses_copilot_acp_fallback(&spec) {
                 let acp_spec = native::copilot::acp_fallback_spec(&spec);
-                return acp::discover::run(shared, &acp_spec, model).await;
+                return acp::discover::run(shared, &acp_spec, model, None, None).await;
             }
-            match native::copilot::discover(spec.clone(), shared.paths.project_root.clone()).await {
+            match native::copilot::discover(
+                spec.clone(),
+                shared.paths.project_root.clone(),
+                shared.paths.catalogs.copilot_catalogs().clone(),
+            )
+            .await
+            {
                 Ok(found) => Ok(Discovered {
                     commands: Some(config::commands_of(
                         &serde_json::json!({ "availableCommands": found.commands }),
@@ -786,14 +980,19 @@ async fn discover(
                         })
                         .collect(),
                 }),
-                Err(err) if err.allow_acp_fallback => {
+                Err(err) if err.acp_fallback != native::copilot::AcpFallback::None => {
                     tracing::warn!(
                         "Copilot headless catalog discovery failed ({}); falling back to `copilot --acp`",
                         err.message
                     );
-                    shared.mark_copilot_acp_fallback(&spec);
                     let acp_spec = native::copilot::acp_fallback_spec(&spec);
-                    acp::discover::run(shared, &acp_spec, model).await
+                    let fallback = acp::discover::run(shared, &acp_spec, model, None, None).await;
+                    if fallback.is_ok() && err.acp_fallback == native::copilot::AcpFallback::Sticky {
+                        shared.mark_copilot_acp_fallback(&spec);
+                    }
+                    fallback.map_err(|acp_err| {
+                        format!("{} (fallback to `copilot --acp` also failed: {acp_err})", err.message)
+                    })
                 }
                 Err(err) => Err(err.message),
             }

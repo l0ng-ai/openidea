@@ -88,6 +88,8 @@ export interface AppearanceExtras {
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
   fullPathInTitle: boolean;
+  /** Project tabs of a window group take the width of their names instead of sharing the row. */
+  projectTabsFitNames: boolean;
   projectColorsInToolbar: boolean;
   projectColorStrength: number;
   dndWithAltOnly: boolean;
@@ -105,9 +107,14 @@ export interface AppearanceExtras {
   widescreenToolWindows: boolean;
   rememberToolWindowSizes: boolean;
   toggleToolWindowsOnShortcut: boolean;
+  toolWindowOpenIn: boolean;
   /** View › Appearance › Toolbar; hidden leaves IDEA's compact window header. */
   showMainToolbar: boolean;
   showStatusBar: boolean;
+  /** The tab bar switching between open project windows. */
+  showProjectTabs: boolean;
+  /** The project window switcher in the left sidebar; opt-in, off by default. */
+  showProjectWindowRail: boolean;
   /** View › Appearance › Navigation Bar: the file path breadcrumbs, shown above
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
@@ -187,6 +194,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   smallTreeIndents: false,
   smoothScrolling: true,
   fullPathInTitle: false,
+  projectTabsFitNames: false,
   projectColorsInToolbar: true,
   projectColorStrength: 22,
   dndWithAltOnly: false,
@@ -202,8 +210,11 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   widescreenToolWindows: false,
   rememberToolWindowSizes: false,
   toggleToolWindowsOnShortcut: false,
+  toolWindowOpenIn: false,
   showMainToolbar: true,
   showStatusBar: true,
+  showProjectTabs: true,
+  showProjectWindowRail: false,
   navigationBar: "statusBar",
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center" },
   presentationAssistant: {
@@ -277,6 +288,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     smallTreeIndents: b("smallTreeIndents"),
     smoothScrolling: b("smoothScrolling"),
     fullPathInTitle: b("fullPathInTitle"),
+    projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
     projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),
@@ -292,8 +304,11 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     widescreenToolWindows: b("widescreenToolWindows"),
     rememberToolWindowSizes: b("rememberToolWindowSizes"),
     toggleToolWindowsOnShortcut: b("toggleToolWindowsOnShortcut"),
+    toolWindowOpenIn: b("toolWindowOpenIn"),
     showMainToolbar: b("showMainToolbar"),
     showStatusBar: b("showStatusBar"),
+    showProjectTabs: b("showProjectTabs"),
+    showProjectWindowRail: b("showProjectWindowRail"),
     // Legacy settings stored this as `showNavigationBar: bool` (`true` = shown,
     // which was the status bar); `navigationBar` is the three-state key.
     navigationBar: (() => {

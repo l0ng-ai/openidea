@@ -85,7 +85,10 @@ const classesText = (n: number) => (n === 1 ? tx`${n} class` : tx`${n} classes`)
 const obsoleteMethods = (message: string) => message.trim() === "JVM contains obsolete methods";
 // JDI's refusals of a structural change: "add method not implemented", "schema change not implemented",
 // java-analyzer's "JDWP error 63 (ADD_METHOD_NOT_IMPLEMENTED)", …
-const structuralChange = (message: string) => /not[ _]implemented/i.test(message);
+const structuralChange = (message: string) =>
+  /(?:(?:add|delete)[ _]method|(?:schema|hierarchy|class[ _]modifiers|method[ _]modifiers|class[ _]attribute)[ _]change)[ _]not[ _]implemented/i.test(
+    message,
+  );
 
 /** Application and Spring Boot configurations offer Enhanced class redefinition (JetBrains Runtime's DCEVM). */
 const ENHANCEABLE_KINDS = new Set(["application", "spring-boot"]);
@@ -174,7 +177,7 @@ function analyzerTarget(s: DebugSession): { module: string; test: boolean; outpu
   } catch {
     extra = null;
   }
-  const projectRoot = extra?.projectRoot;
+  const projectRoot = extra?.projectRoot ?? s.attachedModule;
   if (typeof projectRoot !== "string" || !projectRoot) return null;
   const outputDirs = Array.isArray(extra?.outputDirs)
     ? extra.outputDirs.filter((dir): dir is string => typeof dir === "string")
@@ -186,17 +189,21 @@ function analyzerTarget(s: DebugSession): { module: string; test: boolean; outpu
   };
 }
 
-/**
- * Compiles (unless `build` is false) and reloads changed classes into every Java debug session.
- * `built`: the caller just built the modules (Update Application, Build Project), so
- * java-analyzer sessions reuse those outputs instead of compiling again.
- */
+interface ReloadOptions {
+  configId?: string;
+  allowBuildErrors?: boolean;
+  /** Update Application or Build Project already compiled these modules. */
+  built?: boolean;
+  classFiles?: string[];
+  outputDirs?: string[];
+  /** Only an explicit update can reload the webapp if the VM rejects a schema change. */
+  onStructuralChange?: () => Promise<void>;
+}
+
+/** Compiles (unless `build` is false) and reloads changed classes into Java debug sessions. */
 export async function reloadChangedClasses(
   build = true,
-  configId?: string,
-  allowBuildErrors = false,
-  built = false,
-  classFiles?: string[],
+  { configId, allowBuildErrors, built, classFiles, outputDirs, onStructuralChange }: ReloadOptions = {},
 ): Promise<void> {
   if (reloading) return;
   const sessions = hotSwapSessions().filter((s) => !configId || s.runConfig?.id === configId);
@@ -215,19 +222,28 @@ export async function reloadChangedClasses(
     if (build) {
       // A reload of every session saves and compiles pending saves itself; a scoped reload
       // (one configuration's update) leaves them for their own prompt.
-      if (!built && !configId) savedJavaFiles.clear();
-      try {
-        savingForHotSwap = true;
-        await maybeEditorService()?.saveAll();
-      } catch {
-        /* best effort */
-      } finally {
-        savingForHotSwap = false;
+      if (!built) {
+        if (!configId) savedJavaFiles.clear();
+        try {
+          savingForHotSwap = true;
+          await maybeEditorService()?.saveAll();
+        } catch {
+          /* best effort */
+        } finally {
+          savingForHotSwap = false;
+        }
       }
       // One build per target: jdtls builds the workspace java-debug follows; java-analyzer
       // sessions build their own module with the IDE's Java build.
       const targets = new Map<string, { module: string; test: boolean; analyzer: boolean; outputDirs: string[] }>();
       for (const s of sessions) {
+        // Attached Tomcat sessions have no rerunnable launch. The update already built each
+        // deployment and knows exactly which outputs belong to this configuration.
+        if (s.adapter === JAVA_ANALYZER && built && configId && outputDirs) {
+          analyzerDirs.set(s.id, outputDirs);
+          if (classFiles?.length) analyzerFiles.set(s.id, classFiles);
+          continue;
+        }
         const analyzer = analyzerTarget(s);
         const key = analyzer
           ? `analyzer:${analyzer.module}:${analyzer.test ? "test" : "runtime"}`
@@ -407,6 +423,20 @@ export async function reloadChangedClasses(
         error,
       });
     }
+    const failures = errors.filter((error) => !obsoleteMethods(error));
+    if (
+      onStructuralChange &&
+      failures.length &&
+      failures.every((message) => message.split("\n").every(structuralChange))
+    ) {
+      try {
+        await onStructuralChange();
+        for (const s of sessions) unapplied.delete(s.id);
+        return;
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : String(e));
+      }
+    }
     const affected = obsolete.flatMap((id) => useDebug.getState().sessions[id] ?? []);
     const m = hotSwapMessage(
       changed.size,
@@ -537,7 +567,7 @@ export function onJavaBuildCompleted(event: BuildCompletedEvent): void {
   const allowBuildErrors = event.kind === "compileFile";
   if (policy === "always") {
     // The build just finished: java-analyzer reloads those outputs instead of building again.
-    void reloadChangedClasses(true, undefined, allowBuildErrors, true);
+    void reloadChangedClasses(true, { allowBuildErrors, built: true });
     return;
   }
   const fileName = event.kind === "compileFile" && event.file ? basename(event.file) : "";
@@ -549,7 +579,7 @@ export function onJavaBuildCompleted(event: BuildCompletedEvent): void {
     body: fileName
       ? tx`Reload '${fileName}' into the running debug session?`
       : "Reload the changed classes into the running debug session?",
-    actions: [{ label: "Reload", run: () => void reloadChangedClasses(true, undefined, allowBuildErrors, true) }],
+    actions: [{ label: "Reload", run: () => void reloadChangedClasses(true, { allowBuildErrors, built: true }) }],
   });
 }
 

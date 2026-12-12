@@ -86,7 +86,7 @@ export function installLongPressContextMenu({
     swallowClick = false;
     if (!fingerLike(e) || !e.isPrimary || !isNative(e)) return;
     const target = e.target instanceof Element ? e.target : null;
-    if (!target || target.closest(EDITABLE)) return;
+    if (!target || e.composedPath().some((node) => node instanceof Element && node.matches(EDITABLE))) return;
     press = {
       pointerId: e.pointerId,
       target,
@@ -138,6 +138,7 @@ export function installLongPressContextMenu({
   doc.addEventListener("pointercancel", onCancel, capture);
   doc.addEventListener("contextmenu", onContextMenu, capture);
   doc.addEventListener("click", onClick, capture);
+  win.addEventListener("blur", end);
   win.addEventListener("scroll", onScroll, { capture: true, passive: true });
   return () => {
     end();
@@ -147,6 +148,7 @@ export function installLongPressContextMenu({
     doc.removeEventListener("pointercancel", onCancel, capture);
     doc.removeEventListener("contextmenu", onContextMenu, capture);
     doc.removeEventListener("click", onClick, capture);
+    win.removeEventListener("blur", end);
     win.removeEventListener("scroll", onScroll, capture);
   };
 }

@@ -758,6 +758,13 @@ fn is_debug_option(arg: &str) -> bool {
     arg == "-g" || arg.starts_with("-g:")
 }
 
+/// A javac launcher option (`-J-Xmx2g`, `-J-Duser.language=en_us`): the `javac` executable
+/// consumes it before the compiler sees the option, and the in-process compiler rejects it as
+/// an invalid flag. Maven drops it when it doesn't fork, so a POM with one still builds (#9560).
+fn is_launcher_option(arg: &str) -> bool {
+    arg.starts_with("-J")
+}
+
 /// The JDK feature version of `release` / `source` (`1.8` → 8).
 fn feature(version: &str) -> Option<u32> {
     let v = version.trim();
@@ -823,7 +830,7 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     }
     for (key, value) in &c.compiler_arguments {
         let key = if key.starts_with('-') { key.clone() } else { format!("-{key}") };
-        if is_debug_option(&key) {
+        if is_debug_option(&key) || is_launcher_option(&key) {
             continue;
         }
         args.push(key);
@@ -832,9 +839,13 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
         }
     }
     if let Some(argument) = &c.compiler_argument {
-        args.extend(argument.split_whitespace().filter(|a| !is_debug_option(a)).map(str::to_owned));
+        args.extend(
+            argument.split_whitespace().filter(|a| !is_debug_option(a) && !is_launcher_option(a)).map(str::to_owned),
+        );
     }
-    args.extend(c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a)).cloned());
+    args.extend(
+        c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a) && !is_launcher_option(a)).cloned(),
+    );
     args
 }
 
@@ -955,6 +966,25 @@ pub enum Target<'p> {
     File(&'p Path),
 }
 
+fn module_reactor<'a>(root: &Path, model: &'a BuildModel, module: &Path) -> Option<Reactor<'a>> {
+    let rel = module.strip_prefix(root).unwrap_or(module).to_string_lossy().replace('\\', "/");
+    if let Some(m) = &model.maven
+        && let Some(top) = maven_reactor_dir(m, &rel)
+    {
+        return Some(Reactor::Maven(top));
+    }
+    model.gradle_for_module(root, module).map(Reactor::Gradle)
+}
+
+/// The module's production output in the IDE build, separate from dependency and test outputs.
+pub fn recorded_main_output(root: &Path, cache: &Path, model: &BuildModel, module: &Path) -> Option<PathBuf> {
+    let top = module_reactor(root, model, module)?;
+    let dir = model::reactor_dir(cache, &top.key());
+    let reactor = model::read_model(&dir.join("model.json")).ok()?;
+    let project = reactor.projects.into_iter().find(|p| p.dir == module)?;
+    Some(project.main.output)
+}
+
 impl JavaBuild<'_> {
     /// Builds what the launch of `module` runs (its main or test classes and the reactor
     /// projects they depend on) and returns the classpath to run it with.
@@ -971,18 +1001,11 @@ impl JavaBuild<'_> {
 
     /// The Maven reactor or Gradle build of the module holding `path`, and the module's folder.
     fn reactor_and_module(&self, path: &Path) -> Option<(Reactor<'_>, PathBuf)> {
-        let rel = |dir: &Path| dir.strip_prefix(self.root).unwrap_or(dir).to_string_lossy().replace('\\', "/");
         // The deepest project folder holding it, of either build tool.
         let maven = self.model.maven.iter().flat_map(|m| m.projects.iter().map(|p| subdir(self.root, &p.dir)));
         let gradle = self.model.gradle.iter().flat_map(|g| g.projects.iter().map(|p| subdir(self.root, &p.dir)));
         let dir = maven.chain(gradle).filter(|dir| path.starts_with(dir)).max_by_key(|dir| dir.components().count())?;
-        if let Some(m) = &self.model.maven
-            && let Some(top) = maven_reactor_dir(m, &rel(&dir))
-        {
-            return Some((Reactor::Maven(top), dir));
-        }
-        let g = self.model.gradle_for_module(self.root, &dir)?;
-        Some((Reactor::Gradle(g), dir))
+        Some((module_reactor(self.root, self.model, &dir)?, dir))
     }
 
     fn reactor_of(&self, module: &Path) -> Option<Reactor<'_>> {

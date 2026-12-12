@@ -23,10 +23,17 @@ test("Editor Tabs aligns appearance fields and stacks closing choices at both wi
 
   for (const width of [1100, 580]) {
     await page.setViewportSize({ width, height: 760 });
-    const placementBox = (await placement.boundingBox())!;
-    const closeBox = (await closePosition.boundingBox())!;
-    expect(Math.abs(placementBox.x - closeBox.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(placementBox.width - closeBox.width)).toBeLessThanOrEqual(1);
+    // Compare the fields in one layout after resizing the dialog.
+    const { leftOffset, widthOffset } = await placement.or(closePosition).evaluateAll(([placement, closePosition]) => {
+      const placementBox = placement!.getBoundingClientRect();
+      const closeBox = closePosition!.getBoundingClientRect();
+      return {
+        leftOffset: Math.abs(placementBox.left - closeBox.left),
+        widthOffset: Math.abs(placementBox.width - closeBox.width),
+      };
+    });
+    expect(leftOffset).toBeLessThanOrEqual(1);
+    expect(widthOffset).toBeLessThanOrEqual(1);
     await expect(placement).toBeInViewport();
     await expect(limit).toHaveValue("30");
 

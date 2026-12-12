@@ -11,6 +11,7 @@ use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
     CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbVisibilityChange,
     HistoryEntry, PlanNode, QueryResult, SchemaObjects, SortKey, TableDetails, TableGrant, TableInfo, TablePage,
+    TableSize,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -347,6 +348,12 @@ pub async fn db_tables(host: &Host, window: &str, id: String, schema: String) ->
     // The tables and views of `schema`.
     let db = host.project(window)?.db.clone();
     db.tables(&id, &schema).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_table_sizes(host: &Host, window: &str, id: String, schema: String) -> IdeResult<Vec<TableSize>> {
+    let db = host.project(window)?.db.clone();
+    db.connected_table_sizes(&id, &schema).await
 }
 
 #[command(trust = trusted)]
@@ -923,6 +930,7 @@ ide_command::domain!(
     db_table_details,
     db_table_grants,
     db_table_page,
+    db_table_sizes,
     db_tables,
     db_test,
     db_test_tunnel,

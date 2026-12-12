@@ -1,5 +1,6 @@
 use crate::events::{TauriSink, coalescing_sink};
 use ide_core::{EventSink, IdeEvent, IdeResult, SharedSink};
+use ide_host::OpenedProject;
 use ide_language::{LanguageRegistry, Syntax};
 use ide_workspace::RecentProjects;
 use std::path::Path;
@@ -177,13 +178,15 @@ impl AppState {
     }
 
     /// Opens `root` in `window` and records it in the recent projects.
-    pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
-        let project = self.host.open_project(window, root)?;
-        self.record_project(&project)?;
+    pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<OpenedProject> {
+        let opened = self.host.open_project_with_untitled(window, root)?;
+        if let Err(error) = self.record_project(&opened.project) {
+            tracing::warn!(%error, "cannot record the opened project in recent projects");
+        }
         // Drop the remote connection only once the local project is actually open.
         // A failed open leaves the window on the host it is still routing to.
         self.remote_dev.disconnect(window);
-        Ok(project)
+        Ok(opened)
     }
 
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
@@ -192,18 +195,11 @@ impl AppState {
         Ok(())
     }
 
-    /// Opens `window` for editing the loose file `file` (LightEdit); not a recent project.
-    pub fn open_light(&self, window: &str, file: &Path) -> IdeResult<Arc<Project>> {
-        let project = self.host.open_light(window, file)?;
+    /// Opens `window` in LightEdit, optionally with a loose file.
+    pub fn open_light(&self, window: &str, file: Option<&Path>) -> IdeResult<OpenedProject> {
+        let opened = self.host.open_light_with_untitled(window, file)?;
         self.remote_dev.disconnect(window);
-        Ok(project)
-    }
-
-    /// LightEdit without a file (File › New File from a welcome window).
-    pub fn open_light_empty(&self, window: &str) -> IdeResult<Arc<Project>> {
-        let project = self.host.open_light_empty(window)?;
-        self.remote_dev.disconnect(window);
-        Ok(project)
+        Ok(opened)
     }
 
     /// Called on the event-loop thread (window destruction, the `close_project`

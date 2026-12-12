@@ -436,6 +436,7 @@ describe("Dialog keyboard", () => {
     expect(ok).not.toHaveBeenCalled();
     // ⌘Enter submits from a text area.
     fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true });
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true, repeat: true });
     expect(ok).toHaveBeenCalledTimes(1);
     rerender(
       <Dialog

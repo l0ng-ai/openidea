@@ -255,7 +255,7 @@ const IDENT = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
 const IDENT_PART = /[\p{L}\p{N}_$]/u;
 
 /** Name of a leaf identifier node, or the identifier at `pos` in a macro replacement body. */
-function identifierText(text: Text, at: NodeAt | null, pos: Pos): string | null {
+export function identifierText(text: Text, at: NodeAt | null, pos: Pos): string | null {
   if (at?.node.kind === "preproc_arg") {
     if (pos.line >= text.lines) return null;
     const line = text.line(pos.line + 1).text;

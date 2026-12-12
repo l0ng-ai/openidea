@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
+import { java } from "@codemirror/lang-java";
 import type { CompletionItem } from "@/bindings";
 import { remoteChange, type EditorDocContext } from "@/editor/api";
 import { lspDoc } from "./lsp";
+import * as signature from "./signature";
 import { insertTab, tabOut, tabOutOfScope } from "@/editor/core/cm/smartKeys";
 import {
   completionSymbolKind,
@@ -559,6 +561,39 @@ describe("applying completions", () => {
     expect(view.state.selection.ranges.map((r) => r.head)).toEqual([9, 19]);
   });
 
+  it.each([false, true])("keeps Java references free of parameter hints with multiple carets: %s", async (multiple) => {
+    const { view, req } = setup(multiple ? "Demo::getOr|\ndemo.getOr" : "Demo::getOr|", "", [
+      EditorState.allowMultipleSelections.of(true),
+    ]);
+    if (multiple) {
+      view.dispatch({
+        selection: EditorSelection.create([
+          EditorSelection.cursor(req.pos),
+          EditorSelection.cursor(view.state.doc.length),
+        ]),
+      });
+    }
+    const hints = vi.spyOn(signature, "triggerSignatureHelp").mockImplementation(() => {});
+    try {
+      const method = item({
+        insertText: "getOrderNo",
+        labelDetail: "()",
+        command: { title: "Show parameter hints", command: "editor.action.triggerParameterHints", arguments: [] },
+      });
+      applyLspCompletion(view, makeCompletion(method, { ...req, languageId: "java" }), 6, req.pos, "insert");
+      const reference = "Demo::getOrderNo";
+      const expected = multiple ? reference + "\ndemo.getOrderNo()" : reference;
+      expect(view.state.doc.toString()).toBe(expected);
+      expect(view.state.selection.ranges.map((range) => range.head)).toEqual(
+        multiple ? [reference.length, expected.length] : [reference.length],
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(hints).not.toHaveBeenCalled();
+    } finally {
+      hints.mockRestore();
+    }
+  });
+
   it("does not register a scope when jumping outside closing brackets is off", () => {
     const { view, req } = setup("service.cr|");
     applyLspCompletion(view, makeCompletion(item(), req), 8, 10, "insert");
@@ -655,6 +690,83 @@ describe("applying completions", () => {
     } finally {
       setInvokeRoute(null);
     }
+  });
+
+  it.each([
+    { source: "Demo::getOr|", insertText: "getOrderNo", isSnippet: false, expected: "Demo::getOrderNo" },
+    { source: "Demo::getOr|", insertText: "getOrderNo(${1:index})", isSnippet: true, expected: "Demo::getOrderNo" },
+    { source: "Demo::getOr|", insertText: "getOrderNo$0", isSnippet: true, expected: "Demo::getOrderNo" },
+    {
+      source: "Demo::<String>getOr|",
+      insertText: "getOrderNo",
+      isSnippet: false,
+      expected: "Demo::<String>getOrderNo",
+    },
+    {
+      source: "Demo:: /* getter */ getOr|",
+      insertText: "getOrderNo",
+      isSnippet: false,
+      expected: "Demo:: /* getter */ getOrderNo",
+    },
+    { source: "demo.getOr|", insertText: "getOrderNo", isSnippet: false, expected: "demo.getOrderNo()" },
+    {
+      source: "demo.getOr|::anotherMethod",
+      insertText: "getOrderNo",
+      isSnippet: false,
+      expected: "demo.getOrderNo()::anotherMethod",
+    },
+  ])("accepts $insertText at $source in Java", async ({ source, insertText, isSnippet, expected }) => {
+    const { view } = setup(source, "", [java()]);
+    setInvokeRoute((cmd) =>
+      Promise.resolve(
+        cmd === "lsp_completion"
+          ? {
+              isIncomplete: false,
+              items: [item({ label: "getOrderNo", kind: "method", insertText, isSnippet })],
+            }
+          : null,
+      ),
+    );
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7512, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(acceptCompletion(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(expected);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each([
+    { prefix: "€pri", name: "€price", isSnippet: false },
+    { prefix: "‿val", name: "‿value", isSnippet: true },
+    { prefix: "get€", name: "get€code", isSnippet: false },
+    { prefix: "co\u200C", name: "co\u200Cde", isSnippet: true },
+  ])("inserts only the Java reference name $name", ({ prefix, name, isSnippet }) => {
+    const qualifier = "Demo::";
+    const { view, req } = setup(`${qualifier}${prefix}|`, "", [java()]);
+    const method = item({
+      kind: "method",
+      label: name,
+      insertText: isSnippet ? name + "(${1:value})" : name,
+      labelDetail: "()",
+      isSnippet,
+    });
+    applyLspCompletion(
+      view,
+      makeCompletion(method, { ...req, languageId: "java" }),
+      qualifier.length,
+      req.pos,
+      "insert",
+    );
+    expect(view.state.doc.toString()).toBe(qualifier + name);
   });
 
   it("lists same-name Java imports from different packages", async () => {

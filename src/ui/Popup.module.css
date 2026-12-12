@@ -82,5 +82,5 @@
 
 /* A phone: a popover with content (not a menu or list) spans the screen, as a sheet would. */
 :global(:root[data-form-factor="phone"]) .popup[role="dialog"]:not(.centered) {
-  width: calc(100vw - 12px - env(safe-area-inset-left) - env(safe-area-inset-right)) !important;
+  width: calc(100vw - 12px - var(--safe-area-left) - var(--safe-area-right)) !important;
 }
