@@ -109,15 +109,7 @@ impl UnityEditor {
 
     /// Blocks until the Editor confirmed its project, for [`ANSWER`] at most.
     pub fn send(&self, command: UnityCommand) -> IdeResult<()> {
-        let open = || match self.closed.is_cancelled() {
-            true => Err(IdeError::unavailable("The project was closed")),
-            false => Ok(()),
-        };
-        open()?;
-        let found = look(&self.root);
-        // Closed while Unity was asked.
-        open()?;
-        match found {
+        match self.look() {
             Found::Connected(socket, _) => {
                 socket.send(&command.message())?;
                 self.inner.lock().hurry_until = Some(Instant::now() + HURRY);
@@ -129,11 +121,21 @@ impl UnityEditor {
         }
     }
 
+    /// The Editor, as long as the project is open and trusted: also once Unity answered, which takes
+    /// up to [`ANSWER`], so that nothing is sent after either ended.
+    fn look(&self) -> Found {
+        let allowed = || !self.closed.is_cancelled() && self.trusted.load(Ordering::Acquire);
+        if !allowed() {
+            return Found::NotRunning;
+        }
+        let found = look(&self.root);
+        if allowed() { found } else { Found::NotRunning }
+    }
+
     fn run(&self) {
         let mut answered: Option<(u32, Instant)> = None;
         while !self.closed.is_cancelled() {
-            let found = if self.trusted.load(Ordering::Acquire) { look(&self.root) } else { Found::NotRunning };
-            // Closed while Unity was asked.
+            let found = self.look();
             if self.closed.is_cancelled() {
                 return;
             }

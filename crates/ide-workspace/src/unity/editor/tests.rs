@@ -5,11 +5,15 @@ use std::sync::atomic::AtomicUsize;
 /// The fakes take the place of this process (the port comes from its id): one test at a time.
 static PORT: Mutex<()> = Mutex::new(());
 
+type Hook = Box<dyn Fn() + Send>;
+
 struct FakeEditor {
     words: Arc<Mutex<String>>,
     received: Arc<Mutex<Vec<(i32, String)>>>,
     /// Every datagram, questions included.
     datagrams: Arc<AtomicUsize>,
+    /// Runs before a question is answered.
+    asked: Arc<Mutex<Option<Hook>>>,
     stop: CancellationToken,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -24,11 +28,16 @@ impl FakeEditor {
         let (state, log, stopped) = (words.clone(), received.clone(), stop.clone());
         let datagrams = Arc::new(AtomicUsize::new(0));
         let count = datagrams.clone();
+        let asked: Arc<Mutex<Option<Hook>>> = Arc::default();
+        let on_question = asked.clone();
         let thread = std::thread::spawn(move || {
             let mut buffer = [0; 1024];
             while !stopped.is_cancelled() {
                 let Ok((length, sender)) = socket.recv_from(&mut buffer) else { continue };
                 count.fetch_add(1, Ordering::AcqRel);
+                if let Some(run) = &*on_question.lock() {
+                    run();
+                }
                 let (kind, value) = parse(&buffer[..length]).unwrap();
                 match kind {
                     PROJECT_PATH => _ = socket.send_to(&message(PROJECT_PATH, &project), sender),
@@ -38,7 +47,7 @@ impl FakeEditor {
                 }
             }
         });
-        Self { words, received, datagrams, stop, thread: Some(thread) }
+        Self { words, received, datagrams, asked, stop, thread: Some(thread) }
     }
 
     fn commands(&self) -> Vec<(i32, String)> {
@@ -299,6 +308,29 @@ fn refreshes_for_saved_assets_only_and_stops_with_the_project() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(fake.datagrams.load(Ordering::Acquire), before, "asked Unity after the project closed");
     drop(fake);
+}
+
+#[test]
+fn sends_nothing_once_the_project_closes_or_loses_trust_during_a_question() {
+    let _port = PORT.lock();
+    let me = std::process::id();
+    let root = project(me);
+    let fake = FakeEditor::start(me, root.path(), Some(""));
+    for close in [true, false] {
+        // Not followed: only `send` asks.
+        let (trusted, closed) = (Arc::new(AtomicBool::new(true)), CancellationToken::new());
+        let sink = Arc::new(Events::default());
+        let editor = UnityEditor::new(root.path().to_path_buf(), sink, trusted.clone(), closed.clone());
+        *fake.asked.lock() = None;
+        editor.send(UnityCommand::Pause).unwrap();
+        eventually(|| fake.commands().len() == 1, || "Pause".into());
+
+        *fake.asked.lock() =
+            Some(Box::new(move || if close { closed.cancel() } else { trusted.store(false, Ordering::Release) }));
+        assert!(editor.send(UnityCommand::Play).is_err());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(fake.commands(), [], "sent after the project {}", if close { "closed" } else { "lost trust" });
+    }
 }
 
 #[test]
