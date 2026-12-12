@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { isSameOrInside } from "@/platform/paths";
-import { basename, dirname, useProject } from "@/platform/project";
+import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -390,6 +390,7 @@ export class EditorController implements SlotHost {
 
   start() {
     this.manager.start();
+    this.disposers.push(provideProjectDraftFlush(() => this.flushUntitledDrafts()));
     _provideNavigationHistory(() => this.nav.snapshot());
     _provideOpenEditorPaths(() => openFilePaths(useTabs.getState()));
     let prevTabs = useTabs.getState();
@@ -1422,6 +1423,8 @@ export class EditorController implements SlotHost {
     if (!path) return false;
     const untitled = model.path;
     try {
+      if (!(await model.sync.flushDraft()) || model.closed || !model.sync.idle)
+        throw new Error(tx("Untitled files were not saved"));
       const info = await this.manager.backend.saveAs(model.doc, path);
       this.manager.retarget(model, info);
       this.swapUntitledTabs(untitled, info.path);
@@ -2600,11 +2603,6 @@ export class EditorController implements SlotHost {
       };
       this.closeSession = session;
       try {
-        await Promise.all(
-          [...this.manager.byPath.values()].filter((m) => isUntitledUri(m.path)).map((m) => m.sync.whenIdle()),
-        );
-        if (generation !== this.projectGeneration || this.closeSession !== session)
-          throw new Error("The editor close decision is no longer current");
         for (const d of documents) {
           prepared.push(d);
           this.preparedDocuments.set(d.input.key, d);
@@ -2625,6 +2623,12 @@ export class EditorController implements SlotHost {
     }).finally(() => {
       --this.closeRequests;
     });
+  }
+
+  private async flushUntitledDrafts() {
+    const drafts = [...this.manager.byPath.values()].filter((m) => isUntitledUri(m.path));
+    const synced = await Promise.all(drafts.map((m) => m.sync.flushDraft()));
+    if (synced.includes(false)) throw new Error(tx("Untitled files were not saved"));
   }
 
   cancelClose(): void {
