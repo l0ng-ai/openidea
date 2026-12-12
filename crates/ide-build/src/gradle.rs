@@ -1858,7 +1858,10 @@ dependencies {
         }
         assert!(build_files(root, &model).contains(&root.join("included/deps.gradle")));
         let model = crate::BuildModel { maven: None, gradle: vec![model], sbt: Vec::new() };
-        assert_eq!(crate::dependency_coordinates(root, &model)[0].artifact_id, "included");
+        assert_eq!(
+            crate::dependency_coordinates(root, &model, root.join(".cache").as_path())[0].artifact_id,
+            "included"
+        );
     }
 
     use super::*;
