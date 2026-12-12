@@ -400,8 +400,14 @@ fn resolve_program_in(
         return cwd.join(path);
     }
     if path.components().count() == 1 && path.is_relative() {
-        let search = search.cloned().unwrap_or_else(|| crate::wrap::search_path_in(config, cwd));
         let pathext = std::env::var("PATHEXT").ok();
+        let find = |search: &std::ffi::OsStr| {
+            ide_core::process::find_executable_in(command, search, windows, pathext.as_deref())
+        };
+        // An activated search path takes precedence over Windows' working-directory lookup.
+        if let Some(found) = search.and_then(|path| find(path)) {
+            return found;
+        }
         if windows {
             // As cmd.exe does: the run directory first, a name with an extension as is,
             // an extensionless one only through PATHEXT (a POSIX `gradlew` script is not runnable).
@@ -418,7 +424,9 @@ fn resolve_program_in(
                 return found;
             }
         }
-        if let Some(found) = ide_core::process::find_executable_in(command, &search, windows, pathext.as_deref()) {
+        if search.is_none()
+            && let Some(found) = find(&crate::wrap::search_path_in(config, cwd))
+        {
             return found;
         }
     }
@@ -1856,6 +1864,14 @@ mod tests {
         };
         let config = config(BTreeMap::from([("Path".to_owned(), path)]));
         assert_eq!(resolve_program("kotlinc", cwd, &config, true), bin.join("kotlinc.bat"));
+        // An activated Conda environment still wins when the working directory contains a Python.
+        for dir in [cwd, bin.as_path()] {
+            std::fs::write(dir.join("python.exe"), "").unwrap();
+        }
+        let activated = std::env::join_paths([&bin]).unwrap();
+        assert_eq!(resolve_program("python.exe", cwd, &config, true), cwd.join("python.exe"));
+        assert_eq!(resolve_program_in("python.exe", cwd, &config, true, Some(&activated)), bin.join("python.exe"));
+        assert_eq!(resolve_program_in("python", cwd, &config, true, Some(&activated)), bin.join("python.exe"));
         // Project wrappers win over an identically named launcher on PATH on Windows only.
         for name in ["gradlew.bat", "mvnw.cmd"] {
             std::fs::write(cwd.join(name), "@echo off\n").unwrap();

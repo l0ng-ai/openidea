@@ -978,10 +978,16 @@ fn a_conda_env_interpreter_replaces_a_base_python_from_path() {
     let prefix = h.root.path().join("miniforge3").join("envs").join("langchain");
     std::fs::create_dir_all(prefix.join("conda-meta")).unwrap();
     fake_python(&prefix.join("bin"), "conda-python");
-    let config = python_config("t:conda-python", &base);
-    let (code, out) = run_python(&h, &config, Some(prefix));
-    assert_eq!(code, Some(0));
-    assert_eq!(out, "conda-python\n", "the run must start the selected conda env's interpreter");
+    for kind in ["python", "pytest"] {
+        let mut config = python_config("t:conda-python", &base);
+        config.kind = kind.into();
+        if kind == "python" {
+            config.args = vec!["main.py".into()];
+        }
+        let (code, out) = run_python(&h, &config, Some(prefix.clone()));
+        assert_eq!(code, Some(0));
+        assert_eq!(out, "conda-python\n", "{kind} must start the selected conda interpreter");
+    }
 }
 
 #[test]
