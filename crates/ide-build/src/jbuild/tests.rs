@@ -49,9 +49,17 @@ fn war_web_files_do_not_invalidate_the_java_build_model() {
     let maven = maven::load(root);
     let step = maven_build_step("mvn", &[], root);
     let fingerprint = || {
-        model::prepare_fingerprint(root, &[&maven.projects[0]], &step, None, "test", &CancellationToken::new())
-            .unwrap()
-            .unwrap()
+        model::prepare_fingerprint(
+            root,
+            &[&maven.projects[0]],
+            &step,
+            None,
+            "test",
+            Vec::new(),
+            &CancellationToken::new(),
+        )
+        .unwrap()
+        .unwrap()
     };
     write(root, "src/main/webapp/index.jsp", "first");
     write(root, "src/main/proto/service.proto", "original");
