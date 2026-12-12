@@ -144,6 +144,17 @@ describe("Save File as Template action and dialog", () => {
 });
 
 describe("file-template scheme storage", () => {
+  it("keeps JUnit as the default when upgrading a test-only Java template", () => {
+    const java = fileTemplates().find((t) => t.id === "java")!;
+    const test = { id: "test", label: "JUnit 5 Test", body: "// custom test" };
+    localStorage.setItem(FILE_TEMPLATES_KEY, JSON.stringify({ templates: { java: { ...java, kinds: [test] } } }));
+    reloadFileTemplates();
+    expect(fileTemplates().find((t) => t.id === "java")!.kinds).toMatchObject([
+      { ...test, icon: "jvm-test" },
+      { id: "exception", icon: "exception" },
+    ]);
+  });
+
   it("upgrades saved Java kinds once and respects later removals", () => {
     const java = () => fileTemplates().find((t) => t.id === "java")!;
     const kinds = [

@@ -94,8 +94,9 @@ function readCustomizations(scheme: TemplateScheme, root: string | null): Custom
     const kinds = java.kinds.map((k) => ({ ...defaults.find((d) => d.id === k.id), ...k }));
     if (!kinds.some((k) => k.id === "exception")) {
       const test = kinds.findIndex((k) => k.id === "test");
+      // The first kind is the default in New Java Class.
       kinds.splice(
-        test < 0 ? kinds.length : test,
+        test > 0 ? test : kinds.length,
         0,
         defaults.find((k) => k.id === "exception")!,
       );
