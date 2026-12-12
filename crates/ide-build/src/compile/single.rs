@@ -1520,6 +1520,18 @@ done
         );
         assert_eq!(classpath(), stored);
         assert!(!root.join("lib/ran").exists());
+        // A late registration can follow the init script's afterProject callback.
+        write(
+            root,
+            "lib/build.gradle",
+            r#"plugins { id 'java' }
+def marker = file('ran')
+tasks.register('sideEffect') { doLast { marker.text = 'yes' } }
+afterEvaluate { tasks.register('openideaCompileCp') { dependsOn 'sideEffect' } }
+"#,
+        );
+        assert_eq!(classpath(), stored);
+        assert!(!root.join("lib/ran").exists(), "ran a dependency of a late user task");
         write(root, "lib/build.gradle", "plugins { id 'java' }\n");
         // A root project with a task of the probe's name: probed as before.
         write(root, "build.gradle", "tasks.register('openideaCompileCp')\n");
