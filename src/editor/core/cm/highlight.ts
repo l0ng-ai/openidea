@@ -16,6 +16,9 @@ export const shellCommand = Tag.define("shellCommand");
 export const docCommentTag = Tag.define(t.docComment);
 export const docCommentTagValue = Tag.define(t.docComment);
 export const docCommentMarkup = Tag.define(t.docComment);
+/** Rust's macro invocations and `self`: RustRover gives each its own colour (Functions › Macro, Self parameter). */
+export const rustMacro = Tag.define(t.macroName);
+export const rustSelf = Tag.define(t.keyword);
 
 function token(
   tag: Tag | Tag[],
@@ -75,6 +78,8 @@ export const openideaHighlightStyle = HighlightStyle.define([
   token(docCommentTagValue, "doc-comment-tag-value", { italic: "normal", bold: "var(--fw-code, 400)" }),
   token(docCommentMarkup, "doc-markup", { italic: "normal", bold: "var(--fw-code, 400)" }),
   token([t.meta, t.annotation, t.macroName], "decorator"),
+  token(rustMacro, "rust-macro", { color: "decorator" }),
+  token(rustSelf, "rust-self", { color: "keyword" }),
   // `<!doctype>` is a sub-tag of `meta`; PyCharm leaves the XML prologue as plain text.
   { tag: t.documentMeta, color: "var(--fg-editor)" },
   token([t.constant(t.variableName), t.atom, t.special(t.variableName)], "constant", { italic: "italic" }),
