@@ -1478,7 +1478,7 @@ mod workbench_tests {
         }
         assert!(!decoration_style("unknown"));
     }
-    fn git(root: &Path, args: &[&str]) {
+    pub(super) fn git(root: &Path, args: &[&str]) {
         let out = StdCommand::new("git").current_dir(root).args(args).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
@@ -1735,4 +1735,85 @@ fn fetch_allows_a_granted_follow_up_after_a_redirect_discards_the_secret_body() 
         .unwrap();
     assert_eq!(response.body, b"ok");
     worker.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_vcs_remotes_use_the_project_git() {
+    for trust in ["none", "false", "true", "global"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "plugins::api::tests::plugin_vcs_remotes_child", "--ignored", "--nocapture"])
+            .env("PLUGIN_VCS_TRUST", trust)
+            // A user's `url.<base>.insteadOf` would rewrite the remote URL.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{trust}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "isolated process for the default Git executable"]
+fn plugin_vcs_remotes_child() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Workspace(bool, PathBuf, Option<PathBuf>);
+    impl PluginWorkspace for Workspace {
+        fn projects(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn buffer_text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> Option<(u64, String)> {
+            None
+        }
+        fn apply_edits(&self, _: &Path, _: u64, _: &[TextEdit], _: bool) -> Result<u64, HostError> {
+            unreachable!()
+        }
+        fn trusted(&self, root: &Path) -> bool {
+            assert_eq!(root, self.1);
+            self.0
+        }
+        fn git_executable(&self, _root: &Path) -> Option<PathBuf> {
+            self.2.clone()
+        }
+        fn project_of(&self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+            unreachable!()
+        }
+    }
+    let Ok(trust) = std::env::var("PLUGIN_VCS_TRUST") else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    workbench_tests::git(&root, &["init", "-q"]);
+    workbench_tests::git(&root, &["remote", "add", "origin", "https://user:secret@example.com/repo.git"]);
+    // Each wrapper leaves a marker when it runs: the project's Path to Git and the global one.
+    let wrapper = |name: &str| {
+        let script = tmp.path().join(name);
+        std::fs::write(&script, "#!/bin/sh\nprintf x >> \"$0-marker\"\nexec git \"$@\"\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, tmp.path().join(format!("{name}-marker")))
+    };
+    let (project_git, project_marker) = wrapper("project-git");
+    let (global_git, global_marker) = wrapper("global-git");
+    ide_vcs::set_default_git_executable(Some(&global_git));
+    let api = api(&root, Arc::default());
+    // "global": trusted, with no Git of its own, so the global one runs.
+    if trust != "none" {
+        let own = (trust != "global").then_some(project_git);
+        *api.shared.workspace.write() = Some(Arc::new(Workspace(trust != "false", root.clone(), own)));
+    }
+    assert_eq!(api.vcs_remotes(&root).unwrap(), [("origin".into(), "https://example.com/repo.git".into())]);
+    assert_eq!(project_marker.exists(), trust == "true", "the project's Git ran");
+    assert_eq!(global_marker.exists(), trust == "global", "the global Git ran");
 }

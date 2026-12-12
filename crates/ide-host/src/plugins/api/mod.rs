@@ -3265,10 +3265,7 @@ impl HostApi for PluginApi {
     }
 
     fn vcs_remotes(&self, root: &Path) -> Result<Vec<(String, String)>, HostError> {
-        if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
-            return Ok(Vec::new());
-        }
-        let Some(repo) = ide_vcs::Repo::discover(root).map_err(failed)? else { return Ok(Vec::new()) };
+        let Some(repo) = self.repo(root)? else { return Ok(Vec::new()) };
         plugin_remotes(&repo)
     }
 
@@ -4729,7 +4726,8 @@ fn valid_range(document: &ide_text::Document, range: ide_core::Range) -> bool {
 impl PluginApi {
     /// The repository of `root`, which may execute only when `root` is a trusted project.
     /// Status needs it there: a restricted repository is read without its config, so it knows
-    /// no upstream. The other reads use [`Self::read_repo`] and never execute.
+    /// no upstream. Remotes run `git remote -v`, so they use the project's git too. The other
+    /// reads use [`Self::read_repo`] and never execute.
     fn repo(&self, root: &Path) -> Result<Option<ide_vcs::Repo>, HostError> {
         if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
             return Ok(None);
