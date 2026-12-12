@@ -7,7 +7,7 @@ use ide_core::settings::WebServerStatus;
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_host::ops::blocking;
 use ide_web::Browser;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 /// The browsers installed on this machine.
 #[desktop_command(trust = always)]
@@ -75,7 +75,9 @@ pub async fn web_server_start(app: AppHandle, state: State<'_, AppState>) -> Ide
     let (config_root, data_root) = (config_dir.parent(), data_dir.parent());
     if config_root.is_some() && config_root == data_root {
         let base = config_root.unwrap().to_owned();
-        let status = state.web_server.start_with_dirs(&settings, &base, &config_dir, &data_dir).await?;
+        let resources = app.path().resource_dir().ok();
+        let status =
+            state.web_server.start_with_dirs(&settings, &base, &config_dir, &data_dir, resources.as_deref()).await?;
         state.sink.emit(IdeEvent::WebServerStatusChanged);
         crate::tray::sync(&app);
         return Ok(status);
@@ -86,7 +88,8 @@ pub async fn web_server_start(app: AppHandle, state: State<'_, AppState>) -> Ide
         data_dir.display()
     );
     let base = config_dir.parent().unwrap_or(&config_dir).to_owned();
-    let status = state.web_server.start(&settings, &base).await?;
+    let resources = app.path().resource_dir().ok();
+    let status = state.web_server.start(&settings, &base, resources.as_deref()).await?;
     state.sink.emit(IdeEvent::WebServerStatusChanged);
     crate::tray::sync(&app);
     Ok(status)
