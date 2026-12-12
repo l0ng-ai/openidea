@@ -92,3 +92,77 @@ async fn opens_unity_without_generated_solutions_and_excludes_caches_from_the_in
     assert!(!project.exclude_globs().contains(&"/Library".to_owned()));
     host.close_project("main");
 }
+
+/// A Unity Editor of `project` in this process's place: it records the messages that aren't questions.
+fn fake_editor(project: String) -> std::sync::mpsc::Receiver<(i32, String)> {
+    let port = 56000 + std::process::id() % 1000 + 2;
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", port as u16)).unwrap();
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 1024];
+        while let Ok((length, client)) = socket.recv_from(&mut buffer) {
+            let kind = i32::from_le_bytes(buffer[..4].try_into().unwrap());
+            let value = String::from_utf8_lossy(&buffer[8..length]).into_owned();
+            let answer = match kind {
+                15 => project.as_str(),
+                1001 => "playing",
+                _ if sender.send((kind, value)).is_err() => return,
+                _ => continue,
+            };
+            let mut reply = kind.to_le_bytes().to_vec();
+            reply.extend((answer.len() as i32).to_le_bytes());
+            reply.extend(answer.as_bytes());
+            socket.send_to(&reply, client).unwrap();
+        }
+    });
+    received
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn controls_the_running_editor_and_refreshes_it_after_a_save() {
+    use ide_core::event::UnityEditorState;
+    use ide_workspace::{settings::SettingsScope, unity::editor::UnityCommand};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets", "ProjectSettings", "Library"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    let instance = format!("{{\"process_id\": {}}}", std::process::id());
+    std::fs::write(root.join("Library/EditorInstance.json"), instance).unwrap();
+    let script = root.join("Assets/Player.cs");
+    std::fs::write(&script, "class Player {}\n").unwrap();
+    let received = fake_editor(root.to_string_lossy().into_owned());
+
+    let host = Host::new(common::host_config(&base));
+    let project = host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let playing = UnityEditorState::Connected { playing: true, paused: false, compiling: false, compile_errors: false };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while ops::unity::unity_editor_state(&host, "main").unwrap() != playing {
+        assert!(std::time::Instant::now() < deadline, "not connected");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    ops::unity::unity_editor_command(&host, "main", UnityCommand::Pause).await.unwrap();
+    assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap().0, 5);
+
+    let doc = ops::doc::doc_open(&host, "main", script.clone()).await.unwrap();
+    let mut version = doc.version;
+    for (refresh_on_save, expected) in [(None, true), (Some(false), false)] {
+        if let Some(on) = refresh_on_save {
+            project
+                .settings
+                .set(SettingsScope::Project, "languages.unity.refreshOnSave", serde_json::json!(on))
+                .unwrap();
+        }
+        let changes =
+            serde_json::from_value(serde_json::json!({ "changes": [{ "from": 0, "to": 0, "insert": "\n" }] })).unwrap();
+        version = ops::doc::doc_edit(&host, "main", doc.id, version, changes).await.unwrap();
+        ops::doc::doc_save(&host, "main", doc.id).await.unwrap();
+        let refresh = received.recv_timeout(Duration::from_secs(4)).ok();
+        assert_eq!(refresh, expected.then(|| (8, String::new())));
+    }
+    host.close_project("main");
+}

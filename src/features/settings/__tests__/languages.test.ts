@@ -429,6 +429,7 @@ describe("language pages", () => {
       "Rust",
       "Swift",
       "TypeScript",
+      "Unity",
       "Zig",
     ]);
   });

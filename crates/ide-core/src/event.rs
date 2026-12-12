@@ -149,6 +149,10 @@ pub enum IdeEvent {
     FlutterDevices {
         list: FlutterDeviceList,
     },
+    /// The Unity Editor that has the project open started, stopped, or changed state.
+    UnityEditor {
+        state: UnityEditorState,
+    },
     /// Files or directories changed on disk (after debouncing, ignore rules applied).
     FsChanged {
         created: Vec<crate::IpcPath>,
@@ -449,6 +453,26 @@ pub struct FlutterDeviceList {
     #[serde(default)]
     #[specta(optional)]
     pub emulators: Vec<FlutterEmulator>,
+}
+
+/// The connection to the Unity Editor that has the project open (its OpenIDEA package answers).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum UnityEditorState {
+    /// No Unity Editor has the project open.
+    #[default]
+    NotRunning,
+    /// Unity runs without an answer: no package, an older one, or another script editor selected.
+    NotConnected,
+    /// Unity answered a moment ago: it reloads scripts, enters Play mode or is busy.
+    Reconnecting,
+    Connected {
+        playing: bool,
+        paused: bool,
+        compiling: bool,
+        /// The scripts don't compile, so Unity refuses to enter Play mode.
+        compile_errors: bool,
+    },
 }
 
 /// See [`IdeEvent::Direnv`].

@@ -1,0 +1,68 @@
+/**
+ * The Unity Editor's controls in the main toolbar. The Editor is stubbed at the IPC layer;
+ * `crates/ide-workspace/src/unity/editor` covers the connection.
+ */
+import type { Page } from "@playwright/test";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+
+const CONNECTED = { kind: "connected", playing: false, paused: false, compiling: false, compileErrors: false };
+
+async function openUnityProject(page: Page) {
+  await stubDesktop(page);
+  await page.evaluate(async (state) => {
+    window.__ipc.handlers.unity_editor_state = () => state;
+    window.__ipc.handlers.unity_editor_command = () => null;
+    const projectModule = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    const unity = { editorVersion: "6000.7.0f1", solutions: [], projects: [] };
+    useProject.setState({ project: { ...useProject.getState().project, unity } });
+  }, CONNECTED);
+}
+
+const emit = (page: Page, state: object) =>
+  page.evaluate((state) => window.__ipc.emit({ type: "unityEditor", state }), state);
+const controls = (page: Page) => page.getByRole("group", { name: "Unity Editor" });
+
+test("the controls work from the keyboard and from Find Action", async ({ workbench: page }) => {
+  await expect(controls(page)).toHaveCount(0);
+  await openUnityProject(page);
+  const play = controls(page).getByRole("button", { name: "Play or Stop in Unity" });
+  await expect(play).toBeEnabled();
+  await play.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => ipcCalls(page, "unity_editor_command")).toEqual([{ command: "play" }]);
+  await emit(page, { ...CONNECTED, playing: true });
+  await expect(play).toHaveAttribute("aria-pressed", "true");
+  await expect(play).toBeFocused();
+
+  const menu = controls(page).getByRole("button", { name: "Connected to Unity Editor" });
+  await menu.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Refresh Unity Assets" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+
+  await page.evaluate(async () => {
+    const actionsModule = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+    await executeAction("navigate.findAction");
+  });
+  await page.getByRole("combobox", { name: "Search query" }).fill("step one frame");
+  await expect(page.getByRole("option", { name: /Step One Frame in Unity/ })).toBeVisible();
+});
+
+test("a disabled control says why, and a narrow window keeps them all in view", async ({ workbench: page }) => {
+  await openUnityProject(page);
+  await emit(page, { kind: "notConnected" });
+  const play = controls(page).getByRole("button", { name: "Play or Stop in Unity" });
+  await expect(play).toBeDisabled();
+  const box = (await play.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(page.getByRole("tooltip")).toContainText("Install version 1.1.0 or later");
+
+  await page.setViewportSize({ width: 800, height: 600 });
+  const header = page.locator("header").first();
+  await expect.poll(() => header.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+  for (const button of await controls(page).getByRole("button").all())
+    await expect(button).toBeInViewport({ ratio: 1 });
+});

@@ -902,6 +902,25 @@ export function FlutterPage() {
 }
 
 // ---------------------------------------------------------------------------
+// Unity
+
+export function UnityPage() {
+  const [refreshOnSave, setRefreshOnSave] = useSetting<boolean>("languages.unity.refreshOnSave");
+  return (
+    <FormGroup>
+      <Section>
+        <Toggle
+          label="Refresh Unity assets after saving a file"
+          checked={refreshOnSave}
+          onChange={setRefreshOnSave}
+          hint="The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences."
+        />
+      </Section>
+    </FormGroup>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Zig
 
 export function ZigPage() {
