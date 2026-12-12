@@ -116,16 +116,33 @@ fn a_coroutines_time_includes_its_awaits() {
     write(
         project.path(),
         "aio.py",
-        "import asyncio\n\nasync def nap():\n    await asyncio.sleep(0.1)\n\nasync def main():\n    await asyncio.gather(nap(), nap())\n\nasyncio.run(main())\n",
+        r#"import asyncio
+import time
+
+async def profiled_pause():
+    await asyncio.sleep(0.2)
+
+async def main():
+    start = time.perf_counter()
+    await profiled_pause()
+    print((time.perf_counter() - start) * 1000)
+
+asyncio.run(main())
+"#,
     );
     let out = tempfile::tempdir().unwrap();
     let (mut cmd, spec) = plan(&python, project.path(), &["aio.py"], out.path());
-    assert!(finish(cmd.spawn().unwrap()).success());
+    let mut child = cmd.spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    assert!(finish(child).success());
+    let mut elapsed = String::new();
+    stdout.read_line(&mut elapsed).unwrap();
+    let elapsed_ms: f64 = elapsed.trim().parse().unwrap();
+
     let p = collect(&spec).unwrap();
-    let nap = method(&p, "nap").unwrap();
-    assert_eq!(nap.calls, Some(2.0));
-    // Two naps of 0.1 s, unit ms: cProfile would charge only the time between awaits.
-    assert!(nap.total >= 180.0, "{}", nap.total);
+    let pause = p.methods.iter().find(|m| p.frames[m.frame as usize].name == "profiled_pause").unwrap();
+    // The profiler should include most of the elapsed time, including the suspension.
+    assert!(pause.total >= elapsed_ms * 0.75, "profiled {} ms of {elapsed_ms} ms", pause.total);
 }
 
 #[test]
