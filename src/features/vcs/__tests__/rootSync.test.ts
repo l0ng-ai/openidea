@@ -23,10 +23,10 @@ const info = (head: string | null, upstream: string | null, ahead = 0, behind = 
 });
 
 const COLORS = {
-  withRemote: "var(--git-master-with-remote, var(--accent))",
-  withoutRemote: "var(--git-master-without-remote, var(--accent))",
-  tracking: "var(--git-tracking-branch, var(--accent))",
-  local: "var(--git-local-branch, var(--accent))",
+  withRemote: "var(--git-master-with-remote, var(--fg-muted))",
+  withoutRemote: "var(--git-master-without-remote, var(--fg-muted))",
+  tracking: "var(--git-tracking-branch, var(--fg-muted))",
+  local: "var(--git-local-branch, var(--fg-muted))",
 };
 
 /** The font style / effect channels every suffix segment now carries. */
@@ -72,7 +72,7 @@ describe("installRootSync", () => {
       status: "ok",
       data: root === "/p" ? info("main", "origin/main", 1, 0) : info("dev", null),
     }));
-    useVcs.setState({ available: true, roots: ["/p", "/p/lib"], status: [] });
+    useVcs.setState({ available: true, roots: ["/p", "/p/lib"], kinds: {}, status: [] });
   });
 
   afterEach(() => {
@@ -90,7 +90,7 @@ describe("installRootSync", () => {
     expect(getFileDecoration("/p/lib")?.suffix).toEqual([
       { text: "dev", color: COLORS.local, ...styleOf("local-branch") },
     ]);
-    expect(getFileDecoration("/p")?.suffixColor).toBe("var(--git-local-branch, var(--accent))");
+    expect(getFileDecoration("/p")?.suffixColor).toBe("var(--git-local-branch, var(--fg-muted))");
     expect(ipc.branchInfo).toHaveBeenCalledWith("/p");
     expect(ipc.branchInfo).toHaveBeenCalledWith("/p/lib");
   });
@@ -103,6 +103,47 @@ describe("installRootSync", () => {
     await settle();
     expect(ipc.branchInfo).not.toHaveBeenCalled();
     expect(getFileDecoration("/p")?.suffix).toBeUndefined();
+  });
+
+  it("counts and decorates only Git roots in mixed projects", async () => {
+    useVcs.setState({ kinds: { "/p/lib": "subversion" } });
+    dispose = installRootSync();
+    await settle();
+    expect(ipc.branchInfo).not.toHaveBeenCalled();
+    useVcs.setState({ roots: ["/p", "/p/lib", "/p/web"] });
+    await vi.waitFor(() => expect(getFileDecoration("/p/web")?.suffix?.[0]?.text).toBe("dev"));
+    expect(ipc.branchInfo.mock.calls).toEqual([["/p"], ["/p/web"]]);
+    expect(getFileDecoration("/p/lib")?.suffix).toBeUndefined();
+    useVcs.setState({ kinds: { "/p/lib": "subversion", "/p/web": "perforce" } });
+    expect(getFileDecoration("/p")?.suffix).toBeUndefined();
+    expect(getFileDecoration("/p/web")?.suffix).toBeUndefined();
+  });
+
+  it("clears immediately when switched off during a pending read", async () => {
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toBeDefined());
+    const pending: Array<() => void> = [];
+    ipc.branchInfo.mockImplementation(
+      () => new Promise((resolve) => pending.push(() => resolve({ status: "ok", data: info("new", null) }))),
+    );
+    gitChanged();
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    enable(false);
+    const whilePending = getFileDecoration("/p")?.suffix;
+    pending.forEach((done) => done());
+    await settle();
+    expect(whilePending).toBeUndefined();
+    expect(getFileDecoration("/p")?.suffix).toBeUndefined();
+    expect(ipc.branchInfo).toHaveBeenCalledTimes(4);
+  });
+
+  it("removes a branch when a detached HEAD replaces it", async () => {
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toBeDefined());
+    ipc.branchInfo.mockResolvedValueOnce({ status: "ok", data: info(null, null) });
+    gitChanged();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toBeUndefined());
+    expect(getFileDecoration("/p/lib")?.suffix?.[0]?.text).toBe("dev");
   });
 
   it("shows nothing and queries nothing while the setting is off", async () => {
@@ -238,14 +279,15 @@ describe("installRootSync", () => {
   });
 
   it("does not publish results that arrive after disposal", async () => {
-    let finish = () => {};
+    const pending: Array<() => void> = [];
     ipc.branchInfo.mockImplementation(
-      () => new Promise((resolve) => (finish = () => resolve({ status: "ok", data: info("main", null) }))),
+      () => new Promise((resolve) => pending.push(() => resolve({ status: "ok", data: info("main", null) }))),
     );
     enable(true);
     dispose = installRootSync();
     dispose();
-    finish();
+    expect(pending).toHaveLength(2);
+    pending.forEach((done) => done());
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(getFileDecoration("/p")?.suffix).toBeUndefined();
   });

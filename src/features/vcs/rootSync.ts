@@ -2,11 +2,11 @@ import type { BranchInfo } from "@/bindings";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { setFileDecorations, type DecorationSegment, type FileDecoration } from "@/workbench/contributions";
-import { useVcs, type RepoHead } from "./store";
+import { useVcs, vcsKindOf, type RepoHead } from "./store";
 
 const PROVIDER = "vcs-root-sync";
 const GIT_CHANGE_DELAY_MS = 250;
-const SUFFIX_COLOR = "var(--git-local-branch, var(--accent))";
+const SUFFIX_COLOR = "var(--git-local-branch, var(--fg-muted))";
 
 /** Whether a branch name is a default branch (master/main get their own colours). */
 const defaultBranch = (name: string) => name === "master" || name === "main";
@@ -29,7 +29,7 @@ export function rootBranchSuffix(info: BranchInfo): DecorationSegment | null {
     : defaultBranch(info.head)
       ? "master-without-remote"
       : "local-branch";
-  return styled(branchAttr, { text: info.head, color: `var(--git-${branchAttr}, var(--accent))` });
+  return styled(branchAttr, { text: info.head, color: `var(--git-${branchAttr}, var(--fg-muted))` });
 }
 
 async function branchInfoOf(root: string): Promise<[string, BranchInfo] | null> {
@@ -71,14 +71,16 @@ export function installRootSync(): () => void {
     setFileDecorations(PROVIDER, new Map(next));
   };
 
-  /** Like IDEA, the branch shows beside repository roots when several exist; one repository's own
-   * branch only repeats the status bar on its project node, so it stays hidden there. */
-  const shownIn = (available: boolean, roots: readonly string[]) =>
-    available && roots.length > 1 && workflowSettings().vcs.git.showBranchInProjectView;
+  const visibleRoots = () => {
+    const { available, roots } = useVcs.getState();
+    if (!available || !workflowSettings().vcs.git.showBranchInProjectView) return [];
+    const git = roots.filter((root) => vcsKindOf(root) === "git");
+    return git.length > 1 ? git : [];
+  };
 
   const update = async () => {
-    const { available, roots } = useVcs.getState();
-    if (!shownIn(available, roots)) return publish(new Map());
+    const roots = visibleRoots();
+    if (!roots.length) return publish(new Map());
     const infos = await Promise.all(roots.map(branchInfoOf));
     const next = new Map<string, BranchInfo>();
     roots.forEach((root, i) => {
@@ -91,10 +93,8 @@ export function installRootSync(): () => void {
   };
 
   const render = () => {
-    const { available, roots } = useVcs.getState();
-    if (!shownIn(available, roots)) return publish(new Map());
     const next = new Map<string, FileDecoration>();
-    for (const root of roots) {
+    for (const root of visibleRoots()) {
       const info = branches.get(root);
       const branch = info ? rootBranchSuffix(info) : null;
       if (branch) next.set(root, { suffix: [branch], suffixColor: SUFFIX_COLOR });
@@ -104,6 +104,8 @@ export function installRootSync(): () => void {
 
   const schedule = () => {
     if (running) {
+      // The setting or the set of Git roots may have changed during the read.
+      render();
       pending = true;
       return;
     }
@@ -130,6 +132,7 @@ export function installRootSync(): () => void {
   const unsubVcs = useVcs.subscribe((s, prev) => {
     if (
       s.available !== prev.available ||
+      s.kinds !== prev.kinds ||
       s.roots.join("\n") !== prev.roots.join("\n") ||
       // A commit, checkout or update moved a HEAD; a fetch or push finished.
       headsMoved(s.heads, prev.heads) ||

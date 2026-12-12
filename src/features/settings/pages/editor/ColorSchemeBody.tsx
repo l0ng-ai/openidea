@@ -1556,10 +1556,6 @@ const GIT_PREVIEW_ROOTS: GitPreviewRoot[] = [
   { name: "web-client", branch: "feature/login", branchAttr: "gitLocalBranch" },
   { name: "api-server", branch: "release/2.0", branchAttr: "gitTrackingBranch" },
 ];
-interface GitPreviewSuffixSeg {
-  text: string;
-  attr: string;
-}
 
 /** The Git page shows the two real surfaces instead of a code sample: the editor
  *  inline blame widget and the project tree root branch suffix. Each coloured
@@ -1579,8 +1575,6 @@ function GitPreview({
       {text}
     </span>
   );
-  // Mirrors rootBranchSuffix: the Project view shows each repository root's branch name
-  const suffixOf = (root: GitPreviewRoot): GitPreviewSuffixSeg[] => [{ text: root.branch, attr: root.branchAttr }];
   return (
     <div className={styles.gitPreview} style={vars} aria-label={tx("Color scheme preview")}>
       <div className={styles.gitSection}>
@@ -1632,17 +1626,13 @@ function GitPreview({
                 </span>
                 <span className={styles.gitRootLabel}>{root.name}</span>
                 <span className={styles.gitSuffix}>
-                  {suffixOf(root).map((s, j) => (
-                    <span
-                      // oxlint-disable-next-line react/no-array-index-key -- suffix segments repeat; position is the identity
-                      key={j}
-                      className={`${styles.gitSuffixSegment} ${styles.clickable}`}
-                      style={tokenStyle(A(s.attr))}
-                      onClick={() => click(s.attr)}
-                    >
-                      {s.text}
-                    </span>
-                  ))}
+                  <span
+                    className={`${styles.gitSuffixSegment} ${styles.clickable}`}
+                    style={tokenStyle(A(root.branchAttr))}
+                    onClick={() => click(root.branchAttr)}
+                  >
+                    {root.branch}
+                  </span>
                 </span>
               </span>
             </div>

@@ -878,6 +878,14 @@ mod tests {
     }
 
     #[test]
+    fn project_view_branches_default_on_and_keep_an_explicit_opt_out() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let off: GitSettings = serde_json::from_str(r#"{"showBranchInProjectView":false}"#).unwrap();
+        assert!(missing.show_branch_in_project_view);
+        assert!(!off.show_branch_in_project_view);
+    }
+
+    #[test]
     fn git_settings_without_sync_key_execute_on_all_repositories() {
         let missing: GitSettings = serde_json::from_str("{}").unwrap();
         assert!(missing.sync_branch_operations);
