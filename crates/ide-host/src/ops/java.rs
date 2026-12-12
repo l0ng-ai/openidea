@@ -967,11 +967,10 @@ fn use_snapshot_on(
 /// The debug adapter for the JVMs of `module`: `java-debug` inside jdtls, or `java-analyzer`
 /// (`java-analyzer dap`) when jdtls doesn't serve the module and java-analyzer does.
 #[command(trust = trusted)]
-pub fn java_debug_adapter(host: &Host, window: &str, module: PathBuf) -> IdeResult<String> {
+pub async fn java_debug_adapter(host: &Host, window: &str, module: PathBuf) -> IdeResult<String> {
     let project = host.project(window)?;
     let module = project.root.join(module);
-    let lsp = &project.lsp;
-    Ok(if !lsp.java_served_by_jdtls(&module) && lsp.java_analyzer_binary(&module).is_some() {
+    Ok(if project.lsp.java_debug_uses_analyzer(&module).await? {
         ide_dap::adapter::JAVA_ANALYZER
     } else {
         "java-debug"
@@ -1812,7 +1811,7 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
     let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     host.blocking(move || {
         let model = load(&root, &cache, &settings);
-        let libraries = library_roots(&root, &model, &settings);
+        let libraries = library_roots(&root, &model, &cache, &settings);
         // `a.Paths.V1` is `a/Paths/V1.class` in any library, else, `Paths` looking like a class, its
         // member `a/Paths$V1.class`.
         let parts: Vec<&str> = class_name.split('.').collect();
@@ -1840,12 +1839,21 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
 
 /// The roots (jars, `jar!/` paths and class folders) of the build's dependencies and the
 /// Project Structure libraries, as External Libraries lists them.
-fn library_roots(root: &Path, model: &BuildModel, settings: &Settings) -> Vec<PathBuf> {
-    library_groups(root, model, settings).into_iter().flat_map(|g| g.roots).map(|library| library.path.0).collect()
+fn library_roots(root: &Path, model: &BuildModel, build_cache: &Path, settings: &Settings) -> Vec<PathBuf> {
+    library_groups(root, model, build_cache, settings)
+        .into_iter()
+        .flat_map(|g| g.roots)
+        .map(|library| library.path.0)
+        .collect()
 }
 
-fn library_groups(root: &Path, model: &BuildModel, settings: &Settings) -> Vec<ide_sdk::libraries::LibraryGroup> {
-    let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(root, model)
+fn library_groups(
+    root: &Path,
+    model: &BuildModel,
+    build_cache: &Path,
+    settings: &Settings,
+) -> Vec<ide_sdk::libraries::LibraryGroup> {
+    let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(root, model, build_cache)
         .into_iter()
         .map(|c| ide_sdk::libraries::BuildDependency {
             gradle: c.gradle,
@@ -1867,7 +1875,7 @@ fn library_groups(root: &Path, model: &BuildModel, settings: &Settings) -> Vec<i
 pub(crate) fn groovy_classpath(root: &Path, cache: &Path, settings: &Settings) -> Vec<String> {
     let model = load(root, cache, settings);
     let mut seen = std::collections::HashSet::new();
-    library_groups(root, &model, settings)
+    library_groups(root, &model, cache, settings)
         .into_iter()
         .filter(|g| g.kind != "jdk")
         .flat_map(|g| g.roots)

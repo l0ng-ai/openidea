@@ -4,15 +4,14 @@ import groovy.json.JsonOutput
 
 def identity = { Project p -> try { p.identityPath.toString() } catch (ignored) { p.path } }
 
-gradle.projectsEvaluated { g ->
-    def wantedTarget = g.rootProject.findProperty('openidea.target')?.toString() ?: ':'
-    def scope = g.rootProject.findProperty('openidea.scope')?.toString() ?: 'main'
-    def project = g.rootProject.allprojects.find { identity(it) == wantedTarget }
-    if (project == null && g.parent == null) {
-        project = g.rootProject.allprojects.find { it.path == wantedTarget }
-    }
-    if (project == null) return
+// Isolated Projects: the root project may not be asked for the others. Each project adds itself as
+// it is evaluated, and the root project's `openideaCompileCp` prints the line. Included builds and
+// buildSrc don't get the root build's `-P` properties.
+def top = gradle
+while (top.parent != null) top = top.parent
+def isolated = top.startParameter.projectProperties['openidea.isolated'] != null
 
+def report = { Project project, String scope ->
     def sets = project.extensions.findByName('sourceSets') ?: project.findProperty('sourceSets')
     def ss = sets?.findByName(scope)
     if (ss == null) return
@@ -54,5 +53,45 @@ gradle.projectsEvaluated { g ->
         } catch (ignored) {}
     }
 
-    println '@openidea-compile-cp\t' + JsonOutput.toJson([outDir: outDir, classpath: cp, srcDirs: srcDirs, release: release])
+    '@openidea-compile-cp\t' + JsonOutput.toJson([outDir: outDir, classpath: cp, srcDirs: srcDirs, release: release])
+}
+
+if (isolated && gradle.parent == null) {
+    gradle.ext.openideaReports = new java.util.concurrent.ConcurrentLinkedQueue()
+    // The unqualified selector also matches subproject tasks registered later in afterEvaluate.
+    // Fall back before any such task or its dependencies can run.
+    gradle.taskGraph.whenReady { graph ->
+        if (graph.allTasks*.path != [':openideaCompileCp']) {
+            throw new GradleException('Expected only the root openideaCompileCp task')
+        }
+    }
+}
+def evaluated = new java.util.concurrent.ConcurrentLinkedQueue()
+if (isolated) gradle.afterProject { p ->
+    evaluated << p
+    if (p != p.rootProject || p.gradle.parent != null) return
+    def reports = top.ext.openideaReports
+    def lines = p.providers.provider { reports.join('\n') }
+    // Registered here: Gradle 8.5 looks the requested task up before `projectsEvaluated`.
+    p.tasks.register('openideaCompileCp') { doLast { println lines.get() } }
+    // Never reused: whether a resolved classpath is complete can't be told (a lenient view drops what a
+    // repository down didn't serve), and `main` resolves it on every probe.
+    p.providers.of(OpenideaNotReusable) {}.get()
+}
+
+gradle.projectsEvaluated { g ->
+    def all = isolated ? evaluated.sort() : g.rootProject.allprojects
+    def wantedTarget = g.rootProject.findProperty('openidea.target')?.toString() ?: ':'
+    def scope = g.rootProject.findProperty('openidea.scope')?.toString() ?: 'main'
+    def project = all.find { identity(it) == wantedTarget }
+    if (project == null && g.parent == null) {
+        project = all.find { it.path == wantedTarget }
+    }
+    def line = project == null ? null : report(project, scope)
+    if (line == null) return
+    if (!isolated) {
+        println line
+        return
+    }
+    top.ext.openideaReports << line
 }

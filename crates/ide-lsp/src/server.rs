@@ -153,6 +153,9 @@ pub struct Server {
     pub id: ServerId,
     pub name: String,
     pub root: PathBuf,
+    /// The Maven workspace folders of a shared java-analyzer route. An ordinary
+    /// analyzer at the same root has no override.
+    pub(crate) java_workspace_folders: Option<Vec<PathBuf>>,
     /// Configuration from the language definition.
     pub config: LanguageServerConfig,
     /// `config` with the settings hook applied, as the current instance was launched.
@@ -188,6 +191,12 @@ pub struct Server {
     /// `textDocument/diagnostic` reports per path, and the latest pull asked for each.
     pulled: Mutex<HashMap<PathBuf, Pulled>>,
     pulls: Mutex<HashMap<PathBuf, u64>>,
+    /// The latest edit that asked for the other open files to be pulled once typing pauses.
+    pub(crate) dependents_pull: std::sync::atomic::AtomicU64,
+    /// Per path, the pull whose request is waiting for an answer.
+    pub(crate) pulling: Mutex<HashMap<PathBuf, u64>>,
+    /// Open files to pull again once the answer they are waiting for arrives.
+    pub(crate) pull_after: Mutex<HashMap<PathBuf, ide_core::DocId>>,
     /// When diagnostics were last published per path (empty lists included).
     published: Mutex<HashMap<PathBuf, Instant>>,
     /// Woken on every `publishDiagnostics` (Inspect Code waits on it).
@@ -226,6 +235,7 @@ impl Server {
             id: ServerId::next(),
             name: config.name.clone(),
             root,
+            java_workspace_folders: None,
             config,
             effective: Mutex::new(None),
             effective_locale: Mutex::new(None),
@@ -253,6 +263,9 @@ impl Server {
             pushed: Mutex::new(HashMap::new()),
             pulled: Mutex::new(HashMap::new()),
             pulls: Mutex::new(HashMap::new()),
+            dependents_pull: std::sync::atomic::AtomicU64::new(0),
+            pulling: Mutex::new(HashMap::new()),
+            pull_after: Mutex::new(HashMap::new()),
             published: Mutex::new(HashMap::new()),
             published_notify: Notify::new(),
             idle_notify: Notify::new(),
@@ -474,6 +487,12 @@ impl Server {
         self.running().filter(|r| r.generation == generation)
     }
 
+    /// Publish a result while the generation that produced it is still running.
+    pub(crate) fn with_running_generation<T>(&self, generation: u64, publish: impl FnOnce() -> T) -> Option<T> {
+        let st = self.state.lock();
+        (st.generation == generation && matches!(st.conn, Conn::Ready(_))).then(publish)
+    }
+
     /// Instance `generation` is starting or running: not stopped, crashed or replaced.
     /// Work it reports before it is ready (a Gradle import answers `initialize` late) still counts.
     pub fn is_live(&self, generation: u64) -> bool {
@@ -633,6 +652,13 @@ impl Server {
 
     pub fn status(&self) -> ServerStatus {
         self.status.lock().0
+    }
+
+    /// Whether the last start failed: the server is missing, misconfigured or crashed, also once
+    /// it was stopped after giving up.
+    pub fn cannot_start(&self) -> bool {
+        self.gave_up()
+            || matches!(self.status(), ServerStatus::Missing | ServerStatus::Misconfigured | ServerStatus::Crashed)
     }
 
     pub fn status_message(&self) -> Option<String> {

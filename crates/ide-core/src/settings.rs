@@ -1352,6 +1352,8 @@ pub struct AppearanceSettings {
     /// Linux: WebKit animates each mouse wheel step
     pub smooth_scrolling: bool,
     pub full_path_in_title: bool,
+    /// Project tabs of a window group take the width of their names instead of sharing the row.
+    pub project_tabs_fit_names: bool,
     pub project_colors_in_toolbar: bool,
     /// Strength of the project colour tint in the window header, in percent (10–70).
     pub project_color_strength: u8,
@@ -1361,6 +1363,7 @@ pub struct AppearanceSettings {
     pub main_menu_style: String,
     /// A lone Alt press focuses or opens the main menu (IDEA `ide.windows.main.menu.focus.on.alt`).
     pub main_menu_alt: bool,
+    pub menu_mnemonics: bool,
     /// Settings open in a native window of their own (IDEA parity); off opens them
     /// as a dialog inside the project window, which needs no new webview.
     pub settings_in_separate_window: bool,
@@ -1375,9 +1378,15 @@ pub struct AppearanceSettings {
     pub remember_tool_window_sizes: bool,
     /// Tool window shortcuts hide an open unfocused window right away instead of focusing it first.
     pub toggle_tool_windows_on_shortcut: bool,
+    /// Stripe buttons offer "Open In": a tool window's panel can open in another area than its button's.
+    pub tool_window_open_in: bool,
     /// View › Appearance › Toolbar; hidden leaves IDEA's compact window header.
     pub show_main_toolbar: bool,
     pub show_status_bar: bool,
+    /// The tab bar switching between open project windows; off hides it in every window.
+    pub show_project_tabs: bool,
+    /// The project window switcher in the left sidebar; opt-in, so it starts off.
+    pub show_project_window_rail: bool,
     /// View › Appearance › Navigation Bar: the file path breadcrumbs, shown in
     /// the status bar by default, above the editor, or not at all.
     pub navigation_bar: NavigationBarPosition,
@@ -1501,12 +1510,14 @@ impl Default for AppearanceSettings {
             small_tree_indents: false,
             smooth_scrolling: true,
             full_path_in_title: false,
+            project_tabs_fit_names: false,
             project_colors_in_toolbar: true,
             project_color_strength: 22,
             dnd_with_alt_only: false,
             menu_icons: true,
             main_menu_style: "hamburger".into(),
             main_menu_alt: true,
+            menu_mnemonics: true,
             settings_in_separate_window: true,
             ide_antialiasing: default_antialiasing(),
             editor_antialiasing: default_antialiasing(),
@@ -1516,8 +1527,11 @@ impl Default for AppearanceSettings {
             widescreen_tool_windows: false,
             remember_tool_window_sizes: false,
             toggle_tool_windows_on_shortcut: false,
+            tool_window_open_in: false,
             show_main_toolbar: true,
             show_status_bar: true,
+            show_project_tabs: true,
+            show_project_window_rail: false,
             navigation_bar: NavigationBarPosition::StatusBar,
             status_bar_widgets: BTreeMap::new(),
             main_toolbar: None,
@@ -1774,6 +1788,7 @@ pub struct LanguagesSettings {
     pub zig: ZigSettings,
     pub flutter: FlutterSettings,
     pub swift: SwiftSettings,
+    pub unity: UnitySettings,
 }
 
 impl Default for LanguagesSettings {
@@ -1808,6 +1823,7 @@ impl Default for LanguagesSettings {
             zig: ZigSettings::default(),
             flutter: FlutterSettings::default(),
             swift: SwiftSettings::default(),
+            unity: UnitySettings::default(),
         }
     }
 }
@@ -2151,6 +2167,20 @@ pub struct FlutterSettings {
     pub sdk: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UnitySettings {
+    /// The running Unity Editor imports changes after a file of the project is saved, as its own
+    /// Auto Refresh preference allows.
+    pub refresh_on_save: bool,
+}
+
+impl Default for UnitySettings {
+    fn default() -> Self {
+        Self { refresh_on_save: true }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GoSettings {
@@ -2254,9 +2284,11 @@ pub enum GradleDistribution {
 }
 
 /// Build Tools › Maven.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MavenSettings {
+    /// Discover POMs in the project in addition to manually linked reactors.
+    pub auto_discover: bool,
     /// JDK home used to run Maven; empty = Project JDK, else the POM's Java version.
     pub runner_jre: String,
     /// Project-relative root POMs removed from the Maven project model.
@@ -2297,6 +2329,30 @@ pub struct MavenSettings {
     pub update_snapshots: bool,
     /// Who runs the JUnit 5 tests of the gutter's Run / Debug.
     pub run_tests_using: MavenRunTestsUsing,
+}
+
+impl Default for MavenSettings {
+    fn default() -> Self {
+        Self {
+            auto_discover: true,
+            runner_jre: String::new(),
+            unlinked_projects: Vec::new(),
+            linked_projects: Vec::new(),
+            home: String::new(),
+            user_settings: String::new(),
+            toolchains: String::new(),
+            local_repository: String::new(),
+            daemon: false,
+            mvnd_home: String::new(),
+            threads: String::new(),
+            active_profiles: String::new(),
+            delegate_build: false,
+            ignored_compile_goals: Vec::new(),
+            download_sources: false,
+            update_snapshots: false,
+            run_tests_using: MavenRunTestsUsing::Ide,
+        }
+    }
 }
 
 /// Build Tools › Maven › Run tests using. IDEA runs a Maven project's tests itself unless its build
@@ -2882,6 +2938,27 @@ mod tests {
     }
 
     #[test]
+    fn project_window_switchers_round_trip_with_expected_defaults() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
+        assert!(old.appearance.show_project_tabs);
+        assert!(!old.appearance.show_project_window_rail);
+        let defaults = Settings::default().appearance;
+        assert!(defaults.show_project_tabs);
+        assert!(!defaults.show_project_window_rail);
+        for enabled in [false, true] {
+            let mut settings = Settings::default();
+            settings.appearance.show_project_tabs = enabled;
+            settings.appearance.show_project_window_rail = enabled;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["appearance"]["showProjectTabs"], enabled);
+            assert_eq!(json["appearance"]["showProjectWindowRail"], enabled);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.appearance.show_project_tabs, enabled);
+            assert_eq!(restored.appearance.show_project_window_rail, enabled);
+        }
+    }
+
+    #[test]
     fn toggle_tool_windows_on_shortcut_defaults_off_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"appearance":{"showToolWindowNames":true}}"#).unwrap();
         assert!(!old.appearance.toggle_tool_windows_on_shortcut);
@@ -2893,6 +2970,21 @@ mod tests {
             assert_eq!(json["appearance"]["toggleToolWindowsOnShortcut"], enabled);
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.appearance.toggle_tool_windows_on_shortcut, enabled);
+        }
+    }
+
+    #[test]
+    fn tool_window_open_in_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"showToolWindowNames":true}}"#).unwrap();
+        assert!(!old.appearance.tool_window_open_in);
+        assert!(!Settings::default().appearance.tool_window_open_in);
+        for enabled in [true, false] {
+            let mut settings = Settings::default();
+            settings.appearance.tool_window_open_in = enabled;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["appearance"]["toolWindowOpenIn"], enabled);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.appearance.tool_window_open_in, enabled);
         }
     }
 
@@ -2967,12 +3059,17 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"appearance":{"compactMode":true}}"#).unwrap();
         assert_eq!(old.appearance.main_menu_style, "hamburger");
         assert!(old.appearance.main_menu_alt);
+        assert!(old.appearance.menu_mnemonics);
         let merged: Settings = serde_json::from_str(r#"{"appearance":{"mainMenuStyle":"merged"}}"#).unwrap();
         assert_eq!(merged.appearance.main_menu_style, "merged");
         assert_eq!(serde_json::to_value(merged).unwrap()["appearance"]["mainMenuStyle"], "merged");
-        let off: Settings = serde_json::from_str(r#"{"appearance":{"mainMenuAlt":false}}"#).unwrap();
+        let off: Settings =
+            serde_json::from_str(r#"{"appearance":{"mainMenuAlt":false,"menuMnemonics":false}}"#).unwrap();
         assert!(!off.appearance.main_menu_alt);
-        assert_eq!(serde_json::to_value(off).unwrap()["appearance"]["mainMenuAlt"], false);
+        assert!(!off.appearance.menu_mnemonics);
+        let stored = serde_json::to_value(off).unwrap();
+        assert_eq!(stored["appearance"]["mainMenuAlt"], false);
+        assert_eq!(stored["appearance"]["menuMnemonics"], false);
     }
 
     #[test]

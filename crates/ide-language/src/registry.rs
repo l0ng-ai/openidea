@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 /// Built-in definitions, embedded at compile time. Add new languages here.
 const BUILTIN: &[(&str, &str)] = &[
     ("arduino", include_str!("../../../languages/arduino.toml")),
+    ("arkts", include_str!("../../../languages/arkts.toml")),
     ("asciidoc", include_str!("../../../languages/asciidoc.toml")),
     ("astro", include_str!("../../../languages/astro.toml")),
     ("asm", include_str!("../../../languages/asm.toml")),
@@ -48,6 +49,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("haskell", include_str!("../../../languages/haskell.toml")),
     ("hcl", include_str!("../../../languages/hcl.toml")),
     ("helm-template", include_str!("../../../languages/helm-template.toml")),
+    ("hlsl", include_str!("../../../languages/hlsl.toml")),
     ("html", include_str!("../../../languages/html.toml")),
     ("http", include_str!("../../../languages/http.toml")),
     ("ignore", include_str!("../../../languages/ignore.toml")),
@@ -91,6 +93,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("sass", include_str!("../../../languages/sass.toml")),
     ("scala", include_str!("../../../languages/scala.toml")),
     ("scss", include_str!("../../../languages/scss.toml")),
+    ("shaderlab", include_str!("../../../languages/shaderlab.toml")),
     ("shellscript", include_str!("../../../languages/shellscript.toml")),
     ("slint", include_str!("../../../languages/slint.toml")),
     ("sql", include_str!("../../../languages/sql.toml")),
@@ -657,6 +660,7 @@ mod tests {
         "Haskell",
         "Haxe",
         "Helm Template",
+        "HLSL",
         "HXML",
         "HTTP",
         "IDL",
@@ -697,6 +701,7 @@ mod tests {
         "SAS",
         "Scala",
         "Scheme",
+        "ShaderLab",
         "Shell",
         "Sieve",
         "Smalltalk",
@@ -792,6 +797,9 @@ mod tests {
         assert_eq!(detect(&reg, "README"), "plaintext");
         assert_eq!(detect(&reg, "unknown.zzz"), "plaintext");
         assert_eq!(reg.get(&LanguageId::new("bat")).unwrap().line_comment.as_deref(), Some("@REM"));
+        let json = reg.get(&LanguageId::new("json")).unwrap();
+        assert_eq!(json.line_comment.as_deref(), Some("//"));
+        assert_eq!(json.block_comment, Some(("/*".to_owned(), "*/".to_owned())));
         let rust = reg.get(&LanguageId::new("rust")).unwrap();
         assert_eq!(rust.language_servers[0].name, "rust-analyzer");
     }
@@ -943,6 +951,27 @@ mod tests {
             let angular = cfg.language_servers.iter().find(|s| s.name == "angular-language-server").unwrap();
             assert!(angular.require_root_marker && !angular.fallback, "{lang}");
             assert_eq!(angular.root_markers, ["angular.json", "node_modules/@angular/core"], "{lang}");
+        }
+    }
+
+    #[test]
+    fn jsp_uses_the_web_project_root_inside_a_git_repository() {
+        let reg = reg();
+        let jsp = reg.get(&LanguageId::new("jsp")).unwrap();
+        let [server] = jsp.language_servers.as_slice() else { panic!("expected one JSP server") };
+        assert_eq!(server.command, "openidea-jsp-lsp");
+        assert_eq!(server.args, ["--stdio"]);
+        assert!(!server.require_root_marker);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        for marker in ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"] {
+            let web = root.join(format!("web-{marker}"));
+            std::fs::create_dir(&web).unwrap();
+            std::fs::write(web.join(marker), "").unwrap();
+            let found = crate::marked_root(Some(root), &web.join("view.jsp"), &server.root_markers);
+            assert_eq!(found, Some(web), "{marker}");
         }
     }
 
@@ -1585,6 +1614,7 @@ mod tests {
             ("lib.rs", "rust"),
             ("index.d.ts", "typescript"),
             ("App.tsx", "typescriptreact"),
+            ("Index.ets", "arkts"),
             ("a.mjs", "javascript"),
             ("Button.jsx", "javascriptreact"),
             ("stub.pyi", "python"),
@@ -1689,6 +1719,10 @@ mod tests {
             ("icon.svg.import", "godot-resource"),
             ("export_presets.cfg", "godot-resource"),
             ("water.gdshader", "gdshader"),
+            ("Unlit.shader", "shaderlab"),
+            ("Lighting.hlsl", "hlsl"),
+            ("UnityCG.cginc", "hlsl"),
+            ("Blur.compute", "hlsl"),
             ("app-window.slint", "slint"),
             ("notes.txt", "plaintext"),
         ];

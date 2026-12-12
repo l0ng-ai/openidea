@@ -19,6 +19,7 @@ const BUILTIN_INCLUDE_NAMES = new Set(BUILTIN_INCLUDES.map((f) => f.name));
 export type TemplateScheme = "default" | "project";
 
 interface Customizations {
+  version?: number;
   templates: Record<string, FileTemplate>;
   deleted: string[];
   /** Includes by name: edited built-ins and the user's own. */
@@ -83,7 +84,26 @@ interface FileTemplatesState {
 }
 
 function readCustomizations(scheme: TemplateScheme, root: string | null): Customizations {
-  return { ...EMPTY, ...loadJson<Partial<Customizations>>(storageKey(scheme, root), {}) } as Customizations;
+  const custom = { ...EMPTY, ...loadJson<Partial<Customizations>>(storageKey(scheme, root), {}) };
+  if ((custom.version ?? 1) >= 2) return custom;
+
+  // Older schemes saved the entire kinds array. Add Exception once, so removing it later sticks.
+  const java = custom.templates.java;
+  if (java?.kinds) {
+    const defaults = BUILTIN_FILE_TEMPLATES.find((t) => t.id === "java")!.kinds;
+    const kinds = java.kinds.map((k) => ({ ...defaults.find((d) => d.id === k.id), ...k }));
+    if (!kinds.some((k) => k.id === "exception")) {
+      const test = kinds.findIndex((k) => k.id === "test");
+      // The first kind is the default in New Java Class.
+      kinds.splice(
+        test > 0 ? test : kinds.length,
+        0,
+        defaults.find((k) => k.id === "exception")!,
+      );
+    }
+    custom.templates = { ...custom.templates, java: { ...java, kinds } };
+  }
+  return { ...custom, version: 2 };
 }
 
 function snapshot(root: string | null): FileTemplatesState {

@@ -1,0 +1,27 @@
+.combo {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.input {
+  flex: 1;
+  padding-right: 26px;
+}
+.arrow {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-1-5);
+  color: var(--fg-muted);
+}
+.arrow:disabled {
+  opacity: 0.5;
+}
+.popup {
+  padding: var(--space-1-5) 0;
+  overflow: hidden;
+}

@@ -2,7 +2,8 @@
  * On a touch screen the editor opens for reading: a tap moves the caret or picks a symbol and
  * a long press opens the context menu, without the on-screen keyboard (which would cover half
  * the screen) and without typing by accident. Edit (the editor tab row's pencil) turns every
- * editor to editing until Done.
+ * editor to editing until Done, and so does typing on a hardware keyboard (a phone on a dock),
+ * as no on-screen keyboard shows while reading.
  *
  * Reading makes the state read-only, so the commands and menu entries that check it (Paste,
  * Cut, editing actions) step aside as they do for a read-only file; a file that is read-only
@@ -46,13 +47,22 @@ const follow = ViewPlugin.fromClass(
       const noNativeSelection = (e: Event) => {
         if (this.view.state.field(reading) && Date.now() - downAt > LONG_PRESS_MS * 0.6) e.preventDefault();
       };
+      // Ahead of the editor's own handling, so the key that turned editing on is typed too.
+      const typed = (e: KeyboardEvent) => {
+        if (!this.view.state.field(reading) || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key.length === 1 || e.key === "Enter" || e.key === "Backspace" || e.key === "Delete") {
+          setTouchEditing(true);
+        }
+      };
       view.contentDOM.addEventListener("pointerdown", down);
       view.contentDOM.addEventListener("selectstart", noNativeSelection);
+      view.contentDOM.addEventListener("keydown", typed, true);
       this.off = [
         useTouchEditing.subscribe(apply),
         useFormFactor.subscribe(apply),
         () => view.contentDOM.removeEventListener("pointerdown", down),
         () => view.contentDOM.removeEventListener("selectstart", noNativeSelection),
+        () => view.contentDOM.removeEventListener("keydown", typed, true),
       ];
     }
     apply() {

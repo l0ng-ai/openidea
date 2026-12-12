@@ -1,6 +1,7 @@
 //! Unity project identity. Generated C# solutions are optional, not root markers.
 
 pub(crate) mod assets;
+pub mod editor;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;

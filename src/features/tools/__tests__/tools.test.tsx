@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useFormFactor } from "@/platform/formFactor";
+import { SheetNavContext, type SheetNav } from "@/ui";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import {
   provideNotificationService,
@@ -205,17 +207,16 @@ describe("tools store", () => {
 
   it("groups tools by language and filters by text and missing tools", () => {
     const langs = groupByLanguage(sampleTools());
-    // Popular languages first, then by name.
     expect(langs.map((l) => l.name)).toEqual([
-      "JavaScript",
-      "TypeScript",
-      "Python",
-      "C++",
       "C",
+      "C++",
       "Go",
-      "Rust",
+      "JavaScript",
       "Kotlin",
+      "Python",
       "Ruby",
+      "Rust",
+      "TypeScript",
       "Zig",
     ]);
     const go = langs.find((l) => l.name === "Go")!;
@@ -235,6 +236,12 @@ describe("tools store", () => {
     expect(filterLanguages(langs, "dlv", false).map((l) => l.name)).toEqual(["Go"]);
     expect(filterLanguages(langs, "codelldb", false).map((l) => l.name)).toEqual(["C++", "C", "Rust"]);
     expect(filterLanguages(langs, "", true).map((l) => l.name)).not.toContain("TypeScript");
+  });
+
+  it("sorts language labels using the supplied locale", () => {
+    const tools = [{ ...sampleTools()[0]!, languages: ["Ö Language", "Z Language"] }];
+    expect(groupByLanguage(tools, "en-US").map((language) => language.name)).toEqual(["Ö Language", "Z Language"]);
+    expect(groupByLanguage(tools, "sv-SE").map((language) => language.name)).toEqual(["Z Language", "Ö Language"]);
   });
 
   it("still reports a missing Python analyzer when Ruff and refactorings are installed", () => {
@@ -596,6 +603,35 @@ describe("LanguageServersPage", () => {
     return screen.getByLabelText(`${name} tools`);
   };
 
+  it("opens one language on a phone and returns to the filtered list", async () => {
+    const user = userEvent.setup();
+    const previous = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    const setNav = vi.fn<(nav: SheetNav | null) => void>();
+    try {
+      render(
+        <SheetNavContext.Provider value={setNav}>
+          <TestSettingsForm>
+            <LanguageServersPage />
+          </TestSettingsForm>
+        </SheetNavContext.Provider>,
+      );
+      await user.type(screen.getByRole("textbox", { name: "Filter languages" }), "gopls");
+      await waitFor(() => expect(language("Go")).not.toBeNull());
+      expect(screen.queryByLabelText("Go tools")).toBeNull();
+      await open(user, "Go");
+      expect(screen.queryByRole("list", { name: "Languages" })).toBeNull();
+      const nav = setNav.mock.calls.at(-1)?.[0];
+      expect(nav?.title).toBe("Go");
+      act(() => nav!.back());
+      expect(screen.queryByLabelText("Go tools")).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Filter languages" })).toHaveValue("gopls");
+      await waitFor(() => expect(language("Go")).toHaveFocus());
+    } finally {
+      useFormFactor.setState(previous);
+    }
+  });
+
   it("shows a language's tools and installs from the details", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -767,7 +803,7 @@ describe("LanguageServersPage", () => {
     renderPage();
     await open(user, "Go");
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByLabelText("Rust tools")).toBeInTheDocument();
+    expect(screen.getByLabelText("JavaScript tools")).toBeInTheDocument();
   });
 
   it("filters to languages missing tools and by tool name", async () => {

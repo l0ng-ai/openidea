@@ -6,6 +6,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
+import { executeAction } from "@/platform/actions";
 import {
   call,
   commands,
@@ -109,6 +110,7 @@ function useGradleTree(
         if (!live) return;
         const tree = fromGradle(deps);
         gradleTrees.set(key, tree);
+        void executeAction("libraries.reload");
         setState({ key, deps: tree, error: null, loading: false });
       })
       .catch((e) => {

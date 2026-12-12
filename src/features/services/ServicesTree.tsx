@@ -31,7 +31,7 @@ import {
   type ServiceTreeItem,
   type ServiceItemAction,
 } from "@/workbench/contributions";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import {
   addServiceMenu,
   clearProviderRoots,
@@ -128,7 +128,7 @@ export function ServicesTreeView() {
   const selectedKey = useServicesTree((s) => s.selectedKey);
   const selectedKeys = useServicesTree((s) => s.selectedKeys);
   const expanded = useServicesTree((s) => s.expanded);
-  const anchor = useToolWindowLayout((s) => s.placements[SERVICES_WINDOW]?.anchor ?? "bottom");
+  const anchor = useToolWindowPanelAnchor(SERVICES_WINDOW, "bottom");
   const sideDocked = anchor !== "bottom";
   const orientation = sideDocked ? "vertical" : "horizontal";
   const addRef = useRef<HTMLButtonElement>(null);

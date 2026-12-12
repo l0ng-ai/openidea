@@ -86,6 +86,8 @@ pub enum SymbolFilter {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<ide_core::event::IndexScan>,
     pub indexing: bool,
     pub files: u32,
     pub symbols: u32,
@@ -205,9 +207,15 @@ impl ProjectIndex {
         self.shared.enqueue(Job::Reparse(before));
     }
 
+    /// Applies only to the named pass, so a delayed resume cannot affect a later scan.
+    pub fn set_scan_paused(&self, id: ide_core::TaskId, paused: bool) {
+        self.shared.set_scan_paused(id, paused);
+    }
+
     pub fn status(&self) -> IndexStatus {
         let d = self.shared.data.read();
         IndexStatus {
+            scan: self.shared.scan_state(),
             indexing: self.shared.indexing.load(Ordering::SeqCst),
             files: d.file_count,
             symbols: d.symbol_count,
@@ -320,6 +328,24 @@ impl ProjectIndex {
             data.slots_named(name).iter().filter_map(|&slot| data.files[slot as usize].as_ref()).collect();
         files.sort_by(|a, b| a.rel.len().cmp(&b.rel.len()).then_with(|| a.rel.cmp(&b.rel)));
         files.into_iter().map(|file| file.path.clone()).collect()
+    }
+
+    /// Exact source candidates for a bounded lookup. Refuse a crowded basename
+    /// before collecting paths: truncation could hide an ambiguous declaration.
+    pub fn source_candidates(&self, name: &str, limit: usize) -> Option<Vec<PathBuf>> {
+        let data = self.shared.data.read();
+        let slots = data.slots_named(name);
+        if slots.len() > limit {
+            return None;
+        }
+        Some(
+            slots
+                .iter()
+                .filter_map(|&slot| data.files[slot as usize].as_ref())
+                .filter(|file| !file.ignored)
+                .map(|file| file.path.clone())
+                .collect(),
+        )
     }
 
     /// Find exact basenames across the indexed workspace in O(matches) via the basename index.
@@ -492,7 +518,9 @@ impl ProjectIndex {
 
     /// Symbols named exactly one of `names` whose file is inside `root`, at most `limit` per name.
     pub fn symbols_named_any(&self, names: &[String], root: &Path, limit: usize) -> Vec<SymbolMatch> {
-        matching::symbols_named_any(&self.shared.data.read(), names, root, limit)
+        // The index uses filesystem spelling, while a saved session may use a path alias.
+        let canonical = dunce::canonicalize(root).ok();
+        matching::symbols_named_any(&self.shared.data.read(), names, canonical.as_deref().unwrap_or(root), limit)
     }
 
     /// Incrementally re-indexes changed paths (called from the vfs watcher).

@@ -263,6 +263,22 @@ describe("toggle case", () => {
     expect(v.state.doc.toString()).toBe("FOOBAR");
   });
 
+  it("keeps the full selection when case conversion changes its length", () => {
+    const v = make("one [straße] two");
+    toggleCase(v);
+    expect(show(v)).toBe("one [STRASSE] two");
+    toggleCase(v);
+    expect(show(v)).toBe("one [strasse] two");
+  });
+
+  it("preserves a backward selection when the replacement grows", () => {
+    const v = make("straße");
+    v.dispatch({ selection: EditorSelection.range(6, 0) });
+    toggleCase(v);
+    expect(v.state.selection.main.anchor).toBe(7);
+    expect(v.state.selection.main.head).toBe(0);
+  });
+
   it("selects the word at the caret without a selection", () => {
     const v = make("one tw|o three");
     toggleCase(v);
