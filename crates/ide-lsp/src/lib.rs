@@ -265,6 +265,10 @@ struct FlutterOutline {
 }
 
 impl DocState {
+    fn jdt_provider(&self) -> Option<Arc<Server>> {
+        self.servers.first().filter(|_| virtual_doc::scheme(self.uri.as_str()) == "jdt").map(|a| a.server.clone())
+    }
+
     /// `language_id`: what the receiving server knows the document's language as.
     fn did_open_params(&self, language_id: &str) -> Value {
         json!({
@@ -462,7 +466,7 @@ pub struct LspManager {
     go_mod_queries: Mutex<go_mod::Queries>,
     /// Virtual (non-`file:`) URIs a server returned, by the server that owns them.
     virtual_origins: Mutex<HashMap<String, ide_core::ServerId>>,
-    /// `jdt:` classes, by the server whose text of them is shown: commands about one go to it.
+    /// The provider of the last cached text for each `jdt:` URI.
     jdt_text_servers: Mutex<HashMap<String, ide_core::ServerId>>,
     /// Contents fetched for virtual URIs.
     virtual_docs: Mutex<HashMap<String, VirtualDocumentContent>>,
@@ -1262,7 +1266,7 @@ impl LspManager {
             .docs
             .lock()
             .iter()
-            .filter(|(_, d)| d.notebook.is_none())
+            .filter(|(_, d)| d.notebook.is_none() && virtual_doc::scheme(d.uri.as_str()) != "jdt")
             .map(|(id, d)| (*id, d.language.clone(), d.path.clone()))
             .collect();
         let wanted: Vec<(DocId, Vec<Arc<Server>>)> =
@@ -1806,6 +1810,18 @@ impl LspManager {
 
     /// Opens a read-only virtual document on the server that provided its text.
     pub fn did_open_virtual(&self, doc: DocId, uri: &str, language: &LanguageId, version: u32, text: &str) {
+        self.did_open_virtual_from(doc, uri, language, version, text, None);
+    }
+
+    pub fn did_open_virtual_from(
+        &self,
+        doc: DocId,
+        uri: &str,
+        language: &LanguageId,
+        version: u32,
+        text: &str,
+        provider: Option<ide_core::ServerId>,
+    ) {
         let _gate = self.injections.gate.lock();
         if self.docs.lock().contains_key(&doc) {
             self.close_injections(doc);
@@ -1815,9 +1831,12 @@ impl LspManager {
             tracing::debug!("not a valid URI: {uri}");
             return;
         };
-        let servers = match self.jdt_text_server(uri) {
-            Some(s) => vec![s],
-            None => self.servers_for(language, &self.project_root),
+        let servers = match provider {
+            Some(id) => self.servers.lock().iter().filter(|s| s.id == id).cloned().collect(),
+            None => match self.jdt_text_server(uri) {
+                Some(s) => vec![s],
+                None => self.servers_for(language, &self.project_root),
+            },
         };
         self.attach(doc, PathBuf::from(uri), lsp_uri, language, version, text, servers);
     }
@@ -2558,7 +2577,7 @@ impl LspManager {
                                 || uri.contains("java.util.function")
                         })
                 }))
-            && let Ok(found) = self.java_method_reference_definition(&snap.path, pos).await
+            && let Ok(found) = self.java_method_reference_definition(&snap, pos, &targets).await
             && !found.is_empty()
         {
             return Ok(found);
@@ -2843,22 +2862,27 @@ impl LspManager {
             } else {
                 original.to_owned()
             };
-            let doc = self.virtual_document(&uri).await.ok();
-            let range = match (&name, &doc) {
+            let destination = if uri == snap.uri.as_str() { None } else { self.virtual_document(&uri).await.ok() };
+            let text = if uri == snap.uri.as_str() {
+                Some(snap.text.as_str())
+            } else {
+                destination.as_ref().map(|doc| doc.text.as_str())
+            };
+            let range = match (&name, text) {
                 // jdtls' own class: its range is exact (overloads included) unless it maps a
                 // Lombok-generated member onto the annotation or class header, which doesn't
                 // name the member; only then look the declaration up in the source.
-                (Some(name), Some(doc)) if jdt => {
-                    let line = doc.text.lines().nth(loc.range.start.line as usize).unwrap_or_default();
+                (Some(name), Some(text)) if jdt => {
+                    let line = text.lines().nth(loc.range.start.line as usize).unwrap_or_default();
                     if library_source::identifier_at(line, loc.range.start.col) == Some(name.as_str()) {
                         loc.range
                     } else {
-                        Some(library_source::declaration_range(&doc.text, name))
+                        Some(library_source::declaration_range(text, name))
                             .filter(|r| *r != Range::default())
                             .unwrap_or(loc.range)
                     }
                 }
-                (Some(name), Some(doc)) => library_source::declaration_range(&doc.text, name),
+                (Some(name), Some(text)) => library_source::declaration_range(text, name),
                 _ if jdt => loc.range,
                 _ => Range::default(),
             };
@@ -4992,12 +5016,21 @@ impl LspManager {
         pos: Pos,
         cancel: &CancellationToken,
     ) -> IdeResult<Option<Location>> {
-        let previous = tokio::select! {
-            result = self.virtual_document(uri) => result?,
-            _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+        let open =
+            self.docs.lock().values().find(|doc| doc.uri.as_str() == uri).map(|d| (d.text.clone(), d.jdt_provider()));
+        let (previous, provider) = match open {
+            Some((text, provider)) => (text, provider),
+            None => {
+                let doc = tokio::select! {
+                    result = self.virtual_document_with_provider(uri) => result?,
+                    _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+                };
+                let provider = doc.provider.and_then(|id| self.servers.lock().iter().find(|s| s.id == id).cloned());
+                (Arc::new(DocText::new(&doc.document.text)), provider)
+            }
         };
         let name = previous
-            .text
+            .as_str()
             .lines()
             .nth(pos.line as usize)
             .and_then(|line| library_source::identifier_at(line, pos.col))
@@ -5021,6 +5054,7 @@ impl LspManager {
                 let result = self
                     .jdt_class_command(
                         uri,
+                        provider,
                         "java.project.updateSourceAttachment",
                         vec![json!({ "classFileUri": uri, "attributes": { "sourceAttachmentPath": sources } })],
                         cancel,
@@ -5061,7 +5095,8 @@ impl LspManager {
     pub fn invalidate_library_archives(&self, archives: &std::collections::HashSet<PathBuf>) {
         if !archives.is_empty() {
             let changed = |uri: &String| virtual_doc::archive(uri).is_some_and(|archive| archives.contains(&archive));
-            self.virtual_docs.lock().retain(|uri, _| !changed(uri));
+            let mut cache = self.virtual_docs.lock();
+            cache.retain(|uri, _| !changed(uri));
             // The server that last returned the class is asked first for the new archive's text.
             self.jdt_text_servers.lock().retain(|uri, _| !changed(uri));
         }
@@ -5078,7 +5113,18 @@ impl LspManager {
 
     /// Reads the content together with the provider of a JDT class.
     pub async fn virtual_document_with_provider(&self, uri: &str) -> IdeResult<VirtualDocumentContent> {
-        let cached = self.virtual_docs.lock().get(uri).cloned();
+        self.read_virtual_document(uri, None).await
+    }
+
+    /// Re-reads an open library class, preferring the server that supplied its displayed text.
+    pub async fn refresh_virtual(&self, doc: DocId, uri: &str) -> IdeResult<VirtualDocumentContent> {
+        self.read_virtual_document(uri, Some(doc)).await
+    }
+
+    async fn read_virtual_document(&self, uri: &str, doc: Option<DocId>) -> IdeResult<VirtualDocumentContent> {
+        let scheme = virtual_doc::scheme(uri);
+        let refresh_jdt = scheme == "jdt" && doc.is_some();
+        let cached = (!refresh_jdt).then(|| self.virtual_docs.lock().get(uri).cloned()).flatten();
         if let Some(d) = cached {
             let stamp = self.virtual_stamps.lock().get(uri).copied();
             let current = {
@@ -5088,10 +5134,10 @@ impl LspManager {
             if stamp.is_none() || stamp == current {
                 return Ok(d);
             }
-            self.virtual_docs.lock().remove(uri);
+            let mut cache = self.virtual_docs.lock();
+            cache.remove(uri);
             self.jdt_text_servers.lock().remove(uri);
         }
-        let scheme = virtual_doc::scheme(uri).to_owned();
         let jar_class = scheme == "jar" && library_source::parse(uri).is_some_and(|e| e.entry.ends_with(".class"));
         if scheme == "jar" {
             let found = {
@@ -5103,7 +5149,9 @@ impl LspManager {
             }
         }
         let class_file = scheme == "jdt" || (scheme == "file" && uri.ends_with(".class"));
-        let origin = self.jdt_text_server(uri);
+        let origin = doc
+            .and_then(|doc| self.docs.lock().get(&doc).and_then(DocState::jdt_provider))
+            .or_else(|| self.jdt_text_server(uri));
         let mut servers: Vec<Arc<Server>> = origin.iter().cloned().collect();
         servers.extend(self.servers.lock().iter().filter(|s| Some(s.id) != origin.as_ref().map(|o| o.id)).cloned());
         let targets = self.ready_targets(&servers, |_| true).await;
@@ -5111,7 +5159,7 @@ impl LspManager {
         for t in &targets {
             let languages = t.server.languages();
             let mut description = None;
-            let serves_scheme = t.caps().content_schemes().contains(&scheme);
+            let serves_scheme = t.caps().content_schemes().iter().any(|s| s == scheme);
             let result: IdeResult<Option<String>> = if serves_scheme && !class_file {
                 self.call::<_, Option<Value>>(
                     t,
@@ -5185,7 +5233,7 @@ impl LspManager {
                 Decoding::server_text()
             };
             let origin = if scheme == "jdt" {
-                VirtualTextOrigin::Jdt { target: t, replace: false }
+                VirtualTextOrigin::Jdt { target: t, replace: refresh_jdt }
             } else {
                 VirtualTextOrigin::Server(Some(t.server.id))
             };
@@ -5398,12 +5446,18 @@ impl LspManager {
     /// encoding is updated and the contents fetched again (keeping the server's
     /// text and positions in sync). Server-generated content cannot be re-decoded.
     pub async fn reload_virtual(&self, uri: &str, encoding: &str) -> IdeResult<VirtualDocument> {
-        self.reload_virtual_with_provider(uri, encoding).await.map(|content| content.document)
+        self.reload_virtual_with_provider(uri, encoding, None).await.map(|content| content.document)
     }
 
     /// Re-decodes a virtual document and returns the JDT provider with its replacement text.
-    pub async fn reload_virtual_with_provider(&self, uri: &str, encoding: &str) -> IdeResult<VirtualDocumentContent> {
+    pub async fn reload_virtual_with_provider(
+        &self,
+        uri: &str,
+        encoding: &str,
+        doc: Option<DocId>,
+    ) -> IdeResult<VirtualDocumentContent> {
         ide_vfs::encode("", encoding, false)?;
+        let provider = doc.and_then(|doc| self.docs.lock().get(&doc).and_then(DocState::jdt_provider));
         match virtual_doc::scheme(uri) {
             "jar" => {
                 let (owned_uri, owned_encoding) = (uri.to_owned(), encoding.to_owned());
@@ -5418,8 +5472,8 @@ impl LspManager {
                 };
                 self.store_jar_entry(uri, entry, loaded)
             }
-            "jdt" if self.jdt_text_server(uri).is_none_or(|s| s.name == jdtls::SERVER) => {
-                let target = self.jdt_class_target(uri, &CancellationToken::new()).await?;
+            "jdt" if provider.clone().or_else(|| self.jdt_text_server(uri)).is_none_or(|s| s.name == jdtls::SERVER) => {
+                let target = self.jdt_class_target(uri, provider, &CancellationToken::new()).await?;
                 let Some(att) = self.jdt_source_attachment(uri, &target).await else {
                     return Err(IdeError::unavailable("jdtls cannot resolve the source attachment of this class"));
                 };
@@ -5683,8 +5737,13 @@ impl LspManager {
     /// fallback that took over may replace a server attached earlier: they leave the
     /// open documents, and stop once no document uses them.
     async fn detach_shadowed_fallbacks(&self) {
-        let open: Vec<(DocId, LanguageId, PathBuf)> =
-            self.docs.lock().iter().map(|(id, d)| (*id, d.language.clone(), d.path.clone())).collect();
+        let open: Vec<(DocId, LanguageId, PathBuf)> = self
+            .docs
+            .lock()
+            .iter()
+            .filter(|(_, d)| virtual_doc::scheme(d.uri.as_str()) != "jdt")
+            .map(|(id, d)| (*id, d.language.clone(), d.path.clone()))
+            .collect();
         let mut shadowed: Vec<(DocId, Vec<ide_core::ServerId>)> = Vec::new();
         for (id, language, path) in open {
             let configs = self.language_servers(&language);

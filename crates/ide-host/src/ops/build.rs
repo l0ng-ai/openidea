@@ -958,7 +958,7 @@ async fn refresh_library_archives(
         .unwrap_or_default()
     };
     for (doc, uri) in changed {
-        match lsp.virtual_document_with_provider(&uri).await {
+        match lsp.refresh_virtual(doc, &uri).await {
             Ok(content) => {
                 let vd = content.document;
                 if let Err(e) =

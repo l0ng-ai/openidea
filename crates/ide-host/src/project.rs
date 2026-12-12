@@ -3400,6 +3400,13 @@ impl DocumentObserver for LspObserver {
             None => self.0.did_open(info.id, &info.path, &info.language, info.version, &info.text),
         }
     }
+    fn virtual_opened(&self, info: &DocumentInfo, provider: ide_core::ServerId) {
+        if !info.large
+            && let Some(uri) = &info.uri
+        {
+            self.0.did_open_virtual_from(info.id, uri, &info.language, info.version, &info.text, Some(provider));
+        }
+    }
     fn changed(
         &self,
         doc: ide_core::DocId,

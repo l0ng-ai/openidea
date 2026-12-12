@@ -31,6 +31,7 @@ struct MockState {
     /// The launch (1-based) that served each `workspace/executeCommand`, with the command.
     commands_by_launch: Mutex<Vec<(usize, String)>>,
     hovers_by_launch: Mutex<Vec<usize>>,
+    definitions_by_launch: Mutex<Vec<usize>>,
     /// uri → text as reconstructed by the mock from didOpen/didChange.
     docs: Mutex<HashMap<String, String>>,
     responses: Mutex<HashMap<String, Value>>,
@@ -148,6 +149,8 @@ impl Handler for MockHandler {
             s.commands_by_launch.lock().push((self.2, params["command"].as_str().unwrap_or_default().to_owned()));
         } else if method == "textDocument/hover" {
             s.hovers_by_launch.lock().push(self.2);
+        } else if method == "textDocument/definition" {
+            s.definitions_by_launch.lock().push(self.2);
         }
         match method {
             "initialize" => {
@@ -6691,6 +6694,7 @@ const SERVED_JDT: &str = "jdt://contents/lib.jar/p/Outer.java?=demo/%5C/m2%5C/li
 async fn jdt_class_served_by_a_module() -> (Harness, Arc<MockState>, ServerId) {
     let mut caps = incremental_caps();
     caps["workspaceSymbolProvider"] = json!(true);
+    caps["executeCommandProvider"]["commands"] = json!(["mock.run", "openidea.java.configuration"]);
     let h = harness_for(
         "java",
         "java",
@@ -6759,8 +6763,15 @@ async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool,
     let (h, state, module) = jdt_class_served_by_a_module().await;
     struct DocumentSync(Arc<LspManager>);
     impl ide_workspace::documents::DocumentObserver for DocumentSync {
-        fn opened(&self, info: &ide_workspace::DocumentInfo) {
-            self.0.did_open_virtual(info.id, info.uri.as_deref().unwrap(), &info.language, info.version, &info.text);
+        fn virtual_opened(&self, info: &ide_workspace::DocumentInfo, provider: ServerId) {
+            self.0.did_open_virtual_from(
+                info.id,
+                info.uri.as_deref().unwrap(),
+                &info.language,
+                info.version,
+                &info.text,
+                Some(provider),
+            );
         }
         fn changed(
             &self,
@@ -6787,9 +6798,18 @@ async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool,
     let documents =
         ide_workspace::Documents::new(Arc::new(ide_core::NullSink), Box::new(|_, _| LanguageId::new("java")));
     documents.add_observer(Arc::new(DocumentSync(h.mgr.clone())));
-    let original = h.mgr.virtual_document(SERVED_JDT).await.unwrap();
+    let initial = h.mgr.virtual_document_with_provider(SERVED_JDT).await.unwrap();
+    let original = initial.document;
     let doc = documents
-        .open_virtual(SERVED_JDT, original.language_id, &original.text, &original.encoding, original.has_bom, true)
+        .open_virtual_from(
+            SERVED_JDT,
+            original.language_id,
+            &original.text,
+            &original.encoding,
+            original.has_bom,
+            true,
+            initial.provider,
+        )
         .unwrap()
         .id;
     assert_eq!(h.mgr.document_servers(doc), vec![module]);
@@ -6797,12 +6817,20 @@ async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool,
     let root_sources = h.root.join("root-sources.jar");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&root_sources).unwrap());
     zip.start_file("p/Outer.java", zip::write::SimpleFileOptions::default()).unwrap();
-    let root_source = if unchanged_text { original.text.as_str() } else { "package p;\nclass Outer { /* ROOT */ }" };
+    let root_source = if unchanged_text {
+        original.text.as_str()
+    } else {
+        "package p;\nclass Outer { /* ROOT */\n    @Value(\"${demo.flag}\") String flag;\n}"
+    };
     std::io::Write::write_all(&mut zip, root_source.as_bytes()).unwrap();
     zip.finish().unwrap();
     let module_sources = h.root.join("lib-sources.jar");
     let encodings = Mutex::new(HashMap::<usize, String>::new());
+    let refreshed_source = root_source.to_owned();
     *state.responder.lock() = Some(Arc::new(move |s: &MockState, method: &str, params: &Value| {
+        if method == "java/classFileContents" {
+            return Some(json!(refreshed_source));
+        }
         if method != "workspace/executeCommand" {
             return None;
         }
@@ -6818,13 +6846,14 @@ async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool,
                 encodings.lock().insert(launch, encoding.to_owned());
                 Some(json!({"errorMessage": null}))
             }
+            "openidea.java.configuration" => Some(json!({"keys": [], "locations": []})),
             _ => None,
         }
     }));
 
     h.mgr.stop(module).await.unwrap();
     let opens = state.notified("textDocument/didOpen").len();
-    let content = h.mgr.reload_virtual_with_provider(SERVED_JDT, "utf-8").await.unwrap();
+    let content = h.mgr.reload_virtual_with_provider(SERVED_JDT, "utf-8", Some(doc)).await.unwrap();
     let shown = content.document;
     assert_eq!(shown.text, root_source);
     if invalidate_archive {
@@ -6846,14 +6875,52 @@ async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool,
             .any(|p| p["textDocument"]["uri"] == SERVED_JDT && p["textDocument"]["text"] == root_source)
     );
     assert_eq!(h.mgr.document_servers(doc), vec![root]);
-    if invalidate_archive {
-        return;
-    }
     let before = state.commands_by_launch.lock().len();
-    let reloaded = h.mgr.reload_virtual(SERVED_JDT, "gbk").await.unwrap();
+    let reloaded = h.mgr.reload_virtual_with_provider(SERVED_JDT, "gbk", Some(doc)).await.unwrap();
     let commands = state.commands_by_launch.lock()[before..].to_vec();
-    assert_eq!(reloaded.text, root_source, "{commands:?}");
+    assert_eq!(reloaded.document.text, root_source, "{commands:?}");
+    assert_eq!(reloaded.provider, Some(root));
     assert!(!commands.is_empty() && commands.iter().all(|(launch, _)| *launch == 2), "{commands:?}");
+
+    if invalidate_archive {
+        let archives = [PathBuf::from("/m2/lib.jar")].into_iter().collect();
+        h.mgr.invalidate_library_archives(&archives);
+        let before = state.commands_by_launch.lock().len();
+        h.mgr.goto(doc, Pos::new(1, 7), GotoKind::Definition).await.unwrap();
+        assert_eq!(*state.definitions_by_launch.lock(), vec![2]);
+        assert_eq!(
+            &state.commands_by_launch.lock()[before..],
+            &[(2, "openidea.java.methodReferenceDefinition".to_owned())]
+        );
+        let before = state.commands_by_launch.lock().len();
+        h.mgr.goto(doc, Pos::new(2, 17), GotoKind::Definition).await.unwrap();
+        assert!(state.commands_by_launch.lock()[before..].contains(&(2, "openidea.java.configuration".to_owned())));
+        assert_eq!(*state.definitions_by_launch.lock(), vec![2, 2]);
+        let before = state.commands_by_launch.lock().len();
+        let requests_before = state.requests.lock().len();
+        let cancel = CancellationToken::new();
+        let sources = h.root.join("root-sources.jar");
+        let location =
+            h.mgr.library_source_location(SERVED_JDT, sources, Pos::new(1, 7), &cancel).await.unwrap().unwrap();
+        assert_eq!(location.range.start, Pos::new(1, 6));
+        assert!(!state.requests.lock()[requests_before..].iter().any(|(method, _)| method == "java/classFileContents"));
+        assert_eq!(
+            &state.commands_by_launch.lock()[before..],
+            &[(2, "java.project.updateSourceAttachment".to_owned())]
+        );
+
+        let before = state.commands_by_launch.lock().len();
+        h.mgr.java_refresh_archives(&[h.root.join("app/src/Other.java")], &archives).await.unwrap();
+        let mut refresh = state.commands_by_launch.lock()[before..].to_vec();
+        refresh.sort();
+        assert_eq!(
+            refresh,
+            vec![(2, "openidea.java.refreshArchives".into()), (3, "openidea.java.refreshArchives".into())]
+        );
+        let refreshed = h.mgr.refresh_virtual(doc, SERVED_JDT).await.unwrap();
+        assert_eq!(refreshed.provider, Some(root));
+        assert_eq!(refreshed.document.text, root_source);
+    }
 }
 
 /// When the jdtls that served a `jdt:` class cannot start again, its commands take the root's route,

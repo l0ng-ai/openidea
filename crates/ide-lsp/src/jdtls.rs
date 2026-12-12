@@ -884,11 +884,31 @@ impl LspManager {
     /// The declaration of a Java method named by `Type::method` / `expr::method` at `pos`.
     /// JDT's selection-based definition can return the functional interface method when the
     /// referenced method is inherited; the extension resolves the AST binding instead.
-    pub(crate) async fn java_method_reference_definition(&self, path: &Path, pos: Pos) -> IdeResult<Vec<Location>> {
-        let uri = crate::path_to_uri_string(path);
-        let value = self
-            .jdtls_command(path, METHOD_REFERENCE_DEFINITION, vec![json!(uri), json!(pos.line), json!(pos.col)])
-            .await?;
+    pub(crate) async fn java_method_reference_definition(
+        &self,
+        snap: &crate::DocSnap,
+        pos: Pos,
+        targets: &[Target],
+    ) -> IdeResult<Vec<Location>> {
+        let value = if snap.uri.as_str().starts_with("jdt:") {
+            let Some(target) = targets.iter().find(|t| t.server.name == SERVER) else { return Ok(Vec::new()) };
+            self.call(
+                target,
+                "workspace/executeCommand",
+                json!({ "command": METHOD_REFERENCE_DEFINITION, "arguments": [snap.uri, pos.line, pos.col] }),
+                None,
+                COMMAND_TIMEOUT,
+            )
+            .await?
+        } else {
+            let uri = crate::path_to_uri_string(&snap.path);
+            self.jdtls_command(
+                &snap.path,
+                METHOD_REFERENCE_DEFINITION,
+                vec![json!(uri), json!(pos.line), json!(pos.col)],
+            )
+            .await?
+        };
         let locations: Vec<lsp::Location> = serde_json::from_value(value).unwrap_or_default();
         let conv = self.conv(crate::text::Encoding::Utf16);
         Ok(locations.iter().filter_map(|location| conv.location(location)).collect())
@@ -1045,11 +1065,12 @@ impl LspManager {
     pub(crate) async fn jdt_class_command(
         &self,
         uri: &str,
+        provider: Option<Arc<Server>>,
         command: &str,
         arguments: Vec<Value>,
         cancel: &CancellationToken,
     ) -> IdeResult<Value> {
-        let target = self.jdt_class_target(uri, cancel).await?;
+        let target = self.jdt_class_target(uri, provider, cancel).await?;
         let params = json!({ "command": command, "arguments": arguments });
         Self::jdtls_instance_request(
             &target.server,
@@ -1064,15 +1085,22 @@ impl LspManager {
     }
 
     /// Picks a single instance and generation for a class operation with several requests.
-    pub(crate) async fn jdt_class_target(&self, uri: &str, cancel: &CancellationToken) -> IdeResult<Target> {
+    pub(crate) async fn jdt_class_target(
+        &self,
+        uri: &str,
+        provider: Option<Arc<Server>>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Target> {
         let ready_by = ready_by();
         let root = || self.jdtls_server(&self.project_root);
         let tried = parking_lot::Mutex::new(None);
         let pick = || {
             // Down while the root's jdtls runs or starts: that one answers, as on `main`, rather
             // than this one being started again too.
-            let server = self.jdt_text_server(uri).filter(|s| {
+            let server = provider.clone().or_else(|| self.jdt_text_server(uri)).filter(|s| {
                 s.name == SERVER
+                    && !s.cannot_start()
+                    && self.servers.lock().iter().any(|registered| registered.id == s.id)
                     && (s.running().is_some()
                         || root().is_none_or(|r| r.id == s.id || (r.running().is_none() && !r.is_starting())))
             });
@@ -1182,14 +1210,14 @@ impl LspManager {
         }))
     }
 
-    fn running_java_projects<'a>(&self, files: &'a [PathBuf]) -> Vec<(Running, Vec<&'a Path>)> {
+    fn running_java_projects<'a>(&self, files: &'a [PathBuf]) -> Vec<(Target, Vec<&'a Path>)> {
         let java = LanguageId::new("java");
         let mut targets = HashMap::new();
         for file in files {
             if let Some(server) = self.servers_for(&java, file).into_iter().find(|s| s.name == SERVER)
                 && let Some(run) = server.running()
             {
-                let (_, paths) = targets.entry(server.id).or_insert_with(|| (run, Vec::new()));
+                let (_, paths) = targets.entry(server.id).or_insert_with(|| (Target::new(server, run), Vec::new()));
                 paths.push(file.as_path());
             }
         }
@@ -1205,7 +1233,8 @@ impl LspManager {
     ) -> IdeResult<()> {
         const UPDATE: &str = "openidea.java.updateProjectConfigurations";
         let mut result = Ok(());
-        for (run, paths) in self.running_java_projects(files) {
+        for (target, paths) in self.running_java_projects(files) {
+            let run = &target.run;
             let uris: Vec<_> = paths.iter().map(|path| crate::path_to_uri_string(path)).collect();
             let supports_wait = run.caps.read().commands().iter().any(|command| command == UPDATE);
             let updated = match wait.filter(|_| supports_wait) {
@@ -1233,11 +1262,33 @@ impl LspManager {
 
     /// Asks jdtls to re-read library archives replaced in place.
     pub async fn java_refresh_archives(&self, files: &[PathBuf], archives: &HashSet<PathBuf>) -> IdeResult<()> {
+        let mut targets: Vec<_> = self.running_java_projects(files).into_iter().map(|(target, _)| target).collect();
+        for doc in self.docs.lock().values() {
+            if !crate::virtual_doc::archive(doc.uri.as_str()).is_some_and(|archive| archives.contains(&archive)) {
+                continue;
+            }
+            if let Some(server) = doc.jdt_provider()
+                && !targets.iter().any(|target| target.server.id == server.id)
+                && let Some(run) = server.running()
+            {
+                targets.push(Target::new(server, run));
+            }
+        }
         let mut archives: Vec<_> = archives.iter().map(|a| Value::String(a.to_string_lossy().into_owned())).collect();
         archives.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
         let mut result = Ok(());
-        for (_, paths) in self.running_java_projects(files) {
-            let refreshed = self.jdtls_command(paths[0], "openidea.java.refreshArchives", archives.clone()).await;
+        let cancel = CancellationToken::new();
+        for target in targets {
+            let refreshed = Self::jdtls_instance_request(
+                &target.server,
+                &target.run,
+                "workspace/executeCommand",
+                json!({ "command": "openidea.java.refreshArchives", "arguments": archives }),
+                COMMAND_TIMEOUT,
+                &cancel,
+                0,
+            )
+            .await;
             result = result.and(refreshed.map(|_| ()));
         }
         result

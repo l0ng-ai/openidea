@@ -122,6 +122,9 @@ pub struct Documents {
 /// not reported to observers.
 pub trait DocumentObserver: Send + Sync {
     fn opened(&self, _info: &DocumentInfo) {}
+    fn virtual_opened(&self, info: &DocumentInfo, _provider: ServerId) {
+        self.opened(info);
+    }
     fn changed(
         &self,
         _doc: DocId,
@@ -765,6 +768,21 @@ impl Documents {
         has_bom: bool,
         can_reload_encoding: bool,
     ) -> IdeResult<DocumentInfo> {
+        self.open_virtual_from(uri, language, text, encoding, has_bom, can_reload_encoding, None)
+    }
+
+    /// Opens a virtual document with the provider of the fetched copy.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_virtual_from(
+        &self,
+        uri: &str,
+        language: LanguageId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        can_reload_encoding: bool,
+        provider: Option<ServerId>,
+    ) -> IdeResult<DocumentInfo> {
         let _operation = self.operations.lock();
         let key = PathBuf::from(uri);
         if let Some(info) = self.reopen(&key) {
@@ -813,7 +831,11 @@ impl Documents {
         };
         let info = Self::info(id, &st);
         for o in self.observers() {
-            o.opened(&info);
+            if let Some(provider) = provider {
+                o.virtual_opened(&info, provider);
+            } else {
+                o.opened(&info);
+            }
         }
         Ok(info)
     }

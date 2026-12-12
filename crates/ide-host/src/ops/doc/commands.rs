@@ -15,15 +15,17 @@ use std::sync::Arc;
 #[command(trust = always)]
 pub async fn doc_open_virtual(host: &Host, window: &str, uri: String) -> IdeResult<DocumentInfo> {
     let project = host.project(window)?;
-    let vd = crate::ops::lsp::lsp_virtual_document(host, window, uri).await?;
+    let content = crate::ops::lsp::virtual_document_content(host, window, &uri).await?;
     blocking(move || {
-        project.documents.open_virtual(
+        let vd = content.document;
+        project.documents.open_virtual_from(
             &vd.uri,
             vd.language_id,
             &vd.text,
             &vd.encoding,
             vd.has_bom,
             vd.can_reload_encoding,
+            content.provider,
         )
     })
     .await
@@ -62,7 +64,7 @@ pub async fn doc_set_encoding(
         let (vd, provider) = if uri.starts_with("git-revision:") {
             (crate::ops::vcs::revision_virtual_document(host, window, &uri, Some(&encoding)).await?, None)
         } else {
-            let content = project.lsp.reload_virtual_with_provider(&uri, &encoding).await?;
+            let content = project.lsp.reload_virtual_with_provider(&uri, &encoding, Some(doc)).await?;
             (content.document, content.provider)
         };
         return host
