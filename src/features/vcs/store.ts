@@ -422,10 +422,13 @@ async function runScheduled(): Promise<void> {
       pendingPaths.clear();
     }
     const s = useVcs.getState();
-    // The backend reads a nested repository's root as an entry of the repository around it, so a
-    // scoped read of that root would drop the nested repository's changes.
-    const nested = repos.some((r) => s.roots.some((o) => o !== r && repoOf(r, [o])));
-    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length || nested) {
+    // Git answers for both the nested repository and the entry its parent owns. Other
+    // backends may answer only for the enclosing working copy.
+    const needsFull = repos.some((root) => {
+      const owner = repoOf(root, s.roots);
+      return !owner || (owner !== root && (s.kinds[root] !== "git" || s.kinds[owner] !== "git"));
+    });
+    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length || needsFull) {
       return refreshStatus(pendingRefs);
     }
     return refreshStatus(pendingRefs, repos);
@@ -720,7 +723,10 @@ export function mergeRepoStatus(
   fresh: readonly FileStatus[],
 ): FileStatus[] {
   const changed = new Set(changedRepos.map(stripSlash));
-  const answered = new Set(fresh.map((f) => stripSlash(f.path)));
+  // A submodule's gitlink belongs to its parent, but a read of the submodule root
+  // answers for the gitlink too. A clean gitlink has no row in fresh.
+  const answered = new Set(changed);
+  for (const f of fresh) answered.add(stripSlash(f.path));
   const keep = (f: FileStatus) => {
     const owner = repoOf(f.path, roots);
     return (!owner || !changed.has(stripSlash(owner))) && !answered.has(stripSlash(f.path));

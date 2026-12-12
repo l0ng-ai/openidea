@@ -73,6 +73,11 @@ icon set, copied unmodified (some renamed) from JetBrains' open-source repositor
   (commit `ca4064e312b2`), the JetBrains Dart plugin: `third_party/src/main/resources/icons/expui/dart{,_dark}.svg`
   → `fileTypes/dart{,_dark}.svg`. Copyright 2000-2026 JetBrains s.r.o. and contributors. Apache License 2.0 (below).
 
+- [resharper-unity](https://github.com/JetBrains/resharper-unity) (commit `11754076cb09`), the JetBrains Unity
+  plugin: `rider/src/main/resources/expui/unityIcons/actions/{step,refreshInUnity}` and
+  `expui/resharper/Toolbar/UnityToolbar{Connected,Disconnected}` → `unity/`. Copyright 2000-2024 JetBrains s.r.o.
+  Apache License 2.0 (below).
+
 The read/write usage filter assets (`actions/showReadAccess{,_dark}.svg` and
 `actions/showWriteAccess{,_dark}.svg`) are copied unmodified from
 `platform/icons/src/expui/actions/` at intellij-community commit
