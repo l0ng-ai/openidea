@@ -890,8 +890,8 @@ fn android_build(
 
 /// Sends the compiler messages `parser` finds in a run's output to Problems as they arrive, after
 /// clearing the ones the previous run with the same `key` reported; once a later one has started,
-/// this one reports nothing more. Messages without a location
-/// (linker errors) are listed on `project_file`.
+/// this one reports nothing more. Messages without a location (linker errors) are listed on
+/// `project_file`.
 fn build_problems(
     project: &crate::project::Project,
     diagnostics_source: &'static str,

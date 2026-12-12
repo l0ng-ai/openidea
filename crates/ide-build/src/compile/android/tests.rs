@@ -478,6 +478,36 @@ fn a_resource_error_the_output_ends_with_is_reported() {
 }
 
 #[test]
+fn messages_of_the_other_stream_inside_the_failure_report_are_kept() {
+    let (_tmp, root) = project(&[]);
+    let dir = root.display();
+    let out = messages(
+        &root,
+        &format!(
+            "* What went wrong:\nExecution failed for task ':app:mergeFreeDebugResources'.\ne: [ksp] {dir}/A.kt:3: first\n\
+             ERROR: {dir}/b.xml:2: AAPT: error: second\n   > Resource compilation failed (Failed to compile resource \
+             file: {dir}/c.xml: . Cause: x: ParseError at [row,col]:[3,11]\n> Task :core:preBuild\n        Message: \
+             third). Check logs for more details.\n\n* Try:\n"
+        ),
+    );
+    let mut texts: Vec<_> = out.iter().map(|m| m.text.as_str()).collect();
+    texts.sort_unstable();
+    assert_eq!(texts, ["first", "second", "third"]);
+}
+
+#[test]
+fn a_parse_error_without_a_place_is_not_read() {
+    assert!(
+        broken_resource("Failed to compile resource file: /p/a.xml: . Cause: x ParseError at [row,col]:[0,0]")
+            .is_none()
+    );
+    assert!(
+        broken_resource("Failed to compile resource file: /p/a.xml: . Cause: x ParseError at [row,col]:[-1,-1]")
+            .is_none()
+    );
+}
+
+#[test]
 fn an_android_message_right_after_a_javac_one_is_kept() {
     let (_tmp, root) = project(&[]);
     let at = |p: &str| root.join(p).display().to_string();

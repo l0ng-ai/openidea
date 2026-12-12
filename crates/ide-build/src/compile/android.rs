@@ -30,7 +30,8 @@ fn broken_resource(line: &str) -> Option<RawMessage> {
     let (_, at) = cause.split_once("ParseError at [row,col]:[")?;
     let (line, col) = at.split_once(']')?.0.split_once(',')?;
     let text = "The resource file cannot be compiled";
-    Some(RawMessage::new(Severity::Error, text, ColUnit::Char).at(path, line.parse().ok()?, col.parse().ok()))
+    let line = line.parse().ok().filter(|l| *l > 0)?;
+    Some(RawMessage::new(Severity::Error, text, ColUnit::Char).at(path, line, col.parse().ok().filter(|c| *c > 0)))
 }
 
 impl Output {
@@ -41,6 +42,10 @@ impl Output {
 
     /// The complete messages of `line`; `None` leaves it to [`compiler_line`].
     pub(super) fn feed(&mut self, line: &str) -> Option<Vec<RawMessage>> {
+        // On the other stream, at any point.
+        if line.starts_with("> Task ") {
+            return Some(Vec::new());
+        }
         if let Some(mut broken) = self.broken_resource.take() {
             if let Some(reason) = line.trim_start().strip_prefix("Message: ") {
                 broken.text = reason.strip_suffix("). Check logs for more details.").unwrap_or(reason).to_owned();
@@ -58,18 +63,24 @@ impl Output {
             self.failed = None;
             return Some(Vec::new());
         }
-        if let Some(task) = &mut self.failed {
-            if let Some(rest) = line.strip_prefix("Execution failed for task '") {
-                *task = rest.split('\'').next().map(str::to_owned);
-                return Some(Vec::new());
-            }
+        if let Some(task) = &mut self.failed
+            && let Some(rest) = line.strip_prefix("Execution failed for task '")
+        {
+            *task = rest.split('\'').next().map(str::to_owned);
+            return Some(Vec::new());
+        }
+        // The report's own lines are indented or quoted (`> …`); a line that is neither is a tool's,
+        // still arriving on the other stream.
+        if let Some(task) = &self.failed
+            && line.starts_with([' ', '\t', '>'])
+        {
             if let Some(mut broken) = broken_resource(line) {
                 broken.origin.clone_from(task);
                 self.broken_resource = Some(broken);
                 return Some(Vec::new());
             }
             // `   > Android resource linking failed`, then its messages indented below.
-            let mut messages = failure_line(line.trim_start_matches([' ', '>']));
+            let mut messages = failure_line(line.trim_start_matches([' ', '\t', '>']));
             for m in &mut messages {
                 m.origin.clone_from(task);
             }
