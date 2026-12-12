@@ -666,12 +666,16 @@ fn codex_install_search_path(env: &[(String, String)], cwd: &Path) -> std::ffi::
     let home = env
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("CODEX_HOME"))
-        .map(|(_, value)| value.into())
+        .map(|(_, value)| expand_home(value).into())
         .or_else(|| ide_core::process::host_var_os_in(cwd, "CODEX_HOME"))
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| crate::home_dir().map(|home| home.join(".codex")));
     let search = provider_search_path(env);
+    let search = std::env::join_paths(
+        std::env::split_paths(&search).filter(|dir| !dir.as_os_str().is_empty()).map(|dir| cwd.join(dir)),
+    )
+    .unwrap_or(search);
     // Codex updates this selection independently of the CLI on PATH.
     let Some(bin) =
         home.filter(|home| home.is_absolute()).map(|home| home.join("packages/app-server-daemon/current/bin"))
@@ -1660,10 +1664,8 @@ mod tests {
             std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let mut spec = builtin_spec("codex").unwrap();
-        spec.env = vec![
-            ("CODEX_HOME".into(), dir.path().to_string_lossy().into_owned()),
-            ("PATH".into(), cli.parent().unwrap().to_string_lossy().into_owned()),
-        ];
+        spec.env =
+            vec![("CODEX_HOME".into(), dir.path().to_string_lossy().into_owned()), ("PATH".into(), "cli".into())];
         let launch = spec.clone().resolve_for_launch(dir.path());
         assert_eq!(Path::new(&launch.command), daemon);
         assert_eq!(launch.args, ["app-server"]);
