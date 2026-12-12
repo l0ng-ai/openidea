@@ -687,11 +687,10 @@ export function installGitLog(): () => void {
     const ofRepo = (repo: string | null | undefined) => (repo ?? e.root) === e.root;
     for (const [id, view] of parked) {
       if (!logRepositoryScope(logState(id)).repositories.some(ofRepo)) continue;
-      if (!view.commits.length) parked.set(id, { ...freshView(view.filters), options: view.options });
-      else {
-        staleAuthors.add(id);
-        void reloadLog({ preserve: true }, id);
-      }
+      // A view never loaded loads when it is shown; one that matched nothing may match now.
+      if (!(view.commits.length || view.loading || view.done || view.error !== null)) continue;
+      staleAuthors.add(id);
+      void reloadLog({ preserve: true }, id);
     }
     const state = useGitLog.getState();
     const { commits, loading, done, error } = state;

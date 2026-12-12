@@ -20,8 +20,9 @@ export function fetchLogUsers(repo: string | null, now = Date.now()): Promise<re
   if (cached && now - cached.at < REFRESH_MS) return Promise.resolve(cached.users);
   const fetch: Promise<readonly string[]> = call(commands.vcsLogUsers(repo))
     .then((users) => {
-      // A list asked for before a mailmap edit names the old authors.
-      if (pending.get(k) === fetch) known.set(k, { users, at: Date.now() });
+      // A list asked for before a mailmap edit names the old authors: its callers get the next one.
+      if (pending.get(k) !== fetch) return fetchLogUsers(repo);
+      known.set(k, { users, at: Date.now() });
       return users as readonly string[];
     })
     .catch(() => known.get(k)?.users ?? [])

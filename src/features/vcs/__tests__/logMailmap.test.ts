@@ -158,14 +158,24 @@ describe("a .mailmap edit (#9598)", () => {
     expect(await fetchLogUsers("/repo")).toEqual(["New Name <new@example.com>"]);
   });
 
-  it("drops a list of authors fetched before the edit that answers after it", async () => {
+  it("answers a caller still waiting from before the edit with the new list", async () => {
     let answer!: (users: unknown) => void;
     api.users.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-    const before = fetchLogUsers("/repo");
+    const waiting = fetchLogUsers("/repo");
     await mailmapEdited();
-    answer(ok(["Old Name <old@example.com>"]));
-    await before;
     api.users.mockResolvedValue(ok(["New Name <new@example.com>"]));
+    answer(ok(["Old Name <old@example.com>"]));
+    expect(await waiting).toEqual(["New Name <new@example.com>"]);
     expect(await fetchLogUsers("/repo")).toEqual(["New Name <new@example.com>"]);
+  });
+
+  it("reloads a Log in another tab whose User filter matched nothing", async () => {
+    setLogFilters({ authors: ["New Name <new@example.com>"] });
+    await vi.waitFor(() => expect(useGitLog.getState().done).toBe(true));
+    openLogTab("log", "Other");
+    await vi.waitFor(() => expect(useGitLog.getState().loading).toBe(false));
+    api.log.mockResolvedValue(ok([c("a", "New Name")]));
+    await mailmapEdited();
+    await vi.waitFor(() => expect(logState("log").commits.map((commit) => commit.id)).toEqual(["a"]));
   });
 });

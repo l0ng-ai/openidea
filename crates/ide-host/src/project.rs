@@ -3713,23 +3713,35 @@ fn git_metadata_watch(
     repos: &Arc<RwLock<Repos>>,
 ) -> Option<Arc<ide_vcs::MetadataWatch>> {
     let (root, sink, repos) = (root.to_path_buf(), sink.clone(), Arc::downgrade(repos));
-    ide_vcs::MetadataWatch::new(move |paths| {
-        let changed: Vec<PathBuf> = paths.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
-        if changed.is_empty() {
-            return;
-        }
-        if let Some(repos) = repos.upgrade() {
-            let guard = repos.read();
-            forget_blames(guard.all(), &changed);
-            emit_mailmap_changed(&sink, guard.all(), &changed);
-            emit_vcs_changed(&sink, &root, guard.all(), &changed);
-        } else {
-            sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
-        }
-    })
-    .map(Arc::new)
-    .map_err(|e| tracing::warn!("{}", e.message))
-    .ok()
+    let this = Arc::new(std::sync::OnceLock::<std::sync::Weak<ide_vcs::MetadataWatch>>::new());
+    let watch = {
+        let this = this.clone();
+        ide_vcs::MetadataWatch::new(move |paths| {
+            let changed: Vec<PathBuf> = paths.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+            if changed.is_empty() {
+                return;
+            }
+            if let Some(repos) = repos.upgrade() {
+                let guard = repos.read();
+                forget_blames(guard.all(), &changed);
+                emit_mailmap_changed(&sink, guard.all(), &changed);
+                // `mailmap.file` may now name another file.
+                if let Some(watch) = this.get().and_then(std::sync::Weak::upgrade)
+                    && changed.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree"))
+                {
+                    watch.set_repos(guard.all(), &root);
+                }
+                emit_vcs_changed(&sink, &root, guard.all(), &changed);
+            } else {
+                sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
+            }
+        })
+        .map(Arc::new)
+        .map_err(|e| tracing::warn!("{}", e.message))
+        .ok()?
+    };
+    let _ = this.set(Arc::downgrade(&watch));
+    Some(watch)
 }
 
 /// Emits one `VcsChanged` per repository affected by `paths`, falling back to `project_root`

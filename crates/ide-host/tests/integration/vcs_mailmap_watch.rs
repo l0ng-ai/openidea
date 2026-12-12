@@ -26,6 +26,17 @@ fn commit_as(root: &Path, name: &str, email: &str) {
 
 /// A project with commits by two addresses of one person, the second not mapped yet.
 async fn project(base: &Path, configure: impl FnOnce(&Path)) -> (Host, PathBuf, Arc<Mutex<Vec<PathBuf>>>) {
+    project_in(base, configure, None, true).await
+}
+
+/// The repository is created at `base/project`; the IDE opens `folder` of it (its root by
+/// default), trusted or in Restricted Mode.
+async fn project_in(
+    base: &Path,
+    configure: impl FnOnce(&Path),
+    folder: Option<&str>,
+    trusted: bool,
+) -> (Host, PathBuf, Arc<Mutex<Vec<PathBuf>>>) {
     let root = base.join("project");
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
@@ -35,6 +46,8 @@ async fn project(base: &Path, configure: impl FnOnce(&Path)) -> (Host, PathBuf, 
     commit_as(&root, "Canonical Name", "canonical@example.com");
     commit_as(&root, "Variant Name", "variant@example.com");
     configure(&root);
+    let opened = folder.map_or(root.clone(), |folder| root.join(folder));
+    std::fs::create_dir_all(&opened).unwrap();
     let seen: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
     let into = seen.clone();
     let sink: SharedSink = Arc::new(move |event: IdeEvent| {
@@ -43,10 +56,10 @@ async fn project(base: &Path, configure: impl FnOnce(&Path)) -> (Host, PathBuf, 
         }
     });
     let host = Host::new(HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(base) });
-    host.trust.decide(&root, true, false).unwrap();
-    let opened = host.open_project("main", &root).unwrap();
+    host.trust.decide(&opened, trusted, false).unwrap();
+    let project = host.open_project("main", &opened).unwrap();
     for _ in 0..500 {
-        if !opened.repos().is_empty() {
+        if !project.repos().is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -119,5 +132,51 @@ async fn an_edit_of_the_file_mailmap_file_names_reaches_the_log() {
     std::fs::write(&mailmap, "# none yet\n").unwrap();
     let (host, root, seen) =
         project(&base, |root| git(root, &["config", "mailmap.file", mailmap.to_str().unwrap()])).await;
+    assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
+}
+
+const OTHER_MAPPING: &str = "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n";
+
+/// `mailmap.file` pointed from one existing map to another: no map was edited.
+#[tokio::test(flavor = "multi_thread")]
+async fn naming_another_mailmap_file_reaches_the_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (old, new) = (base.join("old.map"), base.join("new.map"));
+    std::fs::write(&old, "# none\n").unwrap();
+    std::fs::write(&new, OTHER_MAPPING).unwrap();
+    let (host, root, seen) = project(&base, |root| git(root, &["config", "mailmap.file", old.to_str().unwrap()])).await;
+    let repo = root.clone();
+    assert_follows_the_edit(&host, &root, &seen, || git(&repo, &["config", "mailmap.file", new.to_str().unwrap()]))
+        .await;
+}
+
+/// The same, with the project a subfolder of its repository: only the Git metadata watch sees
+/// the config.
+#[tokio::test(flavor = "multi_thread")]
+async fn naming_another_mailmap_file_reaches_a_log_opened_in_a_subfolder() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (old, new) = (base.join("old.map"), base.join("new.map"));
+    std::fs::write(&old, "# none\n").unwrap();
+    std::fs::write(&new, OTHER_MAPPING).unwrap();
+    let (host, root, seen) =
+        project_in(&base, |root| git(root, &["config", "mailmap.file", old.to_str().unwrap()]), Some("sub"), true)
+            .await;
+    let repo = root.clone();
+    assert_follows_the_edit(&host, &root, &seen, || git(&repo, &["config", "mailmap.file", new.to_str().unwrap()]))
+        .await;
+}
+
+/// A project trusted after it was opened: Restricted Mode didn't read `mailmap.file` until then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mailmap_file_of_a_project_trusted_after_opening_reaches_the_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let mailmap = base.join("authors.map");
+    std::fs::write(&mailmap, "# none yet\n").unwrap();
+    let (host, root, seen) =
+        project_in(&base, |root| git(root, &["config", "mailmap.file", mailmap.to_str().unwrap()]), None, false).await;
+    host.set_project_trust(&root, true, false).await.unwrap();
     assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
 }

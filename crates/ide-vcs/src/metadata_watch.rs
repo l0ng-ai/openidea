@@ -145,7 +145,9 @@ fn is_metadata(dirs: &BTreeMap<PathBuf, Scope>, path: &Path) -> bool {
         return false;
     }
     dirs.iter().any(|(dir, scope)| match (path.strip_prefix(dir), scope) {
-        (Ok(rest), Scope::Metadata) => rest.to_str().is_some_and(|r| matches!(r, "HEAD" | "index" | "packed-refs")),
+        (Ok(rest), Scope::Metadata) => {
+            rest.to_str().is_some_and(|r| matches!(r, "HEAD" | "index" | "packed-refs" | "config" | "config.worktree"))
+        }
         (Ok(rest), Scope::Refs) => !rest.as_os_str().is_empty(),
         (Ok(rest), Scope::Files(names)) => names.contains(rest.as_os_str()),
         (Ok(rest), Scope::File) => rest.as_os_str().is_empty(),

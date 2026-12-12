@@ -1469,10 +1469,11 @@ impl Repo {
     /// show other authors, and the User filter matches other commits. A changed config file
     /// makes the next call read `mailmap.file` again.
     pub fn mailmap_changed(&self, changed: &[PathBuf]) -> bool {
-        if changed.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree")) {
-            *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        }
-        !changed.is_empty() && self.mailmap_files().iter().any(|file| changed.contains(file))
+        // A config that names another `mailmap.file` changes the authors as an edit would.
+        let config = changed.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree"));
+        let before = if config { self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()).take() } else { None };
+        let renamed = before.is_some_and(|before| before != self.mailmap_files());
+        renamed || (!changed.is_empty() && self.mailmap_files().iter().any(|file| changed.contains(file)))
     }
     /// Adds `commit` to the list `blame.ignoreRevsFile` names, so annotate skips it; with none
     /// configured, to `.git-blame-ignore-revs` at the worktree root, which the local config then names.
