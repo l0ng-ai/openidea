@@ -132,9 +132,11 @@ function consoleStartSchema(arg: unknown, id: string): string | undefined {
 function useDatabaseHeaderMenu(): MenuItem[] {
   const separate = useDatabase((s) => s.separateProceduresAndFunctions);
   const comments = useDatabase((s) => s.showTableComments);
+  const sizes = useDatabase((s) => s.showTableSizes);
   return [
     { kind: "action", action: "db.separateProceduresAndFunctions", checked: separate },
     { kind: "action", action: "db.showTableComments", checked: comments },
+    { kind: "action", action: "db.showTableSizes", checked: sizes },
   ];
 }
 
@@ -315,6 +317,7 @@ export function activate(): () => void {
         catalogs: {},
         schemas: {},
         tables: {},
+        tableSizes: {},
         details: {},
         objects: {},
         completion: {},

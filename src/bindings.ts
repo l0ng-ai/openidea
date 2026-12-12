@@ -631,6 +631,7 @@ export const commands = {
 	dbTableDetails: (id: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_table_details", { id, schema, table })),
 	dbTableGrants: (id: string, schema: string, table: string) => typedError<DbTableGrant[], IdeError>(__TAURI_INVOKE("db_table_grants", { id, schema, table })),
 	dbTablePage: (request: RequestId, id: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_table_page", { request, id, schema, table, filter, sort, offset, limit })),
+	dbTableSizes: (id: string, schema: string) => typedError<DbTableSize[], IdeError>(__TAURI_INVOKE("db_table_sizes", { id, schema })),
 	dbTables: (id: string, schema: string) => typedError<DbTableInfo[], IdeError>(__TAURI_INVOKE("db_tables", { id, schema })),
 	dbTest: (source: DataSource_Deserialize, password: string | null, sshSecret: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("db_test", { source, password, sshSecret })),
 	/**  Tests the reviewed helper once, without persisting approval for subsequent connections. */
@@ -8788,6 +8789,13 @@ export type DbTablePage = {
 	result: DbQueryResult,
 	details: DbTableDetails,
 	offset: number | null,
+};
+
+export type DbTableSize = {
+	name: string,
+	dataBytes: number,
+	indexBytes: number,
+	totalBytes: number,
 };
 
 export type DbTool = "pgDump" | "pgRestore" | "psql" | "mysqldump" | "mysql";

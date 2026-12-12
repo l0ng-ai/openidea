@@ -30,6 +30,7 @@ import {
   type DbTableDetails,
   type DbTableInfo,
   type DbTableKind,
+  type DbTableSize,
   type DbVisibilityChange,
   type DbTableGrant,
   type RequestId,
@@ -232,6 +233,7 @@ interface DatabaseState {
   schemas: Record<string, Loaded<string[]>>;
   /** `${id}\u0000${schema}` → tables. */
   tables: Record<string, Loaded<DbTableInfo[]>>;
+  tableSizes: Record<string, Loaded<ReadonlyMap<string, DbTableSize>>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
   details: Record<string, Loaded<DbTableDetails>>;
   /** `${id}\u0000${schema}\u0000${table}` (+catalog) → DDL text, prefetched so Go to DDL opens at once. */
@@ -250,6 +252,7 @@ interface DatabaseState {
   consoleSchemas: Record<string, string>;
   separateProceduresAndFunctions: boolean;
   showTableComments: boolean;
+  showTableSizes: boolean;
   completion: Record<string, DbCompletion>;
   results: ResultTab[];
   /** Results shown in the editor under their statements (In-Editor Results), oldest first. */
@@ -317,16 +320,20 @@ function consoleTargetFromPath(path: string, sources: readonly DataSource[]): st
   return database ? `${source.id}:${database}` : source.id;
 }
 
-function readViewOptions(): Pick<DatabaseState, "separateProceduresAndFunctions" | "showTableComments"> {
+function readViewOptions(): Pick<
+  DatabaseState,
+  "separateProceduresAndFunctions" | "showTableComments" | "showTableSizes"
+> {
   try {
     const raw = localStorage.getItem(VIEW_OPTIONS_KEY);
     const value = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     return {
       separateProceduresAndFunctions: value.separateProceduresAndFunctions === true,
       showTableComments: value.showTableComments !== false,
+      showTableSizes: value.showTableSizes === true,
     };
   } catch {
-    return { separateProceduresAndFunctions: false, showTableComments: true };
+    return { separateProceduresAndFunctions: false, showTableComments: true, showTableSizes: false };
   }
 }
 
@@ -343,6 +350,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   catalogs: {},
   schemas: {},
   tables: {},
+  tableSizes: {},
   details: {},
   ddl: {},
   objects: {},
@@ -411,10 +419,18 @@ export function toggleShowTableComments() {
   saveViewOptions();
 }
 
+export function toggleShowTableSizes() {
+  useDatabase.setState((state) => ({ showTableSizes: !state.showTableSizes }));
+  saveViewOptions();
+}
+
 function saveViewOptions() {
-  const { separateProceduresAndFunctions, showTableComments } = useDatabase.getState();
+  const { separateProceduresAndFunctions, showTableComments, showTableSizes } = useDatabase.getState();
   try {
-    localStorage.setItem(VIEW_OPTIONS_KEY, JSON.stringify({ separateProceduresAndFunctions, showTableComments }));
+    localStorage.setItem(
+      VIEW_OPTIONS_KEY,
+      JSON.stringify({ separateProceduresAndFunctions, showTableComments, showTableSizes }),
+    );
   } catch {
     // Per-viewer convenience only.
   }
@@ -696,6 +712,7 @@ function forget(id: string) {
       schemas: dropKeys(s.schemas),
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
+      tableSizes: dropKeys(s.tableSizes),
       details: dropKeys(s.details),
       ddl: dropKeys(s.ddl),
       objects: dropKeys(s.objects),
@@ -1157,7 +1174,7 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   await Promise.all(details.filter((d) => valid(d[0]) && exists(...d)).map((d) => loadDetails(...d)));
 }
 
-function metadataRequest(id: string, cache: "databases" | "schemas" | "tables" | "details", key = id) {
+function metadataRequest(id: string, cache: "databases" | "schemas" | "tables" | "details" | "tableSizes", key = id) {
   const current = databaseRequest(id);
   const loading = { status: "loading" as const };
   useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loading } }));
@@ -1220,6 +1237,25 @@ export async function loadTables(id: string, schema: string, catalog?: string): 
   } catch (e) {
     if (!current()) return;
     useDatabase.setState((s) => ({ tables: { ...s.tables, [key]: { status: "error", message: message(e) } } }));
+  }
+}
+
+export async function loadTableSizes(id: string, schema: string): Promise<void> {
+  const state = useDatabase.getState();
+  const key = tablesKey(id, schema);
+  const driver = sourceById(id)?.driver;
+  if (state.tableSizes[key] || !state.connected.has(id) || (driver !== "postgres" && driver !== "mysql")) return;
+  const current = metadataRequest(id, "tableSizes", key);
+  try {
+    const sizes = await call(commands.dbTableSizes(id, schema));
+    if (!current()) return;
+    const value = new Map(sizes.map((size) => [size.name, size]));
+    useDatabase.setState((s) => ({ tableSizes: { ...s.tableSizes, [key]: { status: "ok", value } } }));
+  } catch (error) {
+    if (!current()) return;
+    useDatabase.setState((s) => ({
+      tableSizes: { ...s.tableSizes, [key]: { status: "error", message: message(error) } },
+    }));
   }
 }
 

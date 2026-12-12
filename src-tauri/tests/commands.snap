@@ -233,6 +233,7 @@ db_statements                                trusted            project_host bin
 db_table_details                             trusted            project_host bindings async
 db_table_grants                              trusted            project_host bindings async
 db_table_page                                trusted            project_host bindings async
+db_table_sizes                               trusted            project_host bindings async
 db_tables                                    trusted            project_host bindings async
 db_test                                      trusted            project_host bindings async
 db_test_external_tunnel                      trusted            desktop      bindings async
