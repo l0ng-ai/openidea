@@ -672,6 +672,17 @@ pub(crate) fn run_bounded_env(
     let out = run_capture(root, args, None, cancel, max, Credentials::Interactive, env)?;
     if out.code == Some(0) { Ok(out) } else { Err(failure(args, &out.stderr, &out.stdout, out.code)) }
 }
+
+pub(crate) fn run_bounded_with_input(
+    root: &Path,
+    args: &[&str],
+    input: &[u8],
+    max: usize,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> IdeResult<Output> {
+    run_capture(root, args, Some(input), &CancellationToken::new(), max, Credentials::Saved, env)
+}
+
 /// Quiet transport that may still obtain credentials from the IDE's saved store.
 pub(crate) fn run_with_saved_credentials(root: &Path, args: &[&str], cancel: &CancellationToken) -> IdeResult<Output> {
     let out = run_with_saved_credentials_raw(root, args, cancel)?;
