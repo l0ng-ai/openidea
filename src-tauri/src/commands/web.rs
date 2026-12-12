@@ -73,8 +73,10 @@ pub async fn web_server_start(app: AppHandle, state: State<'_, AppState>) -> Ide
     // come from the same layout as the desktop app, so two builds with different
     // identifiers never share one server profile.
     let (config_root, data_root) = (config_dir.parent(), data_dir.parent());
-    if config_root.is_some() && config_root == data_root {
-        let base = config_root.unwrap().to_owned();
+    if let (Some(config_root), Some(data_root)) = (config_root, data_root)
+        && config_root == data_root
+    {
+        let base = config_root.to_owned();
         let resources = app.path().resource_dir().ok();
         let status =
             state.web_server.start_with_dirs(&settings, &base, &config_dir, &data_dir, resources.as_deref()).await?;
