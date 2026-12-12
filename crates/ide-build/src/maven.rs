@@ -364,13 +364,14 @@ struct RawPom {
 
 impl RawPom {
     /// Whether this POM is the `<parent>` that `parent` declares; `version` also compares the
-    /// version.
+    /// version. A range may select this local parent, so conservatively fingerprint it
+    /// without reimplementing Maven's version ordering.
     fn is(&self, parent: &ParentRef, version: bool) -> bool {
         let group = self.group_id.as_ref().or(self.parent.as_ref().map(|p| &p.group_id));
         let own = self.version.as_ref().or(self.parent.as_ref().map(|p| &p.version));
         self.artifact_id == parent.artifact_id
             && group == Some(&parent.group_id)
-            && (!version || own == Some(&parent.version))
+            && (!version || own == Some(&parent.version) || parent.version.starts_with(['[', '(']))
     }
 }
 
@@ -3799,22 +3800,22 @@ mod tests {
     }
 
     #[test]
-    fn cache_inputs_skip_a_relative_parent_declared_with_a_version_range() {
+    fn cache_inputs_include_a_relative_parent_declared_with_a_version_range() {
         let tmp = tempfile::tempdir().unwrap();
         write(
             tmp.path(),
             "shared/pom.xml",
-            "<project><groupId>g</groupId><artifactId>parent</artifactId><version>1.5</version></project>",
+            "<project><groupId>g</groupId><artifactId>parent</artifactId><version>1.5</version><packaging>pom</packaging></project>",
         );
         let root = tmp.path().join("app");
         write(
             &root,
             "pom.xml",
             "<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>[1,2)</version>\
-            <relativePath>../shared</relativePath></parent><artifactId>app</artifactId></project>",
+            <relativePath>../shared</relativePath></parent><artifactId>app</artifactId><version>1</version></project>",
         );
         let files = build_files(&root, &load_with_repo(&root, None));
-        assert!(!files.contains(&tmp.path().join("shared/pom.xml")), "{files:?}");
+        assert!(files.contains(&tmp.path().join("shared/pom.xml")), "{files:?}");
     }
 
     #[cfg(unix)]
