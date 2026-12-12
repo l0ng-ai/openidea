@@ -119,8 +119,13 @@ async fn a_mailmap_file_named_after_opening_reaches_the_log() {
     let mailmap = base.join("authors.map");
     std::fs::write(&mailmap, "# none yet\n").unwrap();
     let (host, root, seen) = project(&base, |_| {}).await;
-    git(&root, &["config", "mailmap.file", mailmap.to_str().unwrap()]);
-    assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
+    let repo = root.clone();
+    // Named again with each try: the project watcher may not be up for the first one.
+    assert_follows_the_edit(&host, &root, &seen, || {
+        git(&repo, &["config", "mailmap.file", mailmap.to_str().unwrap()]);
+        std::fs::write(&mailmap, MAPPING).unwrap();
+    })
+    .await;
 }
 
 /// `mailmap.file` outside the project: no project watcher sees it.
