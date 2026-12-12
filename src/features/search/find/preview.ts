@@ -25,10 +25,12 @@ export function releasePreview(attachment: DocumentAttachment) {
 
 onEditorEvent((event) => {
   if (event.type !== "docSaved" && event.type !== "docClosed") return;
-  const held = heldPreviews.get(event.path);
-  if (!held) return;
-  heldPreviews.delete(event.path);
-  held.release();
+  // By document: the preview may be open under another spelling of the path (a symlink).
+  for (const [path, held] of heldPreviews) {
+    if (held.doc !== event.doc) continue;
+    heldPreviews.delete(path);
+    held.release();
+  }
 });
 
 useProject.subscribe((state, previous) => {

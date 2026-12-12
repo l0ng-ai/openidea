@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
-import { history, undo } from "@codemirror/commands";
+import { history, undo, undoDepth } from "@codemirror/commands";
 import { editorsFor } from "@/editor/api";
 import type { Settings } from "@/bindings";
 import { createMemoryBackend } from "../backend";
 import { _resetLanguages } from "../cm/languages";
 import { attachDocument } from "./attachment";
-import { DocumentManager, useDocMeta } from "./document";
+import { DocumentManager, useDocMeta, useOutline } from "./document";
 import { EditorSlot, type SlotHost } from "./slot";
 
 const host: SlotHost = {
@@ -324,5 +324,219 @@ describe("attached document views (editable diff side)", () => {
     view.destroy();
     att.release();
     tab.dispose();
+  });
+});
+
+describe("Save As of an untitled buffer", () => {
+  it("moves the buffer's path state to the file it was saved as", async () => {
+    const { backend, manager } = setup({});
+    const model = manager.adopt(await backend.openUntitled(null));
+    const untitled = model.path;
+    useOutline.setState({ [untitled]: [] });
+    manager.retarget(model, await backend.saveAs(model.doc, "/p/new.ts"));
+    expect(manager.get(untitled)).toBeUndefined();
+    expect(manager.get("/p/new.ts")).toBe(model);
+    expect(useDocMeta.getState()[untitled]).toBeUndefined();
+    expect(useDocMeta.getState()["/p/new.ts"]?.path).toBe("/p/new.ts");
+    expect(useOutline.getState()[untitled]).toBeUndefined();
+    expect(useOutline.getState()["/p/new.ts"]).toEqual([]);
+    manager.stop();
+  });
+});
+
+describe("a file open under two path spellings (a symlink)", () => {
+  const alias = "/tmp/project/a.txt";
+  const canonical = "/private/tmp/project/a.txt";
+  /** The host resolves both spellings to one document and returns its first-opened path. */
+  function linked(files: Record<string, string>, settings?: Settings) {
+    const env = setup(files, settings);
+    const open = env.backend.open.bind(env.backend);
+    vi.spyOn(env.backend, "open").mockImplementation((path) => open(path === canonical ? alias : path));
+    return env;
+  }
+
+  it("keeps a file tab in sync when the same file is attached under another path spelling", async () => {
+    const { backend, manager } = linked({ [alias]: "external update" });
+    const tab = new EditorSlot(await manager.acquire(alias), "file", host);
+    const diff = await attachDocument(manager, canonical);
+    try {
+      diff.edit({ from: 0, to: diff.text().length, insert: "original\n" }, "revert");
+      await diff.save({ exact: true });
+      expect(backend.files.get(alias)).toBe("original\n");
+      expect(tab.state.doc.toString()).toBe("original\n");
+    } finally {
+      diff.release();
+      tab.dispose();
+      manager.stop();
+    }
+  });
+
+  it("shares one model between concurrent first opens and forgets both spellings after the last view closes", async () => {
+    const { backend, manager } = linked({ [alias]: "old" });
+    const [file, other] = await Promise.all([attachDocument(manager, alias), attachDocument(manager, canonical)]);
+    expect(manager.get(alias)).toBe(manager.get(canonical));
+    expect(backend.docs.get(file.doc)?.refs).toBe(1);
+    other.edit({ from: 0, to: 3, insert: "new" }, "revert");
+    expect(file.text()).toBe("new");
+    expect(useDocMeta.getState()[alias]?.dirty).toBe(true);
+    expect(useDocMeta.getState()[canonical]?.dirty).toBe(true);
+    await other.save({ exact: true });
+    other.release();
+    await settle();
+    expect(backend.docs.get(file.doc)?.refs).toBe(1);
+    file.release();
+    await settle();
+    expect(backend.docs.has(file.doc)).toBe(false);
+    expect(manager.get(alias)).toBeUndefined();
+    expect(manager.get(canonical)).toBeUndefined();
+    expect(useDocMeta.getState()[alias]).toBeUndefined();
+    expect(useDocMeta.getState()[canonical]).toBeUndefined();
+    manager.stop();
+  });
+
+  it("reopens under the other spelling after the last view closes: the kept unsaved model, or a new one", async () => {
+    const { backend, manager } = linked({ [alias]: "old" }, { files: { autoSave: false } });
+    const first = new EditorSlot(await manager.acquire(alias), "first", host);
+    const second = new EditorSlot(await manager.acquire(canonical), "second", host);
+    expect(second.model).toBe(first.model);
+    second.dispatchLocal({ changes: { from: 0, to: 3, insert: "new" }, userEvent: "input.type" });
+    first.dispose();
+    second.dispose();
+    await settle();
+    // Unsaved, it stays open without a tab, under both spellings.
+    const kept = await manager.acquire(canonical);
+    expect(kept).toBe(first.model);
+    expect(kept.sync.localText.toString()).toBe("new");
+    expect(manager.get(alias)).toBe(kept);
+    const reopened = new EditorSlot(kept, "reopened", host);
+    await kept.save("explicit");
+    reopened.dispose();
+    await settle();
+    expect(backend.docs.size).toBe(0);
+    expect(manager.byPath.size).toBe(0);
+    expect(useDocMeta.getState()).toEqual({});
+    // Saved and released: the other spelling opens a new model holding one reference.
+    const fresh = new EditorSlot(await manager.acquire(canonical), "fresh", host);
+    expect(fresh.model).not.toBe(kept);
+    expect(fresh.state.doc.toString()).toBe("new\n");
+    expect(backend.docs.get(fresh.model.doc)?.refs).toBe(1);
+    fresh.dispose();
+    manager.stop();
+  });
+
+  it.each([alias, canonical].flatMap((path) => Array.from({ length: 13 }, (_, ticks) => [path, ticks] as const)))(
+    "opens %s while the last view of the document closes %i steps into the open",
+    async (path, ticks) => {
+      const { backend, manager } = linked({ [alias]: "old" });
+      const first = new EditorSlot(await manager.acquire(alias), "first", host);
+      const pending = attachDocument(manager, path);
+      // oxlint-disable-next-line no-await-in-loop -- lets the open run that many steps before the view closes
+      for (let i = 0; i < ticks; i++) await Promise.resolve();
+      first.dispose();
+      const second = await pending;
+      try {
+        await settle();
+        expect(manager.get(path)?.closed).toBe(false);
+        expect(manager.get(path)).toBe(manager.get(alias));
+        expect(backend.docs.get(second.doc)?.refs).toBe(1);
+        second.edit({ from: 0, to: 3, insert: "new" }, "revert");
+        await second.save({ exact: true });
+        expect(backend.files.get(alias)).toBe("new");
+      } finally {
+        second.release();
+        manager.stop();
+      }
+    },
+  );
+
+  it("closes the document when an open under the other spelling is never shown", async () => {
+    const { backend, manager } = linked({ [alias]: "old" });
+    const first = new EditorSlot(await manager.acquire(alias), "first", host);
+    const model = await manager.acquire(canonical);
+    first.dispose();
+    await settle();
+    expect(model.closed).toBe(true);
+    expect(manager.get(canonical)).toBeUndefined();
+    expect(backend.docs.get(model.doc)).toBeUndefined();
+    manager.stop();
+  });
+
+  it("keeps protecting unsaved changes in the tab left after the other spelling's tab moved to another window", async () => {
+    const { manager } = linked({ [alias]: "old" }, { files: { autoSave: false } });
+    const moved = new EditorSlot(await manager.acquire(alias), "moved", host);
+    const left = new EditorSlot(await manager.acquire(canonical), "left", host);
+    moved.model.handoffRelease = true;
+    moved.dispose();
+    await settle();
+    left.dispatchLocal({ changes: { from: 0, to: 3, insert: "new" }, userEvent: "input.type" });
+    left.dispose();
+    await settle();
+    // Kept open without a tab for its unsaved changes, as any closed tab's.
+    expect(left.model.closed).toBe(false);
+    expect(manager.get(canonical)?.getMeta().dirty).toBe(true);
+    manager.stop();
+  });
+
+  it.each([canonical, alias])("keeps an undo history per tab, as two tabs of one path do (%s)", async (path) => {
+    const { manager } = linked({ [alias]: "old" });
+    const first = new EditorSlot(await manager.acquire(alias), "first", host);
+    const second = new EditorSlot(await manager.acquire(path), "second", host);
+    expect(second.model).toBe(first.model);
+    const view = first.mount(document.createElement("div"));
+    view.dispatch({ changes: { from: 0, insert: "new " }, userEvent: "input.type" });
+    expect(second.currentState().doc.toString()).toBe("new old");
+    expect(undoDepth(second.currentState())).toBe(0);
+    expect(undo(view)).toBe(true);
+    expect(second.currentState().doc.toString()).toBe("old");
+    view.dispatch({ changes: { from: 0, insert: "new " }, userEvent: "input.type" });
+    first.dispose();
+    // The closed tab's edits are not undoable in the tab left, as for a second tab of the same path.
+    expect(undoDepth(second.currentState())).toBe(0);
+    expect(second.currentState().doc.toString()).toBe("new old");
+    second.dispose();
+    manager.stop();
+  });
+
+  it("registers no spelling another document's model holds (an open answered after the project changed)", async () => {
+    const { backend, manager } = setup({ "/shared/a.ts": "new project" });
+    const current = await manager.acquire("/shared/a.ts");
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (path) => {
+      if (path !== "/link/a.ts") return open(path);
+      await answered;
+      // The old project's document of the same file.
+      return { ...(await open("/old/a.ts")), path: "/shared/a.ts" };
+    });
+    const stale = manager.acquire("/link/a.ts");
+    answer();
+    const model = await stale;
+    expect(model).not.toBe(current);
+    expect(manager.get("/shared/a.ts")).toBe(current);
+    expect(useDocMeta.getState()["/shared/a.ts"]?.doc).toBe(current.doc);
+    expect([...model.paths]).toEqual(["/link/a.ts"]);
+    manager.stop();
+  });
+
+  it("drops every spelling when a tab hands the document over to another window", async () => {
+    const { backend, manager } = linked({ [alias]: "old" }, { files: { autoSave: false } });
+    const first = new EditorSlot(await manager.acquire(alias), "first", host);
+    const second = new EditorSlot(await manager.acquire(canonical), "second", host);
+    const model = first.model;
+    second.dispatchLocal({ changes: { from: 0, to: 3, insert: "new" }, userEvent: "input.type" });
+    await settle();
+    // The other window took its own reference; this one lets go of its, unsaved changes included.
+    const other = await backend.open(alias);
+    first.dispose();
+    model.handoffRelease = true;
+    second.dispose();
+    await settle();
+    expect(model.closed).toBe(true);
+    expect(backend.docs.get(other.id)?.refs).toBe(1);
+    expect(manager.byPath.size).toBe(0);
+    expect(manager.byId.size).toBe(0);
+    expect(useDocMeta.getState()).toEqual({});
+    manager.stop();
   });
 });
