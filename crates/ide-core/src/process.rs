@@ -138,7 +138,15 @@ pub fn prepare_windows_path(cmd: &mut Command, inherit_path: bool) {
 /// Normalizes the effective PATH before spawning a Windows child, including PTY children.
 #[cfg(windows)]
 pub fn windows_child_path(program: &OsStr, path: &OsStr) -> Option<OsString> {
-    let program = Path::new(program);
+    windows_child_path_with(Path::new(program), path, short_path)
+}
+
+#[cfg(any(windows, test))]
+fn windows_child_path_with(
+    program: &Path,
+    path: &OsStr,
+    shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
+) -> Option<OsString> {
     let is_cmd = program
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd"));
@@ -146,7 +154,7 @@ pub fn windows_child_path(program: &OsStr, path: &OsStr) -> Option<OsString> {
         program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
     let deduped = deduplicate_path(path);
     let compact = if is_cmd || is_batch {
-        let compact = compact_path_list(&deduped, CMD_ENV_LIMIT, short_path).unwrap_or(deduped);
+        let compact = compact_path_list(&deduped, CMD_ENV_LIMIT, shorten).unwrap_or(deduped);
         if exceeds_windows_cmd_limit(&compact) {
             tracing::warn!(
                 executable = %program.display(),
@@ -1696,28 +1704,48 @@ mod tests {
         assert!(!process_alive(pid));
     }
 
+    fn oversized_runtime_paths(root: &Path) -> (OsString, OsString) {
+        let selected = root.join("Selected Runtime");
+        let fallback = root.join("Fallback Runtime");
+        std::fs::create_dir(&selected).unwrap();
+        std::fs::create_dir(&fallback).unwrap();
+        let relative = Path::new("relative");
+        let unc = Path::new(r"\\openidea-test\share\bin");
+        let missing = root.join("uninstalled-".repeat(12));
+        assert!(!missing.exists());
+        let tail = [unc, relative, fallback.as_path()];
+        let path = std::env::join_paths(
+            std::iter::once(selected.as_path()).chain(std::iter::repeat_n(missing.as_path(), 60)).chain(tail),
+        )
+        .unwrap();
+        let deduplicated =
+            std::env::join_paths([selected.as_path(), missing.as_path()].into_iter().chain(tail)).unwrap();
+        assert!(exceeds_windows_cmd_limit(&path));
+        assert!(!exceeds_windows_cmd_limit(&deduplicated));
+        (path, deduplicated)
+    }
+
+    #[test]
+    fn windows_child_policy_deduplicates_an_oversized_path_without_dropping_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let (path, deduplicated) = oversized_runtime_paths(root.path());
+        let shorten = |_: &Path| panic!("deduplication alone fits the cmd.exe limit");
+        for program in ["server.CMD", "cmd.exe", "server.exe"] {
+            assert_eq!(
+                windows_child_path_with(Path::new(program), &path, shorten).as_ref(),
+                Some(&deduplicated),
+                "{program}"
+            );
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn batch_launch_keeps_runtime_paths_when_cmd_would_drop_path() {
         let root = tempfile::tempdir().unwrap();
         let script = root.path().join("server.CMD");
         std::fs::write(&script, "@echo off\r\nif not defined PATH exit /b 42\r\n").unwrap();
-        let selected = root.path().join("Selected Runtime");
-        let fallback = root.path().join("Fallback Runtime");
-        std::fs::create_dir(&selected).unwrap();
-        std::fs::create_dir(&fallback).unwrap();
-        let relative = Path::new("relative");
-        let unc = Path::new(r"\\openidea-test\share\bin");
-        let missing = root.path().join("uninstalled-".repeat(12));
-        let path = std::env::join_paths(
-            std::iter::once(selected.as_path()).chain(std::iter::repeat_n(missing.as_path(), 60)).chain([
-                unc,
-                relative,
-                fallback.as_path(),
-            ]),
-        )
-        .unwrap();
-        let compact = std::env::join_paths([selected.as_path(), unc, relative, fallback.as_path()]).unwrap();
+        let (path, deduplicated) = oversized_runtime_paths(root.path());
 
         let path_in = |cmd: &Command| {
             cmd.get_envs()
@@ -1727,11 +1755,11 @@ mod tests {
         let mut cmd = Command::new(&script);
         cmd.current_dir(root.path()).env("PATH", &path);
         prepare(&mut cmd);
-        assert_eq!(path_in(&cmd), Some(compact));
+        assert_eq!(path_in(&cmd), Some(deduplicated.clone()));
         assert!(cmd.status().unwrap().success());
 
         let mut native = Command::new(root.path().join("server.exe"));
-        assert_eq!(path_in(prepare(native.env("PATH", &path))), Some(path));
+        assert_eq!(path_in(prepare(native.env("PATH", &path))), Some(deduplicated));
     }
 
     #[cfg(unix)]
