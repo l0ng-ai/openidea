@@ -232,7 +232,8 @@ const ANDROID_VARS: [&str; 2] = ["ANDROID_HOME", "ANDROID_SDK_ROOT"];
 /// `ANDROID_HOME` and `ANDROID_SDK_ROOT` set to the SDK, its `platform-tools` first on `PATH`
 /// (the `.envrc` one, else the IDE's).
 fn add_android_sdk(env: &mut Vec<(OsString, Option<OsString>)>, sdk: &AndroidSdk) {
-    let is_path = |k: &OsString| k.to_string_lossy().eq_ignore_ascii_case("PATH");
+    // Unix tells `path` from `PATH`.
+    let is_path = |k: &OsString| crate::process::same_key(k, "PATH".as_ref());
     // An empty value (`export ANDROID_HOME=`) names no SDK: the detected one applies.
     let from_envrc =
         env.iter().any(|(k, v)| v.as_ref().is_some_and(|v| !v.is_empty()) && ANDROID_VARS.iter().any(|a| k == a));
@@ -392,6 +393,12 @@ mod tests {
         assert!(set_android_sdk(root, sdk("/sdk", false)));
         assert_eq!(get("ANDROID_HOME"), Some("/sdk".into()));
         assert_eq!(first_path(), Some(Path::new("/sdk").join("platform-tools")));
+        #[cfg(unix)]
+        {
+            set(root, vec![change("path", Some("/custom"))]);
+            assert_eq!(get("path"), Some("/custom".into()), "another variable than PATH");
+            assert!(!std::env::split_paths(&get("PATH").unwrap()).any(|p| p == Path::new("/custom")));
+        }
         assert!(set_android_sdk(root, None));
         remove(root);
         assert!(for_dir(root).is_empty(), "nothing left: the entry is dropped");

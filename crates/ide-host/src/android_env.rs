@@ -17,12 +17,16 @@ use std::sync::Mutex;
 /// Whether `root` is an Android project: the SDK setting, a `local.properties` (Android Studio
 /// writes one into every project), an Android module in the last Gradle sync, or a root or
 /// module build script naming an Android plugin. The scripts count before any sync: AGP needs
-/// the SDK to configure the build at all.
+/// the SDK to configure the build at all. A project without a Gradle build is none, and no file
+/// is read to tell: every project is checked while it opens.
 fn is_android(root: &Path, cache: &Path, settings: &Settings) -> bool {
-    !settings.languages.android.sdk.trim().is_empty()
-        || std::fs::read_to_string(root.join("local.properties")).is_ok_and(|t| ide_android::sdk_dir(&t).is_some())
-        || !ide_build::android_modules(root, cache, settings).is_empty()
-        || scripts_name_android_plugin(root)
+    if !settings.languages.android.sdk.trim().is_empty() {
+        return true;
+    }
+    ide_build::gradle::has_build(root, &settings.languages.java.gradle)
+        && (std::fs::read_to_string(root.join("local.properties")).is_ok_and(|t| ide_android::sdk_dir(&t).is_some())
+            || !ide_build::android_modules(root, cache, settings).is_empty()
+            || scripts_name_android_plugin(root))
 }
 
 /// The root's build and settings scripts, then the build scripts of its direct subfolders
@@ -157,16 +161,18 @@ fn names_any(script: &str, names: &[String]) -> bool {
     })
 }
 
-/// The SDK children of a trusted Android project get. Only a trusted project's: the setting and
-/// `local.properties` live in the repository, and `platform-tools` goes first on `PATH`.
-fn sdk_for(trusted: bool, root: &Path, cache: &Path, settings: &Settings) -> Option<(PathBuf, SdkSource)> {
-    if !trusted || !is_android(root, cache, settings) {
-        return None;
-    }
+/// `Some` for a trusted Android project, with the SDK its children get when one is found. Only a
+/// trusted project's: the setting and `local.properties` live in the repository, and
+/// `platform-tools` goes first on `PATH`.
+fn detect(trusted: bool, root: &Path, cache: &Path, settings: &Settings) -> Option<Option<(PathBuf, SdkSource)>> {
+    (trusted && is_android(root, cache, settings)).then(|| resolve(root, settings))
+}
+
+fn resolve(root: &Path, settings: &Settings) -> Option<(PathBuf, SdkSource)> {
     ide_android::resolve_sdk(&settings.languages.android.sdk, root, |k| ide_core::process::host_var_os(k))
 }
 
-/// The SDK the project's children actually get: as [`sdk_for`], except that the `.envrc`'s
+/// The SDK the project's children actually get: as [`resolve`], except that the `.envrc`'s
 /// `ANDROID_HOME` / `ANDROID_SDK_ROOT` wins over everything but the setting, as in
 /// [`ide_core::project_env`].
 fn effective_sdk(resolved: Option<(PathBuf, SdkSource)>, root: &Path) -> Option<(PathBuf, SdkSource)> {
@@ -186,11 +192,12 @@ pub fn apply(project: &Project) -> bool {
         dir: dir.into_os_string(),
         explicit: source == SdkSource::Setting,
     };
-    let resolved = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings);
+    let detected = detect(trusted, &project.root, &project.build_cache_dir(), &settings);
+    let android = detected.is_some();
+    let resolved = detected.flatten();
     // The root keeps the detected SDK: its own `.envrc` overrides it live, and once the `.envrc`
     // drops its SDK the detected one applies again. Agent worktrees have no `.envrc` of their own:
     // they follow the root's, kept current through reloads, even when only the `.envrc` names an SDK.
-    let android = trusted && (resolved.is_some() || is_android(&project.root, &project.build_cache_dir(), &settings));
     let worktrees = ide_core::project_env::set_android_sdk_following(
         project.agents.worktrees_dir(),
         resolved.clone().map(to_sdk),
@@ -259,9 +266,7 @@ pub struct AndroidSdkStatus {
 /// The project's SDK whether or not the project is trusted or Android yet (the settings page shows it).
 pub fn status(project: &Project) -> AndroidSdkStatus {
     let settings = project.settings.effective();
-    let resolved =
-        ide_android::resolve_sdk(&settings.languages.android.sdk, &project.root, |k| ide_core::process::host_var_os(k));
-    let Some((sdk, source)) = effective_sdk(resolved, &project.root) else {
+    let Some((sdk, source)) = effective_sdk(resolve(&project.root, &settings), &project.root) else {
         return AndroidSdkStatus {
             path: None,
             source: None,
@@ -327,9 +332,8 @@ pub async fn after_gradle_sync(project: &Project) {
         // `missing_packages` drops repeats.
         let platforms: Vec<String> =
             modules.iter().filter_map(|m| m.compile_sdk.as_deref()).map(ide_build::android::platform_dir).collect();
-        let resolved = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings);
         // The `.envrc` may set an SDK the host resolves none for.
-        let sdk = effective_sdk(resolved, &project.root).map(|(dir, _)| dir);
+        let sdk = effective_sdk(resolve(&project.root, &settings), &project.root).map(|(dir, _)| dir);
         problem(sdk.as_deref(), &platforms)
     };
     let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -355,16 +359,38 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (root, cache, sdk) = (dir.path().join("p"), dir.path().join("cache"), dir.path().join("sdk"));
         std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("settings.gradle"), "").unwrap();
         let mut settings = Settings::default();
-        assert_eq!(sdk_for(true, &root, &cache, &settings), None, "a plain project gets nothing");
+        assert_eq!(detect(true, &root, &cache, &settings).flatten(), None, "a plain project gets nothing");
         // Escaped as Android Studio writes it (`C\:\\Users\\…` on Windows).
         let escaped = sdk.display().to_string().replace('\\', "\\\\").replace(':', "\\:");
         std::fs::write(root.join("local.properties"), format!("sdk.dir={escaped}\n")).unwrap();
-        assert_eq!(sdk_for(true, &root, &cache, &settings), Some((sdk.clone(), SdkSource::LocalProperties)));
-        assert_eq!(sdk_for(false, &root, &cache, &settings), None, "untrusted: its `PATH` must not change");
+        assert_eq!(detect(true, &root, &cache, &settings).flatten(), Some((sdk.clone(), SdkSource::LocalProperties)));
+        assert_eq!(detect(false, &root, &cache, &settings), None, "untrusted: its `PATH` must not change");
         let chosen = dir.path().join("chosen-sdk");
         settings.languages.android.sdk = chosen.to_string_lossy().into_owned();
-        assert_eq!(sdk_for(true, &root, &cache, &settings), Some((chosen, SdkSource::Setting)));
+        assert_eq!(detect(true, &root, &cache, &settings).flatten(), Some((chosen, SdkSource::Setting)));
+    }
+
+    #[test]
+    fn a_project_without_a_gradle_build_is_not_android() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, cache) = (dir.path().join("p"), dir.path().join("cache"));
+        std::fs::create_dir_all(root.join("android")).unwrap();
+        std::fs::write(root.join("local.properties"), "sdk.dir=/opt/android\n").unwrap();
+        let mut settings = Settings::default();
+        assert_eq!(detect(true, &root, &cache, &settings), None, "its files are not even read");
+        // Flutter and React Native keep the Gradle build in a subfolder.
+        std::fs::remove_file(root.join("local.properties")).unwrap();
+        std::fs::write(root.join("android/build.gradle"), "classpath 'com.android.tools.build:gradle:8.13.2'").unwrap();
+        ide_build::gradle::forget_build_dirs(&root);
+        assert!(detect(true, &root, &cache, &settings).is_some());
+        // The setting names an SDK for any project.
+        std::fs::remove_file(root.join("android/build.gradle")).unwrap();
+        ide_build::gradle::forget_build_dirs(&root);
+        assert_eq!(detect(true, &root, &cache, &settings), None);
+        settings.languages.android.sdk = "/opt/android".into();
+        assert!(detect(true, &root, &cache, &settings).is_some());
     }
 
     #[test]
