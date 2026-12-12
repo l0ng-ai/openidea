@@ -524,48 +524,143 @@ fn string_list(v: Option<&toml::Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn cargo_bins(dir: &Path, manifest: &toml::Table) -> Vec<String> {
+fn normalize_cargo_rel(dir: &Path, root: &Path, path: &str) -> String {
+    let clean = path.trim_start_matches("./").replace('\\', "/");
+    if dir == root {
+        clean
+    } else {
+        let prefix = ide_core::ipc_path::to_ipc(&relative(root, dir));
+        format!("{prefix}/{clean}")
+    }
+}
+
+fn cargo_bins(dir: &Path, manifest: &toml::Table) -> Vec<(String, Option<String>)> {
     let package = manifest.get("package").and_then(toml::Value::as_table);
     let pkg_name = package.and_then(|p| p.get("name")).and_then(toml::Value::as_str).unwrap_or_default();
     let autobins = package.and_then(|p| p.get("autobins")).and_then(toml::Value::as_bool).unwrap_or(true);
-    let mut bins = Vec::new();
+    let mut bins: Vec<(String, Option<String>)> = Vec::new();
     let mut explicit_paths = HashSet::new();
     if let Some(list) = manifest.get("bin").and_then(toml::Value::as_array) {
         for bin in list.iter().filter_map(toml::Value::as_table) {
-            if let Some(name) = bin.get("name").and_then(toml::Value::as_str) {
-                bins.push(name.to_owned());
+            let explicit_path =
+                bin.get("path").and_then(toml::Value::as_str).map(|p| p.trim_start_matches("./").replace('\\', "/"));
+            if let Some(ref path) = explicit_path {
+                explicit_paths.insert(path.clone());
             }
-            if let Some(path) = bin.get("path").and_then(toml::Value::as_str) {
-                explicit_paths.insert(path.trim_start_matches("./").replace('\\', "/"));
+            if let Some(name) = bin.get("name").and_then(toml::Value::as_str) {
+                let resolved = explicit_path.or_else(|| {
+                    let flat = format!("src/bin/{name}.rs");
+                    if dir.join(&flat).is_file() {
+                        return Some(flat);
+                    }
+                    let nested = format!("src/bin/{name}/main.rs");
+                    if dir.join(&nested).is_file() {
+                        return Some(nested);
+                    }
+                    if name == pkg_name && dir.join("src/main.rs").is_file() {
+                        return Some("src/main.rs".into());
+                    }
+                    None
+                });
+                bins.push((name.to_owned(), resolved));
             }
         }
     }
     if autobins {
         if dir.join("src/main.rs").is_file() && !explicit_paths.contains("src/main.rs") && !pkg_name.is_empty() {
-            bins.push(pkg_name.to_owned());
+            bins.push((pkg_name.to_owned(), Some("src/main.rs".into())));
         }
         if let Ok(entries) = fs::read_dir(dir.join("src/bin")) {
-            let mut extra: Vec<String> = entries
+            let mut extra: Vec<(String, Option<String>)> = entries
                 .filter_map(Result::ok)
                 .filter_map(|e| {
                     let path = e.path();
                     let name = e.file_name().to_string_lossy().into_owned();
                     if path.is_file() {
-                        name.strip_suffix(".rs").map(str::to_owned)
+                        let rel = format!("src/bin/{name}");
+                        if explicit_paths.contains(&rel) {
+                            return None;
+                        }
+                        name.strip_suffix(".rs").map(|stem| (stem.to_owned(), Some(rel)))
                     } else if path.join("main.rs").is_file() {
-                        Some(name)
+                        let rel = format!("src/bin/{name}/main.rs");
+                        if explicit_paths.contains(&rel) {
+                            return None;
+                        }
+                        Some((name, Some(rel)))
                     } else {
                         None
                     }
                 })
                 .collect();
-            extra.sort();
+            extra.sort_by(|a, b| a.0.cmp(&b.0));
             bins.extend(extra);
         }
     }
     let mut seen = HashSet::new();
-    bins.retain(|b| seen.insert(b.clone()));
+    bins.retain(|(b, _)| seen.insert(b.clone()));
     bins
+}
+
+fn cargo_examples(dir: &Path, manifest: &toml::Table) -> Vec<(String, String)> {
+    let package = manifest.get("package").and_then(toml::Value::as_table);
+    let autoexamples = package.and_then(|p| p.get("autoexamples")).and_then(toml::Value::as_bool).unwrap_or(true);
+    let mut examples: Vec<(String, String)> = Vec::new();
+    let mut explicit_paths = HashSet::new();
+    if let Some(list) = manifest.get("example").and_then(toml::Value::as_array) {
+        for ex in list.iter().filter_map(toml::Value::as_table) {
+            let explicit_path =
+                ex.get("path").and_then(toml::Value::as_str).map(|p| p.trim_start_matches("./").replace('\\', "/"));
+            if let Some(ref path) = explicit_path {
+                explicit_paths.insert(path.clone());
+            }
+            if let Some(name) = ex.get("name").and_then(toml::Value::as_str) {
+                let resolved = explicit_path.or_else(|| {
+                    let flat = format!("examples/{name}.rs");
+                    if dir.join(&flat).is_file() {
+                        return Some(flat);
+                    }
+                    let nested = format!("examples/{name}/main.rs");
+                    if dir.join(&nested).is_file() {
+                        return Some(nested);
+                    }
+                    None
+                });
+                if let Some(rel) = resolved {
+                    examples.push((name.to_owned(), rel));
+                }
+            }
+        }
+    }
+    if autoexamples && let Ok(entries) = fs::read_dir(dir.join("examples")) {
+        let mut extra: Vec<(String, String)> = entries
+            .filter_map(Result::ok)
+            .filter_map(|e| {
+                let path = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if path.is_file() {
+                    let rel = format!("examples/{name}");
+                    if explicit_paths.contains(&rel) {
+                        return None;
+                    }
+                    name.strip_suffix(".rs").map(|stem| (stem.to_owned(), rel))
+                } else if path.join("main.rs").is_file() {
+                    let rel = format!("examples/{name}/main.rs");
+                    if explicit_paths.contains(&rel) {
+                        return None;
+                    }
+                    Some((name, rel))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        extra.sort_by(|a, b| a.0.cmp(&b.0));
+        examples.extend(extra);
+    }
+    let mut seen = HashSet::new();
+    examples.retain(|(name, _)| seen.insert(name.clone()));
+    examples
 }
 
 fn detect_cargo(root: &Path, out: &mut Vec<RunConfig>) {
@@ -592,9 +687,10 @@ fn detect_cargo(root: &Path, out: &mut Vec<RunConfig>) {
     }
 
     let mut used = HashSet::new();
+    let mut all_examples: Vec<serde_json::Value> = Vec::new();
     for (pkg, dir, m) in &packages {
         let bins = cargo_bins(dir, m);
-        for bin in &bins {
+        for (bin, src) in &bins {
             let mut args = vec!["run"];
             if is_workspace {
                 args.extend(["-p", pkg.as_str()]);
@@ -611,7 +707,17 @@ fn detect_cargo(root: &Path, out: &mut Vec<RunConfig>) {
             if dir != root {
                 run.extras.module = Some(ide_core::ipc_path::to_ipc(&relative(root, dir)));
             }
+            if let Some(src) = src {
+                run.extras.params.insert("cargoSource".into(), normalize_cargo_rel(dir, root, src));
+            }
             out.push(run);
+        }
+        for (example, src) in cargo_examples(dir, m) {
+            all_examples.push(serde_json::json!({
+                "name": example,
+                "path": normalize_cargo_rel(dir, root, &src),
+                "package": is_workspace.then_some(pkg.as_str()),
+            }));
         }
     }
     if packages.is_empty() && !is_workspace {
@@ -636,7 +742,13 @@ fn detect_cargo(root: &Path, out: &mut Vec<RunConfig>) {
     let test_args: Vec<&str> = ["test"].iter().chain(ws_flag).copied().collect();
     let build_args: Vec<&str> = ["build"].iter().chain(ws_flag).copied().collect();
     out.push(config("cargo:test", "cargo test", "cargo", "cargo", &test_args).test().debug("codelldb"));
-    out.push(config("cargo:build", "cargo build", "cargo", "cargo", &build_args));
+    let mut build = config("cargo:build", "cargo build", "cargo", "cargo", &build_args);
+    if !all_examples.is_empty()
+        && let Ok(encoded) = serde_json::to_string(&all_examples)
+    {
+        build.extras.params.insert("cargoExamples".into(), encoded);
+    }
+    out.push(build);
 }
 
 // ---------------------------------------------------------------- gradle / maven
@@ -1986,5 +2098,50 @@ mod tests {
             ids,
             ["swiftpm:run:tool:Packages/Tool", "xcode:run:App.xcodeproj:App", "xcode:test:App.xcodeproj:App"]
         );
+    }
+
+    #[test]
+    fn cargo_detects_nested_bins_and_explicit_examples_with_source_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(
+            "Cargo.toml",
+            r#"[package]
+name = "demo"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "custom_bin"
+path = "src/bin/nested/custom.rs"
+
+[[example]]
+name = "bb"
+path = "examples/aa/bb.rs"
+"#,
+        );
+        write("src/main.rs", "fn main() {}\n");
+        write("src/bin/tool/main.rs", "fn main() {}\n");
+        write("src/bin/nested/custom.rs", "fn main() {}\n");
+        write("examples/aa/main.rs", "fn main() {}\n");
+        write("examples/aa/bb.rs", "fn main() {}\n");
+
+        let configs = detect(root);
+        let run_tool = configs.iter().find(|c| c.id == "cargo:run:tool").expect("nested src/bin/tool/main.rs");
+        assert_eq!(run_tool.extras.params.get("cargoSource").map(String::as_str), Some("src/bin/tool/main.rs"));
+
+        let run_custom = configs.iter().find(|c| c.id == "cargo:run:custom_bin").expect("explicit [[bin]]");
+        assert_eq!(run_custom.extras.params.get("cargoSource").map(String::as_str), Some("src/bin/nested/custom.rs"));
+
+        let build = configs.iter().find(|c| c.id == "cargo:build").expect("cargo:build");
+        let examples: Vec<serde_json::Value> =
+            serde_json::from_str(build.extras.params.get("cargoExamples").expect("cargoExamples param")).unwrap();
+        assert!(examples.iter().any(|e| e["name"] == "aa" && e["path"] == "examples/aa/main.rs"));
+        assert!(examples.iter().any(|e| e["name"] == "bb" && e["path"] == "examples/aa/bb.rs"));
     }
 }

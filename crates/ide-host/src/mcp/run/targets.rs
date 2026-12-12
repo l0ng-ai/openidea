@@ -71,7 +71,7 @@ re!(RUST_TEST_ATTR, r"^#\[(?:[\w:]+::)?test\b|^#\[(?:tokio|async_std|actix_rt|rs
 re!(RUST_CFG_TEST, r"^#\[cfg\(test\)\]");
 re!(RUST_FN, r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)");
 re!(RUST_MOD, r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{");
-re!(RUST_MAIN_FILE, r"(?:^|/)(?:src/main|src/bin/[^/]+|examples/[^/]+)\.rs$");
+re!(RUST_MAIN_FILE, r"(?:^|/)(?:src/main|src/bin/[^/]+(?:/main)?|examples/[^/]+(?:/main)?)\.rs$");
 
 fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
     let mut out: Vec<Target> = Vec::new();
@@ -682,10 +682,14 @@ fn test_config_for(root: &Path, rel: &str, configs: &[RunConfig]) -> Option<RunC
 
 fn main_config_for(root: &Path, rel: &str, configs: &[RunConfig]) -> Option<RunConfig> {
     if rel.ends_with(".rs") {
-        static BIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"src/bin/([^/]+)\.rs$").expect("valid regex"));
-        let bin = BIN.captures(rel).map(|m| m[1].to_owned());
         let runs: Vec<&RunConfig> =
             configs.iter().filter(|c| c.kind == "cargo" && c.id.starts_with("cargo:run")).collect();
+        if let Some(exact) = runs.iter().find(|c| c.extras.params.get("cargoSource").is_some_and(|p| p == rel)) {
+            return Some((*exact).clone());
+        }
+        static BIN: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"src/bin/([^/]+)(?:/main)?\.rs$").expect("valid regex"));
+        let bin = BIN.captures(rel).map(|m| m[1].to_owned());
         let by_bin =
             bin.and_then(|b| runs.iter().find(|c| c.id == format!("cargo:run:{b}") || c.args.contains(&b)).copied());
         return by_bin.or_else(|| closest(root, &runs, rel)).or(runs.first().copied()).cloned();
@@ -742,7 +746,7 @@ fn script_config_for(rel: &str, configs: &[RunConfig]) -> Option<RunConfig> {
 
 re!(TEST_FILE, r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)__tests__/|(^|/)(test_[^/]*\.py|[^/]*_test\.py|[^/]*_test\.go)$");
 re!(RUST_TESTS_FILE, r"(^|/)tests/[^/]+\.rs$");
-re!(RUST_MAIN_ROLE, r"(^|/)src/main\.rs$|(^|/)src/bin/[^/]+\.rs$");
+re!(RUST_MAIN_ROLE, r"(^|/)src/main\.rs$|(^|/)src/bin/[^/]+(?:/main)?\.rs$");
 re!(GO_PACKAGE_MAIN_MULTILINE, r"(?m)^\s*package\s+main\b");
 re!(SCRIPT_FILE, r"\.(py|sh|bash|zsh|[cm]?js|ts)$");
 

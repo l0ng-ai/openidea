@@ -20,6 +20,8 @@ import { goGenerateConfig } from "./goGenerate";
 import { goTestParts } from "./goArguments";
 import {
   allClosest,
+  cargoBinFor,
+  cargoExampleFor,
   contextConfig,
   doctestConfig,
   fileRole,
@@ -923,31 +925,34 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       return { name: config.name, scope: "file", config };
     }
     if (lang === "rust" && cargoOwner(rel, configs).length) {
-      const example = /(?:^|\/)examples\/([^/]+)\.rs$/.exec(rel)?.[1];
+      const example = cargoExampleFor(rel, configs);
       if (example && hasRustMain(input.content)) {
         const base = cargoOwner(rel, configs).find((c) => c.args[0] === "run") ?? cargoOwner(rel, configs)[0]!;
+        const pkgArgs = base.args.flatMap((arg, i, args) =>
+          ["-p", "--package", "--manifest-path"].includes(arg)
+            ? [arg, args[i + 1]!]
+            : /^(?:--package=|--manifest-path=|-p.)/.test(arg)
+              ? [arg]
+              : [],
+        );
+        if (example.package && !pkgArgs.some((a) => a === "-p" || a === "--package" || a.startsWith("--package="))) {
+          pkgArgs.push("-p", example.package);
+        }
         const config: RunConfig = {
           ...base,
           id: `context:file:${rel}`,
-          name: `Run ${example}`,
-          args: [
-            "run",
-            ...base.args.flatMap((arg, i, args) =>
-              ["-p", "--package", "--manifest-path"].includes(arg)
-                ? [arg, args[i + 1]!]
-                : /^(?:--package=|--manifest-path=|-p.)/.test(arg)
-                  ? [arg]
-                  : [],
-            ),
-            "--example",
-            example,
-          ],
+          name: `Run ${example.name}`,
+          args: ["run", ...pkgArgs, "--example", example.name],
           env: { ...base.env },
           isTest: false,
           detected: true,
           debugAdapter: "codelldb",
         };
         return { name: config.name, scope: "file", config };
+      }
+      const bin = cargoBinFor(rel, configs);
+      if (bin && hasRustMain(input.content)) {
+        return { name: bin.name, scope: "file", config: bin };
       }
       if (role !== "main") return null;
       const main = contextConfig(rel, configs, input.content);
@@ -1237,12 +1242,15 @@ export function fileTargets(
       (t) => t.kind === "main" && (!t.className || /\.(java|kt)$/.test(input.path)),
     );
   }
+  const explicitRustMain =
+    rust && (cargoExampleFor(s.rel, input.configs) !== null || cargoBinFor(s.rel, input.configs) !== null);
   const targets = detectRunTargets(
     content,
     s.rel,
     hasDjangoTests(input.configs),
     testsInTestDirectory(input.configs),
     specsInSpecDirectory(input.configs),
+    explicitRustMain,
   );
   return /\.java$/.test(input.path) ? [...targets, ...inheritedRunTargets(input.path, content)] : targets;
 }

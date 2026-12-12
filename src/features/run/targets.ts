@@ -84,13 +84,15 @@ function rustModulePrefix(relPath: string): string[] {
   return parts;
 }
 
-function rustTargets(lines: string[], relPath: string): RunTarget[] {
+function rustTargets(lines: string[], relPath: string, explicitMain = false): RunTarget[] {
   const out: RunTarget[] = [];
   const prefix = rustModulePrefix(relPath);
   const mods: Array<{ name: string; depth: number }> = [];
   let depth = 0;
   let pendingTest = false;
   let pendingCfgTest = false;
+  const isMainFile =
+    explicitMain || /(?:^|\/)(?:src\/main|src\/bin\/[^/]+(?:\/main)?|examples\/[^/]+(?:\/main)?)\.rs$/.test(relPath);
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!;
     const line = codeOnly(raw);
@@ -103,11 +105,7 @@ function rustTargets(lines: string[], relPath: string): RunTarget[] {
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
       if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
-      else if (
-        fn[1] === "main" &&
-        depth === 0 &&
-        /(?:^|\/)(?:src\/main|src\/bin\/[^/]+|examples\/[^/]+)\.rs$/.test(relPath)
-      )
+      else if (fn[1] === "main" && depth === 0 && isMainFile)
         out.push({ line: i, kind: "main", name: "main", path: [] });
       pendingTest = false;
       pendingCfgTest = false;
@@ -535,6 +533,7 @@ export function detectRunTargets(
   django = false,
   testDirectory = false,
   specDirectory = false,
+  explicitRustMain = false,
 ): RunTarget[] {
   if (text.length > MAX_SCAN) return [];
   const lines = text.split("\n");
@@ -543,7 +542,7 @@ export function detectRunTargets(
     case "csharp":
       return csharpTargets(text);
     case "rust":
-      return rustTargets(lines, relPath);
+      return rustTargets(lines, relPath, explicitRustMain);
     case "js":
       return /\.(test|spec|cy)\.[cm]?[jt]sx?$|(^|\/)__tests__\//.test(relPath) ||
         (testDirectory && /(^|\/)test\//.test(relPath))

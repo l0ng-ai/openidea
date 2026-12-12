@@ -237,6 +237,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
       timer: ReturnType<typeof setTimeout> | undefined;
       readonly unsubscribe: () => void;
       readonly offServers: () => void;
+      readonly offConfigs: () => void;
       resolving = false;
       destroyed = false;
       constructor(readonly view: EditorView) {
@@ -244,6 +245,9 @@ export function runGutter(ctx: EditorDocContext): Extension {
         this.offServers = onServerSettled(() => {
           retryNegativeInheritedMain();
           this.schedule(0);
+        });
+        this.offConfigs = useRun.subscribe((s, prev) => {
+          if (s.configs !== prev.configs) this.schedule(0);
         });
         // Redraw the markers with the new results (the gutter recomputes them on any update).
         this.unsubscribe = onTestStatesChanged(() => {
@@ -283,6 +287,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
         clearTimeout(this.timer);
         this.destroyed = true;
         this.offServers();
+        this.offConfigs();
         this.unsubscribe();
       }
     },

@@ -46,7 +46,7 @@ export function fileRole(relPath: string, content?: string, windows = isWindows(
     (/(^|\/)tests\/[^/]+\.rs$/.test(relPath) && name !== "mod.rs")
   )
     return "test";
-  if (/(^|\/)src\/main\.rs$|(^|\/)src\/bin\/[^/]+\.rs$/.test(relPath)) return "main";
+  if (/(^|\/)src\/main\.rs$|(^|\/)src\/bin\/[^/]+(?:\/main)?\.rs$/.test(relPath)) return "main";
   if (/\.go$/.test(name) && content !== undefined && /^\s*package\s+main\b/m.test(content)) return "main";
   if (/\.(py|rb|sh|bash|zsh|[cm]?js|ts)$/.test(name)) return "script";
   if (windows && /\.(bat|cmd)$/i.test(name)) return "script";
@@ -377,15 +377,52 @@ export function testConfigFor(
   return base;
 }
 
+export interface CargoExampleTarget {
+  name: string;
+  package?: string;
+}
+
+/** Matches a Rust file to a Cargo `[[bin]]` / auto-detected bin configuration by source path or convention. */
+export function cargoBinFor(relPath: string, configs: readonly RunConfig[]): RunConfig | null {
+  if (!relPath.endsWith(".rs")) return null;
+  const runs = allClosest(
+    configs.filter((c) => c.kind === "cargo" && c.args[0] === "run"),
+    relPath,
+  );
+  const bySource = runs.find((c) => c.params?.cargoSource === relPath);
+  if (bySource) return bySource;
+  const bin = /(?:^|\/)src\/bin\/([^/]+)(?:\/main)?\.rs$/.exec(relPath)?.[1];
+  if (bin) {
+    return runs.find((c) => c.id === `cargo:run:${bin}` || c.args.includes(bin)) ?? runs[0] ?? null;
+  }
+  if (/(?:^|\/)src\/main\.rs$/.test(relPath)) return runs[0] ?? null;
+  return null;
+}
+
+/** Matches a Rust file to a Cargo `[[example]]` / auto-detected example target by manifest metadata or convention. */
+export function cargoExampleFor(relPath: string, configs: readonly RunConfig[]): CargoExampleTarget | null {
+  if (!relPath.endsWith(".rs")) return null;
+  for (const c of configs) {
+    if (c.kind !== "cargo" || !c.params?.cargoExamples) continue;
+    try {
+      const list = JSON.parse(c.params.cargoExamples) as Array<{
+        name?: string;
+        path?: string;
+        package?: string | null;
+      }>;
+      const hit = list.find((e) => e.path === relPath && typeof e.name === "string" && e.name.length > 0);
+      if (hit?.name) return { name: hit.name, ...(hit.package ? { package: hit.package } : {}) };
+    } catch {
+      // Ignore malformed metadata.
+    }
+  }
+  const example = /(?:^|\/)examples\/([^/]+)(?:\/main)?\.rs$/.exec(relPath)?.[1];
+  return example ? { name: example } : null;
+}
+
 function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig | null {
   if (relPath.endsWith(".rs")) {
-    const bin = /src\/bin\/([^/]+)\.rs$/.exec(relPath)?.[1];
-    const runs = allClosest(
-      configs.filter((c) => c.kind === "cargo" && c.args[0] === "run"),
-      relPath,
-    );
-    const byBin = bin ? runs.find((c) => c.id === `cargo:run:${bin}` || c.args.includes(bin)) : undefined;
-    return byBin ?? runs[0] ?? null;
+    return cargoBinFor(relPath, configs);
   }
   if (relPath.endsWith(".go")) {
     const gos = allClosest(

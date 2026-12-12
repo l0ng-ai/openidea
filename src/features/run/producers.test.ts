@@ -1872,3 +1872,88 @@ it("nested Ruby scripts use their own source paths relative to their cwd", () =>
     spy.mockRestore();
   }
 });
+
+describe("Rust nested examples, explicit [[example]], and src/bin targets (#9664)", () => {
+  const mainSrc = 'fn main() {\n  println!("hi");\n}\n';
+  const configs = [
+    cfg({
+      id: "cargo:run:demo",
+      kind: "cargo",
+      command: "cargo",
+      args: ["run", "--bin", "demo"],
+      params: { cargoSource: "src/main.rs" },
+    }),
+    cfg({
+      id: "cargo:run:tool",
+      kind: "cargo",
+      command: "cargo",
+      args: ["run", "--bin", "tool"],
+      params: { cargoSource: "src/bin/tool/main.rs" },
+    }),
+    cfg({
+      id: "cargo:run:custom_bin",
+      kind: "cargo",
+      command: "cargo",
+      args: ["run", "--bin", "custom_bin"],
+      params: { cargoSource: "src/bin/nested/custom.rs" },
+    }),
+    cfg({
+      id: "cargo:build",
+      kind: "cargo",
+      command: "cargo",
+      args: ["build"],
+      params: {
+        cargoExamples: JSON.stringify([
+          { name: "aa", path: "examples/aa/main.rs", package: null },
+          { name: "bb", path: "examples/aa/bb.rs", package: null },
+        ]),
+      },
+    }),
+  ];
+
+  it("detects and runs examples/<name>/main.rs", () => {
+    const path = `${ROOT}/examples/aa/main.rs`;
+    expect(fileTargets({ root: ROOT, path, configs }, mainSrc)).toEqual([
+      { line: 0, kind: "main", name: "main", path: [] },
+    ]);
+    expect(produceFile({ root: ROOT, path, configs, content: mainSrc }, OPTIMISTIC)?.config).toMatchObject({
+      kind: "cargo",
+      name: "Run aa",
+      args: ["run", "--example", "aa"],
+    });
+  });
+
+  it("detects and runs explicit [[example]] targets at nested paths", () => {
+    const path = `${ROOT}/examples/aa/bb.rs`;
+    expect(fileTargets({ root: ROOT, path, configs }, mainSrc)).toEqual([
+      { line: 0, kind: "main", name: "main", path: [] },
+    ]);
+    expect(produceFile({ root: ROOT, path, configs, content: mainSrc }, OPTIMISTIC)?.config).toMatchObject({
+      kind: "cargo",
+      name: "Run bb",
+      args: ["run", "--example", "bb"],
+    });
+  });
+
+  it("detects and runs nested src/bin/<name>/main.rs and explicit [[bin]] paths", () => {
+    const nestedBin = `${ROOT}/src/bin/tool/main.rs`;
+    expect(fileTargets({ root: ROOT, path: nestedBin, configs }, mainSrc)).toEqual([
+      { line: 0, kind: "main", name: "main", path: [] },
+    ]);
+    expect(produceFile({ root: ROOT, path: nestedBin, configs, content: mainSrc }, OPTIMISTIC)?.config).toMatchObject({
+      id: "cargo:run:tool",
+      args: ["run", "--bin", "tool"],
+    });
+
+    const explicitBin = `${ROOT}/src/bin/nested/custom.rs`;
+    expect(fileTargets({ root: ROOT, path: explicitBin, configs }, mainSrc)).toEqual([
+      { line: 0, kind: "main", name: "main", path: [] },
+    ]);
+    expect(produceFile({ root: ROOT, path: explicitBin, configs, content: mainSrc }, OPTIMISTIC)?.config).toMatchObject(
+      {
+        id: "cargo:run:custom_bin",
+        args: ["run", "--bin", "custom_bin"],
+      },
+    );
+  });
+});
