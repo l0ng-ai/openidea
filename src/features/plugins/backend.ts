@@ -147,6 +147,8 @@ export interface PluginsBackend {
   market(refresh: boolean): Promise<MarketPlugin[]>;
   marketUrl(): Promise<string | null>;
   setMarketUrl(url: string | null): Promise<void>;
+  trustedOnly(): Promise<boolean>;
+  setTrustedOnly(enabled: boolean): Promise<void>;
   /** Downloads and checks a marketplace plugin; the folder to install from. */
   marketDownload(id: string): Promise<string>;
   /** Unpacks a package file (`.oiplugin` or `.zip`); the folder to install from. */
@@ -369,6 +371,10 @@ export const tauriPluginsBackend: PluginsBackend = {
   marketUrl: () => commands.pluginMarketUrl(),
   setMarketUrl: async (url) => {
     await commands.pluginSetMarketUrl(url);
+  },
+  trustedOnly: () => commands.pluginTrustedOnly(),
+  setTrustedOnly: async (enabled) => {
+    await call(commands.pluginSetTrustedOnly(enabled));
   },
   marketDownload: (id) => call(commands.pluginMarketDownload(id)),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
@@ -806,6 +812,8 @@ export function createMemoryPluginsBackend(
     setMarketUrl: async (url) => {
       marketUrl = url;
     },
+    trustedOnly: async () => false,
+    setTrustedOnly: async () => {},
     marketDownload: async (id) => {
       throw new IpcError({ kind: "unavailable", message: `installing ${id} requires the desktop app` });
     },

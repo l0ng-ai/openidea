@@ -288,26 +288,33 @@ impl PluginHost {
         let json = serde_json::to_vec(&cache);
         cache.index = pinned(cache.index, &self.official_keys.read());
         let cache = Arc::new(cache);
-        // Keep the source stable while publishing the index to disk and memory.
         {
-            let state = self.state.lock();
-            let default_url = self.default_market_url.read();
-            if state.market_url.as_deref().or(default_url.as_deref()) != Some(url) {
-                return Err(IdeError::unavailable("the plugin marketplace changed during refresh"));
+            let _guard = self.lifecycle.lock();
+            // Keep the source stable while publishing the index to disk and memory.
+            {
+                let state = self.state.lock();
+                let default_url = self.default_market_url.read();
+                if state.market_url.as_deref().or(default_url.as_deref()) != Some(url) {
+                    return Err(IdeError::unavailable("the plugin marketplace changed during refresh"));
+                }
+                if let Ok(json) = json {
+                    let _ = ide_vfs::write_atomic_strict(&self.plugins_dir.join(INDEX_FILE), &json);
+                }
+                *self.market.write() = Some(cache.clone());
             }
-            if let Ok(json) = json {
-                let _ = ide_vfs::write_atomic_strict(&self.plugins_dir.join(INDEX_FILE), &json);
+            self.apply_revocations();
+            // Trust may have changed: who signed what, what is revoked.
+            if self.trusted_only() {
+                self.apply_trusted_only(true);
+            } else {
+                let installed: Vec<_> =
+                    self.plugins.read().values().filter(|p| p.source == PluginSource::Installed).cloned().collect();
+                for plugin in installed {
+                    let publisher = self.verified_publisher(plugin.dir());
+                    plugin.meta.lock().publisher = publisher;
+                }
             }
-            *self.market.write() = Some(cache.clone());
         }
-        // Trust may have changed: who signed what, what is revoked.
-        let installed: Vec<_> =
-            self.plugins.read().values().filter(|p| p.source == PluginSource::Installed).cloned().collect();
-        for plugin in installed {
-            let publisher = self.verified_publisher(plugin.dir());
-            plugin.meta.lock().publisher = publisher;
-        }
-        self.apply_revocations();
         if let Some(format) = newer {
             return Err(IdeError::unavailable(format!(
                 "the marketplace needs a newer OpenIDEA (index format {format}); its revocations still apply"
@@ -722,6 +729,71 @@ fn try_sources<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trusted_only_rechecks_running_plugins_when_the_registry_changes() {
+        use super::super::{Consent, PluginStatus};
+        use ide_extension::package::{INDEX_FORMAT, KeyEntry, Publisher, PublisherKey, SIGNATURE_FILE};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let installed = tmp.path().join("installed");
+        std::fs::create_dir(&installed).unwrap();
+        std::fs::write(installed.join("state.json"), r#"{"disabled":[]}"#).unwrap();
+        let make_host = || {
+            PluginHost::new(installed.clone(), std::sync::Arc::new(|_: Option<&str>, _| {}), Default::default())
+                .unwrap()
+        };
+        let host = make_host();
+        assert!(!host.trusted_only());
+
+        let pkg = tmp.path().join("example");
+        std::fs::create_dir(&pkg).unwrap();
+        let id = "acme.example";
+        let version = "1.0.0";
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            format!("id = \"{id}\"\nname = \"Example\"\nversion = \"{version}\"\nengines.openidea = \"^1.0\"\n"),
+        )
+        .unwrap();
+        let key = PublisherKey::from_seed([3; 32]);
+        let digest = package::package_digest(&pkg, &[]).unwrap();
+        let signature = key.sign("acme", id, version, &digest);
+        std::fs::write(pkg.join(SIGNATURE_FILE), serde_json::to_vec(&signature).unwrap()).unwrap();
+        let index_path = tmp.path().join("index.json");
+        let trusted =
+            vec![Publisher { id: "acme".into(), name: "Acme".into(), keys: vec![KeyEntry::new(key.public_base64())] }];
+        let write_index = |publishers| {
+            let index = Index { format: INDEX_FORMAT, publishers, ..Index::default() };
+            std::fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+        };
+        host.set_market_url(Some(index_path.to_string_lossy().into_owned()));
+        write_index(trusted.clone());
+        host.refresh_market().unwrap();
+        host.install_from_dir(&pkg, &Consent::all()).unwrap();
+        host.set_trusted_only(true).unwrap();
+        assert_eq!(host.info_of(id).unwrap().status, PluginStatus::Static);
+
+        write_index(Vec::new());
+        host.refresh_market().unwrap();
+        assert_eq!(host.info_of(id).unwrap().status, PluginStatus::Blocked);
+
+        write_index(trusted);
+        host.refresh_market().unwrap();
+        assert_eq!(host.info_of(id).unwrap().status, PluginStatus::Static);
+        drop(host);
+        assert!(make_host().trusted_only());
+    }
+
+    #[test]
+    fn a_failed_policy_write_preserves_the_current_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host =
+            PluginHost::new(tmp.path().to_path_buf(), std::sync::Arc::new(|_: Option<&str>, _| {}), Default::default())
+                .unwrap();
+        std::fs::create_dir(tmp.path().join("state.json")).unwrap();
+        assert!(host.set_trusted_only(true).is_err());
+        assert!(!host.trusted_only());
+    }
 
     #[test]
     fn downloads_resolve_against_the_index() {
