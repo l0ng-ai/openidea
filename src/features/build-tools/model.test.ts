@@ -150,8 +150,11 @@ describe("Maven tree", () => {
       "site",
       "deploy",
     ]);
-    expect(nodeIcon(top[2]!)).toBe("maven-module");
+    expect(nodeIcon(top[2]!)).toBe("maven-project");
     expect(nodeIcon(roots[1]!)).toBe("maven-project");
+    // Lifecycle stays a folder; each phase is a gear.
+    expect(nodeIcon(top[0]!)).toBe("folder");
+    expect(nodeIcon(children(top[0]!)[0]!)).toBe("settings");
   });
 
   it("sorts Maven profiles by ID ignoring case while preserving the order used for Maven arguments", () => {
@@ -195,7 +198,10 @@ describe("Maven tree", () => {
     expect(labels(top)).toEqual(["Lifecycle", "Plugins", "Run Configurations", "core", "Demo App"]);
     expect(labels(mavenChildren(top[2]!, maven, configs)!)).toEqual(["root"]);
     const runs = mavenChildren(top[3]!, maven, configs)!.find((n) => n.kind === "runConfigs")!;
-    expect(labels(mavenChildren(runs, maven, configs)!)).toEqual(["core [test]"]);
+    const runItems = mavenChildren(runs, maven, configs)!;
+    expect(labels(runItems)).toEqual(["core [test]"]);
+    expect(nodeIcon(runs)).toBe("folder");
+    expect(nodeIcon(runItems[0]!)).toBe("settings");
   });
 
   it("expand all opens folders but not dependency subtrees", () => {

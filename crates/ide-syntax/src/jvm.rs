@@ -90,6 +90,36 @@ fn exception_base(node: Node, source: &str) -> bool {
     node.named_children(&mut node.walk()).any(|n| exception_base(n, source))
 }
 
+/// The simple name of the first type named in `node`, ignoring generic arguments and call
+/// arguments. `superclass` is `Box<RuntimeException>` → `Box`, not `RuntimeException`; a scoped
+/// `java.lang.RuntimeException` → `RuntimeException`.
+fn first_type_name(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "type_arguments" | "value_arguments" | "explicit_delegation" | "type_parameter" => return None,
+        "identifier" | "type_identifier" => {
+            let name = text(node, source);
+            return (!name.is_empty()).then(|| name.to_string());
+        }
+        "scoped_type_identifier" => {
+            return node
+                .named_children(&mut node.walk())
+                .filter(|n| matches!(n.kind(), "identifier" | "type_identifier"))
+                .last()
+                .map(|n| text(n, source).to_string());
+        }
+        _ => {}
+    }
+    node.named_children(&mut node.walk()).find_map(|n| first_type_name(n, source))
+}
+
+/// The simple name of the file's primary type and its direct superclass, for resolving
+/// exception inheritance across files (a subclass of an exception is itself an exception).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JvmTypeNames {
+    pub name: Option<String>,
+    pub super_name: Option<String>,
+}
+
 fn members(node: Node<'_>) -> Vec<Node<'_>> {
     let mut out = Vec::new();
     for child in node.named_children(&mut node.walk()) {
@@ -189,6 +219,36 @@ fn is_type(node: Node) -> bool {
 }
 
 impl StructureService {
+    /// Names of the file's primary declaration and its direct superclass. Uses the same
+    /// declaration selection as `jvm_presentation` (filename match first, else first type).
+    pub fn jvm_type_names(
+        &self,
+        snap: &Snapshot,
+        stem: &str,
+        cancel: &CancellationToken,
+    ) -> StructureResult<JvmTypeNames> {
+        self.run(snap, cancel, |cx| {
+            if !matches!(cx.grammar, "java" | "kotlin") {
+                return Ok(JvmTypeNames::default());
+            }
+            let top = cx.tree.root_node();
+            let types: Vec<_> = top.named_children(&mut top.walk()).filter(|n| is_type(*n)).collect();
+            let Some(node) = types
+                .iter()
+                .find(|n| n.child_by_field_name("name").is_some_and(|id| text(id, snap.text) == stem))
+                .or(types.first())
+                .copied()
+            else {
+                return Ok(JvmTypeNames::default());
+            };
+            let name = node.child_by_field_name("name").map(|n| text(n, snap.text).to_string());
+            let parts = children(node);
+            let supertype = parts.iter().find(|n| matches!(n.kind(), "superclass" | "delegation_specifiers"));
+            let super_name = supertype.and_then(|s| first_type_name(*s, snap.text));
+            Ok(JvmTypeNames { name, super_name })
+        })
+    }
+
     /// Only top-level declarations participate; the filename-matching declaration
     /// wins, otherwise the first type does. Strings/comments never supply evidence.
     pub fn jvm_presentation(

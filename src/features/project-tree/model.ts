@@ -63,6 +63,8 @@ export interface ProjectNode {
   placeholder?: "file" | "dir";
   /** Root of a contributed folder outside the project ("Scratches"): its icon. */
   icon?: string;
+  /** Small icon overlaid on the bottom-right of `icon` (e.g. External Libraries on a Maven group). */
+  badge?: string;
   /** Grey text after the label ("library root"). */
   detail?: string;
   /** Untranslated text after `detail`. */
@@ -343,6 +345,8 @@ export interface ExtraRoot {
   id?: string;
   label: string;
   icon: string;
+  /** Small icon overlaid on the bottom-right of `icon`. */
+  badge?: string;
   /** Folder listed by the node; omitted for a group node of `children`. */
   path?: string;
   /** `path` is a file: shown as a leaf (a solution item under a solution folder), not a folder listing. */
@@ -495,6 +499,7 @@ export function withExtraRoots(
         excluded: false,
         symlink: false,
         icon: extra.icon,
+        badge: extra.badge,
         detail: extra.detail,
         note: extra.note,
       };
@@ -535,6 +540,7 @@ export function withExtraRoots(
         key: rekey(subRoot.key),
         root: !parentKey,
         icon: extra.icon,
+        badge: extra.badge,
         detail: extra.detail,
         note: extra.note,
         ...(extra.menuPath ? { menuPath: extra.menuPath } : {}),
@@ -589,6 +595,7 @@ export function withExtraRoots(
         excluded: false,
         symlink: false,
         icon: extra.icon,
+        badge: extra.badge,
         detail: extra.detail,
         group: true,
         readOnly: true,
@@ -608,6 +615,7 @@ export function withExtraRoots(
       excluded: false,
       symlink: false,
       icon: extra.icon,
+      badge: extra.badge,
       detail: extra.detail,
       note: extra.note,
       group: true,

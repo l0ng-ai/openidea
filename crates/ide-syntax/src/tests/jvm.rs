@@ -5,6 +5,43 @@ fn presentation(language: &str, text: &str) -> JvmPresentation {
     service().jvm_presentation(&Snapshot::text(&lang(language), text), "Foo", &none()).unwrap()
 }
 
+fn names(language: &str, text: &str) -> JvmTypeNames {
+    service().jvm_type_names(&Snapshot::text(&lang(language), text), "Foo", &none()).unwrap()
+}
+
+#[test]
+fn type_names_extract_declaration_and_superclass() {
+    assert_eq!(
+        names("java", "package a; public class Foo extends Bar {}"),
+        JvmTypeNames { name: Some("Foo".into()), super_name: Some("Bar".into()) }
+    );
+    assert_eq!(
+        names("java", "public class Foo extends java.lang.Exception {}"),
+        JvmTypeNames { name: Some("Foo".into()), super_name: Some("Exception".into()) }
+    );
+    // Generic arguments are not the superclass.
+    assert_eq!(
+        names("java", "public class Foo extends Box<RuntimeException> {}"),
+        JvmTypeNames { name: Some("Foo".into()), super_name: Some("Box".into()) }
+    );
+    assert_eq!(
+        names("kotlin", "class Foo : Bar()"),
+        JvmTypeNames { name: Some("Foo".into()), super_name: Some("Bar".into()) }
+    );
+    // Filename match wins among multiple top-level types.
+    assert_eq!(
+        service()
+            .jvm_type_names(
+                &Snapshot::text(&lang("java"), "class Other extends A {} class Foo extends B {}"),
+                "Foo",
+                &none()
+            )
+            .unwrap(),
+        JvmTypeNames { name: Some("Foo".into()), super_name: Some("B".into()) }
+    );
+    assert_eq!(names("java", "// no type\n"), JvmTypeNames::default());
+}
+
 #[test]
 fn jvm_declaration_kinds() {
     for (language, source, kind) in [

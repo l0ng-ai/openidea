@@ -408,14 +408,15 @@ export function nodeIcon(node: BuildNode): string {
     case "profile":
       return "maven-profiles";
     case "mavenProject":
-      return node.project.aggregated ? "maven-module" : "maven-project";
+      // Every Maven module shows the Maven logo, including aggregated submodules.
+      return "maven-project";
     case "lifecycle":
     case "plugins":
     case "runConfigs":
     case "tasks":
       return "folder";
     case "phase":
-      return "maven-goal";
+      return "settings";
     case "plugin":
       return "maven-plugin";
     case "goal":
@@ -425,7 +426,7 @@ export function nodeIcon(node: BuildNode): string {
     case "dependency":
       return "library";
     case "runConfig":
-      return node.config.kind === "gradle" ? "build-task" : "maven-goal";
+      return node.config.kind === "gradle" ? "build-task" : "settings";
     case "gradleProject":
       return "file-gradle";
     case "taskGroup":

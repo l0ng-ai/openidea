@@ -206,7 +206,7 @@ export function activate(): () => void {
           id: root.id,
           label: root.label,
           detail: root.detail,
-          icon: "maven-module",
+          icon: folderIconName("module"),
           path: root.path,
           order: -50 + i,
         }),

@@ -302,7 +302,7 @@ function NameStep({
               }}
               renderItem={(k) => (
                 <>
-                  <Icon name={templateIcon(template)} size={16} className={styles.icon} />
+                  <Icon name={k.icon ?? templateIcon(template)} size={16} className={styles.icon} />
                   <span className={styles.kindLabel}>{tx(k.label)}</span>
                 </>
               )}

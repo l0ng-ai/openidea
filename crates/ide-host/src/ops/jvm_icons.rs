@@ -2,11 +2,11 @@
 use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
-use ide_syntax::{JvmPresentation, Snapshot, StructureService, jvm_type_header};
+use ide_syntax::{JvmPresentation, JvmTypeKind, JvmTypeNames, Snapshot, StructureService, jvm_type_header};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read,
     path::PathBuf,
@@ -30,6 +30,28 @@ struct Cached {
     modified: SystemTime,
     size: u64,
     presentation: JvmPresentation,
+    names: JvmTypeNames,
+}
+
+/**
+ * Classes whose superclass is an exception are exceptions too, so their icon matches.
+ * Iterates to a fixed point so chains longer than two links resolve, and guards against
+ * inheritance cycles. `kind` here is the already-known exception state of each class name.
+ */
+fn exception_classes(classes: &HashMap<String, (Option<String>, bool)>) -> HashSet<String> {
+    let mut exceptions: HashSet<String> =
+        classes.iter().filter(|(_, (_, is_exception))| *is_exception).map(|(name, _)| name.clone()).collect();
+    loop {
+        let mut grew = false;
+        for (name, (super_name, _)) in classes {
+            if super_name.as_ref().is_some_and(|s| exceptions.contains(s)) && exceptions.insert(name.clone()) {
+                grew = true;
+            }
+        }
+        if !grew {
+            return exceptions;
+        }
+    }
 }
 
 fn prefix(path: &PathBuf) -> std::io::Result<String> {
@@ -39,25 +61,31 @@ fn prefix(path: &PathBuf) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The presentation of the file at `path` from its first [`PREFIX_BYTES`].
+/// The presentation and declaration names of the file at `path` from its first [`PREFIX_BYTES`].
 fn read_presentation(
     structure: &StructureService,
     path: &PathBuf,
     language: &LanguageId,
-) -> IdeResult<JvmPresentation> {
+) -> IdeResult<(JvmPresentation, JvmTypeNames)> {
     let source = prefix(path)?;
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    let present =
-        |source: &str| structure.jvm_presentation(&Snapshot::text(language, source), stem, &CancellationToken::new());
-    let presentation = present(&source)?;
+    let read = |source: &str| {
+        let snap = Snapshot::text(language, source);
+        let cancel = CancellationToken::new();
+        Ok::<_, ide_core::IdeError>((
+            structure.jvm_presentation(&snap, stem, &cancel)?,
+            structure.jvm_type_names(&snap, stem, &cancel)?,
+        ))
+    };
+    let (presentation, names) = read(&source)?;
     // Cut off inside its body, a large file doesn't parse as a declaration: its header does.
     if presentation.kind.is_none()
         && source.len() as u64 >= PREFIX_BYTES
         && let Some(header) = jvm_type_header(&source)
     {
-        return Ok(present(&format!("{header}}}"))?);
+        return read(&format!("{header}}}"));
     }
-    Ok(presentation)
+    Ok((presentation, names))
 }
 
 #[command(trust = always)]
@@ -73,7 +101,7 @@ pub async fn jvm_file_presentations(
     host.blocking(move || {
         static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
         let cache = CACHE.get_or_init(Default::default);
-        let mut results = Vec::new();
+        let mut results: Vec<(PathBuf, JvmPresentation, JvmTypeNames)> = Vec::new();
         for path in paths {
             let language = match path.extension().and_then(|e| e.to_str()) {
                 Some("java") => LanguageId::new("java"),
@@ -87,20 +115,51 @@ pub async fn jvm_file_presentations(
             let Ok(modified) = meta.modified() else { continue };
             let hit =
                 cache.lock().unwrap().get(&path).filter(|c| c.modified == modified && c.size == meta.len()).cloned();
-            let presentation = if let Some(hit) = hit {
-                hit.presentation
+            let (presentation, names) = if let Some(hit) = hit {
+                (hit.presentation, hit.names)
             } else {
-                let Ok(presentation) = read_presentation(&project.structure, &path, &language) else { continue };
+                let Ok((presentation, names)) = read_presentation(&project.structure, &path, &language) else {
+                    continue;
+                };
                 let mut cache = cache.lock().unwrap();
                 if cache.len() >= MAX_CACHE {
                     cache.clear();
                 }
-                cache.insert(path.clone(), Cached { modified, size: meta.len(), presentation: presentation.clone() });
-                presentation
+                cache.insert(
+                    path.clone(),
+                    Cached { modified, size: meta.len(), presentation: presentation.clone(), names: names.clone() },
+                );
+                (presentation, names)
             };
-            results.push(JvmFilePresentation { path, presentation });
+            results.push((path, presentation, names));
         }
-        Ok(results)
+
+        // A subclass of an exception is itself an exception. Build the class-name graph from
+        // the accumulated cache so an exception and its subclass resolve even when only one
+        // of them is in this batch, then fold the result into this batch's presentations.
+        let classes: HashMap<String, (Option<String>, bool)> = cache
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|c| {
+                c.names.name.as_ref().map(|name| {
+                    (name.clone(), (c.names.super_name.clone(), c.presentation.kind == Some(JvmTypeKind::Exception)))
+                })
+            })
+            .collect();
+        let exceptions = exception_classes(&classes);
+
+        Ok(results
+            .into_iter()
+            .map(|(path, mut presentation, names)| {
+                if names.name.as_ref().is_some_and(|n| exceptions.contains(n))
+                    && matches!(presentation.kind, Some(JvmTypeKind::Class | JvmTypeKind::AbstractClass))
+                {
+                    presentation.kind = Some(JvmTypeKind::Exception);
+                }
+                JvmFilePresentation { path, presentation }
+            })
+            .collect())
     })
     .await
 }
@@ -130,8 +189,29 @@ mod tests {
         let syntax = std::sync::Arc::new(ide_language::Syntax::new());
         let structure = StructureService::new(std::sync::Arc::new(ide_language::SyntaxCache::new(syntax)));
         let java = LanguageId::new("java");
-        let presentation = read_presentation(&structure, &path, &java).unwrap();
+        let (presentation, _) = read_presentation(&structure, &path, &java).unwrap();
         assert_eq!(presentation.kind, Some(ide_syntax::JvmTypeKind::Class));
+    }
+
+    #[test]
+    fn exception_classes_propagate_through_subclasses() {
+        // Exc -> Exception, ExcE -> Exc, Deep -> ExcE; a cycle and unrelated classes stay out.
+        let classes = HashMap::from([
+            ("Exception".to_string(), (None, true)),
+            ("Exc".to_string(), (Some("Exception".to_string()), false)),
+            ("ExcE".to_string(), (Some("Exc".to_string()), false)),
+            ("Deep".to_string(), (Some("ExcE".to_string()), false)),
+            ("Plain".to_string(), (Some("Object".to_string()), false)),
+            ("A".to_string(), (Some("B".to_string()), false)),
+            ("B".to_string(), (Some("A".to_string()), false)),
+        ]);
+        let found = exception_classes(&classes);
+        for name in ["Exception", "Exc", "ExcE", "Deep"] {
+            assert!(found.contains(name), "{name} should be an exception");
+        }
+        for name in ["Plain", "A", "B"] {
+            assert!(!found.contains(name), "{name} should not be an exception");
+        }
     }
 }
 

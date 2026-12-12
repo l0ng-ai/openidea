@@ -229,6 +229,32 @@ describe("C# namespaces", () => {
 });
 
 describe("rendering", () => {
+  it("renders a Java Exception kind extending Exception with the project-tree icon", () => {
+    const java = tpl("java");
+    expect(java.kinds.map((k) => k.id)).toContain("exception");
+    const exception = java.kinds.find((k) => k.id === "exception")!;
+    expect(exception.icon).toBe("exception");
+    const r = renderFileTemplate(exception.body, {
+      name: "BoomException",
+      fileName: "BoomException.java",
+      packageName: "com.acme",
+    });
+    expect(r.text).toBe("package com.acme;\n\npublic class BoomException extends Exception {\n    \n}\n");
+  });
+
+  it("gives each Java kind the matching project-tree code icon", () => {
+    const icons = Object.fromEntries(tpl("java").kinds.map((k) => [k.id, k.icon]));
+    expect(icons).toMatchObject({
+      class: "class",
+      interface: "interface",
+      enum: "enum",
+      record: "record",
+      annotation: "annotation",
+      exception: "exception",
+      test: "jvm-test",
+    });
+  });
+
   it("substitutes variables and places the caret", () => {
     const kind = tpl("java").kinds[0]!;
     const r = renderFileTemplate(kind.body, { name: "Foo", fileName: "Foo.java", packageName: "com.acme" });
