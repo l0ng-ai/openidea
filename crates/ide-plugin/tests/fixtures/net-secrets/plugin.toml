@@ -1,0 +1,17 @@
+id = "net-secrets"
+name = "HTTP body secrets fixture"
+version = "0.1.0"
+engines.openidea = "^1.23"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[capabilities]
+optional = ["secrets", "net:127.0.0.1"]
+
+[[contributes.secrets]]
+name = "refresh"
+label = "Refresh token"
+
+[[contributes.commands]]
+id = "fetch"
+title = "Fetch with a secret template"

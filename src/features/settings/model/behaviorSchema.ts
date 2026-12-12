@@ -97,6 +97,7 @@ export interface AppearanceExtras {
   mainMenuStyle: "hamburger" | "merged" | "toolbar";
   /** A lone Alt press focuses or opens the main menu (IDEA `ide.windows.main.menu.focus.on.alt`). */
   mainMenuAlt: boolean;
+  menuMnemonics: boolean;
   /** Settings open in a native window of their own; off opens the in-page dialog (#3797). */
   settingsInSeparateWindow: boolean;
   ideAntialiasing: Antialiasing;
@@ -107,6 +108,7 @@ export interface AppearanceExtras {
   widescreenToolWindows: boolean;
   rememberToolWindowSizes: boolean;
   toggleToolWindowsOnShortcut: boolean;
+  toolWindowOpenIn: boolean;
   /** View › Appearance › Toolbar; hidden leaves IDEA's compact window header. */
   showMainToolbar: boolean;
   showStatusBar: boolean;
@@ -200,6 +202,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   menuIcons: true,
   mainMenuStyle: "hamburger",
   mainMenuAlt: true,
+  menuMnemonics: true,
   settingsInSeparateWindow: true,
   ideAntialiasing: defaultAntialiasing(),
   editorAntialiasing: defaultAntialiasing(),
@@ -209,6 +212,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   widescreenToolWindows: false,
   rememberToolWindowSizes: false,
   toggleToolWindowsOnShortcut: false,
+  toolWindowOpenIn: false,
   showMainToolbar: true,
   showStatusBar: true,
   showProjectTabs: true,
@@ -293,6 +297,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     menuIcons: b("menuIcons"),
     mainMenuStyle: oneOf(a.mainMenuStyle, ["hamburger", "merged", "toolbar"], d.mainMenuStyle),
     mainMenuAlt: b("mainMenuAlt"),
+    menuMnemonics: b("menuMnemonics"),
     settingsInSeparateWindow: b("settingsInSeparateWindow"),
     ideAntialiasing: oneOf(a.ideAntialiasing, AA, defaultAntialiasing()),
     editorAntialiasing: oneOf(a.editorAntialiasing, AA, defaultAntialiasing()),
@@ -302,6 +307,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     widescreenToolWindows: b("widescreenToolWindows"),
     rememberToolWindowSizes: b("rememberToolWindowSizes"),
     toggleToolWindowsOnShortcut: b("toggleToolWindowsOnShortcut"),
+    toolWindowOpenIn: b("toolWindowOpenIn"),
     showMainToolbar: b("showMainToolbar"),
     showStatusBar: b("showStatusBar"),
     showProjectTabs: b("showProjectTabs"),

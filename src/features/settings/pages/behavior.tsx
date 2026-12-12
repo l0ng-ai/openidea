@@ -398,6 +398,7 @@ function ProjectWindowToggles() {
 }
 
 function UiOptionsGrid() {
+  const supportsMnemonics = usePlatform((s) => s.os === "windows" || s.os === "linux");
   return (
     <Grid
       left={
@@ -425,6 +426,7 @@ function UiOptionsGrid() {
             hint="Project, Structure, Commit and other tool window trees indent less per level"
           />
           <BoundToggle k="appearance.menuIcons" label="Display icons in menu items" />
+          {supportsMnemonics && <BoundToggle k="appearance.menuMnemonics" label="Enable mnemonics in menu" />}
           <BoundToggle
             k="appearance.mainMenuAlt"
             label="Open main menu with a lone Alt press"
@@ -625,6 +627,11 @@ function ToolWindowsGrid() {
             k="appearance.toggleToolWindowsOnShortcut"
             label="Hide open tool windows on shortcut"
             hint="Off, a shortcut focuses an unfocused tool window before hiding it"
+          />
+          <BoundToggle
+            k="appearance.toolWindowOpenIn"
+            label="Choose where tool windows open"
+            hint="Adds Open In to a stripe button's menu; off, a tool window opens where its button is"
           />
         </>
       }
@@ -1068,6 +1075,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Project color strength",
               "Drag-and-drop with Alt pressed only",
               "Display icons in menu items",
+              "Enable mnemonics in menu",
               "Use smaller indents in trees",
               "tree indent",
             ],
@@ -1105,6 +1113,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Widescreen tool window layout",
               "Remember size for each tool window",
               "Hide open tool windows on shortcut",
+              "Choose where tool windows open",
               "stripes",
             ],
             component: ToolWindowsGrid,

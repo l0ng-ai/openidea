@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { GradleModel } from "@/platform/ipc";
+import { registerAction } from "@/platform/actions";
+import type { GradleModel, MavenModel } from "@/platform/ipc";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { goalCompletions } from "./model";
 import { pushHistory, useBuild } from "./store";
@@ -12,6 +13,68 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useBuild.setState({ executeOpen: null });
+});
+
+it.each([
+  { line: "mvn install", profiles: ["-Pprod"] },
+  { line: "mvn install -P test", profiles: ["-P", "test"] },
+  { line: "mvn install --activate-profiles=test", profiles: ["--activate-profiles=test"] },
+])("runs a typed Maven goal with its intended profiles: $line", async ({ line, profiles }) => {
+  const started: unknown[] = [];
+  const off = registerAction({
+    id: "run.runConfig",
+    title: "Run",
+    hidden: true,
+    run: ({ arg }) => void started.push(arg),
+  });
+  const settings = useBuild.getState().settings;
+  const maven: MavenModel = {
+    projects: [
+      {
+        pom: "shop/pom.xml",
+        dir: "shop",
+        groupId: "example",
+        artifactId: "shop",
+        version: "1",
+        packaging: "jar",
+        displayName: "Shop",
+        parent: null,
+        modules: [],
+        aggregated: false,
+        plugins: [],
+        dependencies: [],
+        profiles: ["prod"],
+        javaVersion: null,
+        sourceEncoding: null,
+        command: "mvn",
+        options: [],
+        env: {},
+      },
+    ],
+    profiles: [{ id: "prod", activeByDefault: false }],
+    syncedAt: null,
+    stale: false,
+    syncError: null,
+  };
+  useBuild.setState({
+    model: { maven, gradle: [] },
+    settings: { ...settings, maven: { ...settings.maven, offline: false, skipTests: false, profiles: { prod: true } } },
+  });
+  try {
+    render(<ExecutePopupHost />);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: line } });
+    await act(async () => fireEvent.keyDown(input, { key: "Enter" }));
+    expect(started).toEqual([
+      expect.objectContaining({
+        mavenGoal: true,
+        config: expect.objectContaining({ args: ["install", ...profiles], cwd: "shop" }),
+      }),
+    ]);
+  } finally {
+    off();
+    useBuild.setState({ settings });
+  }
 });
 
 it("separates recent commands from Maven goals and accepts a recent command with Tab", () => {

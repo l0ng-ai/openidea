@@ -80,7 +80,9 @@ for (const [preset, send] of [
       await page.getByRole("menuitem", { name: "Send to Agent" }).click();
 
       const box = messageBox(page);
-      await box.click();
+      // The reference chip is clickable and can occupy the middle of the field.
+      await box.focus();
+      await expect(box).toBeFocused();
       await page.keyboard.insertText(" explain this");
       await page.keyboard.press(send);
 

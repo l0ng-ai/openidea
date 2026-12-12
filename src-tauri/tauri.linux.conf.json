@@ -14,5 +14,11 @@
         "dragDropEnabled": true
       }
     ]
+  },
+  "bundle": {
+    "linux": {
+      "deb": { "desktopTemplate": "linux/openidea.desktop.hbs" },
+      "rpm": { "desktopTemplate": "linux/openidea.desktop.hbs" }
+    }
   }
 }

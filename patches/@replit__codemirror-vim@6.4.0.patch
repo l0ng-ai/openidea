@@ -1,0 +1,32 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1228,7 +1228,11 @@ function measureCursor(cm, view, cursor, primary) {
+         fatCursor = true;
+         if (vim.visualBlock && !primary)
+             return null;
+-        if (cursor.anchor < cursor.head) {
++        if (primary && vim.visualMode && vim.visualLine) {
++            // The linewise selection spans whole lines, but motions start at Vim's column.
++            head = cm.indexFromPos(vim.sel.head);
++        }
++        else if (cursor.anchor < cursor.head) {
+             let letter = head < view.state.doc.length && view.state.sliceDoc(head, head + 1);
+             if (letter != "\n")
+                 head--;
+diff --git a/dist/index.cjs b/dist/index.cjs
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -1248,7 +1248,11 @@ function measureCursor(cm, view, cursor, primary) {
+         fatCursor = true;
+         if (vim.visualBlock && !primary)
+             return null;
+-        if (cursor.anchor < cursor.head) {
++        if (primary && vim.visualMode && vim.visualLine) {
++            // The linewise selection spans whole lines, but motions start at Vim's column.
++            head = cm.indexFromPos(vim.sel.head);
++        }
++        else if (cursor.anchor < cursor.head) {
+             let letter = head < view.state.doc.length && view.state.sliceDoc(head, head + 1);
+             if (letter != "\n")
+                 head--;

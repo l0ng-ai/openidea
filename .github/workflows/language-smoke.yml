@@ -35,6 +35,7 @@ on:
       - "src/editor/navigationProviders.ts"
       - "src/editor/refactorProviders.ts"
       - "src/editor/relatedProviders.ts"
+      - "src/editor/sqlEditorLanguage.ts"
       - "src/editor/core/cm/cornerInset.ts"
       - "src/editor/core/cm/iconArea.ts"
       - "src/editor/core/cm/inlineBg.ts"
@@ -100,14 +101,14 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          all="typescript python rust go java kotlin php c cpp"
+          all="typescript python rust go java kotlin php c cpp csharp"
           emit() { tr ' ' '\n' <<< "$1" | { grep . || true; } | sort -u | jq -Rsc 'split("\n") | map(select(. != ""))'; }
           emit_groups() {
             jq -nc --argjson langs "$1" '
               [
                 { name: "jvm", languages: ($langs | map(select(. == "java" or . == "kotlin"))) },
                 { name: "systems", languages: ($langs | map(select(. == "rust" or . == "go" or . == "c" or . == "cpp"))) },
-                { name: "scripting", languages: ($langs | map(select(. == "typescript" or . == "python" or . == "php"))) }
+                { name: "scripting", languages: ($langs | map(select(. == "typescript" or . == "python" or . == "php" or . == "csharp"))) }
               ] | map(select(.languages | length > 0))'
           }
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
@@ -126,7 +127,7 @@ jobs:
           # runs in the default English locale).
           unused='^(crates/(ide-agent|ide-analysis|ide-android|ide-cli|ide-clipboard|ide-coverage|ide-db|ide-docker|ide-fonts|ide-github|ide-mcp|ide-notebook|ide-profiler|ide-scaffold|ide-spell|ide-ssh|ide-vcs|ide-web)/|src/platform/locales/text/)'
           # The workflow's paths, less those handled per language below.
-          smoke='^(crates/|Cargo\.(toml|lock)$|src/features/(run|debugger|build|build-tools)/|src/platform/|src/workbench/|src/ui/|src/editor/(api|navigationProviders|refactorProviders|relatedProviders|core/cm/(cornerInset|iconArea|inlineBg|lineNumberOptions|localAppearance)|lsp/(availability|diagnostics|files|hint|lsp|positions|snippet))\.ts$|src/bindings\.ts$|src/styles/tokens\.css$|src/test/setup\.ts$|src/assets/openidea-logo\.svg$|smoke/|vite\.config\.ts$|tsconfig\.json$|package\.json$|pnpm-(lock|workspace)\.yaml$|patches/|\.github/workflows/language-smoke\.yml$|\.github/tool-versions\.env$)'
+          smoke='^(crates/|Cargo\.(toml|lock)$|src/features/(run|debugger|build|build-tools)/|src/platform/|src/workbench/|src/ui/|src/editor/(api|navigationProviders|refactorProviders|relatedProviders|sqlEditorLanguage|core/cm/(cornerInset|iconArea|inlineBg|lineNumberOptions|localAppearance)|lsp/(availability|diagnostics|files|hint|lsp|positions|snippet))\.ts$|src/bindings\.ts$|src/styles/tokens\.css$|src/test/setup\.ts$|src/assets/openidea-logo\.svg$|smoke/|vite\.config\.ts$|tsconfig\.json$|package\.json$|pnpm-(lock|workspace)\.yaml$|patches/|\.github/workflows/language-smoke\.yml$|\.github/tool-versions\.env$)'
           langs=""
           while read -r f; do
             case "$f" in
@@ -142,6 +143,7 @@ jobs:
               fixtures/kotlin-gradle/*) langs+=" kotlin" ;;
               fixtures/php-app/*) langs+=" php" ;;
               fixtures/c-app/*) langs+=" c cpp" ;;
+              fixtures/csharp-app/*) langs+=" csharp" ;;
               fixtures/*) ;;
               languages/typescript.toml | languages/typescriptreact.toml | languages/javascript.toml | languages/javascriptreact.toml) langs+=" typescript" ;;
               languages/python.toml) langs+=" python" ;;
@@ -152,6 +154,7 @@ jobs:
               languages/php.toml) langs+=" php" ;;
               languages/c.toml) langs+=" c" ;;
               languages/cpp.toml) langs+=" cpp" ;;
+              languages/csharp.toml) langs+=" csharp" ;;
               languages/*) ;;
               java/kotlin-bridge/*) langs+=" kotlin" ;;
               java/*) langs+=" java kotlin" ;;
@@ -306,6 +309,12 @@ jobs:
         with: { php-version: "8.5", coverage: xdebug, tools: composer }
       - if: contains(matrix.group.languages, 'php')
         run: npm install --global "intelephense@$INTELEPHENSE"
+
+      # C# has the debug smoke only: netcoredbg, Newtonsoft.Json from NuGet, its PDB from the
+      # symbol servers and its source through Source Link.
+      - if: contains(matrix.group.languages, 'csharp')
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with: { dotnet-version: "10.0.x" }
 
       # The binaries from the build job, run from the crate directory as `cargo test` does.
       - name: Code intelligence and project smoke

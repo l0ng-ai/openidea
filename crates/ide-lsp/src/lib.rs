@@ -143,6 +143,7 @@ pub type PrepareFn = dyn Fn(&LanguageServerConfig, &Path, &CancellationToken) + 
 /// The servers a language uses, from its definition's list (user settings
 /// disable some and add others).
 pub type ServersFn = dyn Fn(&LanguageId, &[LanguageServerConfig]) -> Vec<LanguageServerConfig> + Send + Sync;
+type JdtRecoveryFn = dyn Fn(DocId, VirtualDocumentContent, &dyn Fn() -> bool) + Send + Sync;
 
 struct Attached {
     server: Arc<Server>,
@@ -265,6 +266,17 @@ struct FlutterOutline {
 }
 
 impl DocState {
+    fn orphaned_jdt(&self, registered: &[Arc<Server>]) -> bool {
+        // An ordinary restart retains the provider's identity. An unlisted
+        // instance or one that gave up needs a fresh source before reattachment.
+        virtual_doc::scheme(self.uri.as_str()) == "jdt"
+            && !self.servers.iter().any(|a| registered.iter().any(|s| s.id == a.server.id) && !a.server.cannot_start())
+    }
+
+    fn jdt_provider(&self) -> Option<Arc<Server>> {
+        self.servers.first().filter(|_| virtual_doc::scheme(self.uri.as_str()) == "jdt").map(|a| a.server.clone())
+    }
+
     /// `language_id`: what the receiving server knows the document's language as.
     fn did_open_params(&self, language_id: &str) -> Value {
         json!({
@@ -396,6 +408,13 @@ fn is_local_jdtls(config: &LanguageServerConfig) -> bool {
     config.name == "jdtls"
 }
 
+/// How long `shutdown` + `exit` may take before the server is killed. jdtls saves its Eclipse
+/// workspace on shutdown, which takes seconds for a large multi-module project; killed first, it
+/// refreshes and rebuilds the whole workspace on the next start.
+fn graceful_stop_budget(config: &LanguageServerConfig) -> Duration {
+    Duration::from_secs(if is_local_jdtls(config) { 8 } else { 3 })
+}
+
 pub struct LspManager {
     me: Weak<LspManager>,
     project_root: PathBuf,
@@ -408,6 +427,12 @@ pub struct LspManager {
     /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
     /// root, so navigation between them reaches workspace sources, not library copies.
     linked_build_roots: RwLock<Vec<PathBuf>>,
+    /// The projects of a workspace window, as a container or attached to the opened one.
+    java_workspace_projects: RwLock<Vec<PathBuf>>,
+    /// Those of [`Self::java_workspace_projects`] with a `pom.xml` at their top, when there are two
+    /// or more: they share one java-analyzer at the window's root, which imports each of them as a
+    /// workspace folder. Empty otherwise.
+    java_workspace_members: RwLock<Vec<PathBuf>>,
     languages: Arc<LanguageRegistry>,
     sink: SharedSink,
     launcher: Arc<dyn Launcher>,
@@ -456,11 +481,15 @@ pub struct LspManager {
     go_mod_queries: Mutex<go_mod::Queries>,
     /// Virtual (non-`file:`) URIs a server returned, by the server that owns them.
     virtual_origins: Mutex<HashMap<String, ide_core::ServerId>>,
+    /// The provider of the last cached text for each `jdt:` URI.
+    jdt_text_servers: Mutex<HashMap<String, ide_core::ServerId>>,
     /// Contents fetched for virtual URIs.
-    virtual_docs: Mutex<HashMap<String, VirtualDocument>>,
+    virtual_docs: Mutex<HashMap<String, VirtualDocumentContent>>,
     /// Modification time of the archive behind a cached library class, so a jar
     /// replaced in place (a SNAPSHOT installed again) is read again.
     virtual_stamps: Mutex<HashMap<String, virtual_doc::ArchiveStamp>>,
+    jdt_recovery_hook: RwLock<Option<Arc<JdtRecoveryFn>>>,
+    jdt_recovery: tokio::sync::Mutex<()>,
     injections: injections::State,
     /// Open notebooks by path. Locked before `docs` when both are.
     notebooks: Mutex<HashMap<PathBuf, notebook::NotebookState>>,
@@ -611,6 +640,18 @@ struct Decoding {
     can_reload: bool,
 }
 
+/// A virtual document and the JDT server that supplied this copy of its text.
+#[derive(Clone, Debug)]
+pub struct VirtualDocumentContent {
+    pub document: VirtualDocument,
+    pub provider: Option<ide_core::ServerId>,
+}
+
+enum VirtualTextOrigin<'a> {
+    Server(Option<ide_core::ServerId>),
+    Jdt { target: &'a Target, replace: bool },
+}
+
 impl Decoding {
     /// Text the server decoded itself: no raw bytes here to re-read.
     fn server_text() -> Self {
@@ -743,6 +784,8 @@ impl LspManager {
             content_roots: RwLock::new(Vec::new()),
             jdtls_import_roots: RwLock::new(Vec::new()),
             linked_build_roots: RwLock::new(Vec::new()),
+            java_workspace_projects: RwLock::new(Vec::new()),
+            java_workspace_members: RwLock::new(Vec::new()),
             languages,
             sink: {
                 let me = me.clone();
@@ -787,8 +830,11 @@ impl LspManager {
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
             virtual_origins: Mutex::new(HashMap::new()),
+            jdt_text_servers: Mutex::new(HashMap::new()),
             virtual_docs: Mutex::new(HashMap::new()),
             virtual_stamps: Mutex::new(HashMap::new()),
+            jdt_recovery_hook: RwLock::new(None),
+            jdt_recovery: tokio::sync::Mutex::new(()),
             injections: injections::State::default(),
             notebooks: Mutex::new(HashMap::new()),
             razor: razor::State::default(),
@@ -847,19 +893,130 @@ impl LspManager {
         }
     }
 
-    /// java-analyzer imports one workspace from its root: with several Maven projects linked
-    /// side by side in the opened folder, a file of one of them is served from the opened root
-    /// (which the server scans for every project) instead of that project's own folder.
-    fn joins_linked_java_workspace(&self, cfg: &LanguageServerConfig, marked: &Path) -> bool {
+    /// The projects of the workspace window ([`Self::java_workspace_projects`]). Their folders are
+    /// resolved when the members are picked, so a folder created later still joins.
+    pub fn set_java_workspace_projects(&self, mut projects: Vec<PathBuf>) {
+        projects.sort();
+        projects.dedup();
+        *self.java_workspace_projects.write() = projects;
+        self.recheck_java_workspace_members();
+    }
+
+    /// Creations and removals can change which workspace projects have a `pom.xml`.
+    pub fn java_build_files_changed<'a>(&self, paths: impl IntoIterator<Item = &'a PathBuf>) {
+        let relevant = {
+            let projects = self.java_workspace_projects.read();
+            let members = self.java_workspace_members.read();
+            !projects.is_empty()
+                && paths.into_iter().any(|path| {
+                    if projects.contains(path) || members.contains(path) {
+                        return true;
+                    }
+                    let Some(parent) =
+                        path.parent().filter(|_| path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("pom.xml")))
+                    else {
+                        return false;
+                    };
+                    // A removed directory can only match its declared or previously resolved path.
+                    projects.iter().chain(members.iter()).any(|dir| dir == parent)
+                        || dunce::canonicalize(parent).is_ok_and(|parent| {
+                            projects.iter().any(|dir| dunce::canonicalize(dir).is_ok_and(|dir| dir == parent))
+                        })
+                })
+        };
+        if relevant {
+            self.recheck_java_workspace_members();
+        }
+    }
+
+    /// Updates [`Self::java_workspace_members`]. java-analyzer gets its workspace folders only when
+    /// it starts, so a changed set restarts it: open files attach to the servers the new set picks.
+    fn recheck_java_workspace_members(&self) {
+        let changed = {
+            let projects = self.java_workspace_projects.read();
+            let mut current = self.java_workspace_members.write();
+            let mut members: Vec<_> = projects
+                .iter()
+                .filter_map(|p| dunce::canonicalize(p).ok())
+                .filter(|p| p.join("pom.xml").is_file())
+                .collect();
+            members.sort();
+            members.dedup();
+            if members.len() < 2 {
+                members.clear();
+            }
+            let changed = *current != members;
+            *current = members;
+            changed
+        };
+        if changed
+            && self.servers.lock().iter().any(|s| s.name == "java-analyzer")
+            && let Some(me) = self.me.upgrade()
+        {
+            self.runtime.spawn(async move { me.restart_java_analyzer().await });
+        }
+    }
+
+    /// Stops every java-analyzer and attaches the open files to the servers they get now.
+    async fn restart_java_analyzer(&self) {
+        // Like `reconfigure`: no start races a reconfiguration, and none follows a shutdown.
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) || !self.execution_allowed.load(Ordering::Acquire) {
+            return;
+        }
+        let retired = {
+            let _gate = self.injections.gate.lock();
+            let mut servers = self.servers.lock();
+            let retired: Vec<_> = servers.iter().filter(|s| s.name == "java-analyzer").cloned().collect();
+            servers.retain(|s| s.name != "java-analyzer");
+            for doc in self.docs.lock().values_mut() {
+                doc.servers.retain(|a| a.server.name != "java-analyzer");
+            }
+            retired
+        };
+        if retired.is_empty() {
+            return;
+        }
+        for server in &retired {
+            self.stop_instance(server, true).await;
+        }
+        self.forget(&retired);
+        self.attach_fallbacks();
+        let pending: Vec<_> = self.servers.lock().iter().filter(|s| s.name == "java-analyzer").cloned().collect();
+        for server in pending {
+            self.ensure_started(&server);
+        }
+    }
+
+    /// The root of the java-analyzer serving a file whose build is at `marked`, when it is one
+    /// shared by several Maven projects; `project` is the root holding the file. java-analyzer
+    /// imports one workspace: with several Maven projects linked side by side in the opened
+    /// folder, their files are served from the opened root (which the server scans for every
+    /// project), and in a workspace window the members' files are served from the window's
+    /// root, which imports every member (#8224).
+    fn java_analyzer_route(
+        &self,
+        cfg: &LanguageServerConfig,
+        root: PathBuf,
+        project: &Path,
+    ) -> (PathBuf, Option<Vec<PathBuf>>) {
         if cfg.name != "java-analyzer" {
-            return false;
+            return (root, None);
+        }
+        let Ok(marked) = dunce::canonicalize(&root) else { return (root, None) };
+        {
+            let members = self.java_workspace_members.read();
+            if !members.is_empty()
+                && dunce::canonicalize(project).is_ok_and(|project| {
+                    members.contains(&project)
+                        && (marked == project || (marked.starts_with(&project) && marked.join("pom.xml").is_file()))
+                })
+            {
+                return (self.project_root.clone(), Some(members.clone()));
+            }
         }
         let linked = self.linked_build_roots.read();
-        if linked.len() < 2 {
-            return false;
-        }
-        let marked = dunce::canonicalize(marked).unwrap_or_else(|_| marked.to_path_buf());
-        linked.contains(&marked)
+        (if linked.len() >= 2 && linked.contains(&marked) { project.to_path_buf() } else { root }, None)
     }
 
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {
@@ -921,7 +1078,9 @@ impl LspManager {
                 return self.project_and_import_roots();
             }
         }
-        vec![server.root.clone()]
+        // The members only: a container window's own folder holds no sources, and an attached
+        // workspace's opened project is one of the members.
+        server.java_workspace_folders.clone().unwrap_or_else(|| vec![server.root.clone()])
     }
 
     fn project_and_import_roots(&self) -> Vec<PathBuf> {
@@ -959,25 +1118,29 @@ impl LspManager {
         let mut servers = self.servers.lock();
         let project = self.project_root_for(path);
         let sketch = (cfg.name == arduino::SERVER).then(|| arduino::sketch_root(&project, path)).flatten();
-        let root = if shared.as_ref().is_some_and(|state| state.shared) || self.imports_external_java(cfg, path) {
-            // One server for the opened root and a linked external Maven project, so
-            // Java completion and navigation see the import jdtls made of both.
-            self.project_root.clone()
-        } else {
-            sketch
-                .or_else(|| launch::find_root(&project, path, &cfg.root_markers))
-                .map(|root| if self.joins_linked_java_workspace(cfg, &root) { project.clone() } else { root })
-                .unwrap_or_else(|| {
-                    // Outside the project (library sources, …): reuse a running instance.
-                    servers
-                        .iter()
-                        .filter(|s| s.name == cfg.name)
-                        .min_by_key(|s| s.root != self.project_root)
-                        .map(|s| s.root.clone())
-                        .unwrap_or_else(|| self.project_root.clone())
-                })
-        };
-        if let Some(s) = servers.iter().find(|s| s.name == cfg.name && s.root == root) {
+        let (root, java_workspace_folders) =
+            if shared.as_ref().is_some_and(|state| state.shared) || self.imports_external_java(cfg, path) {
+                // One server for the opened root and a linked external Maven project, so
+                // Java completion and navigation see the import jdtls made of both.
+                (self.project_root.clone(), None)
+            } else {
+                sketch
+                    .or_else(|| launch::find_root(&project, path, &cfg.root_markers))
+                    .map(|root| self.java_analyzer_route(cfg, root, &project))
+                    .unwrap_or_else(|| {
+                        // Outside the project (library sources, …): reuse a running instance.
+                        servers
+                            .iter()
+                            .filter(|s| s.name == cfg.name)
+                            .min_by_key(|s| s.root != self.project_root)
+                            .map(|s| (s.root.clone(), s.java_workspace_folders.clone()))
+                            .unwrap_or_else(|| (self.project_root.clone(), None))
+                    })
+            };
+        if let Some(s) = servers
+            .iter()
+            .find(|s| s.name == cfg.name && s.root == root && s.java_workspace_folders == java_workspace_folders)
+        {
             if !path.starts_with(&project) {
                 tracing::debug!(
                     server = ?s.id,
@@ -993,7 +1156,9 @@ impl LspManager {
             }
             return s;
         }
-        let server = Arc::new(Server::new(cfg.clone(), root, language.clone()));
+        let mut server = Server::new(cfg.clone(), root, language.clone());
+        server.java_workspace_folders = java_workspace_folders;
+        let server = Arc::new(server);
         tracing::debug!(
             server = ?server.id,
             name = %server.name,
@@ -1120,7 +1285,7 @@ impl LspManager {
             .docs
             .lock()
             .iter()
-            .filter(|(_, d)| d.notebook.is_none())
+            .filter(|(_, d)| d.notebook.is_none() && virtual_doc::scheme(d.uri.as_str()) != "jdt")
             .map(|(id, d)| (*id, d.language.clone(), d.path.clone()))
             .collect();
         let wanted: Vec<(DocId, Vec<Arc<Server>>)> =
@@ -1163,6 +1328,85 @@ impl LspManager {
         }
         for server in &start {
             self.ensure_started(server);
+        }
+        self.schedule_jdt_recovery();
+    }
+
+    fn schedule_jdt_recovery(&self) {
+        let Some(replace) = self.jdt_recovery_hook.read().clone() else { return };
+        let registered = self.servers.lock().clone();
+        if self.docs.lock().values().any(|d| d.orphaned_jdt(&registered))
+            && let Some(me) = self.me.upgrade()
+        {
+            self.runtime.spawn(async move { me.recover_jdt_documents(replace).await });
+        }
+    }
+
+    async fn recover_jdt_documents(self: Arc<Self>, replace: Arc<JdtRecoveryFn>) {
+        let _recovery = self.jdt_recovery.lock().await;
+        let (registered, orphans) = {
+            // Wait for workspace recreation to finish before choosing a successor.
+            let _reconfigure = self.reconfigure_lock.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) || !self.execution_allowed.load(Ordering::Acquire) {
+                return;
+            }
+            let _gate = self.injections.gate.lock();
+            let registered = self.servers.lock().clone();
+            let orphans: Vec<_> = self
+                .docs
+                .lock()
+                .iter_mut()
+                .filter(|(_, d)| d.orphaned_jdt(&registered))
+                .map(|(id, d)| {
+                    // A later restart of a failed instance must re-fetch the
+                    // class as well, even if it keeps its registered identity.
+                    d.servers.clear();
+                    (*id, d.uri.as_str().to_owned())
+                })
+                .collect();
+            (registered, orphans)
+        };
+        if orphans.is_empty() {
+            return;
+        }
+        if !registered.iter().any(|s| {
+            (s.running().is_some() || s.is_starting()) && s.languages().iter().any(|lang| lang.as_str() == "java")
+        }) {
+            self.start_jdt_recovery_server();
+        }
+        for (doc, uri) in orphans {
+            let Ok(content) = self.refresh_virtual(doc, &uri).await else {
+                // The running modules may no longer know this class. A ready
+                // workspace server schedules another recovery pass.
+                self.start_jdt_recovery_server();
+                continue;
+            };
+            let Some(provider) = content.provider else { continue };
+            let manager = self.clone();
+            let replace = replace.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                replace(doc, content, &|| {
+                    let registered = manager.servers.lock().clone();
+                    registered.iter().any(|s| s.id == provider && s.running().is_some())
+                        && manager.docs.lock().get(&doc).is_some_and(|d| d.orphaned_jdt(&registered))
+                });
+            })
+            .await;
+        }
+    }
+
+    fn start_jdt_recovery_server(&self) {
+        if !self.project_root.is_dir() {
+            return;
+        }
+        let java = LanguageId::new("java");
+        if let Some(config) = self
+            .language_servers(&java)
+            .into_iter()
+            .find(|c| c.name == jdtls::SERVER && self.in_scope(c, &self.project_root))
+        {
+            let server = self.server_for(&config, &java, &self.project_root);
+            self.ensure_started(&server);
         }
     }
 
@@ -1470,6 +1714,9 @@ impl LspManager {
         for doc in reopened {
             self.schedule_pull(doc, Some(&server), Duration::ZERO);
         }
+        if server.languages().iter().any(|language| language.as_str() == "java") {
+            self.schedule_jdt_recovery();
+        }
         self.reopen_notebooks(&server, &run);
         self.check_clang_tidy(&server).await;
         self.check_vue_navigation(&server).await;
@@ -1635,7 +1882,7 @@ impl LspManager {
             return Some(text);
         }
         let key = path.to_str().filter(|s| ide_core::is_virtual_uri(s))?;
-        self.virtual_docs.lock().get(key).map(|d| Arc::new(DocText::new(&d.text)))
+        self.virtual_docs.lock().get(key).map(|d| Arc::new(DocText::new(&d.document.text)))
     }
 
     pub(crate) fn conv(&self, enc: Encoding) -> Conv<'_> {
@@ -1662,9 +1909,20 @@ impl LspManager {
         self.schedule_injections(doc);
     }
 
-    /// Opens a read-only virtual document (`jdt://…`) on the server that
-    /// returned its URI (`didOpen` only: it is never changed or saved).
+    /// Opens a read-only virtual document on the server that provided its text.
     pub fn did_open_virtual(&self, doc: DocId, uri: &str, language: &LanguageId, version: u32, text: &str) {
+        self.did_open_virtual_from(doc, uri, language, version, text, None);
+    }
+
+    pub fn did_open_virtual_from(
+        &self,
+        doc: DocId,
+        uri: &str,
+        language: &LanguageId,
+        version: u32,
+        text: &str,
+        provider: Option<ide_core::ServerId>,
+    ) {
         let _gate = self.injections.gate.lock();
         if self.docs.lock().contains_key(&doc) {
             self.close_injections(doc);
@@ -1674,11 +1932,17 @@ impl LspManager {
             tracing::debug!("not a valid URI: {uri}");
             return;
         };
-        let servers = match self.origin_server(uri) {
-            Some(s) => vec![s],
-            None => self.servers_for(language, &self.project_root),
+        let servers = match provider {
+            Some(id) => self.servers.lock().iter().filter(|s| s.id == id).cloned().collect(),
+            None => match self.jdt_text_server(uri) {
+                Some(s) => vec![s],
+                None => self.servers_for(language, &self.project_root),
+            },
         };
         self.attach(doc, PathBuf::from(uri), lsp_uri, language, version, text, servers);
+        if virtual_doc::scheme(uri) == "jdt" {
+            self.schedule_jdt_recovery();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1723,14 +1987,7 @@ impl LspManager {
                 compose_detected && docs.values().any(|d| d.compose_detected && d.path == state.path);
             let mut servers = std::mem::take(&mut state.servers);
             for a in &mut servers {
-                if let Some(run) = a.server.running() {
-                    if run.opens_document(&state.language, &state.path) {
-                        let language_id = self.languages.server_language_id(&state.language, &a.server.name);
-                        let params = state.did_open_params(&language_id);
-                        user_did_open(&a.server, &run, &state.path, &state.uri, params);
-                    }
-                    a.opened_gen = Some(run.generation);
-                }
+                self.open_attachment(&state, a);
             }
             state.servers = servers;
             docs.insert(doc, state);
@@ -1761,7 +2018,42 @@ impl LspManager {
         }
     }
 
+    fn open_attachment(&self, doc: &DocState, attachment: &mut Attached) {
+        if let Some(run) = attachment.server.running() {
+            if run.opens_document(&doc.language, &doc.path) {
+                let language_id = self.languages.server_language_id(&doc.language, &attachment.server.name);
+                let params = doc.did_open_params(&language_id);
+                user_did_open(&attachment.server, &run, &doc.path, &doc.uri, params);
+            }
+            attachment.opened_gen = Some(run.generation);
+        }
+    }
+
     pub fn did_change(&self, doc: DocId, version: u32, changes: &[AppliedChange], full_text: &dyn Fn() -> String) {
+        self.sync_change(doc, version, changes, full_text, None);
+    }
+
+    /// Syncs a virtual replacement with the server that supplied its text, even
+    /// when the URI cache has since been invalidated or repopulated.
+    pub fn did_reload_virtual(
+        &self,
+        doc: DocId,
+        version: u32,
+        changes: &[AppliedChange],
+        full_text: &dyn Fn() -> String,
+        provider: ide_core::ServerId,
+    ) {
+        self.sync_change(doc, version, changes, full_text, Some(provider));
+    }
+
+    fn sync_change(
+        &self,
+        doc: DocId,
+        version: u32,
+        changes: &[AppliedChange],
+        full_text: &dyn Fn() -> String,
+        provider: Option<ide_core::ServerId>,
+    ) {
         // The servers may be holding a revision's text while a jump is being
         // answered. That text is stale the moment the user edits; drop it so
         // the 30 s restore cannot put the pre-edit copy back. This edit is sent
@@ -1771,6 +2063,10 @@ impl LspManager {
         let _gate = self.injections.gate.lock();
         let mut docs = self.docs.lock();
         let Some(d) = docs.get_mut(&doc) else { return };
+        let new_provider = provider.filter(|id| !matches!(d.servers.as_slice(), [a] if a.server.id == *id));
+        if provider.is_some() && changes.is_empty() && new_provider.is_none() {
+            return;
+        }
         // One counter per file, above the swap's versions too: a change the
         // server sees as stale would be dropped, leaving its text on the
         // revision.
@@ -1778,6 +2074,40 @@ impl LspManager {
         d.changed = std::time::Instant::now();
         d.closing_labels = None;
         d.symbols = None;
+
+        if let Some(id) = new_provider {
+            let server = self.servers.lock().iter().find(|s| s.id == id).cloned();
+            // Reload replaced the displayed source. Navigation on this DocId must use the
+            // provider of that text, and the old provider must not reopen it after a restart.
+            let old = std::mem::take(&mut d.servers);
+            for attachment in &old {
+                if let Some(run) = attachment.opened_gen.and_then(|g| attachment.server.running_gen(g))
+                    && run.opens_document(&d.language, &d.path)
+                    && let Err(e) =
+                        run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
+                {
+                    tracing::debug!("{}: didClose: {e}", attachment.server.name);
+                }
+            }
+            d.text = Arc::new(DocText::new(&full_text()));
+            if let Some(server) = &server {
+                let mut attachment = Attached { server: server.clone(), opened_gen: None };
+                self.open_attachment(d, &mut attachment);
+                d.servers.push(attachment);
+            }
+            let path = d.path.clone();
+            drop(docs);
+            for attachment in old {
+                self.forget_pulled(&attachment.server, &path, attachment.server.running().as_ref());
+            }
+            if let Some(server) = &server {
+                self.ensure_started(server);
+                self.schedule_pull(doc, None, Duration::ZERO);
+            } else {
+                self.schedule_jdt_recovery();
+            }
+            return;
+        }
 
         // Servers that have this document open on their current instance.
         let targets: Vec<(Arc<Server>, Running, SyncKind, Encoding)> = d
@@ -2353,7 +2683,7 @@ impl LspManager {
                                 || uri.contains("java.util.function")
                         })
                 }))
-            && let Ok(found) = self.java_method_reference_definition(&snap.path, pos).await
+            && let Ok(found) = self.java_method_reference_definition(&snap, pos, &targets).await
             && !found.is_empty()
         {
             return Ok(found);
@@ -2638,22 +2968,27 @@ impl LspManager {
             } else {
                 original.to_owned()
             };
-            let doc = self.virtual_document(&uri).await.ok();
-            let range = match (&name, &doc) {
+            let destination = if uri == snap.uri.as_str() { None } else { self.virtual_document(&uri).await.ok() };
+            let text = if uri == snap.uri.as_str() {
+                Some(snap.text.as_str())
+            } else {
+                destination.as_ref().map(|doc| doc.text.as_str())
+            };
+            let range = match (&name, text) {
                 // jdtls' own class: its range is exact (overloads included) unless it maps a
                 // Lombok-generated member onto the annotation or class header, which doesn't
                 // name the member; only then look the declaration up in the source.
-                (Some(name), Some(doc)) if jdt => {
-                    let line = doc.text.lines().nth(loc.range.start.line as usize).unwrap_or_default();
+                (Some(name), Some(text)) if jdt => {
+                    let line = text.lines().nth(loc.range.start.line as usize).unwrap_or_default();
                     if library_source::identifier_at(line, loc.range.start.col) == Some(name.as_str()) {
                         loc.range
                     } else {
-                        Some(library_source::declaration_range(&doc.text, name))
+                        Some(library_source::declaration_range(text, name))
                             .filter(|r| *r != Range::default())
                             .unwrap_or(loc.range)
                     }
                 }
-                (Some(name), Some(doc)) => library_source::declaration_range(&doc.text, name),
+                (Some(name), Some(text)) => library_source::declaration_range(text, name),
                 _ if jdt => loc.range,
                 _ => Range::default(),
             };
@@ -3351,6 +3686,15 @@ impl LspManager {
 
     pub async fn workspace_symbols(&self, query: &str, cancel: CancellationToken) -> IdeResult<Vec<WorkspaceSymbol>> {
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
+        self.workspace_symbols_of(servers, query, cancel).await
+    }
+
+    pub(crate) async fn workspace_symbols_of(
+        &self,
+        servers: Vec<Arc<Server>>,
+        query: &str,
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<WorkspaceSymbol>> {
         let targets = self.ready_targets(&servers, |c| c.has("workspaceSymbolProvider")).await;
         if targets.is_empty() {
             return Err(unsupported(&servers, "workspace symbols"));
@@ -4079,6 +4423,18 @@ impl LspManager {
         self.watched_files_changed_for(None, created, modified, removed, excluded_dirs);
     }
 
+    /// As `watched_files_changed`, with ignored paths that require a matching registered watcher.
+    pub fn watched_files_changed_with_ignored(
+        &self,
+        created: &[PathBuf],
+        modified: &[PathBuf],
+        removed: &[PathBuf],
+        excluded_dirs: &[PathBuf],
+        ignored: [&[PathBuf]; 3],
+    ) {
+        self.dispatch_watched_files(None, created, modified, removed, excluded_dirs, ignored);
+    }
+
     /// [`Self::watched_files_changed`] for the servers in `only` (all when `None`).
     pub(crate) fn watched_files_changed_for(
         &self,
@@ -4088,8 +4444,25 @@ impl LspManager {
         removed: &[PathBuf],
         excluded_dirs: &[PathBuf],
     ) {
+        self.dispatch_watched_files(only, created, modified, removed, excluded_dirs, [&[]; 3]);
+    }
+
+    fn dispatch_watched_files(
+        &self,
+        only: Option<&HashSet<ide_core::ServerId>>,
+        created: &[PathBuf],
+        modified: &[PathBuf],
+        removed: &[PathBuf],
+        excluded_dirs: &[PathBuf],
+        [ignored_created, ignored_modified, ignored_removed]: [&[PathBuf]; 3],
+    ) {
         use file_watch::Change;
-        if !created.is_empty() || !removed.is_empty() || !excluded_dirs.is_empty() {
+        if !created.is_empty()
+            || !removed.is_empty()
+            || !excluded_dirs.is_empty()
+            || !ignored_created.is_empty()
+            || !ignored_removed.is_empty()
+        {
             self.configuration_cache.lock().invalidate_paths();
         }
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
@@ -4112,8 +4485,15 @@ impl LspManager {
             }
             open
         };
-        let canonical: HashMap<_, _> =
-            created.iter().chain(modified).filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c))).collect();
+        let canonical: HashMap<_, _> = created
+            .iter()
+            .chain(modified)
+            .chain(ignored_created)
+            .chain(ignored_modified)
+            .filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c)))
+            .collect();
+        // The tree also reports an ignored removal when it cannot tell whether a directory vanished.
+        let ignored_deletions: HashSet<_> = ignored_removed.iter().collect();
         for s in servers {
             if only.is_some_and(|only| !only.contains(&s.id)) {
                 continue;
@@ -4132,7 +4512,8 @@ impl LspManager {
             };
             let all = [(created, Change::Created), (modified, Change::Changed), (removed, Change::Deleted)]
                 .into_iter()
-                .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
+                .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)))
+                .filter(|(p, change)| *change != Change::Deleted || !ignored_deletions.contains(p));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
             let mut projects: Vec<PathBuf>;
@@ -4149,7 +4530,15 @@ impl LspManager {
                 })
                 .collect()
             } else {
+                let ignored = [
+                    (ignored_created, Change::Created),
+                    (ignored_modified, Change::Changed),
+                    (ignored_removed, Change::Deleted),
+                ]
+                .into_iter()
+                .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
                 all.chain(excluded_dirs.iter().map(|p| (p, Change::Created)))
+                    .chain(ignored)
                     .filter(|(p, change)| roots.iter().any(|root| watchers.wants(root, p, *change)) && send(p, *change))
                     .collect()
             };
@@ -4733,12 +5122,21 @@ impl LspManager {
         pos: Pos,
         cancel: &CancellationToken,
     ) -> IdeResult<Option<Location>> {
-        let previous = tokio::select! {
-            result = self.virtual_document(uri) => result?,
-            _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+        let open =
+            self.docs.lock().values().find(|doc| doc.uri.as_str() == uri).map(|d| (d.text.clone(), d.jdt_provider()));
+        let (previous, provider) = match open {
+            Some((text, provider)) => (text, provider),
+            None => {
+                let doc = tokio::select! {
+                    result = self.virtual_document_with_provider(uri) => result?,
+                    _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+                };
+                let provider = doc.provider.and_then(|id| self.servers.lock().iter().find(|s| s.id == id).cloned());
+                (Arc::new(DocText::new(&doc.document.text)), provider)
+            }
         };
         let name = previous
-            .text
+            .as_str()
             .lines()
             .nth(pos.line as usize)
             .and_then(|line| library_source::identifier_at(line, pos.col))
@@ -4760,8 +5158,9 @@ impl LspManager {
         if found.is_some() {
             if virtual_doc::scheme(uri) == "jdt" {
                 let result = self
-                    .jdtls_command_cancellable(
-                        &self.project_root,
+                    .jdt_class_command(
+                        uri,
+                        provider,
                         "java.project.updateSourceAttachment",
                         vec![json!({ "classFileUri": uri, "attributes": { "sourceAttachmentPath": sources } })],
                         cancel,
@@ -4801,9 +5200,11 @@ impl LspManager {
     /// read the old attachment while the binary already had its new timestamp.
     pub fn invalidate_library_archives(&self, archives: &std::collections::HashSet<PathBuf>) {
         if !archives.is_empty() {
-            self.virtual_docs
-                .lock()
-                .retain(|uri, _| !virtual_doc::archive(uri).is_some_and(|archive| archives.contains(&archive)));
+            let changed = |uri: &String| virtual_doc::archive(uri).is_some_and(|archive| archives.contains(&archive));
+            let mut cache = self.virtual_docs.lock();
+            cache.retain(|uri, _| !changed(uri));
+            // The server that last returned the class is asked first for the new archive's text.
+            self.jdt_text_servers.lock().retain(|uri, _| !changed(uri));
         }
     }
 
@@ -4813,7 +5214,23 @@ impl LspManager {
     /// is read from its archive, a `jar:` class shown as its library source
     /// (see [`library_source`]) or else decompiled by the server. Cached.
     pub async fn virtual_document(&self, uri: &str) -> IdeResult<VirtualDocument> {
-        let cached = self.virtual_docs.lock().get(uri).cloned();
+        self.virtual_document_with_provider(uri).await.map(|content| content.document)
+    }
+
+    /// Reads the content together with the provider of a JDT class.
+    pub async fn virtual_document_with_provider(&self, uri: &str) -> IdeResult<VirtualDocumentContent> {
+        self.read_virtual_document(uri, None).await
+    }
+
+    /// Re-reads an open library class, preferring the server that supplied its displayed text.
+    pub async fn refresh_virtual(&self, doc: DocId, uri: &str) -> IdeResult<VirtualDocumentContent> {
+        self.read_virtual_document(uri, Some(doc)).await
+    }
+
+    async fn read_virtual_document(&self, uri: &str, doc: Option<DocId>) -> IdeResult<VirtualDocumentContent> {
+        let scheme = virtual_doc::scheme(uri);
+        let refresh_jdt = scheme == "jdt" && doc.is_some();
+        let cached = (!refresh_jdt).then(|| self.virtual_docs.lock().get(uri).cloned()).flatten();
         if let Some(d) = cached {
             let stamp = self.virtual_stamps.lock().get(uri).copied();
             let current = {
@@ -4823,9 +5240,10 @@ impl LspManager {
             if stamp.is_none() || stamp == current {
                 return Ok(d);
             }
-            self.virtual_docs.lock().remove(uri);
+            let mut cache = self.virtual_docs.lock();
+            cache.remove(uri);
+            self.jdt_text_servers.lock().remove(uri);
         }
-        let scheme = virtual_doc::scheme(uri).to_owned();
         let jar_class = scheme == "jar" && library_source::parse(uri).is_some_and(|e| e.entry.ends_with(".class"));
         if scheme == "jar" {
             let found = {
@@ -4833,11 +5251,13 @@ impl LspManager {
                 tokio::task::spawn_blocking(move || read_jar_source(&uri, None)).await.ok().flatten()
             };
             if let Some((entry, loaded)) = found {
-                return Ok(self.store_jar_entry(uri, entry, loaded));
+                return self.store_jar_entry(uri, entry, loaded);
             }
         }
         let class_file = scheme == "jdt" || (scheme == "file" && uri.ends_with(".class"));
-        let origin = self.origin_server(uri);
+        let origin = doc
+            .and_then(|doc| self.docs.lock().get(&doc).and_then(DocState::jdt_provider))
+            .or_else(|| self.jdt_text_server(uri));
         let mut servers: Vec<Arc<Server>> = origin.iter().cloned().collect();
         servers.extend(self.servers.lock().iter().filter(|s| Some(s.id) != origin.as_ref().map(|o| o.id)).cloned());
         let targets = self.ready_targets(&servers, |_| true).await;
@@ -4845,7 +5265,7 @@ impl LspManager {
         for t in &targets {
             let languages = t.server.languages();
             let mut description = None;
-            let serves_scheme = t.caps().content_schemes().contains(&scheme);
+            let serves_scheme = t.caps().content_schemes().iter().any(|s| s == scheme);
             let result: IdeResult<Option<String>> = if serves_scheme && !class_file {
                 self.call::<_, Option<Value>>(
                     t,
@@ -4907,7 +5327,7 @@ impl LspManager {
             // jdtls decodes attached sources itself: its attachment encoding is
             // the document's real charset, and editable ones can be re-decoded.
             let decoding = if scheme == "jdt" && t.server.name == jdtls::SERVER && !virtual_doc::is_decompiled(&text) {
-                match self.jdt_source_attachment(uri).await {
+                match self.jdt_source_attachment(uri, t).await {
                     Some(att) if att.path.is_some() => Decoding {
                         encoding: att.encoding.unwrap_or_else(|| "utf-8".into()),
                         has_bom: false,
@@ -4918,7 +5338,17 @@ impl LspManager {
             } else {
                 Decoding::server_text()
             };
-            return Ok(self.store_virtual(uri, text, None, description, &languages, Some(t.server.id), decoding));
+            let origin = if scheme == "jdt" {
+                VirtualTextOrigin::Jdt { target: t, replace: refresh_jdt }
+            } else {
+                VirtualTextOrigin::Server(Some(t.server.id))
+            };
+            match self.store_virtual(uri, text, None, description, &languages, origin, decoding) {
+                Ok(doc) => return Ok(doc),
+                Err(e) => {
+                    error.get_or_insert(e);
+                }
+            }
         }
         if jar_class && error.is_none() {
             return Err(IdeError::not_found(format!(
@@ -4938,9 +5368,9 @@ impl LspManager {
         title: Option<String>,
         description: Option<String>,
         languages: &[LanguageId],
-        server: Option<ide_core::ServerId>,
+        origin: VirtualTextOrigin<'_>,
         decoding: Decoding,
-    ) -> VirtualDocument {
+    ) -> IdeResult<VirtualDocumentContent> {
         let decompiled = if virtual_doc::scheme(uri) == "csharp" {
             virtual_doc::is_csharp_decompiled(uri)
         } else {
@@ -4967,27 +5397,55 @@ impl LspManager {
             has_bom: decoding.has_bom,
             can_reload_encoding: decoding.can_reload,
         };
-        if let Some(server) = server {
-            self.virtual_origins.lock().entry(uri.to_owned()).or_insert(server);
-        }
         let stamp = virtual_doc::archive_modified(uri);
         let mut cache = self.virtual_docs.lock();
-        let mut stamps = self.virtual_stamps.lock();
-        if cache.len() >= VIRTUAL_CACHE_LIMIT {
-            cache.clear();
-            stamps.clear();
+        // Concurrent first reads share one text, encoding and provider. An explicit reload replaces them.
+        if matches!(origin, VirtualTextOrigin::Jdt { replace: false, .. })
+            && let Some(shown) = cache.get(uri)
+        {
+            return Ok(shown.clone());
         }
-        cache.insert(uri.to_owned(), doc.clone());
-        match stamp {
-            Some(stamp) => stamps.insert(uri.to_owned(), stamp),
-            None => stamps.remove(uri),
+        let publish = |server, provider| {
+            if let Some(server) = server {
+                self.virtual_origins.lock().entry(uri.to_owned()).or_insert(server);
+            }
+            let mut stamps = self.virtual_stamps.lock();
+            if cache.len() >= VIRTUAL_CACHE_LIMIT {
+                cache.clear();
+                stamps.clear();
+            }
+            let content = VirtualDocumentContent { document: doc, provider };
+            cache.insert(uri.to_owned(), content.clone());
+            match stamp {
+                Some(stamp) => stamps.insert(uri.to_owned(), stamp),
+                None => stamps.remove(uri),
+            };
+            content
         };
-        doc
+        match origin {
+            VirtualTextOrigin::Server(server) => Ok(publish(server, None)),
+            VirtualTextOrigin::Jdt { target, .. } => {
+                // Keep registry membership and generation stable through publication.
+                let servers = self.servers.lock();
+                let server = servers.iter().find(|s| s.id == target.server.id).ok_or_else(IdeError::cancelled)?;
+                server
+                    .with_running_generation(target.run.generation, || {
+                        self.jdt_text_servers.lock().insert(uri.to_owned(), server.id);
+                        publish(Some(server.id), Some(server.id))
+                    })
+                    .ok_or_else(IdeError::cancelled)
+            }
+        }
     }
 
     /// Caches a decoded `jar:` entry under the document's original URI, titled
     /// after the entry; the backend owns these bytes, so they can be re-decoded.
-    fn store_jar_entry(&self, uri: &str, entry: String, loaded: ide_vfs::LoadedText) -> VirtualDocument {
+    fn store_jar_entry(
+        &self,
+        uri: &str,
+        entry: String,
+        loaded: ide_vfs::LoadedText,
+    ) -> IdeResult<VirtualDocumentContent> {
         let title = entry.rsplit('/').next().unwrap_or(&entry).to_owned();
         self.store_virtual(
             uri,
@@ -4995,19 +5453,32 @@ impl LspManager {
             Some(title),
             None,
             &[],
-            self.origin_server(uri).map(|s| s.id),
+            VirtualTextOrigin::Server(self.origin_server(uri).map(|s| s.id)),
             Decoding { encoding: loaded.encoding, has_bom: loaded.has_bom, can_reload: true },
         )
     }
 
-    /// The source attachment jdtls resolves for a `jdt:` class; `None` when the
+    /// Prefer the provider of cached JDT text when fetching class content. If it is
+    /// unavailable, use the server that last returned the URI.
+    pub(crate) fn jdt_text_server(&self, uri: &str) -> Option<Arc<Server>> {
+        let id = self.jdt_text_servers.lock().get(uri).copied();
+        id.and_then(|id| self.servers.lock().iter().find(|s| s.id == id).cloned())
+            .filter(|s| !s.cannot_start())
+            .or_else(|| self.origin_server(uri))
+    }
+
+    /// The source attachment the jdtls serving `jdt:` class `uri` resolves; `None` when the
     /// command is unavailable or the class's container cannot be queried.
-    async fn jdt_source_attachment(&self, uri: &str) -> Option<SourceAttachment> {
-        let result = self
-            .jdtls_command(
-                &self.project_root,
-                "java.project.resolveSourceAttachment",
-                vec![json!({ "classFileUri": uri })],
+    async fn jdt_source_attachment(&self, uri: &str, target: &Target) -> Option<SourceAttachment> {
+        const COMMAND: &str = "java.project.resolveSourceAttachment";
+        let arguments = vec![json!({ "classFileUri": uri })];
+        let result: Value = self
+            .call(
+                target,
+                "workspace/executeCommand",
+                json!({ "command": COMMAND, "arguments": arguments }),
+                None,
+                jdtls::COMMAND_TIMEOUT,
             )
             .await
             .ok()?;
@@ -5026,15 +5497,23 @@ impl LspManager {
     /// Updates a `jdt:` class's source attachment encoding. The command drops
     /// the attachment when the path is omitted, so the resolved path is always
     /// sent along with the encoding.
-    async fn update_jdt_source_encoding(&self, uri: &str, path: &str, encoding: &str) -> IdeResult<()> {
-        let result = self
-            .jdtls_command(
-                &self.project_root,
-                "java.project.updateSourceAttachment",
-                vec![json!({
+    async fn update_jdt_source_encoding(
+        &self,
+        target: &Target,
+        uri: &str,
+        path: &str,
+        encoding: &str,
+    ) -> IdeResult<()> {
+        let result: Value = self
+            .call(
+                target,
+                "workspace/executeCommand",
+                json!({ "command": "java.project.updateSourceAttachment", "arguments": [{
                     "classFileUri": uri,
                     "attributes": { "sourceAttachmentPath": path, "sourceAttachmentEncoding": encoding },
-                })],
+                }]}),
+                None,
+                jdtls::COMMAND_TIMEOUT,
             )
             .await?;
         if let Some(error) = result.get("errorMessage").and_then(Value::as_str).filter(|s| !s.is_empty()) {
@@ -5046,9 +5525,18 @@ impl LspManager {
     /// Waits until the resolved attachment reports `encoding`; `false` once
     /// `until` passes. Maven applies attachment updates in a background job,
     /// so the new encoding is not visible immediately after the update.
-    async fn wait_for_jdt_source_encoding(&self, uri: &str, encoding: &str, until: tokio::time::Instant) -> bool {
+    async fn wait_for_jdt_source_encoding(
+        &self,
+        target: &Target,
+        uri: &str,
+        encoding: &str,
+        until: tokio::time::Instant,
+    ) -> bool {
         loop {
-            match self.jdt_source_attachment(uri).await {
+            if target.server.running_gen(target.run.generation).is_none() {
+                return false;
+            }
+            match self.jdt_source_attachment(uri, target).await {
                 Some(att) if att.encoding.as_deref() == Some(encoding) => return true,
                 _ if tokio::time::Instant::now() < until => {
                     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -5064,7 +5552,18 @@ impl LspManager {
     /// encoding is updated and the contents fetched again (keeping the server's
     /// text and positions in sync). Server-generated content cannot be re-decoded.
     pub async fn reload_virtual(&self, uri: &str, encoding: &str) -> IdeResult<VirtualDocument> {
+        self.reload_virtual_with_provider(uri, encoding, None).await.map(|content| content.document)
+    }
+
+    /// Re-decodes a virtual document and returns the JDT provider with its replacement text.
+    pub async fn reload_virtual_with_provider(
+        &self,
+        uri: &str,
+        encoding: &str,
+        doc: Option<DocId>,
+    ) -> IdeResult<VirtualDocumentContent> {
         ide_vfs::encode("", encoding, false)?;
+        let provider = doc.and_then(|doc| self.docs.lock().get(&doc).and_then(DocState::jdt_provider));
         match virtual_doc::scheme(uri) {
             "jar" => {
                 let (owned_uri, owned_encoding) = (uri.to_owned(), encoding.to_owned());
@@ -5077,10 +5576,11 @@ impl LspManager {
                         virtual_doc::title(uri, false)
                     )));
                 };
-                Ok(self.store_jar_entry(uri, entry, loaded))
+                self.store_jar_entry(uri, entry, loaded)
             }
-            "jdt" if self.origin_server(uri).is_none_or(|s| s.name == jdtls::SERVER) => {
-                let Some(att) = self.jdt_source_attachment(uri).await else {
+            "jdt" if provider.clone().or_else(|| self.jdt_text_server(uri)).is_none_or(|s| s.name == jdtls::SERVER) => {
+                let target = self.jdt_class_target(uri, provider, &CancellationToken::new()).await?;
+                let Some(att) = self.jdt_source_attachment(uri, &target).await else {
                     return Err(IdeError::unavailable("jdtls cannot resolve the source attachment of this class"));
                 };
                 let Some(path) = att.path else {
@@ -5089,21 +5589,21 @@ impl LspManager {
                 if !att.can_edit_encoding {
                     return Err(IdeError::invalid("the source attachment encoding of this library cannot be changed"));
                 }
-                self.update_jdt_source_encoding(uri, &path, encoding).await?;
+                self.update_jdt_source_encoding(&target, uri, &path, encoding).await?;
                 // Maven containers apply the update in a background job (persist
                 // attached sources, then refresh the classpath): wait until the
                 // resolved attachment reports the new encoding, else the refetch
                 // below would still decode with the old one.
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
                 let first_try = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-                if !self.wait_for_jdt_source_encoding(uri, encoding, first_try).await {
+                if !self.wait_for_jdt_source_encoding(&target, uri, encoding, first_try).await {
                     // jdtls matches the existing encoding attribute by reference
                     // (`==`), so an entry restored from the saved container state
                     // gains a duplicate attribute and keeps the old value. That
                     // update still refreshes the container, after which a second
                     // update replaces the value correctly.
-                    self.update_jdt_source_encoding(uri, &path, encoding).await?;
-                    if !self.wait_for_jdt_source_encoding(uri, encoding, deadline).await {
+                    self.update_jdt_source_encoding(&target, uri, &path, encoding).await?;
+                    if !self.wait_for_jdt_source_encoding(&target, uri, encoding, deadline).await {
                         return Err(IdeError::unavailable(
                             "jdtls did not apply the source attachment encoding; try reloading again",
                         ));
@@ -5120,21 +5620,26 @@ impl LspManager {
                 })
                 .await
                 .map_err(|e| IdeError::internal(e.to_string()))?;
-                if let Some((_source_uri, loaded)) = found {
-                    return Ok(self.store_virtual(
-                        uri,
-                        loaded.text,
-                        None,
-                        None,
-                        &[],
-                        self.origin_server(uri).map(|s| s.id),
-                        Decoding { encoding: loaded.encoding, has_bom: loaded.has_bom, can_reload: true },
-                    ));
-                }
-                // Attachments that are not readable archives (e.g. folders):
-                // fall back to the server's contents.
-                self.virtual_docs.lock().remove(uri);
-                self.virtual_document(uri).await
+                let (text, decoding) = if let Some((_source_uri, loaded)) = found {
+                    (loaded.text, Decoding { encoding: loaded.encoding, has_bom: loaded.has_bom, can_reload: true })
+                } else {
+                    // For non-archive attachments, ask the same server for its contents.
+                    let text: Option<String> =
+                        self.call(&target, "java/classFileContents", json!({ "uri": uri }), None, LONG_TIMEOUT).await?;
+                    let text = text.filter(|text| !text.is_empty()).ok_or_else(|| {
+                        IdeError::not_found(format!("no language server provides the contents of {uri}"))
+                    })?;
+                    (text, Decoding { encoding: encoding.into(), has_bom: false, can_reload: true })
+                };
+                self.store_virtual(
+                    uri,
+                    text,
+                    None,
+                    None,
+                    &[],
+                    VirtualTextOrigin::Jdt { target: &target, replace: true },
+                    decoding,
+                )
             }
             _ => Err(IdeError::invalid(
                 "this document's content is generated by a language server and cannot be re-decoded with another encoding",
@@ -5338,8 +5843,13 @@ impl LspManager {
     /// fallback that took over may replace a server attached earlier: they leave the
     /// open documents, and stop once no document uses them.
     async fn detach_shadowed_fallbacks(&self) {
-        let open: Vec<(DocId, LanguageId, PathBuf)> =
-            self.docs.lock().iter().map(|(id, d)| (*id, d.language.clone(), d.path.clone())).collect();
+        let open: Vec<(DocId, LanguageId, PathBuf)> = self
+            .docs
+            .lock()
+            .iter()
+            .filter(|(_, d)| virtual_doc::scheme(d.uri.as_str()) != "jdt")
+            .map(|(id, d)| (*id, d.language.clone(), d.path.clone()))
+            .collect();
         let mut shadowed: Vec<(DocId, Vec<ide_core::ServerId>)> = Vec::new();
         for (id, language, path) in open {
             let configs = self.language_servers(&language);
@@ -5419,6 +5929,7 @@ impl LspManager {
             tracing::info!("{}: no longer enabled, stopping", s.name);
             self.stop_instance(s, true).await;
         }
+        let _gate = self.injections.gate.lock();
         let gone = |s: &Arc<Server>| unlisted.iter().any(|u| u.id == s.id);
         for d in self.docs.lock().values_mut() {
             d.servers.retain(|a| !gone(&a.server));
@@ -5432,10 +5943,16 @@ impl LspManager {
         for s in gone {
             self.sink.emit(ide_core::IdeEvent::LanguageServerRemoved { server: s.id });
         }
+        self.schedule_jdt_recovery();
     }
 
     pub fn set_apply_edit_hook(&self, hook: Box<dyn Fn(WorkspaceEdit) -> bool + Send + Sync>) {
         *self.apply_edit_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Commits recovered class text through the workspace's document lock.
+    pub fn set_jdt_recovery_hook(&self, hook: Box<JdtRecoveryFn>) {
+        *self.jdt_recovery_hook.write() = Some(Arc::from(hook));
     }
 
     /// Called on a blocking worker after remembered `java-analyzer/attachSources` bindings are
@@ -5571,7 +6088,9 @@ impl LspManager {
             peer.notify("exit", ()).ok();
             peer.closed().await;
         };
-        if tokio::time::timeout(Duration::from_secs(3), graceful).await.is_err() {
+        let budget = graceful_stop_budget(&server.config);
+        if tokio::time::timeout(budget, graceful).await.is_err() {
+            tracing::warn!(server = ?server.id, name = %server.name, "language server did not stop within {budget:?}; killing it");
             peer.kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), peer.closed()).await;
         }
@@ -5867,6 +6386,88 @@ mod external_go_routing_tests {
         assert_ne!(restored.id, consumer.id);
         assert_eq!(route(&manager, &dependency).id, restored.id);
         assert_eq!(manager.servers.lock().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod jdt_origin_tests {
+    use super::*;
+    use ide_jsonrpc::{NoopHandler, Peer};
+
+    const URI: &str = "jdt://contents/lib.jar/p/A.java?=demo/%5C/m2%5C/lib.jar%3Cp%28A.class";
+
+    fn start(server: Arc<Server>) -> Target {
+        let generation = server.begin_start().unwrap();
+        let run = Running {
+            generation,
+            peer: Peer::connect(tokio::io::empty(), tokio::io::sink(), Arc::new(NoopHandler)),
+            caps: Arc::new(RwLock::new(ServerCaps::parse(json!({})))),
+            watchers: Default::default(),
+            documents: Default::default(),
+        };
+        assert!(server.mark_ready(generation, run.clone()));
+        Target::new(server, run)
+    }
+
+    fn routes(root: &Path) -> (Arc<LspManager>, Target, Target) {
+        let languages = Arc::new(LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(root.to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let language = LanguageId::new("java");
+        let config = manager.languages.get(&language).unwrap();
+        let jdtls = config.language_servers.iter().find(|s| s.name == "jdtls").unwrap();
+        let module = root.join("app");
+        std::fs::create_dir(&module).unwrap();
+        std::fs::write(module.join("pom.xml"), "").unwrap();
+        let first = start(manager.server_for(jdtls, &language, &module.join("A.java")));
+        let second = start(manager.server_for(jdtls, &language, &root.join("B.java")));
+        assert_ne!(first.server.id, second.server.id);
+        (manager, first, second)
+    }
+
+    fn store(manager: &LspManager, text: &str, target: &Target, encoding: &str) -> IdeResult<VirtualDocumentContent> {
+        manager.store_virtual(
+            URI,
+            text.to_owned(),
+            None,
+            None,
+            &[LanguageId::new("java")],
+            VirtualTextOrigin::Jdt { target, replace: false },
+            Decoding { encoding: encoding.to_owned(), has_bom: false, can_reload: true },
+        )
+    }
+
+    #[tokio::test]
+    async fn concurrent_jdt_class_reads_keep_the_first_text_and_owner() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (manager, first, second) = routes(workspace.path());
+        let shown = store(&manager, "class A { /* first */ }", &first, "gbk").unwrap();
+        let late = store(&manager, "class A { /* second */ }", &second, "utf-8").unwrap();
+        assert_eq!(late.document, shown.document);
+        assert_eq!(late.provider, Some(first.server.id));
+        assert_eq!(manager.jdt_text_server(URI).map(|s| s.id), Some(first.server.id));
+    }
+
+    #[tokio::test]
+    async fn retired_jdt_responses_cannot_win_the_cache() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (manager, first, successor) = routes(workspace.path());
+
+        first.server.begin_stop(manager.sink(), true).unwrap();
+        first.server.end_stop(first.run.generation, manager.sink());
+        let restarted = start(first.server.clone());
+        assert_ne!(restarted.run.generation, first.run.generation);
+        assert!(store(&manager, "class A { /* old generation */ }", &first, "gbk").is_err());
+
+        manager.forget(std::slice::from_ref(&restarted.server));
+        assert!(store(&manager, "class A { /* removed server */ }", &restarted, "gbk").is_err());
+        let shown = store(&manager, "class A { /* successor */ }", &successor, "utf-8").unwrap();
+        assert_eq!(shown.document.text, "class A { /* successor */ }");
+        assert_eq!(shown.document.encoding, "utf-8");
+        assert_eq!(manager.jdt_text_server(URI).map(|s| s.id), Some(successor.server.id));
+
+        manager.invalidate_library_archives(&HashSet::from([PathBuf::from("/m2/lib.jar")]));
+        assert_eq!(manager.jdt_text_server(URI).map(|s| s.id), Some(successor.server.id));
+        assert!(!manager.jdt_text_servers.lock().contains_key(URI));
     }
 }
 
