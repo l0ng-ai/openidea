@@ -650,11 +650,28 @@ async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
     let url = library.to_str().unwrap();
     git(&root, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", url, "modules/library"]);
     git(&root, &["commit", "-qm", "submodule"]);
+    // Move the gitlink as well as editing a file inside the submodule.
+    let sub = root.join("modules/library");
+    git(
+        &sub,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "next",
+        ],
+    );
     let checkout = root.join("scratch/checkout");
     std::fs::create_dir_all(&checkout).unwrap();
     git(&checkout, &["init", "-q", "-b", "main"]);
     std::fs::write(root.join("lib.rs"), "v2\n").unwrap();
-    std::fs::write(root.join("modules/library/lib.rs"), "v2\n").unwrap();
+    std::fs::write(sub.join("lib.rs"), "v2\n").unwrap();
     std::fs::write(checkout.join("notes.txt"), "x\n").unwrap();
 
     let host = Host::new(common::host_config(&base));
@@ -669,6 +686,7 @@ async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
     let roots: Vec<_> = vcs::vcs_roots(&host, "main").await.unwrap().into_iter().map(|r| r.root.0).collect();
     assert_eq!(roots.len(), 3, "{roots:?}");
     let full: Vec<_> = vcs::vcs_status(&host, "main").await.unwrap().into_iter().map(|f| f.path.0).collect();
+    assert!(full.contains(&sub), "{full:?}");
     let below = |paths: &[std::path::PathBuf], dir: &Path| {
         let mut out: Vec<_> = paths.iter().filter(|p| *p != dir && p.starts_with(dir)).cloned().collect();
         out.sort();
@@ -684,6 +702,7 @@ async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
                 .map(|f| f.path.0)
                 .collect();
             assert_eq!(below(&scoped, nested), below(&full, nested), "{asked:?}");
+            assert_eq!(scoped.contains(nested), full.contains(nested), "{asked:?}");
         }
     }
     host.close_project("main");

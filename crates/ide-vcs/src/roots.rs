@@ -355,25 +355,34 @@ impl Repos {
         self.repos.iter().map(|repo| (repo.clone(), Vec::new())).collect()
     }
 
-    /// [`status`](Self::status) for `paths` only: each path goes to its innermost repository,
-    /// so a repository without one is not read at all and a nested repository keeps its own
-    /// files (the enclosing one's "untracked folder" entry for them is dropped).
+    /// [`status`](Self::status) for `paths` only. A repository root requests that repository's
+    /// full status as well as its entry in the enclosing repository (e.g. a submodule).
+    /// Other paths go to their innermost repository.
     pub fn status_paths(&self, paths: &[PathBuf]) -> IdeResult<Vec<FileStatus>> {
         self.read_status(self.status_groups(paths), |repo, mine| (repo as &dyn Backend).status_paths(mine))
     }
 
-    /// [`group`](Self::group), where a path that is a repository's root reads all of that
-    /// repository: a nested repository's root belongs to the enclosing one (its submodule or
-    /// untracked-folder entry), which reports none of the nested repository's own files, and
-    /// beside other paths the root would no longer name everything.
+    /// A root supersedes other pathspecs for the same repository in this batch.
     fn status_groups(&self, paths: &[PathBuf]) -> Vec<(Arc<Repo>, Vec<PathBuf>)> {
         let mut groups = self.group(paths);
-        for p in paths {
-            // Spelled as `vcsRoots` reported it: `at_root`'s canonical fallback would cost every other path a realpath.
-            let Some(own) = self.repos.iter().find(|r| r.root() == p) else { continue };
+        let mut whole = Vec::new();
+        for (owner, mine) in &groups {
+            for path in mine {
+                // Resolve aliases only when for_path needed its canonical fallback. An ordinary
+                // watcher batch should not pay for a realpath on every changed file.
+                let root = if path.starts_with(owner.root()) {
+                    self.repos.iter().find(|r| r.root() == path)
+                } else {
+                    self.at_root(path)
+                };
+                whole.extend(root);
+            }
+        }
+        for own in whole {
+            let root = own.root().to_path_buf();
             match groups.iter_mut().find(|(r, _)| Arc::ptr_eq(r, own)) {
-                Some((_, list)) => *list = vec![p.clone()],
-                None => groups.push((own.clone(), vec![p.clone()])),
+                Some((_, list)) => *list = vec![root],
+                None => groups.push((own.clone(), vec![root])),
             }
         }
         groups
@@ -735,6 +744,28 @@ mod tests {
                 }
             }
         }
+
+        // The parent owns the gitlink. A scoped refresh must include its row alongside the
+        // nested files, and stop returning it once the submodule is clean.
+        let sub = &nested[0];
+        git(sub, &["add", "."]);
+        git(sub, &["commit", "-qm", "updated library"]);
+        std::fs::write(sub.join("lib.rs"), "v3").unwrap();
+        git(sub, &["add", "lib.rs"]);
+        let scoped = repos.status_paths(std::slice::from_ref(sub)).unwrap();
+        assert!(scoped.iter().any(|f| f.path.0 == *sub && f.rel_path == "modules/library"), "{scoped:?}");
+        assert!(scoped.iter().any(|f| f.rel_path == "lib.rs" && f.staged.is_some()), "{scoped:?}");
+        assert_eq!(own(scoped, sub), own(repos.status().unwrap(), sub));
+        #[cfg(unix)]
+        {
+            let alias = base.join("alias");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            let scoped = repos.status_paths(&[alias.join("modules/library")]).unwrap();
+            assert_eq!(own(scoped, sub), own(repos.status().unwrap(), sub));
+        }
+        git(sub, &["reset", "--hard", "-q", "HEAD^"]);
+        let clean = repos.status_paths(std::slice::from_ref(sub)).unwrap();
+        assert!(clean.is_empty(), "{clean:?}");
     }
 
     /// The enclosing repository's own refresh still reads that repository alone.
