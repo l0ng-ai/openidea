@@ -10,7 +10,7 @@ use suppaftp::list::{File, ListParser, PosixPexQuery};
 use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsFtpStream};
 use suppaftp::types::FileType;
 use suppaftp::{FtpError, Mode, Status};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -327,16 +327,6 @@ impl FtpFs {
     /// permissions) only once the server confirmed the transfer, so a failed one leaves an
     /// existing file as it was.
     pub async fn download(&self, remote: &str, local: &Path) -> IdeResult<()> {
-        self.download_inner(remote, local, None).await
-    }
-
-    /// Downloads `remote` into `local`, aborting before completing the transfer if the stream
-    /// exceeds `max_bytes`.
-    pub async fn download_bounded(&self, remote: &str, local: &Path, max_bytes: u64) -> IdeResult<()> {
-        self.download_inner(remote, local, Some(max_bytes)).await
-    }
-
-    async fn download_inner(&self, remote: &str, local: &Path, max_bytes: Option<u64>) -> IdeResult<()> {
         let dir = match local.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
             _ => Path::new("."),
@@ -348,8 +338,8 @@ impl FtpFs {
         {
             let mut ftp = self.ftp.lock().await;
             let mut stream = ftp.retr_as_stream(remote).await.map_err(|e| err(remote, e))?;
-            let cancel = CancellationToken::new();
-            crate::filesystem::copy_stream_bounded(&mut stream, &mut output, &cancel, max_bytes).await?;
+            tokio::io::copy(&mut stream, &mut output).await?;
+            output.flush().await?;
             drop(output);
             stream.finish().await.map_err(|e| err(remote, e))?;
         }
@@ -358,6 +348,17 @@ impl FtpFs {
         }
         partial.persist(local).map_err(|e| e.error)?;
         Ok(())
+    }
+
+    /// Reads `remote` into memory up to `max_bytes`, stopping early if the stream exceeds the cap.
+    pub async fn read_bounded(&self, remote: &str, max_bytes: u64) -> IdeResult<Vec<u8>> {
+        let mut ftp = self.ftp.lock().await;
+        let mut stream = ftp.retr_as_stream(remote).await.map_err(|e| err(remote, e))?;
+        let mut buf = Vec::new();
+        let cancel = CancellationToken::new();
+        crate::filesystem::copy_stream_bounded(&mut stream, &mut buf, &cancel, Some(max_bytes)).await?;
+        stream.finish().await.map_err(|e| err(remote, e))?;
+        Ok(buf)
     }
 
     /// `mkdir -p`.
@@ -411,7 +412,6 @@ impl FtpFs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn formats_mfmt_times_in_utc() {

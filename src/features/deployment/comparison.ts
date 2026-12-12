@@ -26,7 +26,7 @@ export function createDeploymentComparison(server: DeploymentServerValid, root: 
     let pending = snapshots.get(entry.remotePath);
     if (!pending) {
       pending = withSsh(deploymentSecretKey(server), () =>
-        call(commands.remoteOpen(deploymentConnection(server), entry.remotePath, null)),
+        call(commands.remoteOpen(deploymentConnection(server), entry.remotePath)),
       );
       snapshots.set(entry.remotePath, pending);
       void pending.catch(() => snapshots.delete(entry.remotePath));

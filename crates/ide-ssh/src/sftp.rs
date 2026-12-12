@@ -229,24 +229,13 @@ impl SftpFs {
         self.download_cancellable(remote, local, &CancellationToken::new()).await
     }
 
-    /// Streams `remote` into a temporary file beside `local` and persists it only if the transfer
-    /// stays within `max_bytes`, avoiding partial cache files and aborting oversized transfers early.
-    pub async fn download_bounded(&self, remote: &str, local: &Path, max_bytes: u64) -> IdeResult<()> {
+    /// Reads `remote` into memory up to `max_bytes`, stopping immediately if the stream exceeds the cap.
+    pub async fn read_bounded(&self, remote: &str, max_bytes: u64) -> IdeResult<Vec<u8>> {
         let mut input = self.sftp.open(remote).await.map_err(|e| err(remote, e))?;
-        let dir = match local.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => dir,
-            _ => Path::new("."),
-        };
-        tokio::fs::create_dir_all(dir).await?;
-        let partial = tempfile::Builder::new().prefix(".download-").tempfile_in(dir)?;
-        let mut output = tokio::fs::File::from_std(partial.reopen()?);
+        let mut buf = Vec::new();
         let cancel = CancellationToken::new();
-        let copied = crate::filesystem::copy_stream_bounded(&mut input, &mut output, &cancel, Some(max_bytes)).await;
-        let closed = output.shutdown().await.map_err(IdeError::from);
-        drop(output);
-        copied.and(closed)?;
-        partial.persist(local).map_err(|e| e.error)?;
-        Ok(())
+        crate::filesystem::copy_stream_bounded(&mut input, &mut buf, &cancel, Some(max_bytes)).await?;
+        Ok(buf)
     }
 
     /// Streams `remote` into `local`, aborting promptly and cleaning up partial data on cancel or error.

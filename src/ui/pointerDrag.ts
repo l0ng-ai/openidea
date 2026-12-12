@@ -11,6 +11,8 @@ import styles from "./pointerDrag.module.css";
 export interface DragData {
   type: string;
   payload: string;
+  /** Lossless list of dragged paths for path drags (preserves POSIX filenames containing `\n`). */
+  paths?: readonly string[];
 }
 
 /** Project files dragged from the Project view: `payload` is the paths joined by `\n`, folders ending with `/`. */

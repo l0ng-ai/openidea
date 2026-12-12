@@ -2,13 +2,13 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_DEPLOYMENT_SERVER, DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { sshTargetId, type RemoteHostTarget } from "./model";
 import {
-  cacheRemoteFile,
   chooseUploadFiles,
   chooseUploadFolder,
   downloadTo,
   downloadToProject,
   ensureRoot,
   navigateRoot,
+  readRemoteFile,
   syncWithLocal,
   uploadLocalInto,
 } from "./remoteHost";
@@ -26,6 +26,7 @@ const ipc = vi.hoisted(() => ({
   selection: vi.fn(() => ["/project/src"] as string[]),
   upload: vi.fn(),
   remoteOpen: vi.fn(),
+  remoteReadBytes: vi.fn(),
   report: vi.fn(),
   confirm: vi.fn(),
   compare: vi.fn(),
@@ -64,6 +65,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     fsEntryKind: ipc.fsEntryKind,
     remoteUploadInto: ipc.upload,
     remoteOpen: ipc.remoteOpen,
+    remoteReadBytes: ipc.remoteReadBytes,
   },
 }));
 
@@ -78,6 +80,7 @@ beforeEach(() => {
   ipc.selection.mockReturnValue(["/project/src"]);
   ipc.upload.mockResolvedValue({ status: "ok", data: { files: 1, skipped: 0, errors: [] } });
   ipc.remoteOpen.mockResolvedValue({ status: "ok", data: "/cache/srv/a.txt" });
+  ipc.remoteReadBytes.mockResolvedValue({ status: "ok", data: "T0s=" });
   ipc.confirm.mockResolvedValue(false);
 });
 
@@ -311,48 +314,31 @@ it("resolves home root and navigates custom folders for direct SSH targets", asy
   );
 });
 
-it("cacheRemoteFile enforces maxBytes via live remoteOpen instead of stale cached listings", async () => {
+it("readRemoteFile reads remote bytes via remoteReadBytes without touching remoteOpen or cached listings", async () => {
   ipc.workflowSettings.mockReturnValue({
     deployment: { servers: [uploadServer], groups: [], defaultServer: null, autoUpload: "never" },
     ssh: { configs: [] },
   });
-  ipc.list.mockResolvedValueOnce({
-    status: "ok",
-    data: [
-      {
-        name: "shrank.bin",
-        path: "/srv/shrank.bin",
-        isDir: false,
-        isSymlink: false,
-        size: 2048,
-        mtime: null,
-        permissions: "",
-      },
-      existingFile,
-    ],
-  });
-  await ensureRoot(uploadServer);
 
-  expect(await cacheRemoteFile("missing", "/srv/a.txt", 1024)).toBeNull();
+  expect(await readRemoteFile("missing", "/srv/a.txt", 1024)).toBeNull();
+  expect(ipc.remoteReadBytes).not.toHaveBeenCalled();
+
+  ipc.remoteReadBytes.mockResolvedValueOnce({ status: "ok", data: "T0s=" });
+  expect(await readRemoteFile("upload", "/srv/shrank.bin", 1024)).toEqual(Uint8Array.of(79, 75));
+  expect(ipc.remoteReadBytes).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh" }, "/srv/shrank.bin", 1024);
   expect(ipc.remoteOpen).not.toHaveBeenCalled();
 
-  // Even when the cached listing still reports 2048 bytes, remoteOpen decides from live remote size.
-  ipc.remoteOpen.mockResolvedValueOnce({ status: "ok", data: "/cache/srv/shrank.bin" });
-  expect(await cacheRemoteFile("upload", "/srv/shrank.bin", 1024)).toBe("/cache/srv/shrank.bin");
-  expect(ipc.remoteOpen).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh" }, "/srv/shrank.bin", 1024);
-
-  // Oversized / folder rejections from remoteOpen return null instead of throwing.
-  ipc.remoteOpen.mockResolvedValueOnce({
+  // Oversized / folder rejections from remoteReadBytes return null instead of throwing.
+  ipc.remoteReadBytes.mockResolvedValueOnce({
     status: "error",
     error: { kind: "invalidInput", message: "File exceeds maximum size of 1024 bytes" },
   });
-  expect(await cacheRemoteFile("upload", "/srv/unlisted-big.bin", 1024)).toBeNull();
-  expect(ipc.remoteOpen).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh" }, "/srv/unlisted-big.bin", 1024);
+  expect(await readRemoteFile("upload", "/srv/unlisted-big.bin", 1024)).toBeNull();
 
   // User cancellation still propagates so multi-file drops stop prompting.
-  ipc.remoteOpen.mockResolvedValueOnce({
+  ipc.remoteReadBytes.mockResolvedValueOnce({
     status: "error",
     error: { kind: "cancelled", message: "Cancelled" },
   });
-  await expect(cacheRemoteFile("upload", "/srv/a.txt", 1024)).rejects.toThrow();
+  await expect(readRemoteFile("upload", "/srv/a.txt", 1024)).rejects.toThrow();
 });

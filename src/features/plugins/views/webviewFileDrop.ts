@@ -13,7 +13,7 @@ import { isDraggingOut } from "@/platform/dragOut";
 import { call, callDesktop, commands, isCancelled, isTauri } from "@/platform/ipc";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { isRemoteWindow } from "@/platform/remote";
-import { CHANGES_DRAG, FILES_DRAG, REMOTE_FILES_DRAG, registerDropTarget } from "@/ui";
+import { CHANGES_DRAG, FILES_DRAG, REMOTE_FILES_DRAG, registerDropTarget, type DragData } from "@/ui";
 import { maybeRemoteHostService } from "@/workbench/contributions";
 import { registerFileDropHandler } from "@/workbench/fileDrop";
 import { pluginsBackend } from "../backend";
@@ -49,8 +49,9 @@ function droppedFileName(path: string, remote = false): string {
   return name || trimmed;
 }
 
-function parseDragFilePaths(payload: string, remote = false): string[] {
-  return payload.split("\n").filter((entry) => {
+function extractDragFilePaths(data: DragData, remote = false): string[] {
+  if (!data.paths) return [];
+  return data.paths.filter((entry) => {
     if (entry.length === 0 || entry.endsWith("/")) return false;
     return remote || !isWindowsPath(entry) || !entry.endsWith("\\");
   });
@@ -153,9 +154,9 @@ async function readRemoteHostDroppedFiles(server: string, paths: readonly string
   try {
     return await collectDroppedFiles(paths, async (remotePath) => {
       try {
-        const cachedPath = await service.openRemoteFile(server, remotePath, MAX_DROPPED_FILE_BYTES);
-        if (!cachedPath) return null;
-        return await readProjectDroppedFile(cachedPath, droppedFileName(remotePath, true));
+        const data = await service.readRemoteFile(server, remotePath, MAX_DROPPED_FILE_BYTES);
+        if (!data || data.byteLength > MAX_DROPPED_FILE_BYTES) return null;
+        return { name: droppedFileName(remotePath, true), data };
       } catch (err) {
         if (isCancelled(err)) throw err;
         return null;
@@ -218,7 +219,7 @@ export function installWebViewFileDrop(
       const droppable =
         data.type === REMOTE_FILES_DRAG
           ? parseRemoteDragPayload(data.payload) !== null
-          : parseDragFilePaths(data.payload, isRemoteWindow()).length > 0;
+          : extractDragFilePaths(data, isRemoteWindow()).length > 0;
       setDragActive(droppable);
     },
     leave: () => setDragActive(false),
@@ -229,7 +230,7 @@ export function installWebViewFileDrop(
         if (parsed) deliverFiles(readRemoteHostDroppedFiles(parsed.server, parsed.paths));
         return;
       }
-      const paths = parseDragFilePaths(data.payload, isRemoteWindow());
+      const paths = extractDragFilePaths(data, isRemoteWindow());
       if (paths.length) deliverFiles(collectDroppedFiles(paths, (p) => readProjectDroppedFile(p)));
     },
   });

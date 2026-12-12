@@ -74,8 +74,8 @@ export function activate(): () => void {
     if (s.project?.root !== prev.project?.root) useDeployment.setState({ trees: {}, remoteServer: null, sync: null });
   });
   provideRemoteHostService({
-    openRemoteFile: (serverId, remotePath, maxBytes) =>
-      import("./remoteHost").then((m) => m.cacheRemoteFile(serverId, remotePath, maxBytes)),
+    readRemoteFile: (serverId, remotePath, maxBytes) =>
+      import("./remoteHost").then((m) => m.readRemoteFile(serverId, remotePath, maxBytes)),
   });
   const disposers = [
     () => provideRemoteHostService(undefined),

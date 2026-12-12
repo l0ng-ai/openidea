@@ -299,28 +299,29 @@ impl RemoteService {
     }
 
     /// Downloads a remote file for editing; saving the copy uploads it back.
-    ///
-    /// When `max_bytes` is set, directories and files larger than the limit are rejected before
-    /// the transfer completes and no partial file is left in the cache.
-    pub async fn open_remote(
-        &self,
-        connection: &FsConnection,
-        remote: &str,
-        max_bytes: Option<u64>,
-    ) -> IdeResult<PathBuf> {
+    pub async fn open_remote(&self, connection: &FsConnection, remote: &str) -> IdeResult<PathBuf> {
         let rel = remote
             .split('/')
             .filter(|s| !s.is_empty() && *s != ".." && *s != ".")
             .fold(PathBuf::new(), |p, s| p.join(s.replace('%', "%25").replace(':', "%3A").replace('\\', "%5C")));
         let local = self.cache.join(sanitize(&cache_key(connection))).join(rel);
         let fs = self.fs(connection).await?;
-        let r = fs.download_bounded(remote, &local, max_bytes).await;
+        let r = fs.download(remote, &local).await;
         fs.close().await;
         r?;
         self.edits
             .lock()
             .insert(local.clone(), RemoteEdit { connection: connection.clone(), remote: remote.to_owned() });
         Ok(local)
+    }
+
+    /// Reads a remote file into memory up to `max_bytes` without touching the edit cache or
+    /// any pending save upload.
+    pub async fn read_remote(&self, connection: &FsConnection, remote: &str, max_bytes: u64) -> IdeResult<Vec<u8>> {
+        let fs = self.fs(connection).await?;
+        let r = fs.read_bounded(remote, max_bytes).await;
+        fs.close().await;
+        r
     }
 
     /// The remote file a local copy stands for.

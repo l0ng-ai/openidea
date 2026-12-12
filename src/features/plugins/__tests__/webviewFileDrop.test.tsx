@@ -205,7 +205,7 @@ describe("WebView file drop host handling", () => {
     expect(opened).toEqual(["file:/local/readme.md"]);
     expect(readFileBytes).not.toHaveBeenCalled();
 
-    const drag = dragSession({ type: FILES_DRAG, payload: "/project/a.txt" });
+    const drag = dragSession({ type: FILES_DRAG, payload: "/project/a.txt", paths: ["/project/a.txt"] });
     expect(drag.move(50, 50)).toBe(false);
     expect(drag.drop(50, 50)).toBe(false);
     expect(posted.filter((p) => "fileDrop" in p.message || "fileDragState" in p.message)).toEqual([]);
@@ -230,9 +230,11 @@ describe("WebView file drop host handling", () => {
 
     send({ fileDrop: true });
 
+    const firstPaths = ["/project/src/", "/project/a.txt", "/project/huge.bin", "/project/sub/b.png"];
     const drag = dragSession({
       type: FILES_DRAG,
-      payload: "/project/src/\n/project/a.txt\n/project/huge.bin\n/project/sub/b.png",
+      payload: firstPaths.join("\n"),
+      paths: firstPaths,
     });
     expect(drag.move(50, 50)).toBe(true);
     expect(drag.move(55, 55)).toBe(true);
@@ -257,7 +259,11 @@ describe("WebView file drop host handling", () => {
     expect(readFileBytes).not.toHaveBeenCalledWith("/project/src");
 
     // Commit Changes tree drag (`CHANGES_DRAG`).
-    const changes = dragSession({ type: CHANGES_DRAG, payload: "/project/changed.ts" });
+    const changes = dragSession({
+      type: CHANGES_DRAG,
+      payload: "/project/changed.ts",
+      paths: ["/project/changed.ts"],
+    });
     expect(changes.drop(50, 50)).toBe(true);
     await waitFor(() => expect(posted.filter((p) => "fileDrop" in p.message)).toHaveLength(2));
     const changeFiles = posted.filter((p) => "fileDrop" in p.message)[1]!.message.fileDrop as Array<{
@@ -269,9 +275,11 @@ describe("WebView file drop host handling", () => {
     // Cap at MAX_DROPPED_FILES (10) even if more paths are dragged.
     for (let i = 0; i < MAX_DROPPED_FILES + 3; i++) contents.set(`/project/f${i}.txt`, Uint8Array.of(i));
     readFileBytes.mockClear();
+    const manyPaths = Array.from({ length: MAX_DROPPED_FILES + 3 }, (_, i) => `/project/f${i}.txt`);
     const many = dragSession({
       type: FILES_DRAG,
-      payload: Array.from({ length: MAX_DROPPED_FILES + 3 }, (_, i) => `/project/f${i}.txt`).join("\n"),
+      payload: manyPaths.join("\n"),
+      paths: manyPaths,
     });
     expect(many.drop(50, 50)).toBe(true);
     await waitFor(() => expect(posted.filter((p) => "fileDrop" in p.message)).toHaveLength(3));
@@ -281,7 +289,38 @@ describe("WebView file drop host handling", () => {
 
     // Unsubscribing disables interception immediately.
     send({ fileDrop: false });
-    expect(dragSession({ type: FILES_DRAG, payload: "/project/a.txt" }).move(50, 50)).toBe(false);
+    expect(dragSession({ type: FILES_DRAG, payload: "/project/a.txt", paths: ["/project/a.txt"] }).move(50, 50)).toBe(
+      false,
+    );
+  });
+
+  it("preserves exact path identity when a POSIX path contains a newline instead of splitting payload", async () => {
+    const weirdPath = "/work/name\n/etc/passwd";
+    const readFileBytes = vi.fn(async (path: string) => {
+      if (path === weirdPath) return Uint8Array.of(42);
+      throw new Error(`unexpected read of ${path}`);
+    });
+    const view = mountWebView({ readFileBytes });
+    const { wrap, posted, send } = await setupFrame(view.container);
+    document.elementFromPoint = () => wrap;
+    send({ fileDrop: true });
+
+    const drag = dragSession({
+      type: FILES_DRAG,
+      payload: weirdPath,
+      paths: [weirdPath],
+    });
+    expect(drag.drop(50, 50)).toBe(true);
+    await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
+
+    expect(readFileBytes).toHaveBeenCalledTimes(1);
+    expect(readFileBytes).toHaveBeenCalledWith(weirdPath);
+    expect(readFileBytes).not.toHaveBeenCalledWith("/etc/passwd");
+    const files = posted.find((p) => "fileDrop" in p.message)!.message.fileDrop as Array<{
+      name: string;
+      data: Uint8Array;
+    }>;
+    expect(files).toEqual([{ name: "passwd", data: Uint8Array.of(42) }]);
   });
 
   it("delivers FILES_DRAG from a remote SSH/Iroh project window via chunked readFileRange", async () => {
@@ -310,9 +349,11 @@ describe("WebView file drop host handling", () => {
     document.elementFromPoint = () => wrap;
     send({ fileDrop: true });
 
+    const remotePaths = ["/remote/dir", "/remote/huge.dat", "/remote/archive.bin"];
     const drag = dragSession({
       type: FILES_DRAG,
-      payload: "/remote/dir\n/remote/huge.dat\n/remote/archive.bin",
+      payload: remotePaths.join("\n"),
+      paths: remotePaths,
     });
     expect(drag.drop(50, 50)).toBe(true);
     await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
@@ -332,15 +373,14 @@ describe("WebView file drop host handling", () => {
     expect(files[0]!.data[size - 1]).toBe((size - 1) % 251);
   });
 
-  it("delivers REMOTE_FILES_DRAG from the Remote Host tool window while preserving remote filenames", async () => {
-    const openRemoteFile = vi.fn(async (server: string, remotePath: string) => {
+  it("delivers REMOTE_FILES_DRAG from the Remote Host tool window via readRemoteFile without touching the edit cache", async () => {
+    const readRemoteFile = vi.fn(async (_server: string, remotePath: string) => {
       if (remotePath === "/srv/folder") return null;
-      return `/cache/${server}/logs/app%3A2026.log`;
-    });
-    provideRemoteHostService({ openRemoteFile });
-    const readFileBytes = vi.fn(async (path: string) => {
-      expect(path).toBe("/cache/prod/logs/app%3A2026.log");
       return Uint8Array.of(79, 75);
+    });
+    provideRemoteHostService({ readRemoteFile });
+    const readFileBytes = vi.fn(async () => {
+      throw new Error("readFileBytes must not be called for Remote Host drops");
     });
 
     const view = mountWebView({ readFileBytes });
@@ -356,36 +396,23 @@ describe("WebView file drop host handling", () => {
     expect(drag.drop(50, 50)).toBe(true);
     await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
 
-    expect(openRemoteFile).toHaveBeenCalledWith("prod", "/srv/folder", MAX_DROPPED_FILE_BYTES);
-    expect(openRemoteFile).toHaveBeenCalledWith("prod", "/srv/logs/app:2026.log", MAX_DROPPED_FILE_BYTES);
+    expect(readRemoteFile).toHaveBeenCalledWith("prod", "/srv/folder", MAX_DROPPED_FILE_BYTES);
+    expect(readRemoteFile).toHaveBeenCalledWith("prod", "/srv/logs/app:2026.log", MAX_DROPPED_FILE_BYTES);
     const files = posted.find((p) => "fileDrop" in p.message)!.message.fileDrop as Array<{
       name: string;
       data: Uint8Array;
     }>;
     expect(files).toEqual([{ name: "app:2026.log", data: Uint8Array.of(79, 75) }]);
 
-    // In a remote window, `remoteOpen` caches on the remote project_host, so reading uses `fsProbe` + `readFileRange`.
+    // Works identically in a remote SSH/Iroh window too (reads directly via readRemoteFile, never local fs).
     useRemote.setState({ session: { id: "ssh-dev" } as unknown as RemoteSession });
-    vi.spyOn(commands, "fsProbe").mockResolvedValueOnce({
-      status: "ok",
-      data: { size: 3, binary: false, tooLarge: false } as FileProbe,
-    });
-    const readFileRange = vi.fn(async () => ({ total: 3, data: Uint8Array.of(1, 2, 3) }));
-    setPluginsBackend({
-      ...createMemoryPluginsBackend([]),
-      webPageUrl: async () => "about:blank",
-      readFileBytes: vi.fn(async () => {
-        throw new Error("readFileBytes must not be called for remote project_host cache");
-      }),
-      readFileRange,
-    });
+    readRemoteFile.mockResolvedValueOnce(Uint8Array.of(1, 2, 3));
     const remoteDrag = dragSession({
       type: REMOTE_FILES_DRAG,
       payload: JSON.stringify({ server: "prod", paths: ["/srv/logs/app:2026.log"] }),
     });
     expect(remoteDrag.drop(50, 50)).toBe(true);
     await waitFor(() => expect(posted.filter((p) => "fileDrop" in p.message)).toHaveLength(2));
-    expect(readFileRange).toHaveBeenCalledWith("/cache/prod/logs/app%3A2026.log", 0, 3);
     const remoteFiles = posted.filter((p) => "fileDrop" in p.message)[1]!.message.fileDrop as Array<{
       name: string;
       data: Uint8Array;
@@ -439,7 +466,9 @@ describe("WebView file drop host handling", () => {
     const hidden = makeDeps();
     await handleFileDrop(["/Users/me/code.ts"], 50, 50, hidden.deps);
     expect(hidden.opened).toEqual(["file:/Users/me/code.ts"]);
-    expect(dragSession({ type: FILES_DRAG, payload: "/project/a.txt" }).move(50, 50)).toBe(false);
+    expect(dragSession({ type: FILES_DRAG, payload: "/project/a.txt", paths: ["/project/a.txt"] }).move(50, 50)).toBe(
+      false,
+    );
 
     // 5. Switching back to visible automatically re-enables file drop without the page re-subscribing.
     view.rerender(
@@ -502,11 +531,11 @@ describe("WebView file drop host handling", () => {
   });
 
   it("preserves backslashes in remote filenames while splitting native Windows paths", async () => {
-    const openRemoteFile = vi.fn(async (_server: string, remotePath: string) => {
-      if (remotePath === "/srv/a\\b.txt") return "/cache/prod/a%5Cb.txt";
+    const readRemoteFile = vi.fn(async (_server: string, remotePath: string) => {
+      if (remotePath === "/srv/a\\b.txt") return Uint8Array.of(65);
       return null;
     });
-    provideRemoteHostService({ openRemoteFile });
+    provideRemoteHostService({ readRemoteFile });
     const readFileBytes = vi.fn(async () => Uint8Array.of(65));
 
     const view = mountWebView({ readFileBytes });
@@ -556,7 +585,8 @@ describe("WebView file drop host handling", () => {
     document.elementFromPoint = () => wrap;
     send({ fileDrop: true });
 
-    const drag = dragSession({ type: FILES_DRAG, payload: "/remote/shrunk.bin\n/remote/stable.bin" });
+    const shrinkPaths = ["/remote/shrunk.bin", "/remote/stable.bin"];
+    const drag = dragSession({ type: FILES_DRAG, payload: shrinkPaths.join("\n"), paths: shrinkPaths });
     expect(drag.drop(50, 50)).toBe(true);
     await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
 

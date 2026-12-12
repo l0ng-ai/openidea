@@ -207,48 +207,34 @@ impl RemoteFs {
         }
     }
 
-    /// Downloads `remote` to `local`, enforcing `max_bytes` against live remote metadata and
-    /// during the transfer stream when set. Oversized files and directories are rejected before
-    /// completing the transfer and without clobbering any existing cached file at `local`.
-    pub async fn download_bounded(&self, remote: &str, local: &Path, max_bytes: Option<u64>) -> IdeResult<()> {
-        let Some(limit) = max_bytes else {
-            return self.download(remote, local).await;
-        };
+    /// Reads `remote` into memory up to `max_bytes`, checking live remote metadata before transfer
+    /// and aborting the stream immediately if the file exceeds `max_bytes`. Never writes to disk
+    /// or touches the Remote Host edit cache.
+    pub async fn read_bounded(&self, remote: &str, max_bytes: u64) -> IdeResult<Vec<u8>> {
         if let Ok(Some(entry)) = self.stat(remote).await {
             if entry.is_dir {
-                return Err(IdeError::invalid(format!("Cannot download folder: {remote}")));
+                return Err(IdeError::invalid(format!("Cannot read folder: {remote}")));
             }
-            if entry.size > limit {
-                return Err(IdeError::invalid(format!("File exceeds maximum size of {limit} bytes")));
+            if entry.size > max_bytes {
+                return Err(IdeError::invalid(format!("File exceeds maximum size of {max_bytes} bytes")));
             }
         }
         match self {
-            Self::Sftp(fs) => fs.download_bounded(remote, local, limit).await,
-            Self::Ftp(fs) => fs.download_bounded(remote, local, limit).await,
+            Self::Sftp(fs) => fs.read_bounded(remote, max_bytes).await,
+            Self::Ftp(fs) => fs.read_bounded(remote, max_bytes).await,
             Self::Local => {
-                reject_same_file(Path::new(remote), local).await?;
                 let meta = tokio::fs::metadata(remote).await?;
                 if meta.is_dir() {
-                    return Err(IdeError::invalid(format!("Cannot download folder: {remote}")));
+                    return Err(IdeError::invalid(format!("Cannot read folder: {remote}")));
                 }
-                if meta.len() > limit {
-                    return Err(IdeError::invalid(format!("File exceeds maximum size of {limit} bytes")));
+                if meta.len() > max_bytes {
+                    return Err(IdeError::invalid(format!("File exceeds maximum size of {max_bytes} bytes")));
                 }
-                let dir = match local.parent() {
-                    Some(dir) if !dir.as_os_str().is_empty() => dir,
-                    _ => Path::new("."),
-                };
-                tokio::fs::create_dir_all(dir).await?;
-                let partial = tempfile::Builder::new().prefix(".download-").tempfile_in(dir)?;
                 let mut input = tokio::fs::File::open(remote).await?;
-                let mut output = tokio::fs::File::from_std(partial.reopen()?);
+                let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
                 let cancel = CancellationToken::new();
-                let copied = copy_stream_bounded(&mut input, &mut output, &cancel, Some(limit)).await;
-                let closed = tokio::io::AsyncWriteExt::shutdown(&mut output).await.map_err(IdeError::from);
-                drop(output);
-                copied.and(closed)?;
-                partial.persist(local).map_err(|e| e.error)?;
-                Ok(())
+                copy_stream_bounded(&mut input, &mut buf, &cancel, Some(max_bytes)).await?;
+                Ok(buf)
             }
         }
     }

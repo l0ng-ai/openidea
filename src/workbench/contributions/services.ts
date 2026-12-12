@@ -184,10 +184,10 @@ let agentsServiceImpl: AgentsService | undefined;
 export const provideAgentsService = (s: AgentsService | undefined) => void (agentsServiceImpl = s);
 export const maybeAgentsService = (): AgentsService | undefined => agentsServiceImpl;
 
-/** Downloading Remote Host files to a cached path, provided by the deployment feature. */
+/** Reading Remote Host files directly into memory, provided by the deployment feature. */
 export interface RemoteHostService {
-  /** Downloads `remotePath` on `serverId` to a cached path on the project host, or null when skipped. */
-  openRemoteFile(serverId: string, remotePath: string, maxBytes?: number): Promise<string | null>;
+  /** Reads `remotePath` on `serverId` up to `maxBytes` without touching the edit cache, or null when skipped. */
+  readRemoteFile(serverId: string, remotePath: string, maxBytes: number): Promise<Uint8Array | null>;
 }
 
 let remoteHostServiceImpl: RemoteHostService | undefined;
