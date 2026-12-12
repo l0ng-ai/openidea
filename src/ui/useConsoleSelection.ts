@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from "react";
 import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
 import { rowElement } from "./consoleCaret";
 import { PopupDocument } from "./popupDocument";
@@ -15,18 +15,20 @@ type SelectedRows = {
   dragging: boolean;
   ends: boolean;
   collapsed: boolean;
-  /** The document whose selection these rows come from: a detached tool window has its own. */
-  doc: Document;
+  /** The panel's stay in one document these rows come from: a detached tool window has its own selection. */
+  mount: object;
 };
 
 /** Keep the browser's selection endpoints, and the text between them, mounted. */
 export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, pauseFollow: () => void) {
   const pause = useEffectEvent(pauseFollow);
   const [selected, setSelected] = useState<SelectedRows | null>(null);
-  /** The document whose current selection the keyboard (the caret) made, not the mouse. */
-  const keyboard = useRef<Document | null>(null);
+  /** The panel's stay in one document whose current selection the keyboard (the caret) made, not the mouse. */
+  const keyboard = useRef<object | null>(null);
   // A detached tool window moves the mounted console into its own document.
   const doc = useContext(PopupDocument) ?? document;
+  // A new token each time the panel moves (detaching and docking again), so state from an earlier stay never matches.
+  const mount = useMemo(() => ({ doc }), [doc]);
 
   useEffect(() => {
     const el = host.current;
@@ -46,9 +48,9 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
               start: Math.min(anchor, focus),
               end: Math.max(anchor, focus),
               dragging,
-              ends: keyboard.current === doc && !dragging,
+              ends: keyboard.current === mount && !dragging,
               collapsed: selection.isCollapsed && !dragging,
-              doc,
+              mount,
             }
           : null;
       setSelected((prev) =>
@@ -57,7 +59,7 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
         prev?.dragging === next?.dragging &&
         prev?.ends === next?.ends &&
         prev?.collapsed === next?.collapsed &&
-        prev?.doc === next?.doc
+        prev?.mount === next?.mount
           ? prev
           : next,
       );
@@ -70,7 +72,7 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
       if (index === null) return;
       dragging = true;
       // Pin the anchor before a scroll can recycle it, even before selectionchange fires.
-      setSelected({ start: index, end: index, dragging: true, ends: false, collapsed: false, doc });
+      setSelected({ start: index, end: index, dragging: true, ends: false, collapsed: false, mount });
       pause();
     };
     const up = () => {
@@ -85,12 +87,12 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
       doc.removeEventListener("mouseup", up);
       doc.removeEventListener("selectionchange", update);
     };
-  }, [host, doc]);
+  }, [host, doc, mount]);
 
   const rangeExtractor = useCallback(
     (range: Range) => {
       const visible = defaultRangeExtractor(range);
-      if (!selected || selected.doc !== doc || !visible.length) return visible;
+      if (!selected || selected.mount !== mount || !visible.length) return visible;
       const indices = new Set(visible);
       if (selected.collapsed || selected.ends) {
         for (const i of [selected.start, selected.end]) if (i < range.count) indices.add(i);
@@ -105,17 +107,17 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
       for (let i = start; i <= end; i++) indices.add(i);
       return [...indices].sort((a, b) => a - b);
     },
-    [selected, doc],
+    [selected, mount],
   );
   /** Marks the selection about to be set as the caret's, before its selectionchange. */
   const markKeyboardSelection = useCallback(() => {
-    keyboard.current = doc;
-  }, [doc]);
+    keyboard.current = mount;
+  }, [mount]);
   /** Whether the live selection was made with the keyboard. */
-  const keyboardSelection = useCallback(() => keyboard.current === doc, [doc]);
+  const keyboardSelection = useCallback(() => keyboard.current === mount, [mount]);
   return {
     rangeExtractor,
-    selecting: selected !== null && selected.doc === doc && !selected.collapsed,
+    selecting: selected !== null && selected.mount === mount && !selected.collapsed,
     markKeyboardSelection,
     keyboardSelection,
   };

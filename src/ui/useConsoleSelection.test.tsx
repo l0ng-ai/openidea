@@ -98,6 +98,38 @@ describe("console selection retention", () => {
     expect(result.current.keyboardSelection()).toBe(false);
   });
 
+  it("does not bring back an earlier selection when the console docks again", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const host = document.body.appendChild(document.createElement("div"));
+    const rows = [5, 6, 7].map((index) => {
+      const row = host.appendChild(document.createElement("div"));
+      row.dataset.index = String(index);
+      row.textContent = `output ${index}`;
+      return row;
+    });
+    let owner: Document = document;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <PopupDocument.Provider value={owner}>{children}</PopupDocument.Provider>
+    );
+    const { result, rerender } = renderHook(() => useConsoleSelection({ current: host }, () => {}), { wrapper });
+    act(() => {
+      result.current.markKeyboardSelection();
+      window.getSelection()!.setBaseAndExtent(rows[0]!.firstChild!, 1, rows[2]!.firstChild!, 3);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(result.current.selecting).toBe(true);
+    // Detach, select nothing there, dock again.
+    owner = frame.contentDocument!;
+    owner.body.append(host);
+    rerender();
+    owner = document;
+    document.body.append(host);
+    rerender();
+    expect(result.current.selecting).toBe(false);
+    expect(result.current.keyboardSelection()).toBe(false);
+    expect(result.current.rangeExtractor(viewport)).not.toContain(5);
+  });
+
   it.each([false, true])("keeps the full selected interval mounted (backward=%s)", (backward) => {
     const { result, select, pause } = setup();
     select(backward);

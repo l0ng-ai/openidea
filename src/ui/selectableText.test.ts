@@ -141,6 +141,39 @@ describe("copyMenuFor in a detached tool window", () => {
 });
 
 describe("copySelectionOnKeyDown", () => {
+  it("falls back to copying in the pane's own document when the clipboard API refuses", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+      configurable: true,
+    });
+    const main = mount(`<p id="main">main output</p>`).querySelector("#main")!;
+    window.getSelection()!.selectAllChildren(main);
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    const pane = doc.body.appendChild(doc.createElement("pre"));
+    pane.textContent = "child output";
+    doc.getSelection()!.selectAllChildren(pane);
+    const mainCopy = vi.fn().mockReturnValue(true);
+    const childCopy = vi.fn().mockReturnValue(true);
+    document.execCommand = mainCopy;
+    doc.execCommand = childCopy;
+    copySelectionOnKeyDown({
+      key: "c",
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      defaultPrevented: false,
+      nativeEvent: { isComposing: false } as KeyboardEvent,
+      target: pane,
+      currentTarget: pane,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+    await vi.waitFor(() => expect(childCopy).toHaveBeenCalledWith("copy"));
+    expect(mainCopy).not.toHaveBeenCalled();
+  });
+
   it("copies the selection of the pane's own document, as in a detached tool window", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

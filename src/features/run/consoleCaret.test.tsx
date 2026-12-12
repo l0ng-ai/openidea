@@ -195,10 +195,12 @@ describe("the Run console's caret", () => {
       });
       expect(log.querySelector('[data-index="4"]')).toBeNull();
       // ToolWindowSurface moves the mounted panel into the child window's document; then the row mounts.
+      const source = vi.spyOn(window.getSelection()!, "setBaseAndExtent");
       doc.body.append(container);
       mounted.limit = Infinity;
       rerender(view(doc, 2));
       expect(doc.getSelection()!.rangeCount).toBe(0);
+      expect(source).not.toHaveBeenCalled();
     } finally {
       frame.remove();
     }

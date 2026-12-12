@@ -47,10 +47,11 @@ export function copyMenuFor(target: EventTarget | null): MenuItem[] | null {
       icon: "copy",
       shortcut: formatBinding("Meta+C"),
       disabled: !text,
-      run: () => void copyText(text),
+      run: () => void copyText(text, el.ownerDocument),
     },
   ];
-  if (link) items.push({ id: "copy-link", label: "Copy Link Address", run: () => void copyText(link) });
+  if (link)
+    items.push({ id: "copy-link", label: "Copy Link Address", run: () => void copyText(link, el.ownerDocument) });
   return items;
 }
 
@@ -132,7 +133,7 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
 }
 
 /** Writes `text` to the clipboard; falls back to copying the live selection. */
-export async function copyText(text: string): Promise<void> {
+export async function copyText(text: string, doc: Document = document): Promise<void> {
   try {
     if (isTauri() || typeof navigator.clipboard?.writeText === "function") {
       await writeClipboardText(text);
@@ -141,7 +142,7 @@ export async function copyText(text: string): Promise<void> {
   } catch {
     // Clipboard API refused (permissions): the selection is still there.
   }
-  document.execCommand("copy");
+  doc.execCommand("copy");
 }
 
 /** Copy a DOM output selection locally, leaving editable children and other views alone. */
@@ -182,6 +183,6 @@ export function copySelectionOnKeyDown(
     return false;
   e.preventDefault();
   e.stopPropagation();
-  void copyText(textOf(selection));
+  void copyText(textOf(selection), e.currentTarget.ownerDocument);
   return true;
 }
