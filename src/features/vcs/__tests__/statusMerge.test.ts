@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus } from "@/bindings";
 import { commands } from "@/platform/ipc";
-import { mergeRepoStatus, mergeStatus, pairsRenames, scheduleRepoRefresh, useVcs } from "../store";
+import { mergeRepoStatus, mergeScoped, mergeStatus, pairsRenames, scheduleRepoRefresh, useVcs } from "../store";
 
 const file = (
   path: string,
@@ -65,6 +65,36 @@ describe("pairsRenames", () => {
     staged: kind,
     unstaged: null,
     renamedFrom,
+  });
+
+  it("mergeScoped merges like mergeStatus, or returns null when the read may have split a rename", () => {
+    const base = [
+      file("/r/dir/a", "dir/a"),
+      file("/r/dir-b", "dir-b"),
+      file("/other/x", "x"),
+      file("/r/x", "x"),
+      file("/r/answered", "answered"),
+      staged("/r/old.txt", "deleted"),
+    ];
+    const cases: [string[], FileStatus[]][] = [
+      [["/r/dir"], [file("/r/dir/c", "dir/c", "added"), file("/r/answered", "answered", "untracked")]],
+      [["/r/dir/"], []],
+      [["/r/new.txt"], [staged("/r/new.txt", "added")]],
+      [["/r/b.txt"], [staged("/r/b.txt", "renamed", "a.txt")]],
+    ];
+    for (const [changed, fresh] of cases) {
+      expect(mergeScoped(base, changed, fresh)).toEqual(
+        pairsRenames(base, changed, fresh) ? null : mergeStatus(base, changed, fresh),
+      );
+    }
+    expect(mergeScoped(base, ["/r/new.txt"], [staged("/r/new.txt", "added")])).toBeNull();
+    expect(mergeScoped(base, ["/r/dir"], [])?.map((f) => f.path)).toEqual([
+      "/r/answered",
+      "/r/dir-b",
+      "/r/old.txt",
+      "/other/x",
+      "/r/x",
+    ]);
   });
 
   it("takes the full status when the batch touches either side of a staged rename", () => {

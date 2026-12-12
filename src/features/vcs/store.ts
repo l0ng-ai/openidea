@@ -665,8 +665,10 @@ export function refreshPathsNow(paths: readonly string[]): Promise<void> {
       const fresh = await call(commands.vcsStatusPaths([...paths]));
       if (generation !== projectGeneration) return false;
       const current = useVcs.getState();
-      if (!current.statusLoaded || pairsRenames(current.status, paths, fresh)) return false;
-      applyStatus(mergeStatus(current.status, paths, fresh), current.branch);
+      // The rename check already finds the rows outside the batch; the merge reuses them.
+      const merged = current.statusLoaded ? mergeScoped(current.status, paths, fresh) : null;
+      if (!merged) return false;
+      applyStatus(merged, current.branch);
       useVcs.setState((st) => ({ version: st.version + 1 }));
       return true;
     } catch {
@@ -712,11 +714,30 @@ export function mergeStatus(
   fresh: readonly FileStatus[],
 ): FileStatus[] {
   const inBatch = coveredBy(changed);
+  return withFresh(
+    base.filter((f) => !inBatch(f.path)),
+    fresh,
+  );
+}
+
+/** `mergeStatus` for a scoped read, or null when the read may have split a rename (`pairsRenames`). */
+export function mergeScoped(
+  base: readonly FileStatus[],
+  changed: readonly string[],
+  fresh: readonly FileStatus[],
+): FileStatus[] | null {
+  const outside = outsideUnlessRenamed(base, changed, fresh);
+  return outside && withFresh(outside, fresh);
+}
+
+/** `outside`, the rows the batch does not cover, with `fresh` added and sorted. */
+function withFresh(outside: readonly FileStatus[], fresh: readonly FileStatus[]): FileStatus[] {
   // A path the read answered for replaces its old entry even when the batch did not name it.
   const answered = new Set(fresh.map((f) => stripSlash(f.path)));
-  const keep = (f: FileStatus) => !inBatch(f.path) && !answered.has(stripSlash(f.path));
   // Byte order, as the backend sorts a full status: a locale-aware compare would reorder it.
-  return [...base.filter(keep), ...fresh].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+  return [...outside.filter((f) => !answered.has(stripSlash(f.path))), ...fresh].sort((a, b) =>
+    a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0,
+  );
 }
 
 /** Whether `path` is one of `changed` or lies below one of them (whole segments only). */
@@ -739,14 +760,24 @@ export function pairsRenames(
   changed: readonly string[],
   fresh: readonly FileStatus[],
 ): boolean {
-  if (fresh.some((f) => f.renamedFrom)) return true;
+  return outsideUnlessRenamed(base, changed, fresh) === null;
+}
+
+/** The rows of `base` outside the batch, or null when `pairsRenames`. */
+function outsideUnlessRenamed(
+  base: readonly FileStatus[],
+  changed: readonly string[],
+  fresh: readonly FileStatus[],
+): FileStatus[] | null {
+  if (fresh.some((f) => f.renamedFrom)) return null;
   const inBatch = coveredBy(changed);
-  if (base.some((f) => f.renamedFrom && (inBatch(f.path) || inBatch(renamedFromPath(f) ?? "")))) return true;
+  if (base.some((f) => f.renamedFrom && (inBatch(f.path) || inBatch(renamedFromPath(f) ?? "")))) return null;
   // An addition and a deletion on either side of the batch may now pair up into a rename.
   const outside = base.filter((f) => !inBatch(f.path));
   const has = (list: readonly FileStatus[], kind: "added" | "deleted") =>
     list.some((f) => f.staged === kind || f.unstaged === kind);
-  return (has(fresh, "added") && has(outside, "deleted")) || (has(fresh, "deleted") && has(outside, "added"));
+  const pairs = (has(fresh, "added") && has(outside, "deleted")) || (has(fresh, "deleted") && has(outside, "added"));
+  return pairs ? null : outside;
 }
 
 export function applyStatus(
