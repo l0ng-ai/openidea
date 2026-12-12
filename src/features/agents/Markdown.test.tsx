@@ -826,6 +826,79 @@ describe("symbol links", () => {
     await waitFor(() => expect(code(container, "deferred_root_fn").dataset.path).toBe("/repo/custom/fix/src/lib.rs"));
     expect(askedWithin).toEqual(["/repo/custom/fix", "/repo"]);
   });
+
+  it("retries vcsWorktrees once on transient failure and guards unverified nested members on persistent failure", async () => {
+    const extSymbols: SymbolMatch[] = [
+      {
+        name: "nested_wt_only_fn",
+        kind: "function",
+        container: null,
+        path: "/external/api/topics/other/src/a.ts",
+        relPath: "api/topics/other/src/a.ts",
+        range: { start: { line: 4, col: 0 }, end: { line: 4, col: 17 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "retry_ok_fn",
+        kind: "function",
+        container: null,
+        path: "/external/api/lib/b.ts",
+        relPath: "api/lib/b.ts",
+        range: { start: { line: 2, col: 0 }, end: { line: 2, col: 11 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    let wtCalls = 0;
+    useProject.setState({
+      project: {
+        root: "/ws",
+        workspace: { projects: ["/external/api", "/external/api/topics/other", "/external/api/lib"] },
+      } as never,
+    });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd === "vcs_worktrees") {
+        wtCalls++;
+        if (wtCalls <= 2) throw new Error("transient git lock");
+        return [{ path: "/external/api/topics/other", main: false, prunable: false }];
+      }
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      return extSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+
+    // Persistent failure (first two calls throw): nested member hit is NOT fabricated into the task worktree.
+    const failed = render(
+      <Markdown
+        text={"Inspect `nested_wt_only_fn`."}
+        cwd="/external/api.worktrees/fix"
+        projectRoot="/external/api"
+        isolation="worktree"
+      />,
+    );
+    await waitFor(() => expect(wtCalls).toBe(2));
+    expect(code(failed.container, "nested_wt_only_fn").dataset.path).toBeUndefined();
+
+    // Once enumeration succeeds, ordinary nested member `/external/api/lib` remaps cleanly while linked worktree stays excluded.
+    const recovered = render(
+      <Markdown
+        text={"Inspect `retry_ok_fn` and `nested_wt_only_fn`."}
+        cwd="/external/api.worktrees/fix"
+        projectRoot="/external/api"
+        isolation="worktree"
+      />,
+    );
+    await waitFor(() =>
+      expect(code(recovered.container, "retry_ok_fn").dataset.path).toBe("/external/api.worktrees/fix/lib/b.ts"),
+    );
+    expect(code(recovered.container, "nested_wt_only_fn").dataset.path).toBeUndefined();
+  });
 });
 
 describe("inline semantic entities", () => {

@@ -374,7 +374,7 @@ function isCommitSha(text: string): boolean {
 
 function buildLookupPlan(cwd: string, taskProjectRoot?: string | null, isolation?: AgentTask["isolation"]) {
   const { project } = useProject.getState();
-  const attached = attachedProjectOf(cwd);
+  const attached = attachedProjectOf(cwd) ?? (taskProjectRoot ? attachedProjectOf(taskProjectRoot) : null);
   return symbolLookupPlan({
     cwd,
     taskProjectRoot,
@@ -398,6 +398,7 @@ async function linkSymbols(
   cwd: string,
   taskProjectRoot?: string | null,
   isolation?: AgentTask["isolation"],
+  onRetrySpan?: (code: HTMLElement) => void,
 ) {
   const plan = buildLookupPlan(cwd, taskProjectRoot, isolation);
   if (!plan.within) return;
@@ -407,19 +408,22 @@ async function linkSymbols(
     plan.within,
     refs.map((ref) => ref.name),
   );
-  const linkedWorktrees = plan.remapTo ? await lookupLinkedWorktrees(plan.sourceRoot) : [];
+  let wtLookup = plan.remapTo ? await lookupLinkedWorktrees(plan.sourceRoot) : { ok: true, worktrees: [] };
+  if (plan.remapTo && !wtLookup.ok) wtLookup = await lookupLinkedWorktrees(plan.sourceRoot);
+  const unverifiedMembers = wtLookup.ok ? [] : (useProject.getState().project?.workspace?.projects ?? []);
   const mentioned = mentionedPaths(root);
   await Promise.all(
     spans.map(async (code, at) => {
       if (await fileChecks.get(code)) return;
       const ref = refs[at]!;
-      const found = symbolsForTask(await answers.get(ref.name)!, plan, linkedWorktrees);
+      const raw = await answers.get(ref.name)!;
+      const found = symbolsForTask(raw, plan, wtLookup.worktrees, unverifiedMembers);
       const targets = symbolTargets(ref, found, mentioned, cwd);
-      if (
-        !code.isConnected ||
-        !targets.length ||
-        planSignature(buildLookupPlan(cwd, taskProjectRoot, isolation)) !== expectedPlanKey
-      ) {
+      if (!code.isConnected || planSignature(buildLookupPlan(cwd, taskProjectRoot, isolation)) !== expectedPlanKey) {
+        return;
+      }
+      if (!targets.length) {
+        if (!wtLookup.ok && raw.length > 0) onRetrySpan?.(code);
         return;
       }
       symbolLinked.add(code);
@@ -732,7 +736,8 @@ export function Markdown({
     let unobserve: (() => void) | null = null;
     const lookUp = (spans: HTMLElement[]) => {
       spans.forEach((span) => looked.current.add(span));
-      if (spans.length) void linkSymbols(root, spans, cwd, projectRoot, isolation);
+      if (spans.length)
+        void linkSymbols(root, spans, cwd, projectRoot, isolation, (span) => looked.current.delete(span));
     };
     const timer = setTimeout(() => {
       const spans = [...root.querySelectorAll<HTMLElement>("code")].filter(

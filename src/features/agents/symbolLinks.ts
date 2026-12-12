@@ -13,9 +13,15 @@ const NAMES_PER_FOLDER = 2000;
 const MAX_FOLDERS = 16;
 
 /** Linked Git worktree paths per source repository root, cached for fallback remap filtering. */
-const worktreesCache = new Map<string, Promise<string[]>>();
+const worktreesCache = new Map<string, Promise<LinkedWorktreesResult>>();
 const MAX_WORKTREE_CACHES = 8;
 let worktreesSubscribed = false;
+
+export interface LinkedWorktreesResult {
+  /** False only when `vcsWorktrees` rejected, distinguishing enumeration failure from an empty list. */
+  ok: boolean;
+  worktrees: string[];
+}
 
 /** Conventional folders excluded from indexing for agent worktrees (`AGENT_WORKTREE_DIRS` in `ide-host`). */
 const AGENT_WORKTREE_DIRS = [".worktrees", ".claude/worktrees"] as const;
@@ -352,11 +358,14 @@ function ensureWorktreesSubscription() {
 
 /**
  * Linked Git worktree paths for `sourceRoot`, cached per repository root.
- * Lets fallback remapping skip attached sibling worktrees without excluding ordinary nested members.
+ * Lets fallback remapping skip attached sibling worktrees without excluding ordinary nested members,
+ * while preserving failure status (`ok: false`) when `vcsWorktrees` rejects.
  */
-export function lookupLinkedWorktrees(sourceRoot: string): Promise<string[]> {
+export function lookupLinkedWorktrees(sourceRoot: string): Promise<LinkedWorktreesResult> {
   const key = normalizeFolder(sourceRoot);
-  if (!key || !isTauri() || typeof commands.vcsWorktrees !== "function") return Promise.resolve([]);
+  if (!key || !isTauri() || typeof commands.vcsWorktrees !== "function") {
+    return Promise.resolve({ ok: true, worktrees: [] });
+  }
   ensureWorktreesSubscription();
   const cached = worktreesCache.get(key);
   if (cached) {
@@ -369,16 +378,19 @@ export function lookupLinkedWorktrees(sourceRoot: string): Promise<string[]> {
     (trees) => {
       if (!Array.isArray(trees)) {
         worktreesCache.delete(key);
-        return [];
+        return { ok: true, worktrees: [] };
       }
-      return trees
-        .filter((tree) => tree && !tree.main && !tree.prunable && typeof tree.path === "string")
-        .map((tree) => normalizeFolder(tree.path))
-        .filter(Boolean);
+      return {
+        ok: true,
+        worktrees: trees
+          .filter((tree) => tree && !tree.main && !tree.prunable && typeof tree.path === "string")
+          .map((tree) => normalizeFolder(tree.path))
+          .filter(Boolean),
+      };
     },
     () => {
       worktreesCache.delete(key);
-      return [];
+      return { ok: false, worktrees: [] };
     },
   );
   worktreesCache.set(key, req);
@@ -396,12 +408,13 @@ export function symbolsForTask(
   symbols: readonly SymbolMatch[],
   plan: SymbolLookupPlan,
   linkedWorktrees: readonly string[] = [],
+  unverifiedNestedMembers: readonly string[] = [],
 ): SymbolMatch[] {
   if (!plan.remapTo) return [...symbols];
   const direct = symbols.filter((symbol) => under(plan.remapTo!, symbol.path));
   if (direct.length) return direct;
   const excluded: string[] = [...(plan.excludeFromRemap ?? [])];
-  for (const wt of linkedWorktrees) {
+  for (const wt of [...linkedWorktrees, ...unverifiedNestedMembers]) {
     const norm = normalizeFolder(wt);
     if (!norm || !under(plan.sourceRoot, norm)) continue;
     if (sameFolder(norm, plan.remapTo) || under(norm, plan.remapTo)) continue;
