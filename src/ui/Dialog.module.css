@@ -389,8 +389,13 @@
   align-items: stretch;
   background: var(--bg-app);
 }
+.sheetBackdrop:not(.bottomBackdrop),
+.bottomBackdrop .dialog.sheet {
+  animation: presentSheet var(--dur-slow) var(--ease);
+}
 /* Over the dialog's own size (a search popup's fixed height). */
 .dialog.sheet {
+  animation: none;
   width: 100% !important;
   height: 100% !important;
   max-width: none !important;
@@ -399,7 +404,7 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: env(safe-area-inset-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
 }
 .sheetHeader {
   flex: none;
@@ -446,6 +451,11 @@
 .sheetBackdrop.bottomBackdrop {
   align-items: flex-end;
   background: var(--bg-scrim);
+}
+@keyframes presentSheet {
+  from {
+    transform: translateY(100%);
+  }
 }
 .bottomBackdrop .dialog.sheet {
   height: auto !important;

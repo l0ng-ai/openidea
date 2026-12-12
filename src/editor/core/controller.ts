@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { isSameOrInside } from "@/platform/paths";
-import { basename, dirname, useProject } from "@/platform/project";
+import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -371,6 +371,7 @@ export class EditorController implements SlotHost {
   /** The disk conflict each path's notification reports, until its document is clean again. */
   private diskConflicts = new Map<string, { doc: DocId }>();
   private admitting = false;
+  private readonly reselectListeners = new Set<(input: EditorInput | null) => void>();
   /** Tabs restored from a saved session: not a user's activation, so a pending open still activates its tab. */
   private restoring = false;
   private closeRequests = 0;
@@ -390,6 +391,7 @@ export class EditorController implements SlotHost {
 
   start() {
     this.manager.start();
+    this.disposers.push(provideProjectDraftFlush(() => this.flushUntitledDrafts()));
     _provideNavigationHistory(() => this.nav.snapshot());
     _provideOpenEditorPaths(() => openFilePaths(useTabs.getState()));
     let prevTabs = useTabs.getState();
@@ -1422,6 +1424,8 @@ export class EditorController implements SlotHost {
     if (!path) return false;
     const untitled = model.path;
     try {
+      if (!(await model.sync.flushDraft()) || model.closed || !model.sync.idle)
+        throw new Error(tx("Untitled files were not saved"));
       const info = await this.manager.backend.saveAs(model.doc, path);
       this.manager.retarget(model, info);
       this.swapUntitledTabs(untitled, info.path);
@@ -1595,6 +1599,10 @@ export class EditorController implements SlotHost {
         useTabs.setState(s, true);
       } finally {
         this.admitting = false;
+      }
+      // The active editor can be behind a tool window on a phone, even when the tab stays the same.
+      if (activate && this.reselectListeners.size && this.activeTabOf(before)?.input.key === input.key) {
+        for (const listener of this.reselectListeners) listener(input);
       }
       const replaced = preview && closedDocuments(before, s, kinds);
       if (replaced && replaced.length) await this.releaseDocuments(replaced).catch((e) => this.documentError(e));
@@ -2511,14 +2519,19 @@ export class EditorController implements SlotHost {
     return tab?.input ?? null;
   }
 
-  onActiveInputChange(fn: (input: EditorInput | null) => void): () => void {
+  onActiveInputChange(fn: (input: EditorInput | null) => void, options?: { includeReselect?: boolean }): () => void {
+    if (options?.includeReselect) this.reselectListeners.add(fn);
     let prev = this.activeInput()?.key;
-    return useTabs.subscribe(() => {
+    const unsubscribe = useTabs.subscribe(() => {
       const input = this.activeInput();
       if (input?.key === prev) return;
       prev = input?.key;
       fn(input);
     });
+    return () => {
+      unsubscribe();
+      this.reselectListeners.delete(fn);
+    };
   }
 
   activePath(): string | null {
@@ -2600,11 +2613,6 @@ export class EditorController implements SlotHost {
       };
       this.closeSession = session;
       try {
-        await Promise.all(
-          [...this.manager.byPath.values()].filter((m) => isUntitledUri(m.path)).map((m) => m.sync.whenIdle()),
-        );
-        if (generation !== this.projectGeneration || this.closeSession !== session)
-          throw new Error("The editor close decision is no longer current");
         for (const d of documents) {
           prepared.push(d);
           this.preparedDocuments.set(d.input.key, d);
@@ -2625,6 +2633,12 @@ export class EditorController implements SlotHost {
     }).finally(() => {
       --this.closeRequests;
     });
+  }
+
+  private async flushUntitledDrafts() {
+    const drafts = [...this.manager.byPath.values()].filter((m) => isUntitledUri(m.path));
+    const synced = await Promise.all(drafts.map((m) => m.sync.flushDraft()));
+    if (synced.includes(false)) throw new Error(tx("Untitled files were not saved"));
   }
 
   cancelClose(): void {

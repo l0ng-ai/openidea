@@ -97,6 +97,11 @@ export function isPopupOpen(): boolean {
   return layers.length + anonymous > 0;
 }
 
+/** Only the foremost layer may follow a swipe. */
+export function topPopupElement(): HTMLElement | null {
+  return layers.at(-1)?.el() ?? null;
+}
+
 /** Android Back belongs to the top layer before the mobile workbench. */
 export function backFromPopup(): boolean {
   if (!isPopupOpen()) return false;
