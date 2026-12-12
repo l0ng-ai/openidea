@@ -439,18 +439,19 @@ impl AndroidSources {
     /// `text` to compare messages by: variants that fail alike differ in the folders their variant
     /// and its tasks have in a module's build folder. The module and the file name stay.
     pub(super) fn without_variants(&self, text: &str) -> String {
-        let mut out = text.to_owned();
+        // Tools may print either separator on Windows.
+        let mut out = text.replace('\\', "/");
         for m in &self.modules {
             let mut variants: Vec<&String> = m.variants.iter().filter(|v| !v.is_empty()).collect();
             variants.sort_by_key(|v| std::cmp::Reverse(v.len()));
             let mut rest = std::mem::take(&mut out);
-            let build_dir = m.build_dir.to_string_lossy();
-            while let Some(at) = rest.find(&*build_dir) {
+            let build_dir = m.build_dir.to_string_lossy().replace('\\', "/");
+            while let Some(at) = rest.find(&build_dir) {
                 let tail = rest.split_off(at + build_dir.len());
                 out.push_str(&rest);
                 let end = tail.find([' ', ',', '\n']).unwrap_or(tail.len());
-                for part in tail[..end].split_inclusive(['/', '\\']) {
-                    let Some(folder) = part.strip_suffix(['/', '\\']) else {
+                for part in tail[..end].split_inclusive('/') {
+                    let Some(folder) = part.strip_suffix('/') else {
                         out.push_str(part);
                         continue;
                     };

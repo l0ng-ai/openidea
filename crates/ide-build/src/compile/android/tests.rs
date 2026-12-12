@@ -45,7 +45,9 @@ fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     for (path, text) in base.iter().chain(files) {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text.replace("@ROOT@", &root.to_string_lossy())).unwrap();
+        // Only the merge logs name it, which are JSON: a Windows path has its separators escaped.
+        let name = serde_json::to_string(&root).unwrap();
+        std::fs::write(file, text.replace("@ROOT@", name.trim_matches('"'))).unwrap();
     }
     (tmp, root)
 }
@@ -586,6 +588,18 @@ fn a_line_that_is_blank_now_is_marked_by_a_point() {
     let (_tmp, root) = project(&[("a.xml", "<a>\n    \n</a>\n")]);
     let range = messages(&root, &format!("ERROR: {}/a.xml:2: AAPT: error: x", root.display()))[0].range.unwrap();
     assert_eq!(range.start, range.end);
+}
+
+#[test]
+fn variants_are_told_apart_with_windows_paths_too() {
+    let (_tmp, root) = project(&[]);
+    let mut android = AndroidSources::new(&root, &[module(&root, ":app")]).unwrap();
+    android.modules[0].build_dir = PathBuf::from(r"C:\My App\app\build");
+    let key = |path: &str| android.without_variants(&format!("Type A is defined multiple times: {path}, x"));
+    let free = r"C:\My App\app\build\dex\freeRelease\dexBuilderFreeRelease\A.dex";
+    assert_eq!(key(free), key(&free.replace("freeRelease", "paidRelease").replace("FreeRelease", "PaidRelease")));
+    assert_eq!(key(free), key(&free.replace('\\', "/")));
+    assert_ne!(key(r"C:\My App\app\build\libs\freeRelease.jar"), key(r"C:\My App\app\build\libs\paidRelease.jar"));
 }
 
 #[test]
