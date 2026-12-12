@@ -235,7 +235,8 @@ fn file_ranking_is_idea_like() {
     let m = &idx.find_files("main", 1)[0];
     assert_eq!(m.indices, vec![4, 5, 6, 7]);
     let m = &idx.find_files("ui/btn", 1)[0];
-    let shown: String = m.indices.iter().map(|&i| m.rel_path.chars().nth(i as usize).unwrap()).collect();
+    let units: Vec<u16> = m.rel_path.encode_utf16().collect();
+    let shown = String::from_utf16_lossy(&m.indices.iter().map(|&i| units[i as usize]).collect::<Vec<_>>());
     assert_eq!(shown.to_lowercase(), "uibtn");
 }
 
@@ -318,6 +319,10 @@ fn symbol_ranking_is_idea_like() {
     // Indices into the name.
     let m = &idx.find_symbols("OCo", SymbolFilter::Types, 1)[0];
     assert_eq!(m.indices, vec![0, 5, 6]);
+    // UTF-16 units, as the UI slices the name: the astral char takes two.
+    let f = Fixture::new(&[("src/app.js", "function 𠮷Order() {}\n")]);
+    let m = &f.open().find_symbols("Order", SymbolFilter::All, 1)[0];
+    assert_eq!((m.name.as_str(), &m.indices[..]), ("𠮷Order", &[2, 3, 4, 5, 6][..]));
     assert!(idx.find_symbols("", SymbolFilter::All, 5).is_empty());
 }
 

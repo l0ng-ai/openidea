@@ -4812,6 +4812,7 @@ dependencies = [
  "specta",
  "tempfile",
  "tracing",
+ "unicode-segmentation",
 ]
 
 [[package]]
