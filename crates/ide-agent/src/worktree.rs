@@ -1606,11 +1606,15 @@ fn restore_content(
     }
 }
 
+/// The folder the files of nested repositories are named from, once looked up (`Some(None)`:
+/// there is none), so a batch of files looks it up once.
+pub(crate) type NestedBase = Option<Option<PathBuf>>;
+
 /// Where `change` is below the checkout: its `rel_path`, unless that was written for the user
 /// (the files of nested repositories are named from the folder holding them).
 /// `nested_base` holds that folder once found.
 /// Fails, rather than going by the name written for the user, when that folder can't be found.
-fn native_rel(nested_base: &mut Option<Option<PathBuf>>, cwd: &Path, change: &AgentChange) -> IdeResult<PathBuf> {
+fn native_rel(nested_base: &mut NestedBase, cwd: &Path, change: &AgentChange) -> IdeResult<PathBuf> {
     if change.repo.is_none() {
         return Ok(PathBuf::from(&change.rel_path));
     }
@@ -1625,13 +1629,14 @@ fn native_rel(nested_base: &mut Option<Option<PathBuf>>, cwd: &Path, change: &Ag
 /// then (`before`, `saved` holding the copies), otherwise to `rev` (removed when `rev` lacks
 /// it, or when there is no `rev`: the repository had no commits).
 pub(crate) fn restore(
+    nested_base: &mut NestedBase,
     cwd: &Path,
     rev: Option<&str>,
     change: &AgentChange,
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<()> {
-    let native = native_rel(&mut None, cwd, change)?;
+    let native = native_rel(nested_base, cwd, change)?;
     put(&change.path.0, &native, &change.rel_path, restore_content(cwd, rev, change, before, saved)?)
 }
 
@@ -1651,7 +1656,7 @@ pub(crate) fn plan_restore(
     };
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    let mut nested_base = None;
+    let mut nested_base = NestedBase::default();
     for change in &changes {
         for change in std::iter::once(change).chain(sources.get(&change.rel_path)) {
             if !seen.insert(change.rel_path.clone()) {
@@ -1739,7 +1744,7 @@ fn open_dir(
     };
     match open(flags | OFlags::RDONLY) {
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
-        Err(rustix::io::Errno::ACCES) => open(flags | OFlags::PATH),
+        Err(rustix::io::Errno::ACCESS) => open(flags | OFlags::PATH),
         found => found,
     }
 }
@@ -1875,6 +1880,10 @@ pub(crate) struct TurnStart {
     /// The files among `before` with a copy in the task's turn folder.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub saved: BTreeSet<String>,
+    /// The files among `saved` that were links, kept as such: a link and a file can be stamped
+    /// alike, so their copies are named apart.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub links: BTreeSet<String>,
     /// The files that changed while the turn ran, recorded as it ended (`None` while it runs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<BTreeSet<String>>,
@@ -1889,10 +1898,11 @@ fn is_false(b: &bool) -> bool {
 }
 
 /// The name of the copy of `rel` as stamped `stamp`: the same while the file is unchanged.
-fn turn_copy_name(rel: &str, stamp: &Stamp) -> String {
+fn turn_copy_name(rel: &str, stamp: &Stamp, link: bool) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(rel.as_bytes());
-    hasher.update(&[0]);
+    // A link and a file can be stamped alike.
+    hasher.update(&[if link { 2 } else { 0 }]);
     if let Some((len, modified)) = stamp {
         hasher.update(&[1]);
         hasher.update(&len.to_le_bytes());
@@ -1908,7 +1918,13 @@ impl TurnStart {
         if !self.stamped {
             return Some(saved_name(rel));
         }
-        Some(turn_copy_name(rel, self.before.get(rel)?))
+        Some(turn_copy_name(rel, self.before.get(rel)?, self.links.contains(rel)))
+    }
+
+    /// The copy saved of `rel` as the turn began.
+    fn saved_copy(&self, rel: &str, dir: &Path) -> Option<Entry> {
+        self.saved.contains(rel).then_some(())?;
+        read_copy(&dir.join(self.copy_name(rel)?))
     }
 }
 
@@ -1929,13 +1945,18 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
     // As the turn's end is read, so the two compare.
     let before = snapshot(cwd)?;
     let mut saved = BTreeSet::new();
+    let mut links = BTreeSet::new();
     for (rel, stamp) in &before {
         let path = at.base.join(rel);
         if stamp.is_none() || !can_copy(&path) {
             continue;
         }
-        let copy = dir.join(turn_copy_name(rel, stamp));
-        if copy.is_file() || copy.with_extension("link").is_file() {
+        let link = is_link(&path);
+        let copy = dir.join(turn_copy_name(rel, stamp, link));
+        if link {
+            links.insert(rel.clone());
+        }
+        if if link { copy.with_extension("link").is_file() } else { copy.is_file() } {
             saved.insert(rel.clone());
             continue;
         }
@@ -1945,7 +1966,9 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
             saved.insert(rel.clone());
         }
     }
-    Ok(TurnStart { head, heads, before, saved, changed: None, stamped: true })
+    // One that can't be copied is not saved, link or not.
+    links.retain(|rel| saved.contains(rel));
+    Ok(TurnStart { head, heads, before, saved, links, changed: None, stamped: true })
 }
 
 /// Removes the copies in `dir` that none of `turns` uses any more.
@@ -2009,8 +2032,9 @@ pub(crate) fn put_back(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<Vec<(String, Stamp)>> {
-    // Removals first so a case-only rename on a case-insensitive disk ends at its old name.
-    planned.sort_by_key(|f| f.content.is_some());
+    // Removals first so a case-only rename on a case-insensitive disk ends at its old name, and
+    // links last: Windows makes a link to a folder a folder link only when the folder is there.
+    planned.sort_by_key(|f| (f.content.is_some(), f.content.as_ref().is_some_and(|entry| entry.link)));
     let mut restamped = Vec::new();
     for file in planned {
         let should_restamp = matches!(before.get(&file.rel), Some(Some(_)))
@@ -2051,12 +2075,7 @@ pub(crate) fn changed_in_turn(cwd: &Path, start: &TurnStart) -> IdeResult<(Vec<S
 fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Entry>> {
     match start.before.get(rel) {
         Some(None) => Ok(None),
-        Some(Some(_)) => match start
-            .saved
-            .contains(rel)
-            .then(|| start.copy_name(rel).and_then(|name| read_copy(&dir.join(name))))
-            .flatten()
-        {
+        Some(Some(_)) => match start.saved_copy(rel, dir) {
             Some(entry) => Ok(Some(entry)),
             None => Err(IdeError::invalid(format!(
                 "{rel} had changes when the turn started that weren't saved; roll it back in Git instead"
@@ -2408,7 +2427,7 @@ mod tests {
 
         let rev = at.rev().unwrap();
         for change in &changed {
-            restore(&root, rev.as_deref(), change, &before, None).unwrap();
+            restore(&mut None, &root, rev.as_deref(), change, &before, None).unwrap();
         }
         for repo in [&root, &nested, &deeper] {
             assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\n");
@@ -3308,15 +3327,44 @@ mod tests {
             let changed = at.changes(&before, None).unwrap();
             let nested_change = changed.iter().find(|c| c.rel_path == "libs/validation/a/b.txt").unwrap();
 
-            restore(&root, at.rev().unwrap().as_deref(), nested_change, &before, None).unwrap();
+            restore(&mut None, &root, at.rev().unwrap().as_deref(), nested_change, &before, None).unwrap();
             assert_eq!(std::fs::read_to_string(nested.join("a\\b.txt")).unwrap(), "one\n");
             assert!(!root.join("libs/validation/a").exists());
 
             // Where the folder holding the nested repositories can't be found, nothing is guessed.
             std::fs::write(nested.join("a\\b.txt"), "two\n").unwrap();
             let elsewhere = tempfile::tempdir().unwrap();
-            assert!(restore(elsewhere.path(), Some("HEAD"), nested_change, &before, None).is_err());
+            assert!(restore(&mut None, elsewhere.path(), Some("HEAD"), nested_change, &before, None).is_err());
             assert_eq!(std::fs::read_to_string(nested.join("a\\b.txt")).unwrap(), "two\n");
+        }
+
+        /// A link and a file stamped alike (same size and time) don't share a copy.
+        #[test]
+        fn a_turn_does_not_reuse_the_copy_of_a_link_for_a_file_stamped_like_it() {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+            std::fs::create_dir(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            let dir = repo.parent().unwrap().join("turn");
+            let at =
+                |turn: &TurnStart| at_turn_start(&TurnRepos::of(&repo).unwrap().unwrap(), "mine", turn, &dir).unwrap();
+
+            symlink("dest", repo.join("mine")).unwrap();
+            let first = start_turn(&repo, &dir).unwrap();
+            let then = repo.join("mine").symlink_metadata().unwrap().modified().unwrap();
+
+            std::fs::remove_file(repo.join("mine")).unwrap();
+            std::fs::write(repo.join("mine"), "file").unwrap();
+            std::fs::File::options().write(true).open(repo.join("mine")).unwrap().set_modified(then).unwrap();
+            let second = start_turn(&repo, &dir).unwrap();
+
+            assert_eq!(first.before.get("mine"), second.before.get("mine"));
+            assert_eq!(at(&first), Some(Entry { link: true, bytes: b"dest".to_vec() }));
+            assert_eq!(at(&second), Some(Entry { link: false, bytes: b"file".to_vec() }));
+            // What the first turn kept stays while it is used.
+            prune_turn_copies(&dir, [&first, &second]);
+            assert_eq!(at(&first), Some(Entry { link: true, bytes: b"dest".to_vec() }));
         }
 
         /// A folder the plan replaces with a file is not a link in the way of what goes below it.
@@ -3469,7 +3517,7 @@ mod tests {
                     let sources = rename_sources(&f.repo, rev.as_deref().unwrap())?;
                     for change in at.changes(&before, None)? {
                         for change in std::iter::once(&change).chain(sources.get(&change.rel_path)) {
-                            restore(&f.repo, rev.as_deref(), change, &before, Some(&f.saved))?;
+                            restore(&mut None, &f.repo, rev.as_deref(), change, &before, Some(&f.saved))?;
                         }
                     }
                 }
@@ -3602,7 +3650,7 @@ mod tests {
             let at = TaskBase::Local { cwd: f.repo.clone(), start: rev.clone() };
             let changes = at.changes(&before, None).unwrap();
             let file = changes.iter().find(|c| c.rel_path == "sub/c.txt").unwrap();
-            restore(&f.repo, rev.as_deref(), file, &before, None).unwrap_err();
+            restore(&mut None, &f.repo, rev.as_deref(), file, &before, None).unwrap_err();
             assert_eq!(std::fs::read_to_string(f.outside.join("c.txt")).unwrap(), "theirs\n");
         }
     }
