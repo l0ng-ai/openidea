@@ -100,8 +100,8 @@ struct Record {
     bytes: u64,
     undone: bool,
     paths: Vec<SavedPath>,
-    /// Each document's state, and the file its path named then (see [`text_path`]).
-    documents: Vec<(DocId, DocState, PathBuf)>,
+    /// Each document's state, and the file its path named then when that could be resolved.
+    documents: Vec<(DocId, DocState, Option<PathBuf>)>,
     after: Vec<WorkspaceEditPrecondition>,
     /// External writes seen by each open document as of `after` (see [`Documents::external_writes`]).
     writes: Vec<(DocId, u64)>,
@@ -608,10 +608,8 @@ impl Documents {
         let mut documents = Vec::new();
         for id in self.open_documents() {
             self.with_doc(id, |state| {
-                if let Ok(file) = text_path(&state.path)
-                    && roots.iter().any(|p| file.starts_with(p))
-                {
-                    documents.push((id, state.clone(), file));
+                if roots.iter().any(|p| text_path(&state.path).is_ok_and(|file| file.starts_with(p))) {
+                    documents.push((id, state.clone(), dunce::canonicalize(&state.path).ok()));
                 }
                 Ok(())
             })?;
@@ -883,9 +881,9 @@ impl Documents {
                 let replaced = last
                     && left.iter().any(|Left { path: left, replaced, .. }| {
                         *replaced
-                            && (file.starts_with(left)
+                            && (file.as_ref().is_some_and(|file| file.starts_with(left))
                                 || state.path.starts_with(left)
-                                || text_path(&state.path).is_ok_and(|path| path.starts_with(left)))
+                                || dunce::canonicalize(&state.path).is_ok_and(|path| path.starts_with(left)))
                     });
                 let dirty = disk_failed || ((before.dirty || replaced) && differs_from_disk(state)?);
                 let disk_conflict = state.disk_conflict;
@@ -1186,7 +1184,23 @@ fn restore_in_place(
         })
         .map_err(InPlaceError::from)
         .and_then(|()| Ok(in_place_hook("copied", scratch)?))
-        .and_then(|()| if file_identity(path) == Some(file) { Ok(()) } else { Err(replaced()) });
+        .and_then(|()| if file_identity(path) == Some(file) { Ok(()) } else { Err(replaced()) })
+        // Another program may have written the file, through any of its links, since it was read.
+        .and_then(|()| {
+            let mut again = Vec::new();
+            handle.seek(std::io::SeekFrom::Start(0))?;
+            handle.read_to_end(&mut again)?;
+            if again == now {
+                return Ok(());
+            }
+            Err(InPlaceError {
+                error: IdeError::new(
+                    ErrorKind::OutOfSync,
+                    format!("{} changed while it was being restored; it was left as it is", path.display()),
+                ),
+                ..replaced()
+            })
+        });
     if let Err(error) = kept {
         let _ = fs::remove_file(&copy);
         return Err(error);
@@ -1760,6 +1774,39 @@ mod tests {
             if let Some(recovery) = error.message.split("Recovery files: ").nth(1) {
                 fs::remove_dir_all(recovery).unwrap();
             }
+        }
+    }
+
+    /// Another program writing the file through another link while undo keeps its copy is not
+    /// overwritten: undo stops before the truncate and rollback leaves the file alone.
+    #[cfg(unix)]
+    #[test]
+    fn undo_leaves_a_file_written_through_another_link_during_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        let link = tmp.path().join("b.txt");
+        fs::write(&file, "old\n").unwrap();
+        fs::hard_link(&file, &link).unwrap();
+        let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+        docs.apply_workspace_edit(&WorkspaceEdit {
+            files: vec![FileEdit::Edit {
+                path: file.clone().into(),
+                version: None,
+                edits: vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 3)), new_text: "new".into() }],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        let id = docs.workspace_edits.lock().next;
+        let other = link.clone();
+        set_in_place_hook(move |at, _| if at == "copied" { fs::write(&other, "external\n") } else { Ok(()) });
+        let error = docs.undo_workspace_edit(id).unwrap_err();
+        set_in_place_hook(|_, _| Ok(()));
+        assert!(error.message.contains("changed while it was being restored"), "{}", error.message);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "external\n");
+        assert_eq!(fs::read_to_string(&link).unwrap(), "external\n");
+        if let Some(recovery) = error.message.split("Recovery files: ").nth(1) {
+            fs::remove_dir_all(recovery).unwrap();
         }
     }
 
