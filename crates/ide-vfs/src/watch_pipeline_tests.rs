@@ -13,7 +13,8 @@ fn compare_batches(left: &FsBatch, right: &FsBatch) {
             &left.excluded_dirs,
             &left.ignored,
             &left.ignored_changes,
-            &left.ignore_rules
+            &left.ignore_rules,
+            left.rescan.is_some()
         ),
         (
             &right.created,
@@ -23,7 +24,8 @@ fn compare_batches(left: &FsBatch, right: &FsBatch) {
             &right.excluded_dirs,
             &right.ignored,
             &right.ignored_changes,
-            &right.ignore_rules
+            &right.ignore_rules,
+            right.rescan.is_some()
         )
     );
 }

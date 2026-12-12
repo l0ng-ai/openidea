@@ -1460,7 +1460,7 @@ pub async fn lsp_can_download_sources(host: &Host, window: &str, uri: String) ->
         let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
             .or_else(ide_build::maven::default_local_repo);
         Ok(repository.is_some_and(|repo| ide_build::maven::sources::artifact(&jar, &repo).is_some())
-            && ide_build::maven::has_projects(&project.root, &settings.languages.java.maven))
+            && super::build::has_maven_projects(&project.root, &settings))
     })
     .await
 }

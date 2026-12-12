@@ -260,7 +260,7 @@ impl Default for GitSettings {
             annotate: GitAnnotateSettings::default(),
             inline_blame: false,
             inline_blame_clickable: true,
-            show_branch_in_project_view: false,
+            show_branch_in_project_view: true,
             sync_branch_operations: true,
             executable: String::new(),
             clone_submodules: true,
@@ -875,6 +875,14 @@ mod tests {
         let off: GitSettings = serde_json::from_str(r#"{"cloneSubmodules":false}"#).unwrap();
         assert!(missing.clone_submodules);
         assert!(!off.clone_submodules);
+    }
+
+    #[test]
+    fn project_view_branches_default_on_and_keep_an_explicit_opt_out() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let off: GitSettings = serde_json::from_str(r#"{"showBranchInProjectView":false}"#).unwrap();
+        assert!(missing.show_branch_in_project_view);
+        assert!(!off.show_branch_in_project_view);
     }
 
     #[test]

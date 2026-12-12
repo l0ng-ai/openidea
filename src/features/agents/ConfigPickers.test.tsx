@@ -571,6 +571,44 @@ describe("model settings", () => {
     }
   });
 
+  it.each([
+    ["Run a dynamic workflow on every task, at any effort level", "超级模式", true],
+    ["Dynamic workflows on every task, at any effort level", "Ultracode", false],
+  ] as const)("keeps the native Claude switch distinct from ACP for %s", (description, label, native) => {
+    const previous = useI18n.getState().texts;
+    useI18n.setState({ texts: { ...previous, Ultracode: "超级模式", [description]: "动态工作流" } });
+    try {
+      const config = [
+        ...copilotConfig().filter((o) => o.category !== "thought_level"),
+        {
+          id: "ultracode",
+          name: "Ultracode",
+          category: "model_config",
+          description,
+          current: "false",
+          via: "option" as const,
+          boolean: true,
+          values: [value("false", "Off"), value("true", "On")],
+        },
+      ];
+      const onChange = vi.fn();
+      render(<ConfigPickers config={config} onChange={onChange} />);
+      fireEvent.click(screen.getByRole("button", { name: `Model settings: ${label}: Off` }));
+      const dialog = within(screen.getByRole("dialog"));
+      const toggle = dialog.getByRole("switch", { name: label });
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      if (native) expect(dialog.getByText("动态工作流")).toBeVisible();
+      else {
+        expect(dialog.getByText(label)).toHaveAttribute("title", description);
+        expect(dialog.queryByText("动态工作流")).toBeNull();
+      }
+      fireEvent.click(toggle);
+      expect(onChange).toHaveBeenCalledExactlyOnceWith("ultracode", "true");
+    } finally {
+      useI18n.setState({ texts: previous });
+    }
+  });
+
   it("tucks Fast into the model popup", () => {
     const config = [
       ...copilotConfig().filter((o) => o.category !== "thought_level"),
