@@ -1,7 +1,16 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { BuildModel, MavenModel, ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { changedOutsideIde, loadModel, noteExternalBuildChange, noteIdeSave, useBuild } from "./store";
+import {
+  cancelSync,
+  resetBuild,
+  changedOutsideIde,
+  loadModel,
+  noteExternalBuildChange,
+  noteIdeSave,
+  syncTool,
+  useBuild,
+} from "./store";
 
 const mocks = vi.hoisted(() => ({ model: vi.fn(), sync: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -66,3 +75,44 @@ it("tells the IDE's own saves of a build file apart from changes made outside it
   noteIdeSave("/p/pom.xml", 20_000);
   expect(changedOutsideIde(["/p/pom.xml", "/p/core/pom.xml"], 20_500)).toBe(true);
 });
+
+it.each(["stale", "covered", "cancel", "reset"])(
+  "rechecks external edits after a busy Maven sync (%s)",
+  async (mode) => {
+    const roots = ["/ws/one", "/ws/two"];
+    useProject.setState({
+      project: { root: "/ws", trusted: true, workspace: { version: 1, name: "WS", projects: roots } } as ProjectInfo,
+    });
+    const builds = (stale: boolean) => ({
+      ...model(stale),
+      maven: { ...maven(stale), projects: roots.map((projectRoot) => ({ projectRoot })) },
+    });
+    mocks.model.mockResolvedValue(builds(false));
+    await loadModel();
+    let finish!: (model: ReturnType<typeof builds>) => void;
+    const pending = new Promise<ReturnType<typeof builds>>((resolve) => {
+      finish = resolve;
+    });
+    mocks.sync.mockResolvedValue(builds(false)).mockReturnValueOnce(pending);
+    const first = syncTool("maven", roots[0]);
+    mocks.model.mockResolvedValue(builds(true));
+    noteExternalBuildChange();
+    await loadModel();
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+    noteExternalBuildChange();
+    await loadModel();
+    if (mode === "cancel") cancelSync("maven");
+    if (mode === "reset") resetBuild();
+    if (mode === "covered") mocks.model.mockResolvedValue(builds(false));
+    mocks.model.mockClear();
+    finish(builds(true));
+    await first;
+    await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
+    expect(mocks.model).toHaveBeenCalledTimes(mode === "cancel" || mode === "reset" ? 0 : 1);
+    if (mode === "stale") {
+      expect(mocks.sync.mock.calls.map((c) => c[4])).toEqual([roots[0], ...roots]);
+    } else {
+      expect(mocks.sync).toHaveBeenCalledTimes(1);
+    }
+  },
+);
