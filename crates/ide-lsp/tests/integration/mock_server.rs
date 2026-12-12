@@ -11914,6 +11914,55 @@ async fn spring_event_markers_follow_the_servers_features() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn spring_event_markers_never_describe_a_swapped_revision() {
+    const METHOD: &str = "java-analyzer/springEventMarkers";
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ METHOD: true });
+    let h = harness(&[("events", caps)]);
+    let (doc, path) = h.open("a.mk", "let working = 1;\n");
+    h.wait_status("events", ServerStatus::Ready).await;
+    let events = h.launcher.state("events");
+    eventually(|| !events.notified("textDocument/didOpen").is_empty()).await;
+    events.respond("textDocument/definition", Value::Null);
+    events.respond(METHOD, json!({ "markers": [] }));
+    let last_text = || {
+        let changes = events.notified("textDocument/didChange");
+        changes.last().unwrap()["contentChanges"][0]["text"].as_str().unwrap().to_owned()
+    };
+
+    // A click in a diff found nothing, so the servers still hold the revision's text: the working
+    // copy goes back before the editor's markers are asked for.
+    let revision = "let revision = 1;\n";
+    h.mgr.revision_definition(doc, revision, Pos::new(0, 5)).await.unwrap();
+    assert!(h.mgr.is_swapped(&path));
+    assert_eq!(h.mgr.spring_event_markers(doc, Default::default()).await.unwrap(), Some(Vec::new()));
+    assert!(!h.mgr.is_swapped(&path));
+    assert_eq!(last_text(), "let working = 1;\n");
+    assert_eq!(events.requested(METHOD).len(), 1);
+
+    // While that click is still being answered the revision stays, and the markers are not asked for.
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *events.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/definition" {
+            held.hold();
+        }
+        None
+    }));
+    let mgr = h.mgr.clone();
+    let click = tokio::spawn(async move { mgr.revision_definition(doc, revision, Pos::new(0, 5)).await });
+    eventually(|| gate.entered()).await;
+    let busy = h.mgr.spring_event_markers(doc, Default::default()).await;
+    let asked = events.requested(METHOD).len();
+    let swapped = h.mgr.is_swapped(&path);
+    gate.open();
+    click.await.unwrap().unwrap();
+    assert_eq!(busy.unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(swapped);
+    assert_eq!(asked, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn spring_aop_advised_fetches_the_advised_methods_lazily() {
     let mut caps = incremental_caps();
     caps["positionEncoding"] = json!("utf-8");

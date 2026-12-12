@@ -6,7 +6,7 @@
  * turn has both icons.
  */
 import type { Extension } from "@codemirror/state";
-import { GutterMarker } from "@codemirror/view";
+import { type EditorView, GutterMarker } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import { dedupeLocations } from "@/editor/lsp/navigation";
 import { commands, type SpringEventMarker } from "@/platform/ipc";
@@ -33,21 +33,24 @@ export function eventTooltip(markers: EventMarkers): string {
   return [head, ...names.slice(0, TOOLTIP_TARGETS), ...(names.length > TOOLTIP_TARGETS ? ["…"] : [])].join("\n");
 }
 
-/** One target navigates; several open the chooser. */
-async function openEventTargets(markers: EventMarkers, anchor: { x: number; y: number }) {
+/** One target navigates; several open the chooser, unless an edit or a closed editor outdated the click. */
+async function openEventTargets(markers: EventMarkers, anchor: { x: number; y: number }, isCurrent: () => boolean) {
   const targets = targetsOf(markers);
   const title =
     markers[0].direction === "toListener"
       ? tx`Choose Event Listener (${targets.length} found)`
       : tx`Choose Event Publisher (${targets.length} found)`;
-  await openTargets(targets, anchor, title, [...new Set(markers.map((m) => m.name))].join(", "));
+  await openTargets(targets, anchor, title, [...new Set(markers.map((m) => m.name))].join(", "), { isCurrent });
 }
 
 class EventMarker extends GutterMarker {
   readonly tooltip: string;
   readonly icon: string;
 
-  constructor(readonly markers: EventMarkers) {
+  constructor(
+    readonly markers: EventMarkers,
+    private readonly view: EditorView,
+  ) {
     super();
     this.tooltip = eventTooltip(markers);
     this.icon =
@@ -80,7 +83,9 @@ class EventMarker extends GutterMarker {
       event.preventDefault();
       event.stopPropagation();
       const rect = button.getBoundingClientRect();
-      void openEventTargets(this.markers, { x: rect.left, y: rect.bottom + 2 });
+      const text = this.view.state.doc;
+      const isCurrent = () => this.view.state.doc === text && this.view.dom.isConnected;
+      void openEventTargets(this.markers, { x: rect.left, y: rect.bottom + 2 }, isCurrent);
     });
     return button;
   }
@@ -94,7 +99,7 @@ export function springEventGutter(ctx: EditorDocContext): Extension {
     refreshKind: "springEventMarkers",
     place: placeByName,
     kind: (marker) => marker.direction,
-    marker: ([first, ...rest]) => new EventMarker([first.marker, ...rest.map((p) => p.marker)]),
+    marker: ([first, ...rest], view) => new EventMarker([first.marker, ...rest.map((p) => p.marker)], view),
     order: 53,
   });
 }

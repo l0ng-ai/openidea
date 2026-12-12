@@ -6,6 +6,7 @@ const ipc = vi.hoisted(() => ({
   cancelRequest: vi.fn(async () => ({ status: "ok" })),
 }));
 const nav = vi.hoisted(() => ({ navigateTo: vi.fn(), openPopup: vi.fn() }));
+const items = vi.hoisted(() => ({ wait: Promise.resolve() }));
 const refresh = vi.hoisted(() => ({ listeners: new Map<string, () => void>() }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => ({
@@ -29,8 +30,10 @@ vi.mock("@/editor/lsp/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/lsp/navigation")>()),
   navigateTo: nav.navigateTo,
   pinToFind: (symbol: string) => symbol,
-  locationItems: async (locs: { name?: string; path: string }[]) =>
-    locs.map((l, i) => ({ id: `${i}`, label: l.name ?? l.path })),
+  locationItems: async (locs: { name?: string; path: string }[]) => {
+    await items.wait;
+    return locs.map((l, i) => ({ id: `${i}`, label: l.name ?? l.path }));
+  },
 }));
 vi.mock("@/editor/lsp/popupStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/lsp/popupStore")>()),
@@ -84,6 +87,7 @@ describe("spring event gutter", () => {
     view?.destroy();
     view = null;
     vi.clearAllMocks();
+    items.wait = Promise.resolve();
   });
 
   function open(language = "java", doc = 1) {
@@ -136,6 +140,20 @@ describe("spring event gutter", () => {
       items: [{ label: "Mail.onPlaced" }, { label: "Audit.onAny" }],
       pin: "publishEvent",
     });
+  });
+
+  it.each([
+    ["the editor closes", () => view!.destroy()],
+    ["the text changes", () => view!.dispatch({ changes: { from: 0, insert: "// edited\n" } })],
+  ])("drops the chooser when %s while its targets load", async (_, outdate) => {
+    await shown(MARKERS, 4);
+    let loaded = () => {};
+    items.wait = new Promise((resolve) => (loaded = resolve));
+    fireEvent.click(buttons()[2]!);
+    outdate();
+    loaded();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(nav.openPopup).not.toHaveBeenCalled();
   });
 
   it("asks again when the server says the markers changed", async () => {

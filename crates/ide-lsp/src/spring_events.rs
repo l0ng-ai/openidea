@@ -44,7 +44,13 @@ impl LspManager {
         doc: DocId,
         cancel: CancellationToken,
     ) -> IdeResult<Option<Vec<SpringEventMarker>>> {
+        // The gutter shows the working copy. A revision a diff left in the servers goes back first;
+        // one still answering a click stays, and putting it back asks for the markers again.
+        self.restore_revision(doc);
         let snap = self.snapshot(doc)?;
+        if self.is_swapped(&snap.path) {
+            return Err(IdeError::cancelled());
+        }
         // Only an instance the document is open on: waiting for servers to start would hold
         // every Java file of a jdtls project for a background feature.
         let source = self.docs.lock().get(&doc).and_then(|d| {
