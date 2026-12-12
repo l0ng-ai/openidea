@@ -636,7 +636,9 @@ pub fn sync_gradle_model(
     let last_android = if out.success {
         Vec::new()
     } else {
-        reported_gradle_projects(&cache_dir).iter().filter(|p| p.android.is_some()).cloned().collect()
+        // A module whose folder is gone (moved, deleted) is not one to keep.
+        let kept = |p: &&ReportedProject| p.android.is_some() && Path::new(&p.dir).is_dir();
+        reported_gradle_projects(&cache_dir).iter().filter(kept).cloned().collect()
     };
     let cache = GradleCache {
         hash: hash_gradle_files(&gradle::build_files(root, &model)),
@@ -873,6 +875,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         std::fs::write(root.join("settings.gradle"), "include 'app', 'lib'").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
         let cache = root.join("cache");
         let launcher = root.join("gradlew");
         let sync = |script: String| {
@@ -897,8 +900,11 @@ mod tests {
         apply_gradle_cache(root, &cache, &mut model);
         assert!(model.sync_error.is_some());
         assert!(model.projects.iter().any(|p| p.path == ":lib"), "the scripts still list the other modules");
-        assert!(sync(lib).is_empty(), "a successful sync confirms the removal");
-        assert!(sync(fail).is_empty());
+        assert!(sync(lib.clone()).is_empty(), "a successful sync confirms the removal");
+        assert!(sync(fail.clone()).is_empty());
+        assert_eq!(sync(format!("{lib}\n{app}")), [":app"]);
+        std::fs::rename(root.join("app"), root.join("moved")).unwrap();
+        assert!(sync(fail).is_empty(), "its folder is gone");
     }
 
     #[cfg(unix)]

@@ -726,10 +726,15 @@ pub async fn build_sync(
     let bridge_profiles = profiles.clone();
     let p = project.clone();
     let config = host.config_dir.clone();
+    let runtime = host.runtime.clone();
     let result = blocking(move || {
         // AGP needs the SDK to configure the build: one that changed since the project opened
         // (a build just linked, a new `local.properties`) counts for this sync already.
-        let android_changed = tool == BuildTool::Gradle && crate::android_env::apply(&p);
+        // The language servers follow at once, however the sync ends.
+        if tool == BuildTool::Gradle && crate::android_env::apply(&p) {
+            let p = p.clone();
+            runtime.spawn(async move { crate::android_env::restart_servers(&p).await });
+        }
         let scopes = workspace::scopes(&p, &config)?;
         let selected: Vec<_> =
             scopes.iter().filter(|scope| workspace::selected(scope, &p.root, tool, build_dir.as_deref())).collect();
@@ -796,12 +801,11 @@ pub async fn build_sync(
         } else {
             Vec::new()
         };
-        let reconfigure = profiles_changed || offline_changed;
-        Ok::<_, IdeError>((model, reconfigure, updates, reimports, snapshots, android_changed))
+        Ok::<_, IdeError>((model, profiles_changed || offline_changed, updates, reimports, snapshots))
     })
     .await;
     let result = async {
-        let (mut model, reconfigure, updates, reimports, snapshots, android_changed) = result?;
+        let (mut model, reconfigure, updates, reimports, snapshots) = result?;
         if completion_token.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -812,7 +816,7 @@ pub async fn build_sync(
         project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
         if tool == BuildTool::Gradle {
             let p = project.clone();
-            tokio::spawn(async move { crate::android_env::after_gradle_sync(&p, android_changed).await });
+            tokio::spawn(async move { crate::android_env::after_gradle_sync(&p).await });
         }
         if tool == BuildTool::Maven
             && model.maven.is_some()

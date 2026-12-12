@@ -99,7 +99,7 @@ export function AndroidPage() {
           label="Android SDK location"
           placeholder={detected ? tildify(detected) : tx("Detected automatically")}
           title="Select Android SDK Folder"
-          hint="Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses, in order: ANDROID_HOME or ANDROID_SDK_ROOT from the project's .envrc (the IDE then sets neither variable and adds nothing to PATH), sdk.dir in local.properties, ANDROID_HOME or ANDROID_SDK_ROOT, then the default location. Changing it restarts the Kotlin and Java language servers."
+          hint="Gradle, kotlin-lsp, runs and terminals of a trusted Android project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses, in order: ANDROID_HOME or ANDROID_SDK_ROOT from the project's .envrc (the IDE then sets neither variable and adds nothing to PATH), sdk.dir in local.properties, ANDROID_HOME or ANDROID_SDK_ROOT, then the default location. Changing it restarts the Kotlin and Java language servers."
         />
         {root && (
           <Row
