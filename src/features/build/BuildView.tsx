@@ -6,6 +6,7 @@
  */
 import { PopupDocument } from "@/ui/popupDocument";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
+import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import {
   useCallback,
@@ -19,7 +20,6 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import {
   EmptyState,
@@ -275,7 +275,8 @@ function BuildConsole({ rowHeight }: { rowHeight: number }) {
   const stick = useRef(true);
   const [widest] = useState(() => new WidestColumns());
   const columns = useMemo(() => widest.measure(lines), [widest, lines]);
-  const virtualizer = useVirtualizer({
+  const virtualizer = useConsoleVirtualizer({
+    following: () => stick.current,
     count: lines.length,
     getScrollElement: () => ref.current,
     estimateSize: () => rowHeight,

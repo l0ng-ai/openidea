@@ -9,8 +9,8 @@ import {
   type MouseEvent,
 } from "react";
 import clsx from "clsx";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import { copySelectionOnKeyDown, copyText } from "@/ui/selectableText";
+import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { EmptyState, IconButton, showContextMenu, T, type MenuItem } from "@/ui";
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
@@ -205,7 +205,8 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const revealing = useRef(false);
   const lastScrollTop = useRef(0);
 
-  const virtualizer = useVirtualizer({
+  const virtualizer = useConsoleVirtualizer({
+    following: () => follow,
     count: lines?.length ?? 0,
     getScrollElement: () => scroller.current,
     estimateSize: () => rowHeight,
