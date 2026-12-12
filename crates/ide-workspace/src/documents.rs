@@ -1176,7 +1176,7 @@ impl Documents {
     /// Writes the document with its original encoding, BOM and line ending.
     /// A clean document is not rewritten.
     pub fn save(&self, doc: DocId) -> IdeResult<()> {
-        self.with_doc(doc, |st| self.write(doc, st))
+        self.with_doc(doc, |st| self.write(doc, st)).map(|_| ())
     }
 
     /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
@@ -1187,7 +1187,7 @@ impl Documents {
             if st.dirty && st.disk_conflict {
                 return Ok(false);
             }
-            self.write(doc, st).map(|()| true)
+            self.write(doc, st).map(|_| true)
         })
     }
 
@@ -1221,10 +1221,11 @@ impl Documents {
         });
     }
 
-    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {
+    /// The bytes written, `None` when the document needed no save.
+    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<Option<Vec<u8>>> {
         {
             if !st.dirty || st.uri.is_some() {
-                return Ok(());
+                return Ok(None);
             }
             let (mtime, bytes) = Self::save_buffer(st, &st.path)?;
             st.synced(mtime, disk_len(&st.path));
@@ -1235,7 +1236,7 @@ impl Documents {
                     o.saved(doc, &st.path, &text, &bytes);
                 }
             }
-            Ok(())
+            Ok(Some(bytes))
         }
     }
 
