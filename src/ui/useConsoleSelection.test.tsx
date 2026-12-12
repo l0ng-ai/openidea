@@ -82,6 +82,22 @@ describe("console selection retention", () => {
     expect(result.current.rangeExtractor(viewport)).not.toContain(5);
   });
 
+  it("forgets a keyboard selection when the console moves into a detached window's document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const host = document.body.appendChild(document.createElement("div"));
+    let owner: Document = document;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <PopupDocument.Provider value={owner}>{children}</PopupDocument.Provider>
+    );
+    const { result, rerender } = renderHook(() => useConsoleSelection({ current: host }, () => {}), { wrapper });
+    result.current.markKeyboardSelection();
+    expect(result.current.keyboardSelection()).toBe(true);
+    owner = frame.contentDocument!;
+    owner.body.append(host);
+    rerender();
+    expect(result.current.keyboardSelection()).toBe(false);
+  });
+
   it.each([false, true])("keeps the full selected interval mounted (backward=%s)", (backward) => {
     const { result, select, pause } = setup();
     select(backward);

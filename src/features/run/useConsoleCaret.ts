@@ -40,6 +40,27 @@ export interface ConsoleCaretOptions {
 
 type Span = { anchor: CaretPosition; focus: CaretPosition };
 
+type CaretState = {
+  /** The document whose selection this state was derived from. */
+  doc: Document | null;
+  /** A move waiting for its row to mount; key repeat moves on from it, not from the stale DOM. */
+  pending: Span | null;
+  /** Where the keyboard last put the caret (a different selection is the user's own). */
+  placed: CaretPosition | null;
+  goal: number | null;
+  /** The caret sits at the end of the output and stays there as output arrives (IDEA). */
+  atEnd: boolean;
+  revealSide: boolean;
+};
+const freshCaret = (doc: Document | null): CaretState => ({
+  doc,
+  pending: null,
+  placed: null,
+  goal: null,
+  atEnd: false,
+  revealSide: false,
+});
+
 const same = (a: CaretPosition | null | undefined, b: CaretPosition | null | undefined) =>
   a?.row === b?.row && a?.offset === b?.offset;
 
@@ -55,14 +76,13 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
   const { host, inner, rows } = options;
   // A detached tool window moves the mounted console into its own document.
   const doc = useContext(PopupDocument) ?? document;
-  /** A move waiting for its row to mount; key repeat moves on from it, not from the stale DOM. */
-  const pending = useRef<Span | null>(null);
-  /** Where the keyboard last put the caret (a different selection is the user's own). */
-  const placed = useRef<CaretPosition | null>(null);
-  const goal = useRef<number | null>(null);
-  /** The caret sits at the end of the output and stays there as output arrives (IDEA). */
-  const atEnd = useRef(false);
-  const revealSide = useRef(false);
+  const state = useRef<CaretState>(freshCaret(null));
+  /** The caret state, dropped when it was derived from another document's selection (the panel moved). */
+  const live = () => {
+    const owner = host.current?.ownerDocument ?? null;
+    if (state.current.doc !== owner) state.current = freshCaret(owner);
+    return state.current;
+  };
   /** The drawn caret: placed directly, as it follows layout rather than state. */
   const caretRef = useRef<HTMLDivElement>(null);
 
@@ -94,8 +114,8 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
         drawn.style.height = `${next.height}px`;
       }
     }
-    if (!el || !next || !revealSide.current) return;
-    revealSide.current = false;
+    if (!el || !next || !live().revealSide) return;
+    live().revealSide = false;
     if (next.left < el.scrollLeft + SIDE_MARGIN) el.scrollTo({ left: Math.max(0, next.left - SIDE_MARGIN) });
     else if (next.left > el.scrollLeft + el.clientWidth - SIDE_MARGIN)
       el.scrollTo({ left: next.left - el.clientWidth + SIDE_MARGIN });
@@ -104,45 +124,43 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
   /** Sets the selection for the pending move once both of its rows are mounted. */
   const apply = () => {
     const el = host.current;
-    const move = pending.current;
+    const move = live().pending;
     if (!el || !move) return;
     // The output was cleared or cut under a move that never landed.
-    if (Math.max(move.focus.row, move.anchor.row) >= rows.count) pending.current = null;
+    if (Math.max(move.focus.row, move.anchor.row) >= rows.count) live().pending = null;
     const focusRow = mountedRow(el, move.focus.row);
     const anchorRow = mountedRow(el, move.anchor.row);
     if (!focusRow || !anchorRow) return;
-    pending.current = null;
+    live().pending = null;
     const anchor = domFromCaret(anchorRow, move.anchor.offset);
     const focus = domFromCaret(focusRow, move.focus.offset);
     options.markKeyboardSelection();
-    placed.current = move.focus;
-    revealSide.current = true;
+    live().placed = move.focus;
+    live().revealSide = true;
     el.ownerDocument.getSelection()?.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
   };
 
   const onSelectionChange = useEffectEvent(() => {
     // A click, a drag or a cleared selection: forget the column and the end of the output.
-    if (!pending.current && !same(selected()?.focus, placed.current)) {
-      placed.current = null;
-      goal.current = null;
-      atEnd.current = false;
+    if (!live().pending && !same(selected()?.focus, live().placed)) {
+      live().placed = null;
+      live().goal = null;
+      live().atEnd = false;
     }
     measure();
   });
   useEffect(() => {
     const listener = () => onSelectionChange();
     doc.addEventListener("selectionchange", listener);
-    // The console moved to another document (a tool window detached or docked): take its selection now.
-    listener();
     return () => doc.removeEventListener("selectionchange", listener);
   }, [doc]);
 
   // Every render: rows mount and move (new output, folds, soft wrap), so the caret is placed again.
   useLayoutEffect(() => {
-    if (atEnd.current && !pending.current && options.follow && rows.count) {
+    if (live().atEnd && !live().pending && options.follow && rows.count) {
       const caret = selected();
       const end = endOf();
-      if (caret?.collapsed && !same(caret.focus, end)) pending.current = { anchor: end, focus: end };
+      if (caret?.collapsed && !same(caret.focus, end)) live().pending = { anchor: end, focus: end };
     }
     apply();
     measure();
@@ -153,13 +171,13 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
     const key = caretKey(e, isMacHost());
     if (!key || !rows.count) return false;
     e.preventDefault();
-    const current = pending.current ?? selected() ?? startSpan();
-    const next = moveCaret(rows, current.focus, key.move, options.pageRows(), goal.current);
-    goal.current = next.goal;
+    const current = live().pending ?? selected() ?? startSpan();
+    const next = moveCaret(rows, current.focus, key.move, options.pageRows(), live().goal);
+    live().goal = next.goal;
     const focus = next.position;
-    pending.current = { anchor: key.extend ? current.anchor : focus, focus };
+    live().pending = { anchor: key.extend ? current.anchor : focus, focus };
     const end = same(focus, endOf());
-    atEnd.current = end && !key.extend;
+    live().atEnd = end && !key.extend;
     if (end !== options.follow) options.onFollowChange(end);
     const paged = key.move === "pageUp" || key.move === "pageDown";
     options.reveal(focus.row, paged ? focus.row - current.focus.row : 0);
@@ -176,7 +194,7 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
 
   /** Typing goes to the input at the end of the output: the caret leaves the output, as in IDEA. */
   const leaveOutput = () => {
-    pending.current = null;
+    live().pending = null;
     const caret = selected();
     if (!caret?.collapsed) return;
     host.current?.ownerDocument.getSelection()?.removeAllRanges();

@@ -9,12 +9,19 @@ import { PopupDocument } from "@/ui/popupDocument";
 
 const clipboard = vi.hoisted(() => ({ writeText: vi.fn(async (_text: string) => {}) }));
 const scrolled = vi.hoisted(() => [] as number[]);
+/** How many rows the virtualizer mounts, from the top. */
+const mounted = vi.hoisted(() => ({ limit: Infinity }));
 
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
     getTotalSize: () => count * 20,
     getVirtualItems: () =>
-      Array.from({ length: count }, (_, index) => ({ index, start: index * 20, size: 20, key: index })),
+      Array.from({ length: Math.min(count, mounted.limit) }, (_, index) => ({
+        index,
+        start: index * 20,
+        size: 20,
+        key: index,
+      })),
     scrollToIndex: (index: number) => scrolled.push(index),
     scrollToOffset: () => {},
     measureElement: () => {},
@@ -26,6 +33,7 @@ beforeEach(() => {
   usePlatform.setState({ os: "linux" });
   clipboard.writeText.mockClear();
   scrolled.length = 0;
+  mounted.limit = Infinity;
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
   window.getSelection()?.removeAllRanges();
 });
@@ -150,6 +158,47 @@ describe("the Run console's caret", () => {
       });
       const s = doc.getSelection()!;
       expect(caretFromDom(log, s.focusNode, s.focusOffset)?.row).toBe(3);
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it("drops a caret move still waiting for its row when the console moves into a detached window's document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const model = new ConsoleModel();
+      model.append({ kind: "stdout", text: OUTPUT });
+      model.flush();
+      const view = (owner: Document, version: number) => (
+        <PopupDocument.Provider value={owner}>
+          <ConsoleView
+            model={model}
+            version={version}
+            softWrap={false}
+            follow={false}
+            onFollowChange={() => {}}
+            cwd="/"
+          />
+        </PopupDocument.Provider>
+      );
+      // Only the first rows are mounted: Ctrl+End waits for the last row to mount.
+      mounted.limit = 2;
+      const { container, rerender } = render(view(document, 1));
+      const log = container.querySelector<HTMLElement>("[role=log]")!;
+      act(() => {
+        window.getSelection()!.collapse(log.querySelector('[data-index="0"] span')!.firstChild!, 2);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      act(() => {
+        fireEvent.keyDown(log, { key: "End", ctrlKey: true });
+      });
+      expect(log.querySelector('[data-index="4"]')).toBeNull();
+      // ToolWindowSurface moves the mounted panel into the child window's document; then the row mounts.
+      doc.body.append(container);
+      mounted.limit = Infinity;
+      rerender(view(doc, 2));
+      expect(doc.getSelection()!.rangeCount).toBe(0);
     } finally {
       frame.remove();
     }

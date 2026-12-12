@@ -129,6 +129,17 @@ describe("copyMenuFor", () => {
   });
 });
 
+describe("copyMenuFor in a detached tool window", () => {
+  it("offers Copy of the selection in the target's own document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    const pane = doc.body.appendChild(doc.createElement("pre"));
+    pane.textContent = "detached output";
+    doc.getSelection()!.selectAllChildren(pane);
+    expect(copyMenuFor(pane.firstChild)![0]).toMatchObject({ label: "Copy", disabled: false });
+  });
+});
+
 describe("copySelectionOnKeyDown", () => {
   it("copies the selection of the pane's own document, as in a detached tool window", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);

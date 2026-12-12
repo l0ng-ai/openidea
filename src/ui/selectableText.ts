@@ -31,9 +31,11 @@ function selectionCovers(sel: Selection | null, target: Node): boolean {
  * it also offers Copy Link Address, as browsers do; Copy keeps copying the selected text.
  */
 export function copyMenuFor(target: EventTarget | null): MenuItem[] | null {
-  const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  // Not `instanceof`: a detached tool window's nodes come from its own window's globals.
+  const node = target as Node | null;
+  const el = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : (node?.parentElement ?? null);
   if (!el || el.closest(EDITABLE)) return null;
-  const sel = window.getSelection();
+  const sel = el.ownerDocument.getSelection();
   const text = selectionCovers(sel, el) ? sel!.toString() : "";
   const href = el.closest("a[href]")?.getAttribute("href") ?? "";
   const link = href.startsWith("#") ? "" : href;
