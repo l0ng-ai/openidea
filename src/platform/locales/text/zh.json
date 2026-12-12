@@ -14249,6 +14249,8 @@
   "Running on {url}": "运行于 {url}",
   "Start Web Server": "启动 Web 服务器",
   "Stop Web Server": "停止 Web 服务器",
+  "Start Web Server is unavailable": "无法启动 Web 服务器",
+  "Stop Web Server is unavailable": "无法停止 Web 服务器",
   "Settings changes take effect the next time the server starts.": "设置更改将在服务器下次启动时生效。",
   "Currently set to {port}; default 8787": "当前设置为 {port}；默认 8787",
   "Currently set to {host}; default 127.0.0.1": "当前设置为 {host}；默认 127.0.0.1",

@@ -7423,6 +7423,8 @@
   "Running on {url}": "Running on {url}",
   "Start Web Server": "Start Web Server",
   "Stop Web Server": "Stop Web Server",
+  "Start Web Server is unavailable": "Start Web Server is unavailable",
+  "Stop Web Server is unavailable": "Stop Web Server is unavailable",
   "Settings changes take effect the next time the server starts.": "Settings changes take effect the next time the server starts.",
   "Currently set to {port}; default 8787": "Currently set to {port}; default 8787",
   "Currently set to {host}; default 127.0.0.1": "Currently set to {host}; default 127.0.0.1",

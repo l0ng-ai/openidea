@@ -4,7 +4,7 @@
  * Global only; the server reads them from the global settings.toml on startup.
  */
 import { useEffect, useId, useState } from "react";
-import { executeAction } from "@/platform/actions";
+import { executeActionOrThrow, getAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri, onIdeEvent, type WebServerStatus } from "@/platform/ipc";
 import { Button, Input, T } from "@/ui";
@@ -57,18 +57,22 @@ function ServerControl() {
       setPending(false);
       reload();
     };
-    const op = running
-      ? executeAction("webServer.stop").then((ran) => {
-          if (!ran) throw new Error("Stop Web Server is unavailable");
-        })
-      : executeAction("webServer.start").then((ran) => {
-          if (!ran) throw new Error("Start Web Server is unavailable");
-        });
-    void op.then(done).catch((e: unknown) => {
-      setError(e instanceof Error ? e.message : String(e));
+    // The throwing variant surfaces the backend's rejection (a failed start
+    // shows its message instead of a silent "Stopped"); a missing action
+    // (the feature that registers it is absent) keeps its own message.
+    const id = running ? "webServer.stop" : "webServer.start";
+    if (!getAction(id)) {
+      setError(running ? tx("Stop Web Server is unavailable") : tx("Start Web Server is unavailable"));
       setPending(false);
-      reload();
-    });
+      return;
+    }
+    void executeActionOrThrow(id)
+      .then(done)
+      .catch((e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+        setPending(false);
+        reload();
+      });
   };
   return (
     <>
