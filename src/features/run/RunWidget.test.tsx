@@ -75,7 +75,7 @@ function openUnity() {
       trusted: true,
       isGit: false,
       settings: {} as ProjectInfo["settings"],
-      unity: { editorVersion: "6000.0.1f1", projects: [], solutions: [] },
+      unity: { editorVersion: "6000.0.1f1", projects: [], solutions: [], package: "installed" },
     },
   });
 }

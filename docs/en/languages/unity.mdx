@@ -122,7 +122,11 @@ If Unity messages are greyed out, search a generated `.csproj` for `Microsoft.Un
 
 With the OpenIDEA package for Unity, the IDE can refresh, play, pause and step the Unity Editor that has the project open.
 
-1. In Unity, open **Window › Package Manager**, click **+**, choose **Install package from git URL…** and enter the URL below. Version 1.1.0 or later is needed; version 1.0.0 cannot be controlled.
+1. Add the package. When the project does not have it, the top of the Unity pane offers **Add Package**; **Add or Update OpenIDEA Package** in **Find Action…** and in the menu of the toolbar's Unity icon does the same. It adds one line to `Packages/manifest.json`, which you can undo and should commit with the project, and Unity downloads the package when you switch to its window. Unity needs [Git](https://git-scm.com) on `PATH` for this.
+
+   Version 1.1.0 or later is needed; version 1.0.0 cannot be controlled. For an older version added by its git URL, the pane offers **Update Package**. A package in the project's `Packages` folder, from a `file:` path, a fork or an untagged revision is left as it is. In Restricted Mode, the IDE offers nothing.
+
+   To add it in Unity instead, open **Window › Package Manager**, click **+**, choose **Install package from git URL…** and enter:
 
    ```text
    https://github.com/l0ng-ai/openidea-unity.git#v1.1.0

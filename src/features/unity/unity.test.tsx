@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   listeners: new Map<string, Set<(e: never) => void>>(),
   editorState: vi.fn(),
   command: vi.fn(),
+  addPackage: vi.fn(),
   saveAll: vi.fn(() => Promise.resolve()),
   notify: vi.fn(),
 }));
@@ -13,7 +14,12 @@ vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
     ...actual,
-    commands: { ...actual.commands, unityEditorState: mocks.editorState, unityEditorCommand: mocks.command },
+    commands: {
+      ...actual.commands,
+      unityEditorState: mocks.editorState,
+      unityEditorCommand: mocks.command,
+      unityAddPackage: mocks.addPackage,
+    },
     onIdeEvent: (type: string, listener: (e: never) => void) => {
       const set = mocks.listeners.get(type) ?? new Set();
       mocks.listeners.set(type, set.add(listener));
@@ -28,6 +34,9 @@ vi.mock("@/workbench/contributions", async (original) => ({
 }));
 
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
+import { deferred } from "@/test/deferred";
+import { registerPendingEdits } from "@/editor/api";
+import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { useContributions, useStatusInfo } from "@/workbench/contributions";
 import { activate } from "./index";
@@ -53,7 +62,7 @@ const open = (root: string | null, unity = true, trusted = true) =>
             root,
             name: root,
             trusted,
-            unity: unity ? { editorVersion: null, solutions: [], projects: [] } : null,
+            unity: unity ? { editorVersion: null, solutions: [], projects: [], package: "installed" } : null,
           } as unknown as ProjectInfo)
         : null,
     }),
@@ -200,5 +209,76 @@ describe("Unity controls", () => {
     mocks.editorState.mockImplementation(() => ok(connected()));
     emit({ type: "projectTrustChanged", root: "/Game", trusted: true } as IdeEvent);
     await waitFor(() => expect(off(play())).toBe(false));
+  });
+
+  it.each(["missing", "outdated"] as const)(
+    "warns about a dirty manifest and keeps the %s package action available",
+    async (state) => {
+      open("/Game");
+      const project = useProject.getState().project!;
+      useProject.setState({ project: { ...project, unity: { ...project.unity!, package: state } } });
+      mocks.addPackage.mockResolvedValueOnce({
+        status: "error",
+        error: { message: "Save Packages/manifest.json first, then try again." },
+      });
+      await setLocale("zh");
+      const pending = deferred<void>();
+      const unregister = registerPendingEdits(() => pending.promise);
+      try {
+        const request = executeAction("unity.addPackage");
+        expect(mocks.addPackage).not.toHaveBeenCalled();
+        pending.resolve();
+        await request;
+        expect(isActionEnabled(getAction("unity.addPackage")!)).toBe(true);
+        expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            level: "warning",
+            userInitiated: true,
+            body: "请先保存 Packages/manifest.json，然后重试。",
+          }),
+        );
+      } finally {
+        unregister();
+        await setLocale("en");
+      }
+    },
+  );
+
+  it("offer the package until the project has it, and say what is left to do", async () => {
+    const offer = (state: string | null, trusted = true) => {
+      open("/Game", true, trusted);
+      act(() => {
+        const project = useProject.getState().project!;
+        useProject.setState({ project: { ...project, unity: { ...project.unity!, package: state as never } } });
+      });
+      return isActionEnabled(getAction("unity.addPackage")!);
+    };
+    expect(offer("installed")).toBe(false);
+    expect(offer("missing", false)).toBe(false);
+    expect(offer("unreadable")).toBe(true);
+    mocks.addPackage.mockImplementation(() =>
+      Promise.resolve({ status: "error", error: { message: "The project has no Packages/manifest.json" } }),
+    );
+    await executeAction("unity.addPackage");
+    expect(mocks.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ level: "warning", body: "The project has no Packages/manifest.json" }),
+    );
+    mocks.addPackage.mockImplementationOnce(() => ok("missing"));
+    expect(offer("missing")).toBe(true);
+    await executeAction("unity.addPackage");
+    expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ title: "OpenIDEA package added" }));
+    mocks.addPackage.mockImplementationOnce(() => ok("outdated"));
+    // The version on disk may have changed since the last metadata refresh.
+    await executeAction("unity.addPackage");
+    expect(mocks.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "OpenIDEA package updated", userInitiated: true }),
+    );
+    expect(offer("outdated")).toBe(true);
+    mocks.notify.mockClear();
+    mocks.addPackage.mockImplementationOnce(() => ok("installed"));
+    await executeAction("unity.addPackage");
+    expect(mocks.notify).not.toHaveBeenCalled();
+    open(null);
+    expect(isActionEnabled(getAction("unity.addPackage")!)).toBe(false);
   });
 });
