@@ -159,7 +159,8 @@ fn scalar(value: &Value) -> Option<String> {
 /// text field, named after it (`question_0` + `question_0_custom` from claude-agent-acp's
 /// `AskUserQuestion`, `q0` + `q0__other` from OMP's `ask`), or the request names the tool
 /// (`_meta.toolName` is `AskUserQuestion`) and every field is a choice, which then takes a
-/// typed answer as its own value (`q0`, `q1` from Qoder). `None` for any other form.
+/// typed answer as its own value (`q0`, `q1` from Qoder), or a single choice field on its own
+/// (jcode's `ask_user`). `None` for any other form.
 fn question_fields<'a>(
     form: &'a AgentForm,
     params: &Value,
@@ -169,6 +170,9 @@ fn question_fields<'a>(
     };
     if form.fields.is_empty() {
         return None;
+    }
+    if let [choice] = form.fields.as_slice() {
+        return is_choice(choice).then(|| vec![(choice, None)]);
     }
     let paired = form.fields.len().is_multiple_of(2)
         && form.fields.chunks(2).all(|pair| {
@@ -192,39 +196,40 @@ fn question_fields<'a>(
 /// the form's values.
 pub(crate) fn questions_of(form: &AgentForm, params: &Value, message: &str) -> Option<Vec<AgentQuestion>> {
     let fields = question_fields(form, params)?;
-    let choices = fields.len();
     let properties = params.pointer("/requestedSchema/properties");
-    let questions = fields
-        .into_iter()
-        .map(|(choice, _)| {
-            let (title, description) = (choice.title.trim(), choice.description.trim());
-            let (header, question) = if choices == 1 && !message.is_empty() {
-                (if title == message || title == choice.name { "" } else { title }, message)
-            } else if description.is_empty() {
-                ("", title)
-            } else {
-                (if title == choice.name { "" } else { title }, description)
-            };
-            let schema = properties.and_then(|p| p.get(&choice.name));
-            let options = choice
-                .options
-                .iter()
-                .map(|option| AgentQuestionOption {
-                    label: option.label.clone(),
-                    description: option.description.clone(),
-                    preview: schema.and_then(|s| option_preview(s, &option.value)),
-                })
-                .collect();
-            AgentQuestion {
-                answer_key: Some(choice.name.clone()),
-                header: header.to_owned(),
-                question: question.to_owned(),
-                multi_select: choice.kind == AgentFormFieldKind::Choices,
-                options,
-            }
+    let questions = fields.iter().map(|(choice, _)| question_of(choice, properties, fields.len(), message)).collect();
+    Some(questions)
+}
+
+/// One question of a question-tool form, from its choice field: the message is the question
+/// when it is the only one, otherwise the field's description stands for it and its title
+/// heads the card.
+fn question_of(choice: &AgentFormField, properties: Option<&Value>, questions: usize, message: &str) -> AgentQuestion {
+    let (title, description) = (choice.title.trim(), choice.description.trim());
+    let (header, question) = if questions == 1 && !message.is_empty() {
+        (if title == message || title == choice.name { "" } else { title }, message)
+    } else if description.is_empty() {
+        ("", title)
+    } else {
+        (if title == choice.name { "" } else { title }, description)
+    };
+    let schema = properties.and_then(|p| p.get(&choice.name));
+    let options = choice
+        .options
+        .iter()
+        .map(|option| AgentQuestionOption {
+            label: option.label.clone(),
+            description: option.description.clone(),
+            preview: schema.and_then(|s| option_preview(s, &option.value)),
         })
         .collect();
-    Some(questions)
+    AgentQuestion {
+        answer_key: Some(choice.name.clone()),
+        header: header.to_owned(),
+        question: question.to_owned(),
+        multi_select: choice.kind == AgentFormFieldKind::Choices,
+        options,
+    }
 }
 
 /// The preview claude-agent-acp forwards beside an option (`_meta["_claude/askUserQuestionOption"]`).
@@ -548,6 +553,130 @@ mod tests {
         } } }))
         .unwrap();
         assert_eq!(questions_of(&unrelated_text, &json!({}), "Pick"), None);
+        let lone_text = form_of(&json!({ "mode": "form", "requestedSchema": { "type": "object", "properties": {
+            "note": { "type": "string" }
+        } } }))
+        .unwrap();
+        assert_eq!(questions_of(&lone_text, &json!({}), "Pick"), None);
+        let empty =
+            form_of(&json!({ "mode": "form", "requestedSchema": { "type": "object", "properties": {} } })).unwrap();
+        assert_eq!(questions_of(&empty, &json!({}), "Pick"), None);
+    }
+
+    /// jcode's released `ask_user`: one form, a lone choice field, the question as the message.
+    fn lone_choice() -> Value {
+        json!({
+            "sessionId": "s", "mode": "form", "message": "How should I refactor?",
+            "requestedSchema": { "type": "object", "required": ["answer"], "properties": {
+                "answer": { "type": "string", "title": "How should I refactor?",
+                            "oneOf": [{ "const": "safe", "title": "Conservative" },
+                                      { "const": "bold", "title": "Aggressive" }] }
+            } }
+        })
+    }
+
+    #[test]
+    fn a_lone_choice_form_is_asked_as_a_question() {
+        let params = lone_choice();
+        let form = form_of(&params).unwrap();
+        let questions = questions_of(&form, &params, "How should I refactor?").unwrap();
+        let [question] = questions.as_slice() else { panic!("{questions:?}") };
+        assert_eq!(
+            (
+                question.answer_key.as_deref(),
+                question.header.as_str(),
+                question.question.as_str(),
+                question.multi_select
+            ),
+            (Some("answer"), "", "How should I refactor?", false)
+        );
+        assert_eq!(
+            question.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+            ["Conservative", "Aggressive"]
+        );
+
+        let reply = answer_questions(&form, &params, Some(&json!({ "answer": ["Aggressive"] }).to_string()));
+        let (response, chosen) = answer(&form, reply.as_deref());
+        assert_eq!(response, json!({ "action": "accept", "content": { "answer": "bold" } }));
+        assert_eq!(chosen, "How should I refactor?: Aggressive");
+
+        let typed = answer_questions(&form, &params, Some(&json!({ "answer": ["some typed text"] }).to_string()));
+        assert_eq!(
+            answer(&form, typed.as_deref()).0,
+            json!({ "action": "accept", "content": { "answer": "some typed text" } })
+        );
+        assert_eq!(answer_questions(&form, &params, Some(SKIP)).as_deref(), Some(DECLINE));
+    }
+
+    #[test]
+    fn a_lone_multi_select_is_one_question() {
+        let params = json!({
+            "sessionId": "s", "mode": "form", "message": "Which checks?",
+            "requestedSchema": { "type": "object", "required": ["answer"], "properties": {
+                "answer": { "type": "array", "title": "Which checks?", "items": { "enum": ["disk", "gpu"] } }
+            } }
+        });
+        let form = form_of(&params).unwrap();
+        let questions = questions_of(&form, &params, "Which checks?").unwrap();
+        assert_eq!((questions[0].question.as_str(), questions[0].multi_select), ("Which checks?", true));
+        let reply = answer_questions(&form, &params, Some(&json!({ "answer": ["disk", "gpu"] }).to_string()));
+        assert_eq!(
+            answer(&form, reply.as_deref()).0,
+            json!({ "action": "accept", "content": { "answer": ["disk", "gpu"] } })
+        );
+    }
+
+    #[test]
+    fn a_lone_choice_heads_the_card_with_its_title() {
+        let params = json!({
+            "sessionId": "s", "mode": "form", "message": "Which database?",
+            "requestedSchema": { "type": "object", "required": ["answer"], "properties": {
+                "answer": { "type": "string", "title": "Storage",
+                            "description": "Which database?",
+                            "oneOf": [{ "const": "pg", "title": "Postgres" },
+                                      { "const": "sqlite", "title": "SQLite" }] }
+            } }
+        });
+        let form = form_of(&params).unwrap();
+        let questions = questions_of(&form, &params, "Which database?").unwrap();
+        assert_eq!((questions[0].header.as_str(), questions[0].question.as_str()), ("Storage", "Which database?"));
+
+        let params = json!({
+            "sessionId": "s", "mode": "form", "message": "",
+            "requestedSchema": { "type": "object", "required": ["answer"], "properties": {
+                "answer": { "type": "string", "title": "answer",
+                            "oneOf": [{ "const": "pg", "title": "Postgres" },
+                                      { "const": "sqlite", "title": "SQLite" }] }
+            } }
+        });
+        let form = form_of(&params).unwrap();
+        let questions = questions_of(&form, &params, "").unwrap();
+        assert_eq!((questions[0].header.as_str(), questions[0].question.as_str()), ("", "answer"));
+
+        // A field without a title carries its name, which then stays out of the header.
+        let params = json!({
+            "sessionId": "s", "mode": "form", "message": "Which database?",
+            "requestedSchema": { "type": "object", "required": ["answer"], "properties": {
+                "answer": { "type": "string",
+                            "oneOf": [{ "const": "pg", "title": "Postgres" },
+                                      { "const": "sqlite", "title": "SQLite" }] }
+            } }
+        });
+        let form = form_of(&params).unwrap();
+        let questions = questions_of(&form, &params, "Which database?").unwrap();
+        assert_eq!((questions[0].header.as_str(), questions[0].question.as_str()), ("", "Which database?"));
+
+        let params = json!({
+            "sessionId": "s", "mode": "form", "message": "",
+            "requestedSchema": { "type": "object", "required": ["answer"], "properties": {
+                "answer": { "type": "string", "description": "Which database?",
+                            "oneOf": [{ "const": "pg", "title": "Postgres" },
+                                      { "const": "sqlite", "title": "SQLite" }] }
+            } }
+        });
+        let form = form_of(&params).unwrap();
+        let questions = questions_of(&form, &params, "").unwrap();
+        assert_eq!((questions[0].header.as_str(), questions[0].question.as_str()), ("", "Which database?"));
     }
 
     #[test]
