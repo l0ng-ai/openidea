@@ -33,20 +33,25 @@ pub async fn run_cargo_targets(
             return Err(IdeError::cancelled());
         }
         let file = ide_core::project_roots::resolve(&project.root, &file);
-        let owner = project
-            .content_roots()
+        let mut roots = project.content_roots();
+        roots.retain(|root| root != &project.root);
+        roots.insert(0, project.root.clone());
+        if !roots.iter().any(|root| file.starts_with(root)) {
+            return Ok(None);
+        }
+        roots.sort_by_key(|root| std::cmp::Reverse(file.starts_with(root).then(|| root.components().count())));
+        let scopes = roots
             .into_iter()
-            .chain(std::iter::once(project.root.clone()))
-            .filter(|root| file.starts_with(root))
-            .max_by_key(|root| root.components().count());
-        let Some(owner) = owner else { return Ok(None) };
-        let settings = if owner == project.root {
-            project.settings.effective()
-        } else {
-            ide_workspace::SettingsStore::load(&config_dir, Some(&owner)).effective()
-        };
-        let scope = if file.starts_with(&project.root) { &project.root } else { &owner };
-        Ok(ide_sdk::libraries::cargo_targets_for_file(scope, &file, &settings, &token))
+            .map(|root| {
+                let settings = if root == project.root {
+                    project.settings.effective()
+                } else {
+                    ide_workspace::SettingsStore::load(&config_dir, Some(&root)).effective()
+                };
+                (root, settings)
+            })
+            .collect::<Vec<_>>();
+        Ok(ide_sdk::libraries::cargo_targets_for_file(&scopes, &file, &token))
     })
     .await;
     host.end_request(request);

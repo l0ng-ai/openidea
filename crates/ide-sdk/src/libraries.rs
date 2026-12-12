@@ -1306,54 +1306,70 @@ struct CargoSourceTarget {
     kind: Vec<String>,
 }
 
-/// Runnable Cargo targets rooted at `file`. An empty lookup is authoritative only when
-/// the file belongs to a Cargo workspace. `None` lets callers fall back without caching a failure.
+/// Runnable Cargo targets whose entry point is `file`, in scope order. An empty lookup is
+/// authoritative only when the file belongs to a Cargo workspace. `None` lets callers fall back.
 pub fn cargo_targets_for_file(
-    root: &Path,
+    scopes: &[(PathBuf, Settings)],
     file: &Path,
-    settings: &Settings,
     cancel: &CancellationToken,
 ) -> Option<CargoTargetLookup> {
-    use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_cancellable};
+    use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_skipping};
 
-    let nearest = file
-        .parent()?
-        .ancestors()
-        .take_while(|p| p.starts_with(root))
-        .find(|p| p.join("Cargo.toml").is_file())
-        .map(Path::to_path_buf);
-    let dirs = discover_matching_cancellable(root, SEARCH_DEPTH, false, cancel, |dir| dir.join("Cargo.toml").is_file());
-    let file = canonical_or_owned(file);
-    let mut seen = std::collections::HashSet::new();
-    let mut covered = std::collections::HashSet::new();
+    let canonical_file = canonical_or_owned(file);
     let mut targets = Vec::new();
     let mut nearest_read = false;
     let mut complete = true;
-    // Prefer the containing workspace, but a sibling package can declare this same source.
-    for dir in nearest.iter().chain(dirs.iter().filter(|dir| Some(*dir) != nearest.as_ref())) {
+    for (root, settings) in scopes {
         if cancel.is_cancelled() {
             return None;
         }
-        if covered.contains(&canonical_or_owned(dir)) {
+        // Nested content roots are discovered with their own settings.
+        let skip = |dir: &Path| {
+            scopes.iter().any(|(other, _)| other != root && other.starts_with(root) && dir.starts_with(other))
+        };
+        let has_manifest = |dir: &Path| dir.join("Cargo.toml").is_file();
+        let nearest = file
+            .parent()?
+            .ancestors()
+            .take_while(|p| p.starts_with(root))
+            .find(|p| !skip(p) && has_manifest(p))
+            .map(Path::to_path_buf);
+        let dirs = discover_matching_skipping(root, SEARCH_DEPTH, false, cancel, skip, has_manifest);
+        if nearest.is_none() && dirs.is_empty() {
             continue;
         }
-        let bin = crate::apply::rust_bin(dir, settings).map(|(bin, _)| bin);
+        let bin = crate::apply::rust_bin(root, settings).map(|(bin, _)| bin);
         let Some(cargo) = tool(bin, "cargo") else {
             complete = false;
             continue;
         };
-        let workspace = canonical_or_owned(&cargo_workspace(dir, &cargo, cancel));
-        if !seen.insert(workspace.clone()) {
-            continue;
-        }
-        let Some(workspace_targets) = cargo_workspace_targets(&workspace, dir, &dirs, &cargo, settings, cancel) else {
-            complete = false;
-            continue;
-        };
-        nearest_read |= Some(dir) == nearest.as_ref();
-        covered.extend(workspace_targets.packages.iter().cloned());
-        if let Some(matches) = workspace_targets.by_source.get(&file) {
-            targets.extend(matches.iter().cloned());
+        let mut seen = std::collections::HashSet::new();
+        let mut covered = std::collections::HashSet::new();
+        for dir in nearest.iter().chain(dirs.iter().filter(|dir| Some(*dir) != nearest.as_ref())) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if covered.contains(&canonical_or_owned(dir)) {
+                continue;
+            }
+            let workspace = canonical_or_owned(&cargo_workspace(dir, &cargo, cancel));
+            if !seen.insert(workspace.clone()) {
+                continue;
+            }
+            let Some(workspace_targets) = cargo_workspace_targets(&workspace, dir, &dirs, &cargo, settings, cancel)
+            else {
+                complete = false;
+                continue;
+            };
+            nearest_read |= Some(dir) == nearest.as_ref();
+            covered.extend(workspace_targets.packages.iter().cloned());
+            if let Some(matches) = workspace_targets.by_source.get(&canonical_file) {
+                for target in matches {
+                    if !targets.contains(target) {
+                        targets.push(target.clone());
+                    }
+                }
+            }
         }
     }
     if cancel.is_cancelled() || (targets.is_empty() && !nearest_read) {
@@ -1899,14 +1915,40 @@ mod cargo_target_tests {
             std::fs::write(root.join(dir).join("src/main.rs"), "fn main() {}").unwrap();
         }
         let _watch = watch_library_root(root);
-        let targets =
-            cargo_targets_for_file(root, &root.join("b/src/main.rs"), &Settings::default(), &CancellationToken::new())
-                .unwrap();
+        let scopes = [(root.to_path_buf(), Settings::default())];
+        let targets = cargo_targets_for_file(&scopes, &root.join("b/src/main.rs"), &CancellationToken::new()).unwrap();
         assert!(targets.complete);
         let mut actual: Vec<_> =
             targets.targets.iter().map(|t| (t.package_name.as_str(), t.name.as_str(), t.kind)).collect();
         actual.sort_by_key(|(package, _, _)| *package);
         assert_eq!(actual, [("a", "shared", CargoTargetKind::Example), ("b", "b", CargoTargetKind::Bin)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_targets_keep_matches_when_an_attached_roots_toolchain_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let project = tempfile::tempdir().unwrap();
+        let primary = project.path().join("primary");
+        let linked = project.path().join("linked");
+        for package in [&primary, &linked.join("nested")] {
+            std::fs::create_dir_all(package.join("src")).unwrap();
+            std::fs::write(package.join("Cargo.toml"), "[package]\nname = 'app'\nversion = '0.1.0'\n").unwrap();
+            std::fs::write(package.join("src/main.rs"), "fn main() {}").unwrap();
+        }
+        let cargo = linked.join("toolchain/bin/cargo");
+        std::fs::create_dir_all(cargo.parent().unwrap()).unwrap();
+        std::fs::write(&cargo, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut settings = Settings::default();
+        settings.languages.rust.toolchain = "toolchain".into();
+        let file = primary.join("src/main.rs");
+        let scopes = [(primary, Settings::default()), (linked, settings)];
+        let targets = cargo_targets_for_file(&scopes, &file, &CancellationToken::new()).unwrap();
+        assert!(!targets.complete);
+        assert_eq!(targets.targets.len(), 1);
+        assert_eq!(targets.targets[0].kind, CargoTargetKind::Bin);
     }
 
     #[test]
@@ -1928,9 +1970,9 @@ mod cargo_target_tests {
             std::fs::copy(fixture.join(relative), destination).unwrap();
         }
         let _watch = watch_library_root(root);
-        let settings = Settings::default();
+        let scopes = [(root.to_path_buf(), Settings::default())];
         let cancel = CancellationToken::new();
-        let targets = |file: &str| cargo_targets_for_file(root, &root.join(file), &settings, &cancel).unwrap().targets;
+        let targets = |file: &str| cargo_targets_for_file(&scopes, &root.join(file), &cancel).unwrap().targets;
         for (file, kind, name) in [
             ("examples/aa/bb.rs", CargoTargetKind::Example, "bb"),
             ("src/bin/tool/main.rs", CargoTargetKind::Bin, "tool"),
