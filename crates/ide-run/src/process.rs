@@ -719,6 +719,12 @@ impl ProcessManager {
                 cmd.env(k, v);
             }
         }
+        #[cfg(windows)]
+        if let Some(path) =
+            cmd.get_env("PATH").and_then(|path| ide_core::process::windows_child_path(inv.program.as_os_str(), path))
+        {
+            cmd.env("PATH", path);
+        }
         #[cfg(unix)]
         let wait_writable = ide_core::input::nonblocking(
             pair.master.as_raw_fd().ok_or_else(|| std::io::Error::other("PTY has no file descriptor"))?,
@@ -1239,6 +1245,8 @@ fn apply_env(cmd: &mut Command, env: &LaunchEnv) {
         ide_core::process::host_env(cmd).envs(shell);
     }
     cmd.envs(&env.vars);
+    #[cfg(windows)]
+    ide_core::process::prepare_windows_path(cmd, !env.clear);
 }
 
 /// Runs `stop` and waits for it (bounded), echoing it and any error output to the console.
@@ -1270,7 +1278,11 @@ fn run_stop_command(stop: &StopCommand, entry: &Entry) {
     };
     entry.emit_output(OutputChunk::System { text: format!("{display}\n") });
     let mut cmd = Command::new(&inv.program);
-    ide_core::process::prepare(&mut cmd);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(ide_core::process::CREATE_NO_WINDOW);
+    }
     ide_core::process::own_group(&mut cmd);
     if inv.raw_args {
         add_raw_args(&mut cmd, &inv.args);
