@@ -245,14 +245,21 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       if (!pending) {
         pending = (async () => {
           const binding = (await bindingsOf(from))?.get(name);
-          // The graph has no class under the imported name: no module lookup can find one.
-          if (!binding || !byName.get(binding.name)?.length) return [];
+          if (!binding) return [];
+          const candidates = byName.get(binding.name);
+          if (!candidates?.length) return [];
           // `from . import X` names the package itself: resolve its `__init__`.
           const module = binding.module;
-          const named = /^\.+$/.test(module) ? `${module.endsWith(".") ? module : `${module}.`}__init__` : module;
+          const named = /^\.+$/.test(module) ? `${module}__init__` : module;
           const file = await moduleFile(named, from).catch(() => null);
-          // The declaration carries the imported (pre-alias) name.
-          return file ? (byPath.get(file) ?? []).filter((c) => c.name === binding.name) : [];
+          if (file) return candidates.filter((decl) => decl.path === file);
+          if (!module || module.startsWith(".")) return [];
+          // A nested Python project can be indexed without being a module search root.
+          const suffix = `/${module.replaceAll(".", "/")}`;
+          const matches = candidates.filter((decl) =>
+            [".py", ".pyi", "/__init__.py", "/__init__.pyi"].some((ending) => decl.path.endsWith(suffix + ending)),
+          );
+          return matches.length === 1 ? matches : [];
         })();
         resolved.set(name, pending);
       }

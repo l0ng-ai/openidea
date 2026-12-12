@@ -123,3 +123,17 @@ it("refreshes gutter and project subclass answers when an unsaved edit retargets
   expect(readFiles).toHaveBeenCalledTimes(2);
   expect(calls.whole).toBe(1);
 });
+
+it("resolves an import from an indexed package outside the module search roots", async () => {
+  const source = "/workspace/repo/package/child.py";
+  const base = cls("/workspace/repo/package/model.py", "Base");
+  const example = cls("/workspace/repo/examples/demo.py", "Base");
+  const duplicate = cls("/workspace/copy/package/model.py", "Base");
+  const deps = {
+    readFiles: async () => new Map([[source, ["from package.model import Base"]]]),
+    moduleFile: async () => null,
+  };
+
+  expect(await inheritanceIndex([base, example], deps).resolve("Base", source)).toEqual([base]);
+  expect(await inheritanceIndex([base, example, duplicate], deps).resolve("Base", source)).toEqual([]);
+});

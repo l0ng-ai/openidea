@@ -8,10 +8,12 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { editorsFor, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
+import { forgetInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
 import { call, commands, IpcError, nextRequestId, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
+import { useTasks } from "@/workbench/tasks";
 import { loadJson, saveJson } from "../common/open";
 import { useTracking } from "../common/tracking";
 import {
@@ -217,12 +219,19 @@ function start(): () => void {
     const ctx = current();
     if (ctx) void loadFlutter(ctx.doc, ctx.language);
   });
+  const unsubIndex = useTasks.subscribe((state, previous) => {
+    const ctx = current();
+    if (!previous.indexing || state.indexing || ctx?.language !== "python") return;
+    forgetInheritanceGraph();
+    if (useStructureOptions.getState().showInherited || inheritedRequest?.doc === ctx.doc) reloadNow();
+  });
   return () => {
     clearTimeout(timer);
     flutterSeq++;
     if (reloadOutline === reloadNow) reloadOutline = null;
     inheritedRequest = null;
     unsubFlutter();
+    unsubIndex();
     unsubActive();
     unsubInherited();
     unsubEdits();
