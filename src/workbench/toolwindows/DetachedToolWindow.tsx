@@ -5,9 +5,11 @@ import { TauriEvent } from "@tauri-apps/api/event";
 import { windowLabel } from "@/platform/auxWindow";
 import { createPortal } from "react-dom";
 import { installKeyboardDispatcher } from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { clampZoom } from "@/platform/zoom";
 import { tx } from "@/platform/i18n";
+import { installFullscreenEscapeGuard } from "../fullscreenEscape";
 import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
 import { TooltipHost } from "@/ui/Tooltip";
 import { notify } from "../notificationStore";
@@ -147,6 +149,26 @@ export function ToolWindowSurface({
       }
       const stopStyles = shareStyles(docRoot);
       const unregister = registerPopupDocument(docRoot);
+      // macOS only, as the guard is. Its own tracking would ask about the project window that runs this script.
+      let stopEscape = () => {};
+      let stopResized: Promise<(() => void) | undefined> = Promise.resolve(undefined);
+      if (usePlatform.getState().os === "macos") {
+        let fullscreen = false;
+        let generation = 0;
+        const syncFullscreen = () => {
+          const gen = ++generation;
+          void native
+            .then((w) => w?.isFullscreen())
+            .then((on) => {
+              if (gen === generation) fullscreen = on === true;
+            })
+            .catch(() => {});
+        };
+        stopResized = native.then((w) => (live && w ? w.onResized(syncFullscreen) : undefined));
+        syncFullscreen();
+        // Before the dispatcher: it wraps the Escape the dispatcher sees.
+        stopEscape = installFullscreenEscapeGuard(child, () => fullscreen);
+      }
       const stopKeys = installKeyboardDispatcher(child);
       root.className = styles.detached!;
       root.append(surface);
@@ -161,6 +183,8 @@ export function ToolWindowSurface({
         child.removeEventListener("focus", focus);
         docRoot.removeEventListener("focusin", focus);
         stopKeys();
+        stopEscape();
+        void stopResized.then((stop) => stop?.()).catch(() => {});
         unregister();
         stopStyles();
       };
