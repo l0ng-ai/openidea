@@ -3138,7 +3138,7 @@ impl AgentManager {
             if portable {
                 handoff::retain_history(&mut previous_agents, &s.task.provider, entries.len());
             }
-            let task = AgentTask {
+            let mut task = AgentTask {
                 expired_checkpoints: s.task.expired_checkpoints.as_deref().cloned().map(|mut expired| {
                     expired.turns = expired.turns.min(keep);
                     Box::new(expired)
@@ -3165,6 +3165,12 @@ impl AgentManager {
                 remote: None,
                 ..s.task.clone()
             };
+            // Client approval bypass is granted to one task ID.
+            if let Some(approval) = task.config.iter_mut().find(|option| option.id == config::CLIENT_APPROVAL) {
+                approval.current = Some("ask".into());
+            }
+            let mut wanted = s.wanted.clone();
+            wanted.retain(|choice| choice.id != config::CLIENT_APPROVAL);
             let (session, cut) = match session {
                 Some((id, cut)) => (Some(id), cut),
                 None => (None, false),
@@ -3173,7 +3179,7 @@ impl AgentManager {
                 task,
                 session_id: session,
                 entries,
-                wanted: s.wanted.clone(),
+                wanted,
                 pending_model: None,
                 pending_switch: None,
                 before: (*s.before).clone(),

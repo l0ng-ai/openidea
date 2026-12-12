@@ -5141,6 +5141,43 @@ async fn new_acp_client_approvals_ask_until_the_user_chooses_bypass() {
     mgr.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn forked_acp_approvals_reset_to_ask_except_for_cursor() {
+    for (provider, option, fork_choice, fork_status) in [
+        ("opencode", config::CLIENT_APPROVAL, "ask", AgentStatus::NeedsInput),
+        ("cursor", config::CURSOR_APPROVAL, "bypass", AgentStatus::Ready),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        mgr.set_new_task_approvals_hook(Arc::new(|| ide_core::settings::NewTaskApprovals::Bypass));
+        let source = mgr
+            .create(NewAgentTask {
+                prompt: text("Fix"),
+                provider: provider.into(),
+                config: vec![AgentConfigChoice { id: option.into(), value: "bypass".into() }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &source.id, AgentStatus::Ready).await;
+        let fork = mgr.fork(&source.id, None).await.unwrap();
+        assert_ne!(fork.id, source.id);
+        let approval = fork.config.iter().find(|o| o.id == option).unwrap();
+        assert_eq!(approval.current.as_deref(), Some(fork_choice), "{provider}");
+        assert!(config::bypass_approvals(&mgr.task(&source.id).unwrap().state.lock().task.config), "{provider}");
+        let fork_task = mgr.task(&fork.id).unwrap();
+        let has_override = fork_task.state.lock().wanted.iter().any(|choice| choice.id == option);
+        assert_eq!(has_override, provider == "cursor", "{provider}");
+        mgr.prompt(&fork.id, text("Fix again"), false).await.unwrap();
+        wait_for(&mgr, &fork.id, fork_status).await;
+        if provider == "opencode" {
+            mgr.set_config(&fork.id, option, "bypass".into()).await.unwrap();
+            wait_for(&mgr, &fork.id, AgentStatus::Ready).await;
+        }
+        mgr.shutdown();
+    }
+}
+
 /// An agent whose own mode approves everything keeps that mode, without a client-side option.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_bypass_mode_replaces_the_client_approval_option() {
