@@ -152,7 +152,8 @@ impl DesktopWebServer {
 
     /// Stops the embedded server. Idempotent: stopping when not running is fine. A stop
     /// that arrives while a start is in flight is recorded and applied by the start before
-    /// it returns; the wait is bounded so this always returns.
+    /// it returns; the wait is bounded so this always returns, and it fails when the
+    /// stop could not be confirmed within the bounds (the start is still in flight).
     pub async fn stop(&self) -> IdeResult<()> {
         if self.starting.load(Ordering::SeqCst) {
             self.stop_requested.store(true, Ordering::SeqCst);
@@ -161,7 +162,7 @@ impl DesktopWebServer {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             // Start finished (or is about to apply the stop itself): the flag must not leak
-            // into a future start. A timed-out wait leaves it for `start_at` to apply.
+            // into a future start. A timed-out wait leaves it set for `start_at` to apply.
             if !self.starting.load(Ordering::SeqCst) {
                 self.stop_requested.store(false, Ordering::SeqCst);
             } else {
@@ -170,6 +171,13 @@ impl DesktopWebServer {
                 let apply_deadline = std::time::Instant::now() + Duration::from_secs(10);
                 while self.starting.load(Ordering::SeqCst) && std::time::Instant::now() < apply_deadline {
                     tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                if self.starting.load(Ordering::SeqCst) {
+                    // The launch never finished: the requested stop stays pending so
+                    // `start_at` still applies it; this Stop cannot confirm the server stopped.
+                    return Err(IdeError::internal(
+                        "web server start still in flight; stop stays pending and will be applied when it finishes",
+                    ));
                 }
                 self.stop_requested.store(false, Ordering::SeqCst);
             }
