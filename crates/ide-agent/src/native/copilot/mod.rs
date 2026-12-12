@@ -110,7 +110,7 @@ impl CatalogCache {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn has_entry(&self, key: &str) -> bool {
         self.entries.lock().contains_key(key)
     }
