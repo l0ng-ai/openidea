@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_DEPLOYMENT_SERVER, DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { sshTargetId, type RemoteHostTarget } from "./model";
 import {
+  cacheRemoteFile,
   chooseUploadFiles,
   chooseUploadFolder,
   downloadTo,
@@ -24,9 +25,14 @@ const ipc = vi.hoisted(() => ({
   fsEntryKind: vi.fn(),
   selection: vi.fn(() => ["/project/src"] as string[]),
   upload: vi.fn(),
+  remoteOpen: vi.fn(),
   report: vi.fn(),
   confirm: vi.fn(),
   compare: vi.fn(),
+  workflowSettings: vi.fn(() => ({
+    deployment: { servers: [] as unknown[], groups: [], defaultServer: null, autoUpload: "never" },
+    ssh: { configs: [] as unknown[] },
+  })),
 }));
 vi.mock("./actions", () => ({
   downloadPaths: ipc.download,
@@ -42,6 +48,7 @@ vi.mock("@/platform/dialog", () => ({ open: (...args: unknown[]) => ipc.openDial
 vi.mock("@/platform/project", () => ({
   useProject: { getState: () => ({ project: { root: "/project" } }), subscribe: vi.fn() },
 }));
+vi.mock("@/platform/workflowSettings", () => ({ workflowSettings: () => ipc.workflowSettings() }));
 vi.mock("@/workbench/contributions", () => ({
   notifications: () => ({ notify: ipc.notify }),
   projectViewSelection: () => ipc.selection(),
@@ -56,6 +63,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     remoteList: ipc.list,
     fsEntryKind: ipc.fsEntryKind,
     remoteUploadInto: ipc.upload,
+    remoteOpen: ipc.remoteOpen,
   },
 }));
 
@@ -69,6 +77,7 @@ beforeEach(() => {
   ipc.fsEntryKind.mockResolvedValue({ status: "ok", data: "dir" });
   ipc.selection.mockReturnValue(["/project/src"]);
   ipc.upload.mockResolvedValue({ status: "ok", data: { files: 1, skipped: 0, errors: [] } });
+  ipc.remoteOpen.mockResolvedValue({ status: "ok", data: "/cache/srv/a.txt" });
   ipc.confirm.mockResolvedValue(false);
 });
 
@@ -300,4 +309,36 @@ it("resolves home root and navigates custom folders for direct SSH targets", asy
     false,
     expect.any(Number),
   );
+});
+
+it("cacheRemoteFile downloads eligible remote files while skipping directories, oversized files, and unknown servers", async () => {
+  ipc.workflowSettings.mockReturnValue({
+    deployment: { servers: [uploadServer], groups: [], defaultServer: null, autoUpload: "never" },
+    ssh: { configs: [] },
+  });
+  ipc.list.mockResolvedValueOnce({
+    status: "ok",
+    data: [
+      { name: "dir", path: "/srv/dir", isDir: true, isSymlink: false, size: 0, mtime: null, permissions: "" },
+      {
+        name: "big.bin",
+        path: "/srv/big.bin",
+        isDir: false,
+        isSymlink: false,
+        size: 2048,
+        mtime: null,
+        permissions: "",
+      },
+      existingFile,
+    ],
+  });
+  await ensureRoot(uploadServer);
+
+  expect(await cacheRemoteFile("missing", "/srv/a.txt", 1024)).toBeNull();
+  expect(await cacheRemoteFile("upload", "/srv/dir", 1024)).toBeNull();
+  expect(await cacheRemoteFile("upload", "/srv/big.bin", 1024)).toBeNull();
+  expect(ipc.remoteOpen).not.toHaveBeenCalled();
+
+  expect(await cacheRemoteFile("upload", "/srv/a.txt", 1024)).toBe("/cache/srv/a.txt");
+  expect(ipc.remoteOpen).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh" }, "/srv/a.txt");
 });

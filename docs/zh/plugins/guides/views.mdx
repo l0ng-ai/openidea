@@ -244,17 +244,19 @@ web = "web/index.html"   # 页面；它所在的目录就是它能加载的范�
   只能访问页面自己的文件。请使用相对路径构建（Vite：`base: "./"`）。
 - 页面脚本运行前就能用到与 HTML 主体相同的 `openidea` 对象，另外还有：
 
-| `window.openidea`                    | 作用                                                                                        |
-| ------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `document.get()`                     | 自定义编辑器文档的 `{ version, text, readOnly, name }`（工具窗口中没有）                    |
-| `document.size()`                    | 当前二进制文件的字节数                                                                      |
-| `document.readRange(offset, length)` | 从当前二进制文件的字节偏移处读取最多 1 MiB，返回 `Uint8Array`；到达文件末尾时可能更短       |
-| `document.edit(version, edits)`      | 把 `[{ from, to, insert }]`（UTF-16 偏移）作为一次可撤销修改应用；版本不符时以 `stale` 拒绝 |
-| `document.replace(version, text)`    | 同上，但替换整个文本                                                                        |
-| `document.onChange(fn)`              | 其他地方（文本编辑器、撤销、另一个窗口）修改后收到 `{ version, text }`                      |
-| `saveFile({ name, data, filters? })` | IDE 的保存对话框；返回所选路径或 `null`                                                     |
-| `openFile({ filters? })`             | IDE 的打开对话框；返回 `{ name, data }` 或 `null`                                           |
-| `postMessage` / `onMessage`          | 与插件代码（如果有）互发消息                                                                |
+| `window.openidea`                    | 作用                                                                                                                                                                                  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document.get()`                     | 自定义编辑器文档的 `{ version, text, readOnly, name }`（工具窗口中没有）                                                                                                              |
+| `document.size()`                    | 当前二进制文件的字节数                                                                                                                                                                |
+| `document.readRange(offset, length)` | 从当前二进制文件的字节偏移处读取最多 1 MiB，返回 `Uint8Array`；到达文件末尾时可能更短                                                                                                 |
+| `document.edit(version, edits)`      | 把 `[{ from, to, insert }]`（UTF-16 偏移）作为一次可撤销修改应用；版本不符时以 `stale` 拒绝                                                                                           |
+| `document.replace(version, text)`    | 同上，但替换整个文本                                                                                                                                                                  |
+| `document.onChange(fn)`              | 其他地方（文本编辑器、撤销、另一个窗口）修改后收到 `{ version, text }`                                                                                                                |
+| `saveFile({ name, data, filters? })` | IDE 的保存对话框；返回所选路径或 `null`                                                                                                                                               |
+| `openFile({ filters? })`             | IDE 的打开对话框；返回 `{ name, data }` 或 `null`                                                                                                                                     |
+| `onFileDrop(fn)`                     | 显式订阅拖入的文件（`Array<{ name, data }>` 字节数组，单次最多 10 个文件、每个最大 16 MiB，不含宿主机路径），支持项目视图、提交变更、Remote Host 及操作系统窗口拖放；返回取消订阅函数 |
+| `onFileDragState(fn)`                | 文件拖过已订阅的页面时回调 `{ active: boolean }`，用于展示拖放遮罩；返回取消订阅函数                                                                                                  |
+| `postMessage` / `onMessage`          | 与插件代码（如果有）互发消息                                                                                                                                                          |
 
 页面获得焦点时，它自己不处理的 IDE 快捷键（保存、关闭、查找操作等）仍然有效；编辑类按键交给页面。
 声明 `clipboard` 权限后，页面可以使用 `navigator.clipboard`。

@@ -4,6 +4,7 @@ import { choosePath, choosePaths } from "@/platform/choosePath";
 import { call, commands, isCancelled, nextRequestId, type RemoteEntry } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import type { DeploymentServerValid } from "@/platform/remoteSettings";
+import { workflowSettings } from "@/platform/workflowSettings";
 import { copyText } from "@/ui";
 import { editorService, notifications, projectViewSelection } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
@@ -14,6 +15,7 @@ import {
   localPathForRemote,
   remoteName,
   remoteParent,
+  resolveRemoteHostTarget,
   targetConnection,
   targetSecretKey,
   toRemoteHostTarget,
@@ -131,6 +133,19 @@ export async function openRemote(targetLike: RemoteHostLike, entry: RemoteEntry)
   } catch (e) {
     fail(`Cannot open ${entry.name}`, e);
   }
+}
+
+/** Downloads a Remote Host file to the local/project-host cache without opening an editor tab. */
+export async function cacheRemoteFile(serverId: string, remotePath: string, maxBytes?: number): Promise<string | null> {
+  const target = resolveRemoteHostTarget(workflowSettings().deployment, workflowSettings().ssh.configs, serverId);
+  if (!target) return null;
+  const listings = useDeployment.getState().trees[target.id]?.listings;
+  if (listings) {
+    const entry = listings[remoteParent(remotePath)]?.find((e) => e.path === remotePath);
+    if (entry?.isDir) return null;
+    if (maxBytes !== undefined && entry && entry.size > maxBytes) return null;
+  }
+  return withSsh(targetSecretKey(target), () => call(commands.remoteOpen(targetConnection(target), remotePath)));
 }
 
 export async function newFolder(targetLike: RemoteHostLike, parent: string) {
