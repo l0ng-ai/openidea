@@ -504,14 +504,23 @@ pub fn sync_maven(
     cancel: &CancellationToken,
     progress: &dyn Fn(SyncProgress),
 ) -> IdeResult<()> {
+    sync_maven_skipping(root, cache_dir, options, cancel, progress, |_| false)
+}
+
+/// Sync with the same discovery exclusions as the project model.
+pub fn sync_maven_skipping(
+    root: &Path,
+    cache_dir: &Path,
+    options: &SyncOptions,
+    cancel: &CancellationToken,
+    progress: &dyn Fn(SyncProgress),
+    skip_dir: impl Fn(&Path) -> bool,
+) -> IdeResult<()> {
     let activation =
         maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version);
-    let mut model = maven::load_with_activation(
-        root,
-        maven::default_local_repo(),
-        &activation,
-        &options.maven_settings.linked_projects,
-    );
+    let linked = &options.maven_settings.linked_projects;
+    let poms = maven::project_poms(root, linked, skip_dir);
+    let mut model = maven::load_from_poms(root, maven::default_local_repo(), &activation, linked, poms);
     maven::UnlinkedProjects::from_model(&model, &options.maven_settings).filter(&mut model);
     std::fs::create_dir_all(cache_dir)?;
     let mut cache = MavenCache {
@@ -1432,6 +1441,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn maven_sync_skips_excluded_wrappers_except_explicit_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["app", "scratch/tool", "scratch/linked"] {
+            let path = root.join(dir);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
+            std::fs::write(path.join("mvnw"), "#!/bin/sh\ntouch synced\n").unwrap();
+        }
+        let mut options = SyncOptions::default();
+        options.maven_settings.linked_projects.push("scratch/linked/pom.xml".into());
+        sync_maven_skipping(root, &root.join("cache"), &options, &CancellationToken::new(), &|_| {}, |dir| {
+            dir == root.join("scratch")
+        })
+        .unwrap();
+        assert!(root.join("app/synced").exists());
+        assert!(root.join("scratch/linked/synced").exists());
+        assert!(!root.join("scratch/tool/synced").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn maven_sync_runs_a_wrapper_without_the_execute_bit() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
@@ -1486,7 +1517,9 @@ mod tests {
 
     #[cfg(unix)]
     fn loaded_with_jdk((root, cache): &(PathBuf, PathBuf), jdk: Option<u32>) -> MavenModel {
-        crate::load_linked_with_jdk(root, cache, None, &Default::default(), &Default::default(), jdk).maven.unwrap()
+        crate::load_linked_with_jdk(root, cache, None, &Default::default(), &Default::default(), jdk, |_| false)
+            .maven
+            .unwrap()
     }
 
     #[cfg(unix)]

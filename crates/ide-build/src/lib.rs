@@ -28,7 +28,7 @@ pub use maven::{MavenDependency, MavenModel, MavenPlugin, MavenProfile, MavenPro
 pub use sbt::{SbtBuild, SbtProject};
 pub use sync::{
     SyncOptions, SyncProgress, maven_offline, maven_profiles, save_maven_offline, save_maven_profiles, sync_gradle,
-    sync_gradle_model, sync_maven, sync_sbt,
+    sync_gradle_model, sync_maven, sync_maven_skipping, sync_sbt,
 };
 
 use serde::{Deserialize, Serialize};
@@ -85,7 +85,7 @@ pub fn load_linked(
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
 ) -> BuildModel {
-    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, None)
+    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, None, |_| false)
 }
 
 /// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles.
@@ -96,12 +96,14 @@ pub fn load_linked_with_jdk(
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
     maven_jdk_version: Option<u32>,
+    skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
-    let maven = maven::has_projects(root, settings).then(|| {
+    let poms = maven::project_poms(root, &settings.linked_projects, skip_maven_dir);
+    let maven = (!poms.is_empty()).then(|| {
         let activation =
             maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
         let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_with_activation(root, repo, &activation, &settings.linked_projects);
+        let mut m = maven::load_from_poms(root, repo, &activation, &settings.linked_projects, poms);
         maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
         // The user settings' profiles can be chosen too (`-P` applies to them as well).
         if let Some(settings_file) = maven::user_settings_file(root, settings) {

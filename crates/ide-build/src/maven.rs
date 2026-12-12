@@ -1506,13 +1506,16 @@ const MAX_PROJECTS: usize = 1000;
 /// shallowest `pom.xml` of each branch (a folder holding several builds). An
 /// aggregate POM directly inside `src/` counts too (issue #1001: `src/pom.xml`
 /// with its modules beside it, `src/app/pom.xml` and so on).
-fn top_level_poms(root: &Path) -> Vec<PathBuf> {
-    ide_core::project_roots::discover(root, &["pom.xml"]).into_iter().map(|dir| dir.join("pom.xml")).collect()
+fn top_level_poms(root: &Path, skip_dir: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    ide_core::project_roots::discover_skipping(root, &["pom.xml"], skip_dir)
+        .into_iter()
+        .map(|dir| dir.join("pom.xml"))
+        .collect()
 }
 
 /// Whether `root` holds a Maven build (cheap: the same search as [`load`] without parsing).
 pub fn is_maven_project(root: &Path) -> bool {
-    !top_level_poms(root).is_empty()
+    !top_level_poms(root, |_| false).is_empty()
 }
 
 /// The `mvnw` nearest to `dir`. Inside `root` the walk stops at `root`. Outside it,
@@ -1847,7 +1850,27 @@ fn scan_reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]
 
 /// Whether `root` holds a Maven build or the settings link one inside it.
 pub fn has_projects(root: &Path, settings: &ide_core::settings::MavenSettings) -> bool {
-    is_maven_project(root) || !linked_poms(root, &settings.linked_projects).is_empty()
+    has_projects_skipping(root, settings, |_| false)
+}
+
+/// Check for Maven projects without parsing POMs in the project model.
+pub fn has_projects_skipping(
+    root: &Path,
+    settings: &ide_core::settings::MavenSettings,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> bool {
+    !top_level_poms(root, skip_dir).is_empty() || !linked_poms(root, &settings.linked_projects).is_empty()
+}
+
+/// Exclusions apply only to the walk. Explicit links and declared modules are read by path.
+pub(crate) fn project_poms(root: &Path, linked: &[String], skip_dir: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut tops = top_level_poms(root, skip_dir);
+    for pom in linked_poms(root, linked) {
+        if !tops.contains(&pom) {
+            tops.push(pom);
+        }
+    }
+    tops
 }
 
 /// The model with the chosen `profiles` (`-P` entries; `!id` deactivates: their modules,
@@ -1886,6 +1909,16 @@ pub fn load_with_activation(
     activation: &ProfileActivation,
     linked: &[String],
 ) -> MavenModel {
+    load_from_poms(root, local_repo, activation, linked, project_poms(root, linked, |_| false))
+}
+
+pub(crate) fn load_from_poms(
+    root: &Path,
+    local_repo: Option<PathBuf>,
+    activation: &ProfileActivation,
+    linked: &[String],
+    tops: Vec<PathBuf>,
+) -> MavenModel {
     let jdk_version = activation.jdk;
     let mut resolver = Resolver::new(local_repo, activation.clone());
     let mut model = MavenModel::default();
@@ -1895,12 +1928,6 @@ pub fn load_with_activation(
     let linked_ids = linked_identities(&canonical_root, linked);
     // Each project's POM as the model reaches it, which is how the parent chains spell it.
     let mut project_paths: HashMap<PathBuf, String> = HashMap::new();
-    let mut tops = top_level_poms(root);
-    for pom in linked_poms(root, linked) {
-        if !tops.contains(&pom) {
-            tops.push(pom);
-        }
-    }
     // (pom, aggregated); the root reactor and its modules come before linked POMs.
     // (pom, listed by): a module carries the top-level project its chain started from and
     // whether the aggregator listing it lies inside the opened root.
