@@ -3304,8 +3304,10 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(tmp.path()).unwrap();
             std::fs::create_dir(root.join("zdir")).unwrap();
-            // Making links needs a privilege some machines don't give.
-            if std::os::windows::fs::symlink_dir("zdir", root.join("alink")).is_err() {
+            // Making links needs a privilege some machines don't give; CI has it, and a skip there
+            // would pass without proving anything.
+            if let Err(e) = std::os::windows::fs::symlink_dir("zdir", root.join("alink")) {
+                assert!(std::env::var_os("CI").is_none(), "CI can't make links, so this test proves nothing: {e}");
                 return;
             }
             let copy = root.join("copy");
