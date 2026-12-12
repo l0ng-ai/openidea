@@ -2298,6 +2298,12 @@ export const commands = {
 	 *  and configuration while streaming subsequent chunks to `on_output`.
 	 */
 	runAttach: (id: RunId, onOutput: Channel<OutputChunk>) => typedError<RunAttach_Serialize, IdeError>(__TAURI_INVOKE("run_attach", { id, onOutput })),
+	/**  Cargo's runnable targets whose entry point is this source file. */
+	runCargoTargets: (file: string, request: RequestId) => typedError<{
+	targets: CargoTarget[],
+	/**  Every candidate workspace was read; partial matches remain usable while a probe is retried. */
+	complete: boolean,
+} | null, IdeError>(__TAURI_INVOKE("run_cargo_targets", { file, request })),
 	runCloseStdin: (id: RunId) => typedError<null, IdeError>(__TAURI_INVOKE("run_close_stdin", { id })),
 	/**  Detected configs followed by user-defined ones (user ids win on conflict). */
 	runConfigs: () => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_configs")),
@@ -6962,6 +6968,21 @@ export type CaretMoved = {
 	col: number,
 	/**  The caret came to rest at this position; plugins may load what a hover needs. */
 	settled?: boolean,
+};
+
+export type CargoTarget = {
+	kind: CargoTargetKind,
+	name: string,
+	packageName: string,
+	manifestPath: IpcPath,
+};
+
+export type CargoTargetKind = "bin" | "example" | "test" | "bench";
+
+export type CargoTargetLookup = {
+	targets: CargoTarget[],
+	/**  Every candidate workspace was read; partial matches remain usable while a probe is retried. */
+	complete: boolean,
 };
 
 /**

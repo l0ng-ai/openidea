@@ -765,6 +765,7 @@ run_application_build                        trusted            project_host bin
 run_application_publish                      trusted            project_host bindings async
 run_apply_settings                           trusted            project_host bindings async
 run_attach                                   always             project_host bindings async
+run_cargo_targets                            trusted            project_host bindings async
 run_close_stdin                              trusted            project_host bindings sync
 run_configs                                  trusted            project_host bindings async
 run_container_path                           trusted            project_host bindings async
