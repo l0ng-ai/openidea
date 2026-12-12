@@ -39,7 +39,7 @@ describe("deployment content snapshots", () => {
         right: { type: "text", text: "old\n", label: "Staging: /srv/app/src/a.php" },
       },
     });
-    expect(mocks.remote).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh" }, "/srv/app/src/a.php");
+    expect(mocks.remote).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh" }, "/srv/app/src/a.php", null);
     expect(mocks.text).toHaveBeenCalledWith("/cache/a.php");
     await compare.equal(entry(), signal());
     expect(mocks.remote).toHaveBeenCalledTimes(1);

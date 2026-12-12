@@ -163,9 +163,16 @@ pub async fn remote_list(host: &Host, connection: FsConnection, path: String) ->
 }
 
 #[command(trust = always)]
-pub async fn remote_open(host: &Host, connection: FsConnection, path: String) -> IdeResult<IpcPath> {
+pub async fn remote_open(
+    host: &Host,
+    connection: FsConnection,
+    path: String,
+    #[default] max_bytes: Option<u64>,
+) -> IdeResult<IpcPath> {
     // Opens a remote file for editing: a local copy, uploaded back on save.
-    Ok(host.remote.open_remote(&connection, &path).await?.into())
+    // When `max_bytes` is set, directories and files larger than the limit are rejected before
+    // completing the transfer.
+    Ok(host.remote.open_remote(&connection, &path, max_bytes).await?.into())
 }
 
 #[command(trust = always)]

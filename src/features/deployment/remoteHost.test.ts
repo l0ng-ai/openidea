@@ -311,7 +311,7 @@ it("resolves home root and navigates custom folders for direct SSH targets", asy
   );
 });
 
-it("cacheRemoteFile downloads eligible remote files while skipping directories, oversized files, and unknown servers", async () => {
+it("cacheRemoteFile enforces maxBytes via live remoteOpen instead of stale cached listings", async () => {
   ipc.workflowSettings.mockReturnValue({
     deployment: { servers: [uploadServer], groups: [], defaultServer: null, autoUpload: "never" },
     ssh: { configs: [] },
@@ -319,10 +319,9 @@ it("cacheRemoteFile downloads eligible remote files while skipping directories, 
   ipc.list.mockResolvedValueOnce({
     status: "ok",
     data: [
-      { name: "dir", path: "/srv/dir", isDir: true, isSymlink: false, size: 0, mtime: null, permissions: "" },
       {
-        name: "big.bin",
-        path: "/srv/big.bin",
+        name: "shrank.bin",
+        path: "/srv/shrank.bin",
         isDir: false,
         isSymlink: false,
         size: 2048,
@@ -335,10 +334,25 @@ it("cacheRemoteFile downloads eligible remote files while skipping directories, 
   await ensureRoot(uploadServer);
 
   expect(await cacheRemoteFile("missing", "/srv/a.txt", 1024)).toBeNull();
-  expect(await cacheRemoteFile("upload", "/srv/dir", 1024)).toBeNull();
-  expect(await cacheRemoteFile("upload", "/srv/big.bin", 1024)).toBeNull();
   expect(ipc.remoteOpen).not.toHaveBeenCalled();
 
-  expect(await cacheRemoteFile("upload", "/srv/a.txt", 1024)).toBe("/cache/srv/a.txt");
-  expect(ipc.remoteOpen).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh" }, "/srv/a.txt");
+  // Even when the cached listing still reports 2048 bytes, remoteOpen decides from live remote size.
+  ipc.remoteOpen.mockResolvedValueOnce({ status: "ok", data: "/cache/srv/shrank.bin" });
+  expect(await cacheRemoteFile("upload", "/srv/shrank.bin", 1024)).toBe("/cache/srv/shrank.bin");
+  expect(ipc.remoteOpen).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh" }, "/srv/shrank.bin", 1024);
+
+  // Oversized / folder rejections from remoteOpen return null instead of throwing.
+  ipc.remoteOpen.mockResolvedValueOnce({
+    status: "error",
+    error: { kind: "invalidInput", message: "File exceeds maximum size of 1024 bytes" },
+  });
+  expect(await cacheRemoteFile("upload", "/srv/unlisted-big.bin", 1024)).toBeNull();
+  expect(ipc.remoteOpen).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh" }, "/srv/unlisted-big.bin", 1024);
+
+  // User cancellation still propagates so multi-file drops stop prompting.
+  ipc.remoteOpen.mockResolvedValueOnce({
+    status: "error",
+    error: { kind: "cancelled", message: "Cancelled" },
+  });
+  await expect(cacheRemoteFile("upload", "/srv/a.txt", 1024)).rejects.toThrow();
 });

@@ -127,7 +127,7 @@ export async function openRemote(targetLike: RemoteHostLike, entry: RemoteEntry)
   const target = toRemoteHostTarget(targetLike);
   try {
     const local = await withSsh(targetSecretKey(target), () =>
-      call(commands.remoteOpen(targetConnection(target), entry.path)),
+      call(commands.remoteOpen(targetConnection(target), entry.path, null)),
     );
     await editorService().openFile(local, { focus: true });
   } catch (e) {
@@ -139,13 +139,14 @@ export async function openRemote(targetLike: RemoteHostLike, entry: RemoteEntry)
 export async function cacheRemoteFile(serverId: string, remotePath: string, maxBytes?: number): Promise<string | null> {
   const target = resolveRemoteHostTarget(workflowSettings().deployment, workflowSettings().ssh.configs, serverId);
   if (!target) return null;
-  const listings = useDeployment.getState().trees[target.id]?.listings;
-  if (listings) {
-    const entry = listings[remoteParent(remotePath)]?.find((e) => e.path === remotePath);
-    if (entry?.isDir) return null;
-    if (maxBytes !== undefined && entry && entry.size > maxBytes) return null;
+  try {
+    return await withSsh(targetSecretKey(target), () =>
+      call(commands.remoteOpen(targetConnection(target), remotePath, maxBytes ?? null)),
+    );
+  } catch (err) {
+    if (isCancelled(err)) throw err;
+    return null;
   }
-  return withSsh(targetSecretKey(target), () => call(commands.remoteOpen(targetConnection(target), remotePath)));
 }
 
 export async function newFolder(targetLike: RemoteHostLike, parent: string) {

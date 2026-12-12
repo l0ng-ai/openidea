@@ -33,14 +33,27 @@ export interface DroppedWebFile {
   data: Uint8Array;
 }
 
-function droppedFileName(path: string): string {
+/** True for Windows drive or UNC paths where `\` is a path separator (not a POSIX filename char). */
+function isWindowsPath(path: string): boolean {
+  return /^([A-Za-z]:[\\/]|\\\\)/.test(path);
+}
+
+function droppedFileName(path: string, remote = false): string {
+  if (remote || !isWindowsPath(path)) {
+    const trimmed = path.replace(/\/+$/, "");
+    const idx = trimmed.lastIndexOf("/");
+    return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+  }
   const trimmed = path.replace(/[\\/]+$/, "");
   const name = trimmed.split(/[\\/]/).pop();
   return name || trimmed;
 }
 
-function parseDragFilePaths(payload: string): string[] {
-  return payload.split("\n").filter((entry) => entry.length > 0 && !entry.endsWith("/") && !entry.endsWith("\\"));
+function parseDragFilePaths(payload: string, remote = false): string[] {
+  return payload.split("\n").filter((entry) => {
+    if (entry.length === 0 || entry.endsWith("/")) return false;
+    return remote || !isWindowsPath(entry) || !entry.endsWith("\\");
+  });
 }
 
 function parseRemoteDragPayload(payload: string): { server: string; paths: string[] } | null {
@@ -87,7 +100,7 @@ async function readLocalDroppedFile(path: string, name = droppedFileName(path)):
   }
 }
 
-async function readRemoteDroppedFile(path: string, name = droppedFileName(path)): Promise<DroppedWebFile | null> {
+async function readRemoteDroppedFile(path: string, name = droppedFileName(path, true)): Promise<DroppedWebFile | null> {
   try {
     const probe = await call(commands.fsProbe(path));
     if (probe.size > MAX_DROPPED_FILE_BYTES) return null;
@@ -96,22 +109,21 @@ async function readRemoteDroppedFile(path: string, name = droppedFileName(path))
     const offsets: number[] = [];
     for (let off = 0; off < total; off += RANGE_CHUNK_SIZE) offsets.push(off);
     const bytes = new Uint8Array(total);
-    let written = 0;
     let cursor = 0;
     const workers = Array.from({ length: Math.min(RANGE_CONCURRENCY, offsets.length) }, async () => {
       while (cursor < offsets.length) {
         const off = offsets[cursor++]!;
         const len = Math.min(RANGE_CHUNK_SIZE, total - off);
         // oxlint-disable-next-line no-await-in-loop -- bounded worker pool reading 1 MiB range chunks
-        const { data } = await pluginsBackend().readFileRange(path, off, len);
-        const slice = data.byteLength > total - off ? data.subarray(0, total - off) : data;
-        bytes.set(slice, off);
-        written += slice.byteLength;
+        const { total: current, data } = await pluginsBackend().readFileRange(path, off, len);
+        if (current !== total || data.byteLength !== len) {
+          throw new Error(`${path} changed while reading`);
+        }
+        bytes.set(data, off);
       }
     });
     await Promise.all(workers);
-    const out = written < total ? bytes.subarray(0, written).slice() : bytes;
-    return { name, data: out };
+    return { name, data: bytes };
   } catch {
     return null;
   }
@@ -143,7 +155,7 @@ async function readRemoteHostDroppedFiles(server: string, paths: readonly string
       try {
         const cachedPath = await service.openRemoteFile(server, remotePath, MAX_DROPPED_FILE_BYTES);
         if (!cachedPath) return null;
-        return await readProjectDroppedFile(cachedPath, droppedFileName(remotePath));
+        return await readProjectDroppedFile(cachedPath, droppedFileName(remotePath, true));
       } catch (err) {
         if (isCancelled(err)) throw err;
         return null;
@@ -206,7 +218,7 @@ export function installWebViewFileDrop(
       const droppable =
         data.type === REMOTE_FILES_DRAG
           ? parseRemoteDragPayload(data.payload) !== null
-          : parseDragFilePaths(data.payload).length > 0;
+          : parseDragFilePaths(data.payload, isRemoteWindow()).length > 0;
       setDragActive(droppable);
     },
     leave: () => setDragActive(false),
@@ -217,7 +229,7 @@ export function installWebViewFileDrop(
         if (parsed) deliverFiles(readRemoteHostDroppedFiles(parsed.server, parsed.paths));
         return;
       }
-      const paths = parseDragFilePaths(data.payload);
+      const paths = parseDragFilePaths(data.payload, isRemoteWindow());
       if (paths.length) deliverFiles(collectDroppedFiles(paths, (p) => readProjectDroppedFile(p)));
     },
   });

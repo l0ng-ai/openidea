@@ -207,6 +207,52 @@ impl RemoteFs {
         }
     }
 
+    /// Downloads `remote` to `local`, enforcing `max_bytes` against live remote metadata and
+    /// during the transfer stream when set. Oversized files and directories are rejected before
+    /// completing the transfer and without clobbering any existing cached file at `local`.
+    pub async fn download_bounded(&self, remote: &str, local: &Path, max_bytes: Option<u64>) -> IdeResult<()> {
+        let Some(limit) = max_bytes else {
+            return self.download(remote, local).await;
+        };
+        if let Ok(Some(entry)) = self.stat(remote).await {
+            if entry.is_dir {
+                return Err(IdeError::invalid(format!("Cannot download folder: {remote}")));
+            }
+            if entry.size > limit {
+                return Err(IdeError::invalid(format!("File exceeds maximum size of {limit} bytes")));
+            }
+        }
+        match self {
+            Self::Sftp(fs) => fs.download_bounded(remote, local, limit).await,
+            Self::Ftp(fs) => fs.download_bounded(remote, local, limit).await,
+            Self::Local => {
+                reject_same_file(Path::new(remote), local).await?;
+                let meta = tokio::fs::metadata(remote).await?;
+                if meta.is_dir() {
+                    return Err(IdeError::invalid(format!("Cannot download folder: {remote}")));
+                }
+                if meta.len() > limit {
+                    return Err(IdeError::invalid(format!("File exceeds maximum size of {limit} bytes")));
+                }
+                let dir = match local.parent() {
+                    Some(dir) if !dir.as_os_str().is_empty() => dir,
+                    _ => Path::new("."),
+                };
+                tokio::fs::create_dir_all(dir).await?;
+                let partial = tempfile::Builder::new().prefix(".download-").tempfile_in(dir)?;
+                let mut input = tokio::fs::File::open(remote).await?;
+                let mut output = tokio::fs::File::from_std(partial.reopen()?);
+                let cancel = CancellationToken::new();
+                let copied = copy_stream_bounded(&mut input, &mut output, &cancel, Some(limit)).await;
+                let closed = tokio::io::AsyncWriteExt::shutdown(&mut output).await.map_err(IdeError::from);
+                drop(output);
+                copied.and(closed)?;
+                partial.persist(local).map_err(|e| e.error)?;
+                Ok(())
+            }
+        }
+    }
+
     pub async fn download_cancellable(&self, remote: &str, local: &Path, cancel: &CancellationToken) -> IdeResult<()> {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -327,15 +373,32 @@ pub(crate) async fn copy_stream(
     output: &mut (impl tokio::io::AsyncWrite + Unpin),
     cancel: &CancellationToken,
 ) -> IdeResult<()> {
+    copy_stream_bounded(input, output, cancel, None).await
+}
+
+pub(crate) async fn copy_stream_bounded(
+    input: &mut (impl tokio::io::AsyncRead + Unpin),
+    output: &mut (impl tokio::io::AsyncWrite + Unpin),
+    cancel: &CancellationToken,
+    max_bytes: Option<u64>,
+) -> IdeResult<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(IdeError::cancelled()),
         result = async {
             let mut buf = vec![0; 64 * 1024];
+            let mut total: u64 = 0;
             loop {
                 let len = input.read(&mut buf).await?;
                 if len == 0 { break; }
+                total = total.saturating_add(len as u64);
+                if max_bytes.is_some_and(|limit| total > limit) {
+                    return Err(IdeError::invalid(format!(
+                        "File exceeds maximum size of {} bytes",
+                        max_bytes.unwrap_or_default()
+                    )));
+                }
                 output.write_all(&buf[..len]).await?;
             }
             output.flush().await?;
@@ -415,5 +478,27 @@ async fn reject_same_file(from: &Path, to: &Path) -> IdeResult<()> {
         Err(IdeError::invalid(format!("Source and destination are the same file: {}", from.display())))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn copy_stream_bounded_stops_immediately_once_limit_is_exceeded() {
+        let cancel = CancellationToken::new();
+        let mut exact_in = std::io::Cursor::new(vec![b'a'; 128]);
+        let mut exact_out = Vec::new();
+        copy_stream_bounded(&mut exact_in, &mut exact_out, &cancel, Some(128)).await.unwrap();
+        assert_eq!(exact_out.len(), 128);
+
+        let mut big_in = std::io::Cursor::new(vec![b'b'; 512 * 1024]);
+        let mut big_out = Vec::new();
+        let err = copy_stream_bounded(&mut big_in, &mut big_out, &cancel, Some(128 * 1024)).await.unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+        // Stopped at the first chunk past the limit instead of draining the whole 512 KiB stream.
+        assert!(big_out.len() <= 128 * 1024);
+        assert!(big_in.position() < 512 * 1024);
     }
 }

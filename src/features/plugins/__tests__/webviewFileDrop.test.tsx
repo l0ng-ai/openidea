@@ -500,4 +500,72 @@ describe("WebView file drop host handling", () => {
     view.unmount();
     expect(tauriWebview.unlisten).toHaveBeenCalledOnce();
   });
+
+  it("preserves backslashes in remote filenames while splitting native Windows paths", async () => {
+    const openRemoteFile = vi.fn(async (_server: string, remotePath: string) => {
+      if (remotePath === "/srv/a\\b.txt") return "/cache/prod/a%5Cb.txt";
+      return null;
+    });
+    provideRemoteHostService({ openRemoteFile });
+    const readFileBytes = vi.fn(async () => Uint8Array.of(65));
+
+    const view = mountWebView({ readFileBytes });
+    const { wrap, frame, posted, send } = await setupFrame(view.container);
+    document.elementFromPoint = () => frame;
+    send({ fileDrop: true });
+
+    // Remote Host path containing a literal backslash in its filename.
+    document.elementFromPoint = () => wrap;
+    const remoteDrag = dragSession({
+      type: REMOTE_FILES_DRAG,
+      payload: JSON.stringify({ server: "prod", paths: ["/srv/a\\b.txt"] }),
+    });
+    expect(remoteDrag.drop(50, 50)).toBe(true);
+    await waitFor(() => expect(posted.filter((p) => "fileDrop" in p.message)).toHaveLength(1));
+    expect((posted.find((p) => "fileDrop" in p.message)!.message.fileDrop as Array<{ name: string }>)[0]!.name).toBe(
+      "a\\b.txt",
+    );
+
+    // Native Windows drive and UNC paths still extract the leaf filename.
+    document.elementFromPoint = () => frame;
+    const winDrop = makeDeps();
+    await handleFileDrop(["C:\\Users\\dev\\shot.png", "\\\\server\\share\\notes.txt"], 50, 50, winDrop.deps);
+    await waitFor(() => expect(posted.filter((p) => "fileDrop" in p.message)).toHaveLength(2));
+    const winFiles = posted.filter((p) => "fileDrop" in p.message)[1]!.message.fileDrop as Array<{ name: string }>;
+    expect(winFiles.map((f) => f.name)).toEqual(["shot.png", "notes.txt"]);
+  });
+
+  it("skips remote files that shrink or change size mid-read instead of delivering zero-filled bytes", async () => {
+    useRemote.setState({ session: { id: "ssh-dev" } as unknown as RemoteSession });
+    const total = 1024 * 1024 + 128;
+    vi.spyOn(commands, "fsProbe").mockResolvedValue({
+      status: "ok",
+      data: { size: total, binary: true, tooLarge: false } as FileProbe,
+    });
+    // First file shrinks mid-read (second chunk returns fewer bytes and smaller total); second file succeeds.
+    const readFileRange = vi.fn(async (path: string, offset: number, length: number) => {
+      if (path === "/remote/shrunk.bin") {
+        if (offset === 0) return { total, data: new Uint8Array(length).fill(7) };
+        return { total: offset + 16, data: new Uint8Array(16).fill(7) };
+      }
+      return { total, data: new Uint8Array(length).fill(9) };
+    });
+
+    const view = mountWebView({ readFileRange });
+    const { wrap, posted, send } = await setupFrame(view.container);
+    document.elementFromPoint = () => wrap;
+    send({ fileDrop: true });
+
+    const drag = dragSession({ type: FILES_DRAG, payload: "/remote/shrunk.bin\n/remote/stable.bin" });
+    expect(drag.drop(50, 50)).toBe(true);
+    await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
+
+    const files = posted.find((p) => "fileDrop" in p.message)!.message.fileDrop as Array<{
+      name: string;
+      data: Uint8Array;
+    }>;
+    expect(files).toHaveLength(1);
+    expect(files[0]!.name).toBe("stable.bin");
+    expect(files[0]!.data.byteLength).toBe(total);
+  });
 });
