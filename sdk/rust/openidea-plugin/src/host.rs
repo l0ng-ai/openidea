@@ -800,6 +800,11 @@ mod imp {
         wit::fs::read_bytes(path).map_err(error)
     }
 
+    pub fn fs_read_range(path: &str, offset: u64, max: u32) -> Result<super::fs::ByteRange, Error> {
+        let range = wit::fs::read_range(path, offset, max).map_err(error)?;
+        Ok(super::fs::ByteRange { offset: range.offset, data: range.data, size: range.size })
+    }
+
     pub fn fs_stat(path: &str) -> Result<FileStat, Error> {
         wit::fs::stat(path).map(file_stat).map_err(error)
     }
@@ -2752,6 +2757,23 @@ pub mod fs {
     /// The bytes of a file (images, class files, archives), at most 16 MiB.
     pub fn read_bytes(path: &str) -> Result<Vec<u8>, Error> {
         imp::fs_read_bytes(path)
+    }
+
+    /// A slice of a file on disk, returned by [`read_range`].
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct ByteRange {
+        /// Byte offset of the returned data, clamped to the file size.
+        pub offset: u64,
+        pub data: Vec<u8>,
+        /// Size of the opened file before reading.
+        pub size: u64,
+    }
+
+    /// Reads up to `max` bytes from `offset` using the same grants as
+    /// [`read_bytes`]. Each call returns at most 16 MiB. The file may be larger.
+    /// At or beyond EOF, returns no bytes and clamps the offset to the size.
+    pub fn read_range(path: &str, offset: u64, max: u32) -> Result<ByteRange, Error> {
+        imp::fs_read_range(path, offset, max)
     }
 
     /// Metadata of an existing path; a missing path is [`Error::NotFound`].
