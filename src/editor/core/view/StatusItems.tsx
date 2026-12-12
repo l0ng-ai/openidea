@@ -73,7 +73,8 @@ function useCaretSymbols(path: string | null, outline: readonly OutlineItem[] | 
   return useEditorStatus(
     useShallow((s) => {
       const st = s.status;
-      if (!st || st.path !== path) return null;
+      // The active editor may show the file under another spelling of its path (a symlink).
+      if (!st || (st.path !== path && (!path || useDocMeta.getState()[path]?.doc !== st.doc))) return null;
       return outline ? symbolChain(outline, st.line, st.col) : NO_SYMBOLS;
     }),
   );

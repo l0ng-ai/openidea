@@ -71,7 +71,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   delete (HTMLElement.prototype as { scrollTop?: number }).scrollTop;
-  for (const model of manager.byPath.values()) {
+  for (const model of manager.byId.values()) {
     model.setMeta({ dirty: false });
     _emitEditorEvent({ type: "docSaved", path: model.path, doc: model.doc });
   }

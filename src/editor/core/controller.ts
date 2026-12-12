@@ -1321,7 +1321,7 @@ export class EditorController implements SlotHost {
       }
       throw new Error("The project changed while opening the editor");
     }
-    if (!findTab(useTabs.getState(), fileKey(model.path)))
+    if (![...model.paths].some((p) => findTab(useTabs.getState(), fileKey(p))))
       void this.openFile(model.path, { preview: false, external: false, asText: true }).catch(() => {});
     return model.doc;
   }
@@ -2636,7 +2636,7 @@ export class EditorController implements SlotHost {
   }
 
   private async flushUntitledDrafts() {
-    const drafts = [...this.manager.byPath.values()].filter((m) => isUntitledUri(m.path));
+    const drafts = [...this.manager.byId.values()].filter((m) => isUntitledUri(m.path));
     const synced = await Promise.all(drafts.map((m) => m.sync.flushDraft()));
     if (synced.includes(false)) throw new Error(tx("Untitled files were not saved"));
   }

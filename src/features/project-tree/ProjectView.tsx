@@ -21,6 +21,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { revealRange, useEditorRegistry } from "@/editor/api";
+import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
@@ -34,6 +35,7 @@ import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
+  maybeEditorService,
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
@@ -812,11 +814,22 @@ export function ProjectView() {
       handle.current?.scrollIntoView(editing.kind === "new" ? editing.parent + PLACEHOLDER_SUFFIX : editing.key);
   }, [editing]);
 
-  // Autoscroll from source: follow the active editor.
-  const activePath = useEditorRegistry((s) => s.active?.ctx.path ?? null);
+  // Autoscroll from source: follow the active editor, under its tab's own spelling of the path
+  // (a file opened through a symlink).
+  const active = useEditorRegistry((s) => s.active);
+  const autoscrolled = useRef<string | null>(null);
   useEffect(() => {
-    if (options.autoscrollFromSource && activePath) revealPath(activePath, false);
-  }, [activePath, options.autoscrollFromSource]);
+    if (!options.autoscrollFromSource || !active) {
+      autoscrolled.current = null;
+      return;
+    }
+    const tab = maybeEditorService()?.activeInput?.()?.path;
+    const path = tab && useDocMeta.getState()[tab]?.doc === active.ctx.doc ? tab : active.ctx.path;
+    // Another split of the same file is not a reason to scroll the tree back to it.
+    if (path === autoscrolled.current) return;
+    autoscrolled.current = path;
+    revealPath(path, false);
+  }, [active, options.autoscrollFromSource]);
 
   const isExpandable = useCallback(
     (n: ProjectNode) =>
