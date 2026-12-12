@@ -1,3 +1,6 @@
+import disabledCargoTest from "../../../fixtures/rust-cargo-targets/tests/disabled.rs?raw";
+import declaredCargoTest from "../../../fixtures/rust-cargo-targets/tests/declared/case.rs?raw";
+import declaredCargoExample from "../../../fixtures/rust-cargo-targets/examples/aa/bb.rs?raw";
 import swiftXCTests from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallyXCTests.swift?raw";
 import swiftTesting from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +30,81 @@ import { BUILTIN_TYPES, formParams, withParams } from "./types";
 afterEach(() => clearInheritedMain());
 
 const ROOT = "/work/app";
+
+it("uses a declared Cargo source path for the run gutter and context action", () => {
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/examples/aa/bb.rs`,
+    configs: [],
+    content: declaredCargoExample,
+    line: 0,
+    cargoTargets: () => [
+      { kind: "example" as const, name: "bb", packageName: "cargo-targets", manifestPath: `${ROOT}/Cargo.toml` },
+    ],
+  };
+  expect(fileTargets(input, input.content)).toMatchObject([{ kind: "main", line: 0 }]);
+  expect(produceContext(input, OPTIMISTIC)?.config).toMatchObject({
+    command: "cargo",
+    args: ["run", "--package", "cargo-targets", "--example", "bb"],
+  });
+  expect(
+    fileTargets({ ...input, path: `${ROOT}/examples/disabled.rs`, cargoTargets: () => [] }, input.content),
+  ).toEqual([]);
+});
+
+it("scopes a declared Cargo integration test to its actual target and test name", () => {
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/tests/declared/case.rs`,
+    configs: [],
+    content: declaredCargoTest,
+    line: 1,
+    cargoTargets: () => [
+      {
+        kind: "test" as const,
+        name: "declared-test",
+        packageName: "cargo-targets",
+        manifestPath: `${ROOT}/Cargo.toml`,
+      },
+    ],
+  };
+  expect(fileTargets(input, input.content)).toMatchObject([{ kind: "test", line: 1 }]);
+  expect(
+    fileTargets({ ...input, path: `${ROOT}/tests/disabled.rs`, cargoTargets: () => [] }, disabledCargoTest),
+  ).toEqual([]);
+  expect(produceContext(input, OPTIMISTIC)?.config?.args).toEqual([
+    "test",
+    "--package",
+    "cargo-targets",
+    "--test",
+    "declared-test",
+    "--",
+    "declared_test",
+    "--exact",
+  ]);
+});
+it("offers Cargo targets from both packages that own the same source file", () => {
+  const path = `${ROOT}/b/src/main.rs`;
+  const choices = produceContextChoices(
+    {
+      root: ROOT,
+      path,
+      configs: [],
+      content: "fn main() {}",
+      line: 0,
+      cargoTargets: () => [
+        { kind: "bin", name: "shared", packageName: "b", manifestPath: `${ROOT}/b/Cargo.toml` },
+        { kind: "example", name: "shared", packageName: "a", manifestPath: `${ROOT}/a/Cargo.toml` },
+      ],
+    },
+    OPTIMISTIC,
+  );
+  expect(choices).toMatchObject([
+    { detail: "b", config: { cwd: "b", args: ["run", "--package", "b", "--bin", "shared"] } },
+    { detail: "a", config: { cwd: "a", args: ["run", "--package", "a", "--example", "shared"] } },
+  ]);
+  expect(new Set(choices.map((choice) => choice.config?.id)).size).toBe(2);
+});
 const superItem: Omit<HierarchyItem, "name" | "path"> = {
   kind: "class",
   detail: null,

@@ -75,6 +75,7 @@ import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
 import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
+import { invalidateCargoTargets } from "./cargoTargets";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
 import { RunWidget } from "./RunWidget";
@@ -1146,6 +1147,7 @@ export function activate(): () => void {
         when: "projectOpen",
         run: () => {
           clearRuntimeCache();
+          invalidateCargoTargets();
           return loadConfigs();
         },
       },
@@ -1428,6 +1430,7 @@ export function activate(): () => void {
         const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
         prevLocation = nextLocation;
         resetRuns(!wasRemote);
+        invalidateCargoTargets();
         useStackTraces.setState({ tabs: [], dialog: null });
         if (s.project) void loadConfigs();
       });
@@ -1462,6 +1465,11 @@ export function activate(): () => void {
       const paths = [...e.created, ...e.modified, ...e.removed];
       // A file that moved or was deleted leaves its context configuration behind.
       dropStaleContextConfigs(e.removed);
+      if (
+        paths.some((p) => /(?:^|\/)(?:Cargo\.toml|rust-toolchain(?:\.toml)?|\.cargo\/config(?:\.toml)?)$/.test(p)) ||
+        [...e.created, ...e.removed].some((p) => p.endsWith(".rs"))
+      )
+        invalidateCargoTargets();
       if (paths.some((p) => /(?:^|\/)go\.(?:mod|work)$/.test(p))) invalidateGoModules();
       if (paths.some((p) => p.endsWith("/__init__.py"))) invalidatePythonPackages();
       if (paths.some((p) => CONFIG_FILES.test(p))) scheduleReload();

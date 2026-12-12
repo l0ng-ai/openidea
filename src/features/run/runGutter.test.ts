@@ -1,10 +1,24 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import declaredExample from "../../../fixtures/rust-cargo-targets/examples/aa/bb.rs?raw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { deferred } from "@/test/deferred";
+import { cargoTargetsForFile, invalidateCargoTargets, loadCargoTargets, watchCargoTargets } from "./cargoTargets";
 import { runGutter } from "./runGutter";
 import { useRun } from "./store";
+
+const { isTauri, runCargoTargets, cancelRequest } = vi.hoisted(() => ({
+  isTauri: vi.fn(() => false),
+  runCargoTargets: vi.fn(),
+  cancelRequest: vi.fn(async () => {}),
+}));
+
+vi.mock("@/platform/ipc", async (importOriginal) => {
+  const ipc = await importOriginal<typeof import("@/platform/ipc")>();
+  return { ...ipc, isTauri, commands: { ...ipc.commands, runCargoTargets, cancelRequest } };
+});
 
 const ROOT = "/work/app";
 
@@ -16,6 +30,10 @@ describe("runGutter", () => {
   afterEach(() => {
     useProject.setState({ project: null });
     useRun.setState({ configs: [] });
+    invalidateCargoTargets();
+    isTauri.mockReturnValue(false);
+    runCargoTargets.mockReset();
+    cancelRequest.mockClear();
   });
 
   it("rescans when the run configurations load after the editor opened", async () => {
@@ -46,5 +64,78 @@ describe("runGutter", () => {
     } finally {
       view.destroy();
     }
+  });
+
+  it("refreshes the declared example's marker when Cargo metadata is loaded and invalidated", async () => {
+    isTauri.mockReturnValue(true);
+    runCargoTargets.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        targets: [{ kind: "example", name: "bb", packageName: "cargo-targets", manifestPath: `${ROOT}/Cargo.toml` }],
+        complete: true,
+      },
+    });
+    const path = `${ROOT}/examples/aa/bb.rs`;
+    const view = new EditorView({
+      doc: declaredExample,
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "rust", uiMode: null, readOnly: false })],
+    });
+    const marker = () => view.dom.querySelector('[role="button"][aria-label^="Run"]');
+    try {
+      await expect.poll(marker).not.toBeNull();
+      expect(runCargoTargets).toHaveBeenCalledWith(path, expect.any(Number));
+      runCargoTargets.mockResolvedValueOnce({ status: "ok", data: { targets: [], complete: true } });
+      invalidateCargoTargets();
+      await expect.poll(marker).toBeNull();
+    } finally {
+      view.destroy();
+    }
+  });
+  it("cancels stale metadata requests on invalidation and when the last view closes", async () => {
+    isTauri.mockReturnValue(true);
+    const path = `${ROOT}/examples/aa/bb.rs`;
+    const stale = deferred<unknown>();
+    const replacement = deferred<unknown>();
+    runCargoTargets.mockReturnValueOnce(stale.promise).mockReturnValueOnce(replacement.promise);
+    const stop = watchCargoTargets(path, vi.fn());
+    const stopSplitView = watchCargoTargets(path, vi.fn());
+    await expect.poll(() => runCargoTargets.mock.calls.length).toBe(1);
+    const staleDone = loadCargoTargets(path);
+    stopSplitView();
+    expect(cancelRequest).not.toHaveBeenCalled();
+
+    invalidateCargoTargets();
+    await expect.poll(() => runCargoTargets.mock.calls.length).toBe(2);
+    expect(cancelRequest).toHaveBeenNthCalledWith(1, runCargoTargets.mock.calls[0]![1]);
+    stale.resolve({ status: "ok", data: { targets: [], complete: true } });
+    await staleDone;
+    expect(cargoTargetsForFile(path)).toBeUndefined();
+
+    const replacementDone = loadCargoTargets(path);
+    stop();
+    expect(cancelRequest).toHaveBeenNthCalledWith(2, runCargoTargets.mock.calls[1]![1]);
+    replacement.resolve({ status: "ok", data: null });
+    await replacementDone;
+  });
+
+  it("retries unavailable and partial Cargo metadata", async () => {
+    isTauri.mockReturnValue(true);
+    const path = `${ROOT}/examples/aa/bb.rs`;
+    const target = { kind: "example", name: "bb", packageName: "cargo-targets", manifestPath: `${ROOT}/Cargo.toml` };
+    runCargoTargets
+      .mockRejectedValueOnce(new Error("request failed"))
+      .mockResolvedValueOnce({ status: "ok", data: null })
+      .mockResolvedValueOnce({ status: "ok", data: { targets: [target], complete: false } })
+      .mockResolvedValueOnce({ status: "ok", data: { targets: [], complete: true } });
+    await loadCargoTargets(path);
+    await loadCargoTargets(path);
+    expect(cargoTargetsForFile(path)).toBeUndefined();
+    await loadCargoTargets(path);
+    expect(cargoTargetsForFile(path)).toEqual([target]);
+    await loadCargoTargets(path);
+    await loadCargoTargets(path);
+    expect(cargoTargetsForFile(path)).toEqual([]);
+    expect(runCargoTargets).toHaveBeenCalledTimes(4);
   });
 });

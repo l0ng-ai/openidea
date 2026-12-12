@@ -16,6 +16,43 @@ pub async fn run_configs(host: &Arc<Host>, window: &str) -> IdeResult<Vec<RunCon
     super::blocking(move || configs(&host, &window)).await
 }
 
+/// Cargo's runnable targets whose entry point is this source file.
+#[command(trust = trusted)]
+pub async fn run_cargo_targets(
+    host: &Host,
+    window: &str,
+    file: PathBuf,
+    request: ide_core::RequestId,
+) -> IdeResult<Option<ide_sdk::libraries::CargoTargetLookup>> {
+    let project = host.project(window)?;
+    let config_dir = host.config_dir.clone();
+    let cancel = host.begin_project_request(window, request);
+    let token = cancel.clone();
+    let result = super::blocking(move || {
+        if token.is_cancelled() || project.closed.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let file = ide_core::project_roots::resolve(&project.root, &file);
+        let owner = project
+            .content_roots()
+            .into_iter()
+            .chain(std::iter::once(project.root.clone()))
+            .filter(|root| file.starts_with(root))
+            .max_by_key(|root| root.components().count());
+        let Some(owner) = owner else { return Ok(None) };
+        let settings = if owner == project.root {
+            project.settings.effective()
+        } else {
+            ide_workspace::SettingsStore::load(&config_dir, Some(&owner)).effective()
+        };
+        let scope = if file.starts_with(&project.root) { &project.root } else { &owner };
+        Ok(ide_sdk::libraries::cargo_targets_for_file(scope, &file, &settings, &token))
+    })
+    .await;
+    host.end_request(request);
+    if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { result }
+}
+
 #[command(trust = trusted)]
 pub async fn run_save_configs(
     host: &Arc<Host>,
@@ -1570,6 +1607,7 @@ ide_command::domain!(
     run:
     run_apply_settings,
     run_attach,
+    run_cargo_targets,
     run_close_stdin,
     run_configs,
     run_container_path,

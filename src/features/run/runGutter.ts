@@ -23,6 +23,7 @@ import {
   produceResolved,
   projectContext,
 } from "./contextRun";
+import { watchCargoTargets } from "./cargoTargets";
 import { loadGoModules } from "./goModules";
 import { onServerSettled } from "@/editor/lsp/availability";
 import { resolveCandidates, retryNegativeInheritedMain, unresolvedCandidates } from "./inheritedMain";
@@ -241,6 +242,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
       readonly unsubscribe: () => void;
       readonly offServers: () => void;
       readonly offConfigs: () => void;
+      readonly offCargoTargets: () => void;
       resolving = false;
       destroyed = false;
       constructor(readonly view: EditorView) {
@@ -259,6 +261,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
               if (main !== was) this.schedule(0);
             })
           : () => {};
+        this.offCargoTargets = path.endsWith(".rs") ? watchCargoTargets(path, () => this.schedule(0)) : () => {};
         // Redraw the markers with the new results (the gutter recomputes them on any update).
         this.unsubscribe = onTestStatesChanged(() => {
           if (view.state.field(targetsField).length) view.dispatch({ effects: testStatesChanged.of(null) });
@@ -298,6 +301,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
         this.destroyed = true;
         this.offServers();
         this.offConfigs();
+        this.offCargoTargets();
         this.unsubscribe();
       }
     },

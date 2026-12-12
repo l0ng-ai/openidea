@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { commands, type RunConfig } from "@/bindings";
-import { onIdeEvent } from "@/platform/ipc";
+import { call, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { openProject, useProject } from "@/platform/project";
 import {
   failedTests,
@@ -23,6 +23,7 @@ import {
   useRun,
   waitForExit,
 } from "@/features/run/store";
+import { produceResolved, projectContext } from "@/features/run/contextRun";
 import { nodeStatus } from "@/features/run/testing/results";
 import { connectDesktop } from "./desktop";
 import { repoRoot, Server } from "./server";
@@ -249,7 +250,7 @@ async function close() {
 
 afterEach(close);
 
-async function open(c: Case): Promise<string> {
+async function open(c: Pick<Case, "fixture" | "setup">): Promise<string> {
   base = realpathSync(mkdtempSync(join(tmpdir(), "openidea-smoke-")));
   const root = join(base, c.fixture);
   cpSync(join(repoRoot, "fixtures", c.fixture), root, { recursive: true });
@@ -353,3 +354,21 @@ for (const [language, cases] of Object.entries(CASES)) {
     }
   });
 }
+
+test("rust declared Cargo example", async () => {
+  await open({ fixture: "rust-cargo-targets" });
+  const input = projectContext();
+  const path = `${input.root}/examples/aa/bb.rs`;
+  const cancelled = nextRequestId();
+  await commands.cancelRequest(cancelled);
+  expect(await commands.runCargoTargets(path, cancelled)).toMatchObject({
+    status: "error",
+    error: { kind: "cancelled" },
+  });
+  const content = await call(commands.fsReadText(path));
+  const produced = await produceResolved({ ...input, path, content, line: 0 });
+  expect(produced?.config?.args).toEqual(["run", "--package", "cargo-targets", "--example", "bb"]);
+  const { id, output } = await runToEnd(produced!.config!);
+  expect(output.join("\n")).toContain("declared example");
+  expect(useRun.getState().sessions.find((s) => s.id === id)?.exitCode).toBe(0);
+});

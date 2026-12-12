@@ -84,9 +84,19 @@ function rustModulePrefix(relPath: string): string[] {
   return parts;
 }
 
-function rustTargets(lines: string[], relPath: string, cargoRoots: readonly string[]): RunTarget[] {
+function rustTargets(
+  lines: string[],
+  relPath: string,
+  cargoRoots: readonly string[],
+  cargoEntryPoint: boolean | undefined,
+): RunTarget[] {
   const out: RunTarget[] = [];
-  const prefix = rustModulePrefix(relPath);
+  const prefix = cargoEntryPoint ? [] : rustModulePrefix(relPath);
+  const main =
+    cargoEntryPoint === undefined
+      ? /(?:^|\/)(?:src\/main|src\/bin\/[^/]+|examples\/[^/]+)\.rs$/.test(relPath) ||
+        ["bin", "example"].includes(cargoDirTarget(relPath, cargoRoots)?.kind ?? "")
+      : cargoEntryPoint;
   const mods: Array<{ name: string; depth: number }> = [];
   let depth = 0;
   let pendingTest = false;
@@ -103,13 +113,7 @@ function rustTargets(lines: string[], relPath: string, cargoRoots: readonly stri
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
       if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
-      else if (
-        fn[1] === "main" &&
-        depth === 0 &&
-        (/(?:^|\/)(?:src\/main|src\/bin\/[^/]+|examples\/[^/]+)\.rs$/.test(relPath) ||
-          ["bin", "example"].includes(cargoDirTarget(relPath, cargoRoots)?.kind ?? ""))
-      )
-        out.push({ line: i, kind: "main", name: "main", path: [] });
+      else if (fn[1] === "main" && depth === 0 && main) out.push({ line: i, kind: "main", name: "main", path: [] });
       pendingTest = false;
       pendingCfgTest = false;
     } else if (mod) {
@@ -537,6 +541,7 @@ export function detectRunTargets(
   testDirectory = false,
   specDirectory = false,
   cargoRoots: readonly string[] = [],
+  cargoEntryPoint?: boolean,
 ): RunTarget[] {
   if (text.length > MAX_SCAN) return [];
   const lines = text.split("\n");
@@ -545,7 +550,7 @@ export function detectRunTargets(
     case "csharp":
       return csharpTargets(text);
     case "rust":
-      return rustTargets(lines, relPath, cargoRoots);
+      return rustTargets(lines, relPath, cargoRoots, cargoEntryPoint);
     case "js":
       return /\.(test|spec|cy)\.[cm]?[jt]sx?$|(^|\/)__tests__\//.test(relPath) ||
         (testDirectory && /(^|\/)test\//.test(relPath))
