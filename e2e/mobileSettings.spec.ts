@@ -133,3 +133,27 @@ test("narrow phone settings pages fit without panning the form sideways", async 
     expect.soft(overflow, id).toBeLessThanOrEqual(1);
   }
 });
+
+test("Language Servers uses the full phone width for the list and the selected language", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 667 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  const search = dialog.getByRole("textbox", { name: "Search settings" });
+  await search.fill("lsp");
+  await dialog.getByRole("treeitem", { name: "Language Servers", exact: true }).tap();
+  const filter = dialog.getByRole("textbox", { name: "Filter languages" });
+  await filter.fill("gopls");
+  const go = dialog.getByRole("button", { name: /^Go\b/ });
+  await expect(go).toBeInViewport();
+  expect((await go.boundingBox())!.width).toBeGreaterThan(270);
+  await go.tap();
+  const tools = dialog.getByLabel("Go tools");
+  await expect(tools).toBeInViewport({ ratio: 0.95 });
+  expect((await tools.boundingBox())!.width).toBeGreaterThan(270);
+  expect(await tools.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  await dialog.getByRole("button", { name: "Language Servers", exact: true }).tap();
+  await expect(filter).toHaveValue("gopls");
+  await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
+  await expect(search).toHaveValue("lsp");
+});
