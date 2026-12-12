@@ -5,6 +5,7 @@
 //! and merges what the last sync ([`sync_maven`] / [`sync_gradle`], which run
 //! Maven / Gradle in the background) cached for the project.
 
+pub mod android;
 pub mod application_update;
 pub mod compile;
 pub mod gradle;
@@ -178,17 +179,56 @@ pub fn maven_external_roots(
 }
 
 /// Source, resource and build folders of the last Gradle sync, with the folder of the
-/// project reporting each; all absolute.
+/// project reporting each; all absolute. Android modules give the folders of the build variant
+/// `variants` maps their Gradle path to (else their first `debug` one).
 pub fn gradle_source_roots(
     root: &Path,
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
+    variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = gradle::linked_dirs_cached(root, settings)
-        .iter()
-        .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
-        .collect::<Vec<_>>();
-    gradle::reported_source_roots(&reported)
+    gradle::reported_source_roots(&reported_gradle_projects(root, cache_dir, settings), variants)
+}
+
+/// The projects every linked Gradle build reported at its last sync.
+pub fn reported_gradle_projects(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<gradle::ReportedProject> {
+    reported_gradle_builds(root, cache_dir, settings).iter().flat_map(|b| b.projects.iter().cloned()).collect()
+}
+
+/// A linked Gradle build and the projects it reported at its last sync.
+pub struct ReportedBuild {
+    /// [`GradleModel::dir`].
+    pub dir: String,
+    pub projects: std::sync::Arc<Vec<gradle::ReportedProject>>,
+}
+
+/// [`reported_gradle_projects`] by linked build: two builds may each have an `:app`, and a
+/// project's folder may lie outside its build's.
+pub fn reported_gradle_builds(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<ReportedBuild> {
+    gradle::linked_dirs_cached(root, settings)
+        .into_iter()
+        .map(|dir| ReportedBuild { projects: sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, &dir)), dir })
+        .collect()
+}
+
+/// The Android modules of the last Gradle sync, with their selected build variants.
+pub fn android_modules(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::Settings,
+) -> Vec<android::AndroidModule> {
+    android::modules(
+        &reported_gradle_projects(root, cache_dir, &settings.languages.java.gradle),
+        &settings.languages.android.build_variants,
+    )
 }
 
 /// Source, resource and build folders of the last sbt sync of every build under `root`,

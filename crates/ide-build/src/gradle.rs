@@ -331,6 +331,12 @@ fn cached_build_dirs(root: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// Whether the project has a Gradle build: one it links, or one in the project folder. Reuses the
+/// walk its content roots already made, so a project without Gradle pays nothing more.
+pub fn has_build(root: &Path, settings: &ide_core::settings::GradleSettings) -> bool {
+    settings.linked_projects.as_ref().is_some_and(|dirs| !dirs.is_empty()) || !cached_build_dirs(root).is_empty()
+}
+
 /// Forgets the discovered Gradle builds of `root`, and of folders above or below it
 /// (after a build or settings script appeared, changed or was removed there).
 pub fn forget_build_dirs(root: &Path) {
@@ -438,6 +444,9 @@ pub struct ReportedProject {
     /// Identity path of the nested build (included build, buildSrc) reporting the project.
     #[serde(default)]
     pub build: Option<String>,
+    /// The Android Gradle plugin's model, for Android modules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android: Option<crate::android::ReportedAndroid>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -475,10 +484,33 @@ pub fn parse_reported_projects(output: &str) -> Vec<ReportedProject> {
     output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(MODEL_LINE)?).ok()).collect()
 }
 
+/// Records `dir` as `kind` of the project at `owner`: the first role wins, except that any
+/// role wins over [`ReportedRoot::Hidden`] (one module's other variant may be another's selected root).
+fn claim(out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>, dir: PathBuf, kind: ReportedRoot, owner: &str) {
+    match out.iter_mut().find(|(d, _, _)| *d == dir) {
+        None => out.push((dir, kind, PathBuf::from(owner))),
+        Some(entry) if entry.1 == ReportedRoot::Hidden && kind != ReportedRoot::Hidden => {
+            *entry = (dir, kind, PathBuf::from(owner));
+        }
+        Some(_) => {}
+    }
+}
+
 /// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
-pub fn reported_source_roots(reported: &[ReportedProject]) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
+/// Android modules contribute the folders of the variant `variants` maps their Gradle path to.
+pub fn reported_source_roots(
+    reported: &[ReportedProject],
+    variants: &std::collections::BTreeMap<String, String>,
+) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, ReportedRoot, PathBuf)> = Vec::new();
     for p in reported {
+        if let Some(a) = &p.android
+            && let Some(variant) = a.select(variants.get(&p.path).map(String::as_str))
+        {
+            for (dir, kind) in a.roots(&variant, p.build_dir.as_deref().map(Path::new)) {
+                claim(&mut out, dir, kind, &p.dir);
+            }
+        }
         for set in &p.source_sets {
             let (src, res) = if set.test {
                 (ReportedRoot::Test, ReportedRoot::TestResources)
@@ -488,9 +520,7 @@ pub fn reported_source_roots(reported: &[ReportedProject]) -> Vec<(PathBuf, Repo
             for (dir, kind) in set.src.iter().map(|d| (d, src)).chain(set.res.iter().map(|d| (d, res))) {
                 let dir = PathBuf::from(dir);
                 // A folder shared by `main` and another set is `main`'s, as in IDEA.
-                if !out.iter().any(|(d, _, _)| *d == dir) {
-                    out.push((dir, kind, PathBuf::from(&p.dir)));
-                }
+                claim(&mut out, dir, kind, &p.dir);
             }
         }
         // IDEA excludes the build folder of every module.
@@ -509,6 +539,8 @@ pub enum ReportedRoot {
     Resources,
     TestResources,
     Excluded,
+    /// Not a root, and not one static detection may guess either: another build variant's folder.
+    Hidden,
 }
 
 /// Replaces the statically read projects with the ones Gradle reported (root first):
@@ -638,7 +670,7 @@ pub(crate) fn linked_dirs(root: &Path, settings: &ide_core::settings::GradleSett
 }
 
 /// [`linked_dirs`] for hot paths (project and index roots): discovered builds are reused for a while.
-pub(crate) fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
+pub fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
     linked_dirs_from(root, settings, cached_build_dirs)
 }
 
@@ -1849,6 +1881,27 @@ dependencies {
     }
 
     use super::*;
+
+    #[test]
+    fn a_selected_root_beats_another_modules_hidden_claim_in_either_order() {
+        let shared = PathBuf::from("/p/shared/src");
+        let a = (shared.clone(), ReportedRoot::Hidden, "/p/a");
+        let b = (shared.clone(), ReportedRoot::Source, "/p/b");
+        let c = (shared.clone(), ReportedRoot::Test, "/p/c");
+        for order in [[&a, &b, &c], [&b, &a, &c], [&c, &a, &b]] {
+            let mut out = Vec::new();
+            for (dir, kind, owner) in order {
+                claim(&mut out, dir.clone(), *kind, owner);
+            }
+            assert_eq!(out.len(), 1);
+            let expected = if order[0].1 == ReportedRoot::Test { ReportedRoot::Test } else { ReportedRoot::Source };
+            assert_eq!(out[0].1, expected, "the first active role wins, Hidden never does: {order:?}");
+        }
+        let mut hidden_only = Vec::new();
+        claim(&mut hidden_only, shared.clone(), ReportedRoot::Hidden, "/p/a");
+        claim(&mut hidden_only, shared, ReportedRoot::Hidden, "/p/b");
+        assert_eq!(hidden_only.len(), 1);
+    }
 
     #[test]
     fn isolated_projects_are_read_from_the_build_and_the_user_home() {

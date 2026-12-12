@@ -3,6 +3,7 @@
 //! background with cancellation and parses the compiler output into messages
 //! for the Build tool window, the Problems view and the editor.
 
+mod android;
 pub(crate) mod fingerprint;
 mod launch_resources;
 mod modules;
@@ -12,6 +13,7 @@ mod structure;
 mod tsc_watch;
 mod up_to_date;
 
+pub use android::AndroidSources;
 pub use fingerprint::{LaunchFingerprint, launch_fingerprint, menu_fingerprint};
 pub use launch_resources::process_launch_resources;
 pub use modules::record_module_build;
@@ -84,6 +86,10 @@ pub struct BuildStep {
     mkdirs: Vec<PathBuf>,
     /// Work done in the IDE instead of a command, with its console title.
     action: Option<(structure::Action, String)>,
+    /// The linked Gradle build ([`crate::GradleModel::dir`]) a Gradle command runs.
+    gradle_build: Option<String>,
+    /// The Android modules it builds.
+    android: Option<AndroidSources>,
 }
 
 impl BuildStep {
@@ -96,6 +102,8 @@ impl BuildStep {
             format,
             mkdirs: Vec::new(),
             action: None,
+            gradle_build: None,
+            android: None,
         }
     }
 
@@ -106,7 +114,7 @@ impl BuildStep {
 
     /// A CMake configure/build invocation, parsed as compiler output in the Build view.
     pub fn cmake(program: &str, args: Vec<String>, cwd: PathBuf, env: BTreeMap<String, String>) -> Self {
-        Self { program: program.into(), args, cwd, env, format: Format::Gcc, mkdirs: Vec::new(), action: None }
+        Self { args, env, ..Self::new(program, &[], &cwd, Format::Gcc) }
     }
 
     /// The command line as echoed in the console.
@@ -128,6 +136,26 @@ pub struct BuildPlan {
     /// Tree root title: `demo` / `Build module 'core'`.
     pub title: String,
     pub steps: Vec<BuildStep>,
+}
+
+impl BuildPlan {
+    /// Tells the Gradle commands which Android modules their build has: those print more than
+    /// compiler messages (resources, manifests, R8).
+    pub fn add_android(&mut self, builds: &[crate::ReportedBuild]) {
+        for step in &mut self.steps {
+            let Some(build) = step.gradle_build.as_ref().and_then(|dir| builds.iter().find(|b| b.dir == *dir)) else {
+                continue;
+            };
+            step.android = AndroidSources::new(&step.cwd, build.projects.iter());
+            if step.android.is_some() {
+                step.format = Format::AndroidGradle;
+            }
+        }
+    }
+
+    pub fn is_android(&self) -> bool {
+        self.steps.iter().any(|s| s.android.is_some())
+    }
 }
 
 /// A compiler message in IDE coordinates (0-based line, UTF-16 column).
@@ -423,6 +451,7 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     let mut s = BuildStep::new(&g.command, &["--console=plain"], &subdir(root, &g.dir), Format::Gradle);
     s.args.extend(tasks);
     s.env = g.env.clone();
+    s.gradle_build = Some(g.dir.clone());
     vec![s]
 }
 
@@ -949,9 +978,13 @@ pub fn run(
         }
         let mut parser = OutputParser::new(step.format);
         let mut emit = |raws: Vec<RawMessage>, messages: &mut Vec<BuildMessage>| {
-            for raw in raws {
+            for mut raw in raws {
+                if let Some(android) = &step.android {
+                    android.place(&mut raw);
+                }
                 let m = resolve(raw, &step.cwd, &paths, &mut lines);
-                if seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())) {
+                let text = step.android.as_ref().map_or_else(|| m.text.clone(), |a| a.without_variants(&m.text));
+                if seen.insert((m.path.clone().map(Into::into), m.range, text)) {
                     on_event(BuildEvent::Message { message: m.clone() });
                     messages.push(m);
                 }
@@ -1020,27 +1053,40 @@ pub fn run(
     })
 }
 
-/// Messages of an `xcodebuild` whose output arrives line by line (an Xcode run configuration),
+/// Messages of a build whose output arrives line by line (an Xcode or Gradle run configuration),
 /// each reported once: xcodebuild prints a message for every architecture and again on retries.
-pub struct XcodebuildMessages {
+pub struct OutputMessages {
     parser: OutputParser,
     cwd: PathBuf,
     paths: PathMap,
     lines: Lines,
     seen: HashSet<(Option<PathBuf>, Option<Range>, String)>,
-    /// xcodebuild printed its result (`** BUILD SUCCEEDED **`); what follows is the app's console.
+    /// The Android modules, for a Gradle build of them.
+    android: Option<AndroidSources>,
+    /// The build printed its result (`** BUILD SUCCEEDED **`); what follows is the app's console.
     done: bool,
 }
 
-impl XcodebuildMessages {
+impl OutputMessages {
+    /// `xcodebuild` started in `cwd`.
+    pub fn xcodebuild(root: &Path, cwd: &Path) -> Self {
+        Self::new(root, cwd, Format::Xcode)
+    }
+
+    /// Gradle started in `cwd`, building the modules of `android`.
+    pub fn android_gradle(root: &Path, cwd: &Path, android: AndroidSources) -> Self {
+        OutputMessages { android: Some(android), ..Self::new(root, cwd, Format::AndroidGradle) }
+    }
+
     /// Relative paths resolve against `cwd`; paths under `root`'s canonical form map back to `root`.
-    pub fn new(root: &Path, cwd: &Path) -> Self {
-        XcodebuildMessages {
-            parser: OutputParser::new(Format::Xcode),
+    fn new(root: &Path, cwd: &Path, format: Format) -> Self {
+        OutputMessages {
+            parser: OutputParser::new(format),
             cwd: cwd.to_path_buf(),
             paths: PathMap::new(root),
             lines: Lines::default(),
             seen: HashSet::new(),
+            android: None,
             done: false,
         }
     }
@@ -1052,7 +1098,11 @@ impl XcodebuildMessages {
         }
         let result = parse::strip_ansi(line);
         let result = result.trim();
-        if result.len() > 6 && result.starts_with("** ") && result.ends_with(" **") {
+        let finished = match self.android {
+            Some(_) => result.starts_with("BUILD SUCCESSFUL in ") || result.starts_with("BUILD FAILED in "),
+            None => result.len() > 6 && result.starts_with("** ") && result.ends_with(" **"),
+        };
+        if finished {
             self.done = true;
             return self.finish();
         }
@@ -1068,7 +1118,10 @@ impl XcodebuildMessages {
 
     fn resolve(&mut self, raws: Vec<RawMessage>) -> Vec<BuildMessage> {
         raws.into_iter()
-            .map(|raw| {
+            .map(|mut raw| {
+                if let Some(android) = &self.android {
+                    android.place(&mut raw);
+                }
                 let mut m = resolve(raw, &self.cwd, &self.paths, &mut self.lines);
                 // xcodebuild prints the folder it was started in, which may be a symlink to the project.
                 if let Some(path) = m.path.clone().map(PathBuf::from)
@@ -1083,7 +1136,10 @@ impl XcodebuildMessages {
                 }
                 m
             })
-            .filter(|m| self.seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())))
+            .filter(|m| {
+                let text = self.android.as_ref().map_or_else(|| m.text.clone(), |a| a.without_variants(&m.text));
+                self.seen.insert((m.path.clone().map(Into::into), m.range, text))
+            })
             .collect()
     }
 }
@@ -1657,7 +1713,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("Warn.swift");
         std::fs::write(&file, "func f() -> Int {\n    var count = 1\n    return count\n}\n").unwrap();
-        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let mut x = OutputMessages::xcodebuild(tmp.path(), tmp.path());
         let warning = format!("{}:2:9: warning: variable 'count' was never mutated", file.display());
         let mut out = Vec::new();
         // One copy per architecture, then the linker's per-architecture lists.
@@ -1687,7 +1743,7 @@ mod tests {
     #[test]
     fn xcodebuild_messages_stop_at_the_build_result() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let mut x = OutputMessages::xcodebuild(tmp.path(), tmp.path());
         let mut out = Vec::new();
         // An Xcode run configuration's output: the build, then the app's own console.
         for line in [
@@ -1713,7 +1769,7 @@ mod tests {
         std::fs::write(root.join("A.swift"), "let x = y\n").unwrap();
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
-        let mut x = XcodebuildMessages::new(&root, &root);
+        let mut x = OutputMessages::xcodebuild(&root, &root);
         x.feed(&format!("{}/A.swift:1:9: error: cannot find 'y' in scope", link.display()));
         let out = x.finish();
         assert_eq!(out[0].path.clone().map(PathBuf::from), Some(root.join("A.swift")));
@@ -2200,6 +2256,7 @@ mod tests {
             unit: ColUnit::Utf16,
             code: Some("TS2322".into()),
             base: None,
+            origin: None,
         };
         let m = resolve(raw, &root, &map, &mut lines);
         assert_eq!(m.path.as_deref(), Some(root.join("src/a.ts").as_path()));

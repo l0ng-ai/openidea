@@ -1,0 +1,42 @@
+[Fatal Error] activity_main.xml:7:19: Element type "TextView" must be followed by either attribute specifications, ">" or "/>".
+ERROR: /p/app/src/main/res/layout/activity_main.xml:7:19: Resource and asset merger: Element type "TextView" must be followed by either attribute specifications, ">" or "/>".
+    org.xml.sax.SAXParseException; systemId: file:/p/app/src/main/res/layout/activity_main.xml; lineNumber: 7; columnNumber: 19; Element type "TextView" must be followed by either attribute specifications, ">" or "/>".
+    
+[Fatal Error] activity_main.xml:7:19: Element type "TextView" must be followed by either attribute specifications, ">" or "/>".
+ERROR: /p/app/src/main/res/layout/activity_main.xml:7:19: Resource and asset merger: Element type "TextView" must be followed by either attribute specifications, ">" or "/>".
+    org.xml.sax.SAXParseException; systemId: file:/p/app/src/main/res/layout/activity_main.xml; lineNumber: 7; columnNumber: 19; Element type "TextView" must be followed by either attribute specifications, ">" or "/>".
+    
+
+FAILURE: Build completed with 2 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:mergeFreeDebugResources'.
+> Multiple task action failures occurred:
+   > /p/app/src/main/res/layout/activity_main.xml:7:19: Error: Element type "TextView" must be followed by either attribute specifications, ">" or "/>".
+   > A failure occurred while executing com.android.build.gradle.internal.res.ResourceCompilerRunnable
+      > Resource compilation failed (Failed to compile resource file: /p/app/src/main/res/drawable/broken.xml: . Cause: javax.xml.stream.XMLStreamException: ParseError at [row,col]:[3,11]
+        Message: Element type "path" must be followed by either attribute specifications, ">" or "/>".). Check logs for more details.
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:packageFreeDebugResources'.
+> /p/app/src/main/res/layout/activity_main.xml:7:19: Error: Element type "TextView" must be followed by either attribute specifications, ">" or "/>".
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+BUILD FAILED in 2s

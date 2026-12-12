@@ -1,0 +1,42 @@
+/p/app/build/tmp/kapt3/stubs/paidDebug/com/example/notes/NoteDao.java:9: error: There is a problem with the query: [SQLITE_ERROR] SQL error or missing database (no such table: Missing)
+    public abstract java.util.List<com.example.notes.Note> all();
+                                                           ^
+/p/app/build/tmp/kapt3/stubs/paidDebug/com/example/notes/NoteDao.java:9: error: Not sure how to convert the query result to this function's return type (java.util.List<com.example.notes.Note>).
+    public abstract java.util.List<com.example.notes.Note> all();
+                                                           ^
+/p/app/build/tmp/kapt3/stubs/freeDebug/com/example/notes/NoteDao.java:9: error: There is a problem with the query: [SQLITE_ERROR] SQL error or missing database (no such table: Missing)
+    public abstract java.util.List<com.example.notes.Note> all();
+                                                           ^
+/p/app/build/tmp/kapt3/stubs/freeDebug/com/example/notes/NoteDao.java:9: error: Not sure how to convert the query result to this function's return type (java.util.List<com.example.notes.Note>).
+    public abstract java.util.List<com.example.notes.Note> all();
+                                                           ^
+
+FAILURE: Build completed with 2 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:kaptPaidDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.gradle.internal.KaptWithoutKotlincTask$KaptExecutionWorkAction
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:kaptFreeDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.gradle.internal.KaptWithoutKotlincTask$KaptExecutionWorkAction
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+BUILD FAILED in 11s
