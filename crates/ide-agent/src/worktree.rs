@@ -1443,10 +1443,21 @@ pub(crate) fn without_untouched(changes: Vec<AgentChange>, before: &BTreeMap<Str
 
 /// What a path itself holds: a file's bytes, or the target a link names (what Git stores for
 /// one). Never what a link points at.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Entry {
     link: bool,
     bytes: Vec<u8>,
+    /// For a link on Windows that was one to a folder (`Some(true)`) or to a file: what a copy
+    /// kept of it, so the link comes back as it was. `None`: not known, as for one Git holds.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    dir: Option<bool>,
+}
+
+/// Entries are the same when they hold the same, whatever kind of link a link is.
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.link == other.link && self.bytes == other.bytes
+    }
 }
 
 /// Whether `path` is a link; one that can't be looked at counts as one, so nothing goes through it.
@@ -1484,9 +1495,10 @@ fn link_bytes(target: PathBuf) -> Vec<u8> {
 }
 
 #[cfg(windows)]
-fn symlink(target: Vec<u8>, path: &Path) -> std::io::Result<()> {
+fn symlink(target: Vec<u8>, dir: Option<bool>, path: &Path) -> std::io::Result<()> {
     let target = PathBuf::from(String::from_utf8_lossy(&target).replace('/', "\\"));
-    if path.parent().is_some_and(|parent| parent.join(&target).is_dir()) {
+    // A link Git holds doesn't say what it is: a folder, when the target is one now.
+    if dir.unwrap_or_else(|| path.parent().is_some_and(|parent| parent.join(&target).is_dir())) {
         std::os::windows::fs::symlink_dir(target, path)
     } else {
         std::os::windows::fs::symlink_file(target, path)
@@ -1499,9 +1511,11 @@ pub(crate) fn on_disk(path: &Path, rel: &str) -> Option<Option<Entry>> {
         return Some(None);
     }
     if !is_link(path) {
-        return existing(path).map(|bytes| bytes.map(|bytes| Entry { link: false, bytes }));
+        return existing(path).map(|bytes| bytes.map(|bytes| Entry { link: false, bytes, ..Default::default() }));
     }
-    std::fs::read_link(path).ok().map(|target| Some(Entry { link: true, bytes: link_bytes(target) }))
+    std::fs::read_link(path)
+        .ok()
+        .map(|target| Some(Entry { link: true, bytes: link_bytes(target), dir: dir_link(path) }))
 }
 
 /// The entry of `path` at `rev`.
@@ -1519,23 +1533,52 @@ fn at_rev(repo: &Repo, path: &Path, rev: &str) -> IdeResult<Option<Entry>> {
     // With `core.symlinks` off, Git checks a link out as a file holding its target.
     let link = repo.diff_entry_at(path, rev)?.is_some_and(|entry| entry.mode == "120000")
         && repo.config_get_bool("core.symlinks")? != Some(false);
-    Ok(Some(Entry { link, bytes }))
+    Ok(Some(Entry { link, bytes, ..Default::default() }))
 }
 
-/// Saves `path` as `copy`: a link as the target it names, in a `.link` file beside that name.
+/// Whether the link at `path` is one to a folder (Windows keeps the kind in the link).
+#[cfg(windows)]
+fn dir_link(path: &Path) -> Option<bool> {
+    use std::os::windows::fs::MetadataExt;
+    const DIRECTORY: u32 = 0x10;
+    path.symlink_metadata().ok().map(|meta| meta.file_attributes() & DIRECTORY != 0)
+}
+
+#[cfg(not(windows))]
+fn dir_link(_: &Path) -> Option<bool> {
+    None
+}
+
+/// Saves `path` as `copy`: a link as the target it names, in a `.link` file beside that name
+/// (`.dirlink` for a Windows link to a folder).
 fn keep_copy(path: &Path, copy: &Path) -> std::io::Result<()> {
     if is_link(path) {
-        std::fs::write(copy.with_extension("link"), link_bytes(std::fs::read_link(path)?))
+        let sidecar = if dir_link(path) == Some(true) { "dirlink" } else { "link" };
+        std::fs::write(copy.with_extension(sidecar), link_bytes(std::fs::read_link(path)?))
     } else {
         std::fs::copy(path, copy).map(drop)
     }
 }
 
+/// The link kept as `copy`, if one was.
+fn read_link_copy(copy: &Path) -> Option<Entry> {
+    [("link", Some(false)), ("dirlink", Some(true))].into_iter().find_map(|(sidecar, dir)| {
+        let bytes = std::fs::read(copy.with_extension(sidecar)).ok()?;
+        Some(Entry { link: true, bytes, dir: if cfg!(windows) { dir } else { None } })
+    })
+}
+
+fn read_file_copy(copy: &Path) -> Option<Entry> {
+    std::fs::read(copy).ok().map(|bytes| Entry { link: false, bytes, ..Default::default() })
+}
+
 fn read_copy(copy: &Path) -> Option<Entry> {
-    match std::fs::read(copy.with_extension("link")) {
-        Ok(bytes) => Some(Entry { link: true, bytes }),
-        Err(_) => std::fs::read(copy).ok().map(|bytes| Entry { link: false, bytes }),
-    }
+    read_link_copy(copy).or_else(|| read_file_copy(copy))
+}
+
+/// Whether a copy of a link is kept as `copy`.
+fn has_link_copy(copy: &Path) -> bool {
+    ["link", "dirlink"].iter().any(|sidecar| copy.with_extension(sidecar).is_file())
 }
 
 /// Whether `path` is a link, or a file small enough to keep a copy of.
@@ -1850,7 +1893,7 @@ fn put(path: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResu
     let Some(entry) = content else { return Ok(()) };
     std::fs::create_dir_all(path.parent().unwrap_or(path))?;
     if entry.link {
-        symlink(entry.bytes, path)?;
+        symlink(entry.bytes, entry.dir, path)?;
     } else {
         std::fs::write(path, entry.bytes)?;
     }
@@ -1924,7 +1967,13 @@ impl TurnStart {
     /// The copy saved of `rel` as the turn began.
     fn saved_copy(&self, rel: &str, dir: &Path) -> Option<Entry> {
         self.saved.contains(rel).then_some(())?;
-        read_copy(&dir.join(self.copy_name(rel)?))
+        let copy = dir.join(self.copy_name(rel)?);
+        // What was saved is the kind it was: a file's copy isn't read as a link kept under the same name.
+        match (self.stamped, self.links.contains(rel)) {
+            (true, true) => read_link_copy(&copy),
+            (true, false) => read_file_copy(&copy),
+            (false, _) => read_copy(&copy),
+        }
     }
 }
 
@@ -1956,7 +2005,7 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
         if link {
             links.insert(rel.clone());
         }
-        if if link { copy.with_extension("link").is_file() } else { copy.is_file() } {
+        if if link { has_link_copy(&copy) } else { copy.is_file() } {
             saved.insert(rel.clone());
             continue;
         }
@@ -1979,7 +2028,8 @@ pub(crate) fn prune_turn_copies<'a>(dir: &Path, turns: impl IntoIterator<Item = 
     for entry in read.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !used.contains(name.strip_suffix(".link").unwrap_or(&name)) {
+        let kept = name.strip_suffix(".link").or_else(|| name.strip_suffix(".dirlink")).unwrap_or(&name);
+        if !used.contains(kept) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -3244,6 +3294,34 @@ mod tests {
         assert!(super::reuse_for_task(&standalone, &wt_dir, &standalone).is_err());
     }
 
+    #[cfg(windows)]
+    mod windows_links {
+        use super::*;
+
+        /// A link to a folder is a link to a folder when it comes back before the folder does.
+        #[test]
+        fn a_saved_folder_link_comes_back_as_one_while_its_folder_is_missing() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            std::fs::create_dir(root.join("zdir")).unwrap();
+            // Making links needs a privilege some machines don't give.
+            if std::os::windows::fs::symlink_dir("zdir", root.join("alink")).is_err() {
+                return;
+            }
+            let copy = root.join("copy");
+            keep_copy(&root.join("alink"), &copy).unwrap();
+            std::fs::remove_dir(root.join("alink")).unwrap();
+            std::fs::remove_dir(root.join("zdir")).unwrap();
+
+            let saved = read_copy(&copy).unwrap();
+            assert_eq!(saved.dir, Some(true));
+            put(&root.join("alink"), Path::new("alink"), "alink", Some(saved)).unwrap();
+            std::fs::create_dir(root.join("zdir")).unwrap();
+
+            assert!(std::fs::metadata(root.join("alink")).unwrap().is_dir());
+        }
+    }
+
     #[cfg(unix)]
     mod links {
         use super::*;
@@ -3262,8 +3340,8 @@ mod tests {
             std::fs::write(outside.join("f.txt"), "outside").unwrap();
 
             for content in [
-                Some(Entry { link: false, bytes: b"new".to_vec() }),
-                Some(Entry { link: true, bytes: b"x".to_vec() }),
+                Some(Entry { link: false, bytes: b"new".to_vec(), ..Default::default() }),
+                Some(Entry { link: true, bytes: b"x".to_vec(), ..Default::default() }),
                 None,
             ] {
                 let Parent::Open(dir, name) = open_parent(&repo, "sub/f.txt", false).unwrap() else {
@@ -3300,7 +3378,7 @@ mod tests {
             let path = root.join("a\\b.txt");
             std::fs::write(&path, "old").unwrap();
 
-            let content = Some(Entry { link: false, bytes: b"new".to_vec() });
+            let content = Some(Entry { link: false, bytes: b"new".to_vec(), ..Default::default() });
             put(&path, Path::new("a\\b.txt"), "a/b.txt", content).unwrap();
 
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
@@ -3360,11 +3438,32 @@ mod tests {
             let second = start_turn(&repo, &dir).unwrap();
 
             assert_eq!(first.before.get("mine"), second.before.get("mine"));
-            assert_eq!(at(&first), Some(Entry { link: true, bytes: b"dest".to_vec() }));
-            assert_eq!(at(&second), Some(Entry { link: false, bytes: b"file".to_vec() }));
+            assert_eq!(at(&first), Some(Entry { link: true, bytes: b"dest".to_vec(), ..Default::default() }));
+            assert_eq!(at(&second), Some(Entry { link: false, bytes: b"file".to_vec(), ..Default::default() }));
             // What the first turn kept stays while it is used.
             prune_turn_copies(&dir, [&first, &second]);
-            assert_eq!(at(&first), Some(Entry { link: true, bytes: b"dest".to_vec() }));
+            assert_eq!(at(&first), Some(Entry { link: true, bytes: b"dest".to_vec(), ..Default::default() }));
+        }
+
+        /// A copy of a file is never read as a link kept under the same name by an earlier turn.
+        #[test]
+        fn a_file_copy_is_not_read_as_a_link_kept_under_its_name() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = dunce::canonicalize(tmp.path()).unwrap();
+            let turn = TurnStart {
+                stamped: true,
+                before: BTreeMap::from([("mine".to_owned(), Some((4, 7)))]),
+                saved: BTreeSet::from(["mine".to_owned()]),
+                ..Default::default()
+            };
+            let name = turn.copy_name("mine").unwrap();
+            std::fs::write(dir.join(format!("{name}.link")), "dest").unwrap();
+            std::fs::write(dir.join(&name), "file").unwrap();
+
+            assert_eq!(
+                turn.saved_copy("mine", &dir),
+                Some(Entry { link: false, bytes: b"file".to_vec(), ..Default::default() })
+            );
         }
 
         /// A folder the plan replaces with a file is not a link in the way of what goes below it.
@@ -3379,7 +3478,7 @@ mod tests {
                 path: root.join(rel),
                 content,
             };
-            let kept = Some(Entry { link: false, bytes: b"kept".to_vec() });
+            let kept = Some(Entry { link: false, bytes: b"kept".to_vec(), ..Default::default() });
             let plan = vec![file("sub", None), file("sub/a/c.txt", kept.clone())];
 
             check_links(&plan).unwrap();
@@ -3414,7 +3513,7 @@ mod tests {
             assert!(!held.link);
             assert_eq!(held.bytes, b"a.txt");
 
-            let saved = Some(Entry { link: true, bytes: b"a.txt".to_vec() });
+            let saved = Some(Entry { link: true, bytes: b"a.txt".to_vec(), ..Default::default() });
             put(&root.join("mine"), Path::new("mine"), "mine", saved).unwrap();
             assert_eq!(std::fs::read_link(root.join("mine")).unwrap(), Path::new("a.txt"));
         }
@@ -3430,7 +3529,7 @@ mod tests {
             std::fs::write(root.join("sub/f.txt"), "old").unwrap();
             std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o300)).unwrap();
 
-            let content = Some(Entry { link: false, bytes: b"new".to_vec() });
+            let content = Some(Entry { link: false, bytes: b"new".to_vec(), ..Default::default() });
             let put = put(&root.join("sub/f.txt"), Path::new("sub/f.txt"), "sub/f.txt", content);
 
             std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o700)).unwrap();
