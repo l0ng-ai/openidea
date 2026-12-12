@@ -5702,6 +5702,7 @@
   "Server disconnected": "Server disconnected",
   "Server exited with code {exitCode}": "Server exited with code {exitCode}",
   "Undeploying {name} ({contextPath})…": "Undeploying {name} ({contextPath})…",
+  "Tomcat application reload requested": "Tomcat application reload requested",
   "Redeploying {name} ({contextPath})…": "Redeploying {name} ({contextPath})…",
   "Select Service Item": "Select Service Item",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}.",
