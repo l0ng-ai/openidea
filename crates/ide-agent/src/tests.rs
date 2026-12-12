@@ -6730,6 +6730,33 @@ async fn the_last_turn_of_a_task_spans_nested_repositories() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn selected_rollback_checks_linked_parents_before_putting_any_file_back() {
+    use std::os::unix::fs::symlink;
+    let repo = Checkout::new(Eol::Lf);
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo.dir.join("sub")).unwrap();
+    repo.write("a.txt", "original\n");
+    repo.write("sub/c.txt", "inside\n");
+    repo.commit("init");
+    let (mgr, task) = repo.task().await;
+    repo.write("a.txt", "edited\n");
+    std::fs::remove_dir_all(repo.dir.join("sub")).unwrap();
+    symlink(outside.path(), repo.dir.join("sub")).unwrap();
+
+    let selected = Some(vec!["a.txt".into(), "sub/c.txt".into()]);
+    mgr.rollback_changes(&task.id, selected, AgentChangesView::SinceStart).await.unwrap_err();
+    assert_eq!(repo.read("a.txt"), "edited\n");
+    assert!(!outside.path().join("c.txt").exists());
+
+    mgr.rollback_changes(&task.id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("a.txt"), "original\n");
+    assert_eq!(repo.read("sub/c.txt"), "inside\n");
+    assert!(!outside.path().join("c.txt").exists());
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn rolling_back_a_task_puts_links_back_without_writing_through_them() {
     use std::os::unix::fs::symlink;
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
