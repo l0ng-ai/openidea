@@ -1062,6 +1062,8 @@ pub async fn gradle_dependencies(
         let cache = ide_build::gradle::cache_dir(&scope.cache, &gradle.dir);
         if let Err(e) = ide_build::save_gradle_report(&scope.root, &cache, gradle, &report) {
             tracing::debug!("keeping the dependencies report of {}: {e}", report.project);
+        } else {
+            project.libraries_flight.invalidate();
         }
         Ok(report.dependencies)
     })
