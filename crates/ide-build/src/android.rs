@@ -384,7 +384,7 @@ pub fn launcher_in_manifest(text: &str) -> Option<String> {
     while let Some(start) = rest.find("<activity") {
         let tail = &rest[start..];
         // A truncated tag ends at the next `<`: skip it and keep looking.
-        let Some(tag_end) = tail[1..].find(['<', '>']).map(|i| i + 1).filter(|&i| tail[i..].starts_with('>')) else {
+        let Some(tag_end) = tag_end(&tail[1..]).map(|i| i + 1) else {
             rest = &tail["<activity".len()..];
             continue;
         };
@@ -406,6 +406,22 @@ pub fn launcher_in_manifest(text: &str) -> Option<String> {
     None
 }
 
+/// Where a tag closes, from any place after its `<` outside a value: the first `>` outside a
+/// quoted value. `None` for a truncated tag, which runs into the next `<`: no value can hold one.
+fn tag_end(text: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, b) in text.bytes().enumerate() {
+        match (b, quote) {
+            (b'<', _) => return None,
+            (b'>', None) => return Some(i),
+            (b'"' | b'\'', None) => quote = Some(b),
+            (b, Some(q)) if b == q => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `android:name`, and the same attribute under any other prefix the manifest binds to the
 /// Android namespace (`xmlns:a="http://schemas.android.com/apk/res/android"` → `a:name`).
 fn android_names(text: &str) -> Vec<String> {
@@ -414,7 +430,7 @@ fn android_names(text: &str) -> Vec<String> {
         let binding = &text[i..];
         let Some(end) = binding.find(|c: char| c == '=' || c.is_whitespace()) else { continue };
         // `attribute` wants the whitespace before a name.
-        let value = attribute(&format!(" {}", &binding[..binding.find('>').unwrap_or(binding.len())]), &binding[..end]);
+        let value = attribute(&format!(" {}", &binding[..tag_end(binding).unwrap_or(binding.len())]), &binding[..end]);
         if value.as_deref() == Some("http://schemas.android.com/apk/res/android") {
             out.push(format!("{}:name", &binding["xmlns:".len()..end]));
         }
@@ -429,7 +445,7 @@ fn launches(body: &str, android_names: &[String]) -> bool {
         let filter = filter.find("</intent-filter>").map_or(filter, |end| &filter[..end]);
         let names = |element: &'static str| {
             filter.split(element).skip(1).filter_map(|tag| {
-                let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+                let tag = &tag[..tag_end(tag).unwrap_or(tag.len())];
                 android_names.iter().find_map(|n| attribute(tag, n))
             })
         };
@@ -454,7 +470,7 @@ fn merged_manifest(build_dir: &Path, variant: &str) -> Option<String> {
 fn manifest_package(text: &str) -> Option<String> {
     let text = strip_comments(text);
     let start = text.find("<manifest")?;
-    let open = &text[start..start + text[start..].find('>')?];
+    let open = &text[start..start + 1 + tag_end(&text[start + 1..])?];
     attribute(open, "package").filter(|p| !p.is_empty())
 }
 
@@ -872,6 +888,11 @@ mod tests {
             </intent-filter><intent-filter><category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter></activity>"#;
         assert_eq!(launcher_in_manifest(split), None, "MAIN and LAUNCHER in different filters");
+        let quoted = r#"<manifest label="x>y" package="a.b"><activity android:label="a>b" android:name=".Q"><intent-filter>
+            <action a='>' android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter></activity></manifest>"#;
+        assert_eq!(launcher_in_manifest(quoted).as_deref(), Some(".Q"), "`>` inside a value ends no tag");
+        assert_eq!(manifest_package(quoted).as_deref(), Some("a.b"));
         let prefixed = r#"<manifest xmlns:tools="http://schemas.android.com/tools"
             xmlns:a = 'http://schemas.android.com/apk/res/android'><activity tools:name=".T" a:name=".P"><intent-filter>
             <action a:name="android.intent.action.MAIN"/><category a:name="android.intent.category.LAUNCHER"/>

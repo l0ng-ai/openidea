@@ -237,6 +237,10 @@ pub fn project_closed(project: &Project) {
 
 /// Applies the project's Android SDK to its environment, or clears it; returns whether it changed.
 pub fn apply(project: &Project) -> bool {
+    // One at a time, each reading the trust and the settings afresh: of overlapping changes the
+    // last one counts, whichever finds its SDK first.
+    static APPLY: Mutex<()> = Mutex::new(());
+    let _apply = APPLY.lock().unwrap_or_else(|e| e.into_inner());
     let trusted = project.is_trusted() && !project.light;
     let settings = project.settings.effective();
     let to_sdk = |(dir, source): (PathBuf, SdkSource)| AndroidSdk {
@@ -507,6 +511,26 @@ mod tests {
         assert!(!stored());
         assert!(!apply(&project), "a sync's update finishing after the close");
         assert!(!stored());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn overlapping_trust_changes_leave_the_last_ones_sdk() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let (host, project, _) = opened(&base);
+        let trust = |on: bool| {
+            project.trusted.store(on, std::sync::atomic::Ordering::Release);
+            apply(&project);
+        };
+        for _ in 0..200 {
+            trust(true);
+            std::thread::scope(|s| {
+                s.spawn(|| apply(&project));
+                s.spawn(|| trust(false));
+            });
+            assert!(ide_core::project_env::for_dir(&project.root).is_empty(), "untrusted");
+        }
+        host.close_project("main");
     }
 
     #[tokio::test(flavor = "multi_thread")]
