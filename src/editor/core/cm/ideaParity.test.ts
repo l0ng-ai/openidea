@@ -333,6 +333,21 @@ describe("occurrences", () => {
     expect(show(v)).toBe("[𠮷田] 田 [𠮷田]");
   });
 
+  it("selects the full word even from inside its first surrogate pair", () => {
+    const v = make("𠮷田 田 𠮷田");
+    v.dispatch({ selection: { anchor: 1 } });
+    expect(nextOccurrence(v)).toBe("selected");
+    expect(show(v)).toBe("[𠮷田] 田 𠮷田");
+    expect(nextOccurrence(v)).toBe("added");
+    expect(show(v)).toBe("[𠮷田] 田 [𠮷田]");
+  });
+
+  it("keeps a supplementary letter at the end of the word", () => {
+    const v = make("田|𠮷 田 田𠮷");
+    selectAllOccurrences(v);
+    expect(show(v)).toBe("[田𠮷] 田 [田𠮷]");
+  });
+
   it("skips matches next to supplementary letters or digits but not emoji", () => {
     const v = make("f|oo 𠮷foo foo𝟙 😀foo");
     nextOccurrence(v);
