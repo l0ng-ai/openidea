@@ -2714,13 +2714,22 @@ fn thousands_of_icons_install_and_reload_within_budget() {
     assert_eq!(fourth.info_of("acme.many").unwrap().status, PluginStatus::Failed, "the tampered icon is rejected");
 }
 
+/// Simulate the CLI updating links.json, then let the host pick up the change.
+fn set_links(host: &PluginHost, paths: &[&Path]) {
+    let paths: Vec<_> = paths.iter().map(|path| dunce::canonicalize(path).unwrap()).collect();
+    let links = serde_json::json!({ "paths": paths });
+    std::fs::write(host.plugins_dir().join("links.json"), links.to_string()).unwrap();
+    host.sync_links();
+}
+
 #[test]
 fn linked_development_plugins() {
     let f = fixture(Limits::default());
     let tmp = tempfile::tempdir().unwrap();
     let pkg = tmp.path().join("toy");
     copy_dir(&sample("language-toy"), &pkg);
-    let info = f.host.link(&pkg).unwrap();
+    set_links(&f.host, &[&pkg]);
+    let info = f.host.info_of("language-toy").unwrap();
     assert_eq!(info.source, PluginSource::Linked);
     assert_eq!(info.status, PluginStatus::NeedsConsent);
     f.host.grant("language-toy", &Consent::default()).unwrap();
@@ -2729,7 +2738,7 @@ fn linked_development_plugins() {
     let again = PluginHost::new(f.plugins_dir.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
     again.load_all();
     assert_eq!(again.info_of("language-toy").unwrap().status, PluginStatus::Static);
-    again.unlink("language-toy").unwrap();
+    set_links(&again, &[]);
     assert!(again.info_of("language-toy").is_err());
 }
 
@@ -2778,7 +2787,7 @@ fn linked_plugins_reload_when_their_files_change() {
     let tmp = tempfile::tempdir().unwrap();
     let pkg = tmp.path().join("pair");
     write_theme_pair(&pkg);
-    f.host.link(&pkg).unwrap();
+    set_links(&f.host, &[&pkg]);
     f.host.grant("theme-pair", &Consent::default()).unwrap();
     f.host.set_theme(Some(("theme-pair", "night"))).unwrap();
     assert_eq!(night_tokens(&f).as_deref(), Some("#111111"));
@@ -2824,7 +2833,7 @@ fn a_change_to_a_linked_plugin_wakes_the_event_pump() {
     let tmp = tempfile::tempdir().unwrap();
     let pkg = tmp.path().join("pair");
     write_theme_pair(&pkg);
-    f.host.link(&pkg).unwrap();
+    set_links(&f.host, &[&pkg]);
     settle(&f);
     let wake = f.host.event_wake();
     assert!(!wake.wait(Duration::from_millis(50)), "idle until something changes");
@@ -2847,7 +2856,7 @@ fn only_linked_plugins_are_watched() {
     let tmp = tempfile::tempdir().unwrap();
     let linked = tmp.path().join("linked");
     write_theme_pair(&linked);
-    f.host.link(&linked).unwrap();
+    set_links(&f.host, &[&linked]);
     let copied = tmp.path().join("copied");
     write_theme_pair(&copied);
     std::fs::write(
@@ -2866,7 +2875,7 @@ fn only_linked_plugins_are_watched() {
     // Unlinking ends the watch (and the plugin): later edits don't bring it back.
     std::fs::write(linked.join("t/day.json"), r##"{"id":"day","name":"Day","kind":"light","tokens":{}}"##).unwrap();
     assert!(flushing(&f.host, || announced_changes(&f) > 0), "a linked plugin is watched");
-    f.host.unlink("theme-pair").unwrap();
+    set_links(&f.host, &[]);
     f.take_events();
     std::fs::write(
         linked.join("t/day.json"),
@@ -4335,6 +4344,95 @@ fn a_progress_skin_is_projected_and_served_without_a_capability() {
     assert!(std::str::from_utf8(&file.bytes).unwrap().contains("openidea.progress"));
     f.host.set_enabled("progress-bar", false).unwrap();
     assert!(f.host.web_page("progress-bar", "probe").is_err());
+}
+
+#[test]
+fn reloading_a_plugin_advances_its_web_revision() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Linked dev plugin (no package digest): mutable files are non-immutable and every
+    //    reload advances the revision so open WebViews fetch fresh assets instead of reusing
+    //    an unchanged `v<version>` URL.
+    let linked = tmp.path().join("linked-web");
+    std::fs::create_dir_all(linked.join("web")).unwrap();
+    std::fs::write(
+        linked.join("plugin.toml"),
+        r#"
+id = "linked-web"
+name = "Linked Web"
+version = "0.1.0"
+engines.openidea = "^1.0"
+
+[[contributes.views]]
+id = "panel"
+title = "Panel"
+web = "web/index.html"
+"#,
+    )
+    .unwrap();
+    std::fs::write(linked.join("web/index.html"), "<p>v1</p>").unwrap();
+
+    set_links(&f.host, &[&linked]);
+    let linked_info = f.host.grant("linked-web", &Consent::default()).unwrap();
+    assert_eq!(linked_info.status, PluginStatus::Static, "{:?}", linked_info.error);
+
+    let p1 = f.host.web_page("linked-web", "panel").unwrap();
+    let (rev1, entry1) = p1.path.strip_prefix("linked-web/").unwrap().split_once('/').unwrap();
+    assert_eq!(entry1, "web/index.html");
+    let f1 = f.host.web_file("linked-web", &format!("{rev1}/{entry1}")).unwrap();
+    assert_eq!(f1.bytes, b"<p>v1</p>");
+    assert!(!f1.immutable);
+    // Unrelated list refresh keeps the exact same revision (no spurious iframe reload).
+    let _ = f.host.list(None);
+    assert_eq!(f.host.web_page("linked-web", "panel").unwrap().path, p1.path);
+
+    // Updating a web file and reloading advances the revision and rejects the stale one.
+    std::fs::write(linked.join("web/index.html"), "<p>v2</p>").unwrap();
+    f.host.reload("linked-web").unwrap();
+    let p2 = f.host.web_page("linked-web", "panel").unwrap();
+    let (rev2, entry2) = p2.path.strip_prefix("linked-web/").unwrap().split_once('/').unwrap();
+    assert_ne!(rev1, rev2, "reloading a linked plugin must produce a new web revision");
+    assert!(f.host.web_file("linked-web", &format!("{rev1}/{entry1}")).is_err());
+    let f2 = f.host.web_file("linked-web", &format!("{rev2}/{entry2}")).unwrap();
+    assert_eq!(f2.bytes, b"<p>v2</p>");
+    assert!(!f2.immutable);
+
+    // 2. Installed plugin (with package digest): immutable on disk, keeps its digest revision
+    //    until explicitly reloaded, and advances on reload so open WebViews re-handshake.
+    let installed_src = tmp.path().join("installed-web");
+    std::fs::create_dir_all(installed_src.join("web")).unwrap();
+    std::fs::write(
+        installed_src.join("plugin.toml"),
+        r#"
+id = "installed-web"
+name = "Installed Web"
+version = "1.0.0"
+engines.openidea = "^1.0"
+
+[[contributes.views]]
+id = "panel"
+title = "Panel"
+web = "web/index.html"
+"#,
+    )
+    .unwrap();
+    std::fs::write(installed_src.join("web/index.html"), "<p>installed</p>").unwrap();
+    let installed_info = f.install(&installed_src);
+    assert_eq!(installed_info.status, PluginStatus::Static, "{:?}", installed_info.error);
+
+    let ip1 = f.host.web_page("installed-web", "panel").unwrap();
+    let (irev1, ientry) = ip1.path.strip_prefix("installed-web/").unwrap().split_once('/').unwrap();
+    let if1 = f.host.web_file("installed-web", &format!("{irev1}/{ientry}")).unwrap();
+    assert!(if1.immutable);
+
+    f.host.reload("installed-web").unwrap();
+    let ip2 = f.host.web_page("installed-web", "panel").unwrap();
+    let (irev2, _) = ip2.path.strip_prefix("installed-web/").unwrap().split_once('/').unwrap();
+    assert_ne!(irev1, irev2, "reloading an installed plugin must advance its web revision");
+    assert!(f.host.web_file("installed-web", &format!("{irev1}/{ientry}")).is_err());
+    let if2 = f.host.web_file("installed-web", &format!("{irev2}/{ientry}")).unwrap();
+    assert!(if2.immutable);
 }
 
 #[test]
@@ -8916,4 +9014,43 @@ required = ["build.run", "build.read"]
     let build_run = installed.capabilities.iter().find(|c| c.id == "build.run").expect("build.run grant");
     assert!(build_run.granted);
     assert_eq!(build_run.risk, ide_extension::Risk::High);
+}
+
+#[test]
+fn body_secret_stream_checks_grants_and_masks_the_reflected_value() {
+    use std::io::{Read, Write};
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&sample("net-secrets"), &Consent::default()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/token", listener.local_addr().unwrap());
+
+    let run = || f.run("net-secrets", "fetch", Some(&url));
+    let err = run().unwrap_err();
+    assert!(err.contains("net:127.0.0.1"), "{err}");
+    f.host.set_capability("net-secrets", "net:127.0.0.1", true).unwrap();
+    let err = run().unwrap_err();
+    assert!(err.contains("secrets"), "{err}");
+    f.host.set_capability("net-secrets", "secrets", true).unwrap();
+    f.host.set_secret("net-secrets", "refresh", Some("token+/")).unwrap();
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut request = Vec::new();
+        let mut bytes = [0; 1024];
+        while !request.ends_with(b"refresh_token=token%2B%2F") {
+            let n = stream.read(&mut bytes).unwrap();
+            assert_ne!(n, 0);
+            request.extend_from_slice(&bytes[..n]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nX-Echo: token+/\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        stream.write_all(b"6\r\ntoken%\r\n").unwrap();
+        stream.write_all(b"5\r\n2B%2F\r\n0\r\n\r\n").unwrap();
+    });
+    assert_eq!(run().unwrap().as_deref(), Some("{{secret:refresh}}|{{secret:refresh}}"));
+    server.join().unwrap();
+    let events = serde_json::to_string(&f.take_events()).unwrap();
+    assert!(!events.contains("token+/") && !events.contains("token%2B%2F"));
 }

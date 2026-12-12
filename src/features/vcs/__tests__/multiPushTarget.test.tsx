@@ -454,6 +454,97 @@ it("pushes an up-to-date repository from its own Push… to another target branc
   expect(mocks.ops[0]?.repo).toBe("/p/b");
 });
 
+it.each([
+  { target: "refs/heads/master", edited: false },
+  { target: "refs/for/master", edited: true },
+])("preserves the reviewed target $target until it is explicitly edited ($edited)", async ({ target, edited }) => {
+  const a = { branch: "feat-x", revision: "selected-a", remote: "origin", target: "review/a" };
+  const b = { branch: "feat-x", revision: "selected-b", remote: "origin", target };
+  render(<VcsDialogHost />);
+  await act(() =>
+    showPushDialog({
+      review: [
+        { repo: "/p/a", selection: a },
+        { repo: "/p/b", selection: b },
+      ],
+    }),
+  );
+  const field = await screen.findByRole("combobox", { name: "Target branch of b" });
+  expect(field).toHaveValue(target);
+  if (edited) {
+    fireEvent.change(field, { target: { value: target.slice(0, -1) } });
+    fireEvent.change(field, { target: { value: target } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(2));
+  const op = mocks.ops.find(({ repo }) => repo === "/p/b")?.op;
+  expect(op).toMatchObject({ selection: edited ? { ...b, specialRef: true } : b });
+  if (!edited) expect(op).not.toHaveProperty("selection.specialRef");
+});
+
+it("pushes a typed Gerrit review ref as that ref", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repo: "/p/b" }));
+
+  fireEvent.change(await screen.findByRole("combobox", { name: "Target branch of b" }), {
+    target: { value: "refs/for/main" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(1));
+  expect(mocks.ops[0]?.op).toMatchObject({
+    op: "pushSelected",
+    selection: { target: "refs/for/main", specialRef: true },
+    force_with_lease: false,
+  });
+});
+
+it("shows the new remote branch hint for a typed branch but not for a typed ref", async () => {
+  mocks.detached.set("/p/b", "a".repeat(40));
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repo: "/p/b" }));
+
+  const target = await screen.findByRole("combobox", { name: "Target branch of b" });
+  fireEvent.change(target, { target: { value: "release" } });
+  expect(screen.getByText("new remote branch")).toBeInTheDocument();
+  fireEvent.change(target, { target: { value: "refs/for/main" } });
+  expect(screen.queryByText("new remote branch")).toBeNull();
+});
+
+it("normalizes a full branch ref for ordinary branch pushes", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repo: "/p/b" }));
+  fireEvent.change(await screen.findByRole("combobox", { name: "Target branch of b" }), {
+    target: { value: "refs/heads/review" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(1));
+  expect(mocks.ops[0]?.op).toMatchObject({ op: "pushSelected", selection: { target: "review" } });
+  expect(mocks.ops[0]?.op).not.toHaveProperty("selection.specialRef");
+});
+
+it("validates a typed ref and preserves an explicitly qualified branch name", async () => {
+  mocks.named.set("/p/b", {
+    name: "origin/refs/legacy",
+    remote: true,
+    current: false,
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    lastCommitMs: null,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repo: "/p/b" }));
+
+  const target = await screen.findByRole("combobox", { name: "Target branch of b" });
+  fireEvent.change(target, { target: { value: "refs/" } });
+  expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
+  fireEvent.change(target, { target: { value: "origin/refs/legacy" } });
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(1));
+  expect(mocks.ops[0]?.op).toMatchObject({ op: "pushSelected", selection: { target: "refs/legacy" } });
+  expect(mocks.ops[0]?.op).not.toHaveProperty("selection.specialRef");
+});
+
 it("asks to confirm each forced target and pushes nothing when one is declined", async () => {
   mocks.ask.mockResolvedValueOnce({ button: "force", checked: false }).mockResolvedValueOnce({ button: null });
   await openPushDialog();

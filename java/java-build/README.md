@@ -17,7 +17,8 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   processor wrote, with the source of its originating element when there is one), `output-text`,
   then `done`. `ready` and `fatal` concern the server. On JDKs before 18, whose javac drops
   originating elements, the server wraps the annotation processors' `Filer` to find that source
-  (`Origins.java`). `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
+  (`Origins.java`); Lombok's processors stay unwrapped, as Lombok before 1.18.2 generates
+  nothing when its environment is not javac's own. `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
   `=true` turns it on for a newer JDK.
 
 - `ai.openidea.javac.maven.BuildModel` (`maven/`): a Maven core extension, loaded with
@@ -26,6 +27,15 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   projects to those folders. With `-Dopenidea.build.model=<file>` it writes, after the build,
   each project's source roots, classpaths, resources and the configuration maven-compiler-plugin's
   mojos get (including the resolved `annotationProcessorPaths`), as JSON.
+  Next to that file, `poms/<groupId>.<artifactId>.pom` holds each project's dependencies as the
+  session resolved its model (profiles and properties applied). With
+  `-Dopenidea.build.workspace=<file>` (one line per linked project of another reactor:
+  `groupId:artifactId:version`, that POM, its classes and test classes folders, tab-separated),
+  those projects resolve from that POM and their output folders instead of the local repository,
+  so Maven mediates the classpath as it would in one reactor. The last column is empty when the
+  IDE doesn't build the project's tests (their tests jar stays installed). The reader is Maven's
+  `ide` workspace reader (`LinkedWorkspace`), so Maven's own resolution (plugins that resolve
+  dependencies, imported BOMs) sees the linked projects too.
 
 OpenIDEA runs `mvn process-resources resources:testResources` with the extension when the POMs,
 settings or generator inputs change, then compiles the launch's modules with the server.

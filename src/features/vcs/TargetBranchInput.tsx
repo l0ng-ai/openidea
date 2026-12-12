@@ -92,7 +92,7 @@ export function TargetBranchInput({
   onSubmit,
 }: {
   value: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, branch?: boolean) => void;
   /** Branch names of `remote`, without its prefix. */
   branches: readonly string[];
   remote: string | null;
@@ -129,7 +129,7 @@ export function TargetBranchInput({
   };
   const choose = (suggestion: RemoteBranchSuggestion | undefined) => {
     if (!suggestion) return;
-    onChange(suggestion.name);
+    onChange(suggestion.name, true);
     close();
     input.current?.focus();
   };

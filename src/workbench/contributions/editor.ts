@@ -514,8 +514,8 @@ export interface EditorService {
   tabInput?(paneId: string, tabId: string): EditorInput | null;
   /** Input of the active tab, optionally restricted to the replaceable preview tab. */
   activeInput?(options?: { previewOnly?: boolean }): EditorInput | null;
-  /** Calls `fn` whenever the active tab changes; returns the unsubscribe. */
-  onActiveInputChange?(fn: (input: EditorInput | null) => void): () => void;
+  /** Calls `fn` when the active tab changes, optionally also when opening the active input again. */
+  onActiveInputChange?(fn: (input: EditorInput | null) => void, options?: { includeReselect?: boolean }): () => void;
   /**
    * Closes every tab showing `path`. Tabs without a custom document close at
    * once; unsaved custom documents are asked about first. Resolves false when

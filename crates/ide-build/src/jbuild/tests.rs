@@ -38,6 +38,40 @@ fn build_output_tail_keeps_the_last_150_lines_across_streams() {
 }
 
 #[test]
+fn war_web_files_do_not_invalidate_the_java_build_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "pom.xml",
+        "<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version><packaging>war</packaging></project>",
+    );
+    let maven = maven::load(root);
+    let step = maven_build_step("mvn", &[], root);
+    let fingerprint = || {
+        model::prepare_fingerprint(
+            root,
+            &[&maven.projects[0]],
+            &step,
+            None,
+            "test",
+            Vec::new(),
+            &CancellationToken::new(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    write(root, "src/main/webapp/index.jsp", "first");
+    write(root, "src/main/proto/service.proto", "original");
+    let before = fingerprint();
+    write(root, "src/main/webapp/index.jsp", "second");
+    write(root, "src/main/webapp/css/app.css", "body {}");
+    assert!(before == fingerprint());
+    write(root, "src/main/proto/service.proto", "changed");
+    assert!(before != fingerprint());
+}
+
+#[test]
 fn maven_resources_select_projects_by_coordinates_not_by_basedir() {
     // Maven reports absolute basedirs whose spelling can differ from the opened folder on Windows
     // (`D:/worktree/jxc/organ` against `d:\\worktree\\jxc`); coordinates always name a reactor project.
@@ -335,8 +369,17 @@ impl Fixture {
     }
 
     fn try_build(&self, target: Target, ignored_maven_compile_goals: &[String]) -> IdeResult<Built> {
-        let jdk = |_: Option<u32>| None;
-        let build = JavaBuild {
+        let on_event = |e: BuildEvent| self.events.lock().unwrap().push(e);
+        self.java_build(ignored_maven_compile_goals).build(
+            target,
+            BuildKind::Build,
+            &CancellationToken::new(),
+            &on_event,
+        )
+    }
+
+    fn java_build<'a>(&'a self, ignored_maven_compile_goals: &'a [String]) -> JavaBuild<'a> {
+        JavaBuild {
             root: &self.root,
             model: &self.model,
             cache: &self.cache,
@@ -345,10 +388,8 @@ impl Fixture {
             local_repo: None,
             ignored_maven_compile_goals,
             service: &self.service,
-            jdk: &jdk,
-        };
-        let on_event = |e: BuildEvent| self.events.lock().unwrap().push(e);
-        build.build(target, BuildKind::Build, &CancellationToken::new(), &on_event)
+            jdk: &|_| None,
+        }
     }
 
     /// The steps of the launch builds since the last call.
@@ -1474,6 +1515,59 @@ fn a_processor_that_merges_its_previous_metadata_keeps_the_build_incremental() {
     assert_eq!(fs::read_to_string(&metadata).unwrap(), "p.A\np.B\n");
 }
 
+fn assert_read_only_processor_output_is_not_tracked(resource: &str, contents: Option<&str>) {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    let must_exist = contents.is_some();
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    try {{ processingEnv.getFiler().getResource(StandardLocation.CLASS_OUTPUT, \"\", \"{resource}\").getCharContent(false); }} catch (Exception ex) {{ if ({must_exist}) throw new IllegalStateException(ex); }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let pom = app_pom_with_processor(&dir);
+    let mut files = vec![
+        ("app/pom.xml", pom.as_str()),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ];
+    let resource_source = format!("app/src/main/resources/{resource}");
+    if let Some(contents) = contents {
+        files.push((&resource_source, contents));
+    }
+    let Some(f) = Fixture::new(&files) else { return };
+    let output = f.out(&format!("t.app/classes/{resource}"));
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&output).ok().as_deref(), contents);
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"]);
+
+    if let Some(contents) = contents {
+        f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() { missing(); } }\n");
+        let output_of_failure = f.launch(false);
+        assert!(output_of_failure.failure.is_some(), "{:?}", output_of_failure.messages);
+        assert_eq!(fs::read_to_string(&output).unwrap(), contents);
+    }
+}
+
+#[test]
+fn a_processors_read_of_an_output_it_never_writes_keeps_the_build_incremental() {
+    let resource = "META-INF/services/p.Api";
+    assert_read_only_processor_output_is_not_tracked(resource, None);
+    assert_read_only_processor_output_is_not_tracked(resource, Some("p.A\n"));
+}
+
+#[test]
+fn the_additional_spring_configuration_metadata_keeps_the_build_incremental() {
+    assert_read_only_processor_output_is_not_tracked(
+        "META-INF/additional-spring-configuration-metadata.json",
+        Some("{\"properties\": []}\n"),
+    );
+}
+
 #[test]
 fn a_generated_source_follows_the_source_it_was_generated_from() {
     generated_source_follows_its_origin(&[]);
@@ -1484,6 +1578,43 @@ fn a_generated_source_follows_the_source_it_was_generated_from() {
 #[test]
 fn a_generated_source_follows_its_origin_through_the_servers_processor_wrapper() {
     generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
+}
+
+/// Lombok before 1.18.2 casts its environment to javac's own and otherwise generates nothing,
+/// so the server's wrapper must leave it alone (#3971).
+#[test]
+fn the_servers_processor_wrapper_leaves_lombok_unwrapped() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap());
+    write(
+        tmp.path(),
+        "processor/lombok/P.java",
+        &format!(
+            "{}@SupportedAnnotationTypes(\"*\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    if (!processingEnv.getClass().getName().endsWith(\".JavacProcessingEnvironment\")) processingEnv.getMessager().printMessage(javax.tools.Diagnostic.Kind.ERROR, \"wrapped: \" + processingEnv.getClass().getName());\n    return false;\n  }}\n}}\n",
+            PROCESSOR_IMPORTS.replace("package proc;", "package lombok;")
+        ),
+    );
+    let dir = tmp.path().join("processor-classes");
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .arg("-d")
+        .arg(&dir)
+        .arg(tmp.path().join("processor/lombok/P.java"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let pom = app_pom_with_processor(&dir).replace("proc.P", "lombok.P");
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("app/src/main/java/p/A.java", "package p;\npublic class A {}\n"),
+        (".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n"),
+    ]) else {
+        return;
+    };
+    f.steps_of_launch();
+    assert!(f.out("t.app/classes/p/A.class").is_file(), "{}", f.build_states());
 }
 
 fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
@@ -1527,4 +1658,570 @@ fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
     assert!(!a_impl.exists());
     assert!(!f.out("t.app/classes/p/A.class").exists());
     assert!(f.out("t.app/classes/p/BImpl.class").is_file());
+}
+
+/// A POM of `t:<artifact>:<version>` with `deps` (`artifact:version`) of group `t`.
+fn standalone_pom(artifact: &str, version: &str, deps: &[&str]) -> String {
+    let deps: String = deps
+        .iter()
+        .map(|d| {
+            let (a, v) = d.split_once(':').unwrap();
+            format!("<dependency><groupId>t</groupId><artifactId>{a}</artifactId><version>{v}</version></dependency>")
+        })
+        .collect();
+    format!(
+        "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>{artifact}</artifactId>\
+         <version>{version}</version><properties><maven.compiler.release>11</maven.compiler.release>\
+         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>\
+         <dependencies>{deps}</dependencies></project>"
+    )
+}
+
+/// #9365: independent Maven projects linked side by side (no aggregator POM), each its own reactor,
+/// with a private local repository in front of the user's (`maven.repo.local.tail`, Maven 3.9).
+/// `installed` POMs are put into that repository first, built from `CORE_JAR` as their sources.
+fn workspace(projects: &[(&str, String)], installed: &[String], files: &[(&str, &str)]) -> Option<Fixture> {
+    let (home, mvn) = tools()?;
+    let user_repo = dirs::home_dir()?.join(".m2/repository");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let repo = root.join(".repo");
+    let options =
+        [format!("-Dmaven.repo.local={}", repo.display()), format!("-Dmaven.repo.local.tail={}", user_repo.display())];
+    for (i, pom) in installed.iter().enumerate() {
+        let staging = root.join(".staging").join(i.to_string());
+        write(&staging, "pom.xml", pom);
+        write(&staging, "src/main/java/c/C.java", CORE_JAR);
+        let status = std::process::Command::new(&mvn)
+            .args(["-q", "-B", "install", "-DskipTests"])
+            .args(&options)
+            .current_dir(&staging)
+            .env("JAVA_HOME", &home)
+            .status()
+            .unwrap();
+        if !status.success() {
+            eprintln!("skipped: mvn install failed (offline?)");
+            return None;
+        }
+    }
+    for (dir, pom) in projects {
+        write(&root, &format!("{dir}/pom.xml"), pom);
+    }
+    for (rel, text) in files {
+        write(&root, rel, text);
+    }
+    let cache = root.join(".cache");
+    let settings = ide_core::settings::MavenSettings {
+        linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
+        ..Default::default()
+    };
+    let mut model = crate::load_linked(&root, &cache, Some(repo), &settings, &Default::default());
+    for p in &mut model.maven.as_mut().unwrap().projects {
+        p.command = mvn.to_string_lossy().into_owned();
+        p.options.extend(options.iter().cloned());
+        p.env.insert("JAVA_HOME".into(), home.to_string_lossy().into_owned());
+    }
+    Some(Fixture {
+        _tmp: tmp,
+        root,
+        cache,
+        model,
+        key: "app",
+        service: JavaBuildService::default(),
+        events: StdMutex::default(),
+    })
+}
+
+const CORE_JAR: &str = "package c;\npublic class C { public static String name() { return \"jar\"; } }\n";
+const CORE_SRC: &str = "package c;\npublic class C { public static String name() { return \"workspace\"; } }\n";
+const APP_SRC: &str =
+    "package a;\npublic class A { public static void main(String[] args) { System.out.println(c.C.name()); } }\n";
+const SOURCES: [(&str, &str); 2] = [("core/src/main/java/c/C.java", CORE_SRC), ("app/src/main/java/a/A.java", APP_SRC)];
+
+/// Runs `a.A` on `classpath` with the JDK the fixture's Maven runs on, and returns what it printed.
+fn run_app(classpath: &[PathBuf]) -> String {
+    let (home, _) = tools().expect("the fixture needs JAVA_HOME and mvn");
+    let java = home.join("bin/java");
+    let out = std::process::Command::new(java)
+        .arg("-cp")
+        .arg(std::env::join_paths(classpath).unwrap())
+        .arg("a.A")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn is_installed_core(entry: &Path) -> bool {
+    entry.to_string_lossy().contains(".repo")
+        && entry.file_name().is_some_and(|n| n.to_string_lossy().starts_with("core-"))
+}
+
+#[test]
+fn a_launch_runs_linked_workspace_projects_instead_of_their_installed_snapshots() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    // The SNAPSHOT is in the local repository too, built from older sources.
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let core_out = model::output_root(&f.cache, "core").join("t.core/classes");
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    // The workspace project is built (it never was) and runs from its output, not the installed jar.
+    assert!(core_out.join("c/C.class").is_file(), "{:?}", f.steps());
+    assert!(built.class_paths.contains(&core_out), "{:?}", built.class_paths);
+    assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+
+    // Unchanged: nothing compiles. A body change compiles the workspace project alone.
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+    f.write("core/src/main/java/c/C.java", &CORE_SRC.replace("workspace", "workspace 2"));
+    assert_eq!(f.steps_of_launch(), ["javac core (main, 1 file)"]);
+    assert_eq!(run_app(&f.launch(false).class_paths), "workspace 2");
+    // An API change reaches the project that uses it, across the two builds.
+    f.write("core/src/main/java/c/C.java", "package c;\npublic class C { public static void name() {} }\n");
+    let failed = f.launch(false);
+    assert!(failed.failure.as_deref().is_some_and(|e| e.contains("'void' type not allowed")), "{failed:?}");
+    // A failure in the linked project and one in the project using it are both reported.
+    f.write(
+        "core/src/main/java/c/C.java",
+        "package c;\npublic class C { public static void name() { int x = \"s\"; } }\n",
+    );
+    let failure = f.launch(false).failure.unwrap_or_default();
+    assert!(failure.contains("C.java") && failure.contains("A.java"), "{failure}");
+}
+
+#[test]
+fn a_launch_builds_a_linked_project_that_was_never_installed() {
+    let projects = [
+        ("core", standalone_pom("core", "1.0-SNAPSHOT", &[])),
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+    ];
+    let Some(f) = workspace(&projects, &[], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+}
+
+#[test]
+fn a_launch_builds_a_chain_of_linked_projects_that_were_never_installed_once_each() {
+    // Linked in the order that prepares `core` before the `helper` it uses.
+    let projects = [
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+        ("core", standalone_pom("core", "1.0-SNAPSHOT", &["helper:1"])),
+        ("helper", standalone_pom("helper", "1", &[])),
+    ];
+    let files = [
+        ("helper/src/main/java/helpers/Helper.java", HELPER_SRC),
+        ("core/src/main/java/c/C.java", CORE_HELPER_SRC),
+        ("app/src/main/java/a/A.java", APP_SRC),
+    ];
+    let Some(f) = workspace(&projects, &[], &files) else { return };
+    f.steps();
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "helper dependency", "{:?}", built.class_paths);
+    let steps = f.steps();
+    assert_eq!(steps.iter().filter(|s| s.starts_with("javac helper")).count(), 1, "{steps:?}");
+
+    // Building `core` alone prepares `app` again, which keeps the classpath it last built with.
+    f.build(Target::Module(&f.root.join("core")));
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+}
+
+#[test]
+fn a_linked_project_whose_prepare_run_needs_another_linked_project_is_prepared_again() {
+    // Maven itself resolves `core`'s dependencies while preparing it (`dependency:properties`),
+    // so its first prepare run, before `helper` is prepared, fails.
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &["helper:1"]).replace(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version>\
+         <executions><execution><goals><goal>properties</goal></goals></execution></executions></plugin></plugins>\
+         </build></project>",
+    );
+    let projects = [
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+        ("core", core),
+        ("helper", standalone_pom("helper", "1", &[])),
+    ];
+    let files = [
+        ("helper/src/main/java/helpers/Helper.java", HELPER_SRC),
+        ("core/src/main/java/c/C.java", CORE_HELPER_SRC),
+        ("app/src/main/java/a/A.java", APP_SRC),
+    ];
+    let Some(f) = workspace(&projects, &[], &files) else { return };
+    assert_eq!(launch_output(&f), "helper dependency");
+}
+
+#[test]
+fn a_launch_keeps_the_jar_of_a_linked_project_that_skips_its_main_compile() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let linked = core.replace(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>\
+         <skipMain>true</skipMain></configuration></plugin></plugins></build></project>",
+    );
+    let projects = [("core", linked), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
+    assert_eq!(run_app(&built.class_paths), "jar");
+    assert!(
+        built.messages.iter().any(|m| m.text == "core runs from its installed jar: its main compile is skipped"),
+        "{:?}",
+        built.messages
+    );
+}
+
+#[test]
+fn a_prepare_run_that_needs_a_linked_jar_as_an_archive_falls_back_to_the_installed_jar() {
+    // `app` unpacks `core`'s jar while preparing: `core`'s classes folder is no archive.
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version>\
+         <executions><execution><phase>generate-sources</phase><goals><goal>unpack</goal></goals><configuration>\
+         <artifactItems><artifactItem><groupId>t</groupId><artifactId>core</artifactId><version>1.0-SNAPSHOT</version>\
+         </artifactItem></artifactItems><outputDirectory>${project.build.directory}/unpacked</outputDirectory>\
+         </configuration></execution></executions></plugin></plugins></build></project>",
+    );
+    let projects = [("core", core.clone()), ("app", app)];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
+    assert_eq!(run_app(&built.class_paths), "jar");
+    // `app` doesn't use `core`'s outputs, so `core` is offered `app` once; after that, `app`'s
+    // fallback model is reused, not prepared twice on every launch.
+    f.launch(false);
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+    // A launch that reuses that model still says why.
+    f.events.lock().unwrap().clear();
+    f.launch(false);
+    let output = build_output_tail(&f.events.lock().unwrap());
+    assert!(output.contains("prepared again with the linked projects' installed jars"), "{output}");
+}
+
+#[test]
+fn a_launch_keeps_a_classifier_jar_of_a_linked_project() {
+    for (kind, classifier) in [("jar", "extra"), ("test-jar", "integration-tests")] {
+        let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+        let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
+            "</dependency>",
+            &format!("<type>{kind}</type><classifier>{classifier}</classifier></dependency>"),
+        );
+        let projects = [("core", core.clone()), ("app", app)];
+        // The linked project has test output, but only the installed classifier jar supplies c.C.
+        let mut files = SOURCES.to_vec();
+        files.push(("core/src/test/java/c/T.java", "package c; public class T {}"));
+        let Some(f) = workspace(&projects, &[core], &files) else { return };
+        let installed = f.root.join(".repo/t/core/1.0-SNAPSHOT");
+        let jar = format!("core-1.0-SNAPSHOT-{classifier}.jar");
+        fs::copy(installed.join("core-1.0-SNAPSHOT.jar"), installed.join(&jar)).unwrap();
+        let built = f.launch(false);
+        assert_eq!(built.failure, None, "{kind}: {:?}", built.messages);
+        assert!(built.class_paths.iter().any(|p| p.ends_with(&jar)), "{:?}", built.class_paths);
+        assert_eq!(run_app(&built.class_paths), "jar");
+    }
+}
+
+/// A processor generating `a.Gen` whose `TEXT` is the Java expression `text`.
+fn generating_processor(text: &str) -> String {
+    format!(
+        "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"*\")\npublic class P extends AbstractProcessor {{\n  private boolean done;\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    if (done) return false;\n    done = true;\n    try (Writer w = processingEnv.getFiler().createSourceFile(\"a.Gen\").openWriter()) {{\n      w.write(\"package a;\\npublic class Gen {{ public static final String TEXT = \\\"\" + ({text}) + \"\\\"; }}\\n\");\n    }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    return false;\n  }}\n}}\n"
+    )
+}
+
+const RESOURCE_TEXT: &str = "new java.util.Scanner(P.class.getResourceAsStream(\"/proc/text.txt\")).nextLine()";
+
+/// Linked `proc` (never installed, `processor` as its source, `proc/text.txt` holding "first") and
+/// `app` printing what it generates. `app` loads it from `annotationProcessorPaths` when
+/// `processor_path`, else from its classpath, as a dependency.
+fn processor_workspace(processor_path: bool, processor: &str) -> Option<Fixture> {
+    let app = if processor_path {
+        standalone_pom("app", "1", &[]).replace(
+            "</project>",
+            "<build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>\
+             <annotationProcessorPaths><path><groupId>t</groupId><artifactId>proc</artifactId><version>1</version>\
+             </path></annotationProcessorPaths></configuration></plugin></plugins></build></project>",
+        )
+    } else {
+        standalone_pom("app", "1", &["proc:1"])
+    };
+    // As processor projects do: their own service file names a class javac hasn't compiled yet.
+    let proc = standalone_pom("proc", "1", &[])
+        .replace("</properties>", "<maven.compiler.proc>none</maven.compiler.proc></properties>");
+    let projects = [("proc", proc), ("app", app)];
+    let files = [
+        ("proc/src/main/java/proc/P.java", processor),
+        ("proc/src/main/resources/proc/text.txt", "first\n"),
+        ("proc/src/main/resources/META-INF/services/javax.annotation.processing.Processor", "proc.P\n"),
+        (
+            "app/src/main/java/a/A.java",
+            "package a;\npublic class A { public static void main(String[] args) { System.out.println(Gen.TEXT); } }\n",
+        ),
+    ];
+    workspace(&projects, &[], &files)
+}
+
+/// Builds the launch of `app`, which must succeed, and returns what it prints.
+fn launch_output(f: &Fixture) -> String {
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    run_app(&built.class_paths)
+}
+
+#[test]
+fn a_launch_builds_a_linked_processor_first_and_recompiles_its_users_when_it_changes() {
+    let Some(f) = processor_workspace(true, &generating_processor("\"first\"")) else { return };
+    assert_eq!(launch_output(&f), "first");
+    // A body change of the processor: the project using it compiles again, with the new processor.
+    f.write("proc/src/main/java/proc/P.java", &generating_processor("\"second\""));
+    assert_eq!(launch_output(&f), "second");
+}
+
+#[test]
+fn a_processor_on_the_classpath_recompiles_its_users_when_it_changes() {
+    let Some(f) = processor_workspace(false, &generating_processor("\"first\"")) else { return };
+    assert_eq!(launch_output(&f), "first");
+    f.write("proc/src/main/java/proc/P.java", &generating_processor("\"second\""));
+    assert_eq!(launch_output(&f), "second");
+}
+
+#[test]
+fn a_processor_change_leaves_a_project_with_processing_off_alone() {
+    let Some(f) = processor_workspace(true, &generating_processor("\"first\"")) else { return };
+    // `app` keeps the processor path, with processing off.
+    let pom = fs::read_to_string(f.root.join("app/pom.xml")).unwrap();
+    f.write(
+        "app/pom.xml",
+        &pom.replace("</properties>", "<maven.compiler.proc>none</maven.compiler.proc></properties>"),
+    );
+    f.write("app/src/main/java/a/A.java", APP_SRC.replace("c.C.name()", "\"off\"").as_str());
+    assert_eq!(launch_output(&f), "off");
+    f.write("proc/src/main/java/proc/P.java", &generating_processor("\"second\""));
+    f.steps();
+    assert_eq!(launch_output(&f), "off");
+    let steps = f.steps();
+    assert!(!steps.iter().any(|s| s.starts_with("javac app")), "{steps:?}");
+}
+
+#[test]
+fn a_processor_resource_change_recompiles_its_users() {
+    let Some(f) = processor_workspace(true, &generating_processor(RESOURCE_TEXT)) else { return };
+    assert_eq!(launch_output(&f), "first");
+    f.write("proc/src/main/resources/proc/text.txt", "second\n");
+    assert_eq!(launch_output(&f), "second");
+}
+
+#[test]
+fn a_launch_keeps_the_installed_tests_jar_when_the_ide_does_not_build_the_tests() {
+    keeps_the_installed_tests_jar(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-resources-plugin</artifactId><executions><execution>\
+         <id>test-sources</id><phase>generate-test-sources</phase><goals><goal>copy-resources</goal></goals>\
+         <configuration><outputDirectory>${project.build.directory}/generated-test-sources/copied</outputDirectory>\
+         <resources><resource><directory>src/test/templates</directory></resource></resources></configuration>\
+         </execution></executions></plugin></plugins></build></project>",
+    );
+}
+
+#[test]
+fn a_launch_keeps_the_installed_tests_jar_when_test_compilation_is_skipped() {
+    keeps_the_installed_tests_jar("</properties>", "<maven.test.skip>true</maven.test.skip></properties>");
+}
+
+/// `core`'s linked POM has `from` replaced with `to`, which keeps the IDE from building its
+/// tests: its main classes come from the workspace, its tests jar stays installed.
+fn keeps_the_installed_tests_jar(from: &str, to: &str) {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let linked_core = core.replace(from, to);
+    let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
+        "<version>1.0-SNAPSHOT</version></dependency>",
+        "<version>1.0-SNAPSHOT</version></dependency><dependency><groupId>t</groupId><artifactId>core</artifactId>\
+         <version>1.0-SNAPSHOT</version><classifier>tests</classifier></dependency>",
+    );
+    let projects = [("core", linked_core), ("app", app)];
+    let mut files = SOURCES.to_vec();
+    files.push(("core/src/test/java/c/T.java", "package c;\npublic class T {}\n"));
+    let Some(f) = workspace(&projects, &[core], &files) else { return };
+    let installed = f.root.join(".repo/t/core/1.0-SNAPSHOT");
+    fs::copy(installed.join("core-1.0-SNAPSHOT.jar"), installed.join("core-1.0-SNAPSHOT-tests.jar")).unwrap();
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(built.class_paths.iter().any(|p| p.ends_with("core-1.0-SNAPSHOT-tests.jar")), "{:?}", built.class_paths);
+    assert!(built.class_paths.contains(&model::output_root(&f.cache, "core").join("t.core/classes")));
+    assert!(!built.class_paths.contains(&model::output_root(&f.cache, "core").join("t.core/test-classes")));
+}
+
+#[test]
+fn a_launch_keeps_the_jar_of_another_version_than_the_workspace_project() {
+    let projects =
+        [("core", standalone_pom("core", "2.0-SNAPSHOT", &[])), ("app", standalone_pom("app", "1", &["core:1.0"]))];
+    let Some(f) = workspace(&projects, &[standalone_pom("core", "1.0", &[])], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(built.class_paths.iter().any(|p| p.ends_with("t/core/1.0/core-1.0.jar")), "{:?}", built.class_paths);
+    assert!(!model::output_root(&f.cache, "core").exists());
+    assert_eq!(run_app(&built.class_paths), "jar");
+}
+
+/// Puts `t:helper:1` (`helpers.Helper.name()` returns "helper dependency") into the fixture's repository.
+fn install_helper(f: &Fixture) {
+    let helper = f.root.join(".repo/t/helper/1");
+    f.write(".repo/t/helper/1/helper-1.pom", &standalone_pom("helper", "1", &[]));
+    f.write(
+        ".helper/Helper.java",
+        "package helpers; public class Helper { public static String name() { return \"helper dependency\"; } }",
+    );
+    let (home, _) = tools().unwrap();
+    let classes = f.root.join(".helper/classes");
+    fs::create_dir_all(&classes).unwrap();
+    let javac = std::process::Command::new(home.join("bin/javac"))
+        .arg("-d")
+        .arg(&classes)
+        .arg(f.root.join(".helper/Helper.java"))
+        .status();
+    assert!(javac.unwrap().success());
+    let jar = std::process::Command::new(home.join("bin/jar"))
+        .arg("cf")
+        .arg(helper.join("helper-1.jar"))
+        .arg("-C")
+        .arg(classes)
+        .arg(".")
+        .status();
+    assert!(jar.unwrap().success());
+}
+
+const HELPER_SRC: &str =
+    "package helpers; public class Helper { public static String name() { return \"helper dependency\"; } }";
+const CORE_HELPER_SRC: &str =
+    "package c; public class C { public static String name() { return helpers.Helper.name(); } }";
+
+/// The launch runs with the classpath Maven resolves from the linked project's POM, and so does
+/// a launch that doesn't build.
+fn assert_runs_with_helper(f: &Fixture) {
+    let built = f.launch(false);
+    assert!(built.failure.is_none(), "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "helper dependency", "{:?}", built.class_paths);
+    assert!(built.class_paths.iter().any(|p| p.ends_with("t/helper/1/helper-1.jar")), "{:?}", built.class_paths);
+    assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+}
+
+#[test]
+fn a_launch_resolves_a_dependency_the_linked_pom_adds_to_the_installed_one() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    assert_eq!(run_app(&f.launch(false).class_paths), "workspace");
+
+    install_helper(&f);
+    f.write("core/pom.xml", &standalone_pom("core", "1.0-SNAPSHOT", &["helper:1"]));
+    f.write("core/src/main/java/c/C.java", CORE_HELPER_SRC);
+    assert_runs_with_helper(&f);
+}
+
+#[test]
+fn a_launch_resolves_a_dependency_of_a_profile_active_only_in_the_linked_reactor() {
+    // The installed POM is the workspace POM, byte for byte; its profile is active only where
+    // the linked project builds (`core/.mvn/maven.config`).
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]).replace(
+        "</project>",
+        "<profiles><profile><id>with-helper</id><dependencies><dependency><groupId>t</groupId>\
+         <artifactId>helper</artifactId><version>1</version></dependency></dependencies></profile></profiles></project>",
+    );
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let files = [
+        ("core/src/main/java/c/C.java", CORE_HELPER_SRC),
+        ("core/.mvn/maven.config", "-Pwith-helper\n"),
+        ("app/src/main/java/a/A.java", APP_SRC),
+    ];
+    let Some(f) = workspace(&projects, &[core], &files) else { return };
+    install_helper(&f);
+    assert_runs_with_helper(&f);
+}
+
+#[test]
+fn a_launch_builds_a_workspace_project_of_another_reactor() {
+    // `core` is a module of the `libs` aggregator; `app` stands alone beside it.
+    let libs = "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>libs</artifactId>\
+                <version>1</version><packaging>pom</packaging><modules><module>core</module></modules></project>";
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let projects = [("libs", libs.to_owned()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let mut files = vec![("libs/core/pom.xml", core.as_str())];
+    files.extend([("libs/core/src/main/java/c/C.java", CORE_SRC), ("app/src/main/java/a/A.java", APP_SRC)]);
+    let Some(f) = workspace(&projects, std::slice::from_ref(&core), &files) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let out = model::output_root(&f.cache, "libs").join("t.core/classes");
+    assert!(built.class_paths.contains(&out), "{:?}", built.class_paths);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+}
+
+#[test]
+fn a_launch_says_why_a_workspace_project_depending_on_it_keeps_its_jar() {
+    // `core` and `app` each depend on the other's installed jar: `core`'s build would wait for
+    // `app`'s, so `app` keeps its jar inside it, and says so.
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &["app:1"]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let Some(f) = workspace(&projects, &[standalone_pom("app", "1", &[]), core], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert!(
+        built.messages.iter().any(|m| m.text == "app runs from its installed jar: its build depends on this one"),
+        "{:?}",
+        built.messages
+    );
+    // The launch's output says it too.
+    let output = build_output_tail(&f.events.lock().unwrap());
+    assert!(output.contains("app runs from its installed jar: its build depends on this one"), "{output}");
+    assert_eq!(run_app(&built.class_paths), "workspace");
+}
+
+#[test]
+fn concurrent_launches_of_mutually_dependent_reactors_do_not_deadlock() {
+    use std::sync::{Condvar, mpsc};
+    use std::time::Duration;
+
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &["app:1"]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let Some(f) = workspace(&projects, &[standalone_pom("app", "1", &[]), core], &SOURCES) else { return };
+    f.write(".repo/t/app/1/app-1.pom", &projects[1].1);
+    let fixture = Arc::new(f);
+    let preparing = Arc::new((Mutex::new(0), Condvar::new()));
+    let (send, receive) = mpsc::channel();
+    let mut launches = Vec::new();
+    for module in ["app", "core"] {
+        let (fixture, preparing, send) = (fixture.clone(), preparing.clone(), send.clone());
+        launches.push(std::thread::spawn(move || {
+            let first_prepare = std::sync::atomic::AtomicBool::new(true);
+            let on_event = |event| {
+                if matches!(event, BuildEvent::Progress { ref message, .. } if message.starts_with("Generating sources"))
+                    && first_prepare.swap(false, std::sync::atomic::Ordering::Relaxed)
+                {
+                    let (count, ready) = &*preparing;
+                    let mut count = count.lock().unwrap();
+                    *count += 1;
+                    ready.notify_all();
+                    // With per-reactor locks only, both launches already hold their first lock.
+                    drop(ready.wait_timeout_while(count, Duration::from_secs(3), |n| *n < 2).unwrap());
+                }
+            };
+            let module = fixture.root.join(module);
+            let result = fixture.java_build(&[]).build_launch(
+                &module, false, BuildKind::Build, &CancellationToken::new(), &on_event,
+            );
+            send.send(result).unwrap();
+        }));
+    }
+    for _ in 0..launches.len() {
+        // The launches run one after the other, and one alone can take a minute on a busy Windows runner.
+        let result = receive.recv_timeout(Duration::from_secs(120)).expect("linked reactor launches deadlocked");
+        let Built::Done(outputs) = result.unwrap() else { panic!("expected the IDE build to handle the reactor") };
+        assert!(outputs.failure.is_none(), "{:?}", outputs.messages);
+    }
+    for launch in launches {
+        launch.join().unwrap();
+    }
 }

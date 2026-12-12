@@ -78,6 +78,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "confirmTerminateOnClose"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
+    &["database", "globalSqlDialect"],
     // MDX JSX execution policy: projects must never opt themselves into automatic execution.
     &["languages", "markdown", "mdxExecution"],
 ];
@@ -185,15 +186,24 @@ fn normalize_navigation_bar(mut layer: Json) -> Json {
 
 /// Reads one layer; `None` when missing or invalid (logged).
 fn read_layer(file: &Path) -> Option<Json> {
-    let text = match std::fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+    parse_layer_text(file, &read_layer_text(file)?)
+}
+
+/// The text of one layer; `None` when missing or unreadable (logged).
+fn read_layer_text(file: &Path) -> Option<String> {
+    match std::fs::read_to_string(file) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
             tracing::warn!("cannot read {}: {e}", file.display());
-            return None;
+            None
         }
-    };
-    match parse_layer(&text) {
+    }
+}
+
+/// Parses the `text` of the layer `file`; `None` when invalid (logged).
+fn parse_layer_text(file: &Path, text: &str) -> Option<Json> {
+    match parse_layer(text) {
         Ok(v) => Some(v),
         Err(e) => {
             tracing::warn!("{} is not valid TOML, ignoring it: {e}", file.display());
@@ -215,12 +225,19 @@ fn removed_theme_in(file: &Path) -> Option<String> {
         .find(|id| ide_core::settings::REMOVED_THEMES.iter().any(|(removed, _)| id.as_str() == *removed))
 }
 
-/// Merges `layer` onto `merged` if the result still deserializes.
-fn try_merge(merged: &mut Json, layer: Json) -> Result<(), String> {
+/// Merges `layer` onto `merged` if the result still deserializes, into the returned settings.
+fn try_merge(merged: &mut Json, layer: Json) -> Result<Settings, String> {
+    let (candidate, settings) = merged_onto(merged, layer)?;
+    *merged = candidate;
+    Ok(settings)
+}
+
+/// `layer` merged onto a copy of `below`, and its settings; an error when they don't deserialize.
+fn merged_onto(below: &Json, layer: Json) -> Result<(Json, Settings), String> {
     // Migrate the legacy boolean every layer carries it, before it can clobber
     // the three-state key coming from a lower-priority layer.
     let layer = normalize_navigation_bar(layer);
-    let mut candidate = merged.clone();
+    let mut candidate = below.clone();
     // Each named MCP server in a higher layer replaces a server of the same name in a lower layer as a whole.
     if let (Some(base_servers), Some(layer_servers)) = (
         candidate.pointer_mut("/agents/mcpServers").and_then(Json::as_object_mut),
@@ -231,9 +248,93 @@ fn try_merge(merged: &mut Json, layer: Json) -> Result<(), String> {
         }
     }
     deep_merge(&mut candidate, layer);
-    serde_json::from_value::<Settings>(candidate.clone()).map_err(|e| e.to_string())?;
-    *merged = candidate;
-    Ok(())
+    let settings = serde_json::from_value::<Settings>(candidate.clone()).map_err(|e| e.to_string())?;
+    Ok((candidate, settings))
+}
+
+/// The defaults with the user settings file merged: the JSON the project layer merges onto, and
+/// its settings when the merge happened (none for defaults alone).
+type UserLayer = (Json, Option<Settings>);
+
+fn user_layer(file: &Path, text: Option<&str>) -> UserLayer {
+    let mut merged = defaults_json();
+    let mut settings = None;
+    if let Some(layer) = text.and_then(|text| parse_layer_text(file, text)) {
+        match try_merge(&mut merged, layer) {
+            Ok(s) => settings = Some(s),
+            Err(e) => tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display()),
+        }
+    }
+    (merged, settings)
+}
+
+/// The effective settings of the project whose settings file is `project_file` (none: the user's
+/// alone), merged onto `user`.
+fn project_settings(user: std::borrow::Cow<'_, UserLayer>, project_file: Option<&Path>) -> Settings {
+    let below = &user.0;
+    let layer = project_file.and_then(|file| Some((file, read_layer(file)?)));
+    let merged = layer.and_then(|(file, mut layer)| {
+        restrict_project_layer(below, &mut layer);
+        merged_onto(below, layer)
+            .inspect_err(|e| tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display()))
+            .ok()
+    });
+    let mut settings = match (merged, user) {
+        (Some((_, settings)), _) => settings,
+        (None, std::borrow::Cow::Owned((_, Some(settings)))) => settings,
+        (None, std::borrow::Cow::Borrowed((_, Some(settings)))) => settings.clone(),
+        (None, std::borrow::Cow::Owned((below, None))) => serde_json::from_value(below).unwrap_or_default(),
+        (None, std::borrow::Cow::Borrowed((below, None))) => serde::Deserialize::deserialize(below).unwrap_or_default(),
+    };
+    if let Some(root) = project_file.and_then(Path::parent).and_then(Path::parent)
+        && let Ok(Some(workspace)) = crate::workspace::Workspace::load(root)
+        && workspace.is_container(root)
+    {
+        settings.general.project_name = workspace.name.clone();
+        settings.project_structure.content_roots =
+            workspace.projects.iter().map(|p| ide_core::ipc_path::to_ipc(p)).collect();
+    }
+    settings
+}
+
+/// Reads the effective settings of several projects under the same user settings, as
+/// [`SettingsStore::load`] each would: every read still reads the user file, but merges and
+/// validates it again only when its text changed since the previous read.
+pub struct ProjectSettingsReader {
+    global_file: PathBuf,
+    user: Option<(Option<String>, UserLayer)>,
+    #[cfg(test)]
+    user_merges: usize,
+}
+
+impl ProjectSettingsReader {
+    pub fn new(config_dir: &Path) -> Self {
+        Self {
+            global_file: config_dir.join(PROJECT_FILE),
+            user: None,
+            #[cfg(test)]
+            user_merges: 0,
+        }
+    }
+
+    /// The effective settings of the project at `root`.
+    pub fn effective(&mut self, root: &Path) -> Settings {
+        let text = read_layer_text(&self.global_file);
+        let user = match self.user.take() {
+            Some((previous, user)) if previous == text => user,
+            _ => {
+                #[cfg(test)]
+                {
+                    self.user_merges += 1;
+                }
+                user_layer(&self.global_file, text.as_deref())
+            }
+        };
+        let settings =
+            project_settings(std::borrow::Cow::Borrowed(&user), Some(&project_dir::path(root, PROJECT_FILE)));
+        self.user = Some((text, user));
+        settings
+    }
 }
 
 fn json_to_toml(value: &Json) -> IdeResult<toml_edit::Value> {
@@ -345,26 +446,13 @@ impl SettingsStore {
     }
 
     fn compute(&self) -> Settings {
-        let mut merged = defaults_json();
-        for (scope, file) in self.layers() {
-            let Some(mut layer) = read_layer(&file) else { continue };
-            if scope == SettingsScope::Project {
-                restrict_project_layer(&merged, &mut layer);
-            }
-            if let Err(e) = try_merge(&mut merged, layer) {
-                tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display());
-            }
-        }
-        let mut settings: Settings = serde_json::from_value(merged).unwrap_or_default();
-        if let Some(root) = self.project_file.as_deref().and_then(Path::parent).and_then(Path::parent)
-            && let Ok(Some(workspace)) = crate::workspace::Workspace::load(root)
-            && workspace.is_container(root)
-        {
-            settings.general.project_name = workspace.name.clone();
-            settings.project_structure.content_roots =
-                workspace.projects.iter().map(|p| ide_core::ipc_path::to_ipc(p)).collect();
-        }
-        settings
+        let user = user_layer(&self.global_file, read_layer_text(&self.global_file).as_deref());
+        project_settings(std::borrow::Cow::Owned(user), self.project_file.as_deref())
+    }
+
+    /// Reads the settings of other projects under the same user settings ([`Self::for_project`]).
+    pub fn reader(&self) -> ProjectSettingsReader {
+        ProjectSettingsReader::new(self.global_file.parent().unwrap_or(Path::new("")))
     }
 
     /// Effective (merged) settings.
@@ -840,6 +928,69 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_reader_reads_each_project_as_its_own_store_would() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let workspace = tmp.path().join("workspace");
+        let members: Vec<_> = ["a", "b", "c"].iter().map(|n| tmp.path().join(n)).collect();
+        for dir in members.iter().chain([&config]) {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        crate::workspace::Workspace::save(&workspace, "Shop", members.clone(), true).unwrap();
+        let project_file = |root: &Path, text: &str| {
+            let file = project_dir::path(root, PROJECT_FILE);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        project_file(&members[0], "[editor]\ntabSize = 8\n");
+        // A project can't loosen the user's agent limits, nor hold user-only settings.
+        project_file(&members[1], "[agentSecurity]\nblockedCommands = [\"curl\"]\nallowedCommands = [\"rm\"]\n");
+        project_file(&members[2], "[editor]\ntabSize = \"wide\"\n");
+        let global = config.join(PROJECT_FILE);
+        let mut reader = ProjectSettingsReader::new(&config);
+        let roots: Vec<_> = members.iter().chain([&workspace]).collect();
+        let expect_same = |reader: &mut ProjectSettingsReader, state: &str| {
+            for root in &roots {
+                let read = serde_json::to_value(reader.effective(root)).unwrap();
+                let loaded = serde_json::to_value(SettingsStore::load(&config, Some(root)).effective()).unwrap();
+                assert_eq!(read, loaded, "{state}: {}", root.display());
+            }
+        };
+        expect_same(&mut reader, "no user settings");
+        std::fs::write(&global, "[editor]\nfontSize = 15\n[agentSecurity]\nblockedCommands = [\"sudo\"]\n").unwrap();
+        expect_same(&mut reader, "user settings written");
+        assert_eq!(reader.effective(&members[0]).editor.font_size, 15.0);
+        let limited = reader.effective(&members[1]).agent_security;
+        assert_eq!(limited.blocked_commands, ["sudo", "curl"]);
+        assert!(limited.allowed_commands.is_empty(), "{:?}", limited.allowed_commands);
+        let invalid = reader.effective(&members[2]);
+        assert_eq!((invalid.editor.font_size, invalid.editor.tab_size), (15.0, Settings::default().editor.tab_size));
+        std::fs::write(&global, "[editor]\nfontSize = 11\n").unwrap();
+        expect_same(&mut reader, "user settings changed");
+        std::fs::write(&global, "[editor\nfontSize = 11\n").unwrap();
+        expect_same(&mut reader, "user settings not TOML");
+        std::fs::write(&global, "[editor]\nfontSize = \"big\"\n").unwrap();
+        expect_same(&mut reader, "user settings of the wrong type");
+        std::fs::remove_file(&global).unwrap();
+        expect_same(&mut reader, "user settings removed");
+
+        // The user settings are merged again only when their text changes.
+        let mut reader = ProjectSettingsReader::new(&config);
+        let merges = |reader: &mut ProjectSettingsReader, text: &str| {
+            std::fs::write(&global, text).unwrap();
+            for root in &roots {
+                reader.effective(root);
+            }
+            reader.user_merges
+        };
+        assert_eq!(merges(&mut reader, "[editor]\nfontSize = 11\n"), 1);
+        assert_eq!(merges(&mut reader, "[editor]\nfontSize = 11\n"), 1);
+        assert_eq!(merges(&mut reader, "[editor]\nfontSize = 12\n"), 2);
+        assert_eq!(merges(&mut reader, "[editor]\nfontSize = 11\n"), 3);
+        assert_eq!(reader.effective(&workspace).general.project_name, "Shop");
+    }
+
+    #[test]
     fn initializes_global_locale_once() {
         let config = tempfile::tempdir().unwrap();
         initialize_global_locale(config.path(), || Some("tr-TR".into())).unwrap();
@@ -1130,6 +1281,42 @@ mod tests {
             global_only.set(SettingsScope::Project, "editor.fontSize", json!(1)).unwrap_err().kind,
             ide_core::error::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn sql_dialect_settings_round_trip_across_scopes() {
+        use ide_core::workflow_settings::{SqlDialectRuleKind, SqlFileDialect};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert!(store.effective().database.global_sql_dialect.is_none());
+        assert!(store.effective().database.sql_dialect_rules.is_empty());
+        store.set(SettingsScope::Global, "database.globalSqlDialect", json!("postgres")).unwrap();
+        store.set(SettingsScope::Project, "database.projectSqlDialect", json!("oracle")).unwrap();
+        store
+            .set(
+                SettingsScope::Project,
+                "database.sqlDialectRules",
+                json!([
+                    {"kind": "pattern", "match": "*.psql", "dialect": "postgres"},
+                    {"kind": "file", "match": "", "dialect": null}
+                ]),
+            )
+            .unwrap();
+        let loaded = SettingsStore::load(&cfg, Some(&proj));
+        let db = loaded.effective().database;
+        assert_eq!(db.global_sql_dialect, Some(SqlFileDialect::Postgres));
+        assert_eq!(db.project_sql_dialect, Some(SqlFileDialect::Oracle));
+        assert_eq!(db.sql_dialect_rules[0].kind, SqlDialectRuleKind::Pattern);
+        assert_eq!(db.sql_dialect_rules[0].matcher, "*.psql");
+        assert_eq!(db.sql_dialect_rules[0].dialect, Some(SqlFileDialect::Postgres));
+        assert_eq!(db.sql_dialect_rules[1].dialect, None);
+        assert!(loaded.set(SettingsScope::Project, "database.globalSqlDialect", json!("generic")).is_err());
+        let db = loaded.set(SettingsScope::Project, "database.projectSqlDialect", Json::Null).unwrap().database;
+        assert_eq!(db.project_sql_dialect, None);
+        assert_eq!(db.global_sql_dialect, Some(SqlFileDialect::Postgres));
     }
 
     #[test]

@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { isSameOrInside } from "@/platform/paths";
-import { basename, dirname, useProject } from "@/platform/project";
+import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -371,6 +371,7 @@ export class EditorController implements SlotHost {
   /** The disk conflict each path's notification reports, until its document is clean again. */
   private diskConflicts = new Map<string, { doc: DocId }>();
   private admitting = false;
+  private readonly reselectListeners = new Set<(input: EditorInput | null) => void>();
   /** Tabs restored from a saved session: not a user's activation, so a pending open still activates its tab. */
   private restoring = false;
   private closeRequests = 0;
@@ -390,6 +391,7 @@ export class EditorController implements SlotHost {
 
   start() {
     this.manager.start();
+    this.disposers.push(provideProjectDraftFlush(() => this.flushUntitledDrafts()));
     _provideNavigationHistory(() => this.nav.snapshot());
     _provideOpenEditorPaths(() => openFilePaths(useTabs.getState()));
     let prevTabs = useTabs.getState();
@@ -460,47 +462,56 @@ export class EditorController implements SlotHost {
           this.sessionRoot = null;
           const generation = ++this.projectGeneration;
           const documents = customDocuments(useTabs.getState(), useContributions.getState().editorKinds);
-          // Untitled buffers belong to the window, not a project: their tabs
-          // survive the switch (the backend carries them into the new
-          // registry) and their slots rebuild against the carried documents.
-          // Closing to Welcome drops them; the leave guard already asked about them.
+          // The destination registry may assign a different key to a carried draft.
+          // A missing entry means the source project kept the draft.
+          const paths = s.lightEdit ? s.lightEditCarriedUntitled : s.project?.carriedUntitled;
+          const oldPaths = previous.lightEdit ? previous.lightEditCarriedUntitled : previous.project?.carriedUntitled;
+          const carriedPaths = paths === oldPaths ? undefined : paths;
+          const unopenedDrafts = new Set(Object.values(carriedPaths ?? {}));
           const carriedUntitled: Tab[] = [];
           let carriedActive: string | null = null;
           const cs = useTabs.getState();
           for (const pane of scope || s.lightEdit ? Object.values(cs.panes) : []) {
             for (const tab of pane.tabs) {
-              if (isUntitledUri(tab.input.path ?? "")) {
-                carriedUntitled.push(tab);
-                if (pane.active === tab.id) carriedActive = tab.id;
-              }
+              const path = tab.input.path;
+              if (!path || !isUntitledUri(path)) continue;
+              const next = carriedPaths ? carriedPaths[path] : path;
+              if (!next) continue;
+              unopenedDrafts.delete(next);
+              carriedUntitled.push({ ...tab, input: untitledInput(next) });
+              if (pane.id === cs.activePane && pane.active === tab.id) carriedActive = tab.id;
             }
           }
           // The guard decided already. Disposal must never prompt or autosave
           // custom documents after the backend has replaced their project.
           this.replacingProject = true;
           _setEditorSwitching(true);
+          const restoredDrafts = new Set<string>();
           try {
             useTabs.setState(initialTabsState(), true);
-            if (carriedUntitled.length) {
+            this.manager.releaseProjectDocuments(!carriedPaths && (!!scope || s.lightEdit));
+            if (carriedUntitled.length || unopenedDrafts.size) {
               let st = useTabs.getState();
               const firstPane = paneIds(st)[0]!;
+              let active: string | null = null;
               for (const tab of carriedUntitled) {
-                st = openTab(st, firstPane, tab.input, { activate: false }).state;
+                const opened = openTab(st, firstPane, tab.input, { activate: false, pinned: tab.pinned });
+                st = opened.state;
+                restoredDrafts.add(opened.tabId);
+                if (tab.id === carriedActive) active = opened.tabId;
               }
-              if (carriedActive) {
-                const carriedInPane = st.panes[firstPane]!.tabs.find(
-                  (t) => t.input.key === carriedUntitled.find((c) => c.id === carriedActive)!.input.key,
-                );
-                if (carriedInPane) st = activateTab(st, firstPane, carriedInPane.id);
+              for (const path of unopenedDrafts) {
+                const opened = openTab(st, firstPane, untitledInput(path), { activate: false });
+                st = opened.state;
+                restoredDrafts.add(opened.tabId);
               }
+              if (active) st = activateTab(st, firstPane, active);
               useTabs.setState(st, true);
             }
           } finally {
             this.replacingProject = false;
             _setEditorSwitching(false);
           }
-          for (const tab of carriedUntitled) void this.ensureSlot(tab.id);
-          this.manager.releaseProjectDocuments();
           this.closeSession = null;
           this.closeCommitted = false;
           this.preparedDocuments.clear();
@@ -511,13 +522,14 @@ export class EditorController implements SlotHost {
           this.restoredTabs.clear();
           this.restoredViews.clear();
           this.closedViews.clear();
-          this.projectTransition = this.releaseDocuments(documents.values())
-            .catch((e) => this.documentError(e))
-            .then(() => {
-              if (generation !== this.projectGeneration) return;
-              if (scope) return this.restoreSession(scope);
-              else if (s.lightEdit) return this.restoreSession(LIGHT_EDIT_SESSION);
-            });
+          this.projectTransition = Promise.all([
+            this.releaseDocuments(documents.values()).catch((e) => this.documentError(e)),
+            ...Array.from(restoredDrafts, (id) => this.ensureSlot(id)),
+          ]).then(() => {
+            if (generation !== this.projectGeneration) return;
+            if (scope) return this.restoreSession(scope);
+            else if (s.lightEdit) return this.restoreSession(LIGHT_EDIT_SESSION);
+          });
         } else if (previous.opening && !s.opening && this.closeCommitted) {
           // A failed project open returns to the same project.
           this.closeSession?.cancel();
@@ -865,6 +877,7 @@ export class EditorController implements SlotHost {
         return this.slots.get(tabId) ?? this.createSlot(tabId, m, init);
       })
       .catch((e: unknown) => {
+        if (!this.locateTab(tabId)) return null;
         if (this.restoredTabs.has(tabId) && isErrorKind(e, "notFound")) {
           // A file from the saved session no longer exists: drop its tab quietly.
           this.restoredTabs.delete(tabId);
@@ -1411,6 +1424,8 @@ export class EditorController implements SlotHost {
     if (!path) return false;
     const untitled = model.path;
     try {
+      if (!(await model.sync.flushDraft()) || model.closed || !model.sync.idle)
+        throw new Error(tx("Untitled files were not saved"));
       const info = await this.manager.backend.saveAs(model.doc, path);
       this.manager.retarget(model, info);
       this.swapUntitledTabs(untitled, info.path);
@@ -1584,6 +1599,10 @@ export class EditorController implements SlotHost {
         useTabs.setState(s, true);
       } finally {
         this.admitting = false;
+      }
+      // The active editor can be behind a tool window on a phone, even when the tab stays the same.
+      if (activate && this.reselectListeners.size && this.activeTabOf(before)?.input.key === input.key) {
+        for (const listener of this.reselectListeners) listener(input);
       }
       const replaced = preview && closedDocuments(before, s, kinds);
       if (replaced && replaced.length) await this.releaseDocuments(replaced).catch((e) => this.documentError(e));
@@ -2500,14 +2519,19 @@ export class EditorController implements SlotHost {
     return tab?.input ?? null;
   }
 
-  onActiveInputChange(fn: (input: EditorInput | null) => void): () => void {
+  onActiveInputChange(fn: (input: EditorInput | null) => void, options?: { includeReselect?: boolean }): () => void {
+    if (options?.includeReselect) this.reselectListeners.add(fn);
     let prev = this.activeInput()?.key;
-    return useTabs.subscribe(() => {
+    const unsubscribe = useTabs.subscribe(() => {
       const input = this.activeInput();
       if (input?.key === prev) return;
       prev = input?.key;
       fn(input);
     });
+    return () => {
+      unsubscribe();
+      this.reselectListeners.delete(fn);
+    };
   }
 
   activePath(): string | null {
@@ -2609,6 +2633,12 @@ export class EditorController implements SlotHost {
     }).finally(() => {
       --this.closeRequests;
     });
+  }
+
+  private async flushUntitledDrafts() {
+    const drafts = [...this.manager.byPath.values()].filter((m) => isUntitledUri(m.path));
+    const synced = await Promise.all(drafts.map((m) => m.sync.flushDraft()));
+    if (synced.includes(false)) throw new Error(tx("Untitled files were not saved"));
   }
 
   cancelClose(): void {

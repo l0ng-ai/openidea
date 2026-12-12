@@ -35,6 +35,8 @@ const STAGE_END = /[\s(),;']/;
 const PATH_OWNER = /[\p{L}\p{N}_$)\]"']/u;
 const TWO_CHAR = new Set(["::", "<=", ">=", "<>", "!=", "||", "->", "=>", ":="]);
 
+const ORACLE_QUOTE_PAIRS: Record<string, string> = { "[": "]", "(": ")", "{": "}", "<": ">" };
+
 function blockCommentEnd(text: string, from: number, nested: boolean): number {
   const end = text.indexOf("*/", from);
   if (!nested || end < 0) return end;
@@ -176,7 +178,12 @@ export function lex(text: string, driver: SqlDriver = "sqlite"): Lexed {
     } else if (WORD_START.test(c)) {
       let j = i + 1;
       while (j < n && WORD_PART.test(text[j]!)) j++;
-      if (snowflake && text.startsWith("://", j)) {
+      const delim = text[j + 1];
+      if (driver === "oracle" && text[j] === "'" && delim && !/\s/.test(delim) && /^n?q$/i.test(text.slice(i, j))) {
+        const close = text.indexOf((ORACLE_QUOTE_PAIRS[delim] ?? delim) + "'", j + 2);
+        j = close < 0 ? n : close + 2;
+        push("string", i, j);
+      } else if (snowflake && text.startsWith("://", j)) {
         // A location of PUT / GET (`file:///tmp/data.csv`): one token, and its `//` no comment.
         while (j < n && !STAGE_END.test(text[j]!)) j++;
         push("param", i, j);

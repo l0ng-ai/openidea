@@ -172,7 +172,7 @@ function trackTitleItem(): () => void {
  * The Commit tool window exists with the non-modal commit interface only; with the
  * modal one its tabs move to the Git tool window (and Commit… opens a dialog).
  */
-function trackCommitWindow(): () => void {
+export function trackCommitWindow(): () => void {
   let dispose: (() => void) | null = null;
   const sync = (nonModal: boolean) => {
     if (nonModal && !dispose) {

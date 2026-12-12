@@ -11,7 +11,7 @@ import { activate } from "./index";
 import { expandableKeys, gradleChildren, gradleRoots, gradleProjectKey } from "./model";
 import { executeBuildLine } from "./runAnything";
 import { classifyPickedPoms, mavenPomForImport, suggestsLoadingPom, useBuild } from "./store";
-import { menuGroupItems, useEditorBanners } from "@/workbench/contributions";
+import { menuGroupItems, prepareMenuGroups, useEditorBanners } from "@/workbench/contributions";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   unlink: vi.fn(),
   show: vi.fn(),
   sync: vi.fn(),
+  kind: vi.fn(),
+  canonical: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -43,6 +45,8 @@ vi.mock("@/platform/ipc", async (original) => {
       gradleLinkProjects: mocks.link,
       gradleUnlinkProjects: mocks.unlink,
       buildSync: mocks.sync,
+      fsEntryKind: mocks.kind,
+      fsCanonicalize: mocks.canonical,
       fsReadDir: (path: string) => mocks.readDir(path),
       cancelRequest: () => Promise.resolve(),
     },
@@ -100,6 +104,7 @@ const model: BuildModel = {
 let dispose: () => void;
 beforeEach(async () => {
   vi.clearAllMocks();
+  mocks.canonical.mockImplementation(async (path: string) => path);
   mocks.get.mockResolvedValue({
     languages: { java: { maven: { unlinkedProjects: [] } } },
   });
@@ -118,6 +123,20 @@ afterEach(() => {
   dispose();
   useProject.setState({ project: null });
   setContext("projectOpen", false);
+});
+
+it.each(["files.exclude", "files.ignoredNames", "files"])("refreshes Maven discovery when %s changes", async (key) => {
+  vi.useFakeTimers();
+  try {
+    mocks.model.mockResolvedValue({ ...model, maven: null });
+    await act(async () => {
+      emitLocalIdeEvent({ type: "settingsChanged", key });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(useBuild.getState().model?.maven).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("re-reads the build model when an applied Groovy or Kotlin script changes", async () => {
@@ -757,4 +776,135 @@ it("syncs builds at the project root and builds the user linked without asking",
   ]);
   expect(mocks.notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/found$/) }));
   act(() => useProject.setState({ settings: null }));
+});
+
+async function folderActions(...paths: string[]) {
+  const ctx = { paths, dirs: paths.map(() => true) };
+  await prepareMenuGroups("projectView", ctx);
+  return menuGroupItems("projectView", ctx).filter((i) => i.kind === "action" && i.action.startsWith("maven."));
+}
+
+it("links a collapsed folder's own POM like Add as Maven Project, without importing it", async () => {
+  mocks.kind.mockResolvedValue("file");
+  const projects = [
+    ...model.maven!.projects,
+    { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b", artifactId: "b" },
+  ];
+  mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
+  const [item] = await folderActions("/p/b");
+  expect(item).toMatchObject({
+    action: "maven.addFileAsProject",
+    arg: { path: "/p/b/pom.xml" },
+    label: "Add as Maven Project",
+  });
+  expect(mocks.kind).toHaveBeenCalledWith("/p/b/pom.xml");
+  if (item?.kind !== "action") throw new Error("Missing folder action");
+  await act(async () => {
+    await executeAction(item.action, item.arg);
+  });
+  expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.linkedProjects", '["b/pom.xml"]');
+  expect(mocks.sync).not.toHaveBeenCalled();
+  expect(useBuild.getState().model?.maven?.stale).toBe(true);
+  expect(await folderActions("/p/b")).toEqual([]);
+});
+
+it("does not offer a folder linked while the menu was being prepared", async () => {
+  const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
+  mocks.kind.mockImplementationOnce(async () => {
+    useBuild.setState({ model: { ...model, maven: { ...model.maven!, projects } } });
+    return "file";
+  });
+  expect(await folderActions("/p/b")).toEqual([]);
+});
+
+it("does not offer a discovered subproject that is already part of the model", async () => {
+  mocks.kind.mockResolvedValue("file");
+  act(() => useBuild.setState({ model: unsynced(model) }));
+  expect(await folderActions("/p/a")).toEqual([]);
+});
+
+it("omits imported, multiple and missing targets and forgets a removed POM", async () => {
+  mocks.kind.mockResolvedValue("file");
+  expect(await folderActions("/p/a")).toEqual([]);
+  expect(await folderActions("/p/b", "/p/c")).toEqual([]);
+  expect(mocks.kind).not.toHaveBeenCalled();
+  expect(await folderActions("/p/b")).toHaveLength(1);
+  mocks.kind.mockRejectedValueOnce(new Error("gone"));
+  expect(await folderActions("/p/b")).toEqual([]);
+  mocks.kind.mockResolvedValue("dir");
+  expect(await folderActions("/p/c")).toEqual([]);
+});
+
+it.each([
+  { root: "/p", trusted: false },
+  { root: "/p", trusted: true, workspace: { version: 1, name: "WS", projects: ["/p/b"] } },
+])("does not probe folders in restricted projects or workspaces ($trusted)", async (project) => {
+  act(() => useProject.setState({ project: project as ProjectInfo }));
+  expect(await folderActions("/p/b")).toEqual([]);
+  expect(mocks.kind).not.toHaveBeenCalled();
+});
+
+it("checks the child file even when a directory is itself named pom.xml", async () => {
+  mocks.kind.mockResolvedValue("file");
+  const [item] = await folderActions("/p/pom.xml");
+  expect(item).toMatchObject({ arg: { path: "/p/pom.xml/pom.xml" } });
+});
+
+const mavenItems = (ctx: { paths: string[]; dirs: boolean[] }) =>
+  menuGroupItems("projectView", ctx).filter((i) => i.kind === "action" && i.action.startsWith("maven."));
+
+it.each(["/p/b", "/p/c"])("keeps the later probe for %s when an earlier menu builds first", async (path) => {
+  let finishFirst!: (kind: string) => void;
+  let finishLater!: (kind: string) => void;
+  mocks.kind
+    .mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+    .mockImplementationOnce(() => new Promise((resolve) => (finishLater = resolve)));
+  const first = { paths: ["/p/b"], dirs: [true] };
+  const later = { paths: [path], dirs: [true] };
+  const firstProbe = prepareMenuGroups("projectView", first);
+  const laterProbe = prepareMenuGroups("projectView", later);
+  expect(mavenItems(first)).toEqual([]);
+  finishLater("file");
+  await laterProbe;
+  expect(mavenItems(later)).toMatchObject([{ action: "maven.addFileAsProject", arg: { path: `${path}/pom.xml` } }]);
+  finishFirst("file");
+  await firstProbe;
+});
+
+it("does not offer a folder to a menu built without preparing it", async () => {
+  mocks.kind.mockResolvedValue("file");
+  expect(await folderActions("/p/b")).toHaveLength(1);
+  expect(mavenItems({ paths: ["/p/b"], dirs: [true] })).toEqual([]);
+});
+
+it("does not offer a folder whose POM was removed since an earlier menu", async () => {
+  mocks.kind.mockResolvedValueOnce("file").mockRejectedValueOnce(new Error("gone"));
+  expect(await folderActions("/p/b")).toHaveLength(1);
+  expect(await folderActions("/p/b")).toEqual([]);
+});
+
+it("does not offer a folder the probe of an earlier right-click found", async () => {
+  let finish!: (kind: string) => void;
+  mocks.kind.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve))).mockResolvedValue("dir");
+  void prepareMenuGroups("projectView", { paths: ["/p/b"], dirs: [true] });
+  const later = { paths: ["/p/c"], dirs: [true] };
+  await prepareMenuGroups("projectView", later);
+  await act(async () => finish("file"));
+  expect(
+    menuGroupItems("projectView", later).filter((i) => i.kind === "action" && i.action.startsWith("maven.")),
+  ).toEqual([]);
+});
+
+it("checks the target of a folder alias against linked Maven projects", async () => {
+  mocks.kind.mockResolvedValue("file");
+  mocks.canonical.mockResolvedValueOnce("/p/a/pom.xml").mockResolvedValueOnce("/p/b/pom.xml");
+  expect(await folderActions("/p/alias")).toEqual([]);
+  expect(await folderActions("/p/other")).toMatchObject([{ arg: { path: "/p/b/pom.xml" } }]);
+});
+
+it("checks the same linked POM when opening the file menu through an alias", async () => {
+  const ctx = { paths: ["/p/alias/pom.xml"], dirs: [false] };
+  mocks.canonical.mockResolvedValueOnce("/p/a/pom.xml");
+  await prepareMenuGroups("projectView", ctx);
+  expect(mavenItems(ctx)).toEqual([]);
 });

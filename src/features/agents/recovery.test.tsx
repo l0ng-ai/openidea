@@ -458,6 +458,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     };
     render(
       <Entry
+        index={0}
         task={t}
         entry={recoveryEntry}
         turn={1}

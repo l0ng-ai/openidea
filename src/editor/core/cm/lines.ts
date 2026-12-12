@@ -52,7 +52,11 @@ function rewrite(
     changes: set,
     selection: hadSelection
       ? EditorSelection.create(
-          state.selection.ranges.map((r) => EditorSelection.range(set.mapPos(r.anchor, -1), set.mapPos(r.head, 1))),
+          state.selection.ranges.map((r) => {
+            const from = set.mapPos(r.from, -1);
+            const to = set.mapPos(r.to, 1);
+            return r.anchor > r.head ? EditorSelection.range(to, from) : EditorSelection.range(from, to);
+          }),
           state.selection.mainIndex,
         )
       : undefined,

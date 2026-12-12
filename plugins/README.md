@@ -436,6 +436,9 @@ are always available. Calling a gated function without its capability returns
 API 1.23.0 is in development on `main`. Use `engines.openidea = "^1.23"` and the
 matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
 
+- **Secrets in HTTP request bodies.** Use `{{secret:<name>}}` in UTF-8 bodies
+  for OAuth token exchange and refresh. See [Network and secrets](#network-and-secrets).
+
 - **Message dialogs (`ui.message`).** `host::message(NotificationLevel::Info, title, body)`
   shows an info, warning or error dialog with one OK button. OK or Escape completes
   successfully; cancelling the request or closing its window returns an error. It uses
@@ -2447,10 +2450,14 @@ plugin can handle, not a timeout of the whole call. A write that fails may have
 sent part of its bytes; drop a framed connection after one.
 
 Secrets declared under `[[contributes.secrets]]` are entered by the user in
-Settings › Plugins and kept in the system keychain. The plugin never reads
-them: it writes `{{secret:<name>}}` in a request header and the host fills it
-in on the way out (`secrets` capability). `host::secret_is_set(name)` tells
-whether the user has entered one.
+Settings › Plugins and kept in the system keychain. Plugins with `secrets`
+can write `{{secret:<name>}}` in a request header or, since API 1.23, in a UTF-8
+request body. The host substitutes the calling plugin's secret after checking
+its network grant. It percent-encodes body values for
+`application/x-www-form-urlencoded` and passes binary bodies through as supplied.
+Redirects cannot forward expanded secrets to another origin. The host replaces
+direct echoes of expanded values in response headers and bodies with their
+placeholders. `host::secret_is_set(name)` tells whether the user has entered one.
 
 API 1.4 can also store or delete declared secrets with `host::secret_set` and
 `host::secret_delete`; the plugin still cannot read them. An OAuth flow uses

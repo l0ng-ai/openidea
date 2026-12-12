@@ -1,5 +1,6 @@
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics } from "../languages";
+import { formatDocSignature } from "./documentation";
 
 const NAME = /[A-Za-z_][\w]*/y;
 
@@ -45,6 +46,7 @@ function annotationNames(doc: Text): Map<string, string> {
 }
 
 const kotlinSemantics: LanguageSemantics = {
+  formatDocSignature,
   // Annotations last: `@Outer.Inner` is an annotation, not a receiver's member.
   symbolKinds: (_tree, doc) => new Map([...receiverNames(doc), ...annotationNames(doc)]),
   tokenClasses({ type, modifiers, kind, classes }) {

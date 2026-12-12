@@ -16,6 +16,48 @@ pub async fn run_configs(host: &Arc<Host>, window: &str) -> IdeResult<Vec<RunCon
     super::blocking(move || configs(&host, &window)).await
 }
 
+/// Cargo's runnable targets whose entry point is this source file.
+#[command(trust = trusted)]
+pub async fn run_cargo_targets(
+    host: &Host,
+    window: &str,
+    file: PathBuf,
+    request: ide_core::RequestId,
+) -> IdeResult<Option<ide_sdk::libraries::CargoTargetLookup>> {
+    let project = host.project(window)?;
+    let config_dir = host.config_dir.clone();
+    let cancel = host.begin_project_request(window, request);
+    let token = cancel.clone();
+    let result = super::blocking(move || {
+        if token.is_cancelled() || project.closed.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let file = ide_core::project_roots::resolve(&project.root, &file);
+        let mut roots = project.content_roots();
+        roots.retain(|root| root != &project.root);
+        roots.insert(0, project.root.clone());
+        if !roots.iter().any(|root| file.starts_with(root)) {
+            return Ok(None);
+        }
+        roots.sort_by_key(|root| std::cmp::Reverse(file.starts_with(root).then(|| root.components().count())));
+        let scopes = roots
+            .into_iter()
+            .map(|root| {
+                let settings = if root == project.root {
+                    project.settings.effective()
+                } else {
+                    ide_workspace::SettingsStore::load(&config_dir, Some(&root)).effective()
+                };
+                (root, settings)
+            })
+            .collect::<Vec<_>>();
+        Ok(ide_sdk::libraries::cargo_targets_for_file(&scopes, &file, &token))
+    })
+    .await;
+    host.end_request(request);
+    if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { result }
+}
+
 #[command(trust = trusted)]
 pub async fn run_save_configs(
     host: &Arc<Host>,
@@ -52,8 +94,9 @@ pub(super) fn project_configs(
     let root_suppressed = ide_run::load_suppressed_config_ids(root)?;
     let mut all = detected_and_saved(root, settings, &user, &root_suppressed);
     if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+        let mut reader = ide_workspace::ProjectSettingsReader::new(config_dir);
         for member in workspace.projects.into_iter().filter(|p| p != root && p.is_dir()) {
-            let settings = ide_workspace::SettingsStore::load(config_dir, Some(&member)).effective();
+            let settings = reader.effective(&member);
             let saved = ide_run::load_user_configs(&member)?;
             let suppressed = ide_run::load_suppressed_config_ids(&member)?;
             let configs = detected_and_saved(&member, &settings, &saved, &suppressed);
@@ -113,8 +156,9 @@ pub(super) fn cmake_configs(
     let root_suppressed = ide_run::load_suppressed_config_ids(root)?;
     let root_saved = ide_run::load_user_configs(root)?;
     if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+        let mut reader = ide_workspace::ProjectSettingsReader::new(config_dir);
         for member in workspace.projects.into_iter().filter(|p| p != root && p.is_dir()) {
-            let member_settings = ide_workspace::SettingsStore::load(config_dir, Some(&member)).effective();
+            let member_settings = reader.effective(&member);
             let configs = cmake_for(&member, &member_settings)?;
             let key = crate::project::project_key(&member);
             let name = member.file_name().unwrap_or_default().to_string_lossy();
@@ -528,7 +572,7 @@ async fn start_inner(
                     ruby_reporter: None,
                     plots: None,
                     junit_report_snapshot: None,
-                    conda_prefix: None,
+                    conda: None,
                     direct_stop: None,
                     plugin_authorized: true,
                 },
@@ -561,7 +605,7 @@ async fn start_inner(
                 ruby_reporter: None,
                 plots: None,
                 junit_report_snapshot: None,
-                conda_prefix: None,
+                conda: None,
                 direct_stop: None,
                 plugin_authorized,
             };
@@ -709,7 +753,7 @@ async fn start_inner(
             .await?;
     }
     let mut python_paths = if *root != project.root { vec![root.clone()] } else { super::python::paths(&project) };
-    let mut conda_prefix = None;
+    let mut conda = None;
     if is_python {
         let near = ide_run::scope::owner(&project.root, &config);
         python_paths = super::python::with_user_paths(
@@ -719,7 +763,7 @@ async fn start_inner(
             Some(&config.command),
             Some(&near),
         );
-        conda_prefix = super::python::conda_prefix(&host.config_dir, &project, Some(&config.command), Some(&near));
+        conda = super::python::conda_environment(&host.config_dir, &project, Some(&config.command), Some(&near));
     }
     let junit_report_snapshot = if config.is_test && config.extras.test_runner.as_deref() == Some("jvm") {
         let tool = match config.kind.as_str() {
@@ -754,7 +798,7 @@ async fn start_inner(
         ruby_reporter: ruby_reporter_dir(host, &config),
         plots: if is_python { super::plots::prepare(host, &project).await } else { None },
         junit_report_snapshot,
-        conda_prefix,
+        conda,
         direct_stop,
         plugin_authorized,
     };
@@ -1570,6 +1614,7 @@ ide_command::domain!(
     run:
     run_apply_settings,
     run_attach,
+    run_cargo_targets,
     run_close_stdin,
     run_configs,
     run_container_path,

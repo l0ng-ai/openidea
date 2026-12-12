@@ -140,7 +140,7 @@ fn deletion_groups_sidecar_and_restores_both_on_trash_failure() {
     assert!(error.message.contains("trash unavailable"));
     assert!(src.exists());
     assert_eq!(id(&src), A);
-    delete_with(&src, &ide_vfs::delete_permanently).unwrap();
+    crate::file_ops::delete_permanently(&src).unwrap();
     assert!(!src.exists() && !meta_path(&src).exists());
 }
 

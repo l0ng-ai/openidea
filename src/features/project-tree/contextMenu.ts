@@ -213,9 +213,11 @@ function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
 export function contextMenuItems(
   nodes: ProjectNode[],
   at: MenuPoint = "center",
-  { outsideTree = false } = {},
+  {
+    outsideTree = false,
+    contributionContext = projectViewMenuGroupContext(nodes),
+  }: { outsideTree?: boolean; contributionContext?: MenuGroupContext } = {},
 ): MenuItem[] {
-  const contributionContext = projectViewMenuGroupContext(nodes);
   const hasVirtualFolder = nodes.some((n) => n.virtualFolder);
   if (hasVirtualFolder) {
     nodes = nodes.filter((n) => !n.virtualFolder);

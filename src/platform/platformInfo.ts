@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { commands, isTauri, type WindowButtonLayout } from "@/platform/ipc";
 import { isWebMode } from "@/platform/webBridge";
+import { guessOs } from "./osInfo";
 
 interface PlatformInfo {
   /** `macos` | `windows` | `linux` | `web`. */
@@ -19,15 +20,7 @@ interface PlatformInfo {
 
 const DEFAULT_WINDOW_BUTTONS: WindowButtonLayout = { left: [], right: ["minimize", "maximize", "close"] };
 
-/** OS from the user agent (before the backend answers, or in a browser). "darwin" must not read as Windows. */
-export function guessOs(): "macos" | "windows" | "linux" | "web" {
-  if (typeof navigator === "undefined") return "web";
-  const ua = navigator.userAgent;
-  if (/Mac|darwin/i.test(ua)) return "macos";
-  if (/Windows|Win32|Win64/i.test(ua)) return "windows";
-  if (/Linux/i.test(ua)) return "linux";
-  return "web";
-}
+export { guessOs } from "./osInfo";
 
 export const usePlatform = create<PlatformInfo>(() => {
   const os = guessOs();

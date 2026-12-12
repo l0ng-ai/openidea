@@ -378,7 +378,7 @@ describe("Save As…", () => {
     open(jdk25Sync);
     save();
     await waitFor(() => expect(written).toHaveLength(1));
-    expect(commands.fsDelete).toHaveBeenCalledWith("/out/dump.txt");
+    expect(commands.fsDelete).toHaveBeenCalledWith("/out/dump.txt", true);
   });
 
   it("refuses to replace a directory", async () => {

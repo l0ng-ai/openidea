@@ -157,6 +157,16 @@ pub struct TableInfo {
     pub comment: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+#[serde(rename = "DbTableSize")]
+pub struct TableSize {
+    pub name: String,
+    pub data_bytes: u64,
+    pub index_bytes: u64,
+    pub total_bytes: u64,
+}
+
 /// Non-secret identity of an already-connected data source target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectedSourceInfo {
@@ -1376,6 +1386,33 @@ impl DbManager {
     pub async fn connected_tables(&self, id: &str, schema: &str) -> IdeResult<Vec<TableInfo>> {
         let pool = self.connected_pool(id)?;
         Self::tables_on(&pool, schema).await
+    }
+
+    /// Reads size statistics only on an already-connected source.
+    pub async fn connected_table_sizes(&self, id: &str, schema: &str) -> IdeResult<Vec<TableSize>> {
+        let pool = self.connected_pool(id)?;
+        let driver = pool.driver();
+        let Some(query) = sql::table_sizes(driver, schema) else { return Ok(Vec::new()) };
+        Ok(pool
+            .rows(&query, MAX_META_ROWS)
+            .await?
+            .into_iter()
+            .filter_map(|row| {
+                let mut items = row.into_iter();
+                let name = items.next().flatten()?;
+                let bytes: u64 = items.next().flatten()?.parse().ok()?;
+                let index_bytes: u64 = items.next().flatten()?.parse().ok()?;
+                let (data_bytes, index_bytes, total_bytes) = match driver {
+                    DbDriver::Postgres => {
+                        // The server computes the figures separately while the relation may be changing.
+                        let index_bytes = index_bytes.min(bytes);
+                        (bytes - index_bytes, index_bytes, bytes)
+                    }
+                    _ => (bytes, index_bytes, bytes.checked_add(index_bytes)?),
+                };
+                Some(TableSize { name, data_bytes, index_bytes, total_bytes })
+            })
+            .collect())
     }
 
     async fn tables_on(pool: &Pool, schema: &str) -> IdeResult<Vec<TableInfo>> {

@@ -337,7 +337,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       annotate: { ignoreWhitespace: true, movement: "none" },
       inlineBlame: false,
       inlineBlameClickable: true,
-      showBranchInProjectView: false,
+      showBranchInProjectView: true,
       syncBranchOperations: true,
       executable: "",
       cloneSubmodules: true,

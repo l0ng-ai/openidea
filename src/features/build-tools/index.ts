@@ -330,9 +330,16 @@ export function activate(): () => void {
       scheduleLoad();
     }),
     onIdeEvent("projectRootsChanged", scheduleLoad),
-    // Project JDK / Maven home and options are applied to the model's launchers.
+    // Launch settings affect the model's commands and file exclusions affect Maven discovery.
     onIdeEvent("settingsChanged", (e) => {
-      if (e.key === "languages" || e.key.startsWith("languages.java")) scheduleLoad();
+      if (
+        e.key === "languages" ||
+        e.key.startsWith("languages.java") ||
+        e.key === "files" ||
+        e.key === "files.exclude" ||
+        e.key === "files.ignoredNames"
+      )
+        scheduleLoad();
     }),
     registerActions([
       {
