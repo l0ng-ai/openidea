@@ -115,7 +115,8 @@ impl Batch<'_> {
             }
             let stem = base.rsplit('.').next().unwrap();
             bases.push(stem.to_owned());
-            let mut parent = None;
+            let mut exact = Vec::new();
+            let mut wildcard = Vec::new();
             for ext in ["java", "kt"] {
                 let Some(paths) = self.index.source_candidates(&format!("{stem}.{ext}"), MAX_CANDIDATES.min(budget))
                 else {
@@ -124,19 +125,24 @@ impl Batch<'_> {
                 budget -= paths.len();
                 for path in paths {
                     let Some(file) = self.load(path) else { continue };
-                    if file.names.name.as_deref().is_some_and(|n| n == base || names.imported_base(n)) {
-                        if parent.is_some()
-                            || !matches!(file.presentation.kind, Some(JvmTypeKind::Class | JvmTypeKind::AbstractClass))
-                        {
-                            return false;
-                        }
-                        parent = Some(file.names);
+                    let Some(name) = file.names.name.as_deref() else { continue };
+                    if name == base {
+                        exact.push(file);
+                    } else if names.imported_base(name) {
+                        wildcard.push(file);
                     }
                 }
             }
-            let Some(found) = parent else { return names.extends_exception() };
+            // A current-package or explicitly imported type takes precedence over wildcard imports.
+            let mut matches = if exact.is_empty() { wildcard } else { exact };
+            let Some(parent) = matches.pop() else { return names.extends_exception() };
+            if !matches.is_empty()
+                || !matches!(parent.presentation.kind, Some(JvmTypeKind::Class | JvmTypeKind::AbstractClass))
+            {
+                return false;
+            }
             seen.push(base);
-            names = found;
+            names = parent.names;
         }
         false
     }
@@ -189,6 +195,14 @@ mod tests {
             ("b/Parent.kt", "package b\nabstract class Parent : java.lang.Throwable()"),
             ("c/Parent.java", "package c; class Parent {}"),
             ("c/Other.java", "package c; class Other extends Parent {}"),
+            ("a/Problem.java", "package a; public class Problem extends Exception {}"),
+            ("b/Problem.java", "package b; public class Problem {}"),
+            ("a/Local.java", "package a; import b.*; class Local extends Problem {}"),
+            ("b/Plain.java", "package b; import a.*; class Plain extends Problem {}"),
+            ("d/Clash.java", "package d; import a.*; import b.*; class Clash extends Problem {}"),
+            // Java candidates are visited before Kotlin, so both wildcard hits precede this exact match.
+            ("c/Problem.kt", "package c\nopen class Problem : Exception()"),
+            ("c/Local.java", "package c; import a.*; import b.*; class Local extends Problem {}"),
             ("Cycle.java", "class Cycle extends Loop {}"),
             ("Loop.java", "class Loop extends Cycle {}"),
             ("Fake.java", "class Fake extends vendor.UnknownError {}"),
@@ -222,6 +236,10 @@ mod tests {
         assert_eq!(leaf.bases, ["Mid", "Parent", "Throwable"]);
         for (path, expected) in [
             ("c/Other.java", Class),
+            ("a/Local.java", Exception),
+            ("b/Plain.java", Class),
+            ("d/Clash.java", Class),
+            ("c/Local.java", Exception),
             ("b/Parent.kt", AbstractClass),
             ("a/Mid.java", Exception),
             ("Cycle.java", Class),
