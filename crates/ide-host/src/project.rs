@@ -3187,12 +3187,15 @@ fn overlay_reported_roots(
             out.push(SourceFolder { path, kind, detected_from: Some(detected_from) });
         }
     }
+    // A custom `srcDir` may name a parent of the folders static detection finds; excluded
+    // folders inside it stay excluded.
+    let is_hidden = |d: &SourceFolder| {
+        hidden.iter().any(|h| {
+            d.path == *h || (!h.is_empty() && d.kind != RootKind::Excluded && Path::new(&d.path).starts_with(h))
+        })
+    };
     out.extend(
-        detected
-            .iter()
-            .filter(|d| !out.iter().any(|o| o.path == d.path) && !hidden.contains(&d.path))
-            .cloned()
-            .collect::<Vec<_>>(),
+        detected.iter().filter(|d| !out.iter().any(|o| o.path == d.path) && !is_hidden(d)).cloned().collect::<Vec<_>>(),
     );
     out
 }
@@ -4112,6 +4115,30 @@ mod gradle_roots_tests {
                 (abs(ext_win), Some("Gradle")),
             ]
         );
+    }
+
+    #[test]
+    fn static_roots_inside_another_variants_folder_are_not_marked() {
+        use ide_build::gradle::ReportedRoot;
+        use ide_workspace::roots::RootKind;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        for d in ["src/release/java", "src/release/shared", "src/release/out", "src/releaseNotes/java"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let reported = vec![
+            (root.join("src/release"), ReportedRoot::Hidden, root.clone()),
+            (root.join("src/release/shared"), ReportedRoot::Source, root.clone()),
+        ];
+        let folder = |path: &str, kind| SourceFolder { path: path.into(), kind, detected_from: None };
+        let detected = [
+            folder("src/release/java", RootKind::Source),
+            folder("src/release/out", RootKind::Excluded),
+            folder("src/releaseNotes/java", RootKind::Source),
+        ];
+        let out = overlay_reported_roots(&root, "Gradle", reported, &detected);
+        let got: Vec<_> = out.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(got, ["src/release/shared", "src/release/out", "src/releaseNotes/java"]);
     }
 
     #[cfg(unix)]
