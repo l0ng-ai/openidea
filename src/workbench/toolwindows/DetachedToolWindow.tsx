@@ -153,6 +153,7 @@ export function ToolWindowSurface({
       let stopEscape = () => {};
       let stopResized: Promise<(() => void) | undefined> = Promise.resolve(undefined);
       if (usePlatform.getState().os === "macos") {
+        // It opens windowed, even beside a full-screen project window; entering full screen resizes it.
         let fullscreen = false;
         let generation = 0;
         const syncFullscreen = () => {
