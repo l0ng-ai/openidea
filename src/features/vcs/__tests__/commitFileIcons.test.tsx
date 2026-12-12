@@ -297,8 +297,8 @@ describe("Commit changes tree file icons", () => {
     });
 
     render(<ChangesTree mode="commit" />);
-    expect(await screen.findByTestId("icon-maven-module")).toBeInTheDocument();
-    expect(iconOf("app")).toBe("icon-maven-module");
+    expect(await screen.findByTestId("icon-module")).toBeInTheDocument();
+    expect(iconOf("app")).toBe("icon-module");
     expect(iconOf("java")).toBe("icon-folder-source");
     expect(iconOf("com")).toBe("icon-package");
     expect(iconOf("acme")).toBe("icon-package");

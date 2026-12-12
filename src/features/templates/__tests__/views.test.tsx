@@ -306,6 +306,15 @@ describe("settings pages", () => {
 });
 
 describe("dialogs", () => {
+  it("offers Exception inside New Java Class", () => {
+    render(<NewFileDialogHost />);
+    act(() => openNewFileDialog({ directory: "/p/src/main/java/com/acme" }));
+    expect(screen.queryByText("Exception")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Java Class"));
+    expect(screen.getByText("Exception")).toBeInTheDocument();
+    expect(screen.getByText("Class")).toBeInTheDocument();
+  });
+
   it("shows the template chooser then the name step", () => {
     render(<NewFileDialogHost />);
     act(() => openNewFileDialog({ directory: "/p/src/main/kotlin/com/acme" }));
