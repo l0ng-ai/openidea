@@ -29,6 +29,7 @@ vi.mock("@/editor/lsp/files", () => ({ readManyFileLines: () => Promise.resolve(
 vi.mock("@/platform/project", () => ({ useProject: { getState: () => ({ project: { root: "/p" } }) } }));
 
 const {
+  declarationKey,
   forgetInheritanceGraph,
   inheritanceIndex,
   pythonInheritanceGraph,
@@ -91,4 +92,25 @@ describe("updateInheritanceGraphForChanged", () => {
     expect(graph.map((c) => c.name).sort()).toEqual(["Base", "Two"]);
     expect(calls.of.length).toBe(2);
   });
+});
+
+it("refreshes targeted subclass answers when an unsaved edit retargets an import", async () => {
+  const first = cls("/p/first.py", "Base");
+  const second = cls("/p/second.py", "Base");
+  const child = cls("/p/child.py", "Child", ["Base"]);
+  let module = "first";
+  const readFiles = vi.fn(async () => new Map([[child.path, [`from ${module} import Base`]]]));
+  const index = inheritanceIndex([first, second, child], {
+    readFiles,
+    moduleFile: async (name) => `/p/${name}.py`,
+  });
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect((await index.subclassesIn(second.path)).size).toBe(0);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+
+  module = "second";
+  index.invalidateImports(child.path);
+  expect((await index.subclassesIn(first.path)).size).toBe(0);
+  expect((await index.subclassesIn(second.path)).get(declarationKey(second))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(2);
 });

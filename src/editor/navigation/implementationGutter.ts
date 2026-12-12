@@ -67,10 +67,10 @@ import {
   classLocation,
   declarationKey,
   forgetInheritanceGraph,
+  invalidatePythonImports,
   updateInheritanceGraphForChanged,
-  inheritanceIndex,
   methodInOutline,
-  pythonInheritanceGraph,
+  projectPythonIndex,
   type InheritanceIndex,
 } from "./inheritanceGraph";
 import styles from "./LineMarkers.module.css";
@@ -228,12 +228,7 @@ export interface MarkerDeps {
    * `typeHierarchyProvider`, so ↑/↓ are computed from this graph instead.
    * Absent for languages whose servers do provide one (Java, Go, ...).
    */
-  inheritance?: () => Promise<ClassInheritance[]>;
-  /**
-   * The file a Python `import` path names (`from a.b import X`), `.x` resolved
-   * relative to `from`. Disambiguates a base name two files both declare.
-   */
-  moduleFile?: (module: string, from: string) => Promise<string | null>;
+  inheritance?: () => Promise<InheritanceIndex>;
   /** Whether a viewport-limited declaration is visible in the gutter. */
   visible?: (candidate: MarkerCandidate) => boolean;
   /** False once the pass is stale (an edit, a navigation): its partial answers stay out of the cache. */
@@ -251,8 +246,6 @@ export interface MarkerCache {
   unsupported: Set<MarkerGroup>;
   /** Go-to kinds (Rust's ↑ markers) the server cannot answer: each is remembered apart from the other. */
   unsupportedGotos: Set<GotoKind>;
-  /** The Python inheritance graph for this document version, fetched once per cache. */
-  inheritance?: Promise<ClassInheritance[] | null>;
 }
 
 export const emptyCache = (): MarkerCache => ({
@@ -282,8 +275,9 @@ export async function fillMarkers(
   // A Python inheritance graph answers both groups even when the language server
   // has no type hierarchy: it must keep the candidates alive through the LSP
   // "unsupported" bookkeeping, or the fallback would never get to run.
-  const graph = deps.inheritance ? await (cache.inheritance ??= deps.inheritance().catch(() => null)) : null;
-  const fallback = (graph?.length ?? 0) > 0;
+  const resolver = deps.inheritance ? await deps.inheritance().catch(() => null) : null;
+  if (resolver && deps.wanted?.() === false) return;
+  const fallback = Boolean(resolver?.byName.size);
   const down =
     groups.has("inheritors") && (fallback || !cache.unsupported.has("inheritors"))
       ? candidates.filter(
@@ -346,41 +340,19 @@ export async function fillMarkers(
       }),
     );
   }
-  // Python without a type-hierarchy provider: the IDE's inheritance graph holds every
-  // `class X(A)` of the project, so ↑/↓ are computed from it instead.
-  const resolver: InheritanceIndex | null = graph ? inheritanceIndex(graph, deps) : null;
-  const byName = resolver?.byName ?? new Map<string, ClassInheritance[]>();
-  // The inheritance graph's direct subclasses, keyed by the *declaration* each base
-  // resolves to (path + position), so classes sharing a bare name never mix up.
-  const subclassesOf = new Map<string, ClassInheritance[]>();
-  const baseAnswers: Array<{ cls: ClassInheritance; decls: ClassInheritance[] | Promise<ClassInheritance[]> }> = [];
-  for (const cls of graph ?? []) {
-    for (const base of new Set(cls.bases)) {
-      // Only this file's classes are looked up below: read another file's imports only
-      // when its base may name one of them, not for every shared or library base name.
-      const exact = resolver ? resolver.exact(base, cls.path) : [];
-      const named = exact.length || !byName.get(base)?.some((c) => c.path === path) ? exact : null;
-      baseAnswers.push({ cls, decls: named ?? resolver!.resolve(base, cls.path) });
-    }
-  }
-  const resolvedBases = await Promise.all(baseAnswers.map(({ decls }) => decls));
-  baseAnswers.forEach(({ cls }, i) => {
-    for (const decl of resolvedBases[i]!) {
-      const key = declarationKey(decl);
-      subclassesOf.set(key, [...(subclassesOf.get(key) ?? []), cls]);
-    }
-  });
-  const classOf = (c: MarkerCandidate): ClassInheritance | null => {
-    // A class candidate is its own declaration; a method's is the `owner` it records.
-    const at = c.method ? c.owner : { line: c.line, col: c.col };
-    if (!at) return null;
-    const cls = candidates.find((k) => !k.method && k.line === at.line && k.col === at.col) ?? (c.method ? null : c);
-    if (!cls) return null;
-    return byName.get(cls.name)?.find((x) => x.path === path && x.line === cls.line && x.col === cls.col) ?? null;
+  const ownClasses = resolver?.byPath.get(path) ?? [];
+  const classOf = (c: MarkerCandidate): ClassInheritance | undefined => {
+    const at = c.method ? c.owner : c;
+    if (!at) return;
+    const owner = c.method ? candidates.find((k) => !k.method && k.line === at.line && k.col === at.col) : c;
+    if (!owner) return;
+    return ownClasses.find((cls) => cls.line === owner.line && cls.col === owner.col && cls.name === owner.name);
   };
+  const subclassesOf = resolver && down.some(classOf) ? await resolver.subclassesIn(path) : null;
+  if (deps.wanted?.() === false) return;
   /** The declarations a subclass overrides: the subclass itself, or its same-named method. */
   const subclassDeclarations = async (c: MarkerCandidate, owner: ClassInheritance): Promise<Location[]> => {
-    const subs = subclassesOf.get(declarationKey(owner)) ?? [];
+    const subs = subclassesOf?.get(declarationKey(owner)) ?? [];
     if (!c.method) return subs.map(classLocation);
     const bare = c.symbol.replace(/\s*[(<].*$/, "");
     const outlines = await Promise.all(
@@ -393,7 +365,7 @@ export async function fillMarkers(
     });
     return targets;
   };
-  if (byName.size) {
+  if (subclassesOf) {
     await Promise.all(
       down.map(async (c, i) => {
         const owner = classOf(c);
@@ -417,7 +389,7 @@ export async function fillMarkers(
       }),
     ),
   );
-  if (byName.size && resolver) {
+  if (resolver && ownClasses.length) {
     await Promise.all(
       up.map(async (c, i) => {
         const self = classOf(c);
@@ -948,6 +920,8 @@ class MarkersPlugin {
     if (u.docChanged) {
       // Other documents' markers may depend on this one.
       changes++;
+      const ctx = docOf(u.view);
+      if (ctx?.language === "python") invalidatePythonImports(ctx.path);
       // A running pass stops before its next request instead of waiting for the debounce.
       this.generation++;
       this.cancelRequest();
@@ -1036,6 +1010,8 @@ class MarkersPlugin {
     this.cancelRequest();
     this.offSettings();
     this.generation++;
+    const ctx = docOf(this.view);
+    if (ctx?.language === "python") invalidatePythonImports(ctx.path);
     live.delete(this);
   }
 }
@@ -1150,10 +1126,7 @@ export function markerDeps(
     readFiles: readManyFileLines,
     // Python servers answer no type hierarchy (basedpyright, pyrefly): the IDE's
     // own index knows every `class X(Base)` of the project, attached roots included.
-    inheritance: ctx.language === "python" ? pythonInheritanceGraph : undefined,
-    // A base name several modules declare is resolved through the file's imports.
-    moduleFile:
-      ctx.language === "python" ? (name, from) => lspRequest(() => commands.navResolveModule(name, from)) : undefined,
+    inheritance: ctx.language === "python" ? () => projectPythonIndex().then(({ index }) => index) : undefined,
     wanted,
   };
 }
