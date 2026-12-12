@@ -171,9 +171,6 @@ fn question_fields<'a>(
     if form.fields.is_empty() {
         return None;
     }
-    if let [choice] = form.fields.as_slice() {
-        return is_choice(choice).then(|| vec![(choice, None)]);
-    }
     let paired = form.fields.len().is_multiple_of(2)
         && form.fields.chunks(2).all(|pair| {
             let [choice, text] = pair else { return false };
@@ -186,8 +183,18 @@ fn question_fields<'a>(
         return Some(form.fields.chunks(2).map(|pair| (&pair[0], Some(&pair[1]))).collect());
     }
     let tool = params.pointer("/_meta/toolName").and_then(Value::as_str);
-    (tool == Some("AskUserQuestion") && form.fields.iter().all(is_choice))
-        .then(|| form.fields.iter().map(|field| (field, None)).collect())
+    if tool == Some("AskUserQuestion") && form.fields.iter().all(is_choice) {
+        return Some(form.fields.iter().map(|field| (field, None)).collect());
+    }
+    // The question card answers by label and has no default or selection limits.
+    let [choice] = form.fields.as_slice() else { return None };
+    let mut labels = std::collections::HashSet::new();
+    (is_choice(choice)
+        && choice.default.is_empty()
+        && choice.min.is_none()
+        && choice.max.is_none()
+        && choice.options.iter().all(|option| labels.insert(&option.label)))
+    .then(|| vec![(choice, None)])
 }
 
 /// The questions a form asks when it is an agent's question tool in form shape (see
@@ -561,6 +568,23 @@ mod tests {
         let empty =
             form_of(&json!({ "mode": "form", "requestedSchema": { "type": "object", "properties": {} } })).unwrap();
         assert_eq!(questions_of(&empty, &json!({}), "Pick"), None);
+    }
+
+    #[test]
+    fn lone_choices_that_need_form_controls_stay_forms() {
+        for field in [
+            json!({ "type":"string", "enum":["a","b"], "default":"b" }),
+            json!({ "type":"array", "items":{ "enum":["a","b"] }, "default":["b"] }),
+            json!({ "type":"array", "items":{ "enum":["a","b"] }, "minItems":2 }),
+            json!({ "type":"array", "items":{ "enum":["a","b"] }, "maxItems":1 }),
+            json!({ "type":"string", "oneOf":[{"const":"a","title":"Same"},{"const":"b","title":"Same"}] }),
+        ] {
+            let params = json!({ "mode": "form", "requestedSchema": {
+                "type": "object", "required": ["answer"], "properties": { "answer": field }
+            } });
+            let form = form_of(&params).unwrap();
+            assert_eq!(questions_of(&form, &params, "Pick"), None, "{field}");
+        }
     }
 
     /// jcode's released `ask_user`: one form, a lone choice field, the question as the message.
