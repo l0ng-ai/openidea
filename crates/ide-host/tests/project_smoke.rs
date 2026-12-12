@@ -364,6 +364,18 @@ async fn android_gradle_sync() {
     .unwrap();
     assert_eq!(model.gradle[0].sync_error, None, "SDK {sdk:?}");
 
+    // The first `Test` task running `app/src/test`: the selected variant's.
+    let unit_test_task = |model: &ide_build::BuildModel| {
+        let app = model.gradle[0].projects.iter().find(|p| p.path == ":app").unwrap();
+        let tasks = app.test_tasks.as_ref().unwrap();
+        tasks
+            .iter()
+            .find(|t| t.source_folders.iter().any(|f| f == "app/src/test/kotlin"))
+            .map(|t| t.name.clone())
+            .unwrap()
+    };
+    assert_eq!(unit_test_task(&model), "testFreeDebugUnitTest");
+
     let modules = ops::build::android_modules(&p.host, WINDOW).await.unwrap();
     let selected: Vec<_> = modules.iter().map(|m| (m.path.as_str(), m.selected.as_str())).collect();
     assert_eq!(selected, [(":app", "freeDebug"), (":core", "debug")]);
@@ -397,6 +409,8 @@ async fn android_gradle_sync() {
     let app = ops::build::android_modules(&p.host, WINDOW).await.unwrap().remove(0);
     assert_eq!(app.assemble_task.as_deref(), Some(":app:assemblePaidRelease"));
     assert_eq!(app.application_id.as_deref(), Some("com.example.notes"));
+    let model = ops::build::build_model(&p.host, WINDOW).await.unwrap();
+    assert_eq!(unit_test_task(&model), "testPaidReleaseUnitTest");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

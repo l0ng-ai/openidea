@@ -9,7 +9,7 @@ import { isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { jvmModuleDir } from "@/platform/javaLaunch";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
-import { inGradleModule } from "./gradleModuleTests";
+import { inGradleModule, isAndroidDeviceTest } from "./gradleModuleTests";
 import { systemPython } from "./pythonTypes";
 import { cypressSelection, isCypressComponentSpec } from "./testing/cypress";
 import { phpunitArgs } from "./testing/phpunit";
@@ -368,7 +368,9 @@ export function testConfigFor(
     }
     case "gradle": {
       // Class and method runs narrow this file configuration, so they inherit its subproject task.
-      const module = inGradleModule(base, jvmModuleDir(relPath, configs), relPath);
+      const dir = jvmModuleDir(relPath, configs);
+      if (isAndroidDeviceTest(dir, relPath)) return null;
+      const module = inGradleModule(base, dir, relPath);
       return derived(module, relPath, { args: [...module.args, "--tests", `*${stem(relPath)}`] });
     }
     case "maven":

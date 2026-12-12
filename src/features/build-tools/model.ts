@@ -639,7 +639,7 @@ export function gradleTaskConfig(
     // As for Maven: the Gradle JVM / `JAVA_HOME` is derived from Settings at launch, not frozen here.
     env: {},
     detected: false,
-    isTest: !options.skipTests && names.some((t) => /(^|:)(test|check|build|integrationTest)$/.test(t)),
+    isTest: !options.skipTests && names.some((t) => /(^|:)(test|check|build|integrationTest|test\w+UnitTest)$/.test(t)),
     debugAdapter: null,
   };
 }

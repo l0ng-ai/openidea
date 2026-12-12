@@ -1347,7 +1347,9 @@ mod tests {
 
     #[cfg(unix)]
     fn loaded_with_jdk((root, cache): &(PathBuf, PathBuf), jdk: Option<u32>) -> MavenModel {
-        crate::load_linked_with_jdk(root, cache, None, &Default::default(), &Default::default(), jdk).maven.unwrap()
+        crate::load_linked_with(root, cache, None, &Default::default(), &Default::default(), jdk, &Default::default())
+            .maven
+            .unwrap()
     }
 
     #[cfg(unix)]

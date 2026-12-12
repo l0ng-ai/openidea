@@ -86,17 +86,19 @@ pub fn load_linked(
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
 ) -> BuildModel {
-    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, None)
+    load_linked_with(root, cache_dir, maven_repo, settings, gradle_settings, None, &Default::default())
 }
 
-/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles.
-pub fn load_linked_with_jdk(
+/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles, and the Android
+/// build variants (`languages.android.buildVariants`) whose unit test tasks come first.
+pub fn load_linked_with(
     root: &Path,
     cache_dir: &Path,
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
     maven_jdk_version: Option<u32>,
+    android_variants: &std::collections::BTreeMap<String, String>,
 ) -> BuildModel {
     let maven = maven::has_projects(root, settings).then(|| {
         let activation =
@@ -120,7 +122,9 @@ pub fn load_linked_with_jdk(
     let gradle = gradle::load_linked(root, gradle_settings)
         .into_iter()
         .map(|mut g| {
-            sync::apply_gradle_cache(root, &gradle::cache_dir(cache_dir, &g.dir), &mut g);
+            let cache = gradle::cache_dir(cache_dir, &g.dir);
+            sync::apply_gradle_cache(root, &cache, &mut g);
+            android::add_unit_test_tasks(root, &mut g, &sync::reported_gradle_projects(&cache), android_variants);
             g
         })
         .collect();

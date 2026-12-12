@@ -126,13 +126,14 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
 /// The build model as [`sync_options`] syncs it: a load that differs in the JDK or the linked
 /// projects finds its own last sync out of date.
 fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
-    ide_build::load_linked_with_jdk(
+    ide_build::load_linked_with(
         root,
         cache,
         ide_sdk::apply::maven_local_repository(root, settings),
         &settings.languages.java.maven,
         &settings.languages.java.gradle,
         maven_jdk_version(root, settings),
+        &settings.languages.android.build_variants,
     )
 }
 

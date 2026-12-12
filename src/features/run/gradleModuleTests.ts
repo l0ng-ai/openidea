@@ -5,18 +5,37 @@ const slashes = (path: string) => path.replace(/\\/g, "/");
 
 const gradleProjects = (): GradleProject[] => (useBuildModel.getState().model?.gradle ?? []).flatMap((g) => g.projects);
 
+const testTasksOf = (module: string) =>
+  gradleProjects().find((p) => slashes(p.dir) === slashes(module))?.testTasks ?? [];
+
+/**
+ * The unit test task of an Android module's selected build variant (`testFreeDebugUnitTest`, which
+ * the model lists first); undefined for other modules. Its `test` only starts every variant's
+ * task, and takes no `--tests`.
+ */
+const androidUnitTestTask = (module: string) => testTasksOf(module).find((t) => /^test.+UnitTest$/.test(t.name))?.name;
+
 /**
  * The `Test` task running the tests under `path` (project-relative) in the Gradle project in
- * `module`: the one whose source folders hold it, as Gradle reported them; `test` before a sync
- * or when none does. `test` wins when it runs the same folder as another task.
+ * `module`: the one whose source folders hold it, as Gradle reported them; `test` (an Android
+ * module's unit test task) when none does or without a path, and before a sync. `test` wins when
+ * it runs the same folder as another task.
  */
 function testTaskFor(module: string, path: string | undefined): string {
-  if (path === undefined) return "test";
+  const tasks = testTasksOf(module);
+  const fallback = tasks.some((t) => t.name === "test") ? "test" : (androidUnitTestTask(module) ?? "test");
+  if (path === undefined) return fallback;
   const target = slashes(path);
   const holds = (folder: string) => target === slashes(folder) || target.startsWith(`${slashes(folder)}/`);
-  const project = gradleProjects().find((p) => slashes(p.dir) === slashes(module));
-  const tasks = (project?.testTasks ?? []).filter((t) => t.sourceFolders.some(holds));
-  return tasks.find((t) => t.name === "test")?.name ?? tasks[0]?.name ?? "test";
+  const holding = tasks.filter((t) => t.sourceFolders.some(holds));
+  return holding.find((t) => t.name === "test")?.name ?? holding[0]?.name ?? fallback;
+}
+
+/** A test of an Android module that runs on a device (`src/androidTest`), which no `Test` task runs. */
+export function isAndroidDeviceTest(module: string, path: string): boolean {
+  return (
+    /(^|\/)src\/android(Instrumented)?Test[^/]*\//.test(slashes(path)) && androidUnitTestTask(module) !== undefined
+  );
 }
 
 /**

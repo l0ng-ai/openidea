@@ -347,7 +347,7 @@ fn wrapper(dir: &Path) -> String {
     if cfg!(windows) { "gradle.bat".into() } else { "gradle".into() }
 }
 
-fn rel(root: &Path, p: &Path) -> String {
+pub(crate) fn rel(root: &Path, p: &Path) -> String {
     p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/")
 }
 

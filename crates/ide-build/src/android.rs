@@ -3,7 +3,7 @@
 //! its generated source folders, `applicationId`, Gradle tasks and launcher activity.
 //! The variants are derived here from the DSL, as AGP derives them (`variantFilter` aside).
 
-use crate::gradle::{ReportedProject, ReportedRoot};
+use crate::gradle::{GradleModel, GradleTestTask, ReportedProject, ReportedRoot, rel};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
@@ -472,6 +472,41 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
     None
 }
 
+/// `testFreeDebugUnitTest`: the `Test` task running `variant`'s local unit tests.
+fn unit_test_task(variant: &AndroidVariant) -> String {
+    format!("test{}UnitTest", cap(&variant.name))
+}
+
+/// Adds each Android module's unit test tasks to its project in `model`, with the test source
+/// folders they run: the variant `chosen` maps its Gradle path to first, then the others, those of
+/// its build type first. A folder several variants share is then the chosen one's, and another
+/// flavor's folder still finds a task that runs it.
+pub fn add_unit_test_tasks(
+    root: &Path,
+    model: &mut GradleModel,
+    reported: &[ReportedProject],
+    chosen: &BTreeMap<String, String>,
+) {
+    for p in reported {
+        let Some(a) = p.android.as_ref().filter(|a| a.kind != "test") else { continue };
+        let Some(selected) = a.select(chosen.get(&p.path).map(String::as_str)) else { continue };
+        let Some(project) = model.projects.iter_mut().find(|project| project.path == p.path) else { continue };
+        let mut variants = a.variants();
+        variants.sort_by_key(|v| (v.name != selected.name, v.build_type != selected.build_type));
+        project.test_tasks.get_or_insert_default().extend(variants.iter().map(|v| {
+            GradleTestTask {
+                name: unit_test_task(v),
+                source_folders: a
+                    .sets(&ReportedAndroid::set_names(v, "test"))
+                    .iter()
+                    .flat_map(|set| &set.src)
+                    .map(|dir| rel(root, Path::new(dir)))
+                    .collect(),
+            }
+        }));
+    }
+}
+
 /// The Android modules of `reported`, with the variant `chosen` maps their Gradle path to.
 pub fn modules(reported: &[ReportedProject], chosen: &BTreeMap<String, String>) -> Vec<AndroidModule> {
     reported
@@ -495,7 +530,7 @@ pub fn modules(reported: &[ReportedProject], chosen: &BTreeMap<String, String>) 
                 selected: v.map(|v| v.name.clone()).unwrap_or_default(),
                 application_id: v.and_then(|v| a.application_id(v)),
                 assemble_task: v.map(|v| task(format!("assemble{}", cap(&v.name)))),
-                unit_test_task: v.filter(|_| a.kind != "test").map(|v| task(format!("test{}UnitTest", cap(&v.name)))),
+                unit_test_task: v.filter(|_| a.kind != "test").map(|v| task(unit_test_task(v))),
                 android_test_task: v
                     .filter(|v| v.build_type == a.test_build_type() && a.kind != "test")
                     .map(|v| task(format!("connected{}AndroidTest", cap(&v.name)))),
@@ -782,6 +817,73 @@ mod tests {
         assert_eq!(core.android_test_task.as_deref(), Some(":core:connectedDebugAndroidTest"));
         assert_eq!(core.launcher_activity, None);
         assert_eq!(core.application_id, None);
+    }
+
+    #[test]
+    fn unit_test_tasks_run_the_chosen_variant_first() {
+        let lib = ReportedAndroid {
+            kind: "library".into(),
+            build_types: vec![bt("debug", None), bt("release", None)],
+            source_sets: vec![set("/p/core", "main"), set("/p/core", "test"), set("/p/core", "testRelease")],
+            ..ReportedAndroid::default()
+        };
+        let project = |path: &str, android: Option<ReportedAndroid>| ReportedProject {
+            path: path.into(),
+            dir: format!("/p{}", path.replace(':', "/")),
+            android,
+            ..ReportedProject::default()
+        };
+        let jvm = ReportedProject {
+            source_sets: vec![crate::gradle::ReportedSourceSet {
+                name: "test".into(),
+                test: true,
+                src: vec!["/p/jvm/src/test/java".into()],
+                test_tasks: vec!["test".into()],
+                ..Default::default()
+            }],
+            ..project(":jvm", None)
+        };
+        let reported = [
+            project(":app", Some(app())),
+            project(":bench", Some(ReportedAndroid { kind: "test".into(), ..app() })),
+            project(":core", Some(lib)),
+            jvm,
+        ];
+        let tasks = |chosen: &[(&str, &str)]| {
+            let chosen = chosen.iter().map(|(m, v)| ((*m).to_owned(), (*v).to_owned())).collect();
+            let mut model = GradleModel::default();
+            crate::gradle::merge_reported_projects(Path::new("/p"), &mut model, &reported);
+            add_unit_test_tasks(Path::new("/p"), &mut model, &reported, &chosen);
+            model.projects.into_iter().map(|p| (p.path, p.test_tasks.unwrap())).collect::<BTreeMap<_, _>>()
+        };
+        let names = |tasks: &[GradleTestTask]| tasks.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+
+        let default = tasks(&[]);
+        assert_eq!(
+            names(&default[":app"]),
+            ["testFreeDebugUnitTest", "testPaidDebugUnitTest", "testFreeReleaseUnitTest", "testPaidReleaseUnitTest"]
+        );
+        assert_eq!(names(&default[":core"]), ["testDebugUnitTest", "testReleaseUnitTest"]);
+        assert!(default[":bench"].is_empty(), "a com.android.test module has no unit tests");
+        assert_eq!(names(&default[":jvm"]), ["test"], "a JVM module keeps Gradle's own tasks");
+
+        let chosen = tasks(&[(":app", "paidRelease"), (":core", "gone")]);
+        let app = &chosen[":app"];
+        assert_eq!(
+            names(app),
+            ["testPaidReleaseUnitTest", "testFreeReleaseUnitTest", "testFreeDebugUnitTest", "testPaidDebugUnitTest"]
+        );
+        assert_eq!(names(&chosen[":core"])[0], "testDebugUnitTest", "an unknown variant is the default one");
+        let has = |task: &str, dir: &str| {
+            app.iter().find(|t| t.name == task).unwrap().source_folders.iter().any(|f| f == dir)
+        };
+        assert!(has("testPaidReleaseUnitTest", "app/src/test/kotlin"));
+        assert!(has("testPaidReleaseUnitTest", "app/src/testPaid/kotlin"));
+        assert!(!has("testPaidReleaseUnitTest", "app/src/testFree/kotlin"));
+        assert!(has("testFreeDebugUnitTest", "app/src/testFreeDebug/kotlin"));
+        assert!(
+            app.iter().all(|t| t.source_folders.iter().all(|f| !f.contains("androidTest") && !f.contains("/main/")))
+        );
     }
 
     #[test]
