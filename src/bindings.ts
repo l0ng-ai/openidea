@@ -1245,7 +1245,7 @@ export const commands = {
 	jupyterServerRemove: (url: string) => typedError<null, IdeError>(__TAURI_INVOKE("jupyter_server_remove", { url })),
 	/**  The saved servers and their kernel specs; a server that cannot be reached has none. */
 	jupyterServers: () => typedError<JupyterServer[], IdeError>(__TAURI_INVOKE("jupyter_servers")),
-	jvmFilePresentations: (paths: string[]) => typedError<JvmFilePresentation[], IdeError>(__TAURI_INVOKE("jvm_file_presentations", { paths })),
+	jvmFilePresentations: (paths: string[]) => typedError<JvmFilePresentation_Serialize[], IdeError>(__TAURI_INVOKE("jvm_file_presentations", { paths })),
 	languages: () => __TAURI_INVOKE<LanguageInfo_Serialize[]>("languages"),
 	/**
 	 *  Edits the loose file `path` in this window without a project (LightEdit);
@@ -13130,9 +13130,20 @@ export type JvmField = {
 
 export type JvmFieldsResult = { status: "ready"; fields: JvmField[] } | { status: "unavailable"; reason: JvmInspectUnavailable };
 
-export type JvmFilePresentation = {
+export type JvmFilePresentation = JvmFilePresentation_Serialize | JvmFilePresentation_Deserialize;
+
+export type JvmFilePresentation_Deserialize = {
 	path: string,
 	presentation: JvmPresentation,
+	/**  Simple names to invalidate on a change, including a missing immediate base. */
+	bases?: string[],
+};
+
+export type JvmFilePresentation_Serialize = {
+	path: string,
+	presentation: JvmPresentation,
+	/**  Simple names to invalidate on a change, including a missing immediate base. */
+	bases?: string[],
 };
 
 export type JvmHeapUnavailable = 
@@ -14156,6 +14167,8 @@ export type MavenRunTestsUsing =
 
 /**  Build Tools › Maven. */
 export type MavenSettings = {
+	/**  Discover POMs in the project in addition to manually linked reactors. */
+	autoDiscover?: boolean,
 	/**  JDK home used to run Maven; empty = Project JDK, else the POM's Java version. */
 	runnerJre?: string,
 	/**  Project-relative root POMs removed from the Maven project model. */

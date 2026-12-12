@@ -946,6 +946,7 @@ pub fn configure_maven_import(
     excluded_poms: &[PathBuf],
     excluded_folders: &[String],
     build_files: Option<&[String]>,
+    auto_discover: bool,
 ) {
     if cfg.name != "jdtls" {
         return;
@@ -986,6 +987,16 @@ pub fn configure_maven_import(
     if let Some(files) = build_files {
         merge_init_options(cfg, json!({"projectConfigurations": files}));
     }
+    let explicit_poms = build_files
+        .unwrap_or_default()
+        .iter()
+        .filter(|uri| uri.rsplit('/').next().is_some_and(|file| file.eq_ignore_ascii_case("pom.xml")));
+    if !auto_discover {
+        let enabled = explicit_poms.clone().next().is_some();
+        let imports = json!({"java": {"import": {"maven": {"enabled": enabled}}}});
+        merge_init_options(cfg, json!({"settings": imports}));
+        merge(cfg.settings.get_or_insert_with(|| json!({})), imports);
+    }
     if !excluded_poms.is_empty() || !excluded_folders.is_empty() {
         merge_init_options(cfg, json!({"settings": {"java": {"import": {"exclusions": exclusions}}}}));
         if let Some(settings) = &mut cfg.settings {
@@ -994,6 +1005,8 @@ pub fn configure_maven_import(
                 json!({"java": {"import": {"exclusions": exclusions}}, "settings": {"java": {"import": {"exclusions": exclusions}}}}),
             );
         }
+    }
+    if !auto_discover || !excluded_poms.is_empty() || !excluded_folders.is_empty() {
         // A fresh workspace cannot retain Maven projects imported before unlinking.
         if let Some(index) = cfg.args.iter().position(|arg| arg == "-data")
             && let Some(workspace) = cfg.args.get_mut(index + 1)
@@ -1004,7 +1017,8 @@ pub fn configure_maven_import(
                 // folders keep the workspace their unlinked POMs already had.
                 excluded_folders.iter().map(|f| format!("folder:{f}").into()),
             );
-            for path in excluded {
+            let explicit = std::iter::once("explicit".into()).chain(explicit_poms.map(|uri| uri.as_str().into()));
+            for path in excluded.chain(explicit.filter(|_| !auto_discover)) {
                 for byte in path.bytes().chain([0]) {
                     hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
                 }
@@ -3157,6 +3171,27 @@ mod maven_linkage_tests {
     }
 
     #[test]
+    fn manual_maven_import_isolates_the_workspace_and_disables_the_importer_without_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let configure = |files: &[String], enabled: bool| {
+            let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
+            cfg.args = vec!["-data".into(), "/cache/jdtls".into()];
+            configure_maven_import(&mut cfg, tmp.path(), &[], &[], Some(files), false);
+            let options = serde_json::to_value(&cfg.initialization_options).unwrap();
+            assert_eq!(options["projectConfigurations"], json!(files));
+            assert_eq!(options.pointer("/settings/java/import/maven/enabled"), Some(&json!(enabled)));
+            assert_eq!(cfg.settings.unwrap().pointer("/java/import/maven/enabled"), Some(&json!(enabled)));
+            assert!(cfg.args[1].starts_with("/cache/jdtls-maven-"));
+            cfg.args.pop().unwrap()
+        };
+        let empty = configure(&[], false);
+        assert_eq!(empty, configure(&["file:///p/build.gradle".into()], false));
+        let app = configure(&["file:///p/app/pom.xml".into()], true);
+        assert_ne!(app, empty);
+        assert_ne!(app, configure(&["file:///p/tool/pom.xml".into()], true));
+    }
+
+    #[test]
     fn import_excludes_unlinked_modules_and_changes_persistent_workspace() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("a/child")).unwrap();
@@ -3166,7 +3201,7 @@ mod maven_linkage_tests {
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
         cfg.args = vec!["-data".into(), "/cache/jdtls".into()];
         merge_init_options(&mut cfg, json!({"settings":{"java":{"import":{"exclusions":["**/custom"]}}}}));
-        configure_maven_import(&mut cfg, tmp.path(), &["a/child/pom.xml".into(), "a/pom.xml".into()], &[], None);
+        configure_maven_import(&mut cfg, tmp.path(), &["a/child/pom.xml".into(), "a/pom.xml".into()], &[], None, true);
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
         let exclusions = options.pointer("/settings/java/import/exclusions").unwrap().as_array().unwrap();
         assert!(exclusions.contains(&json!("**/custom")));
@@ -3183,7 +3218,7 @@ mod maven_linkage_tests {
         let workspace = |excluded: &[String]| {
             let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
             cfg.args = vec!["-data".into(), "/cache/jdtls".into()];
-            configure_maven_import(&mut cfg, tmp.path(), &[], excluded, None);
+            configure_maven_import(&mut cfg, tmp.path(), &[], excluded, None, true);
             (serde_json::to_value(cfg.initialization_options).unwrap(), cfg.args[1].clone())
         };
         let (options, data) = workspace(&[".worktrees".into(), "out/[old]".into()]);
@@ -3205,15 +3240,15 @@ mod maven_linkage_tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
         let files = ["file:///p/r/x/pom.xml".to_owned(), "file:///p/build.gradle".to_owned()];
-        configure_maven_import(&mut cfg, tmp.path(), &["r/y/pom.xml".into()], &[], Some(&files));
+        configure_maven_import(&mut cfg, tmp.path(), &["r/y/pom.xml".into()], &[], Some(&files), true);
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
         assert_eq!(options["projectConfigurations"], json!(files));
         // Nothing unlinked, but a linked POM the folder scan can't reach: still listed.
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
-        configure_maven_import(&mut cfg, tmp.path(), &[], &[], Some(&files));
+        configure_maven_import(&mut cfg, tmp.path(), &[], &[], Some(&files), true);
         assert_eq!(serde_json::to_value(cfg.initialization_options).unwrap()["projectConfigurations"], json!(files));
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
-        configure_maven_import(&mut cfg, tmp.path(), &[], &[], None);
+        configure_maven_import(&mut cfg, tmp.path(), &[], &[], None, true);
         assert!(serde_json::to_value(cfg.initialization_options).unwrap().get("projectConfigurations").is_none());
     }
 
