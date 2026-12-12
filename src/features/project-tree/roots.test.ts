@@ -121,6 +121,50 @@ describe("New › Package", () => {
     expect(packageKindAt("web", django)).toBe("python");
   });
 
+  it("keeps a nested Gradle module's other folders out of a root-level Python project", () => {
+    const mixed = [
+      root("src", "source", "pyproject.toml"),
+      root("app/src/main/java", "source", "app/Gradle"),
+      root("app/src/main/resources", "resources", "app/Gradle"),
+      root("app/build", "excluded", "app/Gradle"),
+    ];
+    expect(packageKindAt("app", mixed)).toBeNull();
+    expect(packageKindAt("app/docs", mixed)).toBeNull();
+    expect(packageKindAt("app/src/main/resources/static", mixed)).toBeNull();
+    expect(packageKindAt("app/src/main/java/com", mixed)).toBe("jvm");
+    expect(packageKindAt("app/docs", [], mixed)).toBeNull();
+    expect(packageKindAt("scripts", mixed)).toBe("python");
+    // A Python module nested inside the Gradle module is still Python.
+    const tools = [...mixed, root("app/tools/src", "source", "app/tools/pyproject.toml")];
+    expect(packageKindAt("app/tools/scripts", tools)).toBe("python");
+    // Before a sync only the module's build output may be detected; the build model knows the module.
+    const unsynced = [root("src", "source", "pyproject.toml"), root("app/build", "excluded", "app/build.gradle.kts")];
+    expect(packageKindAt("app/docs", unsynced)).toBeNull();
+    const eclipse = [root("src", "source", "pyproject.toml"), root("legacy/src", "source", "legacy/.classpath")];
+    expect(packageKindAt("legacy/docs", eclipse)).toBeNull();
+    const plain = [root("src", "source", "pyproject.toml")];
+    expect(packageKindAt("app/docs", plain, [], new Map([["app", "gradle"]]))).toBeNull();
+    expect(packageKindAt("app/docs", plain, [], new Map([["", "maven"]]))).toBe("python");
+  });
+
+  it("leaves non-JVM nested projects and hand-marked JVM roots as they were", () => {
+    const sameDir = [root("src", "source", "pyproject.toml"), root("public", "resources", "package.json")];
+    expect(packageKindAt("public/icons", sameDir)).toBeNull();
+    const unity = [
+      root("src", "source", "pyproject.toml"),
+      root("game/Assets", "source", "game/ProjectSettings/ProjectVersion.txt"),
+    ];
+    expect(packageKindAt("game/Assets/Scripts", unity)).toBeNull();
+    const django = [
+      root("", "source", "pyproject.toml"),
+      root("web/public", "resources", "web/package.json"),
+      root("web/node_modules", "excluded", "web/package.json"),
+    ];
+    expect(packageKindAt("web/blog", django)).toBe("python");
+    // A root marked by hand in a Maven module before its sync still offers Package.
+    expect(packageKindAt("tools/gen", [...MAVEN, root("tools/gen", "test", null)])).toBe("jvm");
+  });
+
   it("validates dotted package names", () => {
     expect(packageSegments("com.acme.util", "jvm")).toEqual({ segments: ["com", "acme", "util"], error: null });
     expect(packageSegments("com..x", "jvm").error).toMatch(/Not a valid package name/);
