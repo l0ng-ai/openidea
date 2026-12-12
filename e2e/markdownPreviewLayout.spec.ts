@@ -906,3 +906,37 @@ test("a chord bound to Replace stays out of the Markdown preview", async ({ work
   await playChord();
   await expect(replace).toBeVisible();
 });
+
+test("Select All and Copy follow the focused Markdown preview across tabs", async ({ context, workbench: page }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const assertCopy = async (label: string) => {
+    await preview.getByRole("heading", { name: label, exact: true }).click();
+    await page.keyboard.press("Meta+A");
+    await page.keyboard.press("Meta+C");
+    await expect
+      .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\s+/g, " ").trim()))
+      .toBe(label + " End.");
+  };
+  for (const [name, label] of [
+    ["first.md", "First preview"],
+    ["second.md", "Second preview"],
+  ] as const) {
+    await page.evaluate(
+      async ({ name, label }) => {
+        const backendPath = "/src/editor/core/backend.ts";
+        const servicePath = "/src/workbench/contributions.ts";
+        const { docBackend } = await import(backendPath);
+        const { editorService } = await import(servicePath);
+        const path = `/dev/acme-api/${name}`;
+        docBackend().files.set(path, `# ${label}\n\nEnd.`);
+        await editorService().openFile(path);
+      },
+      { name, label },
+    );
+    await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+    await assertCopy(label);
+  }
+  await page.getByRole("tab", { name: /first\.md/ }).click();
+  await assertCopy("First preview");
+});
