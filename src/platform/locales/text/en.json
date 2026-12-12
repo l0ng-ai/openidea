@@ -6579,6 +6579,7 @@
   "Move Splitter to Far Right": "Move Splitter to Far Right",
   "Move Splitter to Top": "Move Splitter to Top",
   "Move Splitter to Bottom": "Move Splitter to Bottom",
+  "Gradle uses the sdk.dir of local.properties instead: {path}": "Gradle uses the sdk.dir of local.properties instead: {path}",
   "Couldn’t look up the Android SDK.": "Couldn’t look up the Android SDK.",
   "Run Plugin Maven Goal": "Run Plugin Maven Goal",
   "Cannot perform refactoring. {reason}": "Cannot perform refactoring. {reason}",

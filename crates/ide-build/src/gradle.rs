@@ -331,6 +331,12 @@ fn cached_build_dirs(root: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// Whether the project has a Gradle build: one it links, or one in the project folder. Reuses the
+/// walk its content roots already made, so a project without Gradle pays nothing more.
+pub fn has_build(root: &Path, settings: &ide_core::settings::GradleSettings) -> bool {
+    settings.linked_projects.as_ref().is_some_and(|dirs| !dirs.is_empty()) || !cached_build_dirs(root).is_empty()
+}
+
 /// Forgets the discovered Gradle builds of `root`, and of folders above or below it
 /// (after a build or settings script appeared, changed or was removed there).
 pub fn forget_build_dirs(root: &Path) {
@@ -664,7 +670,7 @@ pub(crate) fn linked_dirs(root: &Path, settings: &ide_core::settings::GradleSett
 }
 
 /// [`linked_dirs`] for hot paths (project and index roots): discovered builds are reused for a while.
-pub(crate) fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
+pub fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
     linked_dirs_from(root, settings, cached_build_dirs)
 }
 
