@@ -9,7 +9,7 @@ use ide_core::{IdeError, IdeEvent, IdeResult, RunId, SharedSink};
 use parking_lot::Mutex;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -159,6 +159,13 @@ impl Entry {
     }
 }
 
+/// The selected Python executable and the conda environment to activate for it.
+#[derive(Clone, Debug)]
+pub struct CondaEnvironment {
+    pub interpreter: PathBuf,
+    pub prefix: PathBuf,
+}
+
 /// Per-start options taken from settings.
 #[derive(Clone, Debug, Default)]
 pub struct StartOptions {
@@ -173,7 +180,7 @@ pub struct StartOptions {
     /// JUnit XML snapshot captured before this test run starts.
     pub junit_report_snapshot: Option<Arc<ReportSnapshot>>,
     /// The conda environment of a Python run's interpreter, activated for the run.
-    pub conda_prefix: Option<PathBuf>,
+    pub conda: Option<CondaEnvironment>,
     /// Shell-free stop command (argv) authorized by the host (used for plugin-owned configs).
     pub direct_stop: Option<DirectStop>,
     /// Set by `ide-host` after authorizing a plugin-owned run configuration.
@@ -239,31 +246,55 @@ fn quote(s: &str) -> String {
 }
 
 pub(crate) fn invocation(config: &RunConfig, cwd: &Path) -> Invocation {
-    invocation_in(config, cwd, None)
+    invocation_in(config, cwd, None, None)
 }
 
 /// `search` is the PATH the child will actually have. Program resolution must use it:
 /// activation can put a different interpreter's folders first (see [`crate::python_path::activate_conda`]).
-pub(crate) fn invocation_in(config: &RunConfig, cwd: &Path, search: Option<&OsString>) -> Invocation {
+fn invocation_in(
+    config: &RunConfig,
+    cwd: &Path,
+    search: Option<&OsStr>,
+    conda_interpreter: Option<&Path>,
+) -> Invocation {
     let windows = cfg!(windows);
     let command = config.command.trim();
     let looks_like_shell = command.contains(char::is_whitespace) || command.contains(SHELL_CHARS);
     if config.args.is_empty() && looks_like_shell && !cwd.join(command).is_file() {
         return shell_invocation(command, windows, std::env::var("COMSPEC").ok());
     }
-    let program = resolve_program_in(command, cwd, config, windows, search);
+    let mut args = config.args.clone();
+    let conda_launcher = conda_interpreter.and_then(|python| {
+        let lower;
+        let name = if windows {
+            lower = command.to_ascii_lowercase();
+            lower.strip_suffix(".exe").unwrap_or(&lower)
+        } else {
+            command
+        };
+        let pytest = matches!(name, "pytest" | "py.test");
+        (pytest || matches!(name, "python" | "python3")).then_some((python, pytest))
+    });
+    let (program, display_command) = if let Some((python, pytest)) = conda_launcher {
+        if pytest {
+            args.splice(..0, ["-m".into(), "pytest".into()]);
+        }
+        (python.to_path_buf(), python.to_string_lossy())
+    } else {
+        (resolve_program_in(command, cwd, config, windows, search), command.into())
+    };
     if config.extras.display.is_some() {
-        tracing::debug!(command = %command, args = ?config.args, "the console shows a shorter command line");
+        tracing::debug!(command = %display_command, ?args, "the console shows a shorter command line");
     }
     let display = config.extras.display.clone().unwrap_or_else(|| {
-        let mut display = quote(command);
-        for a in &config.args {
+        let mut display = quote(&display_command);
+        for a in &args {
             display.push(' ');
             display.push_str(&quote(a));
         }
         display
     });
-    Invocation { program, args: config.args.clone(), raw_args: false, shell: false, display }
+    Invocation { program, args, raw_args: false, shell: false, display }
 }
 
 /// "Shorten command line" for a `java` launch too long for the platform (see
@@ -388,13 +419,7 @@ fn resolve_program(command: &str, cwd: &Path, config: &RunConfig, windows: bool)
     resolve_program_in(command, cwd, config, windows, None)
 }
 
-fn resolve_program_in(
-    command: &str,
-    cwd: &Path,
-    config: &RunConfig,
-    windows: bool,
-    search: Option<&OsString>,
-) -> PathBuf {
+fn resolve_program_in(command: &str, cwd: &Path, config: &RunConfig, windows: bool, search: Option<&OsStr>) -> PathBuf {
     let path = Path::new(command);
     if path.is_relative() && path.components().count() > 1 {
         return cwd.join(path);
@@ -405,7 +430,7 @@ fn resolve_program_in(
             ide_core::process::find_executable_in(command, search, windows, pathext.as_deref())
         };
         // An activated search path takes precedence over Windows' working-directory lookup.
-        if let Some(found) = search.and_then(|path| find(path)) {
+        if let Some(found) = search.and_then(find) {
             return found;
         }
         if windows {
@@ -516,11 +541,13 @@ impl ProcessManager {
             return Err(IdeError::invalid("input cannot be redirected from a file when emulating a terminal"));
         }
         let mut env = launch_env(root, config)?;
-        if crate::is_python_kind(&config.kind) {
+        let python = crate::is_python_kind(&config.kind);
+        let conda = options.conda.as_ref().filter(|_| python);
+        if python {
             crate::python_path::extend(&mut env.vars, &options.python_paths, !env.clear)?;
-            if let Some(prefix) = &options.conda_prefix {
+            if let Some(conda) = conda {
                 let user_set = |key: &str| config.env.contains_key(key);
-                crate::python_path::activate_conda(&mut env.vars, prefix, !env.clear, user_set)?;
+                crate::python_path::activate_conda(&mut env.vars, &conda.prefix, !env.clear, user_set)?;
             }
             if let Some(plots) = &options.plots {
                 crate::plots::add(&mut env.vars, plots, (!env.clear).then_some(cwd.as_path()))?;
@@ -530,13 +557,12 @@ impl ProcessManager {
             crate::ruby_preload::add(&mut env.vars, dir, crate::ruby_reporter::FEATURE, !env.clear);
             env.vars.insert("OPENIDEA_TEST_REPORT".into(), "1".into());
         }
-        // Resolve a bare interpreter against the activated conda env's PATH, not the one the
-        // IDE inherited: otherwise a run keeps pointing at base Python while env vars say
-        // the sub-env is active (#9669).
-        let conda_path = (crate::is_python_kind(&config.kind) && options.conda_prefix.is_some())
-            .then(|| launch_path(&env))
-            .flatten();
-        let mut inv = invocation_in(config, &cwd, conda_path.as_ref());
+        let mut inv = if let Some(conda) = conda {
+            let search = env.vars.get("PATH").map(OsStr::new);
+            invocation_in(config, &cwd, search, Some(&conda.interpreter))
+        } else {
+            invocation(config, &cwd)
+        };
         if (options.plugin_authorized || approved.is_some()) && inv.shell {
             return Err(IdeError::invalid("plugin run configurations must launch an executable directly"));
         }
@@ -1211,14 +1237,6 @@ pub(crate) fn configure_environment(command: &mut Command, root: &Path, config: 
     Ok(())
 }
 
-/// The PATH the launch actually gives its child, with conda activation applied.
-fn launch_path(env: &LaunchEnv) -> Option<OsString> {
-    env.vars
-        .iter()
-        .find(|(k, _)| if cfg!(windows) { k.eq_ignore_ascii_case("PATH") } else { k.as_str() == "PATH" })
-        .map(|(_, v)| OsString::from(v))
-}
-
 fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
     let extras = &config.extras;
     let mut vars = if extras.env_files.is_empty() {
@@ -1227,7 +1245,8 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
         let base: BTreeMap<String, String> =
             if extras.include_system_env { crate::system_env_in(root) } else { BTreeMap::new() };
         let paths: Vec<PathBuf> = extras.env_files.iter().map(|f| resolve_cwd(root, Some(Path::new(f)))).collect();
-        crate::envfile::load(&paths, &base).map_err(|e| IdeError::not_found(format!("cannot read .env file: {e}")))?
+        crate::envfile::load_for_launch(&paths, &base)
+            .map_err(|e| IdeError::not_found(format!("cannot read .env file: {e}")))?
     };
     if crate::is_python_kind(&config.kind)
         && !config.env.contains_key("PYTHONUNBUFFERED")
@@ -1235,7 +1254,7 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
     {
         vars.insert("PYTHONUNBUFFERED".into(), "1".into());
     }
-    vars.extend(config.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    vars.extend(config.env.iter().map(|(k, v)| (crate::envfile::path_key(k).to_owned(), v.clone())));
     let mut env = LaunchEnv { clear: !extras.include_system_env, vars };
     // `npm.cmd` is found on the login-shell and Windows user PATH, then started by its
     // full path. The script it runs (`node …`) only sees this process's PATH, which
@@ -1263,6 +1282,9 @@ pub(crate) fn inherited_env(root: &Path) -> BTreeMap<String, String> {
 pub(crate) fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
     let env = launch_env(root, config)?;
     let mut vars = if env.clear { BTreeMap::new() } else { inherited_env(root) };
+    if cfg!(windows) && env.vars.contains_key("PATH") {
+        vars.retain(|key, _| !key.eq_ignore_ascii_case("PATH"));
+    }
     vars.extend(env.vars);
     Ok(vars)
 }
@@ -1818,8 +1840,51 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = bare_config(BTreeMap::from([("Path".into(), r"C:\tools".into())]));
         let env = launch_env(dir.path(), &config).unwrap();
-        assert_eq!(env.vars.get("Path").map(String::as_str), Some(r"C:\tools"));
+        assert_eq!(env.vars.get(crate::envfile::path_key("Path")).map(String::as_str), Some(r"C:\tools"));
         assert_eq!(env.vars.keys().filter(|k| k.eq_ignore_ascii_case("PATH")).count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conda_uses_one_windows_path_for_lookup_and_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let custom = root.join("tools");
+        let prefix = root.join("envs").join("chosen");
+        let python = prefix.join("python.exe");
+        std::fs::create_dir(&custom).unwrap();
+        std::fs::write(custom.join("uv.exe"), "").unwrap();
+        std::fs::write(root.join(".env"), "PATH=old-tools\nPath=new-tools\nREAD_BACK=${path}\n").unwrap();
+        let mut config = bare_config(BTreeMap::from([("Path".into(), custom.to_string_lossy().into_owned())]));
+        config.kind = "pytest".into();
+        config.command = "uv.exe".into();
+        config.args = vec!["run".into(), "pytest".into()];
+        config.extras.env_files = vec![".env".into()];
+        config.extras.include_system_env = false;
+
+        let mut env = launch_env(root, &config).unwrap();
+        assert_eq!(env.vars["READ_BACK"], "new-tools");
+        crate::python_path::activate_conda(&mut env.vars, &prefix, false, |_| false).unwrap();
+        let search = OsStr::new(&env.vars["PATH"]);
+        let paths: Vec<_> = std::env::split_paths(search).collect();
+        assert!(paths.contains(&prefix.join("Library").join("bin")));
+        assert_eq!(paths.first(), Some(&prefix));
+        assert_eq!(paths.last(), Some(&custom));
+        assert!(!paths.iter().any(|p| p == Path::new("old-tools") || p == Path::new("new-tools")));
+
+        let wrapper = invocation_in(&config, root, Some(search), Some(&python));
+        assert_eq!(wrapper.program, custom.join("uv.exe"));
+        assert_eq!(wrapper.args, ["run", "pytest"]);
+        let mut command = Command::new(wrapper.program);
+        apply_env(&mut command, &env);
+        let path: Vec<_> = command.get_envs().filter(|(key, _)| key.eq_ignore_ascii_case("PATH")).collect();
+        assert_eq!(path, [(OsStr::new("PATH"), Some(search))]);
+
+        config.command = "PyTest.EXE".into();
+        config.args = vec!["tests".into()];
+        let pytest = invocation_in(&config, root, Some(search), Some(&python));
+        assert_eq!(pytest.program, python);
+        assert_eq!(pytest.args, ["-m", "pytest", "tests"]);
     }
 
     #[test]
