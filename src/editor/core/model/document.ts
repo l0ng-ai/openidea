@@ -443,6 +443,8 @@ export class DocModel {
   }
 
   addSlot(slot: EditorSlot) {
+    // A new owner can arrive before the deferred release of a moved tab.
+    this.handoffRelease = false;
     this.slots.add(slot);
     // An attachment can load and refresh the document before its first editor opens.
     if (this.meta.language === "go" && this.slots.size === 1 && !this.initialFolds) this.scheduleRefresh(0);
@@ -462,6 +464,7 @@ export class DocModel {
   }
 
   attach(target: DocAttachmentTarget) {
+    this.handoffRelease = false;
     this.attachments.add(target);
   }
 
