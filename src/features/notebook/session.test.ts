@@ -243,18 +243,48 @@ describe("shared notebook mutation session", () => {
   });
 
   it.each([
-    ["insert", "x = 1\nwork()\n", "x = 1\nwork()\nwork()\n", "x = 10\nwork()\nwork()\n"],
-    ["delete", "x = 1\nwork()\nwork()\n", "x = 1\nwork()\n", "x = 10\nwork()\n"],
-  ])("keeps the draft when both sides %s a repeated line during reload", async (_, base, typed, disk) => {
+    ["append", "x = 1\nwork()\n", "x = 10\nwork()\nwork()\n", 13, 13, "work()\n"],
+    ["delete", "x = 1\nwork()\nwork()\n", "x = 10\nwork()\n", 13, 20, ""],
+    ["delete the first copy", "work()\nwork()\nx = 10", "work()\nx = 1", 0, 6, ""],
+    ["delete without newline", "x = 1\nwork()\nwork()\n", "x = 10\nwork()\n", 13, 19, ""],
+    ["replace the remaining copy", "x = 1\nwork()\nwork()\nend()", "x = 10\nwork()\nend()", 13, 19, "read()"],
+    ["insert beside a disk duplication", "x = 1\nwork()\n", "x = 10\nwork()\nwork()\n", 13, 13, "work()"],
+    ["delete an argument", "f(1, 1, 1)", "g(1, 1)", 8, 9, ""],
+    ["paste over a selection", "x = 1\nwork()\n", "x = 10\nwork()\nwork()\n", 6, 12, "work()\nwork()"],
+    ["paste before a suffix", "x = 1\nwork()\nnext()", "x = 10\nwork()\nwork()\nnext()", 13, 19, "work()\nnext()"],
+    ["delete before a suffix", "x = 1\nwork()\nwork()\nnext()", "x = 10\nwork()\nnext()", 13, 26, "next()"],
+  ])("keeps the draft for repeated text during reload (%s)", async (_, base, disk, from, to, insert) => {
     const { m, session, type, answer } = await duringReload(base, disk);
-    if (typed.length > base.length) type(base.length, "work()\n");
-    else type(typed.length, "", base.length);
+    type(from, insert, to);
+    const typed = base.slice(0, from) + insert + base.slice(to);
     answer.resolve();
     await session.settled();
     expect(m.read().cells[0]!.source).toBe(disk);
     await expect(session.save()).rejects.toThrow("changed on disk");
     expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: typed }]);
     expect(session.isDirty()).toBe(true);
+    await session.close();
+  });
+
+  it("merges a separate edit beyond ambiguous copies during reload", async () => {
+    const base = "x = 1\nwork()\nwork()\nend()";
+    const { m, session, type, answer } = await duringReload(base, "x = 10\nwork()\nend()");
+    type(base.length, "!");
+    answer.resolve();
+    await session.save();
+    expect(m.read().cells[0]!.source).toBe("x = 10\nwork()\nend()!");
+    await session.close();
+  });
+
+  it("retains a repeated paste conflict when more typing follows before the reload answers", async () => {
+    const disk = "x = 10\nwork()\nwork()\n";
+    const { m, session, type, answer } = await duringReload("x = 1\nwork()\n", disk);
+    type(6, "work()\nwork()", 12);
+    type(19, "!");
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(session.cells()[0]!.source).toBe("x = 1\nwork()\nwork()!\n");
+    expect(m.read().cells[0]!.source).toBe(disk);
     await session.close();
   });
 

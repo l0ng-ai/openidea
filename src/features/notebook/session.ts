@@ -134,33 +134,55 @@ export function caretAfterHistory(before: string, after: string, head: number): 
   return positionOf(after, after.length - suffix);
 }
 
-/** Repeated text can put the same insertion or deletion on either side of a disk change.
- * Include equivalent positions when checking for a collision, but map the actual edit. */
-function touchesDisk(base: string, local: ChangeSet, disk: ChangeSet): boolean {
-  let conflict = false;
-  local.iterChanges((from, to, _start, _end, inserted) => {
-    const repeat = from === to ? inserted.toString() : inserted.length === 0 ? base.slice(from, to) : "";
-    if (repeat) {
-      let left = repeat.length - 1;
-      let right = 0;
-      while (from > 0 && base[from - 1] === repeat[left]) {
-        from--;
-        left = left === 0 ? repeat.length - 1 : left - 1;
-      }
-      while (to < base.length && base[to] === repeat[right]) {
-        to++;
-        right = (right + 1) % repeat.length;
-      }
+/** The diff may pick either copy of repeated text, even as part of a larger replacement.
+ * Match its unchanged spans greedily from both ends. Only keep characters whose earliest
+ * and latest positions agree in both versions. Everything else belongs to the disk edit. */
+function diskChanges(base: string, source: string): ChangeSet {
+  const diff = ChangeSet.of(minimalChanges(base, source), base.length, "\n");
+  if (diff.empty) return diff;
+  const gaps: { a: number; b: number; length: number; left: number }[] = [];
+  let i = 0;
+  let j = 0;
+  diff.iterGaps((a, b, length) => {
+    let left = 0;
+    for (let k = 0; k < length; k++) {
+      const ch = base[a + k];
+      while (i < a + k && base[i] !== ch) i++;
+      while (j < b + k && source[j] !== ch) j++;
+      if (i !== a + k || j !== b + k) left = k + 1;
+      i++;
+      j++;
     }
-    if (disk.touchesRange(from, to)) conflict = true;
+    gaps.push({ a, b, length, left });
   });
-  return conflict;
+
+  i = base.length;
+  j = source.length;
+  let endA = i;
+  let endB = j;
+  const edits = [];
+  for (const { a, b, length, left } of gaps.reverse()) {
+    let right = length;
+    for (let k = length - 1; k >= 0; k--) {
+      const ch = base[a + k];
+      i--;
+      j--;
+      while (i > a + k && base[i] !== ch) i--;
+      while (j > b + k && source[j] !== ch) j--;
+      if (i !== a + k || j !== b + k) right = k;
+    }
+    if (right <= left) continue;
+    edits.push({ from: a + right, to: endA, insert: source.slice(b + right, endB) });
+    endA = a + left;
+    endB = b + left;
+  }
+  edits.push({ from: 0, to: endA, insert: source.slice(0, endB) });
+  return ChangeSet.of(edits.reverse(), base.length, "\n");
 }
 
 /** One disk diff per cell. Each transaction is relative to the previous keystroke, including
  * when edits to another cell split the typing into several queue entries. */
 class SourceRebase {
-  private readonly disk: ChangeSet;
   private local: ChangeSet;
   private remote: ChangeSet;
 
@@ -168,13 +190,14 @@ class SourceRebase {
     private base: string,
     private source: string,
   ) {
-    this.remote = this.disk = ChangeSet.of(minimalChanges(base, source), base.length, "\n");
+    this.remote = diskChanges(base, source);
     this.local = ChangeSet.empty(base.length);
   }
 
   apply(typed: string, changes: readonly ChangeSet[]): string | null {
     if (this.base === this.source) return typed;
     if (typed === this.source) return typed;
+    if (!changes.length) return null;
     for (const change of changes) {
       if (change.length !== this.remote.length) return null;
       let overlap = false;
@@ -185,7 +208,6 @@ class SourceRebase {
       this.local = this.local.compose(change);
       this.remote = this.remote.map(change);
     }
-    if (!changes.length || touchesDisk(this.base, this.local, this.disk)) return null;
     const text = Text.of(typed.split("\n"));
     if (this.local.apply(Text.of(this.base.split("\n"))).toString() !== typed) return null;
     return this.remote.apply(text).toString();
