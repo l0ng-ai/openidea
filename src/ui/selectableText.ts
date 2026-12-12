@@ -88,7 +88,8 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
       disabled: !editable || secret || !selected,
       run: () => {
         focus();
-        void copyText(selected).then(() => document.execCommand("delete"));
+        // Synchronously, as the editor's Cut does: the text deleted is the text copied.
+        if (document.activeElement === el) document.execCommand("cut");
       },
     },
     {
