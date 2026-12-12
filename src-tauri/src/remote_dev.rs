@@ -221,6 +221,32 @@ impl Connection {
             .await
             .map_err(|e| lost_connection_error(older_server_error(e, &self.server_version, &self.host), self))
     }
+
+    /// Stable host-level identifier (independent of project folder) for Environment Sync baselines.
+    pub(crate) fn host_key(&self) -> String {
+        match &self.target {
+            RemoteTarget::Ssh { config } => format!("ssh://{config}"),
+            RemoteTarget::Wsl { distro } => format!("wsl://{distro}"),
+            RemoteTarget::DevContainer { folder, config } => {
+                if config.is_empty() {
+                    format!("devcontainer://{folder}")
+                } else {
+                    format!("devcontainer://{folder}:{config}")
+                }
+            }
+        }
+    }
+
+    /// Whether the connected `openidea-server` advertises Environment Sync RPC commands.
+    pub(crate) fn supports_env_sync(&self) -> bool {
+        self.commands.iter().any(|c| c == "env_sync_remote_manifest")
+    }
+
+    /// Invokes a project-host command on the remote `openidea-server` and decodes its JSON result.
+    pub(crate) async fn invoke_rpc<R: serde::de::DeserializeOwned>(&self, cmd: &str, args: Value) -> IdeResult<R> {
+        let call = Invoke { window: SERVER_WINDOW.to_owned(), cmd: cmd.to_owned(), args };
+        self.peer.request("invoke", &call, None).await.map_err(ide_host::rpc::error_from_reply)
+    }
 }
 
 /// An edit made in `source` (the desktop's window of `c` or one of its phones' windows) goes to

@@ -26,6 +26,8 @@ pub struct AppState {
     pub remote_dev: crate::remote_dev::Connections,
     /// Phones paired with this desktop, and their connections.
     pub mobile: Arc<crate::mobile::Mobile>,
+    /// Short-TTL per-host Remote Environment Sync plan cache.
+    pub env_sync_plans: ide_env_sync::orchestrator::PlanCache,
     /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
     pub built_in_server: crate::built_in_server::BuiltInServer,
     /// Broadcasts to every window.
@@ -144,6 +146,7 @@ impl AppState {
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
             mobile,
+            env_sync_plans: ide_env_sync::orchestrator::PlanCache::default(),
             built_in_server: crate::built_in_server::BuiltInServer::default(),
             host,
             startup: Startup {
