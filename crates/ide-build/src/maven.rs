@@ -364,13 +364,13 @@ struct RawPom {
 
 impl RawPom {
     /// Whether this POM is the `<parent>` that `parent` declares; `version` also compares the
-    /// version, taking any range as a match.
+    /// version.
     fn is(&self, parent: &ParentRef, version: bool) -> bool {
         let group = self.group_id.as_ref().or(self.parent.as_ref().map(|p| &p.group_id));
         let own = self.version.as_ref().or(self.parent.as_ref().map(|p| &p.version));
         self.artifact_id == parent.artifact_id
             && group == Some(&parent.group_id)
-            && (!version || own == Some(&parent.version) || parent.version.starts_with(['[', '(']))
+            && (!version || own == Some(&parent.version))
     }
 }
 
@@ -962,12 +962,16 @@ impl Resolver {
             }
         }
         let lexical = crate::gradle::normalize(&raw);
+        // Maven reads the lexical path, which need not be the file checked above.
+        if !self.poms.contains_key(&lexical) && !lexical.is_file() {
+            return None;
+        }
         self.pom_ref(&lexical).is_some_and(|p| p.is(parent, true)).then_some(lexical)
     }
 
     /// The parent POMs Maven reads through `relativePath` above `pom`, up to the first one
-    /// it takes from the local repository. Unlike the model, this has no depth limit: the cached
-    /// Maven output it guards reads the whole chain.
+    /// it takes from the local repository. Unlike the model, this is not cut at
+    /// `MAX_PARENT_DEPTH`: the cached Maven output it guards reads the whole chain.
     fn maven_parents(&mut self, pom: &Path) -> Vec<PathBuf> {
         // Only guards against a directory symlink that keeps lengthening a cyclic path.
         const MAX_CHAIN: usize = 64;
@@ -3795,7 +3799,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_inputs_take_a_relative_parent_within_a_version_range() {
+    fn cache_inputs_skip_a_relative_parent_declared_with_a_version_range() {
         let tmp = tempfile::tempdir().unwrap();
         write(
             tmp.path(),
@@ -3810,7 +3814,34 @@ mod tests {
             <relativePath>../shared</relativePath></parent><artifactId>app</artifactId></project>",
         );
         let files = build_files(&root, &load_with_repo(&root, None));
-        assert!(files.contains(&tmp.path().join("shared/pom.xml")), "{files:?}");
+        assert!(!files.contains(&tmp.path().join("shared/pom.xml")), "{files:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_inputs_skip_a_lexical_parent_that_is_not_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        write(
+            &base,
+            "ext/parent.xml",
+            "<project><groupId>g</groupId><artifactId>p</artifactId><version>1</version></project>",
+        );
+        std::fs::create_dir_all(base.join("ext/nested")).unwrap();
+        write(
+            &base,
+            "app/pom.xml",
+            "<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version>\
+            <relativePath>link/../parent.xml</relativePath></parent><artifactId>app</artifactId></project>",
+        );
+        std::os::unix::fs::symlink(base.join("ext/nested"), base.join("app/link")).unwrap();
+        // Reading a FIFO with no writer blocks.
+        assert!(std::process::Command::new("mkfifo").arg(base.join("app/parent.xml")).status().unwrap().success());
+        let root = base.join("app");
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(build_files(&root, &load_with_repo(&root, None))).unwrap());
+        let files = receive.recv_timeout(std::time::Duration::from_secs(20)).expect("load returned");
+        assert!(!files.contains(&base.join("app/parent.xml")), "{files:?}");
     }
 
     #[test]
