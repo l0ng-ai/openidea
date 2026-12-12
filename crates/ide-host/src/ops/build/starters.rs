@@ -50,11 +50,18 @@ pub(super) fn load(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    let groups = fetch(&pom.version, cancel)?;
+    let mut groups = fetch(&pom.version, cancel)?;
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
     project.require_trust()?;
+    for group in &mut groups {
+        group.items.retain(|item| pom.editable(&item.id));
+    }
+    groups.retain(|group| !group.items.is_empty());
+    if groups.is_empty() {
+        return Err(IdeError::invalid("No compatible Spring Boot starters were returned"));
+    }
     let available = groups.iter().flat_map(|g| g.items.iter().map(|d| d.id.clone())).collect();
     let selected = pom.selected(&available);
     let stamp = uuid::Uuid::new_v4().to_string();
@@ -165,6 +172,26 @@ mod tests {
         project.documents.undo_workspace_edit(id).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 
+        for customization in
+            ["<scope>test</scope>", "<version>4.0.0</version>", "<exclusions/>", "<classifier>tests</classifier>"]
+        {
+            let custom = before.replace(&web, &web.replace("</dependency>", &format!("{customization}</dependency>")));
+            std::fs::write(&path, &custom).unwrap();
+            let picker = open();
+            assert!(picker.selected.is_empty());
+            assert_eq!(picker.groups[0].items.len(), 1);
+            assert_eq!(picker.groups[0].items[0].id, JDBC);
+            assert!(apply(&project, &path, &picker.stamp, &[WEB.into()]).is_err());
+            apply(&project, &path, &open().stamp, &[JDBC.into()]).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                custom.replace("\t</dependencies>", &format!("{jdbc}\t</dependencies>"))
+            );
+            let id = ids.lock().pop().unwrap();
+            project.documents.undo_workspace_edit(id).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
+        }
+        std::fs::write(&path, &before).unwrap();
         let docs = &project.documents;
         let doc = docs.open(&path).unwrap().id;
         let draft = before.replace("\r\n", "\n").replace("keep", "unsaved");

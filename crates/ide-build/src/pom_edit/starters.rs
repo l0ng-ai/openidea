@@ -9,6 +9,7 @@ pub struct StarterPom<'a> {
     text: &'a str,
     project: xml::Element,
     direct: BTreeMap<String, (usize, usize)>,
+    customized: BTreeSet<String>,
 }
 
 fn invalid() -> IdeError {
@@ -46,6 +47,7 @@ impl<'a> StarterPom<'a> {
             }
         }
         let mut direct = BTreeMap::new();
+        let mut customized = BTreeSet::new();
         for dep in project.list("dependencies", "dependency") {
             let group = dep.text_of("groupId").ok_or_else(invalid)?;
             let artifact = dep.text_of("artifactId").ok_or_else(invalid)?;
@@ -56,16 +58,29 @@ impl<'a> StarterPom<'a> {
             {
                 return Err(invalid());
             }
-            if group == "org.springframework.boot"
-                && artifact.starts_with("spring-boot-starter-")
-                && (dep.child("classifier").is_some()
-                    || dep.text_of("type").is_some_and(|ty| ty != "jar")
-                    || direct.insert(artifact, (dep.start, dep.end)).is_some())
-            {
+            if group != "org.springframework.boot" || !artifact.starts_with("spring-boot-starter-") {
+                continue;
+            }
+            if direct.contains_key(&artifact) || customized.contains(&artifact) {
                 return Err(invalid());
             }
+            // A checkbox cannot represent a pinned version, a different scope or exclusions.
+            if dep.children.iter().all(|child| match child.name.as_str() {
+                "groupId" | "artifactId" => true,
+                "type" => child.text.trim() == "jar",
+                "scope" => child.text.trim() == "compile",
+                _ => false,
+            }) {
+                direct.insert(artifact, (dep.start, dep.end));
+            } else {
+                customized.insert(artifact);
+            }
         }
-        Ok(Self { version, text, project, direct })
+        Ok(Self { version, text, project, direct, customized })
+    }
+
+    pub fn editable(&self, artifact: &str) -> bool {
+        !self.customized.contains(artifact)
     }
 
     pub fn selected(&self, available: &BTreeSet<String>) -> Vec<String> {
@@ -75,7 +90,7 @@ impl<'a> StarterPom<'a> {
     /// Only the intersection with the catalog is editable. Other dependencies remain byte-for-byte intact.
     pub fn edits(&self, available: &BTreeSet<String>, selected: &[String]) -> IdeResult<Vec<TextEdit>> {
         let ids = selected.iter().collect::<BTreeSet<_>>();
-        if ids.len() != selected.len() || selected.iter().any(|id| !available.contains(id)) {
+        if ids.len() != selected.len() || selected.iter().any(|id| !available.contains(id) || !self.editable(id)) {
             return Err(invalid());
         }
         let mut edits = vec![];
