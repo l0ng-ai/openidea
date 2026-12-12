@@ -1,5 +1,6 @@
 //! The client against a fake Editor: a socket that answers as the OpenIDEA package does.
 use super::*;
+use std::sync::atomic::AtomicUsize;
 
 /// The fakes take the place of this process (the port comes from its id): one test at a time.
 static PORT: Mutex<()> = Mutex::new(());
@@ -7,6 +8,8 @@ static PORT: Mutex<()> = Mutex::new(());
 struct FakeEditor {
     words: Arc<Mutex<String>>,
     received: Arc<Mutex<Vec<(i32, String)>>>,
+    /// Every datagram, questions included.
+    datagrams: Arc<AtomicUsize>,
     stop: CancellationToken,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -19,10 +22,13 @@ impl FakeEditor {
         let words = Arc::new(Mutex::new(words.unwrap_or_default().to_owned()));
         let (received, stop) = (Arc::new(Mutex::new(Vec::new())), CancellationToken::new());
         let (state, log, stopped) = (words.clone(), received.clone(), stop.clone());
+        let datagrams = Arc::new(AtomicUsize::new(0));
+        let count = datagrams.clone();
         let thread = std::thread::spawn(move || {
             let mut buffer = [0; 1024];
             while !stopped.is_cancelled() {
                 let Ok((length, sender)) = socket.recv_from(&mut buffer) else { continue };
+                count.fetch_add(1, Ordering::AcqRel);
                 let (kind, value) = parse(&buffer[..length]).unwrap();
                 match kind {
                     PROJECT_PATH => _ = socket.send_to(&message(PROJECT_PATH, &project), sender),
@@ -32,7 +38,7 @@ impl FakeEditor {
                 }
             }
         });
-        Self { words, received, stop, thread: Some(thread) }
+        Self { words, received, datagrams, stop, thread: Some(thread) }
     }
 
     fn commands(&self) -> Vec<(i32, String)> {
@@ -286,9 +292,12 @@ fn refreshes_for_saved_assets_only_and_stops_with_the_project() {
     opened.wait_for(connected(""));
 
     opened.closed.cancel();
-    assert!(opened.editor.send(UnityCommand::Play).is_err());
-    assert_eq!(fake.commands(), []);
     eventually(|| Arc::strong_count(&opened.editor) == 1, || "the polling thread to stop".into());
+    std::thread::sleep(Duration::from_millis(100));
+    let before = fake.datagrams.load(Ordering::Acquire);
+    assert!(opened.editor.send(UnityCommand::Play).is_err());
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(fake.datagrams.load(Ordering::Acquire), before, "asked Unity after the project closed");
     drop(fake);
 }
 

@@ -109,10 +109,14 @@ impl UnityEditor {
 
     /// Blocks until the Editor confirmed its project, for [`ANSWER`] at most.
     pub fn send(&self, command: UnityCommand) -> IdeResult<()> {
+        let open = || match self.closed.is_cancelled() {
+            true => Err(IdeError::unavailable("The project was closed")),
+            false => Ok(()),
+        };
+        open()?;
         let found = look(&self.root);
-        if self.closed.is_cancelled() {
-            return Err(IdeError::unavailable("The project was closed"));
-        }
+        // Closed while Unity was asked.
+        open()?;
         match found {
             Found::Connected(socket, _) => {
                 socket.send(&command.message())?;
