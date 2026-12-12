@@ -2865,6 +2865,98 @@ describe("meters in the task header", () => {
     }
   });
 
+  it("treats every conversation row as near the view when there is no IntersectionObserver", async () => {
+    // Only `.conversationRow[data-near]` paints into its own layer. Without an observer nothing
+    // would set `data-near`, and every row would paint into the stream's layer again.
+    vi.stubGlobal("IntersectionObserver", undefined);
+    // Rows are measured (laid out once) two frames after they mount; run those frames.
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const flushFrames = () => {
+      for (let pass = 0; pass < 2; pass++) {
+        for (const cb of frames.splice(0)) cb(performance.now());
+      }
+    };
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const rows = [...container.querySelectorAll(`.${styles.conversationRow}`)];
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) expect(row).toHaveAttribute("data-near");
+      act(flushFrames);
+      // The cost: a row is skipped while off the view only by `:not([data-near])`, so there
+      // nothing skips and every row renders. That is what the view shows there anyway: with no
+      // observer to tell a row in the view from one away, every laid-out row would be skipped.
+      const skipping = `.${styles.conversationRow}[data-measured]:not([data-near])`;
+      const layered = `.${styles.conversationRow}[data-near]`;
+      for (const row of rows) {
+        expect(row).toHaveAttribute("data-measured");
+        expect(row.matches(layered)).toBe(true);
+        expect(row.matches(skipping)).toBe(false);
+      }
+    } finally {
+      raf.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("forgets the rows marked near without an observer once there is one", async () => {
+    // Without an observer every row is `data-near`. Those marks are the fallback's, not the
+    // observer's: left on, the observer would never clear them and the rows would keep their
+    // layer for good.
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const observers: { callback: IntersectionObserverCallback; targets: Set<Element> }[] = [];
+    class FakeIntersectionObserver {
+      targets = new Set<Element>();
+      constructor(callback: IntersectionObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+      takeRecords() {
+        return [];
+      }
+    }
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const row = container.querySelector(`.${styles.conversationRow}`)!;
+      expect(row).toHaveAttribute("data-near");
+
+      // An observer appears, and the effect that keeps the rows runs again. `fitWindowWidth` is
+      // what makes it run again: it is one of that effect's dependencies, and the default is
+      // `false`, so turning it on disposes the effect (its cleanup forgets the fallback's marks)
+      // and starts it over, when it reads `IntersectionObserver` afresh. Should the effect stop
+      // depending on it, the `observers` assertion below fails here: the test does not quietly
+      // lose what it covered.
+      vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+      act(() =>
+        useProject.setState({
+          settings: {
+            agents: {
+              fitWindowWidth: true,
+            },
+          } as never,
+        }),
+      );
+      expect(observers.length).toBeGreaterThan(0);
+      expect(observers.some((observer) => observer.targets.has(row))).toBe(true);
+      expect(row).not.toHaveAttribute("data-near");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("hides the status-bar Terminal button in the local checkout and opens the worktree's terminal otherwise", async () => {
     const opened: unknown[] = [];
     const disposeTerminal = registerActions([

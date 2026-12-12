@@ -169,7 +169,14 @@ function useOffscreenRows(
           );
     const watched = new Set<Element>();
     const watch = () => {
-      if (!near) return;
+      if (!near) {
+        // Without an observer nothing tells a row from the view, so every row is near it: one
+        // without `data-near` would paint into the stream's layer (`.conversationRow[data-near]`).
+        for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-near])`)) {
+          row.setAttribute("data-near", "");
+        }
+        return;
+      }
       for (const row of watched) {
         if (row.parentNode === el) continue;
         near.unobserve(row);
@@ -219,7 +226,11 @@ function useOffscreenRows(
       doc.removeEventListener("visibilitychange", onVisibilityChange);
       rows.disconnect();
       near?.disconnect();
-      for (const row of watched) row.removeAttribute("data-near");
+      // Every row, watched or marked by the fallback below: a mark the observer never set is one
+      // it never clears.
+      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}[data-near]`)) {
+        row.removeAttribute("data-near");
+      }
       authors.disconnect();
       resize.disconnect();
     };
