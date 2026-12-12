@@ -1667,3 +1667,72 @@ fn fetch_does_not_redirect_credential_bodies_or_expose_reflected_locations() {
         assert_eq!(target.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 }
+
+#[test]
+fn fetch_allows_a_granted_follow_up_after_a_redirect_discards_the_secret_body() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn request_head(stream: &mut std::net::TcpStream) -> Vec<u8> {
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
+        }
+        bytes
+    }
+
+    let source = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source_port = source.local_addr().unwrap().port();
+    let target_port = target.local_addr().unwrap().port();
+    let worker = std::thread::spawn(move || {
+        let (mut first, _) = source.accept().unwrap();
+        assert!(request_head(&mut first).starts_with(b"POST /start "));
+        let mut body = [0; 14];
+        first.read_exact(&mut body).unwrap();
+        assert_eq!(&body, b"test-refresh-1");
+        first
+            .write_all(b"HTTP/1.1 303 See Other\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let (mut next, _) = source.accept().unwrap();
+        let head = request_head(&mut next);
+        assert!(head.starts_with(b"GET /next "));
+        assert!(String::from_utf8_lossy(&head).lines().all(|line| {
+            line.split_once(':')
+                .is_none_or(|(name, value)| !name.eq_ignore_ascii_case("content-length") || value.trim() == "0")
+        }));
+        write!(
+            next,
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{target_port}/finish\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ).unwrap();
+        let (mut last, _) = target.accept().unwrap();
+        let head = request_head(&mut last);
+        assert!(head.starts_with(b"GET /finish "));
+        assert!(String::from_utf8_lossy(&head).lines().all(|line| {
+            line.split_once(':')
+                .is_none_or(|(name, value)| !name.eq_ignore_ascii_case("content-length") || value.trim() == "0")
+        }));
+        last.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_version(dir.path(), Arc::default(), "1.23");
+    api.shared.secrets.read().set(api.id(), "refresh", Some("test-refresh-1")).unwrap();
+    let response = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://localhost:{source_port}/start"),
+                headers: vec![],
+                body: Some(b"{{secret:refresh}}".to_vec()),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(response.body, b"ok");
+    worker.join().unwrap();
+}

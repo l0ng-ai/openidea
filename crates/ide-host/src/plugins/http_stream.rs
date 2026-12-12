@@ -18,6 +18,7 @@ struct Body {
     echoes: Option<Arc<ResponseSecrets>>,
     /// Raw bytes held back in case the next chunk completes a secret match.
     unverified: Vec<u8>,
+    prefixes: Vec<usize>,
     /// Redacted bytes the plugin hasn't read yet.
     pending: Vec<u8>,
     done: bool,
@@ -55,7 +56,8 @@ impl HttpStreams {
             return Err(HostError::Invalid("at most eight response streams per plugin".into()));
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let body = Body { response, echoes, unverified: Vec::new(), pending: Vec::new(), done: false };
+        let body =
+            Body { response, echoes, unverified: Vec::new(), prefixes: Vec::new(), pending: Vec::new(), done: false };
         entries.insert(
             (plugin.into(), id),
             Arc::new(Stream { body: tokio::sync::Mutex::new(body), closed: CancellationToken::new() }),
@@ -81,10 +83,20 @@ impl HttpStreams {
             let read = async {
                 let body = &mut *entry.body.lock().await;
                 while body.pending.is_empty() && !body.done {
-                    match body.response.chunk().await {
-                        Ok(Some(chunk)) if body.echoes.is_some() => body.unverified.extend_from_slice(&chunk),
-                        Ok(Some(chunk)) => body.pending = chunk.to_vec(),
-                        Ok(None) => body.done = true,
+                    let hold = match body.response.chunk().await {
+                        Ok(Some(chunk)) => {
+                            if let Some(echoes) = &body.echoes {
+                                body.unverified.extend_from_slice(&chunk);
+                                echoes.advance_prefixes(&mut body.prefixes, &chunk)
+                            } else {
+                                body.pending = chunk.to_vec();
+                                0
+                            }
+                        }
+                        Ok(None) => {
+                            body.done = true;
+                            0
+                        }
                         Err(error) => {
                             body.done = true;
                             body.unverified.clear();
@@ -94,11 +106,12 @@ impl HttpStreams {
                                 ide_http::client::describe(&error)
                             }));
                         }
-                    }
+                    };
                     if let Some(echoes) = &body.echoes {
-                        match echoes.redact_prefix(&body.unverified, body.done, &mut body.pending) {
+                        match echoes.redact_prefix(&body.unverified, hold, &mut body.pending) {
                             Ok(consumed) => {
                                 body.unverified.drain(..consumed);
+                                echoes.retain_prefixes(&mut body.prefixes, body.unverified.len());
                             }
                             Err(error) => {
                                 body.pending.clear();

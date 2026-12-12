@@ -2879,17 +2879,41 @@ pub mod current {
             || name.get(.."sec-websocket-".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("sec-websocket-"))
     }
 
-    fn encode_form_secret(input: &str) -> String {
+    fn encode_form_secret(input: &str, standard: bool) -> String {
         use std::fmt::Write;
         let mut out = String::with_capacity(input.len());
         for byte in input.bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                out.push(byte as char);
-            } else {
-                let _ = write!(&mut out, "%{byte:02X}");
+            match byte {
+                b' ' if standard => out.push('+'),
+                b'*' if standard => out.push('*'),
+                b'~' if !standard => out.push('~'),
+                b'-' | b'_' | b'.' => out.push(byte as char),
+                byte if byte.is_ascii_alphanumeric() => out.push(byte as char),
+                byte => {
+                    let _ = write!(&mut out, "%{byte:02X}");
+                }
             }
         }
         out
+    }
+
+    fn json_escape_non_ascii(input: &str, uppercase: bool) -> String {
+        use std::fmt::Write;
+        let mut output = String::with_capacity(input.len());
+        for character in input.chars() {
+            if character.is_ascii() {
+                output.push(character);
+            } else {
+                for unit in character.encode_utf16(&mut [0; 2]) {
+                    if uppercase {
+                        let _ = write!(output, "\\u{unit:04X}");
+                    } else {
+                        let _ = write!(output, "\\u{unit:04x}");
+                    }
+                }
+            }
+        }
+        output
     }
 
     fn redact_fetch_echoes(bytes: &[u8], patterns: &[(String, String)]) -> Vec<u8> {
@@ -2957,7 +2981,7 @@ pub mod current {
                     }
                     used.entry(name.to_owned()).or_insert_with(|| secret.clone());
                     if encode_form {
-                        push_bounded(&mut out, &encode_form_secret(&secret))?;
+                        push_bounded(&mut out, &encode_form_secret(&secret, false))?;
                     } else {
                         push_bounded(&mut out, &secret)?;
                     }
@@ -2993,7 +3017,15 @@ pub mod current {
                 if !value.is_empty() {
                     let placeholder = format!("{{{{secret:{name}}}}}");
                     let escaped = serde_json::Value::String(value.clone()).to_string();
-                    for pattern in [encode_form_secret(&value), escaped[1..escaped.len() - 1].to_owned(), value] {
+                    let escaped = &escaped[1..escaped.len() - 1];
+                    for pattern in [
+                        encode_form_secret(&value, false),
+                        encode_form_secret(&value, true),
+                        json_escape_non_ascii(escaped, false),
+                        json_escape_non_ascii(escaped, true),
+                        escaped.to_owned(),
+                        value,
+                    ] {
                         patterns.push((pattern, placeholder.clone()));
                     }
                 }
@@ -4687,6 +4719,20 @@ mod tests {
             mock.requests().last().unwrap().body.as_deref(),
             Some(b"grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d".as_slice())
         );
+        mock.set_secret("reflected", "form *~");
+        mock.on_fetch(|_| Ok(HttpResponse { status: 200, headers: vec![], body: b"form+*%7E".to_vec() }));
+        let reflected =
+            host::fetch(&HttpRequest::post("https://api.x.io/oauth/token", b"{{secret:reflected}}".as_slice()))
+                .unwrap();
+        assert_eq!(reflected.text(), "{{secret:reflected}}");
+        mock.set_secret("unicode", "é😀");
+        mock.on_fetch(|_| {
+            Ok(HttpResponse { status: 200, headers: vec![], body: br#"["\u00e9\ud83d\ude00"]"#.to_vec() })
+        });
+        let reflected =
+            host::fetch(&HttpRequest::post("https://api.x.io/oauth/token", b"{{secret:unicode}}".as_slice())).unwrap();
+        assert_eq!(reflected.text(), r#"["{{secret:unicode}}"]"#);
+        mock.on_fetch(|r| Ok(HttpResponse { status: 200, headers: vec![], body: r.body.clone().unwrap_or_default() }));
         let json = host::fetch(&HttpRequest {
             method: "POST".into(),
             url: "https://api.x.io/json".into(),

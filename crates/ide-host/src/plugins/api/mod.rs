@@ -1571,6 +1571,8 @@ impl PluginApi {
             .map_err(|_| HostError::Invalid(format!("method {:?}", request.method)))?;
         let post = method == reqwest::Method::POST;
         let grants = request.grants;
+        // This client serves one request. Earlier redirect hops can discard its body.
+        let body_carries_secrets = AtomicBool::new(body_with_secrets);
         let policy = reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 10 {
                 return attempt.error("too many redirects");
@@ -1584,14 +1586,19 @@ impl PluginApi {
             };
             if redirect_echoes.as_ref().is_some_and(|echoes| echoes.contains(to.as_str().as_bytes()))
                 || (from.is_some_and(|url| url.origin() != to.origin())
-                    && (secret_header_on_redirect || body_with_secrets && preserves_body))
+                    && (secret_header_on_redirect || body_carries_secrets.load(Ordering::Relaxed) && preserves_body))
             {
                 return attempt.error(RedirectDenied("redirect carrying secret values".into()));
             }
             let wanted =
                 from.map_or_else(|| ide_plugin::net_capability(to.as_str()), |url| redirect_capability(url, to));
             match wanted {
-                Ok(wanted) if grants.iter().any(|g| g.covers(&wanted)) => attempt.follow(),
+                Ok(wanted) if grants.iter().any(|g| g.covers(&wanted)) => {
+                    if !preserves_body {
+                        body_carries_secrets.store(false, Ordering::Relaxed);
+                    }
+                    attempt.follow()
+                }
                 Ok(wanted) => attempt.error(RedirectDenied(wanted.to_string())),
                 Err(error) => attempt.error(error),
             }
@@ -3676,7 +3683,7 @@ impl HostApi for PluginApi {
                     echoes.redact_headers(&mut headers)?;
                     if echoes.contains(&body) {
                         let mut redacted = Vec::new();
-                        echoes.redact_prefix(&body, true, &mut redacted)?;
+                        echoes.redact_prefix(&body, 0, &mut redacted)?;
                         body = redacted;
                     }
                 }
