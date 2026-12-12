@@ -11,7 +11,6 @@ import {
   Menu,
   SymbolBadge,
   Tree,
-  fileIconName,
   type MenuItem,
   type TreeHandle,
   T,
@@ -35,9 +34,11 @@ import {
 } from "./outline";
 import {
   getOutlineNodes,
+  isMarkdownOutline,
   releaseInheritedMembers,
   requestInheritedMembers,
-  useCollapsedStructure,
+  setStructureExpansion,
+  useStructureExpansion,
   useLiveOutline,
   useOutline,
   useOutlineNodes,
@@ -117,9 +118,10 @@ function SymbolRow({
   dim?: boolean;
 }) {
   const path = useOutline((s) => s.path);
+  const markdown = useOutline(isMarkdownOutline);
   return (
     <span className={clsx(styles.node, dim && styles.ancestor, node.inherited && styles.inherited)}>
-      {node.item.kind === "widget" ? (
+      {markdown ? null : node.item.kind === "widget" ? (
         <WidgetBadge name={node.item.name} />
       ) : (
         <SymbolBadge
@@ -139,20 +141,6 @@ function SymbolRow({
   );
 }
 
-/** The file itself, shown as the tree root like IDEA. */
-interface FileRoot {
-  key: string;
-  file: true;
-  name: string;
-  children: OutlineNode[];
-}
-type StructNode = OutlineNode | FileRoot;
-const FILE_KEY = "\u0000file";
-const isFile = (n: StructNode): n is FileRoot => "file" in n;
-
-// ---------------------------------------------------------------------------
-// Tool window
-
 export function StructureView() {
   useLiveOutline();
   const path = useOutline((s) => s.path);
@@ -162,17 +150,18 @@ export function StructureView() {
   const autoscroll = useStructureOptions((s) => s.autoscrollFromSource);
   const caret = useTracking((s) => s.caret);
   const shownLine = useShownLine(path);
-  const collapsed = useCollapsedStructure((s) => s.keys);
+  const markdown = useOutline(isMarkdownOutline);
+  const doc = useOutline((s) => s.doc);
+  const expansion = useStructureExpansion((s) => (doc === null ? undefined : s.byDoc.get(doc)));
   const nodes = useOutlineNodes(true);
   const tree = useRef<TreeHandle>(null);
   const revealing = useRef(false);
 
-  const expandable = useMemo(() => [FILE_KEY, ...allKeys(nodes)], [nodes]);
-  const expanded = useMemo(() => new Set(expandable.filter((k) => !collapsed.has(k))), [expandable, collapsed]);
-  const roots = useMemo<StructNode[]>(
-    () => [{ key: FILE_KEY, file: true, name: path ? basename(path) : "", children: nodes }],
-    [nodes, path],
-  );
+  const expandable = useMemo(() => allKeys(nodes), [nodes]);
+  const expanded = useMemo(() => {
+    const roots = markdown ? new Set(nodes.map((n) => n.key)) : null;
+    return new Set(expandable.filter((key) => expansion?.get(key) ?? (!roots || roots.has(key))));
+  }, [expandable, expansion, markdown, nodes]);
 
   // Autoscroll from source: select the innermost symbol around the caret, or
   // around the line on screen of a Markdown file shown Preview only.
@@ -186,17 +175,15 @@ export function StructureView() {
 
   useEffect(() => {
     if (!caretKey) return;
-    const hidden = caretPath.slice(0, -1).filter((k) => collapsed.has(k));
-    if (hidden.length) {
-      const next = new Set(collapsed);
-      hidden.forEach((k) => next.delete(k));
-      useCollapsedStructure.setState({ keys: next });
-      return; // re-runs once the ancestors are expanded
+    const ancestors = caretPath.slice(0, -1);
+    if (ancestors.some((key) => !expanded.has(key))) {
+      setStructureExpansion(doc, expandable, new Set([...expanded, ...ancestors]));
+      return;
     }
     revealing.current = true;
     tree.current?.reveal(caretKey);
     revealing.current = false;
-  }, [caretKey, caretPath, collapsed]);
+  }, [caretKey, caretPath, doc, expandable, expanded]);
 
   if (!path)
     return (
@@ -212,61 +199,60 @@ export function StructureView() {
     );
   }
 
+  if (!nodes.length)
+    return (
+      <EmptyState>
+        <T>no symbols</T>
+      </EmptyState>
+    );
+
   return (
     <div className={styles.root}>
-      <Tree<StructNode>
+      <Tree<OutlineNode>
         className={styles.tree}
         aria-label="Structure"
         handleRef={tree}
-        roots={roots}
+        roots={nodes}
         getKey={(n) => n.key}
-        getLabel={(n) =>
-          isFile(n) ? n.name : n.item.kind === "widget" ? `${n.item.name} ${n.item.detail ?? ""}` : n.item.name
-        }
+        getLabel={(n) => (n.item.kind === "widget" ? `${n.item.name} ${n.item.detail ?? ""}` : n.item.name)}
         getChildren={(n) => (n.children.length ? n.children : undefined)}
         isExpandable={(n) => n.children.length > 0}
         expanded={expanded}
-        onExpandedChange={(next) =>
-          useCollapsedStructure.setState({ keys: new Set(expandable.filter((k) => !next.has(k))) })
-        }
+        onExpandedChange={(keys) => setStructureExpansion(doc, expandable, keys)}
         onSelectionChange={(_next, lead) => {
-          if (revealing.current || !lead || isFile(lead)) return;
+          if (revealing.current || !lead) return;
           if (useStructureOptions.getState().autoscrollToSource) navigate(path, lead, false);
         }}
         multiSelect={false}
         activateExpandable
-        onActivate={(n) => !isFile(n) && navigate(path, n, true)}
-        renderNode={(n, s) =>
-          isFile(n) ? (
-            <span className={styles.node}>
-              <Icon name={fileIconName(n.name)} size={16} className={styles.badge} />
-              <HighlightedText className={styles.name} text={n.name} indices={s.matches} tone="strong" />
-              {!n.children.length && (
-                <span className={styles.detail}>
-                  <T>no symbols</T>
-                </span>
-              )}
-            </span>
-          ) : (
-            <SymbolRow node={n} indices={s.matches} selected={s.selected} />
-          )
-        }
+        onActivate={(n) => navigate(path, n, true)}
+        renderNode={(n, s) => <SymbolRow node={n} indices={s.matches} selected={s.selected} />}
       />
     </div>
   );
 }
 
 export function StructureHeaderActions() {
-  const path = useOutline((s) => (s.items === null ? null : s.path));
-  return path ? <StructureViewOptions key={path} /> : null;
+  const available = useOutline(
+    (s) => !!s.path && ((s.language !== "plaintext" && s.language !== "ignore") || !!s.items?.length),
+  );
+  return available ? <StructureViewOptions /> : null;
 }
 
 function StructureViewOptions() {
+  const markdown = useOutline(isMarkdownOutline);
   const inheritedSupported = useOutline((s) => s.inheritedSupported);
   const flutter = useOutline((s) => s.flutter);
   const items = useOutline((s) => s.flutter ?? s.items);
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    return useOutline.subscribe((next, prev) => {
+      if (next.path !== prev.path || next.doc !== prev.doc || isMarkdownOutline(next)) setOpen(false);
+    });
+  }, [open]);
+  const showMenu = open && !markdown;
   const narrowed = useStructureOptions(
     (s) =>
       s.alphabetical ||
@@ -284,15 +270,16 @@ function StructureViewOptions() {
         title="View Options"
         size="small"
         iconSize={16}
-        pressed={narrowed}
+        disabled={markdown}
+        pressed={!markdown && narrowed}
         aria-haspopup="menu"
-        aria-expanded={open}
+        aria-expanded={showMenu}
         onClick={() => setOpen((value) => !value)}
       />
       <Menu
-        open={open}
+        open={showMenu}
         anchor={anchor}
-        items={open ? viewOptionItems(items ?? [], !!flutter, inheritedSupported) : []}
+        items={showMenu ? viewOptionItems(items ?? [], !!flutter, inheritedSupported) : []}
         onClose={() => setOpen(false)}
         placement="bottom-end"
         aria-label="View Options"
@@ -342,6 +329,7 @@ function FileStructureDialog() {
   const path = useOutline((s) => s.path);
   const items = useOutline((s) => s.items);
   const loading = useOutline((s) => s.loading);
+  const markdown = useOutline(isMarkdownOutline);
   const alphabetical = useStructureOptions((s) => s.alphabetical);
   const narrowDown = useStructureOptions((s) => s.narrowDown);
   const showFields = useStructureOptions((s) => s.showFields);
@@ -564,12 +552,16 @@ function FileStructureDialog() {
           placement="bottom-end"
           aria-label={tx("View Options")}
           items={[
-            {
-              label: "Sort Alphabetically",
-              checked: alphabetical,
-              run: () => useStructureOptions.setState({ alphabetical: !alphabetical }),
-            },
-            { kind: "separator" },
+            ...(!markdown
+              ? ([
+                  {
+                    label: "Sort Alphabetically",
+                    checked: alphabetical,
+                    run: () => useStructureOptions.setState({ alphabetical: !alphabetical }),
+                  },
+                  { kind: "separator" },
+                ] satisfies MenuItem[])
+              : []),
             {
               label: "Narrow down on typing",
               checked: narrowDown,
