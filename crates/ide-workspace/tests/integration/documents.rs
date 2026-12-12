@@ -1211,7 +1211,7 @@ fn code_insight_limit_uses_file_bytes_for_disk_and_virtual_documents() {
     fs::write(&path, ide_vfs::encode(&decoded, "utf-16le", true).unwrap()).unwrap();
     let doc = f.docs.open(&path).unwrap();
     assert!(doc.large && !doc.too_large && !doc.read_only);
-    assert!(f.docs.load_file_as(&path, "utf-16le").unwrap().large);
+    assert!(f.docs.load_file_as(&path, "utf-16le", false).unwrap().large);
     f.docs.close(doc.id);
     set_limit(2);
     let reopened = f.docs.open(&path).unwrap();
