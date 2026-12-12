@@ -840,6 +840,18 @@ impl Documents {
         let (absent, kept): (Vec<_>, Vec<_>) =
             record.paths.iter().enumerate().partition(|(_, saved)| saved.backup.is_none());
         let skipped: Vec<PathBuf> = left.iter().map(|left| left.path.clone()).collect();
+        let replace = |saved: &SavedPath| -> IdeResult<()> {
+            match fs::symlink_metadata(&saved.path) {
+                Ok(_) => ide_vfs::delete_permanently(&saved.path)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            if let Some(backup) = &saved.backup {
+                copy_snapshot(backup, &saved.path)?;
+            }
+            Ok(())
+        };
+        let mut in_place_paths = Vec::new();
         for (index, saved) in absent.into_iter().chain(kept) {
             if skipped.contains(&saved.path) {
                 continue;
@@ -854,29 +866,42 @@ impl Documents {
                 _ => Ok(false),
             };
             let result = match in_place {
-                Ok(true) => Ok(()),
+                Ok(true) => {
+                    in_place_paths.push(saved);
+                    Ok(())
+                }
                 Err(InPlaceError { error, untouched, replaced }) => {
-                    // A file found at the path is never replaced, even when the opened one could not
-                    // be put back: its bytes are then only in the copy, which recover keeps.
-                    if untouched || replaced {
-                        left.push(Left { path: saved.path.clone(), replaced, damaged: !untouched });
+                    match (saved.file, untouched || replaced || last) {
+                        // The opened file holds part of this restore's write, and its bytes are in
+                        // the copy: the rollback after it may write it in place again.
+                        (Some(file), false) => {
+                            if let Ok(bytes) = fs::read(&saved.path) {
+                                written.insert(file, blake3::hash(&bytes));
+                            }
+                        }
+                        // A file found at the path is never replaced, and one the rollback could not
+                        // put back keeps the copy, which recover keeps and names.
+                        _ => left.push(Left { path: saved.path.clone(), replaced, damaged: !untouched }),
                     }
                     Err(error)
                 }
-                Ok(false) => (|| {
-                    match fs::symlink_metadata(&saved.path) {
-                        Ok(_) => ide_vfs::delete_permanently(&saved.path)?,
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e.into()),
-                    }
-                    if let Some(backup) = &saved.backup {
-                        copy_snapshot(backup, &saved.path)?;
-                    }
-                    Ok::<_, IdeError>(())
-                })(),
+                Ok(false) => replace(saved),
             };
             if let Err(error) = result {
                 out_of_sync |= error.kind == ErrorKind::OutOfSync;
+                failed_paths.push(saved.path.clone());
+                errors.push(format!("{}: {error}", saved.path.display()));
+            }
+        }
+        // Another program may have written a file restored in place, through any of its links, while
+        // later paths were restored: replace it as main does, which leaves those bytes to the links.
+        for saved in in_place_paths {
+            let (Some(backup), Some(file)) = (&saved.backup, saved.file) else { continue };
+            if file_identity(&saved.path) != Some(file) || fs::read(&saved.path).ok() == fs::read(backup).ok() {
+                continue;
+            }
+            written.remove(&file);
+            if let Err(error) = replace(saved) {
                 failed_paths.push(saved.path.clone());
                 errors.push(format!("{}: {error}", saved.path.display()));
             }
@@ -1190,7 +1215,13 @@ fn restore_in_place(
     // Only a file that still holds what the operation wrote is written in place.
     let Some(expected) = expected else { return Ok(false) };
     in_place_hook("open", scratch)?;
-    let mut handle = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    // Until the truncate nothing was written: a file that can't be opened for writing, or whose
+    // bytes can't be kept, is replaced as main does.
+    let mut handle = match fs::OpenOptions::new().read(true).write(true).open(path) {
+        Ok(handle) => handle,
+        Err(_) if file_identity(path) == Some(file) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
     in_place_hook("opened", scratch)?;
     let meta = handle.metadata()?;
     // The path is checked too: a file moved onto it after the open leaves the opened one with
@@ -1213,10 +1244,17 @@ fn restore_in_place(
     if blake3::hash(&now) != expected {
         return Ok(false);
     }
-    let mut copy = tempfile::Builder::new().prefix(&format!("in-place-{index}-")).tempfile_in(scratch)?;
-    copy.write_all(&now)?;
-    ide_vfs::sync(copy.as_file(), copy.path())?;
-    let (_, copy) = copy.keep().map_err(|error| error.error)?;
+    let copy = (|| {
+        let mut copy = tempfile::Builder::new().prefix(&format!("in-place-{index}-")).tempfile_in(scratch)?;
+        copy.write_all(&now)?;
+        ide_vfs::sync(copy.as_file(), copy.path())?;
+        copy.keep().map(|(_, copy)| copy).map_err(|error| error.error)
+    })();
+    let copy = match copy {
+        Ok(copy) => copy,
+        Err(_) if file_identity(path) == Some(file) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
     // Persists the manifest that maps the copy to its path, the copy's name, the folder's recovery
     // marker and the folder's own name. A temp dir we may not open (mode 0300) only loses the
     // last one's durability.
@@ -1883,6 +1921,7 @@ mod tests {
             if external {
                 assert_eq!(read(&c), "external\n", "the write through the third link survives");
                 assert_eq!(read(&b), "old\n");
+                assert_eq!(read(&a), "old\n", "the name restored first is replaced too");
             } else {
                 assert_eq!([read(&a), read(&b), read(&c)], ["old\n", "old\n", "old\n"]);
             }
@@ -1912,6 +1951,71 @@ mod tests {
         assert!(error.message.contains("injected commit failure"), "{}", error.message);
         assert_eq!(fs::read_to_string(&first).unwrap(), "old\n");
         assert_eq!(fs::read_to_string(&link).unwrap(), "external\n");
+    }
+
+    /// Undo whose write and put-back both fail leaves the file to the rollback, which writes the
+    /// refactored bytes back in place so the other link is not left cut short. When that fails
+    /// too, the copy of those bytes is kept and named.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_cut_short_by_undo_is_put_back_in_place_by_its_rollback() {
+        for failures in [2, usize::MAX] {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("a.txt");
+            let link = tmp.path().join("b.txt");
+            fs::write(&file, "old\n").unwrap();
+            fs::hard_link(&file, &link).unwrap();
+            let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+            docs.apply_workspace_edit(&replace_old(&[&file])).unwrap();
+            let id = docs.workspace_edits.lock().next;
+            let count = std::cell::Cell::new(0);
+            set_in_place_hook(move |at, _| {
+                if at == "truncated" && count.replace(count.get() + 1) < failures {
+                    return Err(std::io::Error::other("injected write failure"));
+                }
+                Ok(())
+            });
+            let error = docs.undo_workspace_edit(id).unwrap_err();
+            set_in_place_hook(|_, _| Ok(()));
+            let recovery = error.message.split("Recovery files: ").nth(1);
+            if failures == 2 {
+                assert!(recovery.is_none(), "{}", error.message);
+                assert_eq!(fs::read_to_string(&file).unwrap(), "new\n");
+                assert_eq!(fs::read_to_string(&link).unwrap(), "new\n", "the link is whole again");
+            } else {
+                let recovery = recovery.expect("the copy is kept");
+                let kept = fs::read_dir(recovery)
+                    .unwrap()
+                    .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
+                    .any(|text| text == "new\n");
+                assert!(kept, "{}", error.message);
+                fs::remove_dir_all(recovery).unwrap();
+            }
+        }
+    }
+
+    /// A hard-linked file that can't be opened for writing is replaced as main does, instead of
+    /// being left with the refactored text.
+    #[cfg(unix)]
+    #[test]
+    fn rollback_replaces_a_linked_file_it_cannot_open_for_writing() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let [first, link, second] = ["a.txt", "b.txt", "c.txt"].map(|name| tmp.path().join(name));
+        fs::write(&first, "old\n").unwrap();
+        fs::hard_link(&first, &link).unwrap();
+        fs::write(&second, "old\n").unwrap();
+        let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+        docs.apply_workspace_edit_inner(&replace_old(&[&first, &second]), true, &mut |index| {
+            if index == 1 {
+                fs::set_permissions(&first, fs::Permissions::from_mode(0o444))?;
+                return Err(IdeError::new(ErrorKind::Io, "injected commit failure"));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(fs::read_to_string(&first).unwrap(), "old\n");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "old\n");
     }
 
     /// Undo and then redo both write a hard-linked file in place, so its other link follows both.
