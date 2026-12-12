@@ -178,3 +178,29 @@ it("matches a nested package initializer by complete segments and honors a resol
   expect(await resolve(null)).toEqual([base]);
   expect(await resolve("/workspace/pkg/model.py")).toEqual([]);
 });
+
+it.each([".model", "pkg.model"])("prefers an explicit %s alias over a unique unrelated class", async (module) => {
+  const source = "/workspace/repo/pkg/child.py";
+  const base = cls("/workspace/repo/pkg/model.py", "Base");
+  const other = cls("/workspace/examples/demo.py", "Base");
+  const unrelated = cls("/workspace/examples/unrelated.py", "Parent");
+  const child = cls(source, "Child", ["Parent"]);
+  const index = inheritanceIndex([base, other, unrelated, child], {
+    readFiles: async () => new Map([[source, [`from ${module} import Base as Parent`]]]),
+    moduleFile: async (name) => (name === ".model" ? base.path : null),
+  });
+  expect(await index.resolve("Parent", source)).toEqual([base]);
+  expect((await index.subclasses()).get(declarationKey(base))).toEqual([child]);
+  expect((await index.subclassesIn(unrelated.path)).size).toBe(0);
+});
+
+it("never substitutes a unique global class for a missing relative import and batches the reads", async () => {
+  const base = cls("/workspace/examples/demo.py", "Base");
+  const missing = cls("/workspace/repo/pkg/child.py", "Child", ["Base"]);
+  const implicit = cls("/workspace/other.py", "Other", ["Base"]);
+  const read = vi.fn(async () => new Map([[missing.path, ["from .missing import Base"]]]));
+  const index = inheritanceIndex([base, missing, implicit], { readFiles: read, moduleFile: async () => null });
+  expect((await index.subclasses()).get(declarationKey(base))).toEqual([implicit]);
+  expect(await index.resolve("Base", missing.path)).toEqual([]);
+  expect(read).toHaveBeenCalledExactlyOnceWith([missing.path, implicit.path]);
+});

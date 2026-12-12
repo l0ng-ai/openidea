@@ -147,9 +147,9 @@ export interface InheritanceIndex {
   subclassesIn(path: string): Promise<ReadonlyMap<string, ClassInheritance[]>>;
   /** Drop resolutions based on the previous text of an open file. */
   invalidateImports(path: string): void;
-  /** A base that names one class, or a class of the subclass's own file. */
+  /** A base declared in the subclass's own file. */
   exact(name: string, from: string): ClassInheritance[];
-  /** `exact`, else the declaration the file's imports point at (empty when unknown). */
+  /** Local declarations first, then imports, then a unique project class if there is no binding. */
   resolve(name: string, from: string): Promise<ClassInheritance[]>;
   /** Reads the imports of `paths` in one batch, ahead of the `resolve` calls that need them. */
   readImports(paths: readonly string[]): Promise<void>;
@@ -162,10 +162,8 @@ function addClass(map: Map<string, ClassInheritance[]>, key: string, decl: Class
 }
 
 /**
- * Index a graph for lookups. A base name is only trusted when it names one class in the
- * project or a class of the subclass's own file: a `Config` declared in hundreds of
- * modules must not make every one of them a subclass of every other. When several files
- * declare it, the subclass file's own imports decide (`from x.y import Config`).
+ * A unique name elsewhere in the project can still be unrelated: an import alias
+ * may bind that name to a different class, or refer to an unindexed dependency.
  */
 export function inheritanceIndex(graph: readonly ClassInheritance[], deps: InheritanceDeps): InheritanceIndex {
   const byName = new Map<string, ClassInheritance[]>();
@@ -182,7 +180,9 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const answers = new Map<string, Map<string, Promise<ClassInheritance[]>>>();
   const exact = (name: string, from: string): ClassInheritance[] => {
     const found = byName.get(name) ?? [];
-    return found.length <= 1 ? found : (byPath.get(from) ?? []).filter((c) => c.name === name);
+    return found.length <= 1
+      ? found.filter((c) => c.path === from)
+      : (byPath.get(from) ?? []).filter((c) => c.name === name);
   };
   const bindingsOf = (from: string): Promise<Map<string, ImportBinding> | null> => {
     let pending = imports.get(from);
@@ -243,16 +243,18 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
     },
     resolve: (name, from) => {
       const found = exact(name, from);
-      if (found.length || !deps.moduleFile) return Promise.resolve(found);
+      if (found.length) return Promise.resolve(found);
+      const global = byName.get(name) ?? [];
+      const fallback = global.length === 1 ? global : [];
+      if (!deps.moduleFile) return Promise.resolve(fallback);
       const moduleFile = deps.moduleFile;
-      // No class of that name at all: it may be an import alias (`import X as Y`).
       let resolved = answers.get(from);
       if (!resolved) answers.set(from, (resolved = new Map()));
       let pending = resolved.get(name);
       if (!pending) {
         pending = (async () => {
           const binding = (await bindingsOf(from))?.get(name);
-          if (!binding) return [];
+          if (!binding) return fallback;
           const candidates = byName.get(binding.name);
           if (!candidates?.length) return [];
           // `from . import X` names the package itself: resolve its `__init__`.
