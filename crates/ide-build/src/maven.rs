@@ -703,8 +703,8 @@ struct Resolver {
     contexts: HashMap<(PathBuf, PathBuf), Inherited>,
     /// By POM, the parent Maven reads through `relativePath` ([`Resolver::maven_parent`]).
     maven_parents: HashMap<PathBuf, Option<PathBuf>>,
-    /// An imported BOM was not in the local repository: the model lacks an input Maven reads.
-    missing_import: bool,
+    /// Maven may import a BOM the resolver couldn't read or identify.
+    untracked_import: bool,
 }
 
 /// `~/.m2/repository`, or `<localRepository>` from `~/.m2/settings.xml`.
@@ -939,7 +939,7 @@ impl Resolver {
             poms: HashMap::new(),
             contexts: HashMap::new(),
             maven_parents: HashMap::new(),
-            missing_import: false,
+            untracked_import: false,
         }
     }
 
@@ -1133,8 +1133,11 @@ impl Resolver {
                 if let Some(bom) = self.repo_pom(&g, &a, &v) {
                     imported.extend(self.resolved_managed(&bom, depth + 1));
                 } else {
-                    self.missing_import = true;
+                    self.untracked_import = true;
                 }
+            } else if m.scope.as_deref().is_some_and(|scope| scope.contains("${")) {
+                // Maven can interpolate this to "import" using properties outside the hashed POMs.
+                self.untracked_import = true;
             }
         }
         let own: Vec<RawDep> = local_managed.iter().filter(|m| m.scope.as_deref() != Some("import")).cloned().collect();
@@ -2204,7 +2207,7 @@ pub(crate) fn load_from_poms(
     // can have the same group and artifact but different relative paths.
     // The relative parents Maven reads are hashed with the projects (`build_files`).
     let hashed: HashSet<&PathBuf> = model.parent_poms.values().flatten().map(|(p, _)| p).collect();
-    model.untracked_inputs |= resolver.missing_import;
+    model.untracked_inputs |= resolver.untracked_import;
     // `.mvn` options (profiles, properties, extensions) change what Maven resolves but are not hashed.
     let mvn_dirs: BTreeSet<&Path> = resolver.configs.values().filter_map(|(file, _)| file.parent()).collect();
     model.option_files = mvn_dirs
@@ -3802,6 +3805,29 @@ mod tests {
         );
         let model = load_with_repo(&root, Some(repo));
         assert!(model.untracked_inputs);
+    }
+
+    #[test]
+    fn a_property_in_a_managed_scope_can_import_a_bom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let repo = tmp.path().join("repo");
+        write(
+            &root,
+            "pom.xml",
+            "<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version>\
+             <properties><bom.scope>import</bom.scope></properties>\
+             <dependencyManagement><dependencies><dependency>\
+             <groupId>g</groupId><artifactId>bom</artifactId><version>1</version>\
+             <type>pom</type><scope>${bom.scope}</scope></dependency></dependencies></dependencyManagement></project>",
+        );
+        assert!(load_with_repo(&root, Some(repo.clone())).untracked_inputs);
+        write(
+            &repo,
+            "g/bom/1/bom-1.pom",
+            "<project><groupId>g</groupId><artifactId>bom</artifactId><version>1</version></project>",
+        );
+        assert!(load_with_repo(&root, Some(repo)).untracked_inputs);
     }
 
     #[test]

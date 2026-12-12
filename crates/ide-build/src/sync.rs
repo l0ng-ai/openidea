@@ -346,6 +346,8 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
+    // Keep an older cache usable, but include it in the next workspace reload until options are hashed.
+    model.untracked_inputs |= cache.option_hash.is_none();
     // Another JDK can switch profiles of the same build files.
     let changed = cache.hash != hash_files(&maven::build_files(root, model))
         || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations)
@@ -1057,21 +1059,24 @@ mod tests {
             write_cache(&cache_dir, MAVEN_CACHE, &cache).unwrap();
             model
         };
-        let stale = || {
+        let read = || {
             let mut model = load();
             apply_maven_cache(&root, &cache_dir, &mut model);
-            model.stale
+            model
         };
-        // A cache written before option files were hashed keeps matching after an upgrade.
-        write(None);
-        assert!(!stale());
-        let model = write(Some(String::new()));
+        // The upgrade alone doesn't trigger a reload, but the next workspace reload must include it.
+        let model = write(None);
+        let legacy = read();
+        assert!(!legacy.stale);
+        assert!(legacy.untracked_inputs);
         write(Some(hash_files(&model.option_files)));
-        assert!(!stale());
+        let current = read();
+        assert!(!current.stale);
+        assert!(!current.untracked_inputs);
         std::fs::write(root.join(".mvn/maven.config"), "-Pother\n").unwrap();
-        assert!(stale());
+        assert!(read().stale);
         std::fs::remove_file(root.join(".mvn/maven.config")).unwrap();
-        assert!(stale());
+        assert!(read().stale);
     }
 
     #[test]
