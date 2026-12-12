@@ -1245,7 +1245,7 @@ export const commands = {
 	jupyterServerRemove: (url: string) => typedError<null, IdeError>(__TAURI_INVOKE("jupyter_server_remove", { url })),
 	/**  The saved servers and their kernel specs; a server that cannot be reached has none. */
 	jupyterServers: () => typedError<JupyterServer[], IdeError>(__TAURI_INVOKE("jupyter_servers")),
-	jvmFilePresentations: (paths: string[]) => typedError<JvmFilePresentation[], IdeError>(__TAURI_INVOKE("jvm_file_presentations", { paths })),
+	jvmFilePresentations: (paths: string[]) => typedError<JvmFilePresentation_Serialize[], IdeError>(__TAURI_INVOKE("jvm_file_presentations", { paths })),
 	languages: () => __TAURI_INVOKE<LanguageInfo_Serialize[]>("languages"),
 	/**
 	 *  Edits the loose file `path` in this window without a project (LightEdit);
@@ -1485,6 +1485,12 @@ export const commands = {
 	 *  targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
 	 */
 	lspSpringBeanMarkers: (request: RequestId, doc: DocId) => typedError<SpringBeanMarker[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_bean_markers", { request, doc })),
+	/**
+	 *  The document's Spring event markers (publishing calls with their listeners, listeners with the
+	 *  places that publish their event); `None` when no server attached to it provides them. Cancel
+	 *  with `cancel_request(request)`.
+	 */
+	lspSpringEventMarkers: (request: RequestId, doc: DocId) => typedError<SpringEventMarker[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_event_markers", { request, doc })),
 	/**  Stops a language server; it starts again when a file it serves is opened. */
 	lspStop: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_stop", { server })),
 	/**
@@ -13129,9 +13135,20 @@ export type JvmField = {
 
 export type JvmFieldsResult = { status: "ready"; fields: JvmField[] } | { status: "unavailable"; reason: JvmInspectUnavailable };
 
-export type JvmFilePresentation = {
+export type JvmFilePresentation = JvmFilePresentation_Serialize | JvmFilePresentation_Deserialize;
+
+export type JvmFilePresentation_Deserialize = {
 	path: string,
 	presentation: JvmPresentation,
+	/**  Simple names to invalidate on a change, including a missing immediate base. */
+	bases?: string[],
+};
+
+export type JvmFilePresentation_Serialize = {
+	path: string,
+	presentation: JvmPresentation,
+	/**  Simple names to invalidate on a change, including a missing immediate base. */
+	bases?: string[],
 };
 
 export type JvmHeapUnavailable = 
@@ -13966,7 +13983,9 @@ export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" |
 /**  Spring bean markers of open documents may have changed. */
 "springBeanMarkers" | 
 /**  Spring AOP markers of open documents may have changed. */
-"springAopMarkers";
+"springAopMarkers" | 
+/**  Spring event markers of open documents may have changed. */
+"springEventMarkers";
 
 export type MainToolbarSettings = {
 	left?: string[],
@@ -14153,6 +14172,8 @@ export type MavenRunTestsUsing =
 
 /**  Build Tools › Maven. */
 export type MavenSettings = {
+	/**  Discover POMs in the project in addition to manually linked reactors. */
+	autoDiscover?: boolean,
 	/**  JDK home used to run Maven; empty = Project JDK, else the POM's Java version. */
 	runnerJre?: string,
 	/**  Project-relative root POMs removed from the Maven project model. */
@@ -18734,6 +18755,30 @@ export type SpringBeanTarget = {
 	location: Location,
 	label: string,
 	resolution: SpringBeanResolution,
+};
+
+export type SpringEventDirection = 
+/**  On a publisher: its targets are the listeners that receive the event. */
+"toListener" | 
+/**  On a listener: its targets are the places that publish an event it receives. */
+"toPublisher";
+
+/**
+ *  A Spring event marker on a Java file: a place that publishes an event (`ToListener`) or a
+ *  listener (`ToPublisher`), whichever server found it.
+ */
+export type SpringEventMarker = {
+	/**  The name of the publishing call, the listener method or the listener class. */
+	range: Range,
+	name: string,
+	direction: SpringEventDirection,
+	/**  Never empty. */
+	targets: SpringEventTarget[],
+};
+
+export type SpringEventTarget = {
+	location: Location,
+	label: string,
 };
 
 export type SqlDialectRule = {

@@ -585,6 +585,7 @@ impl Host {
                         &excluded_poms,
                         &excluded_folders,
                         build_files.as_deref(),
+                        effective.languages.java.maven.auto_discover,
                     );
                     ide_sdk::apply::configure_gradle_import(
                         cfg,
@@ -2727,12 +2728,13 @@ fn member_excludes(settings: &SettingsStore, root: &Path) -> BTreeMap<PathBuf, V
         true => linked_roots(root, &settings.effective(), &[]).excluded_globs(),
         false => Vec::new(),
     };
+    let mut reader = settings.reader();
     workspace
         .projects
         .into_iter()
         .filter(|p| p != root && p.is_dir())
         .map(|p| {
-            let own = settings.for_project(&p).effective();
+            let own = reader.effective(&p);
             let mut globs = shared.clone();
             globs.extend(linked_roots(&p, &own, &ide_workspace::roots::detect(&p)).excluded_globs());
             (p, globs)
@@ -3103,13 +3105,13 @@ pub(crate) fn jdtls_maven_import(
     let maven = &settings.languages.java.maven;
     let gradle = &settings.languages.java.gradle;
     let hidden_links = !ide_build::maven::linked_poms_below_projects(root, &maven.linked_projects).is_empty();
-    if maven.unlinked_projects.is_empty() && gradle.linked_projects.is_none() && !hidden_links {
+    if maven.auto_discover && maven.unlinked_projects.is_empty() && gradle.linked_projects.is_none() && !hidden_links {
         return (Vec::new(), None);
     }
     let model = ide_build::maven::load_linked(root, maven);
     let unlinked = ide_build::maven::UnlinkedProjects::from_model(&model, maven);
     let excluded = unlinked.poms().map(PathBuf::from).collect();
-    let explicit = gradle.linked_projects.is_some() || hidden_links;
+    let explicit = !maven.auto_discover || gradle.linked_projects.is_some() || hidden_links;
     let poms = unlinked.import_poms(&model).or_else(|| {
         explicit.then(|| {
             model
@@ -3729,6 +3731,24 @@ mod maven_linkage_tests {
     }
 
     #[test]
+    fn jdtls_imports_only_explicit_maven_builds_when_discovery_is_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["example", "app"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pom.xml"), "<project/>").unwrap();
+        }
+        let mut settings = ide_core::settings::Settings::default();
+        settings.languages.java.maven.auto_discover = false;
+        assert_eq!(super::jdtls_maven_import(root, &settings).1, Some(Vec::new()));
+        settings.languages.java.maven.linked_projects.push("app/pom.xml".into());
+        assert_eq!(
+            super::jdtls_maven_import(root, &settings).1,
+            Some(vec![ide_lsp::path_to_uri_string(&root.join("app/pom.xml"))])
+        );
+    }
+
+    #[test]
     fn jdtls_imports_the_linked_modules_and_the_gradle_build_once_a_reactor_module_is_unlinked() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -3825,7 +3845,7 @@ mod maven_linkage_tests {
             serde_json::json!({"name": "jdtls", "command": "jdtls"}),
         )
         .unwrap();
-        ide_sdk::apply::configure_maven_import(&mut server, tmp.path(), &excluded_poms, &[], None);
+        ide_sdk::apply::configure_maven_import(&mut server, tmp.path(), &excluded_poms, &[], None, true);
         let options = serde_json::to_value(server.initialization_options).unwrap();
         let exclusions = options.pointer("/settings/java/import/exclusions").unwrap().as_array().unwrap();
         assert!(exclusions.contains(&serde_json::json!(tmp.path().join("a").to_string_lossy().replace('\\', "/"))));

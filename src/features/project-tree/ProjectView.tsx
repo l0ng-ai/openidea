@@ -448,7 +448,7 @@ const Row = memo(function Row({
     deco.icon ??
     (projectType && !typeBadge
       ? projectType === "maven"
-        ? "maven-module"
+        ? "module"
         : PROJECT_TYPES[projectType].icon
       : node.dir || node.placeholder || node.icon
         ? iconFor(node, roots, root, build, detected, expanded, holdsOpen, libraryDir, webRoots)

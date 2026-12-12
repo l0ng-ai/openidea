@@ -33,6 +33,13 @@ const MAVEN_MODULE_CACHE_TTL: Duration = Duration::from_millis(250);
 type MavenModuleCache = HashMap<String, (Instant, Vec<ide_build::maven::ModulePom>)>;
 static MAVEN_MODULES: OnceLock<Mutex<MavenModuleCache>> = OnceLock::new();
 
+fn plan_settings(root: &Path, settings: &Settings) -> compile::PlanSettings {
+    compile::PlanSettings {
+        cmake: ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).and_then(|p| p.into_iter().next()),
+        auto_discover_maven: settings.languages.java.maven.auto_discover,
+    }
+}
+
 fn maven_modules(
     project: &Project,
     settings: &Settings,
@@ -42,7 +49,7 @@ fn maven_modules(
         "{}\0{:?}\0{:?}\0{:?}\0{:?}",
         project.root.display(),
         project.build_cache_dir(),
-        settings.languages.java.maven.linked_projects,
+        (settings.languages.java.maven.auto_discover, &settings.languages.java.maven.linked_projects),
         options.profiles,
         options.jdk_version
     );
@@ -701,9 +708,7 @@ pub async fn build_sync(
     let p = project.clone();
     let config = host.config_dir.clone();
     let result = blocking(move || {
-        let scopes = workspace::scopes(&p, &config)?;
-        let selected: Vec<_> =
-            scopes.iter().filter(|scope| workspace::selected(scope, &p.root, tool, build_dir.as_deref())).collect();
+        let selected = workspace::selected_scopes(&p, &config, tool, build_dir.as_deref())?;
         if selected.is_empty() {
             return Err(IdeError::not_found("Build project is no longer linked"));
         }
@@ -1480,7 +1485,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
+                        Some(plan_settings(&root, &settings)),
                         None,
                         &token,
                     )?,
@@ -1525,8 +1530,9 @@ pub async fn build_run(
             }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
+            let mut reader = ide_workspace::ProjectSettingsReader::new(&config_dir);
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {
-                let settings = ide_workspace::SettingsStore::load(&config_dir, Some(member)).effective();
+                let settings = reader.effective(member);
                 let member_cache = workspace::cache_at(&root, &cache, member);
                 let model = with_profiles(load(member, &member_cache, &settings), &member_cache);
                 launch_caches.push(member_cache);
@@ -1536,7 +1542,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        ide_run::cmake_profiles(member, &settings.cmake, &settings.toolchains).as_deref(),
+                        Some(plan_settings(member, &settings)),
                         None,
                         &token,
                     )?,
@@ -1559,7 +1565,7 @@ pub async fn build_run(
                 &model,
                 kind,
                 file.as_deref(),
-                ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
+                Some(plan_settings(&root, &settings)),
                 Some(&cache),
                 &token,
             ) {
@@ -2227,6 +2233,30 @@ mod build_tool_settings_tests {
                 assert_eq!(step.env["JAVA_HOME"], expected.to_string_lossy());
             }
         }
+    }
+
+    #[test]
+    fn build_project_does_not_fall_back_to_an_ignored_root_pom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.maven.auto_discover = false;
+        let plan = |settings: &Settings| {
+            let model = load(root, &root.join("cache"), settings);
+            compile::plan(
+                root,
+                &model,
+                BuildKind::Build,
+                None,
+                Some(plan_settings(root, settings)),
+                None,
+                &ide_core::CancellationToken::new(),
+            )
+        };
+        assert!(plan(&settings).is_err());
+        settings.languages.java.maven.linked_projects.push("pom.xml".into());
+        assert_eq!(plan(&settings).unwrap().system, compile::BuildSystem::Maven);
     }
 
     #[test]

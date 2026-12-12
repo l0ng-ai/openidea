@@ -6,6 +6,7 @@ import { StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { NotebookCell, NotebookEdit, NotebookSnapshot } from "@/bindings";
 import type * as Ipc from "@/platform/ipc";
+import { selectableText } from "@/ui/selectableText";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -16,7 +17,7 @@ import { activate } from ".";
 import { NotebookEditor } from "./NotebookEditor";
 import { NotebookSession, notebookBackend } from "./session";
 
-const held = vi.hoisted(() => ({ sessions: new Map<string, unknown>() }));
+const held = vi.hoisted(() => ({ sessions: new Map<string, unknown>(), fileChanged: () => {} }));
 vi.mock("./session", async (original) => ({
   ...(await original<typeof import("./session")>()),
   notebookSession: (path: string) => held.sessions.get(path),
@@ -24,7 +25,10 @@ vi.mock("./session", async (original) => ({
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof Ipc>()),
-  onIdeEvent: () => () => {},
+  onIdeEvent: (type: string, listener: (event: unknown) => void) => {
+    if (type === "fsChanged") held.fileChanged = () => listener({ created: [], modified: [PATH] });
+    return () => {};
+  },
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof TauriCore>()),
@@ -96,6 +100,18 @@ function notebook(path: string, cells: NotebookCell[]) {
   held.sessions.set(path, session);
   return {
     session,
+    async holdReload(change: (cells: NotebookCell[]) => void) {
+      let release!: () => void;
+      backend.reloadExternal = () => {
+        change(document.cells);
+        document.version++;
+        const snapshot = structuredClone(document);
+        return new Promise((resolve) => (release = () => resolve(snapshot)));
+      };
+      held.fileChanged();
+      await Promise.resolve();
+      return release;
+    },
     execute,
     edit,
     ran: () => execute.mock.calls.map(([, ids]) => ids).flat(),
@@ -156,6 +172,36 @@ async function focusText(n: number, scope?: ReturnType<typeof within>) {
   await vi.waitFor(() => expect(getContext().editorTextFocus).toBe(true));
   return view;
 }
+
+it("keeps the typed cell and its caret through a disk change in another cell", async () => {
+  const scope = await open();
+  const view = editorIn(region(1, scope));
+  await act(async () => {
+    const release = await main.holdReload((cells) => {
+      cells[2]!.source = "b = 20";
+    });
+    view.dispatch({ changes: { from: 5, insert: "!" }, selection: { anchor: 6 } });
+    release();
+    await main.session.settled();
+  });
+  expect(view.state.doc.toString()).toBe("a = 1!");
+  expect(view.state.selection.main.head).toBe(6);
+  expect(editorIn(region(3, scope)).state.doc.toString()).toBe("b = 20");
+});
+
+it("keeps the draft selectable in the alert after its cell disappears on disk", async () => {
+  const scope = await open();
+  const view = editorIn(region(1, scope));
+  await act(async () => {
+    const release = await main.holdReload((cells) => cells.shift());
+    view.dispatch({ changes: { from: 5, insert: "!" } });
+    release();
+    await main.session.settled();
+  });
+  const alert = scope.getByRole("alert");
+  fireEvent.click(within(alert).getByText("Uncommitted source edits"));
+  expect(within(alert).getByText("a = 1!")).toHaveClass(selectableText);
+});
 
 const CTRL = { ctrlKey: true };
 const SHIFT = { shiftKey: true };

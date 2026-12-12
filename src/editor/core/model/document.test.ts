@@ -1078,6 +1078,116 @@ describe("save reliability", () => {
     slot.dispose();
     manager.stop();
   });
+
+  it("releases a moved document without saving when the new window is its only owner", async () => {
+    const { backend, manager } = setup({ "/p/run.py": "old\n" });
+    const model = await manager.acquire("/p/run.py");
+    const moved = new EditorSlot(model, "t1", host);
+    try {
+      moved.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      model.handoffRelease = true;
+      moved.dispose();
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("old\n");
+      expect(manager.get("/p/run.py")).toBeUndefined();
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it.each(["a tab", "an attachment"])("saves edits when %s takes over before the deferred handoff", async (owner) => {
+    const { backend, manager } = setup({ "/p/run.py": "old\n" });
+    const model = await manager.acquire("/p/run.py");
+    const moved = new EditorSlot(model, "t1", host);
+    try {
+      moved.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      model.handoffRelease = true;
+      moved.dispose();
+      const attachment = { applyExternal: vi.fn() };
+      const tab = owner === "a tab" ? new EditorSlot(model, "t2", host) : null;
+      if (!tab) model.attach(attachment);
+      await settle();
+      if (tab) tab.dispose();
+      else model.detach(attachment);
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("xold\n");
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("keeps edits for Save All if a tab reopens and closes while handoff waits for an edit acknowledgement", async () => {
+    const path = "/p/run.py";
+    const { backend, manager } = setup({ [path]: "old\n" }, { files: { autoSave: false } });
+    const model = await manager.acquire(path);
+    const moved = new EditorSlot(model, "t1", host);
+    const reply = deferred();
+    const edit = backend.edit.bind(backend);
+    vi.spyOn(backend, "edit").mockImplementationOnce(async (...args) => {
+      const version = await edit(...args);
+      await reply.promise;
+      return version;
+    });
+    const idle = vi.spyOn(model.sync, "whenIdle");
+    try {
+      moved.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      model.handoffRelease = true;
+      moved.dispose();
+      await vi.waitFor(() => expect(idle).toHaveBeenCalled());
+      const reopened = new EditorSlot(await manager.acquire(path), "t2", host);
+      reopened.dispatchLocal({ changes: { from: 0, insert: "y" } });
+      reopened.dispose();
+      reply.resolve();
+      await model.sync.whenIdle();
+      await settle();
+      expect(backend.files.get(path)).toBe("old\n");
+      await manager.saveAll("explicit");
+      expect(backend.files.get(path)).toBe("yxold\n");
+    } finally {
+      reply.resolve();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("saves a split document when its last tab closes after the other tab moved to an editor window", async () => {
+    const { backend, manager } = setup({ "/p/run.py": "old\n" });
+    const model = await manager.acquire("/p/run.py");
+    const moved = new EditorSlot(model, "t1", host);
+    const kept = new EditorSlot(model, "t2", host);
+    try {
+      // The tab moved to an editor window: only its own release skips autosave.
+      model.handoffRelease = true;
+      moved.dispose();
+      await settle();
+      kept.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      kept.dispose();
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("xold\n");
+    } finally {
+      manager.stop();
+    }
+  });
+  it("keeps a split document's changes when its last tab closes after the other tab moved, with autosave off", async () => {
+    const { backend, manager } = setup({ "/p/run.py": "old\n" }, { files: { autoSave: false } });
+    const model = await manager.acquire("/p/run.py");
+    const moved = new EditorSlot(model, "t1", host);
+    const kept = new EditorSlot(model, "t2", host);
+    try {
+      model.handoffRelease = true;
+      moved.dispose();
+      await settle();
+      kept.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      kept.dispose();
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("old\n");
+      expect(manager.get("/p/run.py")).toBe(model);
+      expect(model.getMeta().dirty).toBe(true);
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
 });
 
 describe("save cleanup", () => {

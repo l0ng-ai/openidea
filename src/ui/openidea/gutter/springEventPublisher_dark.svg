@@ -1,0 +1,5 @@
+<!-- OpenIDEA: Spring event marker on a publishing call: navigate to its listeners (a signal sent out), in the expui gutter style. -->
+<svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+<circle cx="7" cy="7" r="1.5" fill="#57965C"/>
+<path d="M4.53 4.53A3.5 3.5 0 0 0 4.53 9.47M9.47 4.53A3.5 3.5 0 0 1 9.47 9.47M2.83 2.83A5.9 5.9 0 0 0 2.83 11.17M11.17 2.83A5.9 5.9 0 0 1 11.17 11.17" stroke="#57965C" stroke-width="1.1" stroke-linecap="round"/>
+</svg>
