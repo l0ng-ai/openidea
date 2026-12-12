@@ -271,6 +271,11 @@ class OverviewLane {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+    this.startThumbDrag(e);
+  };
+
+  /** The drag shared by the thumb's own press and any lane press within the thumb's band (#9729). */
+  private startThumbDrag(e: MouseEvent) {
     const s = this.scroller;
     const thumb = scrollbarThumb(s.scrollTop, s.scrollHeight, s.clientHeight);
     if (!thumb) return;
@@ -300,10 +305,22 @@ class OverviewLane {
     window.addEventListener("pointercancel", onUp);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-  };
+  }
 
   private onMouseDown = (e: MouseEvent) => {
     if (e.button !== 0) return;
+    const s = this.scroller;
+    const thumb = scrollbarThumb(s.scrollTop, s.scrollHeight, s.clientHeight);
+    // The thumb's band owns the lane's width: a press aimed at the thumb that lands on a mark's
+    // pixels beside it grabs the thumb instead of jumping to that mark (#9729).
+    if (thumb) {
+      const y = e.clientY - s.getBoundingClientRect().top;
+      if (y >= thumb.top && y <= thumb.bottom) {
+        e.preventDefault();
+        this.startThumbDrag(e);
+        return;
+      }
+    }
     const marks = [...this.dom.querySelectorAll<HTMLElement>(".cm-openidea-overviewMark")].map((el) => {
       const r = el.getBoundingClientRect();
       return { top: r.top, bottom: r.bottom, pos: Number(el.dataset.pos) };

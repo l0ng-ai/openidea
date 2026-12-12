@@ -27,7 +27,9 @@ import {
   foldSelectionEffects,
 } from "./folding";
 import { columnModeExtension, extendBlock, toggleColumnMode } from "./columnMode";
-import { nearestMark, scrollbarThumb, unfoldAround } from "./lanes";
+import { scrollbarMarks } from "@/editor/api";
+import { nearestMark, overviewLane, scrollbarThumb, unfoldAround } from "./lanes";
+import { overviewStyles } from "./theme";
 import { lineRangeSelection } from "./gutterDrag";
 import { matchBraceTarget } from "./caretCommands";
 import { overwriteField, toggleOverwrite } from "./overwrite";
@@ -638,6 +640,56 @@ describe("error stripe", () => {
     expect(scrollbarThumb(1200, 1600, 400)).toEqual({ top: 300, bottom: 400 });
     // A long document keeps the 32px minimum thumb; halfway down it sits mid-track.
     expect(scrollbarThumb(49800, 100000, 400)).toEqual({ top: 184, bottom: 216 });
+  });
+
+  /** A lane over a stubbed 400px viewport on a 1600px document: the thumb sits at y 0..100. */
+  const stripeView = (doc: string) => {
+    const v = make(doc, [overviewLane, scrollbarMarks.of([{ from: 0, to: doc.length, color: "#e05555" }])]);
+    const s = v.scrollDOM;
+    Object.defineProperty(s, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(s, "scrollHeight", { value: 1600, configurable: true });
+    Object.defineProperty(s, "scrollTop", { value: 0, writable: true, configurable: true });
+    s.getBoundingClientRect = () => new DOMRect(0, 0, 100, 400);
+    (v as unknown as { measure(): void }).measure();
+    return v;
+  };
+
+  const laneDom = (v: EditorView) => v.dom.querySelector<HTMLElement>(".cm-openidea-overview")!;
+  const press = (lane: HTMLElement, y: number) =>
+    lane.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 0, clientY: y, button: 0 }));
+  const lineDoc = Array.from({ length: 30 }, (_, i) => `line ${i}\n`).join("");
+
+  it("drags the thumb when the press lands in its band, instead of jumping to the mark under it", () => {
+    const v = stripeView(lineDoc);
+    const s = v.scrollDOM;
+    const head = v.state.selection.main.head;
+    press(laneDom(v), 50);
+    // 30px of drag across a 300px track moves the document by 30 * (1600 - 400) / 300.
+    window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 0, clientY: 80 }));
+    window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(s.scrollTop).toBe(120);
+    expect(v.state.selection.main.head).toBe(head);
+  });
+
+  it("still pages the track where the thumb is not", () => {
+    const v = stripeView(lineDoc);
+    press(laneDom(v), 200);
+    expect(v.scrollDOM.scrollTop).toBe(400);
+  });
+
+  it("keeps mark navigation outside the thumb's band", () => {
+    const v = stripeView(lineDoc);
+    const mark = laneDom(v).querySelector<HTMLElement>(".cm-openidea-overviewMark")!;
+    mark.getBoundingClientRect = () => new DOMRect(0, 250, 10, 10);
+    v.dispatch({ selection: { anchor: 10 } });
+    press(laneDom(v), 255);
+    expect(v.state.selection.main.head).toBe(0);
+  });
+
+  it("keeps the thumb legible over the marks it covers", () => {
+    const thumb = overviewStyles[".cm-openidea-overviewThumb"] as Record<string, string>;
+    expect(thumb.background).toContain("var(--bg-editor");
+    expect(thumb.background).toContain("var(--scrollbar-thumb)");
   });
 
   it("unfolds what hides the target line", () => {

@@ -156,18 +156,24 @@ export const overviewStyles = {
   // The lane owns the scrollbar and its thumb (cm/lanes.ts): the native one is hidden so a press
   // on the scrollbar can never reach the text layer and start a text selection.
   "&.cm-openidea-withOverview .cm-scroller::-webkit-scrollbar:vertical": { width: "0" },
+  // The thumb carries the editor's own background under the native fill, so a mark it covers
+  // cannot bleed through and hide it (#9729).
   ".cm-openidea-overviewThumb": {
     position: "absolute",
     top: "0",
     right: "2px",
     width: "6px",
     borderRadius: "3px",
-    background: "var(--scrollbar-thumb)",
+    background:
+      "linear-gradient(var(--scrollbar-thumb), var(--scrollbar-thumb)), var(--bg-editor, var(--bg-island, var(--bg-app)))",
     pointerEvents: "auto",
     cursor: "default",
     willChange: "transform",
   },
-  ".cm-openidea-overview-onThumb .cm-openidea-overviewThumb": { background: "var(--scrollbar-thumb-hover)" },
+  ".cm-openidea-overview-onThumb .cm-openidea-overviewThumb": {
+    background:
+      "linear-gradient(var(--scrollbar-thumb-hover), var(--scrollbar-thumb-hover)), var(--bg-editor, var(--bg-island, var(--bg-app)))",
+  },
   ".cm-openidea-overviewCaret": {
     position: "absolute",
     left: "2px",
