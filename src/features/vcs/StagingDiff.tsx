@@ -9,9 +9,11 @@ import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
-import { Button, IconButton } from "@/ui";
+import { useWorkflowSettings } from "@/platform/workflowSettings";
+import { Button, IconButton, showContextMenu } from "@/ui";
 import { editorService, usePaneShown } from "@/workbench/contributions";
 import type { DiffEditorProps } from "./DiffEditor";
+import { canSwitchDiffPlacement, diffPlacementMenuItems } from "./diffPlacement";
 import { requireDisplayedText, staleDiff, writeIndexChunk } from "./stagingDiffEdits";
 import {
   chainNeighbour,
@@ -196,6 +198,8 @@ export function StagingDiff({
   const [pendingFile, setPendingFile] = useState<0 | 1 | -1>(0);
   const applying = useRef(false);
   const root = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const nonModal = useWorkflowSettings((s) => s.vcs.commit.nonModal);
   useEmbeddedStagedSave(!!data.embedded, indexDoc, root);
   const views = useRef<ThreePanes<EditorView> | null>(null);
   const position = useRef<{ pane: PaneIndex; line: number; col: number } | null>(null);
@@ -408,6 +412,20 @@ export function StagingDiff({
       })
       .catch(() => {}); // Keep the diff open with the index draft on a failed save.
   };
+  const canShowSettings = canSwitchDiffPlacement({ data, onClose }, nonModal);
+  const showSettings = (from?: HTMLElement) => {
+    const items = diffPlacementMenuItems({
+      data,
+      beforeOpenWindow: async () => {
+        await indexDoc?.save();
+        return localRef.current?.flushDraft() ?? true;
+      },
+      onClose,
+    });
+    if (!items.length) return;
+    const r = (from ?? toolbarRef.current)?.getBoundingClientRect();
+    showContextMenu({ x: r ? r.left + (from ? 0 : 8) : 120, y: r ? r.bottom : 120 }, items);
+  };
   const navigator = useRef<DiffNavigator>({
     next: () => {},
     prev: () => {},
@@ -426,6 +444,7 @@ export function StagingDiff({
     nav.prev = () => step(-1);
     nav.file = file;
     nav.jumpToSource = jumpToSource;
+    nav.showSettings = showSettings;
     nav.applyChange = (source) => {
       const change = changes[selected];
       if (!change) return false;
@@ -465,7 +484,7 @@ export function StagingDiff({
         if (!root.current?.contains(event.relatedTarget as Node | null)) clearFocus();
       }}
     >
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Diff")} aria-busy={busy}>
+      <div ref={toolbarRef} className={styles.toolbar} role="toolbar" aria-label={tx("Diff")} aria-busy={busy}>
         <IconButton
           icon="arrow-up"
           title="Previous Difference"
@@ -546,6 +565,16 @@ export function StagingDiff({
             title="Show Diff in Editor Tab"
             size="small"
             onClick={() => void executeAction("vcs.showDiffInEditorTab")}
+          />
+        )}
+        {canShowSettings && (
+          <IconButton
+            icon="settings"
+            title="Settings"
+            shortcut={shortcutLabel("diff.showSettings")}
+            size="small"
+            aria-haspopup="menu"
+            onClick={(e) => showSettings(e.currentTarget)}
           />
         )}
       </div>
