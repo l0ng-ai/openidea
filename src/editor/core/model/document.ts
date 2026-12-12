@@ -895,6 +895,9 @@ export interface ManagerHost {
   saveAs?(model: DocModel): Promise<boolean>;
 }
 
+/** An event that arrived while a document was opening, applied to its model once registered. */
+type OpeningEvent = { doc: DocId; version: number; apply: (model: DocModel) => void };
+
 export class DocumentManager {
   readonly workspaceHistory = new WorkspaceHistory(
     async () => {
@@ -907,6 +910,11 @@ export class DocumentManager {
   /** Every model sharing a backend document; a file open under two path spellings has more than one. */
   private readonly byDoc = new Map<DocId, Set<DocModel>>();
   private opening = new Map<string, Promise<DocModel>>();
+  /**
+   * One list per first open of a path, from its `doc_open` request until its model is registered:
+   * the versioned events of that time, which another window's edits send before the model exists.
+   */
+  private readonly openingEvents = new Set<OpeningEvent[]>();
   /** Language id → the indentation picker's last choice for that language's files. */
   private readonly chosenIndents = new Map<string, { tabSize: number; insertSpaces: boolean }>();
   contributionsVersion = 0;
@@ -929,7 +937,7 @@ export class DocumentManager {
   start() {
     this.disposers.push(
       this.workspaceHistory.start(),
-      this.backend.onPatched((e) => this.modelsOf(e.doc).forEach((m) => m.sync.remote(e))),
+      this.backend.onPatched((e) => this.deliver(e.doc, e.version, (m) => m.sync.remote(e))),
       this.backend.onLanguage?.((e) => this.modelsOf(e.doc).forEach((m) => m.setLanguage(e.language, e.uiMode))) ??
         (() => {}),
       this.backend.onEncoding?.((e) =>
@@ -939,7 +947,7 @@ export class DocumentManager {
       ) ?? (() => {}),
       this.backend.onReadOnly?.((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendReadOnly(e.readOnly))) ??
         (() => {}),
-      this.backend.onDirty((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendDirty(e))),
+      this.backend.onDirty((e) => this.deliver(e.doc, e.version, (m) => m.onBackendDirty(e))),
     );
     let prev = useEditorRegistry.getState().contributions;
     this.disposers.push(
@@ -983,6 +991,11 @@ export class DocumentManager {
   private modelsOf(doc: DocId): DocModel[] {
     const models = this.byDoc.get(doc);
     return models ? [...models] : [];
+  }
+
+  private deliver(doc: DocId, version: number, apply: (model: DocModel) => void) {
+    this.modelsOf(doc).forEach(apply);
+    for (const events of this.openingEvents) events.push({ doc, version, apply });
   }
 
   private remember(model: DocModel) {
@@ -1033,6 +1046,8 @@ export class DocumentManager {
     }
     let p = this.opening.get(path);
     if (!p) {
+      const events: OpeningEvent[] = [];
+      this.openingEvents.add(events);
       p = (async () => {
         const catalog = loadLanguageInfos(this.backend);
         void catalog
@@ -1064,9 +1079,12 @@ export class DocumentManager {
         }
         this.byPath.set(path, model);
         this.remember(model);
+        // In arrival order; what the opened text already has (an older dirty state too) is skipped.
+        for (const e of events) if (e.doc === model.doc && e.version >= info.version) e.apply(model);
         _emitEditorEvent({ type: "docOpened", doc: model.doc, path, language: info.language });
         return model;
       })().finally(() => {
+        this.openingEvents.delete(events);
         if (this.opening.get(path) === p) this.opening.delete(path);
       });
       this.opening.set(path, p);

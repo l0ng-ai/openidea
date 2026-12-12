@@ -43,12 +43,13 @@ export function groupLenses(
     }));
 }
 
-/** Attribute / annotation / decorator / doc comment lines that belong to the declaration below. */
-const PREFIX_LINE = /^\s*(#!?\[|@[\w.]|\/\/\/|\/\/!|\/\*\*|\*(?!\w)|\*\/)/;
+/** Attribute / annotation / decorator lines that belong to the declaration below. */
+const PREFIX_LINE = /^\s*(#!?\[|@[\w.])/;
 
 /**
- * Line start where a declaration's lens goes: above its attributes,
- * annotations and doc comments (`#[test]`, `@Test`, `/// docs`), like IDEA.
+ * Line start where a declaration's lens goes: above its attributes and
+ * annotations (`#[test]`, `@Test`), like IDEA — but below the declaration's
+ * documentation comments, which stay right above the code they describe.
  */
 export function declarationStart(state: EditorState, lineNumber: number): number {
   let n = lineNumber;

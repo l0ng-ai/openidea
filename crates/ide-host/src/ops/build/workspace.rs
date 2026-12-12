@@ -32,7 +32,7 @@ pub(super) fn scopes(project: &Project, config: &Path) -> IdeResult<Vec<Scope>> 
     scopes_at(&project.root, &project.build_cache_dir(), config, project.settings.effective())
 }
 
-fn scopes_at(root: &Path, cache: &Path, config: &Path, settings: Settings) -> IdeResult<Vec<Scope>> {
+pub(in crate::ops) fn scopes_at(root: &Path, cache: &Path, config: &Path, settings: Settings) -> IdeResult<Vec<Scope>> {
     let window_root = root;
     Ok(match ide_workspace::workspace::Workspace::load(root)? {
         Some(workspace) => workspace

@@ -10,10 +10,11 @@ import {
   setLibraryRoots,
   shownAgain,
 } from "@/editor/api";
-import { createMemoryBackend, type MemoryBackend } from "../backend";
+import type { DocId } from "@/platform/ipc";
+import { createMemoryBackend, type DocDirtyEvent, type MemoryBackend } from "../backend";
 import { _resetLanguages } from "../cm/languages";
 import { heavyExtension } from "../cm/setup";
-import { DocumentManager, ModifiedRanges, saveCleanupChanges, useDocMeta } from "./document";
+import { DocModel, DocumentManager, ModifiedRanges, saveCleanupChanges, useDocMeta } from "./document";
 import { EditorSlot, type SlotHost } from "./slot";
 import { formatOptionsOf } from "@/editor/lsp/format";
 import { convertIndentsToSpacesSpec, convertIndentsToTabsSpec } from "../cm/lines";
@@ -1092,5 +1093,140 @@ describe("save cleanup", () => {
       { from: 1, to: 3 },
       { from: 11, to: 11, insert: "\n" },
     ]);
+  });
+});
+
+describe("DocumentManager.acquire", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([".txt", ".ts"])("keeps another window's edit made while a %s document is opening", async (ext) => {
+    const path = `/p/a${ext}`;
+    const { backend, manager } = setup({ [path]: "abc" }, { files: { autoSave: false } });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementationOnce(async (p) => {
+      const info = await open(p);
+      // Typed in another window after this window's doc_open answered, before its model exists.
+      backend.patch(info.id, [{ from: 3, to: 3, insert: "X" }]);
+      return info;
+    });
+    try {
+      const model = await manager.acquire(path);
+      expect(model.sync.localText.toString()).toBe("abcX");
+      expect(model.getMeta().dirty).toBe(true);
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("applies edits made while the language loads in order, once each", async () => {
+    const path = "/p/a.ts";
+    const { backend, manager } = setup({ [path]: "abc" }, { files: { autoSave: false } });
+    const open = backend.open.bind(backend);
+    let doc: DocId | undefined;
+    vi.spyOn(backend, "open").mockImplementationOnce(async (p) => {
+      const pre = await open(p);
+      // Already in the text doc_open returns: must not be applied twice.
+      backend.patch(pre.id, [{ from: 0, to: 0, insert: "<" }]);
+      doc = pre.id;
+      return backend.snapshot(pre.id);
+    });
+    const load = DocModel.prototype.loadLanguage;
+    vi.spyOn(DocModel.prototype, "loadLanguage").mockImplementationOnce(async function (this: DocModel) {
+      backend.patch(doc!, [{ from: 4, to: 4, insert: "1" }]);
+      backend.patch(doc!, [{ from: 5, to: 5, insert: "2" }]);
+      return load.call(this);
+    });
+    try {
+      const model = await manager.acquire(path);
+      expect(model.sync.localText.toString()).toBe("<abc12");
+      expect(model.sync.serverVersion).toBe((await backend.snapshot(model.doc)).version);
+      expect(model.getMeta().dirty).toBe(true);
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("gives concurrent first opens of one file the edit made while opening", async () => {
+    const path = "/p/a.txt";
+    const { backend, manager } = setup({ [path]: "abc" }, { files: { autoSave: false } });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementationOnce(async (p) => {
+      const info = await open(p);
+      backend.patch(info.id, [{ from: 3, to: 3, insert: "X" }]);
+      return info;
+    });
+    try {
+      const [a, b] = await Promise.all([manager.acquire(path), manager.acquire(path)]);
+      expect(a).toBe(b);
+      expect(a.sync.localText.toString()).toBe("abcX");
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("keeps the edit for a second path spelling of a document another tab already shows", async () => {
+    const path = "/p/a.txt";
+    const alias = "/p/link/a.txt";
+    const { backend, manager } = setup({ [path]: "abc" }, { files: { autoSave: false } });
+    try {
+      const first = await manager.acquire(path);
+      // The backend resolves a symlinked spelling to the document it already has.
+      vi.spyOn(backend, "open").mockImplementationOnce(async () => {
+        const info = await backend.snapshot(first.doc);
+        backend.patch(info.id, [{ from: 3, to: 3, insert: "X" }]);
+        return info;
+      });
+      const second = await manager.acquire(alias);
+      expect(first.sync.localText.toString()).toBe("abcX");
+      expect(second.sync.localText.toString()).toBe("abcX");
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("does not replay a dirty state older than the opened text", async () => {
+    const path = "/p/a.txt";
+    const { backend, manager } = setup({ [path]: "abc" }, { files: { autoSave: false } });
+    const held: DocDirtyEvent[] = [];
+    let hold = false;
+    let replay: (e: DocDirtyEvent) => void = () => {};
+    const onDirty = backend.onDirty.bind(backend);
+    vi.spyOn(backend, "onDirty").mockImplementation((h) => {
+      replay = h;
+      return onDirty((e) => {
+        if (hold) held.push(e);
+        else h(e);
+      });
+    });
+    manager.stop();
+    manager.start();
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementationOnce(async (p) => {
+      const first = await open(p);
+      hold = true;
+      // Edited and undone elsewhere before this window's doc_open read the text (version 2, clean).
+      await backend.edit(first.id, 0, [{ from: 3, to: 3, insert: "X" }]);
+      await backend.edit(first.id, 1, [{ from: 3, to: 4, insert: "" }]);
+      const info = await backend.snapshot(first.id);
+      // Only the version 1 dirty event reaches this window before its model exists.
+      replay(held[0]!);
+      return info;
+    });
+    try {
+      const model = await manager.acquire(path);
+      expect(held.map((e) => [e.version, e.dirty])).toEqual([
+        [1, true],
+        [2, false],
+      ]);
+      expect(model.sync.serverVersion).toBe(2);
+      expect(model.getMeta().dirty).toBe(false);
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
   });
 });
