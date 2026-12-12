@@ -259,6 +259,11 @@ pub enum IdeEvent {
     VcsChanged {
         root: crate::IpcPath,
     },
+    /// A mailmap of the repository at `root` changed: the Log shows other authors for the same
+    /// commits and its User filter matches others.
+    MailmapChanged {
+        root: crate::IpcPath,
+    },
     LanguageServer {
         server: ServerId,
         name: String,
