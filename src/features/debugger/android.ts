@@ -12,6 +12,7 @@ import {
   nextRequestId,
   type AndroidDebugTarget,
   type AndroidModule,
+  type AndroidProcess,
   type DebugSessionId,
   type LaunchConfig,
   type RunConfig,
@@ -27,8 +28,8 @@ export interface AndroidDebugRequest {
   applicationId: string;
   /** Fully qualified activity to start waiting for a debugger; null attaches to the running app. */
   activity: string | null;
-  /** The process to attach to (Attach to Android Process); else the one named `applicationId`. */
-  pid?: number | null;
+  /** The process to attach to (Attach Debugger to Android Process), which Stop leaves running. */
+  process?: AndroidProcess;
   /** Force-stop the app when the session ends, though this didn't start it (a run started it for debugging). */
   stopApp?: boolean;
   /** The app's module, for its folder. */
@@ -60,8 +61,12 @@ export function androidLaunchConfig(name: string, r: AndroidDebugRequest, port: 
 /** A configuration for the debug tab when the caller has none (the hidden action). */
 export function androidRunConfig(r: AndroidDebugRequest): RunConfig {
   return {
-    id: `android-debug:${r.module.path}`,
-    name: r.module.path === ":" ? r.applicationId : r.module.path.replace(/^:/, ""),
+    id: r.process ? `android-debug:${r.serial}:${r.process.name}` : `android-debug:${r.module.path}`,
+    name: r.process
+      ? `${r.process.name} (${r.process.pid})`
+      : r.module.path === ":"
+        ? r.applicationId
+        : r.module.path.replace(/^:/, ""),
     kind: "android-debug",
     command: "",
     args: [],
@@ -108,7 +113,7 @@ export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig 
   };
   let id: DebugSessionId | null = null;
   try {
-    id = await startPreparedSession(config, async (signal, report) => {
+    const prepare = async (signal: AbortSignal, report: (text: string) => void) => {
       const request = nextRequestId();
       const cancel = () => void commands.cancelRequest(request).catch(() => undefined);
       signal.addEventListener("abort", cancel, { once: true });
@@ -116,10 +121,12 @@ export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig 
         report(
           r.activity
             ? tx`Starting ${r.applicationId} on ${r.serial}, waiting for the debugger…` + "\n"
-            : tx`Attaching to ${r.applicationId} on ${r.serial}…` + "\n",
+            : tx`Attaching to ${r.process?.name ?? r.applicationId} on ${r.serial}…` + "\n",
         );
         const t = await call(
-          commands.androidDebugStart(request, r.serial, r.applicationId, r.activity, r.pid ?? null, !!r.stopApp),
+          r.process
+            ? commands.androidDebugAttach(request, r.serial, r.process)
+            : commands.androidDebugStart(request, r.serial, r.applicationId, r.activity, !!r.stopApp),
         );
         target = t;
         signal.throwIfAborted();
@@ -128,7 +135,9 @@ export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig 
       } finally {
         signal.removeEventListener("abort", cancel);
       }
-    });
+    };
+    // Rerun would look for a process that may be gone: it is picked again instead.
+    id = await startPreparedSession(config, prepare, { rerunnable: !r.process });
   } catch (e) {
     stop();
     throw e;

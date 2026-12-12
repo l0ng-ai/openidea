@@ -1,6 +1,7 @@
 /** Open/close state of the debugger's overlays (rendered by `Overlays.tsx`). */
 import { create } from "zustand";
 import { movedPath } from "@/platform/fileOps";
+import type { AndroidAttachSource } from "@/platform/android";
 import type {
   AttachableProcess,
   DebugSessionId,
@@ -9,6 +10,7 @@ import type {
   StepInTarget,
   StreamChainInfo,
 } from "@/platform/ipc";
+import type { AndroidDeviceProcesses } from "../attach";
 
 /** A Smart Step Into target placed on the paused line (UTF-16 offsets within the line). */
 export interface InlineStepTarget {
@@ -26,7 +28,10 @@ interface OverlayState {
   attach: {
     processes: AttachableProcess[] | null;
     error: string | null;
-    mode?: "all" | "unity";
+    mode?: "all" | "unity" | "android";
+    /** The devices and their processes in `android` mode, instead of `processes`. */
+    devices?: AndroidDeviceProcesses[];
+    android?: AndroidAttachSource;
     projectRoot?: string | null;
     installTool?: string;
     runConfig?: RunConfig;

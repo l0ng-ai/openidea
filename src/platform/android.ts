@@ -5,7 +5,7 @@
  */
 import { create } from "zustand";
 import { setContext } from "./context";
-import { call, commands, isTauri, onIdeEvent, type AndroidModule } from "./ipc";
+import { call, commands, isTauri, onIdeEvent, type AndroidModule, type AndroidProcess } from "./ipc";
 import { useProject } from "./project";
 
 interface AndroidState {
@@ -14,6 +14,15 @@ interface AndroidState {
 
 const NONE: AndroidModule[] = [];
 export const useAndroidModules = create<AndroidState>(() => ({ modules: NONE }));
+
+/** What Attach Debugger to Android Process lists and does: the run feature's answers to the debugger's dialog. */
+export interface AndroidAttachSource {
+  /** The online devices of the device chooser, the chosen one first. */
+  devices: () => Promise<{ serial: string; name: string }[]>;
+  /** Whether the process is one of this project's apps (the others are behind "Show all processes"). */
+  ofProject: (process: AndroidProcess) => boolean;
+  attach: (serial: string, process: AndroidProcess) => Promise<unknown>;
+}
 
 let generation = 0;
 

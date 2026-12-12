@@ -13,11 +13,12 @@ import {
   type MutableRefObject,
   type ReactNode,
 } from "react";
+import clsx from "clsx";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { executeAction, getAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
-import type { AttachableProcess, ExceptionFilter, RunConfig, Variable } from "@/platform/ipc";
+import type { ExceptionFilter, RunConfig, Variable } from "@/platform/ipc";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import {
   Button,
@@ -56,7 +57,7 @@ import {
   useSpecialBreakpoints,
   type SpecialBreakpoint,
 } from "../breakpoints/special";
-import { attachConfig, attachDetail, attachRows, type AttachRow } from "../attach";
+import { androidRows, attachConfig, attachDetail, attachRows, type AttachRow } from "../attach";
 import { openAttachPopup, installAttachAdapter } from "../attachPopup";
 import {
   ANY_EXCEPTION_ADAPTER,
@@ -1239,20 +1240,35 @@ function AttachPopup() {
   const [filter, setFilter] = useState("");
   const [active, setActive] = useState(0);
   const [installing, setInstalling] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const gridId = useId();
-  const rows = useMemo(() => attachRows(state?.processes ?? [], filter), [state?.processes, filter]);
-  const firstItem = rows.findIndex((r) => r.kind === "process");
-  const activeIndex = rows[active]?.kind === "process" ? active : firstItem;
+  const android = state?.mode === "android" ? state.android : undefined;
+  const rows = useMemo(
+    () =>
+      android
+        ? androidRows(state?.devices ?? [], filter, (p) => showAll || android.ofProject(p))
+        : attachRows(state?.processes ?? [], filter),
+    [android, state?.devices, state?.processes, filter, showAll],
+  );
+  const firstItem = rows.findIndex((r) => r.kind !== "group");
+  const activeRow = rows[active];
+  const activeIndex = activeRow && activeRow.kind !== "group" ? active : firstItem;
   if (!state) return null;
   const close = () => {
     setFilter("");
     setActive(0);
     useOverlays.setState({ attach: null });
   };
-  const attach = async (p: AttachableProcess) => {
+  const attach = async (row: AttachRow | undefined) => {
+    if (!row || row.kind === "group") return;
     if (state.projectRoot !== undefined && state.projectRoot !== root) return close();
     close();
     if (!root) return;
+    if (row.kind === "android") {
+      await android?.attach(row.serial, row.process);
+      return;
+    }
+    const p = row.process;
     try {
       await startSession(await attachConfig(p, root), { rerunnable: false, runConfig: state.runConfig });
     } catch (e) {
@@ -1265,9 +1281,14 @@ function AttachPopup() {
       });
     }
   };
+  const androidEmpty = !state.devices?.length
+    ? tx("No Android device is online. Connect a device or start an emulator, then refresh.")
+    : state.devices.some((d) => d.processes.length)
+      ? tx("No app of this project is running. Start it, then refresh, or show all processes.")
+      : tx("No debuggable processes. Start a debug build of the app, then refresh.");
   const move = (dir: 1 | -1) => {
     for (let i = activeIndex + dir; i >= 0 && i < rows.length; i += dir) {
-      if (rows[i]!.kind === "process") {
+      if (rows[i]!.kind !== "group") {
         setActive(i);
         return;
       }
@@ -1277,7 +1298,13 @@ function AttachPopup() {
     <Dialog
       open
       onClose={close}
-      title={state.mode === "unity" ? "Attach to Unity Process" : "Attach to Process"}
+      title={
+        android
+          ? "Attach Debugger to Android Process"
+          : state.mode === "unity"
+            ? "Attach to Unity Process"
+            : "Attach to Process"
+      }
       width={780}
       minWidth={360}
       minHeight={300}
@@ -1285,7 +1312,13 @@ function AttachPopup() {
       dismissOnBackdrop
       closeOnDeactivate
       className={styles.attachDialog}
-      aria-label={state.mode === "unity" ? "Attach to Unity Process" : "Attach to process"}
+      aria-label={
+        android
+          ? "Attach Debugger to Android Process"
+          : state.mode === "unity"
+            ? "Attach to Unity Process"
+            : "Attach to process"
+      }
       buttons={[
         {
           label: "Refresh",
@@ -1293,18 +1326,15 @@ function AttachPopup() {
           disabled: state.processes === null || installing,
           onClick: () => {
             setActive(0);
-            void openAttachPopup(state.mode, state.runConfig);
+            void openAttachPopup(state.mode, state.runConfig, state.android);
           },
         },
         { label: "Cancel", role: "cancel", onClick: close },
         {
           label: "Attach",
           role: "default",
-          disabled: rows[activeIndex]?.kind !== "process" || installing,
-          onClick: () => {
-            const row = rows[activeIndex];
-            if (row?.kind === "process") void attach(row.process);
-          },
+          disabled: activeIndex < 0 || installing,
+          onClick: () => void attach(rows[activeIndex]),
         },
       ]}
     >
@@ -1329,15 +1359,24 @@ function AttachPopup() {
               move(e.key === "ArrowDown" ? 1 : -1);
             } else if (e.key === "Enter") {
               e.preventDefault();
-              const row = rows[activeIndex];
-              if (row?.kind === "process") void attach(row.process);
+              void attach(rows[activeIndex]);
             }
           }}
-          placeholder="Filter by name, PID or command line"
+          placeholder={android ? "Filter by package, PID or process name" : "Filter by name, PID or command line"}
           data-autofocus=""
           aria-label="Filter processes"
           aria-controls={state.processes !== null && !state.error ? gridId : undefined}
         />
+        {android && (
+          <Checkbox
+            checked={showAll}
+            onChange={(on) => {
+              setShowAll(on);
+              setActive(0);
+            }}
+            label="Show all processes"
+          />
+        )}
         {state.processes == null ? (
           <div className={styles.empty}>
             <T>Loading processes…</T>
@@ -1360,22 +1399,18 @@ function AttachPopup() {
         ) : (
           <div
             id={gridId}
-            className={styles.attachGrid}
+            className={clsx(styles.attachGrid, android && styles.attachAndroid)}
             role="grid"
             aria-label={tx("Processes")}
-            aria-rowcount={rows.filter((r) => r.kind === "process").length + 1}
+            aria-rowcount={rows.filter((r) => r.kind !== "group").length + 1}
           >
             <div role="rowgroup">
               <div className={styles.attachHeader} role="row" aria-rowindex={1}>
-                <span role="columnheader">
-                  <T>Executable</T>
-                </span>
+                <span role="columnheader">{android ? <T>Package name</T> : <T>Executable</T>}</span>
                 <span role="columnheader" className={styles.attachPid}>
                   <T>PID</T>
                 </span>
-                <span role="columnheader">
-                  <T>Command line</T>
-                </span>
+                <span role="columnheader">{android ? <T>Process name</T> : <T>Command line</T>}</span>
               </div>
             </div>
             <List<AttachRow>
@@ -1385,13 +1420,13 @@ function AttachPopup() {
               renderSection={(r) =>
                 r.kind === "group" ? (
                   <div className={styles.exceptionAdapter}>
-                    {r.label} · {r.count}
+                    {r.label} · {r.error ?? r.count}
                   </div>
                 ) : null
               }
               activeIndex={activeIndex}
               onActiveChange={setActive}
-              onActivate={(r) => r.kind === "process" && void attach(r.process)}
+              onActivate={(r) => void attach(r)}
               focusable={false}
               tableBody={{ headerRows: 1 }}
               className={styles.attachList}
@@ -1399,14 +1434,31 @@ function AttachPopup() {
                 <div className={styles.empty}>
                   {filter
                     ? tx`No attachable processes match the filter.`
-                    : state.mode === "unity"
-                      ? tx`No Unity Editor processes found. Open Unity Editor, then refresh.`
-                      : tx`No attachable processes.`}
+                    : android
+                      ? androidEmpty
+                      : state.mode === "unity"
+                        ? tx`No Unity Editor processes found. Open Unity Editor, then refresh.`
+                        : tx`No attachable processes.`}
                 </div>
               }
               renderItem={(r) => {
-                if (r.kind !== "process") return null;
-                const { name, pid, commandLine, port } = r.process;
+                if (r.kind === "group") return null;
+                const { name, pid } = r.process;
+                if (r.kind === "android")
+                  return (
+                    <div className={styles.attachRow} role="presentation">
+                      <span className={styles.attachCell} role="gridcell" title={r.process.package}>
+                        {r.process.package}
+                      </span>
+                      <span className={styles.attachPid} role="gridcell">
+                        {pid}
+                      </span>
+                      <span className={styles.attachCell} role="gridcell" title={name}>
+                        {name}
+                      </span>
+                    </div>
+                  );
+                const { commandLine, port } = r.process;
                 const endpoint = port == null ? null : attachDetail(r.process);
                 return (
                   <div className={styles.attachRow} role="presentation">

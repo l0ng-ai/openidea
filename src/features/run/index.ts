@@ -62,6 +62,7 @@ import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
 import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
+import { attachAndroidProcess } from "./androidAttach";
 import { androidDebugRefused, debugAndroidRun } from "./androidDebug";
 import { ANDROID_KIND } from "./androidType";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
@@ -828,6 +829,16 @@ export function activate(): () => void {
         icon: "debug",
         when: "projectOpen",
         run: () => showUnityAttach(),
+      },
+      {
+        id: "run.attachAndroidProcess",
+        title: "Attach Debugger to Android Process",
+        description: "Debug an app that is already running on a device or emulator",
+        category: "Run",
+        icon: "attach-to-process",
+        keywords: ["android", "adb", "jdwp", "device", "emulator"],
+        when: "projectOpen && androidProject",
+        run: () => attachAndroidProcess(),
       },
       {
         id: "run.runContext",

@@ -487,6 +487,11 @@
   width: 100%;
 }
 
+.attachAndroid :is(.attachHeader, .attachRow) {
+  /* Not a share of the free width: only the rows give some of theirs to the scrollbar. */
+  grid-template-columns: 42cqw 60px minmax(0, 1fr);
+}
+
 .attachHeader {
   height: var(--h-list-row);
   padding: 0 var(--space-2);

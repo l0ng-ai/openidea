@@ -13245,5 +13245,13 @@
   "Open Dashboard": "打开 Dashboard",
   "Maximize Active View": "最大化当前视图",
   "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.": "最大化或还原当前获得焦点的工具窗口，或在编辑器标签页中隐藏所有工具窗口并将其他拆分编辑器压缩至最小。",
-  "The run didn't start the app: see its console.": "运行没有启动应用：请查看其控制台。"
+  "The run didn't start the app: see its console.": "运行没有启动应用：请查看其控制台。",
+  "Attach Debugger to Android Process": "将调试器附加到 Android 进程",
+  "Debug an app that is already running on a device or emulator": "调试已在设备或模拟器上运行的应用",
+  "Filter by package, PID or process name": "按包名、PID 或进程名过滤",
+  "Show all processes": "显示所有进程",
+  "Process name": "进程名",
+  "No Android device is online. Connect a device or start an emulator, then refresh.": "没有在线的 Android 设备。请连接设备或启动模拟器，然后刷新。",
+  "No app of this project is running. Start it, then refresh, or show all processes.": "本项目的应用未在运行。请启动后刷新，或显示所有进程。",
+  "No debuggable processes. Start a debug build of the app, then refresh.": "没有可调试的进程。请启动应用的调试版本，然后刷新。"
 }

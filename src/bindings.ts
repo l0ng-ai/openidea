@@ -341,19 +341,27 @@ export const commands = {
 	/**  Locate Duplicates over the files of `scope`. */
 	analysisLocateDuplicates: (request: RequestId, scope: SearchScope, options: DuplicateOptions) => typedError<DuplicatesReport, IdeError>(__TAURI_INVOKE("analysis_locate_duplicates", { request, scope, options })),
 	/**
+	 *  Attach Debugger to Android Process (E2): forwards a local port to the VM of `process`, which
+	 *  already runs on `serial`. Fails when it exited or another debugger holds it. End it with
+	 *  [`android_debug_stop`] and the process's package; the app keeps running.
+	 */
+	androidDebugAttach: (request: RequestId, serial: string, process: AndroidProcess) => typedError<AndroidDebugTarget, IdeError>(__TAURI_INVOKE("android_debug_attach", { request, serial, process })),
+	/**
 	 *  Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
-	 *  (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
+	 *  (`am start -D`); else attaches to its running process.
 	 *  Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
 	 *  adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
 	 *  `stop_app`: the session's end force-stops the app though this didn't start it (a run did).
 	 */
-	androidDebugStart: (request: RequestId, serial: string, applicationId: string, activity: string | null, pid: number | null, stopApp: boolean) => typedError<AndroidDebugTarget, IdeError>(__TAURI_INVOKE("android_debug_start", { request, serial, applicationId, activity, pid, stopApp })),
+	androidDebugStart: (request: RequestId, serial: string, applicationId: string, activity: string | null, stopApp: boolean) => typedError<AndroidDebugTarget, IdeError>(__TAURI_INVOKE("android_debug_start", { request, serial, applicationId, activity, stopApp })),
 	/**
-	 *  Ends the debug session [`android_debug_start`] set up for `application_id` on `serial` at
+	 *  Ends the debug session [`android_debug_start`] or [`android_debug_attach`] set up for `application_id` on `serial` at
 	 *  `port`: removes its forward and force-stops the app when it was started for the session. Only
 	 *  what the backend recorded is undone. Succeeds when the device is gone.
 	 */
 	androidDebugStop: (serial: string, applicationId: string, port: number) => typedError<null, IdeError>(__TAURI_INVOKE("android_debug_stop", { serial, applicationId, port })),
+	/**  The processes on `serial` a debugger can attach to (`adb jdwp`), with their packages. */
+	androidDebuggableProcesses: (serial: string) => typedError<AndroidProcess[], IdeError>(__TAURI_INVOKE("android_debuggable_processes", { serial })),
 	/**  Devices `adb` knows about, online ones first. */
 	androidDevices: () => typedError<AndroidDevice[], IdeError>(__TAURI_INVOKE("android_devices")),
 	/**  Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs. */
@@ -5774,6 +5782,15 @@ export type AndroidModule = {
 	launcherActivity: string | null,
 	/**  Java and Kotlin folders of the selected variant's source sets (the debugger's sources). */
 	sourceRoots: string[],
+};
+
+/**  A process on a device that accepts a debugger. */
+export type AndroidProcess = {
+	pid: number,
+	/**  `com.example.app`, `com.example.app:remote`, or any name the manifest's `android:process` sets. */
+	name: string,
+	/**  applicationId of the app it belongs to. */
+	package: string,
 };
 
 /**

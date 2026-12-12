@@ -3,7 +3,7 @@
  * attach request each debugger needs, like IDEA's `XAttachDebuggerProvider`s.
  */
 import { workflowSettings } from "@/platform/workflowSettings";
-import type { AttachKind, AttachableProcess, LaunchConfig } from "@/platform/ipc";
+import type { AndroidProcess, AttachKind, AttachableProcess, LaunchConfig } from "@/platform/ipc";
 import { javaAttachConfig } from "./java";
 
 export const KIND_LABELS: Record<AttachKind, string> = {
@@ -19,15 +19,29 @@ export const KIND_LABELS: Record<AttachKind, string> = {
 const KIND_ORDER: AttachKind[] = ["unity", "java", "node", "python", "dotnet", "go", "native"];
 
 export type AttachRow =
-  | { kind: "group"; key: string; label: string; count: number }
-  | { kind: "process"; key: string; process: AttachableProcess };
+  | { kind: "group"; key: string; label: string; count: number; error?: string | null }
+  | { kind: "process"; key: string; process: AttachableProcess }
+  | { kind: "android"; key: string; serial: string; process: AndroidProcess };
+
+/** A device's debuggable processes, or why they could not be listed. */
+export interface AndroidDeviceProcesses {
+  serial: string;
+  name: string;
+  processes: AndroidProcess[];
+  error: string | null;
+}
+
+function matchesWords(text: string, filter: string): boolean {
+  const hay = text.toLowerCase();
+  return filter
+    .toLowerCase()
+    .split(/\s+/)
+    .every((w) => hay.includes(w));
+}
 
 /** Case-insensitive match on pid, name and command line; every word must match. */
 export function matchesFilter(p: AttachableProcess, filter: string): boolean {
-  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return true;
-  const hay = `${p.pid} ${p.name} ${p.commandLine}`.toLowerCase();
-  return words.every((w) => hay.includes(w));
+  return matchesWords(`${p.pid} ${p.name} ${p.commandLine}`, filter);
 }
 
 /** Rows of the popup: a header per debugger, then its processes (interpreters first). */
@@ -40,6 +54,22 @@ export function attachRows(list: readonly AttachableProcess[], filter: string): 
     for (const p of items) rows.push({ kind: "process", key: `${kind}:${p.pid}`, process: p });
   }
   return rows;
+}
+
+/** Rows of Attach Debugger to Android Process: a header per device, with its error if it failed, then its processes. */
+export function androidRows(
+  devices: readonly AndroidDeviceProcesses[],
+  filter: string,
+  shown: (p: AndroidProcess) => boolean,
+): AttachRow[] {
+  return devices.flatMap((d): AttachRow[] => {
+    const items = d.processes.filter((p) => shown(p) && matchesWords(`${p.pid} ${p.package} ${p.name}`, filter));
+    if (!items.length && !d.error) return [];
+    return [
+      { kind: "group", key: `device:${d.serial}`, label: d.name, count: items.length, error: d.error },
+      ...items.map((p): AttachRow => ({ kind: "android", key: `${d.serial}:${p.pid}`, serial: d.serial, process: p })),
+    ];
+  });
 }
 
 /** A short description of how the process will be attached to. */

@@ -144,6 +144,12 @@ Expressions use the language of the program and are evaluated by the debug adapt
 
 Type to filter by name, PID or command line.
 
+### Android processes
+
+In an Android project, **Run › Attach Debugger to Android Process** lists the debuggable processes of every online device and emulator, with their package name, PID and process name. It shows the project's apps; check **Show all processes** for the others. Stopping the session disconnects the debugger and leaves the app running.
+
+A process accepts one debugger at a time. If another one is attached, stop it first; Android Studio connects to every debuggable app while it is open.
+
 ### Remote debug configurations
 
 To debug a process started elsewhere (another machine, a container), add one of these configurations in **Run › Edit Configurations…**. They only support Debug; they do not start a process.

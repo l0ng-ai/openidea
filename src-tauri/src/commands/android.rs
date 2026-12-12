@@ -1,7 +1,7 @@
 //! Logcat tool window: Android devices, iOS Simulators and their logs (`ide-android`).
 
 use crate::state::AppState;
-use ide_android::{AndroidDebugTarget, AndroidDevice, AndroidRunTargets, BootedSimulator, LogcatLine};
+use ide_android::{AndroidDebugTarget, AndroidDevice, AndroidProcess, AndroidRunTargets, BootedSimulator, LogcatLine};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
 use tauri::State;
@@ -104,7 +104,7 @@ pub async fn android_uninstall(serial: String, application_id: String) -> IdeRes
 }
 
 /// Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
-/// (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
+/// (`am start -D`); else attaches to its running process.
 /// Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
 /// adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
 /// `stop_app`: the session's end force-stops the app though this didn't start it (a run did).
@@ -117,19 +117,43 @@ pub async fn android_debug_start(
     serial: String,
     application_id: String,
     activity: Option<String>,
-    pid: Option<u32>,
     stop_app: bool,
 ) -> IdeResult<AndroidDebugTarget> {
     let cancel = state.begin_request(request);
-    let result = blocking(move || {
-        ide_android::debug_start(&serial, &application_id, activity.as_deref(), pid, stop_app, &cancel)
-    })
-    .await;
+    let result =
+        blocking(move || ide_android::debug_start(&serial, &application_id, activity.as_deref(), stop_app, &cancel))
+            .await;
     state.end_request(request);
     result
 }
 
-/// Ends the debug session [`android_debug_start`] set up for `application_id` on `serial` at
+/// The processes on `serial` a debugger can attach to (`adb jdwp`), with their packages.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_debuggable_processes(serial: String) -> IdeResult<Vec<AndroidProcess>> {
+    blocking(move || ide_android::debuggable_processes(&serial)).await
+}
+
+/// Attach Debugger to Android Process (E2): forwards a local port to the VM of `process`, which
+/// already runs on `serial`. Fails when it exited or another debugger holds it. End it with
+/// [`android_debug_stop`] and the process's package; the app keeps running.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_debug_attach(
+    state: State<'_, AppState>,
+    request: RequestId,
+    serial: String,
+    process: AndroidProcess,
+) -> IdeResult<AndroidDebugTarget> {
+    let cancel = state.begin_request(request);
+    let result = blocking(move || ide_android::debug_attach(&serial, &process, &cancel)).await;
+    state.end_request(request);
+    result
+}
+
+/// Ends the debug session [`android_debug_start`] or [`android_debug_attach`] set up for `application_id` on `serial` at
 /// `port`: removes its forward and force-stops the app when it was started for the session. Only
 /// what the backend recorded is undone. Succeeds when the device is gone.
 #[desktop_command(trust = trusted)]
@@ -178,6 +202,8 @@ ide_command::desktop_domain!(
     android_pair_wifi,
     android_uninstall,
     android_debug_start,
+    android_debuggable_processes,
+    android_debug_attach,
     android_debug_stop,
     ios_booted_simulators,
     ios_simulator_log

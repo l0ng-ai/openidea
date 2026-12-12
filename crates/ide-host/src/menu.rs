@@ -690,6 +690,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("run.editConfigs", "Edit Configurations…"),
             act("run.updateApplication", "Update Application"),
             act("debug.attachToProcess", "Attach to Process…"),
+            act("run.attachAndroidProcess", "Attach Debugger to Android Process"),
             SEP,
             act("debug.resume", "Resume Program"),
             act("debug.pause", "Pause Program"),

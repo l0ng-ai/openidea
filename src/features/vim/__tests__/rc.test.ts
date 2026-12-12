@@ -207,6 +207,7 @@ describe(":action ids", () => {
       "vcs.update",
       "vcs.copyBranchName",
       "navigate.selectInProjectView",
+      "run.attachAndroidProcess",
     ]);
     const missing = Object.entries(IDEA_ACTIONS).filter(([, id]) => !known.has(id));
     expect(missing).toEqual([]);

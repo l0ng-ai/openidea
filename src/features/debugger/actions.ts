@@ -13,6 +13,7 @@ import {
   type RunConfig,
   type RunId,
 } from "@/platform/ipc";
+import type { AndroidAttachSource } from "@/platform/android";
 import { downloadJdkActions } from "@/platform/jdk";
 import { debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { followLaunchBuild } from "@/features/build/store";
@@ -609,7 +610,7 @@ export function registerDebugActions(): () => void {
 
   return registerActions([
     {
-      // Android Debug (🐞): the run configuration's Debug button and Attach to Android Process call it.
+      // Android Debug (🐞): the run configuration's Debug button and Attach Debugger to Android Process call it.
       id: "debug.androidApp",
       title: "Debug Android App",
       category: "Debug",
@@ -1271,6 +1272,15 @@ export function registerDebugActions(): () => void {
       hidden: true,
       when: "projectOpen",
       run: ({ arg }) => openAttachPopup("unity", arg as RunConfig | undefined),
+    },
+    {
+      // Attach Debugger to Android Process (run.attachAndroidProcess), with the devices the run feature lists.
+      id: "debug.attachAndroid",
+      title: "Attach Debugger to Android Process",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: ({ arg }) => openAttachPopup("android", undefined, arg as AndroidAttachSource),
     },
     {
       id: "debug.debugInBrowser",

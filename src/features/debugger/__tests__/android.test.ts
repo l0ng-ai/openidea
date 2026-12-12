@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AndroidModule, LaunchConfig } from "@/platform/ipc";
 import { provideNotificationService } from "@/workbench/contributions";
-import { androidLaunchConfig, debugAndroidApp, type AndroidDebugRequest } from "../android";
+import { androidLaunchConfig, androidRunConfig, debugAndroidApp, type AndroidDebugRequest } from "../android";
 import { useDebug } from "../state";
 
 const ipc = vi.hoisted(() => ({
   androidDebugStart: vi.fn(),
+  androidDebugAttach: vi.fn(),
   androidDebugStop: vi.fn(),
   cancelRequest: vi.fn(),
 }));
@@ -82,7 +83,6 @@ describe("debugAndroidApp", () => {
       "R5GL72BXTLY",
       "com.example.notes.free.debug",
       "com.example.notes.MainActivity",
-      null,
       false,
     );
     expect(ipc.androidDebugStop).not.toHaveBeenCalled();
@@ -95,7 +95,7 @@ describe("debugAndroidApp", () => {
   it("asks the backend to force-stop an app a run started for debugging", async () => {
     preparesThen(async () => null);
     await debugAndroidApp({ ...request, activity: null, stopApp: true });
-    expect(ipc.androidDebugStart.mock.calls[0]!.slice(3)).toEqual([null, null, true]);
+    expect(ipc.androidDebugStart.mock.calls[0]!.slice(3)).toEqual([null, true]);
     expect(ipc.androidDebugStop).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", 38211);
   });
 
@@ -136,9 +136,50 @@ describe("debugAndroidApp", () => {
       await pending;
       return null;
     });
-    await debugAndroidApp({ ...request, activity: null, pid: 4242 });
+    await debugAndroidApp({ ...request, activity: null });
     expect(ipc.cancelRequest).toHaveBeenCalledTimes(1);
-    expect(ipc.androidDebugStart.mock.calls[0]!.slice(3)).toEqual([null, 4242, false]);
+    expect(ipc.androidDebugStart.mock.calls[0]!.slice(3)).toEqual([null, false]);
     expect(ipc.androidDebugStop).not.toHaveBeenCalled();
+  });
+
+  describe("to a running process", () => {
+    const process = { pid: 4243, name: "com.example.notes.free.debug:remote", package: "com.example.notes.free.debug" };
+    const attach: AndroidDebugRequest = { ...request, activity: null, process };
+    beforeEach(() => ipc.androidDebugAttach.mockResolvedValue(ok({ pid: 4243, port: 38211, launched: false })));
+
+    it("forwards a port to that process instead of starting or looking up the app", async () => {
+      const launched: LaunchConfig[] = [];
+      preparesThen(async (launch) => (launched.push(launch), null));
+      await debugAndroidApp(attach);
+      expect(ipc.androidDebugAttach).toHaveBeenCalledWith(expect.any(Number), "R5GL72BXTLY", process);
+      expect(ipc.androidDebugStart).not.toHaveBeenCalled();
+      expect(JSON.parse(launched[0]!.extraJson!)).toMatchObject({ port: 38211, sourceRoots: request.sourceRoots });
+    });
+
+    it("removes the forward when the session ends, under the package and not the process name", async () => {
+      preparesThen(async () => null);
+      await debugAndroidApp(attach);
+      expect(ipc.androidDebugStop).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", 38211);
+    });
+
+    it("names the session after the process and does not offer Rerun: its pid may be gone", async () => {
+      preparesThen(async () => null);
+      await debugAndroidApp(attach);
+      expect(androidRunConfig(attach).name).toBe("com.example.notes.free.debug:remote (4243)");
+      expect(prepared.startPreparedSession.mock.calls[0]![2]).toEqual({ rerunnable: false });
+      preparesThen(async () => null);
+      await debugAndroidApp(request);
+      expect(prepared.startPreparedSession.mock.calls[1]![2]).toEqual({ rerunnable: true });
+    });
+
+    it.each([
+      "com.example.notes.free.debug (process 4243) is no longer running on R5GL72BXTLY",
+      "Another debugger is attached to com.example.notes.free.debug (process 4243).",
+    ])("reports what the backend refused: %s", async (message) => {
+      ipc.androidDebugAttach.mockResolvedValue(err(message));
+      preparesThen(async () => 5);
+      await expect(debugAndroidApp(attach)).rejects.toThrow(message);
+      expect(ipc.androidDebugStop).not.toHaveBeenCalled();
+    });
   });
 });

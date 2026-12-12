@@ -955,8 +955,9 @@ const preparations = new Map<DebugSessionId, AbortController>();
 export async function startPreparedSession(
   config: RunConfig,
   prepare: (signal: AbortSignal, report: (text: string, kind?: "system" | "stderr") => void) => Promise<LaunchConfig>,
-  options: { show?: boolean } = {},
+  options: { show?: boolean; rerunnable?: boolean } = {},
 ): Promise<DebugSessionId | null> {
+  const runConfig = options.rerunnable === false ? undefined : config;
   const id = --preparationSeq as DebugSessionId;
   const controller = new AbortController();
   preparations.set(id, controller);
@@ -968,7 +969,7 @@ export async function startPreparedSession(
       [id]: blank(id, {
         name: config.name,
         adapter: config.debugAdapter ?? "",
-        runConfig: config,
+        runConfig,
         pinned: reused.pinned,
         ...(reused.tabOrder == null ? {} : { tabOrder: reused.tabOrder }),
         inPlace: options.show === false,
@@ -992,7 +993,8 @@ export async function startPreparedSession(
     const launch = await prepare(controller.signal, report);
     controller.signal.throwIfAborted();
     return await startSession(launch, {
-      runConfig: config,
+      runConfig,
+      rerunnable: options.rerunnable,
       preparation: { id, signal: controller.signal },
       show: options.show,
     });

@@ -6357,5 +6357,13 @@
   "Open Dashboard": "Open Dashboard",
   "Maximize Active View": "Maximize Active View",
   "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.": "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.",
-  "The run didn't start the app: see its console.": "The run didn't start the app: see its console."
+  "The run didn't start the app: see its console.": "The run didn't start the app: see its console.",
+  "Attach Debugger to Android Process": "Attach Debugger to Android Process",
+  "Debug an app that is already running on a device or emulator": "Debug an app that is already running on a device or emulator",
+  "Filter by package, PID or process name": "Filter by package, PID or process name",
+  "Show all processes": "Show all processes",
+  "Process name": "Process name",
+  "No Android device is online. Connect a device or start an emulator, then refresh.": "No Android device is online. Connect a device or start an emulator, then refresh.",
+  "No app of this project is running. Start it, then refresh, or show all processes.": "No app of this project is running. Start it, then refresh, or show all processes.",
+  "No debuggable processes. Start a debug build of the app, then refresh.": "No debuggable processes. Start a debug build of the app, then refresh."
 }

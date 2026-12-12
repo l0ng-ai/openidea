@@ -249,5 +249,18 @@ export function initAndroidDeviceProvider(): () => void {
   };
 }
 
+/** The devices online now, the chosen one first (Attach Debugger to Android Process). */
+export async function onlineAndroidDevices(): Promise<{ serial: string; name: string }[]> {
+  const devices = await list();
+  const chosen = chosenAndroidDevice()?.id;
+  return devices
+    .filter((d) => d.running)
+    .sort((a, b) => Number(b.id === chosen) - Number(a.id === chosen))
+    .map((d) => {
+      const serial = last.serials.get(d.id) ?? d.id;
+      return { serial, name: d.name === serial ? serial : `${d.name} (${serial})` };
+    });
+}
+
 /** Lists the Android devices again (after pairing). */
 export const refreshAndroidDevices = () => refreshDevices(androidProvider);

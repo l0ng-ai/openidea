@@ -15,7 +15,7 @@ mod process;
 pub mod run;
 
 pub use avd::{Avd, avd_home, parse_avd_names, read_avd};
-pub use debug::AndroidDebugTarget;
+pub use debug::{AndroidDebugTarget, AndroidProcess};
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
 
@@ -267,16 +267,30 @@ pub fn stop_emulator(serial: &str) -> IdeResult<()> {
 }
 
 /// Gets app `app` on `serial` ready for a JDWP debugger: started waiting for one when `activity`
-/// is given, else the running process (`pid`, or the one named `app`); see [`debug`].
+/// is given, else its running process, the one named `app`; see [`debug`].
 pub fn debug_start(
     serial: &str,
     app: &str,
     activity: Option<&str>,
-    pid: Option<u32>,
     stop_app: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<AndroidDebugTarget> {
-    debug::start_with(&executable()?, serial, app, activity, pid, stop_app, debug::WAIT, cancel)
+    debug::start_with(&executable()?, serial, app, activity, stop_app, debug::WAIT, cancel)
+}
+
+/// The processes on `serial` a debugger can attach to.
+pub fn debuggable_processes(serial: &str) -> IdeResult<Vec<AndroidProcess>> {
+    debug::processes_with(&executable()?, serial, &CancellationToken::new())
+}
+
+/// Gets `process`, which already runs on `serial`, ready for a JDWP debugger; [`debug_stop`] with
+/// its package ends that and leaves the app running.
+pub fn debug_attach(
+    serial: &str,
+    process: &AndroidProcess,
+    cancel: &CancellationToken,
+) -> IdeResult<AndroidDebugTarget> {
+    debug::attach_with(&executable()?, serial, process, cancel)
 }
 
 /// Ends what [`debug_start`] set up for `app` on `serial` at `port`: the port forward, and the app
