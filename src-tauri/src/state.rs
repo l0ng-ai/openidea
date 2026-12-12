@@ -124,6 +124,7 @@ impl AppState {
             .with_local_desktop()
             .with_local_database_tunnels()
             .with_subversion(true)
+            .with_vcs_provider(ide_host::ops::vcs::p4::provider())
             .with_global_sink(global_sink.clone()),
         );
         let announce = global_sink.clone();

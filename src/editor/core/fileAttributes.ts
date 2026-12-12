@@ -6,6 +6,7 @@
  * File › File Properties › Line Separators (also the status bar widget) converts
  * the document's line separators.
  */
+import { getContext } from "@/platform/context";
 import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
 import { basename } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
@@ -14,6 +15,13 @@ import type { DocModel } from "./model/document";
 import { tx } from "@/platform/i18n";
 
 export function readOnlyQuestion(name: string, readOnly: boolean) {
+  // In a Perforce workspace a file is read-only until it is opened: making it writable is `p4 edit`.
+  if (readOnly && getContext().vcsKind === "perforce")
+    return {
+      title: "Open for Edit",
+      message: tx`'${name}' is not opened in Perforce. Open it for edit?`,
+      confirm: "Open for Edit",
+    };
   return readOnly
     ? { title: "Make File Writable", message: tx`'${name}' is read-only. Make it writable?`, confirm: "Make Writable" }
     : { title: "Make File Read-only", message: tx`Make '${name}' read-only?`, confirm: "Make Read-only" };

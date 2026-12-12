@@ -89,6 +89,15 @@ export function reconcile(
   };
 }
 
+/**
+ * Whether a root's lists are reconciled here. Git's lists are the IDE's alone; a Perforce
+ * workspace's are its pending changelists, which the Commit window shows as they are
+ * (`perforceRoot` in `changelists.ts`).
+ */
+function reconciled(kind: string | undefined): boolean {
+  return !!kind && kind !== "git" && kind !== "perforce";
+}
+
 /** The changed files a working copy can put in a list: versioned, not folders' own rows. */
 export function listable(
   status: readonly FileStatus[],
@@ -99,7 +108,7 @@ export function listable(
     if (f.dir || f.path.endsWith("/")) return false;
     const root = rootOf(f.path, roots);
     const group = groupOf(f);
-    return !!root && kinds[root] !== "git" && (group === "changes" || group === "conflicts");
+    return !!root && reconciled(kinds[root]) && (group === "changes" || group === "conflicts");
   });
 }
 
@@ -116,7 +125,7 @@ export function installBackendChangelists(): () => void {
 
   const run = async () => {
     const { status, root, roots, kinds, statusLoaded } = useVcs.getState();
-    const backendRoots = roots.filter((r) => kinds[r] && kinds[r] !== "git");
+    const backendRoots = roots.filter((r) => reconciled(kinds[r]));
     if (!root || !statusLoaded || !backendRoots.length || !useChangelists.getState().loaded || !isTauri()) {
       previous = null;
       seen = new Set();
