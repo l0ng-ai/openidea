@@ -1,10 +1,11 @@
-use crate::{Host, Project};
+use crate::{Host, OpenedProject, Project};
 use ide_command::command;
 use ide_core::settings::Settings;
 use ide_core::{IdeEvent, IdeResult, RequestId, TaskId};
 use ide_workspace::settings::SettingsScope;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,6 +25,23 @@ pub struct ProjectInfo {
     pub unity: Option<ide_workspace::unity::UnityProjectInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreal: Option<ide_workspace::unreal::UnrealProjectInfo>,
+    /// Previous and new keys of the drafts carried by this open request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_untitled: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LightEditInfo {
+    settings: Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carried_untitled: Option<BTreeMap<String, String>>,
+}
+
+impl From<OpenedProject> for LightEditInfo {
+    fn from(opened: OpenedProject) -> Self {
+        Self { settings: opened.project.settings.effective(), carried_untitled: opened.carried_untitled }
+    }
 }
 
 /// The name File › Rename Project… stored in the settings of the project at `root`, read from its
@@ -57,19 +75,29 @@ pub fn info(project: &Project) -> ProjectInfo {
         workspace,
         unity: ide_workspace::unity::detect(&project.root),
         unreal: ide_workspace::unreal::detect(&project.root),
+        carried_untitled: None,
     }
+}
+
+pub fn opened_info(opened: OpenedProject) -> ProjectInfo {
+    let mut info = info(&opened.project);
+    info.carried_untitled = opened.carried_untitled;
+    info
 }
 
 /// Opens `path` in `window` (off the async workers: it touches the disk).
 pub async fn open(host: &Arc<Host>, window: &str, path: &Path) -> IdeResult<Arc<Project>> {
+    Ok(open_with_untitled(host, window, path).await?.project)
+}
+
+pub(crate) async fn open_with_untitled(host: &Arc<Host>, window: &str, path: &Path) -> IdeResult<OpenedProject> {
     let (h, window, path) = (host.clone(), window.to_owned(), path.to_path_buf());
-    host.blocking(move || h.open_project(&window, &path)).await
+    host.blocking(move || h.open_project_with_untitled(&window, &path)).await
 }
 
 #[command(trust = always, desktop_body = async)]
 pub async fn open_project(host: &Arc<Host>, window: &str, path: PathBuf) -> IdeResult<ProjectInfo> {
-    let project = open(host, window, &path).await?;
-    Ok(info(&project))
+    Ok(opened_info(open_with_untitled(host, window, &path).await?))
 }
 
 /// The project open in this window (a settings window: its parent's), if any.

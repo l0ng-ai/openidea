@@ -56,6 +56,7 @@ import {
   loadSchemas,
   loadSources,
   loadSourceFolders,
+  loadTableSizes,
   loadTables,
   moveSourcesToFolder,
   openConsole,
@@ -69,7 +70,7 @@ import {
 import { DB_VIEW_FOCUS, databaseTree, openTableData } from "./treeActions";
 import { newMenu, nodeMenu } from "./treeMenu";
 import styles from "./Database.module.css";
-import { formatMessage, tx, useTx } from "@/platform/i18n";
+import { formatMessage, tx, useI18n, useTx } from "@/platform/i18n";
 import { databaseRequest } from "./requests";
 
 const GROUP_LABELS: Record<Group, string> = {
@@ -148,8 +149,21 @@ function groupSize(d: DbTableDetails, g: Group): number {
   return d.indexes.length;
 }
 
+const SIZE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] as const;
+
+function sizeText(bytes: number, format: Intl.NumberFormat): string {
+  let unit = 0;
+  while (bytes >= 1024 && unit < SIZE_UNITS.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return `${format.format(bytes)} ${SIZE_UNITS[unit]}`;
+}
+
 export function DatabaseView() {
   const t = useTx();
+  const locale = useI18n((s) => s.locale);
+  const sizeFormat = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }), [locale]);
   const st = useDatabase();
   const folders = st.separateProceduresAndFunctions ? SEPARATE_FOLDERS : FOLDERS;
   const tree = useRef<TreeHandle>(null);
@@ -554,6 +568,44 @@ export function DatabaseView() {
     return out;
   };
 
+  useEffect(() => {
+    if (!st.showTableSizes) return;
+    const visitExpanded = (nodes: readonly Node[]) => {
+      for (const node of nodes) {
+        if (!st.treeExpanded.has(node.key)) continue;
+        if (node.kind === "schema") {
+          if (node.catalog === undefined && st.tables[tablesKey(node.id, node.schema)]?.status === "ok")
+            void loadTableSizes(node.id, node.schema);
+        } else if (node.kind === "sourceFolder" || node.kind === "source" || node.kind === "database") {
+          visitExpanded(children(node) ?? []);
+        }
+      }
+    };
+    visitExpanded(roots);
+  });
+
+  const tableSize = (n: Extract<Node, { kind: "table" }>) => {
+    if (!st.showTableSizes || n.catalog !== undefined) return undefined;
+    const sizes = st.tableSizes[tablesKey(n.id, n.schema)];
+    return sizes?.status === "ok" ? sizes.value.get(n.table.name) : undefined;
+  };
+
+  const tooltip = (n: Node): string | undefined => {
+    if (n.kind === "source") return n.source.comment || undefined;
+    if (n.kind !== "table") return undefined;
+    const comment = st.showTableComments ? n.table.comment?.trim() : undefined;
+    const size = tableSize(n);
+    const breakdown =
+      size &&
+      formatMessage(
+        sourceOf(n.id)?.driver === "postgres"
+          ? t("Data (including TOAST) {data} · Indexes {indexes}")
+          : t("Data {data} · Indexes {indexes}"),
+        { data: sizeText(size.dataBytes, sizeFormat), indexes: sizeText(size.indexBytes, sizeFormat) },
+      );
+    return [comment, breakdown].filter(Boolean).join("\n") || undefined;
+  };
+
   const label = (n: Node): string => {
     switch (n.kind) {
       case "workspace":
@@ -630,9 +682,9 @@ export function DatabaseView() {
       case "index":
         return `${n.index.unique ? "unique " : ""}(${n.index.columns.join(", ")})`;
       case "table": {
-        if (!st.showTableComments) return undefined;
-        const comment = n.table.comment?.replace(/\s+/g, " ").trim();
-        return comment || undefined;
+        const comment = st.showTableComments ? n.table.comment?.replace(/\s+/g, " ").trim() : undefined;
+        const size = tableSize(n);
+        return [size && sizeText(size.totalBytes, sizeFormat), comment].filter(Boolean).join(" · ") || undefined;
       }
       default:
         return undefined;
@@ -698,13 +750,7 @@ export function DatabaseView() {
           loadChildren={load}
           getIcon={(n) => icon(n)}
           getDetail={detail}
-          getTooltip={(n) =>
-            n.kind === "source"
-              ? n.source.comment || undefined
-              : n.kind === "table" && st.showTableComments
-                ? n.table.comment?.trim() || undefined
-                : undefined
-          }
+          getTooltip={tooltip}
           rowClassName={(n) =>
             n.kind === "sourceFolder" && dropFolder === n.folder.id ? styles.sourceFolderDrop : undefined
           }
@@ -733,14 +779,8 @@ export function DatabaseView() {
                   ? styles.keyLabel
                   : styles.nodeLabel;
             const live = n.kind === "source" && [...st.connected].some((t) => splitTarget(t).id === n.source.id);
-            const title =
-              n.kind === "source"
-                ? n.source.comment || undefined
-                : n.kind === "table" && st.showTableComments
-                  ? n.table.comment?.trim() || undefined
-                  : undefined;
             return (
-              <span className={styles.nodeRow} title={title}>
+              <span className={styles.nodeRow} title={tooltip(n)}>
                 {i && (
                   <span className={styles.nodeIcon}>
                     <Icon name={i} size={16} />

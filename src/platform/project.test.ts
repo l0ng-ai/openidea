@@ -22,6 +22,15 @@ const old: BackendProject = {
 };
 const next: BackendProject = { ...old, root: "/new", name: "new", displayName: "new" };
 
+function openReply() {
+  type Reply = Awaited<ReturnType<typeof commands.openProject>>;
+  let resolve!: (reply: Reply) => void;
+  const promise = new Promise<Reply>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   useProject.setState({ project: old, settings: old.settings, lightEdit: false, opening: false, openingPath: null });
@@ -60,11 +69,43 @@ it.each([old, null, next])("reconciles a failed open with the backend's remainin
   if (current === old) expect(useProject.getState().project).toBe(old);
 });
 
+it("keeps the current project when an open fails and the backend state is unavailable", async () => {
+  vi.mocked(commands.openProject).mockRejectedValue(new Error("cannot open project"));
+  vi.mocked(commands.projectCurrent).mockRejectedValue(new Error("query failed"));
+  await expect(openProject(next.root)).rejects.toThrow("cannot open project");
+  expect(commands.projectCurrent).toHaveBeenCalledOnce();
+  expect(useProject.getState().project).toBe(old);
+});
+
 it("leaves the current project alone when trust is cancelled", async () => {
   vi.mocked(confirmProjectTrust).mockRejectedValueOnce(new Error("cancelled"));
   await expect(openProject(next.root)).rejects.toThrow("cancelled");
   expect(commands.openProject).not.toHaveBeenCalled();
   expect(useProject.getState()).toMatchObject({ project: old, opening: false, openingPath: null });
+});
+
+it("serializes overlapping opens and applies their project states in order", async () => {
+  const last = { ...next, root: "/last" };
+  const firstReply = openReply();
+  const lastReply = openReply();
+  vi.mocked(commands.openProject).mockReturnValueOnce(firstReply.promise).mockReturnValueOnce(lastReply.promise);
+  const first = openProject(next.root);
+  const second = openProject(last.root);
+  try {
+    await vi.waitFor(() => expect(commands.openProject).toHaveBeenCalledWith(next.root));
+    expect(commands.openProject).toHaveBeenCalledTimes(1);
+    firstReply.resolve({ status: "ok", data: next });
+    await first;
+    expect(useProject.getState().project).toBe(next);
+    await vi.waitFor(() => expect(commands.openProject).toHaveBeenLastCalledWith(last.root));
+    lastReply.resolve({ status: "ok", data: last });
+    await second;
+    expect(useProject.getState()).toMatchObject({ project: last, opening: false, openingPath: null });
+  } finally {
+    firstReply.resolve({ status: "ok", data: next });
+    lastReply.resolve({ status: "ok", data: last });
+    await Promise.allSettled([first, second]);
+  }
 });
 
 describe("relativeDir", () => {

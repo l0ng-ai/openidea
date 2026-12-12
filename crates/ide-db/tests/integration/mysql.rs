@@ -16,6 +16,42 @@ async fn manager(tmp: &tempfile::TempDir, startup_script: &str) -> Option<DbMana
     manager_with_properties(tmp, startup_script, Vec::new()).await
 }
 
+#[tokio::test]
+async fn table_sizes_report_mysql_data_and_indexes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let schema = format!("oi_sizes_{}", uuid::Uuid::new_v4().simple());
+    let c = CancellationToken::new();
+    assert!(db.connected_table_sizes("m", &schema).await.is_err());
+    for sql in [
+        format!("CREATE DATABASE `{schema}`"),
+        format!(
+            "CREATE TABLE `{schema}`.orders (id integer PRIMARY KEY, label varchar(40), INDEX(label)) ENGINE=InnoDB"
+        ),
+        format!("INSERT INTO `{schema}`.orders VALUES (1, 'paid'), (2, 'shipped')"),
+        format!("CREATE VIEW `{schema}`.orders_view AS SELECT * FROM `{schema}`.orders"),
+    ] {
+        db.execute("m", &sql, 1, &c).await?;
+    }
+    let sizes = db.connected_table_sizes("m", &schema).await?;
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    let size = &sizes[0];
+    assert_eq!(size.name, "orders");
+    assert!(size.data_bytes > 0 && size.index_bytes > 0);
+    assert_eq!(size.total_bytes, size.data_bytes + size.index_bytes);
+    let expected = db
+        .execute(
+            "m",
+            &format!("SELECT data_length, index_length FROM information_schema.tables WHERE table_schema = '{schema}' AND table_name = 'orders'"),
+            1,
+            &c,
+        )
+        .await?;
+    assert_eq!(expected.rows[0], [Some(size.data_bytes.to_string()), Some(size.index_bytes.to_string())]);
+    db.execute("m", &format!("DROP DATABASE `{schema}`"), 1, &c).await?;
+    Ok(())
+}
+
 async fn manager_with_properties(
     tmp: &tempfile::TempDir,
     startup_script: &str,

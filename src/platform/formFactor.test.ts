@@ -25,12 +25,13 @@ describe("classifyFormFactor", () => {
 describe("installFormFactor", () => {
   const listeners = new Set<() => void>();
   let coarse = false;
+  let anyFine = false;
   const win = Object.assign(Object.create(window) as Window, {
     innerWidth: 390,
     innerHeight: 844,
-    matchMedia: () => ({
+    matchMedia: (query: string) => ({
       get matches() {
-        return coarse;
+        return query === "(any-pointer: fine)" ? anyFine : coarse;
       },
       addEventListener: (_: string, f: () => void) => listeners.add(f),
       removeEventListener: (_: string, f: () => void) => listeners.delete(f),
@@ -39,7 +40,10 @@ describe("installFormFactor", () => {
     removeEventListener: () => {},
   });
   const root = document.createElement("html");
-  afterEach(() => useFormFactor.setState({ formFactor: "desktop", touch: false }, true));
+  afterEach(() => {
+    coarse = anyFine = false;
+    useFormFactor.setState({ formFactor: "desktop", touch: false }, true);
+  });
 
   it("mirrors the form factor on the root, the store and the context keys, and follows pointer changes", () => {
     const uninstall = installFormFactor(win, root);
@@ -58,5 +62,17 @@ describe("installFormFactor", () => {
 
     uninstall();
     expect(listeners.size).toBe(0);
+  });
+
+  it("is a desktop when a touch screen also has a mouse (Samsung DeX)", () => {
+    coarse = true;
+    anyFine = true;
+    const uninstall = installFormFactor(win, root);
+    expect(useFormFactor.getState()).toEqual({ formFactor: "desktop", touch: false });
+
+    anyFine = false;
+    for (const f of listeners) f();
+    expect(useFormFactor.getState().touch).toBe(true);
+    uninstall();
   });
 });

@@ -206,6 +206,138 @@ describe("untitled editor input", () => {
     }
   });
 
+  it("sends a pending draft edit before the window leaves its project", async () => {
+    ctrl!.stop();
+    // Keep scheduled edit batches pending until the leave guard flushes them.
+    ctrl = new EditorController(backend, () => {});
+    ctrl.start();
+    await ctrl.openUntitled({ focus: false });
+    const slot = ctrl.slotFor(activeTab().id)!;
+    slot.dispatchLocal({ changes: { from: 0, insert: "new draft" } });
+    expect((await backend.snapshot(slot.model.doc)).text).toBe("");
+    const session = await ctrl.prepareClose();
+    try {
+      expect((await backend.snapshot(slot.model.doc)).text).toBe("new draft");
+    } finally {
+      session.cancel();
+    }
+  });
+
+  it("opens a tab for a draft transferred from another view of the previous project", async () => {
+    const draft = await backend.openUntitled(null);
+    await backend.edit(draft.id, draft.version, [{ from: 0, to: 0, insert: "shared draft" }]);
+    try {
+      useProject.setState({
+        project: {
+          root: "/destination",
+          name: "destination",
+          displayName: "destination",
+          trusted: true,
+          isGit: false,
+          settings: {},
+          carriedUntitled: { [draft.path]: draft.path },
+        },
+      });
+      expect(activeTab().input.path).toBe(draft.path);
+      const slot = await ctrl!.ensureSlot(activeTab().id);
+      expect(slot?.currentState().doc.toString()).toBe("shared draft");
+      expect(slot?.model.getMeta().dirty).toBe(true);
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
+
+  it("binds the carried tab to the destination when its source open is still pending", async () => {
+    const source = await backend.openUntitled(null);
+    const destination = { ...source, id: source.id + 1, text: "carried draft", dirty: true };
+    const project = {
+      root: "/source",
+      name: "source",
+      displayName: "source",
+      trusted: true,
+      isGit: false,
+      settings: {},
+    };
+    useProject.setState({ project, lightEdit: false });
+    let releaseSource!: () => void;
+    const sourceReply = new Promise<void>((resolve) => {
+      releaseSource = resolve;
+    });
+    const open = vi
+      .spyOn(backend, "openUntitled")
+      .mockImplementationOnce(async () => {
+        await sourceReply;
+        return source;
+      })
+      .mockResolvedValueOnce(destination);
+    const openingSource = ctrl!.openInput(untitledInput(source.path), { focus: false });
+    try {
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+      useProject.setState({
+        project: { ...project, root: "/destination", carriedUntitled: { [source.path]: source.path } },
+      });
+      const openingDestination = ctrl!.ensureSlot(activeTab().id);
+      releaseSource();
+      await openingSource;
+      const slot = await openingDestination;
+      expect(slot?.model.doc).toBe(destination.id);
+      expect(slot?.currentState().doc.toString()).toBe("carried draft");
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseSource();
+      await openingSource;
+      useProject.setState({ project: null });
+    }
+  });
+
+  it.each(["untitled:Untitled-1", "untitled:Untitled-2", null])(
+    "binds a carried draft to the destination registry at %s",
+    async (destination) => {
+      const original = "untitled:Untitled-1";
+      const next = "draft from the previous window";
+      const other = "draft in the destination project";
+      const project = {
+        root: "/destination",
+        name: "destination",
+        displayName: "destination",
+        trusted: true,
+        isGit: false,
+        settings: {},
+      };
+      const intoLightEdit = destination === original;
+      useProject.setState({ project: intoLightEdit ? project : null, lightEdit: !intoLightEdit });
+      await ctrl!.openUntitled({ focus: false });
+      const old = await editActive(next);
+      const paths: Record<string, string> = destination ? { [original]: destination } : {};
+      const open = vi.spyOn(backend, "openUntitled").mockImplementation(async (name) => ({
+        ...(await backend.snapshot(old.doc)),
+        id: old.doc + 10,
+        path: name!,
+        uri: name!,
+        text: name === destination ? next : other,
+      }));
+      try {
+        useProject.setState(
+          intoLightEdit
+            ? { project: null, lightEdit: true, lightEditCarriedUntitled: paths }
+            : { project: { ...project, carriedUntitled: paths }, lightEdit: false },
+        );
+        if (destination) {
+          expect(activeTab().input.path).toBe(destination);
+          const slot = await ctrl!.ensureSlot(activeTab().id);
+          expect(slot?.model.doc).toBe(old.doc + 10);
+          expect(slot?.currentState().doc.toString()).toBe(next);
+          expect(open).toHaveBeenCalledWith(destination);
+        } else {
+          expect(Object.values(useTabs.getState().panes).flatMap((p) => p.tabs)).toEqual([]);
+          expect(open).not.toHaveBeenCalled();
+        }
+      } finally {
+        useProject.setState({ project: null, lightEdit: false, lightEditCarriedUntitled: undefined });
+      }
+    },
+  );
+
   it("reuses the buffer for a re-opened untitled name and shares it across tabs", async () => {
     const info = await backend.openUntitled(null);
     const twice = await backend.openUntitled("untitled:Untitled-1");

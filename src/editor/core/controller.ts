@@ -460,47 +460,56 @@ export class EditorController implements SlotHost {
           this.sessionRoot = null;
           const generation = ++this.projectGeneration;
           const documents = customDocuments(useTabs.getState(), useContributions.getState().editorKinds);
-          // Untitled buffers belong to the window, not a project: their tabs
-          // survive the switch (the backend carries them into the new
-          // registry) and their slots rebuild against the carried documents.
-          // Closing to Welcome drops them; the leave guard already asked about them.
+          // The destination registry may assign a different key to a carried draft.
+          // A missing entry means the source project kept the draft.
+          const paths = s.lightEdit ? s.lightEditCarriedUntitled : s.project?.carriedUntitled;
+          const oldPaths = previous.lightEdit ? previous.lightEditCarriedUntitled : previous.project?.carriedUntitled;
+          const carriedPaths = paths === oldPaths ? undefined : paths;
+          const unopenedDrafts = new Set(Object.values(carriedPaths ?? {}));
           const carriedUntitled: Tab[] = [];
           let carriedActive: string | null = null;
           const cs = useTabs.getState();
           for (const pane of scope || s.lightEdit ? Object.values(cs.panes) : []) {
             for (const tab of pane.tabs) {
-              if (isUntitledUri(tab.input.path ?? "")) {
-                carriedUntitled.push(tab);
-                if (pane.active === tab.id) carriedActive = tab.id;
-              }
+              const path = tab.input.path;
+              if (!path || !isUntitledUri(path)) continue;
+              const next = carriedPaths ? carriedPaths[path] : path;
+              if (!next) continue;
+              unopenedDrafts.delete(next);
+              carriedUntitled.push({ ...tab, input: untitledInput(next) });
+              if (pane.id === cs.activePane && pane.active === tab.id) carriedActive = tab.id;
             }
           }
           // The guard decided already. Disposal must never prompt or autosave
           // custom documents after the backend has replaced their project.
           this.replacingProject = true;
           _setEditorSwitching(true);
+          const restoredDrafts = new Set<string>();
           try {
             useTabs.setState(initialTabsState(), true);
-            if (carriedUntitled.length) {
+            this.manager.releaseProjectDocuments(!carriedPaths && (!!scope || s.lightEdit));
+            if (carriedUntitled.length || unopenedDrafts.size) {
               let st = useTabs.getState();
               const firstPane = paneIds(st)[0]!;
+              let active: string | null = null;
               for (const tab of carriedUntitled) {
-                st = openTab(st, firstPane, tab.input, { activate: false }).state;
+                const opened = openTab(st, firstPane, tab.input, { activate: false, pinned: tab.pinned });
+                st = opened.state;
+                restoredDrafts.add(opened.tabId);
+                if (tab.id === carriedActive) active = opened.tabId;
               }
-              if (carriedActive) {
-                const carriedInPane = st.panes[firstPane]!.tabs.find(
-                  (t) => t.input.key === carriedUntitled.find((c) => c.id === carriedActive)!.input.key,
-                );
-                if (carriedInPane) st = activateTab(st, firstPane, carriedInPane.id);
+              for (const path of unopenedDrafts) {
+                const opened = openTab(st, firstPane, untitledInput(path), { activate: false });
+                st = opened.state;
+                restoredDrafts.add(opened.tabId);
               }
+              if (active) st = activateTab(st, firstPane, active);
               useTabs.setState(st, true);
             }
           } finally {
             this.replacingProject = false;
             _setEditorSwitching(false);
           }
-          for (const tab of carriedUntitled) void this.ensureSlot(tab.id);
-          this.manager.releaseProjectDocuments();
           this.closeSession = null;
           this.closeCommitted = false;
           this.preparedDocuments.clear();
@@ -511,13 +520,14 @@ export class EditorController implements SlotHost {
           this.restoredTabs.clear();
           this.restoredViews.clear();
           this.closedViews.clear();
-          this.projectTransition = this.releaseDocuments(documents.values())
-            .catch((e) => this.documentError(e))
-            .then(() => {
-              if (generation !== this.projectGeneration) return;
-              if (scope) return this.restoreSession(scope);
-              else if (s.lightEdit) return this.restoreSession(LIGHT_EDIT_SESSION);
-            });
+          this.projectTransition = Promise.all([
+            this.releaseDocuments(documents.values()).catch((e) => this.documentError(e)),
+            ...Array.from(restoredDrafts, (id) => this.ensureSlot(id)),
+          ]).then(() => {
+            if (generation !== this.projectGeneration) return;
+            if (scope) return this.restoreSession(scope);
+            else if (s.lightEdit) return this.restoreSession(LIGHT_EDIT_SESSION);
+          });
         } else if (previous.opening && !s.opening && this.closeCommitted) {
           // A failed project open returns to the same project.
           this.closeSession?.cancel();
@@ -865,6 +875,7 @@ export class EditorController implements SlotHost {
         return this.slots.get(tabId) ?? this.createSlot(tabId, m, init);
       })
       .catch((e: unknown) => {
+        if (!this.locateTab(tabId)) return null;
         if (this.restoredTabs.has(tabId) && isErrorKind(e, "notFound")) {
           // A file from the saved session no longer exists: drop its tab quietly.
           this.restoredTabs.delete(tabId);
@@ -2589,6 +2600,11 @@ export class EditorController implements SlotHost {
       };
       this.closeSession = session;
       try {
+        await Promise.all(
+          [...this.manager.byPath.values()].filter((m) => isUntitledUri(m.path)).map((m) => m.sync.whenIdle()),
+        );
+        if (generation !== this.projectGeneration || this.closeSession !== session)
+          throw new Error("The editor close decision is no longer current");
         for (const d of documents) {
           prepared.push(d);
           this.preparedDocuments.set(d.input.key, d);
