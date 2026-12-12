@@ -123,6 +123,11 @@ test("Git Branches opened from the status bar resizes by its top edge and corner
     path: "test-results/status-bar-git-branch-resized.png",
     animations: "disabled",
   });
+
+  // A smaller window: the resized popup stays on screen.
+  await page.setViewportSize({ width: 440, height: 400 });
+  await expect.poll(async () => (await popup.boundingBox())!.x).toBeGreaterThanOrEqual(0);
+  await expect.poll(async () => (await popup.boundingBox())!.y).toBeGreaterThanOrEqual(0);
 });
 
 test("Git Branch status bar widget shows a long branch name whole", async ({ workbench: page }) => {

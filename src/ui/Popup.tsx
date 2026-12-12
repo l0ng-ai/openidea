@@ -277,6 +277,12 @@ function PopupInner({
   const outer = useContext(PopupAncestry);
   const ancestry = useMemo(() => [...outer, layerId], [outer]);
   const [size, setSize] = useState(() => (resizable && initialSize) || null);
+  // The held distances are stale in a resized window: position the popup afresh.
+  useEffect(() => {
+    const release = () => setPinned(null);
+    window.addEventListener("resize", release);
+    return () => window.removeEventListener("resize", release);
+  }, [window]);
   const cancelDrag = useRef<(() => void) | null>(null);
   const cancelResize = useRef<(() => void) | null>(null);
   useEffect(
