@@ -2057,7 +2057,7 @@ impl LspManager {
     ) {
         // The servers may be holding a revision's text while a jump is being
         // answered. That text is stale the moment the user edits; drop it so
-        // the 30 s restore cannot put the pre-edit copy back. This edit is sent
+        // no later restore can put the pre-edit copy back. This edit is sent
         // in full below, since the servers cannot apply incremental changes
         // computed against the working copy to a revision.
         let had_swap = self.cancel_revision_swap(doc);

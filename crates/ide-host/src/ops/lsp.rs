@@ -755,8 +755,9 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
         reconcile_targets(&project, &mut targets);
         // A click lands the editor on the working copy, so the servers go back
         // with it before anything else is analysed: a held revision poisons
-        // the diagnostics of every file that references this one.
-        if exact && !targets.is_empty() {
+        // the diagnostics of every file that references this one. A click
+        // without an answer goes back too: it stays on the diff.
+        if exact {
             project.lsp.restore_revision_path(&path, false, None);
         }
         return Ok(targets);
@@ -772,11 +773,10 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
         // The flip exists only to answer this click. With targets in hand the
         // editor leaves the diff for the working copy, so the servers follow
         // it back at once — the same tab would otherwise be analysed against
-        // the revision's text it does not show. A query without targets keeps
-        // the session for the diff's own hovers.
-        if !targets.is_empty() {
-            project.lsp.restore_revision_path(&path, false, None);
-        }
+        // the revision's text it does not show. A click without an answer
+        // goes back too: it stays on the diff, and a held revision poisons
+        // the diagnostics of every file that references this one.
+        project.lsp.restore_revision_path(&path, false, None);
         return Ok(targets);
     }
 
@@ -907,6 +907,10 @@ async fn revision_references(
     if let Some(working) = &working {
         map_revision_references(&mut result, &revision, working, &path);
     }
+    // The search is over and its answer is in hand: the working copy goes
+    // back at once, as a click's jump does, instead of leaving the servers
+    // on the revision until the next request or edit needs it.
+    project.lsp.restore_revision_path(&path, false, None);
     Ok(result)
 }
 
