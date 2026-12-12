@@ -318,6 +318,36 @@ async fn discovery_skips_close_when_the_agent_does_not_advertise_it() {
 }
 
 #[tokio::test]
+async fn discovery_reads_models_an_agent_publishes_after_its_session_reply() {
+    for update_first in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        configure(tmp.path(), "one");
+        let mut harness = Harness::new();
+        let manager = make_manager(tmp.path(), Arc::default(), &harness);
+        let mut events = events(&manager);
+        assert!(manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+        let pending = harness.next().await;
+        let update = json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "discovery-only",
+            "update": {"sessionUpdate": "config_option_update",
+                "configOptions": response(&["junie-lite"], &["high"])["configOptions"]}
+        }});
+        if update_first {
+            pending.notifications.send(update.clone()).unwrap();
+        }
+        // The reply carries no models: the agent's model provider is not ready yet.
+        pending.reply.send(Ok(json!({ "sessionId": "discovery-only" }))).unwrap();
+        if !update_first {
+            pending.notifications.send(update).unwrap();
+        }
+        let fresh = completed(&mut events).await;
+        assert!(fresh.error.is_none(), "{:?}", fresh.error);
+        assert_eq!(model_values(&fresh), ["junie-lite"], "update first: {update_first}");
+        assert_eq!(fresh.thought_levels["junie-lite"][0].values[0].value, "high");
+    }
+}
+
+#[tokio::test]
 async fn failed_session_creation_does_not_send_session_close() {
     let tmp = tempfile::tempdir().unwrap();
     configure(tmp.path(), "one");
