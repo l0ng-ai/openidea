@@ -19,11 +19,11 @@
         },
         "serve": {
           "builder": "@angular/build:dev-server",
-          "options": { "buildTarget": "shop:build:development" },
-          "configurations": { "development": {} }
+          "options": {
+            "buildTarget": "shop:build"
+          }
         }
-      },
-      "configurations": {}
+      }
     }
   }
 }
