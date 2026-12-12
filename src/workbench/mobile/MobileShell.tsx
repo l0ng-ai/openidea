@@ -4,15 +4,24 @@
  * registered tool windows themselves (`ToolWindowView`, header and all) and the
  * editor area; More lists the tool windows without a place in the bar.
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import clsx from "clsx";
 import { T } from "@/ui/T";
 import { Icon } from "@/ui";
-import { backFromPopup } from "@/ui/popupState";
+import { backFromPopup, isPopupOpen } from "@/ui/popupState";
+import { installSwipe, isIOSDevice } from "@/ui/swipe";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { EditorArea } from "../EditorArea";
 import { ProjectButton, TitleItem, VcsFallback } from "../TitleBar";
+import { useToolbarLabelWidth } from "../toolbarLabelWidth";
 import { useContributions, type ToolWindowContribution } from "../contributions";
 import { showToolWindow } from "../toolwindows/store";
 import { ToolWindowAsPage, ToolWindowView, useToolWindowPageNavs } from "../toolwindows/ToolWindows";
@@ -39,6 +48,7 @@ import {
   useMobileTabs,
   type TabSlot,
 } from "./tabs";
+import { startDeferredFeatures } from "./deferredFeatures";
 import styles from "./MobileShell.module.css";
 
 interface Tab {
@@ -90,6 +100,9 @@ function TabButton({
     </button>
   );
 }
+
+/** How far from the screen's left edge a touch starts the back swipe, as iOS's own. */
+const EDGE_SWIPE_WIDTH = 20;
 
 const asTab = (d: Destination): Tab => ({ page: d.slot, label: d.label, icon: d.icon, badgeOf: d.badgeOf });
 
@@ -263,15 +276,24 @@ export function MobileShell() {
   const nav = useToolWindowPageNavs((s) => (current && page !== "editor" ? s.navs.get(current) : undefined));
   // Tool windows stay mounted once shown, so a page keeps its state when the user comes back.
   const [visited, setVisited] = useState<string[]>([]);
+  const [switchers, setSwitchers] = useState<HTMLDivElement | null>(null);
+  useToolbarLabelWidth(switchers);
   if (current && windows.has(current) && !visited.includes(current)) setVisited([...visited, current]);
 
   useEffect(() => installMobileShellFollow(), []);
+  const pinned = useMobileTabs((s) => s.tabs);
+  // Tool windows on the bar or on screen; More needs them all.
+  const wanted = [page, ...pinned].filter((t) => t.startsWith("tool:")).map((t) => t.slice("tool:".length));
+  const wantedKey = page === "more" ? null : wanted.join(" ");
+  useEffect(() => {
+    if (wantedKey === null) startDeferredFeatures();
+    else for (const id of wantedKey.split(" ").filter(Boolean)) startDeferredFeatures(id);
+  }, [wantedKey]);
 
   const titled = (id: string, fallback: string) => {
     const tw = windows.get(id);
     return tw ? toolWindowTitle(tw) : tx(fallback);
   };
-  const pinned = useMobileTabs((s) => s.tabs);
   const unavailable = useToolWindowAvailability((s) => s.unavailable);
   const usage = useMobileTabs((s) => s.usage);
   const destinations: Destination[] = [
@@ -307,21 +329,40 @@ export function MobileShell() {
   const editing = useMobileTabs((s) => s.editing);
   const goToMore = useCallback(() => setMobilePage("more"), []);
   const back = nav?.back ?? (returnTo ? popEditor : offBar ? goToMore : undefined);
+  // Android's Back and iOS's swipe from the left edge: the top popup, then editing the bar, then the page.
+  const goBack = useEffectEvent((): boolean => {
+    if (backFromPopup()) return true;
+    if (editing) {
+      setEditingTabs(false);
+      return true;
+    }
+    if (!back) return false;
+    back();
+    return true;
+  });
+  const canGoBack = useEffectEvent(() => isPopupOpen() || editing || !!back);
   useEffect(() => {
     const onAndroidBack = (event: Event) => {
-      if (backFromPopup()) {
-        event.preventDefault();
-      } else if (editing) {
-        setEditingTabs(false);
-        event.preventDefault();
-      } else if (back) {
-        back();
-        event.preventDefault();
-      }
+      if (goBack()) event.preventDefault();
     };
     window.addEventListener("openidea:android-back", onAndroidBack);
     return () => window.removeEventListener("openidea:android-back", onAndroidBack);
-  }, [back, editing]);
+  }, []);
+  const pagesRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!isIOSDevice()) return;
+    return installSwipe(window, {
+      axis: "x",
+      accept: (touch) => touch.clientX <= EDGE_SWIPE_WIDTH && canGoBack(),
+      // The top full-screen sheet slides away, or else the page.
+      target: () => {
+        if (!isPopupOpen()) return pagesRef.current;
+        const sheets = document.querySelectorAll<HTMLElement>("[data-phone-sheet='page']");
+        return sheets[sheets.length - 1]?.closest<HTMLElement>("[data-dialog-backdrop]") ?? null;
+      },
+      complete: () => void goBack(),
+    });
+  }, []);
   // An editor shown over a page keeps that page's tab lit.
   const shownPage = returnTo ?? page;
   const tabPage = isTabSlot(shownPage) && !pinned.includes(shownPage) ? "more" : shownPage;
@@ -347,7 +388,7 @@ export function MobileShell() {
               <Icon name="chevron-left" size={22} />
             </button>
           ) : null}
-          <div className={styles.switchers}>
+          <div ref={setSwitchers} className={styles.switchers}>
             <ProjectButton />
             {branchWidget ? <TitleItem item={branchWidget} /> : <VcsFallback />}
           </div>
@@ -371,7 +412,7 @@ export function MobileShell() {
       )}
       {page === "git" && <GitSwitcher windows={windows} view={gitView} />}
       <ToolWindowAsPage.Provider value={true}>
-        <main className={styles.pages}>
+        <main ref={pagesRef} className={styles.pages}>
           <div className={styles.page} hidden={page !== "editor"}>
             <EditorArea />
           </div>

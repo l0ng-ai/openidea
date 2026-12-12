@@ -814,7 +814,7 @@ export function Tree<T>(props: TreeProps<T>) {
       e.preventDefault();
       return;
     }
-    endSearch();
+    if (!speedSearchField || !onlyMatches) endSearch();
     if (e.shiftKey) selectIndex(i, "range");
     else if (e.metaKey || e.ctrlKey) selectIndex(i, "toggle");
     else if (multiSelect && selected.size > 1 && selected.has(rows[i]!.key)) {
@@ -1152,11 +1152,29 @@ const observeVisibleViewport: typeof observeElementRect = (instance, notify) =>
   });
 
 // A scroll can settle after its pane hides, when the browser reports scrollTop as zero.
-const observeVisibleOffset: typeof observeElementOffset = (instance, notify) =>
-  observeElementOffset(instance, (offset, scrolling) => {
-    if (offset === 0 && instance.scrollElement?.closest("[hidden]")) {
+// That offset is read once the pane is shown, which may not send another scroll event.
+const observeVisibleOffset: typeof observeElementOffset = (instance, notify) => {
+  const element = instance.scrollElement;
+  const hidden = () => !!element?.closest("[hidden]");
+  const resync = () => {
+    if (element && !hidden() && element.scrollTop !== instance.scrollOffset) notify(element.scrollTop, false);
+  };
+  // virtual-core writes its cached offset immediately after subscribing. A replacement
+  // element (after the empty state) starts at its own offset, before it has been scrolled.
+  resync();
+  const stop = observeElementOffset(instance, (offset, scrolling) => {
+    if (offset === 0 && hidden()) {
       notify(instance.scrollOffset ?? 0, false);
       return;
     }
     notify(offset, scrolling);
   });
+  const Observer = instance.targetWindow?.ResizeObserver;
+  if (!element || !Observer) return stop;
+  const shown = new Observer(resync);
+  shown.observe(element);
+  return () => {
+    stop?.();
+    shown.disconnect();
+  };
+};

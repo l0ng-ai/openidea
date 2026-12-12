@@ -41,6 +41,11 @@ pub trait KeyPassphrases: Send + Sync {
     /// Asks for `key`'s passphrase (`retry`: the previous one was wrong); `None` when nobody can
     /// be asked.
     fn ask(&self, key: &Path, retry: bool) -> Option<PromptAnswer>;
+    /// An additional server password after public-key authentication; the answer is not saved.
+    /// `None` when nobody can be asked.
+    fn ask_password(&self, _user: &str, _host: &str) -> Option<PromptAnswer> {
+        None
+    }
     /// `passphrase` decrypted `key`: kept for the session, and saved with `save`.
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool);
 }
@@ -200,7 +205,7 @@ impl Session {
     }
 
     /// [`Session::connect`], unlocking encrypted identity files with `keys`. Time spent waiting
-    /// for a passphrase doesn't count towards the connect timeout.
+    /// for a credential doesn't count towards the connect timeout.
     pub async fn connect_with(
         target: &SshTarget,
         secret: Option<&str>,
@@ -259,7 +264,25 @@ impl Session {
             };
             // Jump hosts always use the agent / identity files; the secret belongs to the target.
             let mode = if last { target.auth } else { SshAuth::OpenSsh };
-            authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
+            let mut auth = authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
+            if let client::AuthResult::Failure { partial_success: true, remaining_methods } = &auth
+                && remaining_methods.contains(&russh::MethodKind::Password)
+            {
+                let question = keys.and_then(|k| k.ask_password(&hop.user, &hop.host)).ok_or_else(|| {
+                    denied(format!(
+                        "SSH server requires a password after public key authentication for {}",
+                        hop.label()
+                    ))
+                })?;
+                let (password, _) = waited.answer(question).await.ok_or_else(IdeError::cancelled)?;
+                auth = handle.authenticate_password(&hop.user, password).await.map_err(|e| io(e.to_string()))?;
+                if !auth.success() {
+                    return Err(denied(format!("SSH server password rejected for {}", hop.label())).into());
+                }
+            }
+            if !auth.success() {
+                return Err(denied(format!("SSH authentication failed for {}", hop.label())).into());
+            }
             sessions.push(handle);
             remote_forwards = forwards;
         }
@@ -947,15 +970,18 @@ async fn rsa_hash(handle: &Handle<Client>) -> Option<HashAlg> {
     handle.best_supported_rsa_hash().await.ok().flatten().flatten()
 }
 
-async fn with_key(handle: &mut Handle<Client>, user: &str, key: keys::PrivateKey) -> IdeResult<bool> {
+async fn with_key(handle: &mut Handle<Client>, user: &str, key: keys::PrivateKey) -> IdeResult<client::AuthResult> {
     let key = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash(handle).await);
-    let r = handle.authenticate_publickey(user, key).await.map_err(|e| io(e.to_string()))?;
-    Ok(r.success())
+    handle.authenticate_publickey(user, key).await.map_err(|e| io(e.to_string()))
 }
 
-/// What the SSH agent's identities did: one was accepted, or these public keys were refused.
+fn auth_progress(result: &client::AuthResult) -> bool {
+    matches!(result, client::AuthResult::Success | client::AuthResult::Failure { partial_success: true, .. })
+}
+
+/// What the agent's identities did: accepted (including partial success), or these keys refused.
 enum AgentAuth {
-    Accepted,
+    Accepted(client::AuthResult),
     Refused(Vec<PublicKey>),
 }
 
@@ -975,14 +1001,16 @@ async fn with_agent(handle: &mut Handle<Client>, hop: &Hop) -> AgentAuth {
         let ok = match id {
             keys::agent::AgentIdentity::PublicKey { key, .. } => {
                 refused.push(key.clone());
-                handle.authenticate_publickey_with(user, key, hash, &mut agent).await.map(|r| r.success())
+                handle.authenticate_publickey_with(user, key, hash, &mut agent).await
             }
             keys::agent::AgentIdentity::Certificate { certificate, .. } => {
-                handle.authenticate_certificate_with(user, certificate, hash, &mut agent).await.map(|r| r.success())
+                handle.authenticate_certificate_with(user, certificate, hash, &mut agent).await
             }
         };
-        if ok.unwrap_or(false) {
-            return AgentAuth::Accepted;
+        if let Ok(result) = ok
+            && auth_progress(&result)
+        {
+            return AgentAuth::Accepted(result);
         }
     }
     AgentAuth::Refused(refused)
@@ -1063,7 +1091,7 @@ async fn authenticate(
     secret: Option<&str>,
     passphrases: Option<&dyn KeyPassphrases>,
     waited: &UserWait,
-) -> IdeResult<()> {
+) -> IdeResult<client::AuthResult> {
     let user = hop.user.as_str();
     let failed = || denied(format!("SSH authentication failed for {}", hop.label()));
     match mode {
@@ -1071,8 +1099,7 @@ async fn authenticate(
             let Some(password) = secret else {
                 return Err(denied(format!("SSH password required for {}", hop.label())));
             };
-            let r = handle.authenticate_password(user, password).await.map_err(|e| io(e.to_string()))?;
-            if r.success() { Ok(()) } else { Err(failed()) }
+            handle.authenticate_password(user, password).await.map_err(|e| io(e.to_string()))
         }
         SshAuth::KeyPair => {
             if key_file.trim().is_empty() {
@@ -1080,14 +1107,16 @@ async fn authenticate(
             }
             let path = expand(key_file.trim());
             let key = load_key(&path, secret)?;
-            if with_key(handle, user, key).await? { Ok(()) } else { Err(failed()) }
+            with_key(handle, user, key).await
         }
         SshAuth::OpenSsh => {
-            if handle.authenticate_none(user).await.map(|r| r.success()).unwrap_or(false) {
-                return Ok(());
+            if let Ok(result) = handle.authenticate_none(user).await
+                && auth_progress(&result)
+            {
+                return Ok(result);
             }
             let refused = match with_agent(handle, hop).await {
-                AgentAuth::Accepted => return Ok(()),
+                AgentAuth::Accepted(result) => return Ok(result),
                 AgentAuth::Refused(keys) => keys,
             };
             let files: Vec<PathBuf> = if hop.identity_files.is_empty() {
@@ -1119,8 +1148,9 @@ async fn authenticate(
                         continue;
                     }
                 };
-                if with_key(handle, user, key).await? {
-                    return Ok(());
+                let result = with_key(handle, user, key).await?;
+                if auth_progress(&result) {
+                    return Ok(result);
                 }
             }
             match locked {
@@ -1188,5 +1218,18 @@ mod tests {
             .await;
         assert_eq!(answered, ());
         assert!(waited.deadline(start).unwrap() >= start + CONNECT_TIMEOUT + Duration::from_millis(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn user_wait_preserves_the_remaining_connection_budget() {
+        let waited = UserWait::default();
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        waited.answer(tokio::time::sleep(Duration::from_secs(120))).await;
+        let deadline = waited.deadline(start).unwrap();
+        assert!(deadline > Instant::now() + Duration::from_secs(24));
+        assert!(deadline <= Instant::now() + Duration::from_secs(25));
+        tokio::time::sleep(Duration::from_secs(26)).await;
+        assert!(deadline <= Instant::now());
     }
 }

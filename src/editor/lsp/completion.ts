@@ -23,7 +23,9 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
+import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Text } from "@codemirror/state";
+import type { SyntaxNode } from "@lezer/common";
 import {
   EditorView,
   ViewPlugin,
@@ -87,7 +89,12 @@ interface RequestContext {
   text: Text;
 }
 
-interface LspCompletion extends Completion {
+/** A completion option with the backend's declaration distance, for the relevance order. */
+export interface NearestCompletion extends Completion {
+  distance?: number;
+}
+
+interface LspCompletion extends NearestCompletion {
   lsp: CompletionItem;
   req: RequestContext;
   resolved?: CompletionItem;
@@ -248,6 +255,39 @@ function applyLsp(view: EditorView, completion: Completion, from: number, to: nu
   applyLspCompletion(view, completion, from, to, replaceMode ? "replace" : "insert");
 }
 
+/** A Java method reference takes a name even when JDT supplies a call snippet. */
+function javaReferenceName(
+  item: CompletionItem,
+  language: string | undefined,
+  state: EditorState,
+  from: number,
+): string | undefined {
+  if (language !== "java" || item.kind !== "method" || !javaReferenceSite(state, from)) return;
+  const text = item.isSnippet ? lspSnippetToPlainWithCaret(item.insertText).text : item.insertText;
+  // Character.isJavaIdentifierStart/Part also accept currency and connector characters.
+  const name =
+    // oxlint-disable-next-line no-control-regex -- Java permits identifier-ignorable controls after the first character.
+    /^([\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mc}\p{Mn}\p{Cf}\x00-\x08\x0e-\x1b\x7f-\x9f]*)(?:\([^]*\))?$/u;
+  return name.exec(text)?.[1];
+}
+
+function javaReferenceSite(state: EditorState, from: number): boolean {
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(from, -1); node; node = node.parent) {
+    if (node.name !== "MethodReference") continue;
+    const qualifier = node.getChild("TypeArguments") ?? node.firstChild;
+    if (qualifier && from >= qualifier.to) return true;
+  }
+  // The tree can be incomplete or still loading when completion is accepted.
+  const { doc } = state;
+  let line = doc.lineAt(from);
+  let before = line.text.slice(0, from - line.from);
+  while (!before.trim() && line.number > 1) {
+    line = doc.line(line.number - 1);
+    before = line.text;
+  }
+  return before.trimEnd().endsWith("::");
+}
+
 function completionInsertText(
   item: CompletionItem,
   language: string | undefined,
@@ -337,18 +377,20 @@ export function applyLspCompletion(
     .map((c) => ({ from: mapOld(c.from), to: mapOld(c.to), insert: c.insert }))
     .filter((c) => c.to <= start || c.from >= end);
 
+  const reference = javaReferenceName(item, req.languageId, state, start);
+  const hintsCommand = item.command?.command === "editor.action.triggerParameterHints";
   const atCarets = applyAtCarets(view, completion, item, start, end, extra);
   if (atCarets) {
     if (item === completion.lsp && !item.additionalEdits.length && item.data != null)
       void applyLateEdits(view, completion, start);
-    runCommand(view, item, atCarets === true ? [] : atCarets);
+    if (reference === undefined || !hintsCommand) runCommand(view, item, atCarets === true ? [] : atCarets);
     return;
   }
 
-  const insertText = completionInsertText(item, req.languageId, state.doc, start, end);
+  const insertText = reference ?? completionInsertText(item, req.languageId, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
-  if (item.isSnippet) {
+  if (item.isSnippet && reference === undefined) {
     if (extra.length) {
       const tr = state.update({ changes: extra, userEvent: "input.complete" });
       view.dispatch(tr);
@@ -371,9 +413,10 @@ export function applyLspCompletion(
       bareCall = head - 1;
     }
   } else {
-    const parens = editorPrefs().completion.insertParentheses
-      ? callParens(item, state.doc.lineAt(start), start, end)
-      : null;
+    const parens =
+      reference === undefined && editorPrefs().completion.insertParentheses
+        ? callParens(item, state.doc.lineAt(start), start, end)
+        : null;
     insertedParens = parens;
     const changes = state.changes([...extra, { from: start, to: end, insert: insertText + (parens ? "()" : "") }]);
     const caret = changes.mapPos(end, 1) - (parens === "inside" ? 1 : 0);
@@ -389,13 +432,13 @@ export function applyLspCompletion(
   if (item === completion.lsp && !item.additionalEdits.length && item.data != null)
     void applyLateEdits(view, completion, start);
   // Parameter info for a call left open, plain (`()` added here) or a server snippet (`fly(${1})`).
-  const callSnippet = item.isSnippet && CALLABLE.has(item.kind ?? "") && /\(\$\{?\d/.test(item.insertText);
+  const callSnippet =
+    reference === undefined && item.isSnippet && CALLABLE.has(item.kind ?? "") && /\(\$\{?\d/.test(item.insertText);
   // Unless the item's command asks for it itself (other commands, like jdtls's
   // `java.completion.onDidSelect`, are bookkeeping).
-  const hintsCommand = item.command?.command === "editor.action.triggerParameterHints";
   if ((insertedParens === "inside" || callSnippet) && !hintsCommand) setTimeout(() => triggerSignatureHelp(view), 0);
   else if (bareCall !== null) void parameterInfoOrLeave(view, bareCall);
-  runCommand(view, item);
+  if (reference === undefined || !hintsCommand) runCommand(view, item);
 }
 
 /**
@@ -447,6 +490,8 @@ function applyAtCarets(
   // Parentheses depend on what follows each site: `a.cr|` gets them, `b.cr|()` does not.
   const textAt = (site: { from: number; to: number }): { text: string; caret: number } => {
     const { languageId, path } = completion.req;
+    const reference = javaReferenceName(item, languageId, state, site.from);
+    if (reference !== undefined) return { text: reference, caret: reference.length };
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
     if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
@@ -951,6 +996,110 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
 }
 
 /**
+ * The rank a language server gives a candidate: its `sortText` up to the candidate's own name.
+ *
+ * basedpyright writes `12.9999.print` (keyword arguments in `06.`, declared names in `12.`, excluded
+ * library names in `15.`), clangd a score followed by the name (`3f800000print`); both rank equal
+ * names alike and leave the rest to the name, so nearest ordering may reorder within that rank. A
+ * `sortText` without the name (rust-analyzer's `7ffffff2`, jdtls' `999999179`) is the server's
+ * whole ranking, and is kept as it is. Without a `sortText` the server ranks nothing.
+ */
+function serverRank(c: Completion): string {
+  const sortText = (c as NearestCompletion).sortText;
+  if (!sortText) return "";
+  const names = [c.label, c.displayLabel, c.label.replace(/[=(:]+$/, "")].filter((n): n is string => !!n);
+  let at = sortText.length;
+  for (const name of names) {
+    const i = sortText.indexOf(name);
+    if (i > 0 && i < at) at = i;
+  }
+  return sortText.slice(0, at);
+}
+
+/** Values first, then callables, then types: a plain name is what a call is usually written from. */
+const KIND_RANK: Record<string, number> = {
+  variable: 0,
+  field: 0,
+  property: 0,
+  constant: 0,
+  text: 0,
+  method: 1,
+  function: 1,
+  constructor: 1,
+  class: 2,
+  interface: 2,
+  struct: 2,
+  type: 2,
+  enum: 2,
+  keyword: 3,
+  snippet: 3,
+};
+
+function kindRank(c: Completion): number {
+  return c.type ? (KIND_RANK[c.type] ?? 1) : 1;
+}
+
+/**
+ * Nearest declaration first, then whatever order the language server gave.
+ *
+ * The server's full `sortText` is the tie-break, not the name: within one bucket it orders a
+ * function's keyword arguments as its signature does (`sep`, `end`, `file`, `flush`), and sorting
+ * those by name would scramble a list that was already right.
+ */
+export function compareNearest(a: Completion, b: Completion): number {
+  const ra = serverRank(a);
+  const rb = serverRank(b);
+  if (ra !== rb) return ra < rb ? -1 : 1;
+  const distance =
+    ((a as NearestCompletion).distance ?? Number.MAX_SAFE_INTEGER) -
+    ((b as NearestCompletion).distance ?? Number.MAX_SAFE_INTEGER);
+  if (distance !== 0) return distance;
+  // Among equally near names, values before callables: a name that holds something is wanted
+  // more often than one that has to be called, and a server lists members in one bucket.
+  const kind = kindRank(a) - kindRank(b);
+  if (kind !== 0) return kind;
+  const text = (c: Completion) => (c as NearestCompletion).sortText ?? c.displayLabel ?? c.label;
+  return text(a).localeCompare(text(b)) || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+}
+
+/**
+ * The relevance order (Sort suggestions alphabetically off): nearest declaration first, within the
+ * language server's own groups.
+ *
+ * The backend fills `distance` from the document's scope analysis and the project index; this
+ * sorts on it, keeping the source's match filtering so typing narrows the same list. The server's
+ * `sortText` ranks a function's keyword arguments and excludes library names to their own buckets,
+ * so that rank stays the first key: a name the server pushed back never overtakes a declared one.
+ */
+export function sortByNearest(result: CompletionResult, typed: string): CompletionResult {
+  if (result.filter === false) return result;
+  const matched = new Map<Completion, readonly number[]>();
+  for (const o of result.options) {
+    const m = matchRanges(o.label, typed);
+    if (m) matched.set(o, o.displayLabel ? [] : m);
+  }
+  const options = [...matched.keys()].sort(compareNearest);
+  const { validFor } = result;
+  return {
+    from: result.from,
+    to: result.to,
+    options,
+    filter: false,
+    getMatch: (c) => matched.get(c) ?? [],
+    update: validFor
+      ? (_cur, from, to, ctx) => {
+          const text = ctx.state.sliceDoc(from, to);
+          const ok =
+            typeof validFor === "function"
+              ? validFor(text, from, to, ctx.state)
+              : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
+          return ok ? sortByNearest({ ...result, from }, text) : null;
+        }
+      : undefined,
+  };
+}
+
+/**
  * Code Completion › Sort suggestions alphabetically: the source's options are
  * filtered here (prefix, substring, then subsequence) and listed by name;
  * typing on re-filters the same options while the source's `validFor` holds.
@@ -1094,7 +1243,12 @@ function gated(source: CompletionSource): CompletionSource {
     // jdtls' own name proposals repeat the type (`orderBookOrderBook`).
     if (source !== variableNameSource && javaDeclarationAt(ctx)) return null;
     if (!ctx.explicit && (!editorPrefs().completion.autoPopup || inplaceRenameActive(ctx.state))) return null;
-    if (!editorPrefs().completion.sortAlphabetically) return source(ctx);
+    // Unchecked, the popup ranks by relevance: the server's own groups, then the nearest declaration.
+    if (!editorPrefs().completion.sortAlphabetically) {
+      return Promise.resolve(source(ctx)).then(
+        (r) => r && sortByNearest(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos)),
+      );
+    }
     return Promise.resolve(source(ctx)).then(
       (r) => r && sortAlphabetically(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos)),
     );

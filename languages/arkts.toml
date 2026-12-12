@@ -1,0 +1,16 @@
+id = "arkts"
+name = "ArkTS"
+extensions = ["ets"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 2, insert-spaces = true }
+# No ArkTS grammar is bundled. TypeScript highlighting and the TypeScript
+# tree-sitter grammar are the closest match for `.ets` files.
+ui-mode = "TypeScript"
+tree-sitter = "typescript"
+
+[[language-servers]]
+name = "arkts"
+command = "arkts-lsp"
+root-markers = ["oh-package.json5", "build-profile.json5", "hvigorfile.ts"]
+install-hint = "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server."

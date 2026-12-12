@@ -28,7 +28,7 @@ function merge(left: string, base: string, right: string) {
   const start = startMerge(left, base, right);
   let state = EditorState.create({
     doc: start.text,
-    extensions: [history(), mergeHistory, mergeField.init(() => start.changes), resultMarks],
+    extensions: [history(), mergeHistory, mergeField.init(() => start.changes), resultMarks(null)],
   });
   const view = {
     get state() {

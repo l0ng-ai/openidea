@@ -283,6 +283,8 @@ export const intellijWindows: Record<string, string[]> = {
   "window.previous": ["Ctrl+Alt+["],
   "file.reloadFromDisk": ["Ctrl+Alt+Y"],
   // Before the project view's Ctrl+Shift+C (Copy Absolute Path), which wins there.
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Ctrl+Shift+C"],
 
@@ -435,6 +437,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.log.copyRevision": ["Ctrl+Alt+Shift+C"],
   "vcs.log.maximizeCommitMessage": [],
   "vcs.log.copyCommitSubject": [],
+  "vcs.log.copyCommitMessage": [],
   "vcs.log.goToRef": ["Ctrl+F"],
   "vcs.log.editMessage": ["F2", "Shift+F6"],
   "vcs.log.newBranch": ["Ctrl+Alt+N"],
@@ -451,6 +454,8 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.increaseFontSizeAll": ["Alt+Shift+."],
   "editor.decreaseFontSizeAll": ["Alt+Shift+,"],
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 there win while a diff is focused)
+  "editor.resetFontSize": [],
+  "editor.resetFontSizeAll": [],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": ["F4"],

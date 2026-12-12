@@ -1,23 +1,33 @@
 /**
- * Settings Sync: the Git repository the IDE settings sync through (a secret Gist's clone URL
- * works too) and what syncs. Sync Now runs `file.syncSettings` in the project window.
+ * Settings Sync: where the IDE settings sync through — a Git repository (a secret Gist's
+ * clone URL works too) or a WebDAV collection — and what syncs. Sync Now runs
+ * `file.syncSettings` in the project window.
  */
+import { useId, useState } from "react";
 import clsx from "clsx";
 import { executeAction, useActions } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
-import { Button } from "@/ui";
-import { SearchLabel } from "../components/Form";
+import { call, commands, isTauri } from "@/platform/ipc";
+import { Button, Input } from "@/ui";
+import { Row, SearchLabel, SettingText } from "../components/Form";
 import { useAppliedSetting, useLabelMatch, useSetting } from "../components/context";
 import formStyles from "../components/Form.module.css";
 import styles from "./SettingsSync.module.css";
 import type { PageSpec } from "./spec";
 
+/** The settings key of the sync target the chosen backend reads. */
+function targetKey(backend: string): string {
+  return backend === "webdav" ? "settingsSync.webdavUrl" : "settingsSync.repository";
+}
+
 function SyncNowRow() {
   const tx = useTx();
   const canSync = useActions((s) => s.actions.has("file.syncSettings"));
   const matched = useLabelMatch("Sync Now");
-  const [staged] = useSetting<string>("settingsSync.repository");
-  const applied = useAppliedSetting<string>("settingsSync.repository").trim();
+  const [backend] = useSetting<string>("settingsSync.backend");
+  const key = targetKey(backend);
+  const [staged] = useSetting<string>(key);
+  const applied = useAppliedSetting<string>(key).trim();
   const pending = staged.trim() !== applied;
   return (
     <div className={clsx(styles.syncRow, matched && formStyles.matched)} data-search-match={matched || undefined}>
@@ -26,10 +36,110 @@ function SyncNowRow() {
       </Button>
       {(pending || !applied) && (
         <span className={styles.syncHint}>
-          {pending ? tx("Apply the changes first.") : tx("Enter a repository URL first.")}
+          {pending
+            ? tx("Apply the changes first.")
+            : backend === "webdav"
+              ? tx("Enter a server URL first.")
+              : tx("Enter a repository URL first.")}
         </span>
       )}
     </div>
+  );
+}
+
+/** The password field and Test Connection; the password is saved to the credential store on Apply. */
+function PasswordRow() {
+  const tx = useTx();
+  const id = useId();
+  const [password, setPassword] = useSetting<string>("settingsSync.webdavPassword");
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<{ ok: boolean; message?: string } | null>(null);
+  const [backend, backendApplied] = [
+    useSetting<string>("settingsSync.backend")[0],
+    useAppliedSetting<string>("settingsSync.backend"),
+  ];
+  const [urlStaged, urlApplied] = [
+    useSetting<string>("settingsSync.webdavUrl")[0],
+    useAppliedSetting<string>("settingsSync.webdavUrl"),
+  ];
+  const [userStaged, userApplied] = [
+    useSetting<string>("settingsSync.webdavUsername")[0],
+    useAppliedSetting<string>("settingsSync.webdavUsername"),
+  ];
+  const passwordApplied = useAppliedSetting<string>("settingsSync.webdavPassword");
+  const pending =
+    backend !== backendApplied ||
+    urlStaged !== urlApplied ||
+    userStaged !== userApplied ||
+    (password ?? "") !== passwordApplied;
+  const url = urlApplied.trim();
+  const test = async () => {
+    setBusy(true);
+    setOutcome(null);
+    try {
+      await call(commands.settingsSyncTestConnection());
+      setOutcome({ ok: true });
+    } catch (e) {
+      setOutcome({ ok: false, message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Row
+      label="Password"
+      htmlFor={id}
+      hint={
+        <>
+          {tx("Kept in the system credential store, never in the settings file.")}
+          {outcome && (
+            <span className={clsx(styles.testOutcome, !outcome.ok && styles.testFailed)}>
+              {outcome.ok ? tx("Connection succeeded.") : outcome.message}
+            </span>
+          )}
+        </>
+      }
+    >
+      <span className={styles.passwordRow}>
+        <Input
+          id={id}
+          type="password"
+          className={formStyles.text}
+          value={password ?? ""}
+          autoComplete="off"
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <Button disabled={busy || pending || !url || !isTauri()} onClick={() => void test()}>
+          <SearchLabel text="Test Connection" />
+        </Button>
+        {pending && <span className={styles.syncHint}>{tx("Apply the changes first.")}</span>}
+      </span>
+    </Row>
+  );
+}
+
+/** The fields of the chosen backend: the Git repository URL, or the WebDAV connection. */
+function BackendFields() {
+  const [backend] = useSetting<string>("settingsSync.backend");
+  if (backend === "webdav")
+    return (
+      <>
+        <SettingText
+          k="settingsSync.webdavUrl"
+          label="Server URL"
+          placeholder="https://dav.example.com/dav/openidea"
+          hint="A WebDAV collection only you can read and write (Jianguoyun, Nextcloud, Alist…). A missing directory is created on the first sync."
+        />
+        <SettingText k="settingsSync.webdavUsername" label="Username" placeholder="user@example.com" />
+        <PasswordRow />
+      </>
+    );
+  return (
+    <SettingText
+      k="settingsSync.repository"
+      label="Repository URL"
+      hint="A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; OpenIDEA stores none."
+    />
   );
 }
 
@@ -37,15 +147,24 @@ export const SETTINGS_SYNC_PAGE: PageSpec = {
   id: "general.settingsSync",
   title: "Settings Sync",
   order: 4,
-  keywords: ["settings repository", "git", "gist", "backup", "share settings", "other computer"],
+  keywords: ["settings repository", "git", "gist", "webdav", "backup", "share settings", "other computer"],
   sections: [
     {
       options: [
         {
-          kind: "text",
-          key: "settingsSync.repository",
+          kind: "select",
+          key: "settingsSync.backend",
+          label: "Sync via",
+          options: [
+            { value: "git", label: "Git repository" },
+            { value: "webdav", label: "WebDAV" },
+          ],
+        },
+        {
+          kind: "custom",
           label: "Repository URL",
-          hint: "A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; OpenIDEA stores none.",
+          keywords: ["server url", "username", "password", "webdav"],
+          component: BackendFields,
         },
         {
           kind: "toggle",

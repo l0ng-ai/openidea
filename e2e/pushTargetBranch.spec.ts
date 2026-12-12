@@ -4,17 +4,17 @@
  * full. Git is stubbed at the IPC layer.
  */
 import type { Page } from "@playwright/test";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
 
 const ROOT = "/dev/acme-api";
 const HUGE = `feature/wrap-${"x".repeat(140)}`;
 
 const OUTGOING = "Apply order-level discounts before calculating checkout taxes";
 
-async function openPushDialog(page: Page, { outgoing = false, multi = false } = {}) {
+async function openPushDialog(page: Page, { outgoing = false, multi = false, keyboard = false } = {}) {
   await stubDesktop(page);
   await page.evaluate(
-    async ({ root, outgoing, multi, subject }) => {
+    async ({ root, outgoing, multi, keyboard, subject }) => {
       const h = window.__ipc.handlers;
       const head = multi ? "feature/refine-checkout-pricing-and-order-summary-for-regional-release" : "main";
       const roots = multi ? [root, `${root}/billing-and-refunds`] : [root];
@@ -46,6 +46,7 @@ async function openPushDialog(page: Page, { outgoing = false, multi = false } = 
       h.vcs_commit_files = () => [{ path: "checkout.ts", oldPath: null, kind: "modified" }];
       h.vcs_has_hook = () => false;
       h.vcs_remotes = () => [{ name: "origin", url: "git@example.com:acme/api.git" }];
+      h.vcs_remote = () => null;
       h.vcs_push_target_choices = () => ({ branch: head, destination: null, destinations: [] });
       const branch = (name: string, remote: boolean, upstream: string | null = null) => ({
         name,
@@ -69,12 +70,14 @@ async function openPushDialog(page: Page, { outgoing = false, multi = false } = 
       const { useVcs, refreshNow } = await import(/* @vite-ignore */ vcsModule);
       useVcs.setState({ available: true, root, repo: root, branchesLoaded: false, stashesLoaded: false });
       await refreshNow();
+      if (keyboard) return;
       const actionsModule = "/src/platform/actions.ts";
       const { executeAction } = await import(/* @vite-ignore */ actionsModule);
       void executeAction("vcs.push");
     },
-    { root: ROOT, outgoing, multi, subject: OUTGOING },
+    { root: ROOT, outgoing, multi, keyboard, subject: OUTGOING },
   );
+  if (keyboard) await page.keyboard.press("Meta+Shift+k");
   const dialog = page.getByRole("dialog", { name: /Push/ });
   const input = multi
     ? dialog.getByRole("combobox", { name: "Target branch of acme-api" })
@@ -82,6 +85,41 @@ async function openPushDialog(page: Page, { outgoing = false, multi = false } = 
   await expect(input).toBeVisible();
   return { dialog, input };
 }
+
+for (const multi of [false, true]) {
+  for (const focusCommits of [false, true]) {
+    const repositories = multi ? "multiple repositories" : "one repository";
+    const focus = focusCommits ? "with the commit list focused" : "without clicking the dialog";
+    test(`Cmd+Enter confirms Push for ${repositories} ${focus}`, async ({ workbench: page }) => {
+      const editor = await openFromTree(page, "build.gradle.kts");
+      await editor.locator(".cm-content").focus();
+      const { dialog } = await openPushDialog(page, { outgoing: true, multi, keyboard: true });
+      await expect(dialog.getByRole("button", { name: "Push", exact: true })).toBeEnabled();
+      if (focusCommits) {
+        const commits = dialog.getByRole(multi ? "tree" : "listbox", { name: "Outgoing commits" });
+        await commits.getByText(multi ? "acme-api" : OUTGOING, { exact: true }).click();
+        await expect(commits).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(dialog).toBeVisible();
+      }
+      await page.keyboard.press("Meta+Enter");
+      await expect(dialog).toHaveCount(0);
+      await expect.poll(() => ipcCalls(page, "vcs_remote")).toHaveLength(multi ? 2 : 1);
+      await expect(editor.locator(".cm-content")).toBeFocused();
+    });
+  }
+}
+
+test("Cmd+Enter cannot confirm Push with an invalid target branch", async ({ workbench: page }) => {
+  const { dialog, input } = await openPushDialog(page);
+  await input.fill("invalid..branch");
+  await expect(input).toHaveValue("invalid..branch");
+  await expect(dialog.getByRole("button", { name: "Push", exact: true })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).focus();
+  await page.keyboard.press("Meta+Enter");
+  await expect(dialog).toBeVisible();
+  expect(await ipcCalls(page, "vcs_remote")).toEqual([]);
+});
 
 test("typing part of a remote branch name lists the matching branches", async ({ workbench: page }) => {
   const { input } = await openPushDialog(page);

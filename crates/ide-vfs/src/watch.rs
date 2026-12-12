@@ -10,6 +10,11 @@
 //! used up, a file system without change notifications), the same directories
 //! are polled instead.
 
+#[cfg(any(windows, test))]
+mod recursive_set;
+#[cfg(windows)]
+pub use recursive_set::RecursiveWatchSet;
+
 use crate::FsBatch;
 use crate::rules::{ExcludeMatcher, GitignoreStack};
 use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
@@ -610,8 +615,7 @@ impl DirState {
                 self.watch_tree(path, true, &mut discovered);
             }
         }
-        // Ignored paths are index-only, but their directories still need watches
-        // and scans for files that arrived before registration.
+        // Ignored directories still need watches and scans for files that arrived before registration.
         for path in &batch.ignored {
             match path.symlink_metadata() {
                 Ok(meta) if meta.is_dir() => {
@@ -650,6 +654,28 @@ impl DirState {
             batch.ignored.extend(discovered.ignored);
             batch.ignored.sort();
             batch.ignored.dedup();
+        }
+        if !discovered.ignored_changes.created.is_empty() {
+            let ignored = &mut batch.ignored_changes;
+            let known: HashSet<_> = [
+                &batch.created,
+                &batch.modified,
+                &batch.removed,
+                &batch.generated.created,
+                &batch.generated.modified,
+                &batch.generated.removed,
+                &ignored.created,
+                &ignored.modified,
+                &ignored.removed,
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            // Keep an OS transition when the scan finds the same path.
+            discovered.ignored_changes.created.retain(|path| !known.contains(path));
+            ignored.created.extend(discovered.ignored_changes.created);
+            ignored.created.sort();
+            ignored.created.dedup();
         }
     }
 
@@ -834,6 +860,16 @@ enum Change {
     Vcs,
 }
 
+impl crate::PathChanges {
+    fn push_change(&mut self, change: Change, path: PathBuf) {
+        match change {
+            Change::Created => self.created.push(path),
+            Change::Removed => self.removed.push(path),
+            _ => self.modified.push(path),
+        }
+    }
+}
+
 fn merge(prev: Option<Change>, next: Change) -> Change {
     use Change::*;
     match (prev, next) {
@@ -954,8 +990,7 @@ impl EventFilter {
         if parent_ok { !self.excludes.read().is_match(rel) } else { !self.excludes.read().is_excluded(rel) }
     }
 
-    /// Files found before a new directory gained its watch need the same
-    /// index-only routing as ignored paths reported by the OS.
+    /// Report arrivals that predate their watches, including ignored files for language servers.
     fn report_discovered(&self, path: &Path, is_dir: bool, found: &mut FsBatch) {
         let Ok(rel) = path.strip_prefix(&self.root) else { return };
         if Self::git_internal(rel).is_some()
@@ -966,6 +1001,9 @@ impl EventFilter {
         }
         if self.gitignore.is_ignored(path, is_dir) {
             found.ignored.push(path.to_path_buf());
+            if !is_dir {
+                found.ignored_changes.created.push(path.to_path_buf());
+            }
         } else {
             found.created.push(path.to_path_buf());
         }
@@ -1090,21 +1128,24 @@ impl EventFilter {
                     if change != Change::Modified {
                         excluded_dirs.extend(path.parent().map(Path::to_path_buf));
                     }
-                    if !is_dir && crate::is_generated_source(rel) {
-                        let generated = &mut batch.generated;
-                        match change {
-                            Change::Created => generated.created.push(path.clone()),
-                            Change::Removed => generated.removed.push(path.clone()),
-                            _ => generated.modified.push(path.clone()),
-                        }
+                    let generated = !is_dir && crate::is_generated_source(rel);
+                    if generated {
+                        batch.generated.push_change(change, path.clone());
                     }
                     if ignored {
+                        // Generated files already have a transition. Deleted entries lack metadata.
+                        if !is_dir && !generated {
+                            batch.ignored_changes.push_change(change, path.clone());
+                        }
                         batch.ignored.push(path);
                     }
                     continue;
                 }
                 if ignored {
                     // Also report the directory itself for subtree arrivals/removals.
+                    if change == Change::Removed {
+                        batch.ignored_changes.push_change(change, path.clone());
+                    }
                     batch.ignored.push(path.clone());
                 }
             }
@@ -1623,6 +1664,7 @@ mod tests {
         let mut expected = vec![api.join("OwnersApi.java"), test.join("T.java"), gradle.join("G.java")];
         expected.sort();
         assert_eq!(batch.generated.created, expected);
+        assert_eq!(batch.ignored_changes.created, vec![root.join("build/classes/G.class")]);
         // The index still hears of ignored files.
         assert!(batch.ignored.contains(&gradle.join("G.java")));
 
@@ -2289,7 +2331,7 @@ mod tests {
     }
 
     #[test]
-    fn ignored_subtree_arrivals_and_removals_are_index_only() {
+    fn ignored_subtree_arrivals_and_removals_stay_out_of_worktree_events() {
         for polled in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(tmp.path()).unwrap();
@@ -2301,18 +2343,29 @@ mod tests {
             let state = quiet_directory_state(&root, polled);
             state.watch_tree(&root, false, &mut FsBatch::default());
 
-            for dir in ["local/new", "pkg/gen/new"] {
+            let subtrees = [("local/new", false), ("pkg/gen/new", false), ("pkg/gen/generated-sources", true)];
+            for (dir, generated) in subtrees {
                 let subtree = root.join(dir);
                 let inner = subtree.join("inner");
                 let file = inner.join("Widget.rs");
+                let modified = inner.join("Modified.rs");
                 std::fs::create_dir_all(&inner).unwrap();
                 std::fs::write(&file, "struct Widget;").unwrap();
-                // Only the subtree arrival is delivered; its existing files
-                // predate their watches and must be discovered by the scan.
-                let (mut batch, dirs) =
-                    state.filter.batch_detailed(&[ev(EventKind::Create(CreateKind::Folder), vec![subtree.clone()])]);
+                std::fs::write(&modified, "struct Modified;").unwrap();
+                // Widget predates its watch. The OS reported the other file as modified.
+                let (mut batch, dirs) = state.filter.batch_detailed(&[
+                    ev(EventKind::Create(CreateKind::Folder), vec![subtree.clone()]),
+                    ev(EventKind::Modify(ModifyKind::Any), vec![modified.clone()]),
+                ]);
                 state.update_watches(&mut batch, &dirs);
-                assert_eq!(batch.ignored, vec![subtree.clone(), inner.clone(), file.clone()]);
+                assert_eq!(batch.ignored, vec![subtree.clone(), inner.clone(), modified.clone(), file.clone()]);
+                assert_eq!(batch.ignored_changes.created, vec![file]);
+                if generated {
+                    assert_eq!(batch.generated.modified, vec![modified]);
+                    assert!(batch.ignored_changes.modified.is_empty());
+                } else {
+                    assert_eq!(batch.ignored_changes.modified, vec![modified]);
+                }
                 assert!(batch.created.is_empty() && batch.modified.is_empty() && batch.removed.is_empty());
                 assert!(state.watched.lock().contains(&inner), "polled={polled}, {dir}");
 

@@ -8,6 +8,7 @@
 import {
   Suspense,
   use,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -49,6 +50,7 @@ import {
   hideNativeScrollbar,
   lazyComponent,
   selectableText,
+  useSelectionBoundary,
 } from "@/ui";
 import {
   FIND_CURRENT_HIGHLIGHT,
@@ -804,6 +806,14 @@ function MarkdownPreview({
     typeof markup === "string" ? hasMathMarkup(markup) : markup.some((block) => hasMathMarkup(block.html));
   const renderSvg = hasMath ? use(loadSvgRenderer()) : null;
   const ref = useRef<HTMLDivElement>(null);
+  useSelectionBoundary(ref);
+  const shortcutFocus = useRef(false);
+  const setShortcutFocus = useCallback((focused: boolean) => {
+    if (shortcutFocus.current === focused) return;
+    shortcutFocus.current = focused;
+    setContext("markdownPreviewShortcutFocus", focused);
+  }, []);
+  useLayoutEffect(() => () => setShortcutFocus(false), [shown, setShortcutFocus]);
   const linkRequest = useRef(0);
   /** Where the pointer went down, the selection before the browser started a new one, and whether it dragged since. */
   const pointerDown = useRef<{ x: number; y: number; selection: SelectionEnds | null; dragged: boolean } | null>(null);
@@ -1611,12 +1621,18 @@ function MarkdownPreview({
   };
 
   return (
-    <div className={styles.previewStack}>
+    <div
+      className={styles.previewStack}
+      onFocus={() => setShortcutFocus(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setShortcutFocus(false);
+      }}
+    >
       <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
       <div className={styles.previewPane}>
         <div
           ref={ref}
-          className={clsx(styles.preview, hideNativeScrollbar, selectableText)}
+          className={clsx(styles.preview, hideNativeScrollbar, shown && selectableText)}
           style={
             {
               "--markdown-preview-font-size": `${fontSize}px`,

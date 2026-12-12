@@ -17,6 +17,8 @@ const config: KnipConfig = {
     "e2e/**/*.ts",
     "smoke/**/*.ts",
   ],
+  // Used via CSS Modules composes, which the CSS compiler below does not follow.
+  ignore: ["src/styles/BackgroundImage.module.css"],
   ignoreExportsUsedInFile: true,
   // System tools used by formatting and language smoke fixtures.
   ignoreBinaries: ["rustfmt", "rustup", "composer", "make", "svn", "svnadmin"],

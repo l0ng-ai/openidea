@@ -287,6 +287,72 @@ describe("database grid", () => {
     fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true });
     expect(writeText).toHaveBeenCalledWith("one,two\r\nthree,four");
   });
+  it.each([
+    ["Last-Level-Support", "EndOfOrder", "Last-Level-Support,EndOfOrder"],
+    ["North, East", 'line 1\n"line 2"', '"North, East","line 1\n""line 2"""'],
+    ["Last-Level-Support", "End,Of\tOrder", 'Last-Level-Support,"End,Of\tOrder"'],
+    ["Last-Level-Support", "End\tOfOrder", 'Last-Level-Support,"End\tOfOrder"'],
+  ])("pastes a row copied as CSV into a new row (%j, %j)", (team, status, csv) => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "team", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={2}
+        value={(row, col) => (row === 0 ? [team, status][col]! : null)}
+        rowState={(row) => (row === 1 ? "inserted" : null)}
+        copyFormat="csv"
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const [, source, target] = screen.getAllByRole("row");
+    fireEvent.mouseDown(source!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    const grid = screen.getByRole("grid");
+    fireEvent.keyDown(grid, { key: "c", metaKey: true });
+    expect(writeText).toHaveBeenCalledWith(csv);
+    fireEvent.mouseDown(target!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    expect(onEdit.mock.calls).toEqual([
+      [1, 0, team],
+      [1, 1, status],
+    ]);
+  });
+  it("keeps comma-containing values intact in plain text and TSV pastes", () => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "team", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => null}
+        copyFormat="csv"
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East" } });
+    expect(onEdit.mock.calls).toEqual([[0, 0, "North, East"]]);
+    onEdit.mockClear();
+    fireEvent.mouseDown(screen.getAllByRole("row")[1]!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East\tOpen" } });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, "North, East"],
+      [0, 1, "Open"],
+    ]);
+  });
   it("pastes a rectangle as pending edits and skips deleted rows", () => {
     const onEdit = vi.fn();
     render(

@@ -1,0 +1,20 @@
+---
+title: "WGSL"
+description: "通过 wgsl-analyzer 为 WebGPU 着色语言文件提供代码智能。"
+---
+
+OpenIDEA 识别 WGSL 文件（`.wgsl`，也包括 `.wesl`），并通过 [wgsl-analyzer](https://github.com/wgsl-analyzer/wgsl-analyzer) 提供代码智能：转到定义、补全、悬停和诊断。目前没有内置的 tree-sitter 语法，文件使用类 C 的高亮模式，大纲和代码折叠不可用。其他语言见[支持矩阵](/zh/languages/index)。
+
+## 语言服务器
+
+| 服务器          | 启用条件                                                                                  |
+| --------------- | ----------------------------------------------------------------------------------------- |
+| `wgsl-analyzer` | 默认。工作区根：`wesl.toml`，或 `Cargo.toml` 中的 `[package.metadata.wgsl-analyzer]` 表。 |
+
+IDE 不负责安装 wgsl-analyzer。当它不在 `PATH` 上时，通知会给出安装提示：`brew install wgsl-analyzer`，或克隆仓库后执行 `cargo xtask install --server`。也可以在 **设置 › 语言和框架 › 语言服务器** 中指向自己的可执行文件。
+
+## 环境配置
+
+多数功能无需配置：在根目录含 `wesl.toml` 或 `Cargo.toml` 中 `[package.metadata.wgsl-analyzer]` 表的项目里打开 `.wgsl` 文件，IDE 就会以该目录为工作区根启动服务器。
+
+wgsl-analyzer 还比较年轻：对 `vec3`、`f32` 等内建类型的悬停信息有限，部分回答可能为空。诊断和导航在你自己的结构体、函数和入口点上可用。

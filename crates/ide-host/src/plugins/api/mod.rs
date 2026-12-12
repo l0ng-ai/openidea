@@ -169,6 +169,10 @@ pub trait PluginWorkspace: Send + Sync {
     fn build_graph(&self, _root: &Path) -> Result<super::BuildGraph, HostError> {
         Ok(super::BuildGraph::default())
     }
+    /// Maven models and their resolved local repositories for `root` (API 1.23).
+    fn maven_models(&self, _root: &Path) -> Result<Vec<(PathBuf, ide_build::MavenModel, Option<PathBuf>)>, HostError> {
+        Ok(Vec::new())
+    }
     /// Installed interpreters / JDKs / toolchains relevant to `root` (API 1.21).
     fn sdks(&self, _root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
         super::build_graph::parse_sdk_kind_list(kind)?;
@@ -296,8 +300,8 @@ impl<'a> GlobNameFilter<'a> {
 /// Most files `find-files` walks before giving up.
 const MAX_WALK: usize = 200_000;
 
-/// Runtime for plugin HTTP requests (actor threads block on it).
-pub(super) fn net_runtime() -> &'static tokio::runtime::Runtime {
+/// Runtime for the host's HTTP requests (actor threads block on it).
+pub(crate) fn net_runtime() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -3385,6 +3389,69 @@ impl HostApi for PluginApi {
         workspace.artifacts(root)
     }
 
+    fn build_maven_projects(&self, root: &Path) -> Result<Vec<ide_plugin::MavenProjectInfo>, HostError> {
+        self.require_api("`build.maven-projects`", 23)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let models: Vec<_> = workspace.maven_models(root)?.into_iter().map(|(_, m, _)| m).collect();
+        Ok(super::build_graph::maven_projects(&models))
+    }
+
+    fn build_maven_dependencies(
+        &self,
+        root: &Path,
+        pom: &str,
+    ) -> Result<Vec<ide_plugin::MavenDependencyNode>, HostError> {
+        self.require_api("`build.maven-dependencies`", 23)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let models = workspace.maven_models(root)?;
+        super::build_graph::maven_dependencies(&models, pom)
+    }
+
+    fn build_reload_maven(&self, client: &str, cancel: &CancellationToken, timeout: Duration) -> Result<(), HostError> {
+        self.require_api("`build.reload-maven`", 23)?;
+        let root =
+            self.shared.project_of(client).ok_or_else(|| HostError::Invalid("no project in this window".into()))?;
+        if !self.shared.workspace().is_some_and(|w| w.trusted(&root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let _ = self.window_request(client, super::WindowRequest::MavenReload, cancel, timeout)?;
+        Ok(())
+    }
+
+    fn build_run_maven(
+        &self,
+        client: &str,
+        request: ide_plugin::MavenRunRequest,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.require_api("`build.run-maven`", 23)?;
+        let root =
+            self.shared.project_of(client).ok_or_else(|| HostError::Invalid("no project in this window".into()))?;
+        if !self.shared.workspace().is_some_and(|w| w.trusted(&root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let _ = self.window_request(
+            client,
+            super::WindowRequest::MavenRun {
+                pom: request.pom,
+                goals: request.goals,
+                debug: request.debug,
+                name: request.name,
+                save_configuration: request.save_configuration,
+            },
+            cancel,
+            timeout,
+        )?;
+        Ok(())
+    }
+
     fn find_files(
         &self,
         root: &Path,
@@ -3683,20 +3750,32 @@ impl HostApi for PluginApi {
         self.shared.secrets.read().set(self.id(), name, value).map_err(HostError::Failed)
     }
     fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError> {
-        let closed = self.shared.closed_clients.lock();
-        let blocked = self.shared.prompts_blocked.lock();
-        if closed.contains(client) || blocked.contains(self.id()) {
-            return Err(HostError::Cancelled);
+        self.begin_loopback_port(client, path, 0)
+    }
+    fn begin_loopback_port(&self, client: &str, path: &str, port: u16) -> Result<(u64, String), HostError> {
+        {
+            let closed = self.shared.closed_clients.lock();
+            let blocked = self.shared.prompts_blocked.lock();
+            if closed.contains(client) || blocked.contains(self.id()) {
+                return Err(HostError::Cancelled);
+            }
         }
-        self.shared.loopbacks.read().begin(self.id(), client, path)
+        let service = self.shared.loopbacks.read().clone();
+        service.begin_on(self.id(), client, path, port)
     }
     fn wait_loopback(
         &self,
+        client: &str,
         id: u64,
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, HostError> {
-        self.shared.loopbacks.read().clone().wait(self.id(), id, timeout, cancel)
+        let result = self.shared.loopbacks.read().clone().wait(self.id(), id, timeout, cancel)?;
+        if result.is_some() {
+            // Bring the invoking OpenIDEA window back to the front once the browser finishes redirecting.
+            self.shared.sink.emit(Some(client), PluginEvent::PromptWaiting { plugin_id: self.id().to_owned() });
+        }
+        Ok(result)
     }
     fn close_loopback(&self, id: u64) {
         self.shared.loopbacks.read().close(self.id(), id);
@@ -4269,6 +4348,86 @@ impl HostApi for PluginApi {
         }
         let event = PluginEvent::OpenLogTab { plugin_id: self.id().to_owned(), key, title, log };
         self.shared.sink.emit(Some(client), event);
+        Ok(())
+    }
+
+    fn open_web_tab(&self, client: &str, tab: ide_plugin::WebTab) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab(&tab).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab.tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {:?}", tab.tab_id)));
+        }
+        self.shared.sink.emit(Some(client), PluginEvent::OpenWebTab { plugin_id: self.id().to_owned(), tab });
+        Ok(())
+    }
+
+    fn update_web_tab(
+        &self,
+        client: Option<&str>,
+        tab_id: &str,
+        key: &str,
+        patch: ide_plugin::WebTabPatch,
+    ) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab_key(key).map_err(HostError::Invalid)?;
+        ide_plugin::validate_web_tab_patch(&patch).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
+        }
+        self.shared.sink.emit(
+            client,
+            PluginEvent::UpdateWebTab {
+                plugin_id: self.id().to_owned(),
+                tab_id: tab_id.to_owned(),
+                key: key.to_owned(),
+                patch,
+            },
+        );
+        Ok(())
+    }
+
+    fn close_web_tab(&self, client: &str, tab_id: &str, key: &str) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab_key(key).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
+        }
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::CloseWebTab {
+                plugin_id: self.id().to_owned(),
+                tab_id: tab_id.to_owned(),
+                key: key.to_owned(),
+            },
+        );
+        Ok(())
+    }
+
+    fn post_tab_message(
+        &self,
+        client: Option<&str>,
+        tab_id: &str,
+        key: &str,
+        message: String,
+    ) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab_key(key).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
+        }
+        self.shared.sink.emit(
+            client,
+            PluginEvent::WebTabMessage {
+                plugin_id: self.id().to_owned(),
+                tab_id: tab_id.to_owned(),
+                key: key.to_owned(),
+                message,
+            },
+        );
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 # OpenIDEA Mobile
 
-The phone runs the shared workbench against the paired desktop's backend. The desktop must be running the mobile-pairing branch.
+The phone runs the shared workbench against the paired desktop's backend. A project open on both is one project: the phone and the desktop show the same unsaved edits, agent conversations and terminals. A remote project opens on the phone through the desktop's connection to its host, so the desktop must have it open. Under **Direct Connections** on the project list, the desktop can let the phone reach an SSH host itself: the phone then connects to that host's `openidea-server` while the computer is off (the host needs to be reached from the computer once after it restarts).
 
 ## Android
 

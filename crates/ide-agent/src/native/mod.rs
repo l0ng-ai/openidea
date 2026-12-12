@@ -25,6 +25,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
+/// A `--version` that hangs (a wrapper waiting on a lock or a prompt) must not stall agent loading.
+/// Generous: Node-based CLIs and a binary's first run after install (macOS assesses it) can take
+/// over a second.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct VersionCacheKey {
@@ -75,11 +79,44 @@ fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
     if Path::new(command).components().count() > 1 || Path::new(command).is_absolute() {
         return command.to_owned();
     }
+    let candidates = path_installs(command, search);
+    if candidates.len() < 2 {
+        return candidates
+            .into_iter()
+            .next()
+            .map_or_else(|| command.to_owned(), |(p, _)| p.to_string_lossy().into_owned());
+    }
+    let versions = probe_versions(&candidates);
+    candidates
+        .into_iter()
+        .zip(versions)
+        .filter_map(|((p, _), v)| v.map(|v| (v, p)))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map_or_else(|| command.to_owned(), |(_, p)| p.to_string_lossy().into_owned())
+}
+
+/// Every install of `command` on `search` with its `--version`, in `PATH` order; links to
+/// the same file count once.
+pub(crate) fn installs_in(command: &str, search: &std::ffi::OsStr) -> Vec<(PathBuf, Option<Vec<u64>>)> {
+    let candidates = path_installs(command, search);
+    let versions = probe_versions(&candidates);
+    candidates.into_iter().map(|(p, _)| p).zip(versions).collect()
+}
+
+/// `--version` of `program`, from the cache while it is fresh.
+pub(crate) fn install_version(program: &Path) -> Option<Vec<u64>> {
+    let real = dunce::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+    cached_version_of(program, &real)
+}
+
+/// The distinct files named `command` (with `PATHEXT` on Windows) on `search`, each with
+/// its resolved path.
+fn path_installs(command: &str, search: &std::ffi::OsStr) -> Vec<(PathBuf, PathBuf)> {
     let pathext = ide_core::process::host_var_os("PATHEXT");
     let names =
         ide_core::process::executable_names(command, cfg!(windows), pathext.as_deref().and_then(|p| p.to_str()));
     let mut seen = Vec::new();
-    let candidates: Vec<(PathBuf, PathBuf)> = std::env::split_paths(search)
+    std::env::split_paths(search)
         .filter(|d| !d.as_os_str().is_empty())
         .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
         .filter(|p| p.is_file())
@@ -91,25 +128,16 @@ fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
             seen.push(real.clone());
             Some((p, real))
         })
-        .collect();
-    if candidates.len() < 2 {
-        return candidates
-            .into_iter()
-            .next()
-            .map_or_else(|| command.to_owned(), |(p, _)| p.to_string_lossy().into_owned());
-    }
-    // Probe distinct installs in parallel; per-binary cache + single-flight avoids re-spawning
-    // `--version` on concurrent or repeated lookups while still noticing upgraded binaries.
-    let versions: Vec<Option<Vec<u64>>> = std::thread::scope(|s| {
+        .collect()
+}
+
+/// Probes distinct installs in parallel; per-binary cache + single-flight avoids re-spawning
+/// `--version` on concurrent or repeated lookups while still noticing upgraded binaries.
+fn probe_versions(candidates: &[(PathBuf, PathBuf)]) -> Vec<Option<Vec<u64>>> {
+    std::thread::scope(|s| {
         let handles: Vec<_> = candidates.iter().map(|(p, real)| s.spawn(|| cached_version_of(p, real))).collect();
         handles.into_iter().map(|h| h.join().ok().flatten()).collect()
-    });
-    candidates
-        .into_iter()
-        .zip(versions)
-        .filter_map(|((p, _), v)| v.map(|v| (v, p)))
-        .max_by(|a, b| a.0.cmp(&b.0))
-        .map_or_else(|| command.to_owned(), |(_, p)| p.to_string_lossy().into_owned())
+    })
 }
 
 fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
@@ -146,7 +174,26 @@ fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
 fn version_of(program: &Path) -> Option<Vec<u64>> {
     let mut cmd = std::process::Command::new(program);
     ide_core::process::prepare(&mut cmd);
-    let out = cmd.arg("--version").envs(ide_core::process::shell_env()).output().ok()?;
+    let mut child = ide_core::process::own_group(&mut cmd)
+        .arg("--version")
+        .envs(ide_core::process::shell_env())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                ide_core::process::kill_tree(&mut child);
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
     parse_version(&ide_core::output_encoding::decode_tool_output(&out.stdout))
 }
 
@@ -230,6 +277,30 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn installs_lists_each_file_once_in_path_order_with_its_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, link) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("link"));
+        for (path, version) in [(&a, "2.10.0"), (&b, "garbled")] {
+            std::fs::create_dir_all(path).unwrap();
+            let executable = path.join("agent");
+            std::fs::write(&executable, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::create_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink(a.join("agent"), link.join("agent")).unwrap();
+        let search = std::env::join_paths([&b, &link, &a]).unwrap();
+        assert_eq!(
+            installs_in("agent", &search),
+            [(b.join("agent"), None), (link.join("agent"), Some(vec![2, 10, 0]))],
+            "the link and its target are one install"
+        );
+        assert_eq!(installs_in("nope", &search), []);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn newest_install_caches_versions_and_invalidates_on_change() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -299,5 +370,29 @@ mod tests {
         });
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 1);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn newest_install_ignores_a_version_probe_that_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let slow = dir.path().join("slow");
+        let fast = dir.path().join("fast");
+        for path in [&slow, &fast] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let slow_agent = slow.join("agent");
+        std::fs::write(&slow_agent, "#!/bin/sh\nsleep 30\necho 9.9.9\n").unwrap();
+        std::fs::set_permissions(&slow_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fast_agent = fast.join("agent");
+        std::fs::write(&fast_agent, "#!/bin/sh\necho 2.10.0\n").unwrap();
+        std::fs::set_permissions(&fast_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let search = std::env::join_paths([&slow, &fast]).unwrap();
+        let start = Instant::now();
+        assert_eq!(newest_install_in("agent", &search), fast_agent.to_string_lossy());
+        assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(5));
     }
 }

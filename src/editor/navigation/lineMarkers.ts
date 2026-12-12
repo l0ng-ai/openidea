@@ -37,6 +37,10 @@ export interface MarkerCandidate {
   abstract: boolean;
   /** Can have implementations / overriders (asked with an implementation request). */
   inheritable: boolean;
+  /** Indexed library methods are queried only for the visible gutter. */
+  viewportInheritors?: boolean;
+  /** An interface or trait: its subtypes implement it rather than inherit from it. */
+  interface?: boolean;
   /** Can implement / override a supertype's method (looked up in the type hierarchy). */
   overriding: boolean;
   /** Identifier position of the enclosing type (methods). */
@@ -180,6 +184,7 @@ export function markerCandidates(
           method: false,
           abstract: ABSTRACT_TYPES.has(it.kind) || ABSTRACT.test(p),
           inheritable: !NOT_INHERITABLE.test(p),
+          interface: ABSTRACT_TYPES.has(it.kind),
           overriding: false,
           owner: null,
         });
