@@ -308,6 +308,29 @@ describe("catalogs declared in settings", () => {
     ]);
   });
 
+  it("reads direct file and published imports alongside catalog blocks", () => {
+    const settings = `dependencyResolutionManagement {
+      versionCatalogs.create("tools") { from(files("gradle/deps.toml")) }
+      versionCatalogs { common { from(files('gradle/common.toml')) } }
+      versionCatalogs . create('platformLibs') { from("com.acme:platform-catalog:1.4.0") }
+    }`;
+    expect(declaredCatalogs(settings)).toEqual([
+      { name: "tools", file: "gradle/deps.toml" },
+      { name: "common", file: "gradle/common.toml" },
+      { name: "platformLibs", artifact: "com.acme:platform-catalog:1.4.0" },
+    ]);
+  });
+
+  it("ignores direct imports in strings, comments and unrelated containers", () => {
+    const settings = `
+      println("""versionCatalogs.create("fake") { from(files("bad.toml")) }""")
+      // versionCatalogs.create("commented") { from("g:a:1") }
+      /* versionCatalogs.create("hidden") { from(files("other.toml")) } */
+      configurations.create("other") { from(files("bad.toml")) }
+    `;
+    expect(declaredCatalogs(settings)).toEqual([]);
+  });
+
   it("reads Groovy declarations", () => {
     const settings = `dependencyResolutionManagement {
       versionCatalogs {
@@ -575,7 +598,7 @@ describe("in the editor", () => {
 
   it("tracks custom TOML imports including unsaved edits without waiting for unrelated queues", async () => {
     const path = "/p/gradle/deps.toml";
-    files["/p/settings.gradle.kts"] = 'versionCatalogs { create("tools") { from(files("gradle/deps.toml")) } }';
+    files["/p/settings.gradle.kts"] = 'versionCatalogs.create("tools") { from(files("gradle/deps.toml")) }';
     files[path] = toml;
     const cat = editor(path, toml);
     const script = editor("/p/build.gradle.kts", "tools.spring.boot.starter");

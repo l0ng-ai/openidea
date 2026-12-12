@@ -382,29 +382,37 @@ function literalPath(head: string, literal: string): string | null {
 function catalogDeclarations({ code, literals }: Settings) {
   const declared: DeclaredCatalog[] = [];
   const computed = new Set<string>();
-  for (const outer of code.matchAll(/\bversionCatalogs\s*\{/g)) {
+  const add = (name: string | undefined, body: string) => {
+    if (!name || !/^\w+$/.test(name) || !/\bfrom\b/.test(body)) return;
+    const source = /\bfrom\b([^"{};]*)"(\d+)"(?!\s*[+,])/.exec(body);
+    if (source) {
+      const head = source[1]!.trim().replace(/^\(\s*/, "");
+      const literal = literals[Number(source[2])]!;
+      if (!head && /^[^:$]+:[^:$]+:[^:$]+$/.test(literal)) {
+        declared.push({ name, artifact: literal });
+        return;
+      }
+      const file = head && literalPath(head, literal);
+      if (file) {
+        declared.push({ name, file });
+        return;
+      }
+    }
+    computed.add(name);
+  };
+
+  const container = /\bversionCatalogs\s*(?:\.\s*create\s*\(\s*"(\d+)"\s*\)\s*)?\{/g;
+  for (const outer of code.matchAll(container)) {
     const catalogs = block(code, outer.index + outer[0].length - 1);
+    if (outer[1] !== undefined) {
+      add(literals[Number(outer[1])], catalogs);
+      continue;
+    }
     const child = /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\b(\w+))\s*\{/g;
     for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) {
       const body = block(catalogs, child.lastIndex - 1);
       child.lastIndex += body.length;
-      const name = m[2] ?? literals[Number(m[1])];
-      if (!name || !/^\w+$/.test(name) || !/\bfrom\b/.test(body)) continue;
-      const source = /\bfrom\b([^"{};]*)"(\d+)"(?!\s*[+,])/.exec(body);
-      if (source) {
-        const head = source[1]!.trim().replace(/^\(\s*/, "");
-        const literal = literals[Number(source[2])]!;
-        if (!head && /^[^:$]+:[^:$]+:[^:$]+$/.test(literal)) {
-          declared.push({ name, artifact: literal });
-          continue;
-        }
-        const file = head && literalPath(head, literal);
-        if (file) {
-          declared.push({ name, file });
-          continue;
-        }
-      }
-      computed.add(name);
+      add(m[2] ?? literals[Number(m[1])], body);
     }
   }
   const rename = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*"(\d+)"/.exec(code);
