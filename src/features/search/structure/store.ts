@@ -12,6 +12,7 @@ import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigatio
 import { call, commands, IpcError, nextRequestId, onIdeEvent, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
+import { useTasks } from "@/workbench/tasks";
 import { loadJson, saveJson } from "../common/open";
 import { useTracking } from "../common/tracking";
 import {
@@ -230,12 +231,18 @@ function start(): () => void {
     const ctx = current();
     if (ctx) void loadFlutter(ctx.doc, ctx.language);
   });
+  const unsubIndex = useTasks.subscribe((state, previous) => {
+    const ctx = current();
+    if (!previous.indexing || state.indexing || ctx?.language !== "python") return;
+    if (useStructureOptions.getState().showInherited || inheritedRequest?.doc === ctx.doc) reloadNow();
+  });
   return () => {
     clearTimeout(timer);
     flutterSeq++;
     if (reloadOutline === reloadNow) reloadOutline = null;
     inheritedRequest = null;
     unsubFlutter();
+    unsubIndex();
     unsubActive();
     unsubLanguage();
     unsubInherited();
