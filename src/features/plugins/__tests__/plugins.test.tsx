@@ -569,6 +569,19 @@ describe("store", () => {
     expect(usePlugins.getState().plugins).toEqual([]);
   });
 
+  it.each([true, false])("releases the preview after the consent dialog closes (accepted: %s)", async (accepted) => {
+    const backend = createMemoryPluginsBackend([], sampleCatalog());
+    const releasePackagePreview = vi.fn(async () => {});
+    setPluginsBackend({ ...backend, releasePackagePreview });
+    setConsentPrompt(async () => {
+      expect(releasePackagePreview).not.toHaveBeenCalled();
+      return accepted ? { optional: [] } : null;
+    });
+
+    expect(await installFromDisk("plugins/hello")).toBe(accepted ? "hello" : null);
+    expect(releasePackagePreview).toHaveBeenCalledExactlyOnceWith("plugins/hello");
+  });
+
   it("filters by name, id, author and contribution", () => {
     const list = [
       plugin({ id: "a", name: "Alpha", contributions: [{ point: "commands", label: "Count Words" }] }),

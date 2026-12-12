@@ -569,6 +569,19 @@ pub async fn plugin_unpack_package(state: State<'_, AppState>, path: PathBuf) ->
     blocking(move || host.unpack_package(&path)).await
 }
 
+/// Releases an unpacked plugin preview once its install flow is finished.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_release_package_preview(state: State<'_, AppState>, path: PathBuf) -> IdeResult<()> {
+    let host = state.plugins.clone();
+    blocking(move || {
+        host.release_package_preview(&path);
+        Ok(())
+    })
+    .await
+}
+
 /// Reads an IntelliJ theme plugin (`.jar`, Marketplace `.zip`, plugin folder) or `.theme.json` to import.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -716,6 +729,7 @@ ide_command::desktop_domain!(
     plugin_preview_install,
     plugin_read_intellij_theme,
     plugin_reload,
+    plugin_release_package_preview,
     plugin_revoke_net_host,
     plugin_roll_back,
     plugin_secrets,
