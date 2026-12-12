@@ -6,7 +6,7 @@ use ide_http::HttpRequestBlock;
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
-pub fn http_requests(text: String) -> Vec<HttpRequestBlock> {
+pub fn http_requests(text: String) -> IdeResult<Vec<HttpRequestBlock>> {
     ide_http::parse::requests(&text)
 }
 

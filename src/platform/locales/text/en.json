@@ -6084,6 +6084,7 @@
   "HTTP Client": "HTTP Client",
   "HTTP request": "HTTP request",
   "Response handler error": "Response handler error",
+  "Pre-request script": "Pre-request script",
   "HTTP test failed": "HTTP test failed",
   "{count} HTTP tests failed": "{count} HTTP tests failed",
   "Method": "Method",

@@ -12948,6 +12948,7 @@
   "Group by File": "按文件分组",
   "HTTP request": "HTTP 请求",
   "Response handler error": "响应处理脚本出错",
+  "Pre-request script": "请求前脚本",
   "HTTP test failed": "HTTP 测试失败",
   "{count} HTTP tests failed": "{count} 项 HTTP 测试失败",
   "No endpoints found": "未找到端点",

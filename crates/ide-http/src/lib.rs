@@ -6,8 +6,10 @@
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
 
 mod body;
+mod budget;
 mod charset;
 pub mod client;
+mod crypto;
 pub mod curl;
 pub mod env;
 pub mod exec;
@@ -25,17 +27,20 @@ pub use env::Environments;
 pub use exec::{HttpResponse, PreparedRequest};
 pub use history::{History, HistoryEntry, HttpExchange};
 pub use parse::HttpRequestBlock;
-pub use script::{GlobalsDelta, HttpScriptResult, HttpScriptTest};
+pub use script::{GlobalsDelta, HttpPreScriptResult, HttpScriptResult, HttpScriptTest};
 
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
+use std::rc::Rc;
 
 /// Where a request comes from and how to resolve it.
 pub struct RunInput<'a> {
     pub text: &'a str,
     pub index: u32,
-    /// The request file (`None` for an unsaved buffer).
+    /// The request file (`None` for an unsaved buffer). Body files, `< script.js`
+    /// and `> file.js` resolve from this file's folder.
     pub file: Option<&'a Path>,
     pub root: Option<&'a Path>,
     pub env: Option<&'a str>,
@@ -44,9 +49,13 @@ pub struct RunInput<'a> {
 /// Prepared request plus response-handler sources to run after the exchange.
 pub struct PreparedRun {
     pub request: PreparedRequest,
-    pub handlers: Vec<parse::ResponseHandler>,
+    pub handlers: Vec<parse::Script>,
     /// What relative `> file.js` paths resolve against, both when checked and when read.
     pub base_dir: Option<std::path::PathBuf>,
+    /// `client.global` changes from the pre-request scripts, applied before handlers run.
+    pub pre_globals: GlobalsDelta,
+    /// Logs of the pre-request scripts. `None` when the request has none.
+    pub pre_result: Option<HttpPreScriptResult>,
 }
 
 /// Prepares and sends request `index` of `text`. Preparation errors (bad
@@ -58,7 +67,24 @@ pub async fn run(
     globals: &HashMap<String, String>,
     cancel: &CancellationToken,
 ) -> IdeResult<(HttpExchange, GlobalsDelta)> {
-    let prepared = prepare_run(&input, globals)?;
+    // Prepare on the blocking pool. A current-thread test runtime cannot deliver
+    // cancellation while `prepare_run` occupies its only worker.
+    let text = input.text.to_owned();
+    let index = input.index;
+    let file = input.file.map(Path::to_path_buf);
+    let root = input.root.map(Path::to_path_buf);
+    let env = input.env.map(str::to_owned);
+    let globals_prepare = globals.clone();
+    let cancel_prepare = cancel.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        prepare_run(
+            &RunInput { text: &text, index, file: file.as_deref(), root: root.as_deref(), env: env.as_deref() },
+            &globals_prepare,
+            &cancel_prepare,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))??;
     execute_prepared(prepared, input.file, globals, cancel).await
 }
 
@@ -71,10 +97,14 @@ pub async fn execute_prepared(
     globals: &HashMap<String, String>,
     cancel: &CancellationToken,
 ) -> IdeResult<(HttpExchange, GlobalsDelta)> {
+    // A build failure leaves no history entry and applies no pre-request globals.
+    exec::check_sendable(&prepared.request)?;
     let mut exchange = send(prepared.request, file, cancel).await?;
     let mut after = globals.clone();
+    prepared.pre_globals.apply(&mut after);
     exchange.script =
         script::run_handlers(&prepared.handlers, exchange.response.as_ref(), &mut after, prepared.base_dir.as_deref());
+    exchange.pre_script = prepared.pre_result;
     Ok((exchange, GlobalsDelta::between(globals, &after)))
 }
 
@@ -113,24 +143,29 @@ pub async fn send(
         request,
         response,
         script: None,
+        pre_script: None,
     })
 }
 
 /// Request `index` of `text` with its variables substituted and includes read.
 pub fn prepare(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRequest> {
-    Ok(prepare_unchecked(input, globals)?.request)
+    Ok(prepare_unchecked(input, globals, &CancellationToken::new())?.request)
 }
 
 /// Like [`prepare`], also returning response-handler sources for [`execute_prepared`].
 /// A `> file.js` handler outside the project fails: it would run with the user's rights.
-pub fn prepare_run(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRun> {
-    let run = prepare_unchecked(input, globals)?;
+pub fn prepare_run(
+    input: &RunInput<'_>,
+    globals: &HashMap<String, String>,
+    cancel: &CancellationToken,
+) -> IdeResult<PreparedRun> {
+    let run = prepare_unchecked(input, globals, cancel)?;
     let files: Vec<String> = run
         .handlers
         .iter()
         .filter_map(|h| match h {
-            parse::ResponseHandler::File(f) => Some(f.clone()),
-            parse::ResponseHandler::Inline(_) => None,
+            parse::Script::File(f) => Some(f.clone()),
+            parse::Script::Inline(_) => None,
         })
         .collect();
     if !files.is_empty() {
@@ -162,36 +197,151 @@ pub fn outside_project<'a>(paths: &'a [String], base: &Path, root: &Path) -> Opt
         .map(String::as_str)
 }
 
-fn prepare_unchecked(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRun> {
-    let parsed = parse::parse(input.text);
+fn prepare_unchecked(
+    input: &RunInput<'_>,
+    globals: &HashMap<String, String>,
+    cancel: &CancellationToken,
+) -> IdeResult<PreparedRun> {
+    let budget = Rc::new(budget::Budget::unlimited(cancel));
+    budget.check()?;
+    let parsed = parse::parse_cancellable(input.text, cancel)?;
     let raw = parsed
         .requests
         .get(input.index as usize)
         .ok_or_else(|| IdeError::not_found(format!("no request #{}", input.index + 1)))?;
-    let envs = Environments::load(input.file, input.root)?;
+    let envs = Environments::load_with_budget(input.file, input.root, &budget)?;
     let file_dir = input.file.and_then(Path::parent);
-    let request = exec::prepare(raw, &parsed.variables, &envs, input.env, globals, file_dir)?;
     // An unsaved buffer has no folder of its own: its handler files are the project's.
     let base_dir = file_dir.or(input.root).map(Path::to_path_buf);
-    Ok(PreparedRun { request, handlers: raw.handlers.clone(), base_dir })
+    let env_vars = envs.variables(input.env);
+    let dynamic = Rc::new(RefCell::new(HashMap::new()));
+    let mut request_globals = globals.clone();
+    let (request_vars, pre_globals, pre_result) = if raw.pre_scripts.is_empty() {
+        (HashMap::new(), GlobalsDelta::default(), None)
+    } else {
+        let budget = Rc::new(budget::Budget::new(cancel));
+        let scripts = load_pre_scripts(&raw.pre_scripts, base_dir.as_deref(), input.root, &budget)?;
+        let outcome = script::run_pre_request(&script::PreRequestInput {
+            scripts: &scripts,
+            method: &raw.block.method,
+            url: &raw.block.url,
+            headers: &raw.headers,
+            body: &raw.body,
+            file_vars: &parsed.variables,
+            env: &env_vars,
+            env_first: input.env.is_some(),
+            globals,
+            dynamic: &dynamic,
+            base_dir: base_dir.as_deref(),
+            budget: Rc::clone(&budget),
+        })
+        .map_err(|error| match error {
+            script::PreRequestError::Cancelled => IdeError::cancelled(),
+            script::PreRequestError::Failed(message) => IdeError::invalid(message),
+        })?;
+        let delta = GlobalsDelta::between(globals, &outcome.globals);
+        delta.apply(&mut request_globals);
+        (outcome.request_vars, delta, Some(HttpPreScriptResult { logs: outcome.logs }))
+    };
+    let request = exec::prepare_with(
+        raw,
+        &exec::Substitution {
+            budget: Rc::clone(&budget),
+            file_vars: &parsed.variables,
+            envs: &envs,
+            env: input.env,
+            globals: &request_globals,
+            base_dir: file_dir,
+            request_vars: &request_vars,
+            dynamic: &dynamic,
+        },
+    )?;
+    budget.check()?;
+    Ok(PreparedRun { request, handlers: raw.handlers.clone(), base_dir, pre_globals, pre_result })
+}
+
+struct ScriptSource {
+    text: String,
+    remaining: std::time::Duration,
+}
+
+/// The sources of the pre-request scripts, all read before any of them runs. A file is checked
+/// against the project and read through one resolved path, so it cannot be swapped in between.
+fn load_pre_scripts(
+    scripts: &[parse::Script],
+    base_dir: Option<&Path>,
+    root: Option<&Path>,
+    budget: &budget::Budget,
+) -> IdeResult<Vec<ScriptSource>> {
+    let boundary = root.or(base_dir).map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+    scripts
+        .iter()
+        .map(|source| {
+            let deadline = std::time::Instant::now() + script::HANDLER_BUDGET;
+            budget.deadline.set(Some(deadline));
+            let full = || IdeError::invalid("pre-request script: out of memory loading sources");
+            if !budget.charge(size_of::<ScriptSource>()) {
+                return Err(if budget.cancel.is_cancelled() { IdeError::cancelled() } else { full() });
+            }
+            let text = match source {
+                parse::Script::Inline(source) => {
+                    if !budget.charge(source.len()) {
+                        return Err(full());
+                    }
+                    source.clone()
+                }
+                parse::Script::File(written) => {
+                    let refused = || {
+                        IdeError::invalid(format!(
+                            "pre-request script file `{written}` is outside the project or not found"
+                        ))
+                    };
+                    if Path::new(written).has_root() || Path::new(written).is_absolute() {
+                        return Err(IdeError::invalid(format!(
+                            "pre-request script file `{written}`: absolute paths are not supported"
+                        )));
+                    }
+                    let Some(boundary) = boundary.as_deref().filter(|_| !written.contains("{{")) else {
+                        return Err(refused());
+                    };
+                    let resolved =
+                        std::fs::canonicalize(base_dir.unwrap_or(boundary).join(written)).map_err(|_| refused())?;
+                    if !resolved.starts_with(boundary) {
+                        return Err(refused());
+                    }
+                    let bytes = budget.read(&resolved).map_err(|e| {
+                        if budget.cancel.is_cancelled() || std::time::Instant::now() >= deadline {
+                            e
+                        } else if budget.active() {
+                            refused()
+                        } else {
+                            full()
+                        }
+                    })?;
+                    String::from_utf8(bytes).map_err(|_| refused())?
+                }
+            };
+            budget.check()?;
+            budget.deadline.set(None);
+            Ok(ScriptSource { text, remaining: deadline.saturating_duration_since(std::time::Instant::now()) })
+        })
+        .collect()
 }
 
 /// Raw `< file` include paths of request `index` of `text`, as written (unsubstituted).
 pub fn body_files(text: &str, index: u32) -> Vec<String> {
-    let parsed = parse::parse(text);
-    parsed
-        .requests
-        .get(index as usize)
-        .map(|r| {
-            r.body
-                .iter()
-                .filter_map(|p| match p {
-                    parse::BodyPart::File(f) => Some(f.clone()),
-                    parse::BodyPart::Text(_) => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let Ok(parsed) = parse::parse(text) else { return Vec::new() };
+    match parsed.requests.get(index as usize) {
+        Some(request) => request
+            .body
+            .iter()
+            .filter_map(|part| match part {
+                parse::BodyPart::File(file) => Some(file.clone()),
+                parse::BodyPart::Text(_) => None,
+            })
+            .collect(),
+        None => Vec::new(),
+    }
 }
 
 /// Convert to cURL and Copy: request `index` of `text`, resolved, as a cURL command.

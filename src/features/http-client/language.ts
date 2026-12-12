@@ -1,16 +1,17 @@
 /**
  * Highlighting for `.http` / `.rest` request files (registered for the
  * `HTTP` ui-mode): `###` separators, comments and `# @name`, `@var = value`,
- * request lines, headers, `{{variables}}`, `< file` includes and `> {% %}`
- * handler blocks.
+ * request lines, headers, `{{variables}}`, `< file` includes and `< {% %}` /
+ * `> {% %}` script blocks.
  */
 import { LanguageDescription, LanguageSupport, StreamLanguage, type StreamParser } from "@codemirror/language";
+import { INLINE_SCRIPT, METHODS, scriptEnd } from "./scriptScan";
 
-export const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT"];
+export { METHODS };
 
 interface State {
   phase: "preamble" | "headers" | "body";
-  /** Inside a `> {% … %}` handler script. */
+  /** Inside a `< {% … %}` or `> {% … %}` script. */
   handler: boolean;
   json: boolean | null;
   string: "propertyName" | "string" | null;
@@ -38,11 +39,32 @@ function urlToken(stream: Parameters<StreamParser<State>["token"]>[0], state: St
   return "link";
 }
 
+type TokenStream = Parameters<StreamParser<State>["token"]>[0];
+
+/**
+ * The `< {%` / `> {%` marker is already consumed. A `%}` later on this line
+ * closes the script; otherwise the following lines stay comments until `%}`.
+ */
+function beginInlineScript(stream: TokenStream, state: State): string {
+  state.urlOpen = false;
+  state.handler = scriptEnd(stream.string.slice(stream.pos)) < 0;
+  stream.skipToEnd();
+  return "meta";
+}
+
 export const httpParser: StreamParser<State> = {
   name: "http",
-  startState: () => ({ phase: "preamble", handler: false, json: null, string: null, part: "start", urlOpen: false }),
+  startState: () => ({
+    phase: "preamble",
+    handler: false,
+    json: null,
+    string: null,
+    part: "start",
+    urlOpen: false,
+  }),
   copyState: (s) => ({ ...s }),
   blankLine(state) {
+    if (state.handler) return;
     if (state.phase === "headers" || (state.phase === "preamble" && state.part === "url")) state.phase = "body";
   },
   token(stream, state) {
@@ -60,13 +82,16 @@ export const httpParser: StreamParser<State> = {
       }
     }
     if (state.handler) {
-      if (stream.match(/^.*%\}/)) {
+      const end = scriptEnd(stream.string.slice(stream.pos));
+      if (end >= 0) {
+        stream.skipToEnd();
         state.handler = false;
         return "meta";
       }
       stream.skipToEnd();
       return "comment";
     }
+    if (stream.sol() && stream.match(INLINE_SCRIPT)) return beginInlineScript(stream, state);
     const v = variable(stream);
     if (v) {
       if (state.phase === "preamble" && state.part === "start") state.part = "url";
@@ -77,6 +102,7 @@ export const httpParser: StreamParser<State> = {
     if (state.phase === "preamble") {
       if (state.part === "start") {
         if (stream.eatSpace()) return null;
+
         if (stream.match(/^(#|\/\/)\s*@name\b/)) {
           state.part = "rest";
           return "meta";
@@ -120,6 +146,7 @@ export const httpParser: StreamParser<State> = {
           stream.skipToEnd();
           return "comment";
         }
+
         const contentType = /^Content-Type:\s*([^;\s]+)/i.exec(stream.string.slice(stream.pos));
         if (contentType) state.json = /(?:\/|\+)json$/i.test(contentType[1]!);
         if (stream.match(/^[^:\s]+(?=:)/)) {
@@ -138,12 +165,7 @@ export const httpParser: StreamParser<State> = {
     // Body.
     if (state.part === "start") {
       state.part = "rest";
-      if (stream.match(/^\s*>\s*\{%/)) {
-        state.handler = !stream.match(/^.*%\}\s*$/);
-        if (!state.handler) return "meta";
-        stream.skipToEnd();
-        return "meta";
-      }
+
       if (stream.match(/^\s*(<>|>>|>|<)\s/)) {
         stream.skipToEnd();
         return "meta";

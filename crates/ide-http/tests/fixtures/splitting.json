@@ -1,0 +1,99 @@
+[
+  {
+    "name": "response handler with a closing marker and quotes on one line",
+    "text": "GET https://example.test/a\n> {% client.log(\"%}\"); /* %}\n###\nGET https://example.test/b\n",
+    "lines": [
+      0,
+      3
+    ]
+  },
+  {
+    "name": "multi-line response handler with a comment marker",
+    "text": "GET https://example.test/a\n\n> {%\n// see /* here\nclient.log('a')\n%}\n###\nGET https://example.test/b\n",
+    "lines": [
+      0,
+      7
+    ]
+  },
+  {
+    "name": "response handler that is never closed",
+    "text": "GET https://example.test/a\n\n> {%\nclient.log(1)\n###\nGET https://example.test/b\n",
+    "lines": [
+      0,
+      5
+    ]
+  },
+  {
+    "name": "request inside a comment after an early closing marker",
+    "text": "< {%\n/* example %}\n### demo\nGET https://example.test/unintended\n*/\n%}\nGET https://example.test/expected\n",
+    "error": "no request below it"
+  },
+  {
+    "name": "separator inside a pre-request template literal",
+    "text": "< {%\nconst s = `\n### no\nGET https://example.test/unintended\n`;\n%}\nGET https://example.test/a\n",
+    "error": "is not closed"
+  },
+  {
+    "name": "closing marker inside a pre-request string",
+    "text": "< {%\nconst s = \"100%}\";\n%}\nGET https://example.test/a\n",
+    "error": "unexpected text after"
+  },
+  {
+    "name": "closing marker inside a pre-request regular expression",
+    "text": "< {%\nconst r = /%}/;\n%}\nGET https://example.test/a\n",
+    "error": "unexpected text after"
+  },
+  {
+    "name": "pre-request block in a body cut by a separator",
+    "text": "POST https://example.test/a\n\n< {%\n###\nGET https://example.test/unintended\n%}\n",
+    "error": "is not closed"
+  },
+  {
+    "name": "response handler cut by a separator",
+    "text": "GET https://example.test/a\n\n> {%\nconst s = `\n### no\nGET https://example.test/unintended\n`;\n%}\n",
+    "lines": [
+      0,
+      5
+    ]
+  },
+  {
+    "name": "early marker before body",
+    "text": "POST /\n\nbody\n< {%\n// marker %}\nsecret()\n%}",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "early marker in handler",
+    "text": "POST /\n\n> {%\n// marker %}\nsecret()\n%}",
+    "lines": [
+      0
+    ]
+  },
+  {
+    "name": "ordinary percent in a body",
+    "text": "POST /\n\n{% raw %}\n%}\n###\nGET /next",
+    "lines": [
+      0,
+      5
+    ]
+  },
+  {
+    "name": "early marker and trailing comment",
+    "text": "POST /\n\n< {%\n// close %}\nsecret(); %} // close",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "balanced template after a script",
+    "text": "< {% %}\nPOST /\n\n{% raw %}",
+    "lines": [
+      1
+    ]
+  },
+  {
+    "name": "literal marker in JSON after a handler",
+    "text": "GET /\n\n> {% ok() %}\n###\nPOST /\n\n{\"text\":\"100%}\"}",
+    "lines": [
+      0,
+      4
+    ]
+  }
+]

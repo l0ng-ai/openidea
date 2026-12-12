@@ -166,6 +166,48 @@ fn curl_reads_a_binary_file_by_its_path() {
     );
 }
 
+#[test]
+fn curl_includes_the_pre_request_signature_and_drops_globals() {
+    let dir = tempfile::tempdir().unwrap();
+    let globals = std::collections::HashMap::from([("nonce".into(), "old".into())]);
+    let text = r#"< {%
+const sig = crypto.hmac.sha256().withTextSecret("Jefe").updateWithText("what do ya want for nothing?").digest().toHex();
+request.variables.set("sig", sig);
+client.global.set("nonce", "new");
+%}
+GET https://example.com/q?signature={{sig}}
+"#;
+    let file = dir.path().join("requests.http");
+    let command =
+        ide_http::curl(&RunInput { text, index: 0, file: Some(&file), root: Some(dir.path()), env: None }, &globals)
+            .unwrap();
+    assert!(command.contains("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"), "{command}");
+    assert_eq!(globals.get("nonce").map(String::as_str), Some("old"));
+}
+
+#[test]
+fn curl_rejects_a_script_outside_the_project_without_running_it() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two levels down, so `../../x.js` stays inside this test's directory.
+    let root = dir.path().join("nested").join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let target = root.join("../../x.js");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "throw new Error('executed');\n").unwrap();
+    let text = "< {%\nclient.log(\"ran\");\n%}\n< ../../x.js\nGET https://example.com/\n";
+    let file = root.join("requests.http");
+    let err = match ide_http::curl(
+        &RunInput { text, index: 0, file: Some(&file), root: Some(&root), env: None },
+        &std::collections::HashMap::new(),
+    ) {
+        Err(error) => error,
+        Ok(command) => panic!("expected a path error, got {command}"),
+    };
+    assert!(err.message.contains("../../x.js"), "{}", err.message);
+    assert!(err.message.contains("outside the project or not found"), "{}", err.message);
+    assert!(!err.message.contains("executed") && !err.message.contains("ran"), "{}", err.message);
+}
+
 /// The copied command sends what the HTTP Client sends, run by a real shell and cURL.
 #[cfg(unix)]
 #[tokio::test]

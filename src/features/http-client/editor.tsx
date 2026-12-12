@@ -16,6 +16,7 @@ import { IconButton, Select, gutterIconMarkup, showContextMenu, T } from "@/ui";
 import {
   cancelRunning,
   loadEnvironments,
+  notifySendFailed,
   parseRequests,
   requestFromCurl,
   runAll,
@@ -65,8 +66,23 @@ export function requestAtCaret(view: EditorView): Placed | null {
 
 /** Re-parses now (before running from a shortcut right after typing). */
 export async function refreshRequests(view: EditorView): Promise<void> {
-  const found = place(view.state, await parseRequests(view.state.doc.toString()));
-  view.dispatch({ effects: setRequests.of(found) });
+  const { doc } = view.state;
+  const blocks = await parseRequests(doc.toString()).catch((error: unknown) => {
+    if (view.state.doc === doc) view.dispatch({ effects: setRequests.of([]) });
+    throw error;
+  });
+  if (view.state.doc === doc) view.dispatch({ effects: setRequests.of(place(view.state, blocks)) });
+}
+
+/** [`refreshRequests`] for something the user asked for: a file that does not parse says why. */
+export async function refreshForAction(view: EditorView): Promise<boolean> {
+  try {
+    await refreshRequests(view);
+    return true;
+  } catch (e) {
+    notifySendFailed(e);
+    return false;
+  }
 }
 
 class RequestMarker extends GutterMarker {

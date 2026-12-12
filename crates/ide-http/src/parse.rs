@@ -11,11 +11,13 @@
 //! < ./payload.json             # body include
 //! ```
 //!
-//! Response handlers (`> {% … %}`, `> file.js`) are collected for execution after
-//! the response. Response redirects (`>> file`) and references to previous
-//! responses (`<> file`) are recognised and skipped. Pre-request scripts
-//! (`< {% … %}`) are not supported yet.
+//! Response handlers (`> {% … %}`, `> file.js`) run after the response. Pre-request
+//! scripts (`< {% … %}`, `< file.js`) before the request line run before the request
+//! is sent. Response redirects (`>> file`) and references to previous responses
+//! (`<> file`) are recognised and skipped. A `< {% … %}` block after the request
+//! line is skipped entirely: it is not a body and it is not executed.
 
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -45,9 +47,11 @@ pub enum BodyPart {
     File(String),
 }
 
-/// A response handler: inline `> {% … %}` source, or `> file.js` path as written.
+/// An inline `{% … %}` script, or a `file.js` path as written.
+///
+/// The same shape is a pre-request script (`<`) and a response handler (`>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResponseHandler {
+pub enum Script {
     Inline(String),
     File(String),
 }
@@ -58,7 +62,9 @@ pub struct RawRequest {
     pub block: HttpRequestBlock,
     pub headers: Vec<(String, String)>,
     pub body: Vec<BodyPart>,
-    pub handlers: Vec<ResponseHandler>,
+    /// `< {% … %}` and `< path` above the request line, in file order.
+    pub pre_scripts: Vec<Script>,
+    pub handlers: Vec<Script>,
 }
 
 /// Everything parsed from one file.
@@ -143,12 +149,16 @@ fn header(line: &str) -> Option<(String, String)> {
 }
 
 /// Splits `text` into blocks separated by `###` lines: `(first line, lines)`.
-fn blocks(text: &str) -> Vec<(u32, Option<String>, Vec<&str>)> {
+type Block<'a> = (u32, Option<String>, Vec<&'a str>);
+fn blocks<'a>(text: &'a str, cancel: &CancellationToken) -> IdeResult<Vec<Block<'a>>> {
     let mut out = Vec::new();
     let mut start = 0u32;
     let mut title: Option<String> = None;
     let mut cur: Vec<&str> = Vec::new();
     for (i, raw) in text.split('\n').enumerate() {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if is_separator(line) {
             out.push((start, title.take(), std::mem::take(&mut cur)));
@@ -160,18 +170,102 @@ fn blocks(text: &str) -> Vec<(u32, Option<String>, Vec<&str>)> {
         }
     }
     out.push((start, title, cur));
-    out
+    Ok(out)
 }
 
-pub fn parse(text: &str) -> HttpFile {
+/// The block parser stops at the first close. Reject ambiguous tails even when a
+/// separator put them in another block. An unclosed legacy handler ends at ###.
+fn validate_boundaries(text: &str, cancel: &CancellationToken) -> IdeResult<()> {
+    let mut open = None;
+    let mut closed = false;
+    for (i, line) in text.lines().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if is_separator(line) {
+            open = None;
+            continue;
+        }
+        let mut rest = line.trim_start();
+        if open.is_none() {
+            for marker in ['<', '>'] {
+                if let Some(after) = inline_rest(rest, marker) {
+                    open = Some(marker);
+                    rest = after;
+                    break;
+                }
+            }
+        }
+        if rest.contains("%}") {
+            if let Some(marker) = open.take() {
+                closed |= marker == '<';
+            } else if closed && unmatched_close(rest) {
+                return Err(IdeError::invalid(format!(
+                    "unexpected closing `%}}` after inline script (line {})",
+                    i + 1
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+// A literal body template such as `{% raw %}` is balanced on its own.
+fn unmatched_close(mut line: &str) -> bool {
+    while let Some((before, tail)) = line.split_once("%}") {
+        let suffix = tail.trim_start();
+        if !before.contains("{%")
+            && (before.trim().is_empty() || suffix.is_empty() || suffix.starts_with("//") || suffix.starts_with("/*"))
+        {
+            return true;
+        }
+        line = tail;
+    }
+    false
+}
+
+pub fn parse(text: &str) -> IdeResult<HttpFile> {
+    parse_cancellable(text, &CancellationToken::new())
+}
+
+pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeResult<HttpFile> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut file = HttpFile::default();
-    for (start, title, lines) in blocks(text) {
+    for (start, title, lines) in blocks(text, cancel)? {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let mut name = title;
         let mut i = 0;
-        // Preamble: comments, names, variables, blank lines.
+        // Lines inside a pre-request script stay script text.
+        let mut pre_scripts = Vec::new();
         let mut request = None;
+        let mut script_line = None;
         while i < lines.len() {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
             let line = lines[i];
+            if is_inline_open(line, '<') {
+                if script_line.is_none() {
+                    script_line = Some(start + i as u32);
+                }
+                let source = take_pre_request(&lines, &mut i, start, false)?;
+                pre_scripts.push(Script::Inline(source));
+                continue;
+            }
+            if is_inline_open(line, '>') {
+                take_inline(&lines, &mut i, '>');
+                continue;
+            }
+            if let Some(path) = pre_file_path(line) {
+                if script_line.is_none() {
+                    script_line = Some(start + i as u32);
+                }
+                pre_scripts.push(Script::File(path));
+                i += 1;
+                continue;
+            }
             if let Some(n) = name_tag(line) {
                 name = Some(n);
             } else if let Some(v) = file_variable(line) {
@@ -184,12 +278,26 @@ pub fn parse(text: &str) -> HttpFile {
             }
             i += 1;
         }
-        let Some((req_idx, (method, mut url))) = request else { continue };
+        let Some((req_idx, (method, mut url))) = request else {
+            if let Some(line) = script_line {
+                return Err(IdeError::invalid(format!(
+                    "pre-request script has no request below it (line {})",
+                    line + 1
+                )));
+            }
+            continue;
+        };
         // A long request target goes on indented lines: one starting with `/`, `?` or `&`, and any one
         // after a part ending in `?` or `&` (`…/html?`, then `firstname=John&`, as IntelliJ IDEA's "Put
         // query parameters on separate lines" writes them). Line breaks and indents are not sent.
         while i < lines.len() {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
             let l = lines[i];
+            if is_inline_open(l, '<') || is_inline_open(l, '>') {
+                break;
+            }
             let t = without_version(l.trim());
             let continues = url.ends_with(['?', '&']) || t.starts_with(['?', '&', '/']);
             if l.starts_with([' ', '\t']) && !t.is_empty() && continues {
@@ -200,8 +308,23 @@ pub fn parse(text: &str) -> HttpFile {
             }
         }
         let mut headers = Vec::new();
+        let mut handlers = Vec::new();
         while i < lines.len() {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
             let l = lines[i];
+            // A script block with no blank line before it is not a header. `< {%` is
+            // skipped (it is not executed); `> {%` is a response handler.
+            if is_inline_open(l, '<') {
+                take_pre_request(&lines, &mut i, start, true)?;
+                continue;
+            }
+            if is_inline_open(l, '>') {
+                let source = take_inline(&lines, &mut i, '>');
+                handlers.push(Script::Inline(source));
+                continue;
+            }
             if l.trim().is_empty() {
                 i += 1;
                 break;
@@ -213,7 +336,9 @@ pub fn parse(text: &str) -> HttpFile {
             }
             i += 1;
         }
-        let (body, handlers) = body_and_handlers(&lines[i.min(lines.len())..]);
+        let body_start = i.min(lines.len());
+        let (body, more_handlers) = body_and_handlers(&lines[body_start..], start + body_start as u32, cancel)?;
+        handlers.extend(more_handlers);
         // Trailing blank lines are not part of the block's visible extent.
         let mut last = lines.len();
         while last > req_idx + 1 && lines[last - 1].trim().is_empty() {
@@ -232,73 +357,146 @@ pub fn parse(text: &str) -> HttpFile {
             },
             headers,
             body,
+            pre_scripts,
             handlers,
         });
     }
-    file
+    validate_boundaries(text, cancel)?;
+    Ok(file)
 }
 
-fn body_and_handlers(lines: &[&str]) -> (Vec<BodyPart>, Vec<ResponseHandler>) {
+/// `< {%` or `> {%` at the start of `line` (leading whitespace ignored).
+fn is_inline_open(line: &str, marker: char) -> bool {
+    inline_rest(line, marker).is_some()
+}
+
+fn inline_rest(line: &str, marker: char) -> Option<&str> {
+    let rest = line.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').strip_prefix(marker)?;
+    rest.strip_prefix(char::is_whitespace)?.trim_start().strip_prefix("{%")
+}
+
+/// `< path` in the preamble, but not the opening of `< {%`.
+fn pre_file_path(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix("< ")?;
+    if rest.trim_start().starts_with("{%") {
+        return None;
+    }
+    let path = rest.trim();
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
+/// Where the inline script opened by `marker` on `lines[from]` closes: the line and the byte
+/// offset of the first `%}`, as in IntelliJ IDEA. `lines` are those of one block.
+fn inline_end(lines: &[&str], from: usize, marker: char) -> Option<(usize, usize)> {
+    let open = lines[from].len() - inline_rest(lines[from], marker).unwrap().len();
+    lines.iter().enumerate().skip(from).find_map(|(row, line)| {
+        let begin = if row == from { open } else { 0 };
+        line[begin..].find("%}").map(|at| (row, begin + at))
+    })
+}
+
+/// [`take_inline`] for `< {%`, which must close inside its block with nothing after the `%}`:
+/// otherwise part of the script could be read, and sent, as a request. `first` is the file line
+/// of `lines[0]`.
+fn take_pre_request(lines: &[&str], at: &mut usize, first: u32, after_request: bool) -> IdeResult<String> {
+    let line = first as usize + *at + 1;
+    let Some((row, col)) = inline_end(lines, *at, '<') else {
+        return Err(IdeError::invalid(format!(
+            "pre-request script is not closed by `%}}` before the next ### (line {line})"
+        )));
+    };
+    // An ambiguous close here could send the remaining JavaScript as body text.
+    let before = &lines[row][..col];
+    if after_request
+        && (before.match_indices("//").any(|(i, _)| !before[..i].ends_with(':'))
+            || before.rfind("/*") > before.rfind("*/"))
+    {
+        return Err(IdeError::invalid(format!(
+            "unexpected closing `%}}` in a comment (line {})",
+            first as usize + row + 1
+        )));
+    }
+    if !lines[row][col + 2..].trim().is_empty() {
+        return Err(IdeError::invalid(format!(
+            "unexpected text after `%}}` of a pre-request script (line {})",
+            first as usize + row + 1
+        )));
+    }
+    Ok(take_inline(lines, at, '<'))
+}
+
+/// Reads the inline script that opens on `lines[*at]` with `marker` (`< {%` or `> {%`); one that
+/// is not closed takes the rest of the block. Advances `at` past the closing `%}` line. Only pre-request
+/// scripts preserve indentation. Response handlers historically trim each line.
+fn take_inline(lines: &[&str], at: &mut usize, marker: char) -> String {
+    let from = *at;
+    let end = inline_end(lines, from, marker);
+    let (last, col) = end.unwrap_or_else(|| (lines.len() - 1, lines[lines.len() - 1].len()));
+    *at = last + 1;
+    let open = lines[from].len() - inline_rest(lines[from], marker).unwrap().len();
+    let mut source = String::new();
+    for (row, line) in lines.iter().enumerate().take(last + 1).skip(from) {
+        let begin = if row == from { open } else { 0 };
+        let stop = if row == last { col } else { line.len() };
+        let part = &line[begin..stop];
+        source.push_str(if marker == '>' { part.trim_start() } else { part });
+        if row < last {
+            source.push('\n');
+        }
+    }
+    trim_handler_source(&source)
+}
+
+/// Body parts and response handlers.
+fn body_and_handlers(
+    lines: &[&str],
+    first: u32,
+    cancel: &CancellationToken,
+) -> IdeResult<(Vec<BodyPart>, Vec<Script>)> {
     let mut out = Vec::new();
     let mut handlers = Vec::new();
-    let mut inline: Option<String> = None;
-    for &l in lines {
+    let mut i = 0;
+    while i < lines.len() {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let l = lines[i];
         let t = l.trim_start();
-        if let Some(buf) = inline.as_mut() {
-            if let Some(end) = t.find("%}") {
-                buf.push_str(&t[..end]);
-                let source = inline.take().unwrap();
-                handlers.push(ResponseHandler::Inline(trim_handler_source(&source)));
-            } else {
-                buf.push_str(t);
-                buf.push('\n');
-            }
+        // A pre-request block after the request line is neither the body nor a script.
+        if is_inline_open(l, '<') {
+            take_pre_request(lines, &mut i, first, true)?;
             continue;
         }
-        if let Some(rest) = t.strip_prefix("> {%") {
-            let rest = rest.trim_start();
-            if let Some(end) = rest.find("%}") {
-                handlers.push(ResponseHandler::Inline(trim_handler_source(&rest[..end])));
-            } else {
-                let mut buf = String::new();
-                if !rest.is_empty() {
-                    buf.push_str(rest);
-                    buf.push('\n');
-                }
-                inline = Some(buf);
-            }
+        if is_inline_open(l, '>') {
+            let source = take_inline(lines, &mut i, '>');
+            handlers.push(Script::Inline(source));
             continue;
         }
         if t.starts_with("<>") || t.starts_with(">>") {
+            i += 1;
             continue;
         }
         if let Some(path) = t.strip_prefix("> ") {
             let path = path.trim();
             if !path.is_empty() {
-                handlers.push(ResponseHandler::File(path.to_owned()));
+                handlers.push(Script::File(path.to_owned()));
             }
+            i += 1;
             continue;
         }
         if let Some(path) = t.strip_prefix("< ") {
-            // Pre-request `< {% … %}` is not supported; leave it out of the body.
-            if path.trim_start().starts_with("{%") {
-                continue;
-            }
             out.push(BodyPart::File(path.trim().to_owned()));
         } else {
             out.push(BodyPart::Text(l.to_owned()));
         }
-    }
-    if let Some(buf) = inline {
-        handlers.push(ResponseHandler::Inline(trim_handler_source(&buf)));
+        i += 1;
     }
     while matches!(out.last(), Some(BodyPart::Text(t)) if t.trim().is_empty()) {
         out.pop();
     }
-    while matches!(out.first(), Some(BodyPart::Text(t)) if t.trim().is_empty()) {
-        out.remove(0);
-    }
-    (out, handlers)
+    let leading = out.iter().take_while(|part| matches!(part,BodyPart::Text(t) if t.trim().is_empty())).count();
+    out.drain(..leading);
+    Ok((out, handlers))
 }
 
 fn trim_handler_source(source: &str) -> String {
@@ -306,13 +504,17 @@ fn trim_handler_source(source: &str) -> String {
 }
 
 /// The blocks only (gutter, Run All).
-pub fn requests(text: &str) -> Vec<HttpRequestBlock> {
-    parse(text).requests.into_iter().map(|r| r.block).collect()
+pub fn requests(text: &str) -> IdeResult<Vec<HttpRequestBlock>> {
+    Ok(parse(text)?.requests.into_iter().map(|r| r.block).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(text: &str) -> HttpFile {
+        super::parse(text).unwrap()
+    }
 
     const SAMPLE: &str = r#"@host = example.com
 ### Get user
@@ -368,7 +570,7 @@ https://example.com/health
                 BodyPart::File("./extra.json".into()),
             ]
         );
-        assert_eq!(b.handlers, vec![ResponseHandler::Inline("client.log(1)".into())]);
+        assert_eq!(b.handlers, vec![Script::Inline("client.log(1)".into())]);
 
         let c = &f.requests[2];
         assert_eq!(c.block.method, "GET");
@@ -427,11 +629,121 @@ https://example.com/health
         );
         assert_eq!(
             f.requests[0].handlers,
-            vec![
-                ResponseHandler::Inline("client.global.set(\"a\", 1);".into()),
-                ResponseHandler::File("./ok.js".into()),
-            ]
+            vec![Script::Inline("client.global.set(\"a\", 1);".into()), Script::File("./ok.js".into()),]
         );
         assert!(f.requests[0].body.is_empty());
+        assert!(f.requests[0].pre_scripts.is_empty());
+    }
+
+    #[test]
+    fn multiline_block_above_the_request_is_a_pre_script() {
+        let f = parse(
+            "###\n< {%\nconst a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst e = 5;\n%}\nGET {{host}}/account\n",
+        );
+        assert_eq!(f.requests.len(), 1);
+        assert_eq!(f.requests[0].block.method, "GET");
+        assert_eq!(f.requests[0].block.url, "{{host}}/account");
+        assert_eq!(f.requests[0].block.line, 8);
+        assert_eq!(
+            f.requests[0].pre_scripts,
+            vec![Script::Inline("const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst e = 5;".into())]
+        );
+        assert!(f.requests[0].handlers.is_empty());
+    }
+
+    #[test]
+    fn two_scripts_keep_file_order() {
+        let f = parse("< sign.js\n< {%\nclient.log(1)\n%}\nGET https://example.com/a\n");
+        assert_eq!(
+            f.requests[0].pre_scripts,
+            vec![Script::File("sign.js".into()), Script::Inline("client.log(1)".into())]
+        );
+        assert_eq!(f.requests[0].block.line, 4);
+    }
+
+    #[test]
+    fn lines_inside_the_block_are_not_a_request_line_or_file_var() {
+        let f = parse(
+            "< {%\nGET https://evil.example/nope\n@token = stolen\n# @name sneaky\n%}\n# @name real\nGET https://example.com/yes\n",
+        );
+        assert_eq!(f.requests.len(), 1);
+        assert_eq!(f.requests[0].block.method, "GET");
+        assert_eq!(f.requests[0].block.url, "https://example.com/yes");
+        assert_eq!(f.requests[0].block.name.as_deref(), Some("real"));
+        assert!(f.variables.is_empty());
+        let Script::Inline(source) = &f.requests[0].pre_scripts[0] else { panic!("inline") };
+        assert!(source.contains("GET https://evil.example/nope"));
+        assert!(source.contains("@token = stolen"));
+        assert!(source.contains("# @name sneaky"));
+    }
+
+    #[test]
+    fn script_at_the_start_of_the_file_without_a_separator() {
+        let f = parse("< scripts/sign.js\n\nPOST {{host}}/pets\n");
+        assert_eq!(f.requests.len(), 1);
+        assert_eq!(f.requests[0].block.method, "POST");
+        assert_eq!(f.requests[0].block.url, "{{host}}/pets");
+        assert_eq!(f.requests[0].block.line, 2);
+        assert_eq!(f.requests[0].pre_scripts, vec![Script::File("scripts/sign.js".into())]);
+    }
+
+    #[test]
+    fn blank_line_and_comment_between_script_and_request_line() {
+        let f = parse("< {%\nvar x = 1\n%}\n\n# note\nGET https://example.com/a\n");
+        assert_eq!(f.requests[0].block.url, "https://example.com/a");
+        assert_eq!(f.requests[0].block.line, 5);
+        assert_eq!(f.requests[0].pre_scripts, vec![Script::Inline("var x = 1".into())]);
+    }
+
+    #[test]
+    fn import_run_and_javascript_import_inside_the_block_stay_script_text() {
+        let f = parse(
+            "< {%\nimport ./auth.http\nrun #login\nimport { sign } from \"sign\"\n%}\nGET https://example.com/a\n",
+        );
+        assert_eq!(f.requests.len(), 1);
+        assert_eq!(f.requests[0].block.url, "https://example.com/a");
+        let Script::Inline(source) = &f.requests[0].pre_scripts[0] else { panic!("inline") };
+        assert!(source.contains("import ./auth.http"));
+        assert!(source.contains("run #login"));
+        assert!(source.contains("import { sign } from \"sign\""));
+        assert!(f.variables.is_empty());
+    }
+
+    #[test]
+    fn block_after_the_request_line_is_not_part_of_the_body() {
+        let f = parse("POST {{host}}/items\n\n< {%\none\ntwo\nthree\n%}\n{\"a\":1}\n");
+        assert!(f.requests[0].pre_scripts.is_empty());
+        assert!(f.requests[0].handlers.is_empty());
+        assert_eq!(f.requests[0].body, vec![BodyPart::Text("{\"a\":1}".into())]);
+    }
+
+    #[test]
+    fn pre_request_block_right_after_headers_is_not_headers() {
+        let f = parse("GET https://example.com/a\nAccept: */*\n< {%\nx: 1\n%}\n");
+        assert_eq!(f.requests[0].headers, vec![("Accept".into(), "*/*".into())]);
+        assert!(f.requests[0].pre_scripts.is_empty());
+        assert!(f.requests[0].body.is_empty());
+        assert!(f.requests[0].handlers.is_empty());
+    }
+
+    #[test]
+    fn response_handler_right_after_headers_is_a_handler() {
+        let f = parse("GET https://example.com/a\nAccept: */*\n> {%\nclient.test(\"ok\", function() {})\n%}\n");
+        assert_eq!(f.requests[0].headers, vec![("Accept".into(), "*/*".into())]);
+        assert_eq!(f.requests[0].handlers, vec![Script::Inline("client.test(\"ok\", function() {})".into())]);
+        assert!(f.requests[0].body.is_empty());
+        assert!(f.requests[0].pre_scripts.is_empty());
+    }
+
+    #[test]
+    fn script_without_a_request_line_is_an_error() {
+        for text in [
+            "< {% client.global.set(\"nonce\", \"signed\"); %}\n###\nGET https://example.test/orders\n",
+            "< sign.js\n###\nGET https://example.test/orders\n",
+            "< {%\n/* example %}\n### demo\nGET https://example.test/unintended\n*/\n%}\nGET https://example.test/a\n",
+        ] {
+            let err = super::parse(text).unwrap_err();
+            assert!(err.message.contains("has no request below it (line 1)"), "{text}: {}", err.message);
+        }
     }
 }
