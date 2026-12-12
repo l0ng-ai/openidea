@@ -75,6 +75,8 @@ function MessageTime({
 /** Memoized: the earlier entries rendered behind a reopened conversation leave the rest alone. */
 function AgentMessage({
   task,
+  sessionKey,
+  entryIndex,
   text,
   turnCount,
   reply,
@@ -83,6 +85,8 @@ function AgentMessage({
   onDiagramDrawn,
 }: {
   task: RowTask;
+  sessionKey?: string;
+  entryIndex?: number;
   text: string;
   turnCount: number;
   reply?: ReplyTurn;
@@ -112,6 +116,8 @@ function AgentMessage({
           streaming={working}
           cwd={task.cwd}
           task={task}
+          sessionKey={sessionKey}
+          entryIndex={entryIndex}
           reply={reply}
           turnCount={turnCount}
           onDiagramDrawn={onDiagramDrawn}
@@ -132,6 +138,8 @@ function AgentMessage({
 interface EntryProps {
   index: number;
   task: RowTask;
+  /** Conversation entries key (`task.id` or `entriesKey(task.id, subagent.id)`). */
+  sessionKey?: string;
   entry: AgentEntry;
   /** Number of the turn this message started (from 0), when it started one. */
   turn: number | null;
@@ -151,6 +159,7 @@ interface EntryProps {
 function EntryView({
   index,
   task,
+  sessionKey,
   entry,
   turn,
   turnCount,
@@ -169,6 +178,8 @@ function EntryView({
       return (
         <AgentMessage
           task={task}
+          sessionKey={sessionKey}
+          entryIndex={index}
           text={entry.text}
           turnCount={turnCount}
           reply={reply}
@@ -181,6 +192,8 @@ function EntryView({
       return (
         <ThoughtEntry
           task={task}
+          sessionKey={sessionKey}
+          entryIndex={index}
           text={entry.text}
           took={thoughtMs ?? null}
           working={working}
@@ -195,6 +208,8 @@ function EntryView({
       return (
         <SubagentCard
           task={task}
+          sessionKey={sessionKey}
+          entryIndex={index}
           entry={entry}
           onOpen={() => onOpenSubagent(entry.id)}
           onDiagramDrawn={onDiagramDrawn}
@@ -215,7 +230,14 @@ function EntryView({
           <div className={styles.messageFrom}>
             <T>Report to the parent agent</T>
           </div>
-          <AgentReply text={entry.text} cwd={task.cwd} task={task} onDiagramDrawn={onDiagramDrawn} />
+          <AgentReply
+            text={entry.text}
+            cwd={task.cwd}
+            task={task}
+            sessionKey={sessionKey}
+            entryIndex={index}
+            onDiagramDrawn={onDiagramDrawn}
+          />
         </div>
       );
     case "permission":

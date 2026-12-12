@@ -967,11 +967,10 @@ fn use_snapshot_on(
 /// The debug adapter for the JVMs of `module`: `java-debug` inside jdtls, or `java-analyzer`
 /// (`java-analyzer dap`) when jdtls doesn't serve the module and java-analyzer does.
 #[command(trust = trusted)]
-pub fn java_debug_adapter(host: &Host, window: &str, module: PathBuf) -> IdeResult<String> {
+pub async fn java_debug_adapter(host: &Host, window: &str, module: PathBuf) -> IdeResult<String> {
     let project = host.project(window)?;
     let module = project.root.join(module);
-    let lsp = &project.lsp;
-    Ok(if !lsp.java_served_by_jdtls(&module) && lsp.java_analyzer_binary(&module).is_some() {
+    Ok(if project.lsp.java_debug_uses_analyzer(&module).await? {
         ide_dap::adapter::JAVA_ANALYZER
     } else {
         "java-debug"

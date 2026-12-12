@@ -238,9 +238,10 @@ async fn a_working_copy_through_the_shared_commands() {
     vcs::vcs_commit(&host, "main", None, "merged".into(), commit_options(std::slice::from_ref(&a))).await.unwrap();
 
     // VCS › Subversion: properties, locks, repository info, cleanup.
-    svn::svn_set_property(&host, "main", a.clone(), "review".into(), Some("yes".into())).await.unwrap();
-    let props = svn::svn_properties(&host, "main", a.clone()).await.unwrap();
-    assert_eq!(props.iter().map(|p| (p.name.as_str(), p.value.as_str())).collect::<Vec<_>>(), [("review", "yes")]);
+    svn::svn_set_property_options(&host, "main", a.clone(), "review".into(), Some("yes".into()), false).await.unwrap();
+    let props = svn::svn_properties_diff(&host, "main", a.clone()).await.unwrap();
+    assert_eq!(props.len(), 1);
+    assert_eq!((props[0].name.as_str(), props[0].value.as_deref()), ("review", Some("yes")));
     svn::svn_lock(&host, "main", vec![a.clone()], "editing".into(), false).await.unwrap();
     svn::svn_unlock(&host, "main", vec![a.clone()], false).await.unwrap();
     let info = svn::svn_repository_info(&host, "main", None).await.unwrap();
@@ -290,8 +291,8 @@ async fn svn_merge_eligible_revisions_and_revert_revision() {
     let root = fx.checkout("wc");
     let (host, _project) = open(&fx.base, &root).await;
 
-    let sources = svn::svn_merge_sources(&host, "main", None).await.unwrap();
-    assert!(sources.iter().any(|s| s.name == "branches/feat" && s.url == branch_url));
+    let layout = svn::svn_branch_layout(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
+    assert!(layout.branches.iter().any(|b| b.name == "feat" && b.url == branch_url));
 
     let eligible =
         svn::svn_eligible_revisions(&host, "main", None, branch_url.clone(), None, None, ide_core::RequestId::next())
@@ -437,19 +438,19 @@ async fn svn_changelists_through_the_backend_changelist_commands() {
     assert_eq!(lists().await, [("from cli".to_owned(), vec![a.clone()])]);
     assert_eq!(vcs::vcs_backend_changelists(&host, "main", Some(git.clone())).await.unwrap(), None);
 
-    // A move in the Commit window is `svn changelist`; so are renames and deletions.
+    // The Commit window's moves and the backend's renames and deletions use `svn changelist`.
     let id = vcs::vcs_backend_changelist_create(&host, "main", Some(root.clone()), "ui".into(), String::new())
         .await
         .unwrap();
     vcs::vcs_backend_changelist_move(&host, "main", vec![b.clone()], id.clone()).await.unwrap();
     let status = fx.svn(&root, &["status"]);
     assert!(status.contains("--- Changelist 'ui':") && status.contains("b.txt"), "{status}");
-    vcs::vcs_backend_changelist_edit(&host, "main", Some(root.clone()), id, "UI".into(), String::new()).await.unwrap();
+    project.with_backend_at(Some(&root), |b| b.edit_changelist(&id, "UI", "")).unwrap();
     assert!(fx.svn(&root, &["status"]).contains("--- Changelist 'UI':"));
     let default = ide_vcs::changelists::DEFAULT_ID.to_owned();
     vcs::vcs_backend_changelist_move(&host, "main", vec![b.clone()], default).await.unwrap();
     assert!(!fx.svn(&root, &["status", "b.txt"]).contains("Changelist"));
-    vcs::vcs_backend_changelist_delete(&host, "main", Some(root.clone()), "list:from cli".into()).await.unwrap();
+    project.with_backend_at(Some(&root), |b| b.delete_changelist("list:from cli")).unwrap();
     assert!(lists().await.is_empty());
     // A Git file is not the working copy's to list.
     assert!(vcs::vcs_backend_changelist_move(&host, "main", vec![git.join("g.txt")], "list:ui".into()).await.is_err());

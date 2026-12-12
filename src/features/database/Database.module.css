@@ -200,6 +200,19 @@
   max-width: 40%;
   flex: none;
 }
+:root[data-form-factor="phone"] .outputStrip {
+  flex-wrap: wrap;
+  padding-inline: var(--space-2);
+}
+:root[data-form-factor="phone"] .outputClient {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+:root[data-form-factor="phone"] .outputStrip .resultTabs {
+  flex: 0 0 100%;
+  padding-inline: 0;
+}
 .toolbar {
   display: flex;
   align-items: center;

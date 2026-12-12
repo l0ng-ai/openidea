@@ -47,6 +47,7 @@ import {
   loadDir,
   reloadLoadedDirs,
   revealPath,
+  segmentTarget,
   setClipboard,
   setExpanded,
   setViewMode,
@@ -84,7 +85,7 @@ export function selectedNodes(): ProjectNode[] {
   const out: ProjectNode[] = [];
   for (const key of selected) {
     const n = model.byKey.get(key);
-    if (n && !n.placeholder && !n.virtualFolder) out.push(n);
+    if (n && !n.placeholder && !n.virtualFolder) out.push(segmentTarget(n));
   }
   return out;
 }
@@ -93,7 +94,7 @@ export function leadNode(): ProjectNode | null {
   const { lead } = get();
   const model = currentModel();
   const n = lead ? model.byKey.get(lead) : undefined;
-  if (n && !n.placeholder) return n;
+  if (n && !n.placeholder) return segmentTarget(n);
   return selectedNodes()[0] ?? null;
 }
 

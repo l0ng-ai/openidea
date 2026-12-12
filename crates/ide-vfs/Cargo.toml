@@ -16,13 +16,16 @@ globset.workspace = true
 notify.workspace = true
 encoding_rs.workspace = true
 chardetng.workspace = true
-trash.workspace = true
 tracing.workspace = true
 parking_lot.workspace = true
 zip.workspace = true
 flate2.workspace = true
 tar.workspace = true
 rayon.workspace = true
+
+# Android has no system trash: deletes there are permanent.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+trash.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

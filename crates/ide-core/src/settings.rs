@@ -1377,6 +1377,8 @@ pub struct AppearanceSettings {
     pub remember_tool_window_sizes: bool,
     /// Tool window shortcuts hide an open unfocused window right away instead of focusing it first.
     pub toggle_tool_windows_on_shortcut: bool,
+    /// Stripe buttons offer "Open In": a tool window's panel can open in another area than its button's.
+    pub tool_window_open_in: bool,
     /// View › Appearance › Toolbar; hidden leaves IDEA's compact window header.
     pub show_main_toolbar: bool,
     pub show_status_bar: bool,
@@ -1523,6 +1525,7 @@ impl Default for AppearanceSettings {
             widescreen_tool_windows: false,
             remember_tool_window_sizes: false,
             toggle_tool_windows_on_shortcut: false,
+            tool_window_open_in: false,
             show_main_toolbar: true,
             show_status_bar: true,
             show_project_tabs: true,
@@ -2923,6 +2926,21 @@ mod tests {
             assert_eq!(json["appearance"]["toggleToolWindowsOnShortcut"], enabled);
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.appearance.toggle_tool_windows_on_shortcut, enabled);
+        }
+    }
+
+    #[test]
+    fn tool_window_open_in_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"showToolWindowNames":true}}"#).unwrap();
+        assert!(!old.appearance.tool_window_open_in);
+        assert!(!Settings::default().appearance.tool_window_open_in);
+        for enabled in [true, false] {
+            let mut settings = Settings::default();
+            settings.appearance.tool_window_open_in = enabled;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["appearance"]["toolWindowOpenIn"], enabled);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.appearance.tool_window_open_in, enabled);
         }
     }
 

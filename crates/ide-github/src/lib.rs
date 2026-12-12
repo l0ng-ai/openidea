@@ -194,93 +194,10 @@ pub fn list(root: &Path, q: &PrListQuery) -> IdeResult<Vec<PullRequestSummary>> 
     parse(parse_list(&run(root, &refs)?))
 }
 
-pub fn view(root: &Path, number: u32) -> IdeResult<PullRequestDetails> {
-    let n = number.to_string();
-    parse(parse_view(&run(root, &["pr", "view", &n, "--json", VIEW_FIELDS])?))
-}
-
-/// Inline review comments of a pull request (every page).
-pub fn review_comments(root: &Path, number: u32) -> IdeResult<Vec<PrReviewComment>> {
-    let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/comments?per_page=100");
-    parse(parse_review_comments(&run(root, &["api", "--paginate", &path])?))
-}
-
 /// `gh pr checkout <n>`: creates / updates a local branch for the pull request and switches to it.
 pub fn checkout(root: &Path, number: u32, cancel: &CancellationToken, on_output: &dyn Fn(String)) -> IdeResult<()> {
     let n = number.to_string();
     run_streaming(root, &["pr", "checkout", &n], cancel, on_output).map(drop)
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct CreatePullRequest {
-    pub title: String,
-    pub body: String,
-    pub base: String,
-    pub draft: bool,
-    /// Push the current branch (setting its upstream) before creating.
-    pub push: bool,
-}
-
-/// Creates a pull request from the current branch; returns its URL.
-pub fn create(
-    root: &Path,
-    req: &CreatePullRequest,
-    cancel: &CancellationToken,
-    on_output: &dyn Fn(String),
-) -> IdeResult<String> {
-    if req.title.trim().is_empty() {
-        return Err(IdeError::invalid("the title must not be empty"));
-    }
-    if req.base.trim().is_empty() || req.base.starts_with('-') {
-        return Err(IdeError::invalid("choose a base branch"));
-    }
-    if req.push {
-        let repo = trusted_repo(root)?;
-        repo.push(false, true, cancel, on_output)?;
-    }
-    let mut args = vec!["pr", "create", "--title", req.title.trim(), "--body", &req.body, "--base", req.base.trim()];
-    if req.draft {
-        args.push("--draft");
-    }
-    let out = run_streaming(root, &args, cancel, on_output)?;
-    Ok(out.lines().map(str::trim).rfind(|l| l.starts_with("http")).unwrap_or_default().to_owned())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum ReviewEvent {
-    Approve,
-    RequestChanges,
-    Comment,
-}
-
-/// Submits a review (`gh pr review`). Request changes and comment need a body.
-pub fn submit_review(root: &Path, number: u32, event: ReviewEvent, body: &str) -> IdeResult<()> {
-    if !matches!(event, ReviewEvent::Approve) && body.trim().is_empty() {
-        return Err(IdeError::invalid("write a review comment first"));
-    }
-    let n = number.to_string();
-    let flag = match event {
-        ReviewEvent::Approve => "--approve",
-        ReviewEvent::RequestChanges => "--request-changes",
-        ReviewEvent::Comment => "--comment",
-    };
-    let mut args = vec!["pr", "review", &n, flag];
-    if !body.trim().is_empty() {
-        args.push("--body");
-        args.push(body);
-    }
-    run(root, &args).map(drop)
-}
-
-/// Adds a conversation comment.
-pub fn add_comment(root: &Path, number: u32, body: &str) -> IdeResult<()> {
-    if body.trim().is_empty() {
-        return Err(IdeError::invalid("the comment is empty"));
-    }
-    let n = number.to_string();
-    run(root, &["pr", "comment", &n, "--body", body]).map(drop)
 }
 
 /// A GitHub API call through `gh api`: GraphQL (`endpoint` `graphql`, `body`

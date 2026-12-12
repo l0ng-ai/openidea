@@ -121,6 +121,122 @@ fn a_failing_update_rolls_back_automatically() {
 }
 
 #[test]
+fn a_failing_same_version_reinstall_restores_the_exact_package() {
+    for eager in [false, true] {
+        let f = fixture();
+        let working = f.work.join("working");
+        std::fs::create_dir(&working).unwrap();
+        let manifest = r#"
+id = "misbehave"
+name = "Working package"
+version = "2.0.0-broken"
+engines.openidea = "^1.0"
+"#;
+        std::fs::write(working.join("plugin.toml"), manifest).unwrap();
+        f.host.install_from_dir(&working, &Consent::all()).unwrap();
+        let root = f.plugins_dir.join("misbehave");
+        let old = root.join("2.0.0-broken");
+        let broken = variant(&misbehave(), &f.work, "broken", |t| {
+            let t = t.replace("version = \"0.0.2\"", "version = \"2.0.0-broken\"");
+            if eager { t.replace("on-command:*", "on-startup-finished") } else { t }
+        });
+        f.host.startup_finished();
+        let install = f.host.install_from_dir(&broken, &Consent::all());
+        let error = if eager {
+            install.unwrap_err()
+        } else {
+            install.unwrap();
+            f.host.run_command("misbehave", "echo", None, inv()).unwrap_err()
+        };
+        assert!(error.message.contains("this build is broken"), "{}", error.message);
+        assert!(error.message.contains("version 2.0.0-broken was restored"), "{}", error.message);
+        let restored = f.host.info_of("misbehave").unwrap();
+        assert_eq!(restored.name, "Working package");
+        assert_eq!(restored.status, PluginStatus::Static);
+        assert_eq!(std::fs::read_to_string(old.join("plugin.toml")).unwrap(), manifest);
+        assert_eq!(std::fs::read_to_string(root.join("active")).unwrap(), "2.0.0-broken");
+        assert_eq!(std::fs::read_dir(&root).unwrap().flatten().filter(|e| e.path().is_dir()).count(), 1);
+    }
+}
+
+fn reopen_host(f: &mut Fixture) {
+    f.host = PluginHost::new(f.plugins_dir.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    f.host.load_all();
+}
+
+#[test]
+fn successive_unconfirmed_reinstalls_keep_the_last_package_that_started() {
+    for reopen in [false, true] {
+        let mut f = fixture();
+        let working = variant(&repo().join("crates/ide-plugin/tests/fixtures/diagnostics"), &f.work, "working", |t| {
+            t.replace("test.diagnostics", "misbehave").replace("0.1.0", "2.0.0-broken")
+        });
+        f.host.install_from_dir(&working, &Consent::all()).unwrap();
+        f.host.run_command("misbehave", "calls", None, inv()).unwrap();
+        let root = f.plugins_dir.join("misbehave");
+        let confirmed = std::fs::read_to_string(root.join("active")).unwrap();
+
+        let second = variant(&misbehave(), &f.work, "second", |t| t.replace("0.0.2", "2.0.0-broken"));
+        let third =
+            variant(&second, &f.work, "third", |t| t.replace("name = \"Misbehave\"", "name = \"Third package\""));
+        let info = f.host.install_from_dir(&second, &Consent::all()).unwrap();
+        assert_eq!(info.status, PluginStatus::Inactive);
+        let second_dir = std::fs::read_to_string(root.join("active")).unwrap();
+
+        if reopen {
+            reopen_host(&mut f);
+        }
+        f.host.install_from_dir(&third, &Consent::all()).unwrap();
+        assert!(root.join(&confirmed).is_dir(), "an unconfirmed install must keep the last working copy");
+        assert!(!root.join(second_dir).exists(), "the superseded unconfirmed copy is no longer needed");
+        if reopen {
+            reopen_host(&mut f);
+        }
+        let error = f.host.run_command("misbehave", "echo", None, inv()).unwrap_err();
+        assert!(error.message.contains("this build is broken"), "{}", error.message);
+        assert!(error.message.contains("version 2.0.0-broken was restored"), "{}", error.message);
+        assert_eq!(std::fs::read_to_string(root.join("active")).unwrap(), confirmed);
+        f.host.run_command("misbehave", "calls", None, inv()).unwrap();
+    }
+}
+
+#[test]
+fn a_rollback_pointer_write_failure_reaches_the_caller() {
+    let f = fixture();
+    f.host.install_from_dir(&misbehave(), &Consent::all()).unwrap();
+    f.host.run_command("misbehave", "echo", None, inv()).unwrap();
+    let broken =
+        variant(&misbehave(), &f.work, "broken", |t| t.replace("version = \"0.0.2\"", "version = \"2.0.0-broken\""));
+    f.host.install_from_dir(&broken, &Consent::all()).unwrap();
+    let root = f.plugins_dir.join("misbehave");
+    let active = root.join("active");
+    let saved = root.join("active.saved");
+    std::fs::rename(&active, &saved).unwrap();
+    std::fs::create_dir(&active).unwrap();
+
+    let manual = f.host.roll_back_update("misbehave").unwrap_err();
+    assert!(manual.message.contains("could not roll back"), "{}", manual.message);
+    assert_eq!(f.host.info_of("misbehave").unwrap().version, "2.0.0-broken");
+
+    f.events.lock().clear();
+    let activation = f.host.run_command("misbehave", "echo", None, inv()).unwrap_err();
+    assert!(activation.message.contains("this build is broken"), "{}", activation.message);
+    assert!(activation.message.contains("could not roll back"), "{}", activation.message);
+    assert!(
+        f.events
+            .lock()
+            .iter()
+            .all(|e| !matches!(e, PluginEvent::Notification { title, .. } if title.contains("rolled back")))
+    );
+    assert!(root.join("0.0.2/plugin.toml").is_file());
+
+    std::fs::remove_dir(&active).unwrap();
+    std::fs::rename(&saved, &active).unwrap();
+    assert_eq!(f.host.roll_back_update("misbehave").unwrap().version, "0.0.2");
+    assert_eq!(f.host.run_command("misbehave", "echo", Some("ok"), inv()).unwrap().as_deref(), Some("ok"));
+}
+
+#[test]
 fn installs_from_before_versioning_keep_working_and_move_on_update() {
     let f = fixture();
     // The flat layout of earlier releases.

@@ -1005,6 +1005,7 @@ export function Stream({
         key={row.index}
         index={row.index}
         task={rowTask}
+        sessionKey={key}
         entry={row.entry}
         turn={turns?.get(row.index) ?? null}
         turnCount={turns?.size ?? 0}
@@ -1017,7 +1018,7 @@ export function Stream({
         onDiagramDrawn={onDiagramDrawn}
       />
     ),
-    [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
+    [rowTask, key, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
   );
   // Latest plan progress for each process row's turn, shown as `done/total steps` on the fold summary.
   const runPlans = useMemo(() => {
@@ -1057,6 +1058,7 @@ export function Stream({
         <ProcessRun
           row={row}
           task={rowTask}
+          sessionKey={key}
           lastIndex={lastIndex}
           busy={busy}
           thinking={thinking}
@@ -1066,7 +1068,7 @@ export function Stream({
       ) : (
         renderRow(row)
       ),
-    [rowTask, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
+    [rowTask, key, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
   );
   const providers = useAgents((s) => s.providers);
   // Build markers from all entries so the turn rail still represents the whole conversation
@@ -1356,7 +1358,7 @@ export function Stream({
                     {user ? (
                       <div className={styles.user}>{text}</div>
                     ) : (
-                      <AgentReply text={text} cwd={task.cwd} actions={false} />
+                      <AgentReply text={text} cwd={task.cwd} task={rowTask} actions={false} />
                     )}
                   </div>
                 ))
