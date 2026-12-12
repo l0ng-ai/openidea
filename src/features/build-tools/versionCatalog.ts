@@ -1,23 +1,31 @@
 /**
  * Gradle version catalogs (`gradle/libs.versions.toml`, catalogs declared in settings): in a build
  * script, Go to Declaration on `libs.spring.boot.starter` opens that alias in the TOML file and hover
- * shows its declaration; in a catalog, `version.ref = "x"` and bundle members go to their entries.
- * Read from the files themselves (no Gradle run), and re-read when a catalog or settings file changes.
+ * shows its coordinates, version and declaration; in a catalog, `version.ref = "x"` and bundle members
+ * go to their entries. Read from the files themselves (no Gradle run) once a build script is open, and
+ * re-read when a catalog or settings file changes on disk or in an editor.
  */
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, type Extension, type Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import {
   CONTRIBUTED_DEFINITION,
   CONTRIBUTED_HOVER,
+  onEditorEvent,
+  whenAllSynced,
   type ContributedDefinition,
   type ContributedHover,
   type EditorDocContext,
 } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
-import { dirname, useProject } from "@/platform/project";
+import { basename, dirname, useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
 
 type Section = "versions" | "libraries" | "bundles" | "plugins";
+
+type Value =
+  | { kind: "scalar"; text: string; from: number; to: number }
+  | { kind: "array"; items: Value[] }
+  | { kind: "table"; fields: Map<string, Value> };
 
 export interface CatalogEntry {
   section: Section;
@@ -25,8 +33,18 @@ export interface CatalogEntry {
   /** 0-based line and UTF-16 column of the alias. */
   line: number;
   col: number;
-  /** The declaration's value as written (first line). */
-  value: string;
+  /** The declaration as written. */
+  source: string;
+  /** Null when the value can't be read (a syntax error). */
+  value: Value | null;
+}
+
+/** A name in the catalog that stands for another entry; offsets include the quotes. */
+interface CatalogReference {
+  section: Section;
+  name: string;
+  from: number;
+  to: number;
 }
 
 export interface Catalog {
@@ -34,54 +52,223 @@ export interface Catalog {
   name: string;
   path: string;
   entries: CatalogEntry[];
+  references: CatalogReference[];
 }
 
 const SECTIONS: ReadonlySet<string> = new Set(["versions", "libraries", "bundles", "plugins"]);
+const MAX_DEPTH = 32;
 
-/** Top-level keys of the catalog's four tables, with where they are declared. */
+interface KeyPart {
+  text: string;
+  from: number;
+}
+
+/**
+ * Entries of the catalog's four tables, with where they are declared. A statement that can't be
+ * read is skipped to its next line, so an error (or a line being typed) leaves the others usable.
+ */
 export function parseCatalog(name: string, path: string, text: string): Catalog {
   const entries: CatalogEntry[] = [];
-  let section: Section | null = null;
-  let depth = 0;
-  text.split("\n").forEach((raw, line) => {
-    const header = depth === 0 ? /^\s*\[([^\]]+)\]\s*(#.*)?$/.exec(raw) : null;
-    if (header) {
-      const t = header[1]!.trim();
-      section = SECTIONS.has(t) ? (t as Section) : null;
-      return;
+  const lineStarts = [0];
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) lineStarts.push(i + 1);
+  let pos = 0;
+  let line = 0;
+
+  const blank = (newlines: boolean) => {
+    for (; pos < text.length; pos++) {
+      const ch = text[pos]!;
+      if (ch === "#") {
+        while (pos + 1 < text.length && text[pos + 1] !== "\n") pos++;
+      } else if (ch !== " " && ch !== "\t" && ch !== "\r" && !(newlines && ch === "\n")) return;
     }
-    if (section && depth === 0) {
-      const key = /^(\s*)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))[^=]*?=\s*(.*)$/.exec(raw);
-      if (key) {
-        const alias = key[2] ?? key[3] ?? key[4]!;
-        const col = key[1]!.length + (key[4] === undefined ? 1 : 0);
-        if (!entries.some((e) => e.section === section && e.alias === alias))
-          entries.push({ section, alias, line, col, value: key[5]!.replace(/\s+#.*$/, "").trim() });
+  };
+  const eat = (ch: string) => {
+    blank(false);
+    if (text[pos] !== ch) return false;
+    pos++;
+    return true;
+  };
+  const match = (re: RegExp) => {
+    re.lastIndex = pos;
+    const m = re.exec(text);
+    if (m) pos += m[0].length;
+    return m?.[0] ?? null;
+  };
+  const quoted = () => match(/"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*'/y);
+
+  const readKey = (): KeyPart[] | null => {
+    const parts: KeyPart[] = [];
+    do {
+      blank(false);
+      const from = pos;
+      const str = quoted();
+      const part = str?.slice(1, -1) ?? match(/[A-Za-z0-9_-]+/y);
+      if (part === null) return null;
+      parts.push({ text: part, from: str === null ? from : from + 1 });
+    } while (eat("."));
+    return parts;
+  };
+
+  const readValue = (depth: number): Value | null => {
+    blank(false);
+    if (depth > MAX_DEPTH) return null;
+    const from = pos;
+    if (eat("[")) {
+      const items: Value[] = [];
+      for (;;) {
+        blank(true);
+        if (eat("]")) return { kind: "array", items };
+        const item = readValue(depth + 1);
+        if (!item) return null;
+        items.push(item);
+        blank(true);
+        if (!eat(",") && text[pos] !== "]") return null;
       }
     }
-    // A bundle's array may span lines.
-    for (const ch of raw.replace(/"[^"]*"|'[^']*'|#.*$/g, "")) {
-      if (ch === "[" || ch === "{") depth++;
-      else if ((ch === "]" || ch === "}") && depth > 0) depth--;
+    if (eat("{")) {
+      const table: Value = { kind: "table", fields: new Map() };
+      for (;;) {
+        blank(true);
+        if (eat("}")) return table;
+        const key = readKey();
+        if (!key || !eat("=")) return null;
+        const value = readValue(depth + 1);
+        if (!value) return null;
+        assign(table, key, value);
+        blank(true);
+        if (!eat(",") && text[pos] !== "}") return null;
+      }
     }
-  });
-  return { name, path, entries };
+    const str = quoted();
+    const scalar = str?.slice(1, -1) ?? match(/[^\s,\]}#"']+/y);
+    return scalar === null ? null : { kind: "scalar", text: scalar, from, to: pos };
+  };
+
+  /** Records `key = value` (`value` undefined for a table header, null when unreadable). */
+  const declare = (key: readonly KeyPart[], value: Value | null | undefined, source: string) => {
+    const [section, alias, ...rest] = key;
+    if (!alias || !SECTIONS.has(section!.text)) return;
+    let entry = entries.find((e) => e.section === section!.text && e.alias === alias.text);
+    if (!entry) {
+      while (lineStarts[line + 1] !== undefined && lineStarts[line + 1]! <= alias.from) line++;
+      entry = {
+        section: section!.text as Section,
+        alias: alias.text,
+        line,
+        col: alias.from - lineStarts[line]!,
+        source,
+        value: rest.length || value === undefined ? { kind: "table", fields: new Map() } : value,
+      };
+      entries.push(entry);
+    } else if (rest.length) entry.source += `\n${source}`;
+    if (rest.length && value && entry.value?.kind === "table") assign(entry.value, rest, value);
+  };
+
+  let table: KeyPart[] = [];
+  for (;;) {
+    blank(true);
+    if (pos >= text.length) break;
+    const from = pos;
+    let ok = false;
+    if (eat("[")) {
+      const key = readKey();
+      ok = !!key && eat("]");
+      // Keys after a header that can't be read belong to no known table.
+      table = ok ? key! : [];
+      if (ok) declare(table, undefined, text.slice(from, pos));
+    } else {
+      const key = readKey();
+      if (key && eat("=")) {
+        const value = readValue(0);
+        ok = value !== null;
+        const end = ok ? pos : lineEnd(text, from);
+        declare([...table, ...key], value, text.slice(from, end).trimEnd());
+      }
+    }
+    pos = lineEnd(text, ok ? pos : from);
+  }
+  return { name, path, entries, references: references(entries) };
 }
+
+function lineEnd(text: string, pos: number): number {
+  const end = text.indexOf("\n", pos);
+  return end < 0 ? text.length : end;
+}
+
+function assign(table: Value, key: readonly KeyPart[], value: Value): void {
+  let at = table;
+  key.forEach((part, i) => {
+    if (at.kind !== "table") return;
+    const existing = at.fields.get(part.text);
+    if (i === key.length - 1) {
+      if (!existing) at.fields.set(part.text, value);
+      return;
+    }
+    const next: Value = existing ?? { kind: "table", fields: new Map() };
+    at.fields.set(part.text, next);
+    at = next;
+  });
+}
+
+const field = (value: Value | null | undefined, key: string) =>
+  value?.kind === "table" ? value.fields.get(key) : undefined;
+const scalar = (value: Value | null | undefined) => (value?.kind === "scalar" ? value.text : undefined);
+
+function references(entries: readonly CatalogEntry[]): CatalogReference[] {
+  return entries.flatMap(({ section, value }) => {
+    const members = section === "bundles" && value?.kind === "array" ? value.items : [];
+    const ref = section === "bundles" ? undefined : field(field(value, "version"), "ref");
+    return [...members, ...(ref ? [ref] : [])].flatMap((v) =>
+      v.kind === "scalar"
+        ? [{ section: ref ? ("versions" as const) : ("libraries" as const), name: v.text, from: v.from, to: v.to }]
+        : [],
+    );
+  });
+}
+
+/**
+ * The property name an accessor segment gets from its generated getter: `foo-Bar` → `getBar()` →
+ * `bar`, `foo-BOM` → `getBOM()` → `bom` (Kotlin; Groovy also keeps `BOM`).
+ */
+const propertyName = (segment: string) => segment.replace(/^(?:[A-Z]+(?![a-z])|[A-Z])/, (s) => s.toLowerCase());
 
 /** Gradle's accessor for an alias: `-`, `_` and `.` all separate segments. */
 export function accessorSegments(alias: string): string[] {
-  return alias.split(/[-_.]/).filter(Boolean);
+  return alias.split(/[-_.]/).filter(Boolean).map(propertyName);
 }
 
-/** The entry `segments` (after the catalog name) refer to: the longest prefix that names one. */
-export function catalogEntry(catalog: Catalog, segments: readonly string[]): CatalogEntry | null {
-  const [first, ...rest] = segments;
+function findEntry(catalog: Catalog, section: Section, segments: readonly string[]): CatalogEntry | null {
+  const want = segments.map(propertyName).join(".");
+  return catalog.entries.find((e) => e.section === section && accessorSegments(e.alias).join(".") === want) ?? null;
+}
+
+/** What may follow an alias in a chain: members of the `Provider` an accessor returns. */
+const PROVIDER_MEMBERS: ReadonlySet<string> = new Set([
+  "asProvider",
+  "filter",
+  "flatMap",
+  "get",
+  "getOrElse",
+  "getOrNull",
+  "isPresent",
+  "map",
+  "orElse",
+  "orNull",
+  "present",
+  "zip",
+]);
+
+/** The entry `segments` (after the catalog name) refer to, and how many of them name it. */
+export function catalogEntry(
+  catalog: Catalog,
+  segments: readonly string[],
+): { entry: CatalogEntry; length: number } | null {
+  const first = segments[0];
   const section: Section = first === "versions" || first === "bundles" || first === "plugins" ? first : "libraries";
-  const path = section === "libraries" ? segments : rest;
-  for (let n = path.length; n > 0; n--) {
-    const want = path.slice(0, n).join(".");
-    const hit = catalog.entries.find((e) => e.section === section && accessorSegments(e.alias).join(".") === want);
-    if (hit) return hit;
+  const skip = section === "libraries" ? 0 : 1;
+  for (let n = segments.length; n > skip; n--) {
+    const entry = findEntry(catalog, section, segments.slice(skip, n));
+    if (entry) return n === segments.length || PROVIDER_MEMBERS.has(segments[n]!) ? { entry, length: n } : null;
   }
   return null;
 }
@@ -101,45 +288,126 @@ export function chainAt(line: string, pos: number): { from: number; to: number; 
 
 export type DeclaredCatalog = { name: string; file: string } | { name: string; artifact: string };
 
+const withoutComments = (text: string) =>
+  text.replace(/("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|\/\/.*|\/\*[\s\S]*?\*\//g, (_, str?: string) => str ?? " ");
+
+/** The text between the brace at `open` and the one closing it (or the end). */
+function block(text: string, open: number): string {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) return text.slice(open + 1, i);
+  }
+  return text.slice(open + 1);
+}
+
+/** Ways to say "a file below the settings folder" around a literal path. */
+const SETTINGS_PATH: ReadonlySet<string> = new Set([
+  "file",
+  "files",
+  "File",
+  "new",
+  "layout",
+  "rootDirectory",
+  "settingsDirectory",
+  "rootDir",
+  "settingsDir",
+  "rootProject",
+  "projectDir",
+  "resolve",
+]);
+
+/** What `from(…)` imports: a file, a published catalog, or null when it isn't a literal. */
+function importedCatalog(body: string): { file: string } | { artifact: string } | null {
+  const m = /\bfrom\b\s*\(?([^"']*)["']([^"'\n]+)["']/.exec(body);
+  if (!m) return null;
+  const [, head, literal] = m;
+  if (!head!.trim()) return /^[^:]+:[^:]+:[^:]+$/.test(literal!) ? { artifact: literal! } : null;
+  if (!(head!.match(/\w+/g) ?? []).every((w) => SETTINGS_PATH.has(w))) return null;
+  const file = literal!.replace(/^\$\{?(?:rootDir|settingsDir|rootProject\.projectDir)\}?\//, "");
+  return file.includes("$") ? null : { file };
+}
+
 /**
- * Catalogs declared in settings: `create("name") { from(files("path")) }`, paths relative to the
- * build root, or `create("name") { from("group:artifact:version") }`, a published catalog.
+ * Catalogs declared in settings, in the Kotlin (`create("name") { … }`) or Groovy (`name { … }`)
+ * form: `from(files("path"))`, relative to the build root, or `from("group:artifact:version")`,
+ * a published catalog. Declarations that compute the file are left out.
  */
 export function declaredCatalogs(settings: string): DeclaredCatalog[] {
   const out: DeclaredCatalog[] = [];
-  const re =
-    /create\(\s*["'](\w+)["']\s*\)\s*\{[^}]*?from\(\s*(?:files\(\s*["']([^"']+)["']|["']([^"':]+:[^"':]+:[^"']+)["'])/g;
-  for (let m = re.exec(settings); m; m = re.exec(settings))
-    out.push(m[2] !== undefined ? { name: m[1]!, file: m[2] } : { name: m[1]!, artifact: m[3]! });
+  const text = withoutComments(settings);
+  for (const outer of text.matchAll(/\bversionCatalogs\s*\{/g)) {
+    const catalogs = block(text, outer.index + outer[0].length - 1);
+    const child = /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*["'](\w+)["']\s*\)|\b(\w+))\s*\{/g;
+    for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) {
+      const body = block(catalogs, child.lastIndex - 1);
+      child.lastIndex += body.length;
+      const imported = importedCatalog(body);
+      if (imported) out.push({ name: (m[1] ?? m[2])!, ...imported });
+    }
+  }
   return out;
 }
 
+/** The accessor name of `gradle/libs.versions.toml`, which settings may change. */
+export function defaultCatalogName(settings: string): string {
+  const m = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*["'](\w+)["']/.exec(withoutComments(settings));
+  return m?.[1] ?? "libs";
+}
+
+const CATALOG_SUFFIX = ".versions.toml";
 const readText = (path: string) => call(commands.fsReadText(path)).catch(() => null);
-const join = (dir: string, rel: string) =>
-  rel.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rel) ? rel : `${dir}/${rel.replace(/^\.\//, "")}`;
+
+/** `rel` from `dir`, without `.` and `..` segments: the path an open document is known by. */
+function join(dir: string, rel: string): string {
+  if (rel.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rel)) return rel;
+  let at = dir;
+  for (const part of rel.split("/")) {
+    if (part === "..") at = dirname(at);
+    else if (part && part !== ".") at = at.endsWith("/") ? `${at}${part}` : `${at}/${part}`;
+  }
+  return at;
+}
+
+/** The build `script` belongs to: the nearest folder with a settings file, or its `buildSrc`. */
+async function enclosingBuild(script: string, root: string): Promise<{ dir: string; settings: string }> {
+  let dir = dirname(script);
+  for (;;) {
+    // oxlint-disable-next-line no-await-in-loop -- walk up one directory at a time; the .gradle fallback depends on the .kts read
+    const settings = (await readText(`${dir}/settings.gradle.kts`)) ?? (await readText(`${dir}/settings.gradle`));
+    if (settings !== null) return { dir, settings };
+    // `buildSrc` is a build of its own and doesn't get the main build's catalogs.
+    if (basename(dir) === "buildSrc") return { dir, settings: "" };
+    const parent = dirname(dir);
+    if (dir === root) return { dir, settings: "" };
+    // Outside the project folder, a build without a settings file is its own root.
+    if (parent.length >= dir.length) return { dir: dirname(script), settings: "" };
+    dir = parent;
+  }
+}
 
 /**
  * The catalogs a build script sees: those of the nearest enclosing build (its settings file).
  * `complete` is false while a published catalog isn't downloaded yet.
  */
 export async function readCatalogs(script: string, root: string): Promise<{ catalogs: Catalog[]; complete: boolean }> {
-  let dir = dirname(script);
-  let settings: string | null = null;
-  for (;;) {
-    // oxlint-disable-next-line no-await-in-loop -- walk up one directory at a time; the .gradle fallback depends on the .kts read
-    settings = (await readText(`${dir}/settings.gradle.kts`)) ?? (await readText(`${dir}/settings.gradle`));
-    if (settings !== null || dir === root || !dir.startsWith(`${root}/`)) break;
-    dir = dirname(dir);
+  const { dir, settings } = await enclosingBuild(script, root);
+  const declared = declaredCatalogs(settings);
+  const add = (name: string, file: string) => {
+    if (!declared.some((d) => d.name === name)) declared.push({ name, file });
+  };
+  add(defaultCatalogName(settings), "gradle/libs.versions.toml");
+  // Gradle imports only the default file by itself. Another one here is declared in a way that
+  // can't be read from settings; by convention it has its catalog's name.
+  const files = await call(commands.fsReadDir(`${dir}/gradle`)).catch(() => []);
+  for (const { name } of files) {
+    const catalog = name.endsWith(CATALOG_SUFFIX) ? name.slice(0, -CATALOG_SUFFIX.length) : "";
+    if (catalog !== "libs" && /^\w+$/.test(catalog)) add(catalog, `gradle/${name}`);
   }
-  const buildRoot = settings !== null ? dir : root;
-  const declared = declaredCatalogs(settings ?? "");
-  if (!declared.some((d) => d.name === "libs")) declared.push({ name: "libs", file: "gradle/libs.versions.toml" });
   const catalogs = await Promise.all(
     declared.map(async (d) => {
       const path =
-        "file" in d
-          ? join(buildRoot, d.file)
-          : await call(commands.gradlePublishedCatalog(d.artifact)).catch(() => null);
+        "file" in d ? join(dir, d.file) : await call(commands.gradlePublishedCatalog(d.artifact)).catch(() => null);
       const text = path ? await readText(path) : null;
       return text === null ? null : parseCatalog(d.name, path!, text);
     }),
@@ -149,27 +417,48 @@ export async function readCatalogs(script: string, root: string): Promise<{ cata
 }
 
 const loaded = new Map<string, Catalog[]>();
-const pending = new Map<string, Promise<Catalog[]>>();
-let offFs: (() => void) | null = null;
+const pending = new Map<string, Promise<void>>();
+let watching = false;
+let reload: ReturnType<typeof setTimeout> | undefined;
+
+/** Re-read for the open scripts when a catalog or settings file changes, on disk or in an editor. */
+function watch(): void {
+  if (watching) return;
+  watching = true;
+  const isSource = (path: string) => /(?:\.versions\.toml|[\\/]settings\.gradle(?:\.kts)?)$/.test(path);
+  const refresh = () => {
+    clearTimeout(reload);
+    reload = setTimeout(() => {
+      // Reads return the text of open documents, once their edits have reached the backend.
+      void whenAllSynced().then(() => {
+        const scripts = new Set([...loaded.keys(), ...pending.keys()]);
+        pending.clear();
+        scripts.forEach(load);
+      });
+    }, 150);
+  };
+  onIdeEvent("fsChanged", (e) => {
+    if ([...e.created, ...e.modified, ...e.removed].some(isSource)) refresh();
+  });
+  onEditorEvent((e) => {
+    if (e.type !== "docChanged" && e.type !== "docClosed") return;
+    if (isSource(e.path)) refresh();
+    if (e.type === "docClosed") {
+      loaded.delete(e.path);
+      pending.delete(e.path);
+    }
+  });
+}
 
 function load(script: string): void {
   const root = useProject.getState().project?.root;
   if (!root || pending.has(script)) return;
-  offFs ??= onIdeEvent("fsChanged", (e) => {
-    const touched = [...e.created, ...e.modified, ...e.removed].some((p) =>
-      /(\.versions\.toml|\/settings\.gradle(\.kts)?)$/.test(p),
-    );
-    if (!touched) return;
-    const scripts = [...loaded.keys()];
-    pending.clear();
-    scripts.forEach(load);
-  });
+  watch();
   const p = readCatalogs(script, root).then(({ catalogs, complete }) => {
-    if (pending.get(script) !== p) return catalogs;
+    if (pending.get(script) !== p) return;
     loaded.set(script, catalogs);
     // Read again when the script is next opened, once a build has downloaded the catalog.
     if (!complete) pending.delete(script);
-    return catalogs;
   });
   pending.set(script, p);
 }
@@ -180,13 +469,61 @@ function open(entry: CatalogEntry, path: string) {
   });
 }
 
-function hoverText(catalog: Catalog, entry: CatalogEntry): string {
-  const lines = [`\`\`\`toml\n${entry.alias} = ${entry.value}\n\`\`\``];
-  const ref = /\bref\s*=\s*["']([^"']+)["']/.exec(entry.value)?.[1];
-  const version = ref && catalog.entries.find((e) => e.section === "versions" && e.alias === ref);
-  if (version) lines.push(`\`${ref}\` = \`${version.value.replace(/^["']|["']$/g, "")}\``);
-  lines.push(catalog.path.slice(catalog.path.lastIndexOf("/") + 1));
-  return lines.join("\n\n");
+/** A version as declared: `1.2`, or a rich version's constraints (`strictly [1.7, 1.8[, prefer 1.7.25`). */
+function versionText(catalog: Catalog, value: Value | null | undefined): string | undefined {
+  if (value?.kind !== "table") return scalar(value);
+  const ref = scalar(value.fields.get("ref"));
+  if (ref !== undefined) {
+    const version = findEntry(catalog, "versions", accessorSegments(ref))?.value;
+    // `[versions]` entries can't refer to each other.
+    return field(version, "ref") ? undefined : versionText(catalog, version);
+  }
+  const constraints = [...value.fields].flatMap(([key, v]) => {
+    const text = v.kind === "array" ? v.items.map(scalar).join(", ") : scalar(v);
+    return text === undefined ? [] : [[key, text] as const];
+  });
+  if (constraints.length === 1 && constraints[0]![0] === "require") return constraints[0]![1];
+  return constraints.map((c) => c.join(" ")).join(", ") || undefined;
+}
+
+/** `group:name` (a plugin's id) and version of an entry, or just the version of a `[versions]` one. */
+export function describeEntry(catalog: Catalog, entry: CatalogEntry): { id?: string; version?: string } {
+  const { section, value } = entry;
+  if (section === "bundles") return {};
+  if (section === "versions") return { version: versionText(catalog, value) };
+  const short = scalar(value);
+  if (short !== undefined) {
+    const parts = short.split(":").map((s) => s.trim());
+    const ids = section === "plugins" ? 1 : 2;
+    return { id: parts.slice(0, ids).join(":"), version: parts.slice(ids).join(":") || undefined };
+  }
+  const group = scalar(field(value, "group"));
+  const name = scalar(field(value, "name"));
+  const id =
+    section === "plugins"
+      ? scalar(field(value, "id"))
+      : (scalar(field(value, "module")) ?? (group && name ? `${group}:${name}` : undefined));
+  return { id, version: versionText(catalog, field(value, "version")) };
+}
+
+export function hoverText(catalog: Catalog, entry: CatalogEntry): string {
+  const summary = (e: CatalogEntry) => {
+    const { id, version } = describeEntry(catalog, e);
+    return [id, version].flatMap((s) => (s ? [`\`${s}\``] : [])).join(" ");
+  };
+  const { section, value } = entry;
+  const members = section === "bundles" && value?.kind === "array" ? value.items.flatMap((v) => scalar(v) ?? []) : [];
+  const list = members.map((name) => {
+    const library = findEntry(catalog, "libraries", accessorSegments(name));
+    return `- ${(library && summary(library)) || `\`${name}\``}`;
+  });
+  return [
+    section === "bundles" ? list.join("\n") : summary(entry),
+    `\`\`\`toml\n${entry.source}\n\`\`\``,
+    catalog.path.slice(catalog.path.lastIndexOf("/") + 1),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** Build scripts: catalog accessors navigate to and describe their TOML entries. */
@@ -197,8 +534,12 @@ function scriptSupport(ctx: EditorDocContext): Extension {
     const chain = chainAt(line.text, pos - line.from);
     if (!chain) return null;
     const catalog = loaded.get(ctx.path)?.find((c) => c.name === chain.segments[0]);
-    const entry = catalog && catalogEntry(catalog, chain.segments.slice(1));
-    return entry ? { catalog, entry, from: line.from + chain.from, to: line.from + chain.to } : null;
+    const hit = catalog && catalogEntry(catalog, chain.segments.slice(1));
+    if (!hit) return null;
+    const from = line.from + chain.from;
+    const to = from + chain.segments.slice(0, hit.length + 1).join(".").length;
+    // `.get` after the alias is the server's to answer.
+    return pos <= to ? { catalog, entry: hit.entry, from, to } : null;
   };
   const definition: ContributedDefinition = (view, pos) => {
     const hit = at(view.state, pos);
@@ -217,21 +558,14 @@ function scriptSupport(ctx: EditorDocContext): Extension {
 
 /** Catalog files: `version.ref = "x"` goes to `[versions] x`, a bundle member to its library. */
 function catalogSupport(ctx: EditorDocContext): Extension {
+  let parsed: { doc: Text; catalog: Catalog } | null = null;
   const at = (state: EditorState, pos: number) => {
-    const line = state.doc.lineAt(pos);
-    const col = pos - line.from;
-    const str = [...line.text.matchAll(/"([^"]*)"|'([^']*)'/g)].find(
-      (m) => m.index! < col && col < m.index! + m[0].length,
-    );
-    if (!str) return null;
-    const catalog = parseCatalog("", ctx.path, state.doc.toString());
-    const name = str[1] ?? str[2]!;
-    const isRef = /\bref\s*=\s*$/.test(line.text.slice(0, str.index));
-    const inBundle = !isRef && sectionAt(state, line.number - 1) === "bundles";
-    if (!isRef && !inBundle) return null;
-    const section: Section = isRef ? "versions" : "libraries";
-    const entry = catalog.entries.find((e) => e.section === section && e.alias === name);
-    return entry ? { catalog, entry, from: line.from + str.index!, to: line.from + str.index! + str[0].length } : null;
+    if (parsed?.doc !== state.doc)
+      parsed = { doc: state.doc, catalog: parseCatalog("", ctx.path, state.doc.toString()) };
+    const { catalog } = parsed;
+    const ref = catalog.references.find((r) => r.from < pos && pos < r.to);
+    const entry = ref && findEntry(catalog, ref.section, accessorSegments(ref.name));
+    return entry ? { catalog, entry, from: ref.from, to: ref.to } : null;
   };
   const definition: ContributedDefinition = (view: EditorView, pos) => {
     const hit = at(view.state, pos);
@@ -252,17 +586,9 @@ function catalogSupport(ctx: EditorDocContext): Extension {
   );
 }
 
-function sectionAt(state: EditorState, line: number): string | null {
-  for (let n = line; n >= 0; n--) {
-    const m = /^\s*\[([^\]]+)\]\s*(#.*)?$/.exec(state.doc.line(n + 1).text);
-    if (m) return m[1]!.trim();
-  }
-  return null;
-}
-
 export function versionCatalogExtension(ctx: EditorDocContext): Extension {
   if (ctx.virtual) return [];
   if (/\.gradle(\.kts)?$/.test(ctx.path)) return scriptSupport(ctx);
-  if (ctx.path.endsWith(".versions.toml")) return catalogSupport(ctx);
+  if (ctx.path.endsWith(CATALOG_SUFFIX)) return catalogSupport(ctx);
   return [];
 }

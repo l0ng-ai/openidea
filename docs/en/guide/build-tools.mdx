@@ -83,7 +83,7 @@ The tree shows the root project with its **Tasks** (grouped), **Run Configuratio
 
 When a build script changes, the tool window shows **Build files changed since the last reload** with a **Load Gradle Changes** button.
 
-In build scripts, **Navigate › Declaration or Usages** on a version catalog alias (`libs.spring.boot.starter`) opens its entry in `gradle/libs.versions.toml`, and hover shows the declaration. In the catalog, `version.ref` and bundle members link to their entries.
+In build scripts, **Navigate › Declaration or Usages** on a version catalog alias (`libs.spring.boot.starter`) opens its entry in `gradle/libs.versions.toml`, and hover shows its coordinates, resolved version and declaration. It also works for `libs.versions.*`, `libs.bundles.*`, `libs.plugins.*` and catalogs declared in the settings file. In the catalog, `version.ref` and bundle members link to their entries.
 
 ### Gradle settings
 

@@ -83,7 +83,7 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 
 构建脚本变化后，工具窗口会提示 **自上次重新加载以来构建文件已更改**，并提供 **加载 Gradle 更改** 按钮。
 
-在构建脚本里，对版本目录别名（如 `libs.spring.boot.starter`）使用 **导航 › 声明或用法**，会跳到 `gradle/libs.versions.toml` 中的对应条目，悬停时也会显示其声明。在版本目录文件中，`version.ref` 和 bundle 成员都能跳到对应条目。
+在构建脚本里，对版本目录别名（如 `libs.spring.boot.starter`）使用 **导航 › 声明或用法**，会跳到 `gradle/libs.versions.toml` 中的对应条目，悬停时会显示坐标、解析后的版本和声明。`libs.versions.*`、`libs.bundles.*`、`libs.plugins.*` 以及在 settings 文件中声明的其他版本目录同样适用。在版本目录文件中，`version.ref` 和 bundle 成员都能跳到对应条目。
 
 ### Gradle 设置
 
