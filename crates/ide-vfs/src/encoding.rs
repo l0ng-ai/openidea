@@ -531,7 +531,7 @@ fn write_atomic_impl(
 /// `file.sync_all()`, except that virtio-fs (macOS VMs) and similar filesystems have no
 /// fsync/F_FULLFSYNC (ENOTTY, EINVAL): the write itself already went through, so it is the best
 /// durability the filesystem offers. Degrade like SQLite instead of failing the write.
-fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
+pub fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
     match file.sync_all() {
         Err(e) if sync_error_is_tolerable(&e) => {
             tracing::debug!("fsync unsupported for {}: {e}; continuing", path.display());
@@ -548,38 +548,21 @@ fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
 /// crash during the write can leave that copy, `.<name>.openidea-tmp-…`, beside a partly written
 /// file. A new file is written atomically. Returns the new mtime in ms.
 pub fn save_file(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    save_file_impl(path, bytes, false, None)
+    save_file_impl(path, bytes, false)
 }
 
 /// [`save_file`] that never writes an existing file without that copy: in a folder that allows
 /// no new file, it fails and leaves the file as it was.
 pub fn save_file_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    save_file_impl(path, bytes, true, None)
+    save_file_impl(path, bytes, true)
 }
 
-/// [`save_file_strict`] for a file the caller has already looked at: `same` sees the metadata of
-/// the file as opened for the write, then of the path once the copy is made, and the save fails
-/// before changing anything when it says no. So the path named that file when it was opened and
-/// when it was copied: another file moved there is left alone, and is not what the copy holds.
-pub fn save_file_strict_if(path: &Path, bytes: &[u8], same: impl Fn(&fs::Metadata) -> bool) -> IdeResult<f64> {
-    save_file_impl(path, bytes, true, Some(&same))
-}
-
-fn save_file_impl(
-    path: &Path,
-    bytes: &[u8],
-    strict: bool,
-    same: Option<&dyn Fn(&fs::Metadata) -> bool>,
-) -> IdeResult<f64> {
+fn save_file_impl(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
     let target = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path)?,
         _ => path.to_path_buf(),
     };
-    let replaced = || IdeError::invalid(format!("{} is no longer the same file", path.display()));
     let Some(meta) = fs::metadata(&target).ok().filter(fs::Metadata::is_file) else {
-        if same.is_some() {
-            return Err(replaced());
-        }
         return write_atomic_impl(path, bytes, !strict, false, true);
     };
     if meta.permissions().readonly() {
@@ -592,11 +575,6 @@ fn save_file_impl(
         Ok(())
     })?;
     let mut file = opened.expect("opened");
-    if let Some(same) = same
-        && !same(&file.metadata()?)
-    {
-        return Err(replaced());
-    }
     let backup = match backup_copy(&target) {
         Ok(backup) => Some(backup),
         Err(e) if !strict && e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -605,12 +583,6 @@ fn save_file_impl(
         }
         Err(e) => return Err(e.into()),
     };
-    if let (Some(same), Some(backup)) = (same, &backup)
-        && !fs::metadata(&target).is_ok_and(|meta| same(&meta))
-    {
-        let _ = fs::remove_file(backup);
-        return Err(replaced());
-    }
     let written = (|| -> std::io::Result<()> {
         file.set_len(0)?;
         file.write_all(bytes)?;
@@ -859,42 +831,6 @@ mod tests {
         assert_eq!(strict.unwrap_err().kind, ide_core::error::ErrorKind::PermissionDenied);
         lenient.unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"in place");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no copy left behind");
-    }
-
-    /// The path can name another file by the time the save opens it, or right after: neither
-    /// file is written.
-    #[cfg(unix)]
-    #[test]
-    fn a_checked_save_leaves_a_file_that_replaced_the_path() {
-        use std::os::unix::fs::MetadataExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.txt");
-        let link = dir.path().join("link.txt");
-        let other = dir.path().join("other.txt");
-        fs::write(&path, b"checked").unwrap();
-        fs::hard_link(&path, &link).unwrap();
-        fs::write(&other, b"other").unwrap();
-        let checked = fs::metadata(&path).unwrap().ino();
-
-        // Replaced once the save holds the checked file open: the first check does it.
-        let replaced = save_file_strict_if(&path, b"restored", |meta| {
-            let _ = fs::rename(&other, &path);
-            meta.ino() == checked
-        });
-        assert!(replaced.is_err());
-        assert_eq!(fs::read(&link).unwrap(), b"checked");
-        assert_eq!(fs::read(&path).unwrap(), b"other");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no copy left behind");
-
-        // Replaced before the save opens it.
-        assert!(save_file_strict_if(&path, b"again", |meta| meta.ino() == checked).is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"other");
-
-        fs::remove_file(&path).unwrap();
-        assert!(save_file_strict_if(&path, b"again", |meta| meta.ino() == checked).is_err());
-        assert!(!path.exists(), "a missing file is not created");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no copy left behind");
     }
 

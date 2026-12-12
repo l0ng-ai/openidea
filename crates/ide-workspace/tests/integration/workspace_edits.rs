@@ -150,11 +150,11 @@ fn undo_does_not_write_into_a_file_moved_onto_the_path() {
     assert_eq!(std::fs::read_to_string(&link).unwrap(), "ccc\n");
 }
 
-/// Undo in a folder that allows no new file has no room for the save's copy, so it must not
-/// write the shared file without one: it fails and leaves the file as it was.
+/// The copy kept while a hard-linked file is written in place goes with the undo snapshot, not
+/// beside the file, so a folder that allows no new file can still be undone.
 #[cfg(unix)]
 #[test]
-fn undo_in_a_read_only_folder_does_not_write_without_a_copy() {
+fn undo_restores_a_hard_linked_file_in_a_read_only_folder() {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -175,10 +175,31 @@ fn undo_in_a_read_only_folder_does_not_write_without_a_copy() {
     let undone = docs.undo_workspace_edit(undo_id(&events));
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    assert!(undone.is_err());
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
-    assert_eq!(std::fs::read_to_string(&link).unwrap(), "new\n");
+    undone.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n");
+    assert_eq!(std::fs::read_to_string(&link).unwrap(), "old\n");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no copy left behind");
+}
+
+/// A file with no other link is replaced on undo, as before, not truncated and written in place.
+#[cfg(unix)]
+#[test]
+fn undo_replaces_a_file_with_one_link() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.txt");
+    std::fs::write(&file, "old\n").unwrap();
+    let (docs, events) = recorded_documents();
+    docs.apply_workspace_edit(&WorkspaceEdit { files: vec![edit(&file, "new")], ..Default::default() }).unwrap();
+    // Held open, the edited file keeps its inode number from being reused.
+    let mut edited = std::fs::File::open(&file).unwrap();
+    docs.undo_workspace_edit(undo_id(&events)).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n");
+    assert_ne!(std::fs::metadata(&file).unwrap().ino(), edited.metadata().unwrap().ino());
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut edited, &mut text).unwrap();
+    assert_eq!(text, "new\n", "the edited file was replaced, not written");
 }
 
 #[test]
