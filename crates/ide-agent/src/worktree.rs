@@ -1898,19 +1898,22 @@ enum Held {
     Linked,
 }
 
-/// Opens `path`, the folder or file, for its attributes only. Nothing can rename or delete it
-/// while the handle lives (it is shared for reading and writing, not for deletion). A link is
-/// opened as itself, not followed, unless `follow`.
+/// Opens `path`, the folder or file, for searching it and reading its attributes. Nothing can
+/// rename or delete it while the handle lives (it is shared for reading and writing, not for
+/// deletion). A handle that asks for attributes alone isn't counted when sharing is checked, so
+/// it asks to traverse too, which a folder that can be searched but not listed still allows. A
+/// link is opened as itself, not followed, unless `follow`.
 #[cfg(windows)]
 fn hold(path: &Path, follow: bool) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
+    const FILE_TRAVERSE: u32 = 0x20;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
     const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let flags = FILE_FLAG_BACKUP_SEMANTICS | if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
     std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ_WRITE)
         .custom_flags(flags)
         .open(path)
