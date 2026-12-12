@@ -52,6 +52,9 @@
   flex: none;
   max-inline-size: 100%;
 }
+.selectedSegment {
+  text-decoration: underline;
+}
 .rootLabel {
   color: var(--fg-strong);
   font-weight: 600;
