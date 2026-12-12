@@ -1364,6 +1364,56 @@ done
         calls("ip plain plain plain ip plain ip plain");
     }
 
+    /// The failure is remembered for the projects the sync reported, not those it started from: a
+    /// project the settings compute is not read again with Isolated Projects by the next probe or sync.
+    #[cfg(unix)]
+    #[test]
+    fn a_remembered_isolated_projects_failure_holds_for_the_projects_the_sync_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root = root_buf.as_path();
+        // Gradle reports `:extra`, which a settings script computes and the settings parser can't see.
+        write(root, "settings.gradle", "include ':app'");
+        write(root, "gradle.properties", "org.gradle.isolated-projects=true\n");
+        write(root, "app/build.gradle", "plugins { id 'java' }");
+        write(root, "extra/build.gradle", "plugins { id 'java' }");
+        write(root, "app/src/main/java/demo/App.java", "package demo; class App {}");
+        let report: String = [(":", ""), (":app", "/app"), (":extra", "/extra")]
+            .iter()
+            .map(|(path, sub)| {
+                format!("echo '@openidea-model\t{{\"path\":\"{path}\",\"dir\":\"{}{sub}\"}}'\n", root.display())
+            })
+            .collect();
+        let wrapper = root.join("gradlew");
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *openidea.isolated*) echo ip >> calls; exit 1 ;; esac\necho plain >> calls\ncase \"$*\" in *tasks*) ;; *) exit 1 ;; esac\n{report}"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = root.join("cache");
+        let home =
+            BTreeMap::from([("GRADLE_USER_HOME".to_owned(), root.join("gradle-home").to_string_lossy().into_owned())]);
+        let options = crate::SyncOptions { env: home.clone(), ..Default::default() };
+        let load = || {
+            let mut model = crate::load(root, &cache, None);
+            model.gradle[0].env.extend(home.clone());
+            model
+        };
+        let sync =
+            || crate::sync_gradle_model(root, &cache, &load().gradle[0], &options, &CancellationToken::new(), &|_| {});
+        sync().unwrap();
+        assert!(load().gradle[0].projects.iter().any(|p| p.path == ":extra"));
+        let file = root.join("app/src/main/java/demo/App.java");
+        assert!(gradle_compile_file_plan(root, &load(), &file, &cache, &CancellationToken::new()).is_err());
+        sync().unwrap();
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls.split_whitespace().collect::<Vec<_>>().join(" "), "ip plain plain plain");
+    }
+
     /// The classpath probe leaves Isolated Projects on (#8261) but configures the build every time, as
     /// before: a reused classpath could miss what a repository didn't serve. Both probes plan the step
     /// the build plans without Isolated Projects. Needs `JAVA_HOME` and Gradle

@@ -290,15 +290,20 @@ fn isolated_scripts_key() -> String {
 /// Written by a sync that failed with Isolated Projects kept: the scripts and the build files' hash.
 const ISOLATED_FAILED: &str = "isolated-failed";
 
-fn isolated_failed_stamp(root: &Path, model: &GradleModel) -> String {
-    format!("{} {}", isolated_scripts_key(), hash_gradle_files(&gradle::build_files(root, model)))
+/// Hashes the build files of the projects `projects` (a sync's report) adds to the build's settings,
+/// whatever model the caller loaded: the writing sync, the next sync and the probe see the same set.
+fn isolated_failed_stamp(root: &Path, dir: &str, projects: &[ReportedProject]) -> Option<String> {
+    let mut model = gradle::load_build(root, Path::new(dir))?;
+    gradle::merge_reported_projects(root, &mut model, projects);
+    Some(format!("{} {}", isolated_scripts_key(), hash_gradle_files(&gradle::build_files(root, &model))))
 }
 
 /// Whether the last sync of this build failed with Isolated Projects kept and its build files haven't
 /// changed since: the sync and the classpath probe then go straight to today's arguments.
 pub(crate) fn isolated_projects_failed(root: &Path, cache: &Path, model: &GradleModel) -> bool {
-    std::fs::read_to_string(gradle::cache_dir(cache, &model.dir).join(ISOLATED_FAILED))
-        .is_ok_and(|stamp| stamp == isolated_failed_stamp(root, model))
+    let cache = gradle::cache_dir(cache, &model.dir);
+    std::fs::read_to_string(cache.join(ISOLATED_FAILED))
+        .is_ok_and(|stamp| Some(stamp) == isolated_failed_stamp(root, &model.dir, &reported_gradle_projects(&cache)))
 }
 
 pub(crate) fn hash_gradle_files(files: &[PathBuf]) -> String {
@@ -605,7 +610,6 @@ pub fn sync_gradle_model(
         return Err(IdeError::cancelled());
     }
     let known_failing = isolated_projects_failed(root, cache_dir, model);
-    let input = model;
     let mut model = model.clone();
     let cache_dir = gradle::cache_dir(cache_dir, &model.dir);
     std::fs::create_dir_all(&cache_dir)?;
@@ -675,14 +679,15 @@ pub fn sync_gradle_model(
         resources: true,
         test_tasks: true,
     };
+    write_cache(&cache_dir, GRADLE_CACHE, &cache)?;
     let stamp = cache_dir.join(ISOLATED_FAILED);
-    if !isolated_failed {
-        let _ = std::fs::remove_file(&stamp);
-    } else if !known_failing {
-        // The build files of the model the next load returns: those the probe and the next sync hash.
-        std::fs::write(&stamp, isolated_failed_stamp(root, input))?;
+    match isolated_failed.then(|| isolated_failed_stamp(root, &model.dir, &cache.projects)).flatten() {
+        Some(text) => std::fs::write(&stamp, text)?,
+        None => {
+            let _ = std::fs::remove_file(&stamp);
+        }
     }
-    write_cache(&cache_dir, GRADLE_CACHE, &cache)
+    Ok(())
 }
 
 /// Runs this build's `openideaReport` task and caches what sbt evaluated. The report plugin is
