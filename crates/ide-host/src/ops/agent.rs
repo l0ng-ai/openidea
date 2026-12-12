@@ -183,6 +183,15 @@ pub fn agent_set_command(host: &Host, window: &str, id: String, command: Option<
     host.project(window)?.agents.set_builtin_command(&id, command)
 }
 
+/// The installs agent `id`'s Executable setting can choose, with their versions, and the
+/// executable used for sign-in. Probes each install's `--version`.
+#[command(trust = trusted)]
+pub async fn agent_executables(host: &Host, window: &str, id: String) -> IdeResult<ide_agent::AgentExecutables> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.executables(&id)).await
+}
+
 /// Sets additional launch arguments for a built-in ACP agent; an empty list resets them.
 #[command(trust = trusted)]
 pub fn agent_set_additional_args(host: &Host, window: &str, id: String, args: Vec<String>) -> IdeResult<()> {
@@ -3272,6 +3281,7 @@ ide_command::domain!(
     agent_dismiss_interrupted,
     agent_entries,
     agent_entries_mobile,
+    agent_executables,
     agent_external_sessions,
     agent_fork,
     agent_fork_session,

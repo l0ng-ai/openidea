@@ -102,6 +102,11 @@ export const commands = {
 	agentEntries: (task: string, subagent: string | null) => typedError<AgentEntry[], IdeError>(__TAURI_INVOKE("agent_entries", { task, subagent })),
 	/**  Sends recent conversation text ahead of a losslessly compressed snapshot over a phone link. */
 	agentEntriesMobile: (task: string, subagent: string | null, recent: boolean) => typedError<MobileConversation, IdeError>(__TAURI_INVOKE("agent_entries_mobile", { task, subagent, recent })),
+	/**
+	 *  The installs agent `id`'s Executable setting can choose, with their versions, and the
+	 *  executable used for sign-in. Probes each install's `--version`.
+	 */
+	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
 	/**  Sessions of the project on this machine that no task holds yet, newest first. */
 	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -4135,6 +4140,27 @@ export type AgentEvent_Serialize =
 ({ type: "swarmRemoved"; swarm: string }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  The task needs attention once (finished turn, explicit input, or failure). */
 ({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; subagent?: never; swarm?: never; text?: never };
+
+export type AgentExecutable = {
+	path: string,
+	/**  `x.y.z` from `--version`; `None` when it did not answer. */
+	version: string | null,
+	/**  The copy OpenIDEA installed and updates. */
+	managed: boolean,
+	/**  The one an empty setting (auto-detection) launches. */
+	auto: boolean,
+};
+
+/**
+ *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
+ *  sign in to the one it launches from a terminal.
+ */
+export type AgentExecutables = {
+	/**  The managed install first, then the ones on `PATH` in `PATH` order. */
+	installs: AgentExecutable[],
+	/**  The executable used for sign-in. Environment values stay with the backend launch. */
+	loginProgram: string | null,
+};
 
 /**  A form the agent asks the user to fill in (ACP `elicitation/create`, form mode). */
 export type AgentForm = {

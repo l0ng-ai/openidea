@@ -2569,6 +2569,8 @@
   "Install Go: https://go.dev/dl/": "Install Go: https://go.dev/dl/",
   "Running go mod init": "Running go mod init",
   "A Cabal package from cabal init.": "A Cabal package from cabal init.",
+  "Sign-in executable: {loginProgram}": "Sign-in executable: {loginProgram}",
+  "Sign in here to use the configured environment.": "Sign in here to use the configured environment.",
   "Executable": "Executable",
   "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.": "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.",
   "PID": "PID",
@@ -6606,5 +6608,7 @@
   "Size project tabs to their names": "Size project tabs to their names",
   "Project tabs of a window group no longer share the row equally": "Project tabs of a window group no longer share the row equally",
   "Tests ({passed}/{total})": "Tests ({passed}/{total})",
-  "Passed": "Passed"
+  "Passed": "Passed",
+  "Empty: uses {autoPath}. Applies to new sessions.": "Empty: uses {autoPath}. Applies to new sessions.",
+  "Installed by OpenIDEA": "Installed by OpenIDEA"
 }

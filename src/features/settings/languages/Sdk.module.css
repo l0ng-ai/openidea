@@ -62,30 +62,6 @@
   min-width: 0;
   max-width: none;
 }
-.sdkCombo {
-  position: relative;
-  display: flex;
-  flex: 1;
-  min-width: 0;
-}
-.sdkComboInput {
-  flex: 1;
-  padding-right: 26px;
-}
-.sdkComboArrow {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  padding: 0 6px;
-  color: var(--fg-muted);
-}
-.sdkComboPopup {
-  padding: 6px 0;
-  overflow: hidden;
-}
 .sdkProblem {
   color: var(--danger);
   font-size: var(--fs-small);

@@ -1277,7 +1277,11 @@ struct Lookups {
     /// A path's metadata: whether it is a file, and whether it is executable.
     files: std::collections::HashMap<std::path::PathBuf, (bool, bool)>,
     search_paths: std::collections::HashMap<Option<std::path::PathBuf>, OsString>,
+    /// [`find_executable_in`]'s answers, by its arguments.
+    found: std::collections::HashMap<FindKey, Option<std::path::PathBuf>>,
 }
+
+type FindKey = (String, OsString, bool, Option<String>);
 
 thread_local! {
     static LOOKUPS: std::cell::RefCell<Option<Lookups>> = const { std::cell::RefCell::new(None) };
@@ -1351,10 +1355,20 @@ pub fn find_executable_in(
     windows: bool,
     pathext: Option<&str>,
 ) -> Option<std::path::PathBuf> {
+    let key = || (name.to_owned(), search.to_owned(), windows, pathext.map(str::to_owned));
+    if let Some(hit) = LOOKUPS.with(|l| l.borrow().as_ref().and_then(|l| l.found.get(&key()).cloned())) {
+        return hit;
+    }
     let names = executable_names(name, windows, pathext);
-    std::env::split_paths(search)
+    let found = std::env::split_paths(search)
         .filter(|d| !d.as_os_str().is_empty())
-        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| file_kind(p).0))
+        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| file_kind(p).0));
+    LOOKUPS.with(|l| {
+        if let Some(l) = l.borrow_mut().as_mut() {
+            l.found.insert(key(), found.clone());
+        }
+    });
+    found
 }
 
 /// Whether `program` is a script to start as `/bin/sh <program>`: on Unix, a `#!` script
