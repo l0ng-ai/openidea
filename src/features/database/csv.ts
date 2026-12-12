@@ -17,7 +17,7 @@ export function detectDelimiter(text: string, path: string): string {
   const cut = text.length > SAMPLE ? text.slice(0, text.lastIndexOf("\n", SAMPLE) + 1 || SAMPLE) : text;
   let best = { delimiter: ",", score: 0 };
   for (const delimiter of DELIMITERS) {
-    const rows = parseDelimited(cut, delimiter, true);
+    const rows = parseDelimited(cut, delimiter).filter((r) => r.length > 1 || r[0] !== "");
     if (!rows.length) continue;
     const counts = new Map<number, number>();
     for (const r of rows) counts.set(r.length, (counts.get(r.length) ?? 0) + 1);

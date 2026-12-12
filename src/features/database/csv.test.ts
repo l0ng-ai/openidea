@@ -39,6 +39,17 @@ describe("csv", () => {
     expect(parseCsv(added, "people.csv").rows).toEqual([[""], ["Bob"], [""], [""]]);
   });
 
+  it("detects the delimiter even when most records are quoted empty fields", () => {
+    const table = parseCsv('id;name\n1;Alice\n""\n""\n""\n', "people.csv");
+    expect(table.delimiter).toBe(";");
+    expect(table.rows).toEqual([
+      ["1", "Alice"],
+      ["", ""],
+      ["", ""],
+      ["", ""],
+    ]);
+  });
+
   it("takes the first row as the header only when it looks like one", () => {
     expect(
       looksLikeHeader([
