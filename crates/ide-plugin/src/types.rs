@@ -1219,8 +1219,12 @@ pub enum TabBadge {
 pub enum TabPlacement {
     #[default]
     Active,
+    SplitLeft,
     SplitRight,
     SplitBottom,
+    BesideLeft,
+    BesideRight,
+    BesideBottom,
 }
 
 /// A plugin-owned web editor tab (`views.open-web-tab`, API 1.23).

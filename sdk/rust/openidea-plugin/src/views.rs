@@ -393,8 +393,12 @@ pub enum TabBadge {
 pub enum TabPlacement {
     #[default]
     Active,
+    SplitLeft,
     SplitRight,
     SplitBottom,
+    BesideLeft,
+    BesideRight,
+    BesideBottom,
 }
 
 /// Specification for opening or focusing a plugin web tab (`host::open_web_tab`, API 1.23).

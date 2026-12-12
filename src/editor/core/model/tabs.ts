@@ -610,6 +610,110 @@ export function adjacentPane(layout: LayoutNode, paneId: string, dir: SplitEdge)
   return null;
 }
 
+export type SplitSizeMap = Readonly<Record<string, Readonly<Record<string, number>>>>;
+
+/** Normalized child fractions summing to 1 for `split`, using mounted percentages when valid. */
+function childFractions(split: Extract<LayoutNode, { kind: "split" }>, splitLayouts?: SplitSizeMap): number[] {
+  const n = split.children.length;
+  const raw = splitLayouts?.[split.id];
+  if (raw) {
+    const vals = split.children.map((c) => raw[nodeId(c)]);
+    if (vals.every((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)) {
+      const total = vals.reduce((a, b) => a + b, 0);
+      if (total > 0) return vals.map((v) => v / total);
+    }
+  }
+  return Array.from({ length: n }, () => 1 / n);
+}
+
+/**
+ * Leaf pane reached when entering `node` from the side facing `dir`, picking the
+ * perpendicular child whose normalized interval overlaps `[crossLo, crossHi]` most
+ * (breaking ties toward the first child) so nested grids land on the pane sharing
+ * the source pane's edge.
+ */
+function spatialEntryLeaf(
+  node: LayoutNode,
+  axis: "row" | "column",
+  fromEnd: boolean,
+  crossLo: number,
+  crossHi: number,
+  splitLayouts?: SplitSizeMap,
+): string {
+  let cur = node;
+  let lo = 0;
+  let hi = 1;
+  while (cur.kind === "split") {
+    if (cur.dir === axis) {
+      cur = fromEnd ? cur.children[cur.children.length - 1]! : cur.children[0]!;
+      continue;
+    }
+    const fractions = childFractions(cur, splitLayouts);
+    const span = hi - lo;
+    let bestIdx = 0;
+    let bestLo = lo;
+    let bestHi = lo + fractions[0]! * span;
+    let bestOverlap = -1;
+    let offset = lo;
+    for (let i = 0; i < cur.children.length; i++) {
+      const cLo = offset;
+      const cHi = offset + fractions[i]! * span;
+      offset = cHi;
+      const overlap = Math.min(cHi, crossHi) - Math.max(cLo, crossLo);
+      if (overlap > bestOverlap + 1e-9) {
+        bestOverlap = overlap;
+        bestIdx = i;
+        bestLo = cLo;
+        bestHi = cHi;
+      }
+    }
+    lo = bestLo;
+    hi = bestHi;
+    cur = cur.children[bestIdx]!;
+  }
+  return cur.paneId;
+}
+
+/**
+ * Spatially adjacent pane to `paneId` in `dir`, tracking perpendicular intervals through
+ * nested splits so `beside-*` placements land on the leaf sharing `paneId`'s edge.
+ * Leaves `adjacentPane` (keyboard split traversal) unchanged.
+ */
+export function spatialAdjacentPane(
+  layout: LayoutNode,
+  paneId: string,
+  dir: SplitEdge,
+  splitLayouts?: SplitSizeMap,
+): string | null {
+  const path = splitPath(layout, paneId);
+  if (!path) return null;
+  const axis: "row" | "column" = dir === "left" || dir === "right" ? "row" : "column";
+  const step = dir === "left" || dir === "top" ? -1 : 1;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const { split, child } = path[i]!;
+    if (split.dir !== axis) continue;
+    const idx = split.children.findIndex((c) => nodeId(c) === child);
+    const target = split.children[idx + step];
+    if (!target) continue;
+    let crossLo = 0;
+    let crossHi = 1;
+    for (let j = i + 1; j < path.length; j++) {
+      const stepDown = path[j]!;
+      if (stepDown.split.dir === axis) continue;
+      const cIdx = stepDown.split.children.findIndex((c) => nodeId(c) === stepDown.child);
+      if (cIdx < 0) continue;
+      const fractions = childFractions(stepDown.split, splitLayouts);
+      const span = crossHi - crossLo;
+      let before = 0;
+      for (let k = 0; k < cIdx; k++) before += fractions[k]!;
+      crossLo = crossLo + before * span;
+      crossHi = crossLo + fractions[cIdx]! * span;
+    }
+    return spatialEntryLeaf(target, axis, step < 0, crossLo, crossHi, splitLayouts);
+  }
+  return null;
+}
+
 /** Exchanges `paneId` with the next sibling in its parent split (or the previous one when last). */
 export function swapPane(s: TabsState, paneId: string): TabsState {
   let changed = false;

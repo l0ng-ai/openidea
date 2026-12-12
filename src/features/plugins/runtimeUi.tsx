@@ -1005,14 +1005,28 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "openWebTab": {
       upsertWebTab(e.pluginId, e.tab);
       const edge =
-        e.tab.placement === "splitRight" ? "right" : e.tab.placement === "splitBottom" ? "bottom" : undefined;
+        e.tab.placement === "splitLeft"
+          ? "left"
+          : e.tab.placement === "splitRight"
+            ? "right"
+            : e.tab.placement === "splitBottom"
+              ? "bottom"
+              : undefined;
+      const beside =
+        e.tab.placement === "besideLeft"
+          ? "left"
+          : e.tab.placement === "besideRight"
+            ? "right"
+            : e.tab.placement === "besideBottom"
+              ? "bottom"
+              : undefined;
       void maybeEditorService()?.openInput(
         {
           kind: PLUGIN_WEB_TAB_EDITOR_KIND,
           key: webTabInputKey(e.pluginId, e.tab.tabId, e.tab.key),
           data: webTabInputData(e.pluginId, e.tab),
         },
-        { focus: e.tab.focus, edge },
+        beside ? { focus: e.tab.focus, beside, singleton: true, refreshData: true } : { focus: e.tab.focus, edge },
       );
       return true;
     }

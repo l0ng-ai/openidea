@@ -2869,8 +2869,12 @@ impl From<views::TabPlacement> for crate::TabPlacement {
     fn from(placement: views::TabPlacement) -> Self {
         match placement {
             views::TabPlacement::Active => Self::Active,
+            views::TabPlacement::SplitLeft => Self::SplitLeft,
             views::TabPlacement::SplitRight => Self::SplitRight,
             views::TabPlacement::SplitBottom => Self::SplitBottom,
+            views::TabPlacement::BesideLeft => Self::BesideLeft,
+            views::TabPlacement::BesideRight => Self::BesideRight,
+            views::TabPlacement::BesideBottom => Self::BesideBottom,
         }
     }
 }

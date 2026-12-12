@@ -231,10 +231,18 @@ interface views {
     enum tab-placement {
         /// Open in the active editor group (or focus if already open).
         active,
+        /// Split to the left of the active editor group.
+        split-left,
         /// Split to the right of the active editor group.
         split-right,
         /// Split below the active editor group.
         split-bottom,
+        /// Open in the adjacent editor group on the left (relocating an existing tab), or split left if none exists.
+        beside-left,
+        /// Open in the adjacent editor group on the right (relocating an existing tab), or split right if none exists.
+        beside-right,
+        /// Open in the adjacent editor group below (relocating an existing tab), or split bottom if none exists.
+        beside-bottom,
     }
 
     /// A plugin-owned web editor tab backed by a declared `[[contributes.webTabs]]` page (API 1.23).

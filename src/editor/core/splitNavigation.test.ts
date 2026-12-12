@@ -6,6 +6,7 @@ import {
   openTab,
   paneIds,
   rotateSplit,
+  spatialAdjacentPane,
   splitPane,
   swapPane,
   type LayoutNode,
@@ -39,6 +40,72 @@ describe("split layout navigation and rearrangement", () => {
     expect(adjacentPane(s.layout, b, "bottom")).toBe(c);
     expect(adjacentPane(s.layout, c, "top")).toBe(b);
     expect(adjacentPane(s.layout, c, "bottom")).toBeNull();
+  });
+
+  it("resolves spatially adjacent panes in 2x2 and resized nested layouts for beside placements", () => {
+    // 2x2 grid: row(column(a, b2), column(c2, d2)) -> lower-left b2 crosses right to lower-right d2
+    let g = seed("/a.ts");
+    const ga = g.activePane;
+    const gRight = splitPane(g, ga, "row");
+    g = gRight.state;
+    const gc = gRight.paneId;
+    const gLeftBot = splitPane(g, ga, "column");
+    g = gLeftBot.state;
+    const gb = gLeftBot.paneId;
+    const gRightBot = splitPane(g, gc, "column");
+    g = gRightBot.state;
+    const gd = gRightBot.paneId;
+
+    expect(spatialAdjacentPane(g.layout, ga, "right")).toBe(gc);
+    expect(spatialAdjacentPane(g.layout, gb, "right")).toBe(gd);
+    expect(spatialAdjacentPane(g.layout, gc, "left")).toBe(ga);
+    expect(spatialAdjacentPane(g.layout, gd, "left")).toBe(gb);
+
+    // 2x2 grid: column(row(a, b), row(c, d)) -> upper-right b crosses bottom to lower-right d
+    let v = seed("/a.ts");
+    const va = v.activePane;
+    const vBot = splitPane(v, va, "column");
+    v = vBot.state;
+    const vc = vBot.paneId;
+    const vTopRight = splitPane(v, va, "row");
+    v = vTopRight.state;
+    const vb = vTopRight.paneId;
+    const vBotRight = splitPane(v, vc, "row");
+    v = vBotRight.state;
+    const vd = vBotRight.paneId;
+
+    expect(spatialAdjacentPane(v.layout, va, "bottom")).toBe(vc);
+    expect(spatialAdjacentPane(v.layout, vb, "bottom")).toBe(vd);
+    expect(spatialAdjacentPane(v.layout, vc, "top")).toBe(va);
+    expect(spatialAdjacentPane(v.layout, vd, "top")).toBe(vb);
+
+    // Resized nested layout: row(column(A, B, C) [40/20/40], column(D, E) [20/80])
+    // B sits at [40%, 60%], which shares its right edge exclusively with E ([20%, 100%]).
+    let r = seed("/a.ts");
+    const ra = r.activePane;
+    const rRight = splitPane(r, ra, "row");
+    r = rRight.state;
+    const rd = rRight.paneId;
+    const rB = splitPane(r, ra, "column");
+    r = rB.state;
+    const rb = rB.paneId;
+    const rC = splitPane(r, rb, "column");
+    r = rC.state;
+    const rc = rC.paneId;
+    const rE = splitPane(r, rd, "column");
+    r = rE.state;
+    const re = rE.paneId;
+    if (r.layout.kind !== "split") throw new Error("expected root split");
+    const leftSplit = r.layout.children[0]!;
+    const rightSplit = r.layout.children[1]!;
+    if (leftSplit.kind !== "split" || rightSplit.kind !== "split") throw new Error("expected nested splits");
+    const sizes = {
+      [leftSplit.id]: { [ra]: 40, [rb]: 20, [rc]: 40 },
+      [rightSplit.id]: { [rd]: 20, [re]: 80 },
+    };
+    expect(spatialAdjacentPane(r.layout, ra, "right", sizes)).toBe(rd);
+    expect(spatialAdjacentPane(r.layout, rb, "right", sizes)).toBe(re);
+    expect(spatialAdjacentPane(r.layout, rc, "right", sizes)).toBe(re);
   });
 
   it("swaps and rotates sibling panes inside a split", () => {

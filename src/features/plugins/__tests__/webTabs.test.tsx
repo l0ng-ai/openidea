@@ -204,6 +204,74 @@ describe("plugin webTabs (API 1.23)", () => {
       { focus: false, edge: "right" },
     );
 
+    // Forced splitLeft & splitBottom map to edge splits (no singleton/beside override).
+    handleRuntimeEvent({
+      type: "openWebTab",
+      pluginId: plugin.id,
+      tab: {
+        tabId: "conversation",
+        key: "ch:left",
+        title: "#left",
+        icon: null,
+        params: null,
+        badge: null,
+        badgeTooltip: null,
+        focus: true,
+        placement: "splitLeft",
+      },
+    });
+    expect(openInput).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: webTabInputKey(plugin.id, "conversation", "ch:left") }),
+      { focus: true, edge: "left" },
+    );
+
+    handleRuntimeEvent({
+      type: "openWebTab",
+      pluginId: plugin.id,
+      tab: {
+        tabId: "conversation",
+        key: "ch:bottom",
+        title: "#bottom",
+        icon: null,
+        params: null,
+        badge: null,
+        badgeTooltip: null,
+        focus: true,
+        placement: "splitBottom",
+      },
+    });
+    expect(openInput).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: webTabInputKey(plugin.id, "conversation", "ch:bottom") }),
+      { focus: true, edge: "bottom" },
+    );
+
+    // Opt-in beside* placements reuse adjacent groups and enable singleton relocation + data refresh.
+    for (const [placement, beside] of [
+      ["besideLeft", "left"],
+      ["besideRight", "right"],
+      ["besideBottom", "bottom"],
+    ] as const) {
+      handleRuntimeEvent({
+        type: "openWebTab",
+        pluginId: plugin.id,
+        tab: {
+          tabId: "conversation",
+          key: `th:${placement}`,
+          title: placement,
+          icon: null,
+          params: null,
+          badge: null,
+          badgeTooltip: null,
+          focus: false,
+          placement,
+        },
+      });
+      expect(openInput).toHaveBeenLastCalledWith(
+        expect.objectContaining({ key: webTabInputKey(plugin.id, "conversation", `th:${placement}`) }),
+        { focus: false, beside, singleton: true, refreshData: true },
+      );
+    }
+
     // Title, icon, and trailing badge updates bump editor tab title revision.
     const input: EditorInput = {
       kind: PLUGIN_WEB_TAB_EDITOR_KIND,
