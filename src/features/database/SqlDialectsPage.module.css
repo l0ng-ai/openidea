@@ -1,0 +1,38 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.defaultRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.list {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-small);
+  overflow-x: auto;
+}
+.head,
+.row {
+  display: grid;
+  grid-template-columns: minmax(94px, 1fr) minmax(100px, 2fr) minmax(112px, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+}
+.head {
+  color: var(--fg-muted);
+  border-bottom: 1px solid var(--border);
+}
+.row > div {
+  min-width: 0;
+}
+.actions {
+  display: flex;
+}
+.hint {
+  margin: 0;
+  color: var(--fg-muted);
+}

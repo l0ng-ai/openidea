@@ -65,6 +65,8 @@ export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToCh
 /** Documents above this size (UTF-16 units) skip per-line decorations. */
 export const HEAVY_LIMIT = 8_000_000;
 
+export { sqlEditorLanguage } from "./sqlEditorLanguage";
+
 export interface EditorDocContext {
   doc: number;
   path: string;

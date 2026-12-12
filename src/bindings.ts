@@ -8211,6 +8211,9 @@ export type DatabaseSettings = {
 	 *  resolves against (completion, inspections, navigation), most specific path first.
 	 */
 	resolutionScopes?: SqlResolutionScope[],
+	globalSqlDialect?: SqlFileDialect | null,
+	projectSqlDialect?: SqlFileDialect | null,
+	sqlDialectRules?: SqlDialectRule[],
 };
 
 /**  System Settings › Date Formats (Git log, Local History, blame). */
@@ -18733,6 +18736,16 @@ export type SpringBeanTarget = {
 	label: string,
 	resolution: SpringBeanResolution,
 };
+
+export type SqlDialectRule = {
+	kind: SqlDialectRuleKind,
+	match: string,
+	dialect: SqlFileDialect | null,
+};
+
+export type SqlDialectRuleKind = "file" | "directory" | "pattern";
+
+export type SqlFileDialect = "generic" | "oracle" | "postgres";
 
 /**  One row of SQL Resolution Scopes. */
 export type SqlResolutionScope = {

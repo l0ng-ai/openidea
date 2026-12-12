@@ -62,7 +62,7 @@ import {
   targetOf,
 } from "./model";
 import { nodeTarget, tableFolder, type DbNode } from "./nodes";
-import { SQL_LANGUAGE } from "./sqlLanguage";
+import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
 import type { ExportData, ExportFormat } from "./export";
@@ -306,7 +306,7 @@ function readConsoleSchemas(): Record<string, string> {
 }
 
 function consoleTargetFromPath(path: string, sources: readonly DataSource[]): string | null {
-  const folder = /(?:^|[\\/])consoles[\\/]db[\\/]([^\\/]+)[\\/]console(?:_\d+)?\.sql$/i.exec(path)?.[1];
+  const folder = MANAGED_CONSOLE_PATH.exec(path)?.[1];
   if (!folder) return null;
   const source = sources.find((candidate) => {
     const id = candidate.id ?? "";
@@ -1023,14 +1023,14 @@ export function consoleDecorations(s: Pick<DatabaseState, "consoles" | "sources"
     if (!source) continue;
     const tint = colorVar(source.color);
     // db_console_path and db_consoles own this directory, including already saved consoles.
-    const match = /[\\/]consoles[\\/]db[\\/][^\\/]+[\\/](console(?:_\d+)?)\.sql$/i.exec(path);
+    const match = MANAGED_CONSOLE_PATH.exec(path);
     if (match) {
       const folder = path.replace(/[\\/]console(?:_\d+)?\.sql$/i, "");
       const root = folder.replace(/[\\/][^\\/]+$/, "");
       const name = source.name || id;
       const label = database ? `${name}: ${database}` : name;
       const icon = sourceIcon(source);
-      out.set(path, { tint, tabTitle: `${match[1]} [${label}]`, tabIcon: icon });
+      out.set(path, { tint, tabTitle: `${match[2]} [${label}]`, tabIcon: icon });
       out.set(folder, { label, icon });
       roots.add(root);
     } else if (tint) out.set(path, { tint });
