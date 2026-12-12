@@ -379,6 +379,7 @@ impl ReportedAndroid {
 /// holding both the `MAIN` action and the `LAUNCHER` category.
 pub fn launcher_in_manifest(text: &str) -> Option<String> {
     let text = strip_comments(text);
+    let names = android_names(&text);
     let mut rest = text.as_str();
     while let Some(start) = rest.find("<activity") {
         let tail = &rest[start..];
@@ -395,8 +396,8 @@ pub fn launcher_in_manifest(text: &str) -> Option<String> {
             let close = if alias { "</activity-alias>" } else { "</activity>" };
             tail.find(close).unwrap_or(tail.len())
         };
-        if launches(&tail[tag_end..body_end])
-            && let Some(name) = attribute(open, "android:name")
+        if launches(&tail[tag_end..body_end], &names)
+            && let Some(name) = names.iter().find_map(|n| attribute(open, n))
         {
             return Some(name);
         }
@@ -405,16 +406,32 @@ pub fn launcher_in_manifest(text: &str) -> Option<String> {
     None
 }
 
+/// `android:name`, and the same attribute under any other prefix the manifest binds to the
+/// Android namespace (`xmlns:a="http://schemas.android.com/apk/res/android"` → `a:name`).
+fn android_names(text: &str) -> Vec<String> {
+    let mut out = vec!["android:name".to_owned()];
+    for (i, _) in text.match_indices("xmlns:") {
+        let binding = &text[i..];
+        let Some(end) = binding.find(|c: char| c == '=' || c.is_whitespace()) else { continue };
+        // `attribute` wants the whitespace before a name.
+        let value = attribute(&format!(" {}", &binding[..binding.find('>').unwrap_or(binding.len())]), &binding[..end]);
+        if value.as_deref() == Some("http://schemas.android.com/apk/res/android") {
+            out.push(format!("{}:name", &binding["xmlns:".len()..end]));
+        }
+    }
+    out
+}
+
 /// Whether one `<intent-filter>` of an activity's body has both the `MAIN` action and the
 /// `LAUNCHER` category, by their exact `android:name`.
-fn launches(body: &str) -> bool {
+fn launches(body: &str, android_names: &[String]) -> bool {
     body.split("<intent-filter").skip(1).any(|filter| {
         let filter = filter.find("</intent-filter>").map_or(filter, |end| &filter[..end]);
         let names = |element: &'static str| {
-            filter
-                .split(element)
-                .skip(1)
-                .filter_map(|tag| attribute(&tag[..tag.find('>').unwrap_or(tag.len())], "android:name"))
+            filter.split(element).skip(1).filter_map(|tag| {
+                let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+                android_names.iter().find_map(|n| attribute(tag, n))
+            })
         };
         names("<action").any(|n| n == "android.intent.action.MAIN")
             && names("<category").any(|n| n == "android.intent.category.LAUNCHER")
@@ -855,6 +872,11 @@ mod tests {
             </intent-filter><intent-filter><category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter></activity>"#;
         assert_eq!(launcher_in_manifest(split), None, "MAIN and LAUNCHER in different filters");
+        let prefixed = r#"<manifest xmlns:tools="http://schemas.android.com/tools"
+            xmlns:a = 'http://schemas.android.com/apk/res/android'><activity tools:name=".T" a:name=".P"><intent-filter>
+            <action a:name="android.intent.action.MAIN"/><category a:name="android.intent.category.LAUNCHER"/>
+            </intent-filter></activity></manifest>"#;
+        assert_eq!(launcher_in_manifest(prefixed).as_deref(), Some(".P"), "another prefix of the namespace");
         let similar = r#"<activity android:name=".Extra"><intent-filter><action android:name="android.intent.action.MAIN_EXTRA"/>
             <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
             <activity android:name=".Main"><intent-filter><action android:name="android.intent.action.MAIN"/>

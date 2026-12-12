@@ -75,6 +75,11 @@ export function AndroidPage() {
           </Button>
         </div>
       ) : null}
+      {current?.gradlePath && (
+        <div className={styles.error} role="alert">
+          {tx`Gradle uses the sdk.dir of local.properties instead: ${tildify(current.gradlePath)}`}
+        </div>
+      )}
       {packages && (
         <div className={styles.error} role="alert">
           {tx`The Android SDK lacks ${packages}. Install with:`}{" "}

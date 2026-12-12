@@ -14,6 +14,8 @@ function labelLimit(widths: number[], available: number): number | undefined {
 
 const pixels = (value: string) => Number.parseFloat(value) || 0;
 
+const clips = (style: CSSStyleDeclaration) => !["", "visible"].includes(style.overflowX);
+
 function measureLabelWidth(toolbar: HTMLElement) {
   if (!toolbar.clientWidth) return;
   const children = Array.from(toolbar.children).filter((child) => child.getClientRects().length > 0);
@@ -26,10 +28,11 @@ function measureLabelWidth(toolbar: HTMLElement) {
   const occupied = children.reduce((sum, child) => {
     const childStyle = getComputedStyle(child);
     // An item the bar has squeezed (flex-shrink) still needs its content's width, or the labels
-    // take that space and the item's button overflows onto its neighbour.
+    // take that space and the item's button overflows onto its neighbour. One that clips its
+    // content (the main menu's slot holds a hidden full-width copy) needs only what it shows.
     const width = child.hasAttribute("data-toolbar-spacer")
       ? pixels(childStyle.minWidth)
-      : Math.max(child.getBoundingClientRect().width, child.scrollWidth);
+      : Math.max(child.getBoundingClientRect().width, clips(childStyle) ? 0 : child.scrollWidth);
     return sum + width + pixels(childStyle.marginLeft) + pixels(childStyle.marginRight);
   }, 0);
   const labelWidth = labels.reduce((sum, label) => sum + label.getBoundingClientRect().width, 0);

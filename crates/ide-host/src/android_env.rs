@@ -36,7 +36,9 @@ fn is_android(root: &Path, cache: &Path, settings: &Settings) -> bool {
 fn scripts_name_android_plugin(root: &Path) -> bool {
     let names = plugin_names(root);
     let names_plugin = |dir: &Path, files: &[&str]| {
-        files.iter().any(|f| std::fs::read_to_string(dir.join(f)).is_ok_and(|text| names_any(&text, &names)))
+        files
+            .iter()
+            .any(|f| std::fs::read_to_string(dir.join(f)).is_ok_and(|text| names_any(&without_comments(&text), &names)))
     };
     if names_plugin(root, ide_build::gradle::BUILD_FILES) {
         return true;
@@ -44,6 +46,7 @@ fn scripts_name_android_plugin(root: &Path) -> bool {
     let settings: String = ide_build::gradle::SETTINGS_FILES
         .iter()
         .filter_map(|f| std::fs::read_to_string(root.join(f)).ok())
+        .map(|text| without_comments(&text))
         .collect::<Vec<_>>()
         .join("\n");
     if names_any(&settings, &names) {
@@ -69,35 +72,49 @@ fn included_dirs(settings: &str) -> impl Iterator<Item = PathBuf> + '_ {
     })
 }
 
-/// The `"…"` / `'…'` literals of a Gradle script, each closed by its own quote; `//` and `/* */`
-/// comments (whose apostrophes open nothing) are skipped.
+/// The `"…"` / `'…'` literals of a Gradle script [without its comments](without_comments), each
+/// closed by its own quote.
 fn string_literals(script: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = script;
-    while let Some(i) = rest.find(['"', '\'', '/']) {
-        let tail = &rest[i..];
-        if let Some(comment) = tail.strip_prefix("//") {
-            rest = comment.find('\n').map_or("", |end| &comment[end..]);
-        } else if let Some(comment) = tail.strip_prefix("/*") {
-            rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
-        } else if let Some(after) = tail.strip_prefix('/') {
-            rest = after;
-        } else {
-            // The closing quote: the first unescaped one (`"\""` is one literal).
-            let quote = tail.as_bytes()[0];
-            let body = &tail.as_bytes()[1..];
-            let mut i = 0;
-            while i < body.len() && body[i] != quote {
-                i += if body[i] == b'\\' { 2 } else { 1 };
-            }
-            if i >= body.len() {
-                break;
-            }
-            out.push(&tail[1..1 + i]);
-            rest = &tail[i + 2..];
-        }
+    while let Some(i) = rest.find(['"', '\'']) {
+        let Some(len) = literal_len(&rest[i..]) else { break };
+        out.push(&rest[i + 1..i + len - 1]);
+        rest = &rest[i + len..];
     }
     out
+}
+
+/// The length of the literal `text` starts with, quotes included: it closes at the first
+/// unescaped one (`"\""` is one literal).
+fn literal_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() && bytes[i] != bytes[0] {
+        i += if bytes[i] == b'\\' { 2 } else { 1 };
+    }
+    (i < bytes.len()).then_some(i + 1)
+}
+
+/// A Gradle script without its `//` and `/* */` comments; those inside a literal (`"https://…"`) stay.
+fn without_comments(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    let mut rest = script;
+    while let Some(i) = rest.find(['"', '\'', '/']) {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        if rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            out.push(' ');
+            rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
+        } else {
+            let len = if rest.starts_with('/') { 1 } else { literal_len(rest).unwrap_or(rest.len()) };
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+        }
+    }
+    out + rest
 }
 
 /// [`ANDROID_PLUGIN_NAMES`] and the accessors (`plugins.mobile.app`) of the project's version
@@ -184,6 +201,26 @@ fn effective_sdk(resolved: Option<(PathBuf, SdkSource)>, root: &Path) -> Option<
         .or(resolved)
 }
 
+/// The SDK Gradle builds with: AGP takes `sdk.dir` of `local.properties` over the environment its
+/// children get, so over the setting and the `.envrc` too.
+fn gradle_sdk(root: &Path, effective: Option<PathBuf>) -> Option<PathBuf> {
+    let properties = std::fs::read_to_string(root.join("local.properties")).ok();
+    properties.and_then(|t| ide_android::sdk_dir(&t)).map(|dir| root.join(dir)).or(effective)
+}
+
+/// Held while a project's SDK is stored, so that closing the project either waits and clears it
+/// ([`project_closed`]) or keeps it from being stored.
+static COMMIT: Mutex<()> = Mutex::new(());
+
+/// Once `project.closed` is cancelled and before its environment is cleared: lets a running
+/// [`apply`] finish, and forgets the last report, so the next time the project opens starts anew.
+pub fn project_closed(project: &Project) {
+    drop(COMMIT.lock().unwrap_or_else(|e| e.into_inner()));
+    if let Some(reported) = REPORTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        reported.remove(&project.root);
+    }
+}
+
 /// Applies the project's Android SDK to its environment, or clears it; returns whether it changed.
 pub fn apply(project: &Project) -> bool {
     let trusted = project.is_trusted() && !project.light;
@@ -195,6 +232,10 @@ pub fn apply(project: &Project) -> bool {
     let detected = detect(trusted, &project.root, &project.build_cache_dir(), &settings);
     let android = detected.is_some();
     let resolved = detected.flatten();
+    let _commit = COMMIT.lock().unwrap_or_else(|e| e.into_inner());
+    if project.closed.is_cancelled() {
+        return false;
+    }
     // The root keeps the detected SDK: its own `.envrc` overrides it live, and once the `.envrc`
     // drops its SDK the detected one applies again. Agent worktrees have no `.envrc` of their own:
     // they follow the root's, kept current through reloads, even when only the `.envrc` names an SDK.
@@ -257,7 +298,9 @@ pub struct AndroidSdkStatus {
     pub source: Option<String>,
     /// The variable of an `environment` source: `ANDROID_HOME` or `ANDROID_SDK_ROOT`.
     pub variable: Option<String>,
-    /// `sdkmanager` packages the SDK lacks for the synced modules (`platform-tools`, `platforms;android-36`).
+    /// The SDK Gradle uses instead of `path`, when `sdk.dir` of `local.properties` names another one.
+    pub gradle_path: Option<String>,
+    /// `sdkmanager` packages Gradle's SDK lacks for the synced modules (`platform-tools`, `platforms;android-36`).
     pub missing: Vec<String>,
     /// The command installing `missing`.
     pub install_command: Option<String>,
@@ -271,6 +314,7 @@ pub fn status(project: &Project) -> AndroidSdkStatus {
             path: None,
             source: None,
             variable: None,
+            gradle_path: None,
             missing: Vec::new(),
             install_command: None,
         };
@@ -280,8 +324,10 @@ pub fn status(project: &Project) -> AndroidSdkStatus {
         .filter_map(|m| m.compile_sdk.as_deref())
         .map(ide_build::android::platform_dir)
         .collect();
-    let missing = ide_android::missing_packages(&sdk, &platforms);
-    let install_command = (!missing.is_empty()).then(|| ide_android::sdkmanager_command(&sdk, &missing));
+    let gradle = gradle_sdk(&project.root, None).filter(|dir| *dir != sdk);
+    let used = gradle.as_ref().unwrap_or(&sdk);
+    let missing = ide_android::missing_packages(used, &platforms);
+    let install_command = (!missing.is_empty()).then(|| ide_android::sdkmanager_command(used, &missing));
     let (source, variable) = match source {
         SdkSource::Setting => ("setting", None),
         SdkSource::LocalProperties => ("localProperties", None),
@@ -292,6 +338,7 @@ pub fn status(project: &Project) -> AndroidSdkStatus {
         path: Some(sdk.to_string_lossy().into_owned()),
         source: Some(source.to_owned()),
         variable,
+        gradle_path: gradle.map(|dir| dir.to_string_lossy().into_owned()),
         missing,
         install_command,
     }
@@ -320,23 +367,30 @@ fn problem(sdk: Option<&Path>, platforms: &[String]) -> Option<(&'static str, St
     ))
 }
 
+/// [`problem`] of an Android project after a sync, which reported its modules or not: without an SDK
+/// the first sync fails before it can, while what an SDK lacks depends on the modules.
+fn report_after_sync(sdk: Option<&Path>, modules: bool, platforms: &[String]) -> Option<(&'static str, String)> {
+    if sdk.is_some() && !modules { None } else { problem(sdk, platforms) }
+}
+
 /// After a Gradle sync: applies the SDK (an Android module may have appeared) and reports what it lacks.
 pub async fn after_gradle_sync(project: &Project) {
     apply_and_restart(project).await;
     let settings = project.settings.effective();
-    let modules = ide_build::android_modules(&project.root, &project.build_cache_dir(), &settings);
-    let trusted = project.is_trusted() && !project.light;
-    let report = if modules.is_empty() || !trusted {
-        None
-    } else {
-        // `missing_packages` drops repeats.
-        let platforms: Vec<String> =
-            modules.iter().filter_map(|m| m.compile_sdk.as_deref()).map(ide_build::android::platform_dir).collect();
-        // The `.envrc` may set an SDK the host resolves none for.
-        let sdk = effective_sdk(resolve(&project.root, &settings), &project.root).map(|(dir, _)| dir);
-        problem(sdk.as_deref(), &platforms)
-    };
+    let cache = project.build_cache_dir();
+    let modules = ide_build::android_modules(&project.root, &cache, &settings);
+    let platforms: Vec<String> =
+        modules.iter().filter_map(|m| m.compile_sdk.as_deref()).map(ide_build::android::platform_dir).collect();
+    let report =
+        detect(project.is_trusted() && !project.light, &project.root, &cache, &settings).and_then(|resolved| {
+            // The `.envrc` may set an SDK the host resolves none for.
+            let sdk = gradle_sdk(&project.root, effective_sdk(resolved, &project.root).map(|(dir, _)| dir));
+            report_after_sync(sdk.as_deref(), !modules.is_empty(), &platforms)
+        });
     let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
+    if project.closed.is_cancelled() {
+        return;
+    }
     let reported = reported.get_or_insert_with(HashMap::new);
     match report {
         Some((title, body)) if reported.get(&project.root) != Some(&body) => {
@@ -370,6 +424,97 @@ mod tests {
         let chosen = dir.path().join("chosen-sdk");
         settings.languages.android.sdk = chosen.to_string_lossy().into_owned();
         assert_eq!(detect(true, &root, &cache, &settings).flatten(), Some((chosen, SdkSource::Setting)));
+    }
+
+    #[test]
+    fn commented_out_plugins_do_not_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("build.gradle.kts");
+        let android = || is_android(dir.path(), dir.path(), &Settings::default());
+        std::fs::write(&script, "// id(\"com.android.application\")\n/* alias(libs.plugins.android.library) */")
+            .unwrap();
+        assert!(!android());
+        std::fs::write(&script, "maven(\"https://m.example\") // it's\nid(\"com.android.application\")").unwrap();
+        assert!(android(), "the `//` of an address starts no comment");
+    }
+
+    #[test]
+    fn gradle_takes_sdk_dir_over_every_other_sdk() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = || Some(PathBuf::from("/chosen"));
+        assert_eq!(gradle_sdk(dir.path(), chosen()), chosen());
+        std::fs::write(dir.path().join("local.properties"), "sdk.dir=other-sdk\n").unwrap();
+        assert_eq!(gradle_sdk(dir.path(), chosen()), Some(dir.path().join("other-sdk")));
+    }
+
+    /// A trusted Android project open in a host whose notifications are collected.
+    fn opened(base: &Path) -> (crate::Host, std::sync::Arc<Project>, std::sync::Arc<Mutex<Vec<String>>>) {
+        struct Titles(std::sync::Arc<Mutex<Vec<String>>>);
+        impl ide_core::EventSink for Titles {
+            fn emit(&self, event: IdeEvent) {
+                if let IdeEvent::Notify { title, .. } = event {
+                    self.0.lock().unwrap().push(title);
+                }
+            }
+        }
+        let root = base.join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("build.gradle"), "plugins { id 'com.android.application' }").unwrap();
+        // An SDK without `platform-tools`.
+        std::fs::write(root.join("local.properties"), "sdk.dir=sdk\n").unwrap();
+        let titles = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = titles.clone();
+        let host = crate::Host::new(crate::HostConfig {
+            sink_for: Box::new(move |_| std::sync::Arc::new(Titles(sink.clone()))),
+            ..crate::HostConfig::for_test(base)
+        });
+        host.trust.decide(&root, true, false).unwrap();
+        let project = host.open_project("main", &root).unwrap();
+        (host, project, titles)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_closed_project_stores_no_sdk() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let (host, project, _) = opened(&base);
+        let stored = || !ide_core::project_env::for_dir(&project.root).is_empty();
+        assert!(stored(), "applied while it opened");
+        host.close_project("main");
+        assert!(!stored());
+        assert!(!apply(&project), "a sync's update finishing after the close");
+        assert!(!stored());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_problem_is_reported_once_each_time_the_project_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let (host, project, titles) = opened(&base);
+        let count = || titles.lock().unwrap().iter().filter(|t| *t == "Android SDK components missing").count();
+        let cache = serde_json::json!({ "hash": "", "at_ms": 1.0, "error": null, "tasks": [], "projects": [
+            { "path": ":", "dir": project.root, "android": { "type": "application", "compileSdk": "android-36" } },
+        ]});
+        std::fs::create_dir_all(project.build_cache_dir()).unwrap();
+        std::fs::write(project.build_cache_dir().join("gradle.json"), cache.to_string()).unwrap();
+        after_gradle_sync(&project).await;
+        after_gradle_sync(&project).await;
+        assert_eq!(count(), 1, "the second sync stays quiet");
+        host.close_project("main");
+        after_gradle_sync(&project).await;
+        assert_eq!(count(), 1, "closed");
+        let project = host.open_project("main", &project.root).unwrap();
+        after_gradle_sync(&project).await;
+        assert_eq!(count(), 2, "opened again");
+        host.close_project("main");
+    }
+
+    #[test]
+    fn a_missing_sdk_is_reported_even_when_the_sync_found_no_module() {
+        assert_eq!(report_after_sync(None, false, &[]).unwrap().0, "Android SDK not found");
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(report_after_sync(Some(empty.path()), false, &[]), None);
+        assert_eq!(report_after_sync(Some(empty.path()), true, &[]).unwrap().0, "Android SDK components missing");
     }
 
     #[test]
@@ -437,7 +582,7 @@ mod tests {
         // An apostrophe in a comment opens no literal; each literal closes on its own quote.
         let commented = "// don't edit\n/* it's */ include(\":feature:app\", ':lib:x')\ninclude \"it's:odd\"";
         assert_eq!(
-            included_dirs(commented).collect::<Vec<_>>(),
+            included_dirs(&without_comments(commented)).collect::<Vec<_>>(),
             [PathBuf::from("feature/app"), PathBuf::from("lib/x")]
         );
         // An escaped quote doesn't close its literal.
