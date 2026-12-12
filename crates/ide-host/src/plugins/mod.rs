@@ -55,6 +55,7 @@ mod mcp;
 pub mod navigation;
 mod network_inbox;
 mod points;
+mod project_generators;
 mod project_structure;
 mod project_view;
 mod providers;

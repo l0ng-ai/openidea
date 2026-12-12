@@ -1,8 +1,9 @@
 //! The built-in generators: `generators/<id>.toml`, embedded at build time.
 
 use crate::model::{ChoiceOption, Def, Field, FieldDef, FieldKind, FieldKindDef, GeneratorInfo, OptionDef, When};
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 macro_rules! generators {
     ($($id:literal),* $(,)?) => {
@@ -80,20 +81,140 @@ pub(crate) fn parse(id: &str, source: &str) -> Result<Def, String> {
     Ok(def)
 }
 
-pub(crate) fn defs() -> &'static [Def] {
-    static DEFS: OnceLock<Vec<Def>> = OnceLock::new();
+pub(crate) fn defs() -> &'static [Arc<Def>] {
+    static DEFS: OnceLock<Vec<Arc<Def>>> = OnceLock::new();
     DEFS.get_or_init(|| {
         SOURCES
             .iter()
             .filter_map(|(id, source)| {
-                parse(id, source).inspect_err(|e| tracing::error!("skipping generator: {e}")).ok()
+                parse(id, source).inspect_err(|e| tracing::error!("skipping generator: {e}")).ok().map(Arc::new)
             })
             .collect()
     })
 }
 
-pub(crate) fn def(id: &str) -> Option<&'static Def> {
-    defs().iter().find(|d| d.id == id)
+struct PluginEntry {
+    seq: u64,
+    _plugin_id: String,
+    def: Arc<Def>,
+}
+
+fn plugin_entries() -> &'static RwLock<Vec<PluginEntry>> {
+    static ENTRIES: OnceLock<RwLock<Vec<PluginEntry>>> = OnceLock::new();
+    ENTRIES.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// A validated project generator contributed by a plugin (`[[contributes.projectGenerators]]`).
+#[derive(Debug)]
+pub struct ParsedGenerator {
+    def: Def,
+    programs: Vec<String>,
+}
+
+impl ParsedGenerator {
+    pub fn id(&self) -> &str {
+        &self.def.id
+    }
+
+    pub fn icon(&self) -> &str {
+        &self.def.icon
+    }
+
+    /// Attaches a sanitized inline SVG icon read from the plugin package.
+    pub fn set_icon_svg(&mut self, svg: String) {
+        self.def.icon_svg = Some(svg);
+    }
+
+    /// Literal program names referenced by `requires`, `steps`, and `after`
+    /// (used by the plugin host to derive `process:<program>` capabilities).
+    pub fn programs(&self) -> &[String] {
+        &self.programs
+    }
+
+    /// HTTPS hosts referenced by `[[remote-fields]]` (used to derive `net:<host>` capabilities).
+    pub fn remote_hosts(&self) -> Vec<String> {
+        let mut hosts = BTreeSet::new();
+        for rf in &self.def.remote_fields {
+            if let Some(rest) = rf.url.strip_prefix("https://") {
+                let host = rest.split(['/', ':']).next().unwrap_or_default().trim();
+                if !host.is_empty() {
+                    hosts.insert(host.to_owned());
+                }
+            }
+        }
+        hosts.into_iter().collect()
+    }
+}
+
+/// Parses and validates a plugin-contributed generator TOML (same schema as `generators/<id>.toml`).
+pub fn parse_plugin_generator(source: &str) -> Result<ParsedGenerator, String> {
+    let def: Def = toml::from_str(source).map_err(|e| format!("invalid project generator TOML: {e}"))?;
+    if def.id.trim().is_empty()
+        || !def.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(format!("invalid generator id {:?}: expected lowercase ASCII, digits, `-` or `_`", def.id));
+    }
+    if def.name.trim().is_empty() {
+        return Err(format!("generator {:?} has an empty name", def.id));
+    }
+    if def.group.trim().is_empty() {
+        return Err(format!("generator {:?} has an empty group", def.id));
+    }
+
+    let mut programs = BTreeSet::new();
+    for r in &def.requires {
+        let p = r.program.trim();
+        if !p.is_empty() && !p.contains("{{") {
+            programs.insert(p.to_owned());
+        }
+    }
+    for s in def.steps.iter().chain(&def.after) {
+        if s.package.is_some() {
+            programs.insert("npx".to_owned());
+        } else {
+            let p = s.program.trim();
+            if !p.is_empty() && !p.contains("{{") {
+                programs.insert(p.to_owned());
+            }
+        }
+    }
+
+    for rf in &def.remote_fields {
+        if !rf.url.starts_with("https://") {
+            return Err(format!("generator {:?}: remote-field {:?} url must use https://", def.id, rf.id));
+        }
+        if rf.id.trim().is_empty() || rf.value_key.trim().is_empty() {
+            return Err(format!("generator {:?}: remote-field needs non-empty `id` and `value-key`", def.id));
+        }
+    }
+
+    Ok(ParsedGenerator { def, programs: programs.into_iter().collect() })
+}
+
+/// Registers a validated plugin generator in the global New Project catalog.
+/// Returns a handle passed to [`unregister_plugin_generator`] on plugin unload.
+pub fn register_plugin_generator(plugin_id: &str, generator: ParsedGenerator) -> u64 {
+    let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut guard) = plugin_entries().write() {
+        guard.push(PluginEntry { seq, _plugin_id: plugin_id.to_owned(), def: Arc::new(generator.def) });
+    }
+    seq
+}
+
+/// Removes a previously registered plugin generator from the catalog.
+pub fn unregister_plugin_generator(seq: u64) {
+    if let Ok(mut guard) = plugin_entries().write() {
+        guard.retain(|e| e.seq != seq);
+    }
+}
+
+pub(crate) fn def(id: &str) -> Option<Arc<Def>> {
+    if let Some(d) = defs().iter().find(|d| d.id == id) {
+        return Some(Arc::clone(d));
+    }
+    plugin_entries().read().ok()?.iter().find(|e| e.def.id == id).map(|e| Arc::clone(&e.def))
 }
 
 pub(crate) fn when_map(when: &When) -> BTreeMap<String, Vec<String>> {
@@ -137,6 +258,7 @@ pub(crate) fn info(def: &Def) -> GeneratorInfo {
         name: def.name.clone(),
         group: def.group.clone(),
         icon: def.icon.clone(),
+        icon_svg: def.icon_svg.clone(),
         order: def.order,
         description: def.description.clone(),
         platforms: def.platforms.clone(),
@@ -145,16 +267,33 @@ pub(crate) fn info(def: &Def) -> GeneratorInfo {
         git: def.git,
         fields: def.fields.iter().map(field).collect(),
         directory: def.directory.clone(),
-        dynamic: def.service.is_some(),
+        dynamic: def.service.is_some() || !def.remote_fields.is_empty(),
     }
 }
 
-/// Every generator, in list order: by group as first listed, then `order`.
+/// Every generator (built-in + active plugins), in list order: by group as first listed, then `order`.
 pub fn catalog() -> Vec<GeneratorInfo> {
-    let defs = defs();
-    let group_rank = |g: &str| defs.iter().position(|d| d.group == g).unwrap_or(usize::MAX);
-    let mut out: Vec<GeneratorInfo> = defs.iter().map(info).collect();
-    out.sort_by(|a, b| group_rank(&a.group).cmp(&group_rank(&b.group)).then(a.order.cmp(&b.order)));
+    let builtins = defs();
+    let mut seen: BTreeSet<String> = builtins.iter().map(|d| d.id.clone()).collect();
+    let mut all: Vec<Arc<Def>> = builtins.iter().cloned().collect();
+
+    if let Ok(plugins) = plugin_entries().read() {
+        for entry in plugins.iter() {
+            if seen.insert(entry.def.id.clone()) {
+                all.push(Arc::clone(&entry.def));
+            }
+        }
+    }
+
+    let group_rank = |g: &str| builtins.iter().position(|d| d.group == g).unwrap_or(usize::MAX);
+    let mut out: Vec<GeneratorInfo> = all.iter().map(|d| info(d)).collect();
+    out.sort_by(|a, b| {
+        group_rank(&a.group)
+            .cmp(&group_rank(&b.group))
+            .then_with(|| a.group.cmp(&b.group))
+            .then(a.order.cmp(&b.order))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     out
 }
 
@@ -370,5 +509,36 @@ mod tests {
             }
             assert!(missing.is_empty(), "{locale}.json lacks {missing:#?}");
         }
+    }
+
+    #[test]
+    fn plugin_generator_registers_and_unregisters() {
+        let toml = r#"
+id = "test-plugin-gen"
+name = "Test Plugin Generator"
+group = "Java"
+icon = "project-java"
+order = 99
+
+[[requires]]
+program = "blade"
+
+[[steps]]
+label = "Init"
+program = "blade"
+cwd = "parent"
+args = ["init", "{{name}}"]
+"#;
+        let parsed = parse_plugin_generator(toml).expect("valid generator");
+        assert_eq!(parsed.id(), "test-plugin-gen");
+        assert_eq!(parsed.programs(), &["blade".to_owned()]);
+
+        let seq = register_plugin_generator("community.test", parsed);
+        assert!(catalog().iter().any(|g| g.id == "test-plugin-gen"));
+        assert!(def("test-plugin-gen").is_some());
+
+        unregister_plugin_generator(seq);
+        assert!(!catalog().iter().any(|g| g.id == "test-plugin-gen"));
+        assert!(def("test-plugin-gen").is_none());
     }
 }

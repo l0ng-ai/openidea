@@ -1,7 +1,9 @@
 //! Project generation services: their metadata becomes form fields, and the
 //! project is the zip they build from the field values.
 
-use crate::model::{ChoiceOption, Dependency, DependencyGroup, Field, FieldKind, Provider, Values};
+use crate::model::{
+    ChoiceOption, Dependency, DependencyGroup, Field, FieldKind, OptionDef, Provider, RemoteFieldDef, Values,
+};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_tools::Http;
 use serde_json::Value;
@@ -396,6 +398,86 @@ fn starter_groups(meta: &Value, resolved: &Value, version: &str) -> IdeResult<Ve
     Ok(groups)
 }
 
+fn is_truthy(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+/// Parses a JSON array into `ChoiceOption`s for a `[[remote-fields]]` declaration,
+/// placing promoted items first when `promoted_key` is set.
+pub(crate) fn parse_remote_choices(meta: &Value, def: &RemoteFieldDef) -> Vec<ChoiceOption> {
+    let Some(arr) = meta.as_array() else {
+        return Vec::new();
+    };
+    let mut promoted = Vec::new();
+    let mut others = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+
+    for item in arr {
+        let value = str_of(item, &def.value_key).trim();
+        if value.is_empty() || !seen.insert(value.to_owned()) {
+            continue;
+        }
+        let raw_label =
+            def.label_key.as_deref().map(|k| str_of(item, k).trim()).filter(|s| !s.is_empty()).unwrap_or(value);
+        let is_promoted = def.promoted_key.as_deref().is_some_and(|k| is_truthy(item.get(k)));
+        let label = if raw_label == value {
+            if is_promoted { format!("{value} (promoted)") } else { value.to_owned() }
+        } else if is_promoted {
+            format!("{raw_label} ({value})")
+        } else {
+            format!("{raw_label} — {value}")
+        };
+        let opt = ChoiceOption { value: value.to_owned(), label };
+        if is_promoted {
+            promoted.push(opt);
+        } else {
+            others.push(opt);
+        }
+    }
+
+    promoted.extend(others);
+    promoted
+}
+
+fn fallback_choices(defs: &[OptionDef]) -> Vec<ChoiceOption> {
+    defs.iter()
+        .map(|o| match o {
+            OptionDef::Value(v) => ChoiceOption { value: v.clone(), label: v.clone() },
+            OptionDef::Labeled { value, label } => ChoiceOption { value: value.clone(), label: label.clone() },
+        })
+        .collect()
+}
+
+/// Fetches dynamic choice fields declared via `[[remote-fields]]`, falling back to
+/// their static `fallback` options when offline or on error.
+pub(crate) fn remote_fields(defs: &[RemoteFieldDef], cancel: &CancellationToken) -> Vec<Field> {
+    let mut out = Vec::with_capacity(defs.len());
+    for def in defs {
+        let options = match get_json(&def.url, "application/json", cancel) {
+            Ok(meta) => {
+                let parsed = parse_remote_choices(&meta, def);
+                if parsed.is_empty() { fallback_choices(&def.fallback) } else { parsed }
+            }
+            Err(_) => fallback_choices(&def.fallback),
+        };
+        let default = options.first().map(|o| o.value.clone()).unwrap_or_default();
+        out.push(Field {
+            id: def.id.clone(),
+            label: def.label.clone(),
+            kind: FieldKind::Choice { options, segmented: false },
+            default,
+            visible: BTreeMap::new(),
+            hint: def.hint.clone(),
+            remember: def.remember,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,5 +602,29 @@ mod tests {
         assert_eq!(groups[0].items[0].name, "Spring Web");
         assert!(starter_groups(&meta, &deps, "3.5.0").is_err());
         assert!(starter_groups(&meta, &serde_json::json!({"bootVersion":"4.0.0"}), "4.0.0").is_err());
+    }
+
+    #[test]
+    fn remote_choices_sort_promoted_first_and_deduplicate() {
+        let def = RemoteFieldDef {
+            id: "product".into(),
+            label: "Product:".into(),
+            url: "https://example.com/releases.json".into(),
+            value_key: "releaseKey".into(),
+            label_key: Some("productVersion".into()),
+            promoted_key: Some("promoted".into()),
+            hint: String::new(),
+            remember: false,
+            fallback: Vec::new(),
+        };
+        let payload = json!([
+            { "releaseKey": "v1", "productVersion": "Version 1", "promoted": "false" },
+            { "releaseKey": "v2", "productVersion": "Version 2", "promoted": "true" },
+            { "releaseKey": "v2", "productVersion": "Version 2 dup", "promoted": true },
+            { "releaseKey": "v3", "productVersion": "Version 3", "promoted": true }
+        ]);
+        let choices = parse_remote_choices(&payload, &def);
+        let values: Vec<&str> = choices.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(values, ["v2", "v3", "v1"]);
     }
 }

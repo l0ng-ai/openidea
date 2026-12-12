@@ -105,13 +105,17 @@ fn project_folder(def: &Def, name: &str, values: &Values) -> String {
         .unwrap_or_else(|| name.to_owned())
 }
 
-/// The fields a project service adds to the form (its metadata); empty for other generators.
+/// The fields a project service or remote-fields adds to the form; empty for other generators.
 pub fn options(id: &str, values: &Values, cancel: &CancellationToken) -> IdeResult<Vec<Field>> {
     let def = def(id).ok_or_else(|| unknown(id))?;
-    match &def.service {
-        Some(service) => providers::fields(service.provider, values, cancel),
-        None => Ok(Vec::new()),
+    let mut out = match &def.service {
+        Some(service) => providers::fields(service.provider, values, cancel)?,
+        None => Vec::new(),
+    };
+    if !def.remote_fields.is_empty() {
+        out.extend(providers::remote_fields(&def.remote_fields, cancel));
     }
+    Ok(out)
 }
 
 /// `a` ≥ `b`, comparing the numeric parts of dotted versions.
@@ -159,14 +163,14 @@ fn needs(def: &Def, values: &Values, program: &str) -> bool {
 
 /// Whether generator `id` runs `program` for `values`.
 pub fn needs_program(id: &str, values: &Values, program: &str) -> bool {
-    def(id).is_some_and(|def| needs(def, &with_defaults(def, "app", values), program))
+    def(id).is_some_and(|def| needs(&def, &with_defaults(&def, "app", values), program))
 }
 
 /// The programs `id` needs for `values`, and whether this machine has them.
 pub fn requirements(id: &str, values: &Values, goroot: Option<&Path>) -> IdeResult<Vec<Requirement>> {
     let def = def(id).ok_or_else(|| unknown(id))?;
-    let values = with_defaults(def, "app", values);
-    let tools = Toolchain::new(def, &values, goroot);
+    let values = with_defaults(&def, "app", values);
+    let tools = Toolchain::new(&def, &values, goroot);
     let mut out: Vec<Requirement> = Vec::new();
     for r in def.requires.iter().filter(|r| matches(&r.when, &values)) {
         let req = requirement(r, &values, &tools);
@@ -449,7 +453,7 @@ pub fn create(
     emit: Emit,
 ) -> IdeResult<PathBuf> {
     let def = def(&req.generator).ok_or_else(|| unknown(&req.generator))?;
-    create_with(def, req, goroot, cancel, emit)
+    create_with(&def, req, goroot, cancel, emit)
 }
 
 pub(crate) fn create_with(
