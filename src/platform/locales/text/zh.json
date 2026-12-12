@@ -2172,6 +2172,7 @@
   "Evaluate in the debug console": "在调试控制台中计算",
   "Evaluation result": "计算结果",
   "Everything is up to date": "一切都是最新的",
+  "Exception": "异常",
   "Exception Breakpoints": "异常断点",
   "Exception breakpoints": "异常断点",
   "Java Exception Breakpoints": "Java 异常断点",
@@ -13543,5 +13544,7 @@
   "Unity Settings…": "Unity 设置…",
   "Refresh Unity assets after saving a file": "保存文件后刷新 Unity 资源",
   "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.": "已连接的 Unity 编辑器会导入 Assets 和 Packages 下的更改并编译；如果其偏好设置关闭了 Auto Refresh，则不会刷新。",
-  "Unity controls are disabled in Restricted Mode.": "受限模式下无法使用 Unity 控件。"
+  "Unity controls are disabled in Restricted Mode.": "受限模式下无法使用 Unity 控件。",
+  "Discover Maven projects automatically": "自动发现 Maven 项目",
+  "When off, Maven loads only projects you add and their modules.": "关闭后，Maven 仅加载您手动添加的项目及其模块。"
 }
