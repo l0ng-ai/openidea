@@ -7,10 +7,12 @@
 //!
 //! Every function blocks; callers run them off the UI / command threads.
 
+mod avd;
 mod ios;
 mod model;
 mod process;
 
+pub use avd::{Avd, avd_home, parse_avd_names, read_avd};
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
 
@@ -58,6 +60,111 @@ fn sdk_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Where a project's Android SDK was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdkSource {
+    /// Settings › Languages & Frameworks › Android.
+    Setting,
+    /// `sdk.dir` of the project's `local.properties`, which Gradle reads too.
+    LocalProperties,
+    /// `ANDROID_HOME` / `ANDROID_SDK_ROOT`.
+    Environment,
+    /// The folder Android Studio installs to.
+    Default,
+}
+
+/// The project's Android SDK: `setting` (relative to `project`), then `sdk.dir` of
+/// `<project>/local.properties`, then the environment, then the default folder. Only an
+/// existing folder counts, except an explicit setting or `sdk.dir`, which are kept so a
+/// missing SDK can be reported where it was configured.
+pub fn resolve_sdk(
+    setting: &str,
+    project: &Path,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<(PathBuf, SdkSource)> {
+    let setting = setting.trim();
+    if !setting.is_empty() {
+        return Some((project.join(expand_home(setting, &env)), SdkSource::Setting));
+    }
+    if let Some(dir) = std::fs::read_to_string(project.join("local.properties")).ok().and_then(|t| sdk_dir(&t)) {
+        return Some((project.join(dir), SdkSource::LocalProperties));
+    }
+    let from_env = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .iter()
+        .filter_map(|k| env(k).filter(|v| !v.is_empty()).map(PathBuf::from))
+        .find(|p| p.is_dir());
+    if let Some(dir) = from_env {
+        return Some((dir, SdkSource::Environment));
+    }
+    default_sdk_dirs(&env).into_iter().find(|p| p.is_dir()).map(|p| (p, SdkSource::Default))
+}
+
+fn expand_home(path: &str, env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    match (path.strip_prefix("~/"), env(if cfg!(windows) { "USERPROFILE" } else { "HOME" })) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+fn default_sdk_dirs(env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return env("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Android/Sdk")).into_iter().collect();
+    }
+    let Some(home) = env("HOME").map(PathBuf::from) else { return Vec::new() };
+    if cfg!(target_os = "macos") { vec![home.join("Library/Android/sdk")] } else { vec![home.join("Android/Sdk")] }
+}
+
+/// `sdk.dir` of a `local.properties` text, unescaped (`C\:\\Android\\sdk` → `C:\Android\sdk`).
+pub fn sdk_dir(properties: &str) -> Option<String> {
+    properties.lines().find_map(|line| {
+        let line = line.trim_start();
+        let rest = line.strip_prefix("sdk.dir")?;
+        if !rest.starts_with([' ', '\t', '=', ':']) {
+            return None;
+        }
+        let rest = rest.trim_start();
+        let value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim();
+        let mut out = String::new();
+        let mut chars = value.chars();
+        while let Some(c) = chars.next() {
+            out.push(if c == '\\' { chars.next()? } else { c });
+        }
+        (!out.is_empty()).then_some(out)
+    })
+}
+
+/// What the Android SDK lacks for `platforms` (`android-36`): the `sdkmanager` packages, with
+/// `platform-tools` first. Empty when everything is installed.
+pub fn missing_packages(sdk: &Path, platforms: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    if !sdk.join("platform-tools").join(exe("adb")).is_file() {
+        out.push("platform-tools".to_owned());
+    }
+    for p in platforms {
+        let package = format!("platforms;{p}");
+        if !sdk.join("platforms").join(p).join("android.jar").is_file() && !out.contains(&package) {
+            out.push(package);
+        }
+    }
+    out
+}
+
+/// The command that installs `packages` into `sdk`: the SDK's own `sdkmanager` when it has one.
+pub fn sdkmanager_command(sdk: &Path, packages: &[String]) -> String {
+    let bin = sdk.join("cmdline-tools/latest/bin").join(if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" });
+    let program = if bin.is_file() { bin.to_string_lossy().into_owned() } else { "sdkmanager".to_owned() };
+    let quote = |s: &str| if s.contains([' ', ';']) { format!("\"{s}\"") } else { s.to_owned() };
+    let mut cmd = quote(&program);
+    if !bin.is_file() {
+        cmd.push_str(&format!(" --sdk_root={}", quote(&sdk.to_string_lossy())));
+    }
+    for p in packages {
+        cmd.push(' ');
+        cmd.push_str(&quote(p));
+    }
+    cmd
+}
+
 /// Locates the adb executable once per process; `OPENIDEA_ADB` overrides.
 pub fn adb_executable() -> Option<PathBuf> {
     static ADB: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -102,48 +209,159 @@ pub fn emulator_executable() -> Option<PathBuf> {
     sdk_roots().into_iter().map(|root| root.join("emulator").join(&name)).find(|p| p.is_file())
 }
 
+/// `sdk`'s adb (the project's SDK, which may be set only in settings), else [`adb_executable`].
+fn adb_in(sdk: Option<&Path>) -> IdeResult<PathBuf> {
+    match sdk.map(|s| s.join("platform-tools").join(exe("adb"))).filter(|p| p.is_file()) {
+        Some(adb) => Ok(adb),
+        None => executable(),
+    }
+}
+
+/// `sdk`'s emulator, else [`emulator_executable`].
+fn emulator_in(sdk: Option<&Path>) -> IdeResult<PathBuf> {
+    match sdk.map(|s| s.join("emulator").join(exe("emulator"))).filter(|p| p.is_file()) {
+        Some(emulator) => Ok(emulator),
+        None => emulator(),
+    }
+}
+
+fn emulator() -> IdeResult<PathBuf> {
+    emulator_executable().ok_or_else(|| {
+        IdeError::unavailable(
+            "the Android emulator was not found: install it with the Android SDK Manager, or set ANDROID_HOME",
+        )
+    })
+}
+
 /// Starts AVD `avd` in its own process group, so it
 /// outlives whoever asked: a restarted `flutter daemon`, a closed project, the IDE. Fails when
 /// the emulator exits within its first seconds, with what it printed.
 pub fn launch_emulator(avd: &str) -> IdeResult<()> {
-    let emulator = emulator_executable().ok_or_else(|| {
-        IdeError::unavailable(
-            "the Android emulator was not found: install it with the Android SDK Manager, or set ANDROID_HOME",
-        )
-    })?;
-    start_emulator(&emulator, avd)
+    start_emulator(&emulator()?, avd, false)
 }
 
-fn start_emulator(emulator: &Path, avd: &str) -> IdeResult<()> {
+/// [`launch_emulator`] with `sdk`'s emulator; with `cold_boot`, ignoring the saved snapshot
+/// (`-no-snapshot-load`).
+pub fn launch_avd(sdk: Option<&Path>, avd: &str, cold_boot: bool) -> IdeResult<()> {
+    start_emulator(&emulator_in(sdk)?, avd, cold_boot)
+}
+
+/// What the run device chooser lists: the devices adb knows and the AVDs, each running
+/// AVD carrying its emulator's serial. `avd_error` says why there are no AVDs when the
+/// emulator is missing or fails, which leaves the devices usable.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidRunTargets {
+    pub devices: Vec<AndroidDevice>,
+    pub avds: Vec<Avd>,
+    pub avd_error: Option<String>,
+}
+
+/// Devices and AVDs for the run device chooser, with `sdk`'s tools when it has them.
+pub fn run_targets(sdk: Option<&Path>) -> IdeResult<AndroidRunTargets> {
+    let adb = adb_in(sdk)?;
+    let devices = devices_with(&adb)?;
+    let running: Vec<(String, String)> = devices
+        .iter()
+        // The console answers while the device is still booting (offline to adb).
+        .filter(|d| d.serial.starts_with("emulator-"))
+        .filter_map(|d| avd::emulator_avd_name(&adb, &d.serial).map(|name| (d.serial.clone(), name)))
+        .collect();
+    let home = avd_home(|k| std::env::var_os(k));
+    let (avds, avd_error) = match emulator_in(sdk).and_then(|e| avd::list_avds(&e, home.as_deref(), &running)) {
+        Ok(avds) => (avds, None),
+        Err(e) => (Vec::new(), Some(e.message)),
+    };
+    Ok(AndroidRunTargets { devices, avds, avd_error })
+}
+
+/// Asks emulator `serial` (`emulator-5554`) to quit.
+pub fn stop_emulator(sdk: Option<&Path>, serial: &str) -> IdeResult<()> {
+    avd::stop_emulator(&adb_in(sdk)?, serial)
+}
+
+/// Wi-Fi debugging: pairs with the code (skipped when `code` is empty), then connects to `address`
+/// (skipped when empty); returns what adb answered. A device that was paired but not connected
+/// fails with both answers: its code is used up, so only the connection is left to retry.
+pub fn pair_wifi(sdk: Option<&Path>, pairing_address: &str, code: &str, address: &str) -> IdeResult<Vec<String>> {
+    let adb = adb_in(sdk)?;
+    let mut answers = Vec::new();
+    if !code.trim().is_empty() {
+        answers.push(avd::pair(&adb, pairing_address, code)?);
+    }
+    if !address.trim().is_empty() {
+        match avd::connect(&adb, address) {
+            Ok(answer) => answers.push(answer),
+            Err(mut e) => {
+                answers.push(e.message);
+                e.message = answers.join("\n");
+                return Err(e);
+            }
+        }
+    }
+    Ok(answers)
+}
+
+fn start_emulator(emulator: &Path, avd: &str, cold_boot: bool) -> IdeResult<()> {
+    if avd.is_empty() || avd.starts_with('-') {
+        return Err(IdeError::invalid(format!("'{avd}' is not an AVD name")));
+    }
     let name: String = avd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     let log_path = ide_core::private_temp::dir("android")?.join(format!("emulator-{name}.log"));
     let log = std::fs::File::create(&log_path)?;
     let mut cmd = Command::new(emulator);
     cmd.arg("-avd").arg(avd);
+    if cold_boot {
+        cmd.arg("-no-snapshot-load");
+    }
     cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     let mut child = prepare(own_group(&mut cmd)).spawn()?;
     let deadline = Instant::now() + EMULATOR_STARTUP;
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait()? {
-            let output = std::fs::read_to_string(&log_path).unwrap_or_default();
-            let tail: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
-            let tail = tail[tail.len().saturating_sub(8)..].join("\n");
-            return Err(IdeError::unavailable(if tail.is_empty() {
-                format!("the emulator exited ({status})")
-            } else {
-                tail
-            }));
+            return Err(IdeError::unavailable(exit_message(&log_path, status)));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // Reaps it whenever it ends.
-    std::thread::spawn(move || child.wait());
+    exited().lock().unwrap_or_else(|e| e.into_inner()).remove(avd);
+    // Reaps it whenever it ends, noting why for `emulator_exit`.
+    let avd = avd.to_owned();
+    std::thread::spawn(move || {
+        let message = match child.wait() {
+            Ok(status) => exit_message(&log_path, status),
+            Err(e) => e.to_string(),
+        };
+        exited().lock().unwrap_or_else(|e| e.into_inner()).insert(avd, message);
+    });
     Ok(())
+}
+
+/// Why each emulator this process started has ended, by AVD name.
+fn exited() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static EXITED: OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+    EXITED.get_or_init(Default::default)
+}
+
+/// The last lines the emulator printed, else its exit status.
+fn exit_message(log_path: &Path, status: std::process::ExitStatus) -> String {
+    let output = std::fs::read_to_string(log_path).unwrap_or_default();
+    let tail: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = tail[tail.len().saturating_sub(8)..].join("\n");
+    if tail.is_empty() { format!("the emulator exited ({status})") } else { tail }
+}
+
+/// Why the emulator last started for AVD `avd` has ended; `None` while it runs (or when this
+/// process never started it). Lets a wait for it to come online stop early.
+pub fn emulator_exit(avd: &str) -> Option<String> {
+    exited().lock().unwrap_or_else(|e| e.into_inner()).get(avd).cloned()
 }
 
 /// Connected devices, online ones first; starting the adb daemon when needed.
 pub fn devices() -> IdeResult<Vec<AndroidDevice>> {
-    let adb = executable()?;
+    devices_with(&executable()?)
+}
+
+fn devices_with(adb: &Path) -> IdeResult<Vec<AndroidDevice>> {
     let mut cmd = Command::new(adb);
     cmd.args(["devices", "-l"]);
     let out = process::run(cmd, DEVICES, None)?;
@@ -249,11 +467,117 @@ fn failure(serial: &str, stderr: &[String]) -> IdeError {
 mod tests {
     use super::*;
 
+    fn no_env(_: &str) -> Option<std::ffi::OsString> {
+        None
+    }
+
+    #[test]
+    fn sdk_dir_unescapes_properties() {
+        assert_eq!(
+            sdk_dir("# comment\nsdk.dir=/Users/me/Library/Android/sdk\n").as_deref(),
+            Some("/Users/me/Library/Android/sdk")
+        );
+        assert_eq!(sdk_dir("sdk.dir=C\\:\\\\Android\\\\Sdk").as_deref(), Some("C:\\Android\\Sdk"));
+        assert_eq!(sdk_dir("  sdk.dir : /opt/sdk ").as_deref(), Some("/opt/sdk"));
+        assert_eq!(sdk_dir("ndk.dir=/x\nsdk.dir="), None);
+        assert_eq!(sdk_dir("sdk.dirs=/x"), None, "only the sdk.dir key");
+    }
+
+    #[test]
+    fn sdk_resolution_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, env_sdk, home) = (dir.path().join("p"), dir.path().join("env-sdk"), dir.path().join("home"));
+        let default = home.join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" });
+        for d in [&project, &env_sdk, &default] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let env = |k: &str| match k {
+            "ANDROID_HOME" => Some(env_sdk.clone().into_os_string()),
+            "HOME" | "USERPROFILE" => Some(home.clone().into_os_string()),
+            "LOCALAPPDATA" => Some(home.join("AppData/Local").into_os_string()),
+            _ => None,
+        };
+        // No setting, no local.properties: the environment.
+        assert_eq!(resolve_sdk("", &project, env), Some((env_sdk.clone(), SdkSource::Environment)));
+        // A missing environment folder falls through to the default install.
+        let stale = |k: &str| if k == "ANDROID_HOME" { Some("/nonexistent/sdk".into()) } else { env(k) };
+        if !cfg!(windows) {
+            assert_eq!(resolve_sdk("", &project, stale), Some((default.clone(), SdkSource::Default)));
+        }
+        // No SDK anywhere.
+        assert_eq!(resolve_sdk("", &project, no_env), None);
+        // sdk.dir only in local.properties, kept even when it does not exist (reported as missing).
+        let missing = dir.path().join("nonexistent").join("from-properties");
+        // Escaped as Android Studio writes it (`C\:\\Users\\…` on Windows).
+        let escaped = missing.display().to_string().replace('\\', "\\\\").replace(':', "\\:");
+        std::fs::write(project.join("local.properties"), format!("sdk.dir={escaped}\n")).unwrap();
+        assert_eq!(resolve_sdk("", &project, env), Some((missing.clone(), SdkSource::LocalProperties)));
+        // The setting wins, relative to the project, `~` expanded.
+        assert_eq!(resolve_sdk(" sdk ", &project, env), Some((project.join("sdk"), SdkSource::Setting)));
+        assert_eq!(resolve_sdk("~/x", &project, env), Some((home.join("x"), SdkSource::Setting)));
+    }
+
+    #[test]
+    fn missing_packages_and_sdkmanager_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = dir.path().join("my sdk");
+        let platforms = vec!["android-36".to_owned(), "android-36".to_owned(), "android-35".to_owned()];
+        assert_eq!(
+            missing_packages(&sdk, &platforms),
+            ["platform-tools", "platforms;android-36", "platforms;android-35"]
+        );
+        std::fs::create_dir_all(sdk.join("platform-tools")).unwrap();
+        std::fs::write(sdk.join("platform-tools").join(exe("adb")), "").unwrap();
+        std::fs::create_dir_all(sdk.join("platforms/android-36")).unwrap();
+        std::fs::write(sdk.join("platforms/android-36/android.jar"), "").unwrap();
+        assert_eq!(missing_packages(&sdk, &platforms), ["platforms;android-35"]);
+        let cmd = sdkmanager_command(&sdk, &["platforms;android-35".to_owned()]);
+        assert_eq!(cmd, format!("sdkmanager --sdk_root=\"{}\" \"platforms;android-35\"", sdk.display()));
+        let bin = sdk.join("cmdline-tools/latest/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let name = if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" };
+        std::fs::write(bin.join(name), "").unwrap();
+        let cmd = sdkmanager_command(&sdk, &["platform-tools".to_owned()]);
+        assert_eq!(cmd, format!("\"{}\" platform-tools", bin.join(name).display()));
+    }
+
     #[test]
     fn adb_candidates_are_absolute() {
         for root in sdk_roots() {
             assert!(root.is_absolute(), "{root:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn device_operations_use_the_given_sdks_tools() {
+        use std::os::unix::fs::PermissionsExt;
+        let sdk = tempfile::tempdir().unwrap();
+        let tool = |rel: &str, body: &str| {
+            let path = sdk.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Found nowhere else: an SDK that exists only in settings.
+        tool(
+            "platform-tools/adb",
+            "case \"$*\" in\ndevices*) printf 'List of devices attached\\nSDKONLY1 device model:Only_Here\\n';;\npair*) echo 'Successfully paired to 10.0.0.2:4000';;\n*:5000) echo \"connected to $2\";;\n*) echo \"failed to connect to $2\";;\nesac\n",
+        );
+        tool("emulator/emulator", "echo Settings_AVD\n");
+        let targets = run_targets(Some(sdk.path())).unwrap();
+        assert_eq!(targets.devices.iter().map(|d| d.serial.as_str()).collect::<Vec<_>>(), ["SDKONLY1"]);
+        assert_eq!(targets.avds.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Settings_AVD"]);
+
+        let wifi = |pairing, code, address| pair_wifi(Some(sdk.path()), pairing, code, address);
+        let (paired, connected) = ("Successfully paired to 10.0.0.2:4000", "connected to 10.0.0.2:5000");
+        assert_eq!(wifi("10.0.0.2:4000", "123456", "").unwrap(), [paired]);
+        assert_eq!(wifi("", "", "10.0.0.2:5000").unwrap(), [connected]);
+        assert_eq!(wifi("10.0.0.2:4000", "123456", "10.0.0.2:5000").unwrap(), [paired, connected]);
+        let half = wifi("10.0.0.2:4000", "123456", "10.0.0.2:6000").unwrap_err();
+        assert_eq!(half.message, format!("{paired}\nfailed to connect to 10.0.0.2:6000"));
+        let refused = wifi("", "", "10.0.0.2:6000").unwrap_err();
+        assert_eq!(refused.message, "failed to connect to 10.0.0.2:6000");
     }
 
     #[cfg(unix)]
@@ -268,16 +592,25 @@ mod tests {
             path
         };
         let broken = script("broken", "echo \"PANIC: Missing emulator engine for $2\" >&2\nexit 1\n");
-        let e = start_emulator(&broken, "Pixel_9").unwrap_err();
+        let e = start_emulator(&broken, "Pixel_9", false).unwrap_err();
         assert_eq!(e.message, "PANIC: Missing emulator engine for Pixel_9");
 
         let args = dir.path().join("args");
         let running =
             script("running", &format!("echo $$ > '{0}.pid'\necho \"$@\" > '{0}'\nexec sleep 30\n", args.display()));
-        start_emulator(&running, "Pixel_9").unwrap();
-        assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), "-avd Pixel_9");
-        let pid = std::fs::read_to_string(dir.path().join("args.pid")).unwrap();
-        assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success(), "still running");
+        for (cold, expected) in [(false, "-avd Pixel_9"), (true, "-avd Pixel_9 -no-snapshot-load")] {
+            start_emulator(&running, "Pixel_9", cold).unwrap();
+            assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), expected);
+            assert_eq!(emulator_exit("Pixel_9"), None, "running");
+            let pid = std::fs::read_to_string(dir.path().join("args.pid")).unwrap();
+            assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success(), "still running");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while emulator_exit("Pixel_9").is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(emulator_exit("Pixel_9").is_some(), "its end is noted");
+        }
+        assert!(start_emulator(&running, "-help", false).is_err(), "not an option");
     }
 
     #[test]

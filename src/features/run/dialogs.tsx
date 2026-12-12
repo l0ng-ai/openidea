@@ -10,6 +10,7 @@ import { Checkbox, Dialog, Input } from "@/ui";
 import { confirmChecked } from "@/workbench/messages";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
+import { AndroidPairDialog } from "./AndroidPairDialog";
 
 interface Pending {
   title: string;
@@ -138,6 +139,7 @@ export function RunDialogsOverlay() {
     <>
       {pending && <PromptDialog title={pending.title} resolve={pending.resolve} />}
       {secret && <SecretDialog {...secret} />}
+      <AndroidPairDialog />
     </>
   );
 }
