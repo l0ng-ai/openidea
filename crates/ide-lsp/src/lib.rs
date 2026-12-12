@@ -465,7 +465,7 @@ pub struct LspManager {
     /// `jdt:` classes, by the server whose text of them is shown: commands about one go to it.
     jdt_text_servers: Mutex<HashMap<String, ide_core::ServerId>>,
     /// Contents fetched for virtual URIs.
-    virtual_docs: Mutex<HashMap<String, VirtualDocument>>,
+    virtual_docs: Mutex<HashMap<String, VirtualDocumentContent>>,
     /// Modification time of the archive behind a cached library class, so a jar
     /// replaced in place (a SNAPSHOT installed again) is read again.
     virtual_stamps: Mutex<HashMap<String, virtual_doc::ArchiveStamp>>,
@@ -617,6 +617,13 @@ struct Decoding {
     encoding: String,
     has_bom: bool,
     can_reload: bool,
+}
+
+/// A virtual document and the JDT server that supplied this copy of its text.
+#[derive(Clone, Debug)]
+pub struct VirtualDocumentContent {
+    pub document: VirtualDocument,
+    pub provider: Option<ide_core::ServerId>,
 }
 
 enum VirtualTextOrigin<'a> {
@@ -1770,7 +1777,7 @@ impl LspManager {
             return Some(text);
         }
         let key = path.to_str().filter(|s| ide_core::is_virtual_uri(s))?;
-        self.virtual_docs.lock().get(key).map(|d| Arc::new(DocText::new(&d.text)))
+        self.virtual_docs.lock().get(key).map(|d| Arc::new(DocText::new(&d.document.text)))
     }
 
     pub(crate) fn conv(&self, enc: Encoding) -> Conv<'_> {
@@ -1900,6 +1907,30 @@ impl LspManager {
     }
 
     pub fn did_change(&self, doc: DocId, version: u32, changes: &[AppliedChange], full_text: &dyn Fn() -> String) {
+        self.sync_change(doc, version, changes, full_text, None);
+    }
+
+    /// Syncs a virtual replacement with the server that supplied its text, even
+    /// when the URI cache has since been invalidated or repopulated.
+    pub fn did_reload_virtual(
+        &self,
+        doc: DocId,
+        version: u32,
+        changes: &[AppliedChange],
+        full_text: &dyn Fn() -> String,
+        provider: ide_core::ServerId,
+    ) {
+        self.sync_change(doc, version, changes, full_text, Some(provider));
+    }
+
+    fn sync_change(
+        &self,
+        doc: DocId,
+        version: u32,
+        changes: &[AppliedChange],
+        full_text: &dyn Fn() -> String,
+        provider: Option<ide_core::ServerId>,
+    ) {
         // The servers may be holding a revision's text while a jump is being
         // answered. That text is stale the moment the user edits; drop it so
         // the 30 s restore cannot put the pre-edit copy back. This edit is sent
@@ -1909,11 +1940,8 @@ impl LspManager {
         let _gate = self.injections.gate.lock();
         let mut docs = self.docs.lock();
         let Some(d) = docs.get_mut(&doc) else { return };
-        let jdt_uri = d.path.to_str().filter(|path| path.starts_with("jdt:"));
-        let new_text_server = jdt_uri
-            .and_then(|uri| self.jdt_text_owner(uri))
-            .filter(|server| !d.servers.iter().any(|a| a.server.id == server.id));
-        if jdt_uri.is_some() && changes.is_empty() && new_text_server.is_none() {
+        let new_provider = provider.filter(|id| !matches!(d.servers.as_slice(), [a] if a.server.id == *id));
+        if provider.is_some() && changes.is_empty() && new_provider.is_none() {
             return;
         }
         // One counter per file, above the swap's versions too: a change the
@@ -1924,7 +1952,8 @@ impl LspManager {
         d.closing_labels = None;
         d.symbols = None;
 
-        if let Some(server) = new_text_server {
+        if let Some(id) = new_provider {
+            let server = self.servers.lock().iter().find(|s| s.id == id).cloned();
             // Reload replaced the displayed source. Navigation on this DocId must use the
             // provider of that text, and the old provider must not reopen it after a restart.
             let old = std::mem::take(&mut d.servers);
@@ -1938,16 +1967,20 @@ impl LspManager {
                 }
             }
             d.text = Arc::new(DocText::new(&full_text()));
-            let mut attachment = Attached { server: server.clone(), opened_gen: None };
-            self.open_attachment(d, &mut attachment);
-            d.servers = vec![attachment];
+            if let Some(server) = &server {
+                let mut attachment = Attached { server: server.clone(), opened_gen: None };
+                self.open_attachment(d, &mut attachment);
+                d.servers.push(attachment);
+            }
             let path = d.path.clone();
             drop(docs);
             for attachment in old {
                 self.forget_pulled(&attachment.server, &path, attachment.server.running().as_ref());
             }
-            self.ensure_started(&server);
-            self.schedule_pull(doc, None, Duration::ZERO);
+            if let Some(server) = &server {
+                self.ensure_started(server);
+                self.schedule_pull(doc, None, Duration::ZERO);
+            }
             return;
         }
 
@@ -5040,6 +5073,11 @@ impl LspManager {
     /// is read from its archive, a `jar:` class shown as its library source
     /// (see [`library_source`]) or else decompiled by the server. Cached.
     pub async fn virtual_document(&self, uri: &str) -> IdeResult<VirtualDocument> {
+        self.virtual_document_with_provider(uri).await.map(|content| content.document)
+    }
+
+    /// Reads the content together with the provider of a JDT class.
+    pub async fn virtual_document_with_provider(&self, uri: &str) -> IdeResult<VirtualDocumentContent> {
         let cached = self.virtual_docs.lock().get(uri).cloned();
         if let Some(d) = cached {
             let stamp = self.virtual_stamps.lock().get(uri).copied();
@@ -5178,7 +5216,7 @@ impl LspManager {
         languages: &[LanguageId],
         origin: VirtualTextOrigin<'_>,
         decoding: Decoding,
-    ) -> IdeResult<VirtualDocument> {
+    ) -> IdeResult<VirtualDocumentContent> {
         let decompiled = if virtual_doc::scheme(uri) == "csharp" {
             virtual_doc::is_csharp_decompiled(uri)
         } else {
@@ -5213,7 +5251,7 @@ impl LspManager {
         {
             return Ok(shown.clone());
         }
-        let publish = |server| {
+        let publish = |server, provider| {
             if let Some(server) = server {
                 self.virtual_origins.lock().entry(uri.to_owned()).or_insert(server);
             }
@@ -5222,15 +5260,16 @@ impl LspManager {
                 cache.clear();
                 stamps.clear();
             }
-            cache.insert(uri.to_owned(), doc.clone());
+            let content = VirtualDocumentContent { document: doc, provider };
+            cache.insert(uri.to_owned(), content.clone());
             match stamp {
                 Some(stamp) => stamps.insert(uri.to_owned(), stamp),
                 None => stamps.remove(uri),
             };
-            doc
+            content
         };
         match origin {
-            VirtualTextOrigin::Server(server) => Ok(publish(server)),
+            VirtualTextOrigin::Server(server) => Ok(publish(server, None)),
             VirtualTextOrigin::Jdt { target, .. } => {
                 // Keep registry membership and generation stable through publication.
                 let servers = self.servers.lock();
@@ -5238,7 +5277,7 @@ impl LspManager {
                 server
                     .with_running_generation(target.run.generation, || {
                         self.jdt_text_servers.lock().insert(uri.to_owned(), server.id);
-                        publish(Some(server.id))
+                        publish(Some(server.id), Some(server.id))
                     })
                     .ok_or_else(IdeError::cancelled)
             }
@@ -5247,7 +5286,12 @@ impl LspManager {
 
     /// Caches a decoded `jar:` entry under the document's original URI, titled
     /// after the entry; the backend owns these bytes, so they can be re-decoded.
-    fn store_jar_entry(&self, uri: &str, entry: String, loaded: ide_vfs::LoadedText) -> IdeResult<VirtualDocument> {
+    fn store_jar_entry(
+        &self,
+        uri: &str,
+        entry: String,
+        loaded: ide_vfs::LoadedText,
+    ) -> IdeResult<VirtualDocumentContent> {
         let title = entry.rsplit('/').next().unwrap_or(&entry).to_owned();
         self.store_virtual(
             uri,
@@ -5260,17 +5304,13 @@ impl LspManager {
         )
     }
 
-    /// The server virtual document `uri` belongs to: the one whose text of a `jdt:` class is
-    /// shown, so that a later answer naming the class (`note_virtual`) doesn't move its requests
-    /// and commands to an instance with other text; else, also when that one cannot start, the
-    /// one that last returned the URI.
+    /// Prefer the provider of cached JDT text when fetching class content. If it is
+    /// unavailable, use the server that last returned the URI.
     pub(crate) fn jdt_text_server(&self, uri: &str) -> Option<Arc<Server>> {
-        self.jdt_text_owner(uri).filter(|s| !s.cannot_start()).or_else(|| self.origin_server(uri))
-    }
-
-    fn jdt_text_owner(&self, uri: &str) -> Option<Arc<Server>> {
-        let id = *self.jdt_text_servers.lock().get(uri)?;
-        self.servers.lock().iter().find(|s| s.id == id).cloned()
+        let id = self.jdt_text_servers.lock().get(uri).copied();
+        id.and_then(|id| self.servers.lock().iter().find(|s| s.id == id).cloned())
+            .filter(|s| !s.cannot_start())
+            .or_else(|| self.origin_server(uri))
     }
 
     /// The source attachment the jdtls serving `jdt:` class `uri` resolves; `None` when the
@@ -5358,6 +5398,11 @@ impl LspManager {
     /// encoding is updated and the contents fetched again (keeping the server's
     /// text and positions in sync). Server-generated content cannot be re-decoded.
     pub async fn reload_virtual(&self, uri: &str, encoding: &str) -> IdeResult<VirtualDocument> {
+        self.reload_virtual_with_provider(uri, encoding).await.map(|content| content.document)
+    }
+
+    /// Re-decodes a virtual document and returns the JDT provider with its replacement text.
+    pub async fn reload_virtual_with_provider(&self, uri: &str, encoding: &str) -> IdeResult<VirtualDocumentContent> {
         ide_vfs::encode("", encoding, false)?;
         match virtual_doc::scheme(uri) {
             "jar" => {
@@ -6205,7 +6250,7 @@ mod jdt_origin_tests {
         (manager, first, second)
     }
 
-    fn store(manager: &LspManager, text: &str, target: &Target, encoding: &str) -> IdeResult<VirtualDocument> {
+    fn store(manager: &LspManager, text: &str, target: &Target, encoding: &str) -> IdeResult<VirtualDocumentContent> {
         manager.store_virtual(
             URI,
             text.to_owned(),
@@ -6223,7 +6268,8 @@ mod jdt_origin_tests {
         let (manager, first, second) = routes(workspace.path());
         let shown = store(&manager, "class A { /* first */ }", &first, "gbk").unwrap();
         let late = store(&manager, "class A { /* second */ }", &second, "utf-8").unwrap();
-        assert_eq!((late.text, late.encoding), (shown.text, shown.encoding));
+        assert_eq!(late.document, shown.document);
+        assert_eq!(late.provider, Some(first.server.id));
         assert_eq!(manager.jdt_text_server(URI).map(|s| s.id), Some(first.server.id));
     }
 
@@ -6241,8 +6287,8 @@ mod jdt_origin_tests {
         manager.forget(std::slice::from_ref(&restarted.server));
         assert!(store(&manager, "class A { /* removed server */ }", &restarted, "gbk").is_err());
         let shown = store(&manager, "class A { /* successor */ }", &successor, "utf-8").unwrap();
-        assert_eq!(shown.text, "class A { /* successor */ }");
-        assert_eq!(shown.encoding, "utf-8");
+        assert_eq!(shown.document.text, "class A { /* successor */ }");
+        assert_eq!(shown.document.encoding, "utf-8");
         assert_eq!(manager.jdt_text_server(URI).map(|s| s.id), Some(successor.server.id));
 
         manager.invalidate_library_archives(&HashSet::from([PathBuf::from("/m2/lib.jar")]));

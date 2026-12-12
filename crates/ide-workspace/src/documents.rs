@@ -1,7 +1,7 @@
 use crate::editorconfig::{EditorConfig, EditorConfigProps};
 use crate::file_defaults::{EncodingSource, FileDefaults};
 use ide_core::error::ErrorKind;
-use ide_core::{ChangeSet, DocId, IdeError, IdeEvent, IdeResult, LanguageId, SharedSink, TextEdit};
+use ide_core::{ChangeSet, DocId, IdeError, IdeEvent, IdeResult, LanguageId, ServerId, SharedSink, TextEdit};
 use ide_text::{AppliedChange, ByteEdit, Document, LineEnding};
 use parking_lot::{Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -131,8 +131,20 @@ pub trait DocumentObserver: Send + Sync {
         _full_text: &dyn Fn() -> String,
     ) {
     }
-    /// A virtual reload kept the same text. Its source may still have changed.
-    fn virtual_reloaded(&self, _doc: DocId, _uri: &str, _version: u32, _full_text: &dyn Fn() -> String) {}
+    /// A virtual replacement from a language server. Its provider can change even with identical text.
+    fn virtual_reloaded(
+        &self,
+        doc: DocId,
+        path: &Path,
+        version: u32,
+        changes: &[AppliedChange],
+        full_text: &dyn Fn() -> String,
+        _provider: ServerId,
+    ) {
+        if !changes.is_empty() {
+            self.changed(doc, path, version, changes, full_text);
+        }
+    }
     /// The same changes as the preceding [`DocumentObserver::changed`] call, in
     /// byte coordinates of the `\n`-normalized text (incremental re-parsing).
     fn edited(&self, _doc: DocId, _version: u32, _edits: &[ByteEdit]) {}
@@ -965,7 +977,14 @@ impl Documents {
         }
     }
 
-    fn notify_changed(&self, doc: DocId, st: &DocState, applied: &[AppliedChange], edits: &[ByteEdit]) {
+    fn notify_changed(
+        &self,
+        doc: DocId,
+        st: &DocState,
+        applied: &[AppliedChange],
+        edits: &[ByteEdit],
+        provider: Option<ServerId>,
+    ) {
         if !st.observed {
             return;
         }
@@ -974,8 +993,14 @@ impl Documents {
         let text = OnceCell::new();
         let full_text = || text.get_or_init(|| st.doc.text()).clone();
         for o in self.observers() {
-            o.changed(doc, &st.path, st.doc.version(), applied, &full_text);
-            o.edited(doc, st.doc.version(), edits);
+            if let Some(provider) = provider {
+                o.virtual_reloaded(doc, &st.path, st.doc.version(), applied, &full_text, provider);
+            } else {
+                o.changed(doc, &st.path, st.doc.version(), applied, &full_text);
+            }
+            if provider.is_none() || !applied.is_empty() {
+                o.edited(doc, st.doc.version(), edits);
+            }
         }
     }
 
@@ -994,7 +1019,7 @@ impl Documents {
             })?;
             let dirty = !st.clean_text.as_ref().is_some_and(|clean| clean.same_text(&st.doc));
             self.set_dirty(doc, st, dirty);
-            self.notify_changed(doc, st, &applied, &edits);
+            self.notify_changed(doc, st, &applied, &edits, None);
             Ok(st.doc.version())
         })
     }
@@ -1014,6 +1039,7 @@ impl Documents {
                 doc,
                 st,
                 DocumentPatch { base_version, changes: set, applied: &applied, edits: &bytes, workspace_edit: false },
+                None,
             );
             self.set_dirty(doc, st, true);
             Ok(st.doc.version())
@@ -1062,14 +1088,15 @@ impl Documents {
                     edits: &bytes,
                     workspace_edit: background,
                 },
+                None,
             );
             self.set_dirty(doc, st, true);
             Ok(Some(st.doc.version()))
         })
     }
 
-    fn patched(&self, doc: DocId, st: &DocState, patch: DocumentPatch<'_>) {
-        self.notify_changed(doc, st, patch.applied, patch.edits);
+    fn patched(&self, doc: DocId, st: &DocState, patch: DocumentPatch<'_>, provider: Option<ServerId>) {
+        self.notify_changed(doc, st, patch.applied, patch.edits, provider);
         self.sink.emit(IdeEvent::DocPatched {
             doc,
             base_version: patch.base_version,
@@ -1082,8 +1109,21 @@ impl Documents {
 
     /// Minimal-diff replacement; no event when the text is unchanged.
     fn replace_locked(&self, doc: DocId, st: &mut DocState, text: &str) -> IdeResult<bool> {
+        self.replace_locked_from(doc, st, text, None)
+    }
+
+    fn replace_locked_from(
+        &self,
+        doc: DocId,
+        st: &mut DocState,
+        text: &str,
+        provider: Option<ServerId>,
+    ) -> IdeResult<bool> {
         let set = st.doc.diff(text);
         if set.changes.is_empty() {
+            if provider.is_some() {
+                self.notify_changed(doc, st, &[], &[], provider);
+            }
             return Ok(false);
         }
         let base_version = st.doc.version();
@@ -1092,6 +1132,7 @@ impl Documents {
             doc,
             st,
             DocumentPatch { base_version, changes: set, applied: &applied, edits: &edits, workspace_edit: false },
+            provider,
         );
         Ok(true)
     }
@@ -1667,27 +1708,29 @@ impl Documents {
         encoding: &str,
         has_bom: bool,
     ) -> IdeResult<DocumentEncoding> {
+        self.replace_virtual_from(doc, text, encoding, has_bom, None)
+    }
+
+    /// Replaces a virtual document and reports its text provider within the same document lock.
+    pub fn replace_virtual_from(
+        &self,
+        doc: DocId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        provider: Option<ServerId>,
+    ) -> IdeResult<DocumentEncoding> {
         self.with_doc(doc, |st| {
             if st.uri.is_none() {
                 return Err(IdeError::invalid("not a virtual document"));
             }
             ide_vfs::encode("", encoding, false)?;
             st.doc.set_line_ending(LineEnding::detect(text));
-            let changed = self.replace_locked(doc, st, text)?;
+            self.replace_locked_from(doc, st, text, provider)?;
             st.encoding = encoding.to_owned();
             st.has_bom = has_bom;
             // Reloading is not an edit: the buffer matches its source again.
             self.set_dirty(doc, st, false);
-            if !changed
-                && st.observed
-                && let Some(uri) = st.uri.as_deref()
-            {
-                let text = OnceCell::new();
-                let full_text = || text.get_or_init(|| st.doc.text()).clone();
-                for observer in self.observers() {
-                    observer.virtual_reloaded(doc, uri, st.doc.version(), &full_text);
-                }
-            }
             Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
         })
     }

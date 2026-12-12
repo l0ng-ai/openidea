@@ -59,12 +59,15 @@ pub async fn doc_set_encoding(
         && !project.documents.is_untitled(doc)?
         && let Some(uri) = project.documents.virtual_uri(doc)?
     {
-        let vd = if uri.starts_with("git-revision:") {
-            crate::ops::vcs::revision_virtual_document(host, window, &uri, Some(&encoding)).await?
+        let (vd, provider) = if uri.starts_with("git-revision:") {
+            (crate::ops::vcs::revision_virtual_document(host, window, &uri, Some(&encoding)).await?, None)
         } else {
-            project.lsp.reload_virtual(&uri, &encoding).await?
+            let content = project.lsp.reload_virtual_with_provider(&uri, &encoding).await?;
+            (content.document, content.provider)
         };
-        return host.blocking(move || project.documents.replace_virtual(doc, &vd.text, &vd.encoding, vd.has_bom)).await;
+        return host
+            .blocking(move || project.documents.replace_virtual_from(doc, &vd.text, &vd.encoding, vd.has_bom, provider))
+            .await;
     }
     host.blocking(move || project.documents.set_encoding(doc, &encoding, reload)).await
 }

@@ -6742,15 +6742,20 @@ async fn jdt_class_served_by_a_module() -> (Harness, Arc<MockState>, ServerId) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn jdt_reload_keeps_the_new_text_provider_when_the_old_module_restarts() {
-    assert_jdt_reload_switches_open_document_provider(false).await;
+    assert_jdt_reload_switches_open_document_provider(false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn jdt_reload_can_switch_provider_without_a_text_edit() {
-    assert_jdt_reload_switches_open_document_provider(true).await;
+    assert_jdt_reload_switches_open_document_provider(true, false).await;
 }
 
-async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool) {
+#[tokio::test(flavor = "multi_thread")]
+async fn jdt_reload_keeps_the_new_text_provider_after_archive_invalidation() {
+    assert_jdt_reload_switches_open_document_provider(false, true).await;
+}
+
+async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool, invalidate_archive: bool) {
     let (h, state, module) = jdt_class_served_by_a_module().await;
     struct DocumentSync(Arc<LspManager>);
     impl ide_workspace::documents::DocumentObserver for DocumentSync {
@@ -6767,8 +6772,16 @@ async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool)
         ) {
             self.0.did_change(doc, version, changes, full_text);
         }
-        fn virtual_reloaded(&self, doc: DocId, _: &str, version: u32, full_text: &dyn Fn() -> String) {
-            self.0.did_change(doc, version, &[], full_text);
+        fn virtual_reloaded(
+            &self,
+            doc: DocId,
+            _: &Path,
+            version: u32,
+            changes: &[ide_text::AppliedChange],
+            full_text: &dyn Fn() -> String,
+            provider: ServerId,
+        ) {
+            self.0.did_reload_virtual(doc, version, changes, full_text, provider);
         }
     }
     let documents =
@@ -6811,9 +6824,13 @@ async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool)
 
     h.mgr.stop(module).await.unwrap();
     let opens = state.notified("textDocument/didOpen").len();
-    let shown = h.mgr.reload_virtual(SERVED_JDT, "utf-8").await.unwrap();
+    let content = h.mgr.reload_virtual_with_provider(SERVED_JDT, "utf-8").await.unwrap();
+    let shown = content.document;
     assert_eq!(shown.text, root_source);
-    documents.replace_virtual(doc, &shown.text, &shown.encoding, shown.has_bom).unwrap();
+    if invalidate_archive {
+        h.mgr.invalidate_library_archives(&[PathBuf::from("/m2/lib.jar")].into_iter().collect());
+    }
+    documents.replace_virtual_from(doc, &shown.text, &shown.encoding, shown.has_bom, content.provider).unwrap();
     h.open("app/src/Other.java", "class Other {}\n");
     eventually(|| {
         state.launches.load(Ordering::SeqCst) == 3 && h.statuses("jdtls").last() == Some(&ServerStatus::Ready)
@@ -6829,6 +6846,9 @@ async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool)
             .any(|p| p["textDocument"]["uri"] == SERVED_JDT && p["textDocument"]["text"] == root_source)
     );
     assert_eq!(h.mgr.document_servers(doc), vec![root]);
+    if invalidate_archive {
+        return;
+    }
     let before = state.commands_by_launch.lock().len();
     let reloaded = h.mgr.reload_virtual(SERVED_JDT, "gbk").await.unwrap();
     let commands = state.commands_by_launch.lock()[before..].to_vec();
