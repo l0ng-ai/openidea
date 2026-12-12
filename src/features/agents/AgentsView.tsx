@@ -1,6 +1,7 @@
 /** Agents tool window: tasks pinned above the user's groups, then by what they need from the user. */
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import type { AgentTask, ExternalSession } from "@/bindings";
+import type { AgentTask } from "@/bindings";
 import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
 import {
   Badge,
@@ -25,6 +26,7 @@ import {
   registerDropTarget,
   showContextMenu,
   startPointerDrag,
+  tooltipAttrs,
   type TreeHandle,
 } from "@/ui";
 import {
@@ -97,8 +99,9 @@ import {
 } from "./automationsModel";
 import styles from "./Agents.module.css";
 import { basename, useProject } from "@/platform/project";
-import { formatMessage, tx as globalTx, useTx } from "@/platform/i18n";
-import { executeAction } from "@/platform/actions";
+import { useTx } from "@/platform/i18n";
+import { executeAction, registerAction } from "@/platform/actions";
+import { sessionTooltip } from "./sessionTooltip";
 
 /** The window's projects when it holds several (a workspace), else none. */
 function useWorkspaceProjects(): readonly string[] {
@@ -255,17 +258,7 @@ const sessionTask = (input: EditorInput | null | undefined) =>
 
 /** External sessions render one page at a time in the history popup. */
 const EXTERNAL_PAGE = 50;
-
-/** Tooltip lines for an external session row: title, where it ran, and when. */
-function sessionTooltip(s: ExternalSession, tx: typeof globalTx): string {
-  const lines = [s.title];
-  if (s.cwd) lines.push(s.cwd);
-  const localeTime = (ms: number) => new Date(ms).toLocaleString();
-  if (s.createdMs != null) lines.push(formatMessage(tx("Created: {time}"), { time: localeTime(s.createdMs) }));
-  if (s.updatedMs != null && s.updatedMs > 0)
-    lines.push(formatMessage(tx("Last updated: {time}"), { time: localeTime(s.updatedMs) }));
-  return lines.join("\n");
-}
+const SHOW_MORE_SESSIONS = "agents.history.showMore";
 
 /** The task of an editor tab drag payload (session tabs only), null for anything else. */
 const sessionPayloadTask = (payload: string): string | null => {
@@ -342,6 +335,22 @@ function AgentsDesktopView() {
   const external = useAgents((s) => s.external);
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
+  const firstNewRow = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!inline || !historyOpen || externalError || external.length <= externalShown) return;
+    return registerAction({
+      id: SHOW_MORE_SESSIONS,
+      title: "Show More Agent Sessions",
+      category: "Agents",
+      run: () => setExternalShown(externalShown + EXTERNAL_PAGE),
+    });
+  }, [inline, historyOpen, externalError, external.length, externalShown]);
+  useLayoutEffect(() => {
+    if (externalShown === EXTERNAL_PAGE) return;
+    const row = firstNewRow.current;
+    const target = row?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? row;
+    target?.focus();
+  }, [externalShown]);
   // Sessions started elsewhere (a terminal, another editor) list on demand (#312).
   useEffect(() => {
     if (historyOpen) void refreshExternalSessions();
@@ -1089,6 +1098,7 @@ function AgentsDesktopView() {
                 aria-expanded={historyOpen}
                 onClick={() => {
                   setSelected(new Set(docked ? [docked] : []));
+                  if (!historyOpen) setExternalShown(EXTERNAL_PAGE);
                   setHistoryOpen((open) => !open);
                 }}
               />
@@ -1140,10 +1150,16 @@ function AgentsDesktopView() {
                   <div className={styles.empty}>{externalError}</div>
                 ) : (
                   <div className={styles.external}>
-                    {external.slice(0, externalShown).map((s) => {
+                    {external.slice(0, externalShown).map((s, index) => {
                       const key = externalKey(s.provider, s.sessionId);
                       return (
-                        <div key={key} className={styles.row} title={sessionTooltip(s, tx)}>
+                        <div
+                          key={key}
+                          ref={index === externalShown - EXTERNAL_PAGE ? firstNewRow : undefined}
+                          tabIndex={-1}
+                          className={styles.row}
+                          {...tooltipAttrs(sessionTooltip(s, tx), undefined, true)}
+                        >
                           <Icon name={providerIcon(s.provider)} size={16} label={providerName(s.provider)} />
                           <span className={styles.title}>{s.title}</span>
                           {s.inUse && (
@@ -1184,7 +1200,7 @@ function AgentsDesktopView() {
                       <button
                         type="button"
                         className={styles.link}
-                        onClick={() => setExternalShown((shown) => shown + EXTERNAL_PAGE)}
+                        onClick={() => void executeAction(SHOW_MORE_SESSIONS)}
                       >
                         <T>Show more</T>
                       </button>

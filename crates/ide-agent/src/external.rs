@@ -15,7 +15,7 @@ use crate::automation::parse_iso_timestamp_ms;
 use serde::Serialize;
 use specta::Type;
 use std::collections::HashMap;
-use std::io::BufRead;
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// A session on this machine that no task holds yet.
@@ -43,12 +43,11 @@ pub struct ExternalSession {
 
 /// Modification time of `path` in ms, else 0.
 fn mtime(path: &Path) -> f64 {
-    path.metadata()
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as f64)
-        .unwrap_or(0.0)
+    modified_ms(path.metadata().and_then(|m| m.modified()).ok())
+}
+
+fn modified_ms(modified: Option<std::time::SystemTime>) -> f64 {
+    modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as f64).unwrap_or(0.0)
 }
 
 /// Short display text: collapsed whitespace, truncated to `MAX_TITLE` chars.
@@ -88,6 +87,60 @@ fn entry_timestamp(e: &serde_json::Value) -> Option<f64> {
     e.get("timestamp").and_then(serde_json::Value::as_str).and_then(|t| parse_iso_timestamp_ms(t).ok())
 }
 
+const CLAUDE_METADATA_BYTES: u64 = 64 * 1024;
+
+fn transcript_entries(bytes: &[u8]) -> Vec<serde_json::Value> {
+    bytes.split(|&byte| byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect()
+}
+
+struct ClaudeListing {
+    entries: Vec<serde_json::Value>,
+    tail_title: Option<String>,
+    updated_ms: f64,
+}
+
+fn entry_cwd(entry: &serde_json::Value) -> Option<&str> {
+    entry.get("cwd").and_then(serde_json::Value::as_str)
+}
+
+/// Inspect the beginning for cwd, creation time and the first prompt, and the end for a recent title.
+fn claude_metadata(path: &Path) -> std::io::Result<ClaudeListing> {
+    let mut file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    let size = metadata.len();
+    let head_bytes = size.min(CLAUDE_METADATA_BYTES);
+    let mut bytes = Vec::with_capacity(head_bytes as usize);
+    (&mut file).take(head_bytes).read_to_end(&mut bytes)?;
+    let mut entries = transcript_entries(&bytes);
+    if size > head_bytes && !entries.iter().any(|entry| entry_cwd(entry).is_some()) {
+        // A first prompt with an attachment may be larger than the regular metadata
+        // read. Look for its cwd before dropping the session as unrelated.
+        file.rewind()?;
+        if let Some(entry) = std::io::BufReader::new(&mut file)
+            .take(4 * 1024 * 1024)
+            .split(b'\n')
+            .map_while(Result::ok)
+            .filter_map(|line| serde_json::from_slice(&line).ok())
+            .find(|entry| entry_cwd(entry).is_some())
+        {
+            entries.push(entry);
+        }
+    }
+    let tail_title = if size > CLAUDE_METADATA_BYTES {
+        file.seek(SeekFrom::Start(size - CLAUDE_METADATA_BYTES))?;
+        bytes.clear();
+        file.take(CLAUDE_METADATA_BYTES).read_to_end(&mut bytes)?;
+        // The tail may start in the middle of a JSON record.
+        bytes
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .and_then(|end| history::title(&transcript_entries(&bytes[end + 1..])))
+    } else {
+        None
+    };
+    Ok(ClaudeListing { entries, tail_title, updated_ms: modified_ms(metadata.modified().ok()) })
+}
+
 /// Claude Code transcripts of the project at `root`: `<config>/projects/<escaped cwd>/<id>.jsonl`.
 /// Only the folders named after `root` or a folder below it are read, so other projects'
 /// transcripts (often gigabytes) are never opened.
@@ -118,19 +171,13 @@ pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
             if id.is_empty() {
                 continue;
             }
-            let entries = history::read(&path).unwrap_or_default();
-            if entries.is_empty() {
-                continue;
-            }
-            let title = history::title(&entries)
+            let Ok(ClaudeListing { entries, tail_title, updated_ms }) = claude_metadata(&path) else { continue };
+            let title = tail_title
+                .or_else(|| history::title(&entries))
                 .or_else(|| entries.iter().filter(|e| history::is_turn_start(e)).filter_map(message_text).next())
                 .map(|t| short(&t))
                 .unwrap_or_else(|| format!("Claude Code session {}", &id[..id.len().min(8)]));
-            let cwd = entries
-                .iter()
-                .filter_map(|e| e.get("cwd").and_then(serde_json::Value::as_str))
-                .next()
-                .map(str::to_owned);
+            let cwd = entries.iter().find_map(entry_cwd).map(str::to_owned);
             let created_ms = entries.iter().filter_map(entry_timestamp).next();
             // Escaping is lossy (`a/b-c` and `a/b/c` share a folder): the transcript decides.
             if !in_project(cwd.as_deref(), root) {
@@ -141,7 +188,7 @@ pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
                 session_id: id,
                 title,
                 cwd,
-                updated_ms: mtime(&path),
+                updated_ms,
                 created_ms,
                 in_use: false,
                 forkable: true,
@@ -192,7 +239,7 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
     let mut title: Option<String> = None;
     let mut created_ms: Option<f64> = None;
     // `session_meta` is first, but cap the scan: giant rollouts must not stall listing.
-    for line in std::io::BufReader::new(file).lines().take(400) {
+    for (index, line) in std::io::BufReader::new(file).take(1024 * 1024).lines().take(400).enumerate() {
         let Ok(line) = line else { break };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
         if id.is_none()
@@ -208,7 +255,9 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
         if created_ms.is_none() {
             created_ms = entry_timestamp(&v);
         }
-        if id.is_some() && title.is_some() {
+        // Old rollouts may lack timestamps. Look a little past the title without
+        // making timestamp discovery as expensive as the full title scan.
+        if id.is_some() && title.is_some() && (created_ms.is_some() || index >= 15) {
             break;
         }
     }
@@ -906,6 +955,50 @@ mod tests {
         assert_eq!(s.cwd.as_deref(), Some("/work/app"));
         assert!(s.updated_ms > 0.0);
         assert_eq!(s.created_ms, Some(parse_iso_timestamp_ms("2026-01-02T03:04:05Z").unwrap()));
+    }
+
+    #[test]
+    fn claude_listing_uses_head_metadata_and_a_recent_tail_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            &tmp.path().join("projects/-work-app/session.jsonl"),
+            &[
+                claude_user("first", "First prompt"),
+                json!({"type": "tool", "output": "x".repeat(256 * 1024)}),
+                json!({"type": "custom-title", "customTitle": "Renamed"}),
+            ],
+        );
+        let sessions = claude_sessions(tmp.path(), Path::new("/work/app"));
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].title, "Renamed");
+        assert_eq!(sessions[0].created_ms, Some(parse_iso_timestamp_ms("2026-01-02T03:04:05Z").unwrap()));
+    }
+
+    #[test]
+    fn claude_listing_finds_cwd_in_a_large_first_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join("projects/-work-app/session.jsonl"), &[claude_user("first", &"x".repeat(128 * 1024))]);
+        let sessions = claude_sessions(tmp.path(), Path::new("/work/app"));
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].cwd.as_deref(), Some("/work/app"));
+    }
+
+    #[test]
+    fn codex_creation_time_can_follow_the_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rollout.jsonl");
+        write(
+            &path,
+            &[
+                json!({"type": "session_meta", "payload": {"id": "thread-1", "cwd": "/work/app"}}),
+                json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Add tests"}}),
+                json!({"timestamp": "2026-01-02T03:04:05Z"}),
+            ],
+        );
+        assert_eq!(
+            codex_file(&path).unwrap().created_ms,
+            Some(parse_iso_timestamp_ms("2026-01-02T03:04:05Z").unwrap())
+        );
     }
 
     #[test]

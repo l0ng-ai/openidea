@@ -1,10 +1,22 @@
 /** Pick external sessions and import them as agent tasks. */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { Button, Dialog, Icon, List, SearchField, Spinner, T, listNavigate, rowSelectionMode, selectRow } from "@/ui";
+import {
+  Button,
+  Dialog,
+  Icon,
+  List,
+  SearchField,
+  Spinner,
+  T,
+  listNavigate,
+  rowSelectionMode,
+  selectRow,
+  tooltipAttrs,
+} from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { relativePath, useProject } from "@/platform/project";
-import { formatMessage, useTx, type tx } from "@/platform/i18n";
+import { useTx } from "@/platform/i18n";
 import { age, providerIcon } from "./model";
 import {
   externalKey,
@@ -15,6 +27,7 @@ import {
   useAgents,
 } from "./store";
 import styles from "./Agents.module.css";
+import { sessionTooltip } from "./sessionTooltip";
 
 const ROW = 24;
 
@@ -48,18 +61,6 @@ export function ImportSessionsOverlay() {
 function folderOf(cwd: string | null, root: string | undefined): string {
   if (!cwd || cwd === root) return "";
   return root ? relativePath(root, cwd) : cwd;
-}
-
-/** Tooltip lines for a session row: title, where it ran, and when. */
-function sessionTooltip(s: Row, translate: typeof tx): string {
-  const lines = [s.title];
-  if (s.cwd) lines.push(s.cwd);
-  const localeTime = (ms: number) => new Date(ms).toLocaleString();
-  if (s.createdMs != null)
-    lines.push(formatMessage(translate("Created: {time}"), { time: localeTime(s.createdMs) }));
-  if (s.updatedMs > 0)
-    lines.push(formatMessage(translate("Last updated: {time}"), { time: localeTime(s.updatedMs) }));
-  return lines.join("\n");
 }
 
 function ImportSessionsDialog() {
@@ -287,7 +288,7 @@ function ImportSessionsDialog() {
                 </div>
               }
               renderItem={(r) => (
-                <span className={styles.chooserRow} title={sessionTooltip(r, tx)}>
+                <span className={styles.chooserRow} {...tooltipAttrs(sessionTooltip(r, tx), undefined, true)}>
                   <Icon name={providerIcon(r.provider)} size={16} label={providerName(r.provider)} />
                   <span className={styles.title}>{r.title}</span>
                   {r.folder && <span className={styles.chooserFolder}>{r.folder}</span>}

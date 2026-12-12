@@ -2942,12 +2942,14 @@ describe("sessions from other apps", () => {
       fireEvent.click(more);
     });
     expect(screen.getByText("Session 50")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 50"));
     expect(screen.getByText("Session 99")).toBeInTheDocument();
     expect(screen.queryByText("Session 100")).toBeNull();
     await act(async () => {
       fireEvent.click(more);
     });
     expect(screen.getByText("Session 100")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 100"));
     expect(screen.getByText("Session 119")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
@@ -2956,14 +2958,21 @@ describe("sessions from other apps", () => {
     const created = Date.parse("2026-01-02T03:04:05Z");
     const updated = Date.parse("2026-02-03T06:07:08Z");
     backend.external = [
-      { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: updated, createdMs: created },
+      {
+        provider: "claude",
+        sessionId: "abc",
+        title: "Login fix",
+        cwd: "/work/app",
+        updatedMs: updated,
+        createdMs: created,
+      },
     ];
     await openHistory();
-    const row = screen.getByText("Login fix").closest('[title]')!;
-    expect(row.getAttribute("title")).toContain("Login fix");
-    expect(row.getAttribute("title")).toContain("/work/app");
-    expect(row.getAttribute("title")).toContain(new Date(created).toLocaleString());
-    expect(row.getAttribute("title")).toContain(new Date(updated).toLocaleString());
+    const row = screen.getByText("Login fix").closest("[data-tooltip]")!;
+    expect(row.getAttribute("data-tooltip")).toContain("Login fix");
+    expect(row.getAttribute("data-tooltip")).toContain("/work/app");
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(created).toLocaleString());
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(updated).toLocaleString());
   });
 
   it("shows listing errors instead of the section", async () => {
@@ -3486,8 +3495,8 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     expect(
       row(/Login fix/)
-        .querySelector("[title]")
-        ?.getAttribute("title"),
+        .querySelector("[data-tooltip]")
+        ?.getAttribute("data-tooltip"),
     ).toBe("Login fix\n/work/app");
   });
 
