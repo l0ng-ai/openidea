@@ -5,6 +5,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { caretFromDom } from "@/ui/consoleCaret";
 import { ConsoleModel } from "./console";
 import { ConsoleView, foldRows, selectionText, type ConsoleInput } from "./ConsoleView";
+import { PopupDocument } from "@/ui/popupDocument";
 
 const clipboard = vi.hoisted(() => ({ writeText: vi.fn(async (_text: string) => {}) }));
 const scrolled = vi.hoisted(() => [] as number[]);
@@ -78,6 +79,38 @@ function setup(text: string, options: { follow?: boolean; input?: ConsoleInput }
 const OUTPUT = "first line\nsecond\n\nfourth line here\nlast";
 
 describe("the Run console's caret", () => {
+  it("moves the caret of a detached window's document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const model = new ConsoleModel();
+      model.append({ kind: "stdout", text: OUTPUT });
+      model.flush();
+      const view = (owner: Document) => (
+        <PopupDocument.Provider value={owner}>
+          <ConsoleView model={model} version={1} softWrap={false} follow={false} onFollowChange={() => {}} cwd="/" />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document));
+      // ToolWindowSurface moves the mounted panel into the child window's document without remounting it.
+      doc.body.append(container);
+      rerender(view(doc));
+      const log = container.querySelector<HTMLElement>("[role=log]")!;
+      act(() => {
+        const text = log.querySelector('[data-index="1"] span')!.firstChild!;
+        doc.getSelection()!.collapse(text, 2);
+        doc.dispatchEvent(new Event("selectionchange"));
+      });
+      act(() => {
+        fireEvent.keyDown(log, { key: "End" });
+      });
+      const s = doc.getSelection()!;
+      expect(caretFromDom(log, s.focusNode, s.focusOffset)).toEqual({ row: 1, offset: 6 });
+    } finally {
+      frame.remove();
+    }
+  });
+
   it("puts Home / End on the line's start / end instead of scrolling the output", () => {
     const { click, press, caret } = setup(OUTPUT);
     click(1, 2);

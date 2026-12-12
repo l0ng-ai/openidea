@@ -4,10 +4,12 @@
  * shows its full text on the right instead; Enter / double-click / F4 opens
  * its source (as IDEA: selection shows, navigation jumps).
  */
+import { PopupDocument } from "@/ui/popupDocument";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -236,7 +238,7 @@ function ConsoleLineText({ line, root }: { line: ConsoleLine; root: string }) {
   const links = useMemo(() => (line.kind === "system" ? [] : findOutputLinks(line.text)), [line.text, line.kind]);
   const activate = (e: MouseEvent, link: OutputLink) => {
     e.preventDefault();
-    if (window.getSelection()?.toString()) return;
+    if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
     if (link.kind === "url") void openUrl(link.url);
     else void openTarget(link.target, line.cwd ?? root);
   };
@@ -268,6 +270,8 @@ function BuildConsole({ rowHeight }: { rowHeight: number }) {
   const lines = useBuildRun((s) => s.lines);
   const ref = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
+  // A detached tool window moves the mounted output into its own document.
+  const ownerDoc = useContext(PopupDocument) ?? document;
   const stick = useRef(true);
   const [widest] = useState(() => new WidestColumns());
   const columns = useMemo(() => widest.measure(lines), [widest, lines]);
@@ -287,11 +291,11 @@ function BuildConsole({ rowHeight }: { rowHeight: number }) {
   /** Rows are virtualized, so "everything" is a selection of the container, not of the mounted rows. */
   const selectAll = () => {
     const inner = innerRef.current;
-    if (inner) window.getSelection()?.selectAllChildren(inner);
+    if (inner) inner.ownerDocument.getSelection()?.selectAllChildren(inner);
   };
   const allSelected = () => {
     const inner = innerRef.current;
-    const s = window.getSelection();
+    const s = inner?.ownerDocument.getSelection();
     return (
       !!inner &&
       !!s &&
@@ -308,14 +312,14 @@ function BuildConsole({ rowHeight }: { rowHeight: number }) {
   useEffect(() => {
     const onSelectStart = (e: Event) => {
       const el = ref.current;
-      if (e.target !== document.body || !el || !el.contains(document.activeElement)) return;
+      if (e.target !== ownerDoc.body || !el || !el.contains(ownerDoc.activeElement)) return;
       e.preventDefault();
       const inner = innerRef.current;
-      if (inner) window.getSelection()?.selectAllChildren(inner);
+      if (inner) ownerDoc.getSelection()?.selectAllChildren(inner);
     };
-    document.addEventListener("selectstart", onSelectStart, true);
-    return () => document.removeEventListener("selectstart", onSelectStart, true);
-  }, []);
+    ownerDoc.addEventListener("selectstart", onSelectStart, true);
+    return () => ownerDoc.removeEventListener("selectstart", onSelectStart, true);
+  }, [ownerDoc]);
 
   return (
     <div

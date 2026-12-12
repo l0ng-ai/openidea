@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
+import { PopupDocument } from "./popupDocument";
 
 /**
  * The selected rows. A mouse selection keeps every row between its ends mounted, so the
@@ -15,6 +16,8 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
   const [selected, setSelected] = useState<SelectedRows | null>(null);
   /** The current selection was made with the keyboard (the caret), not the mouse. */
   const keyboard = useRef(false);
+  // A detached tool window moves the mounted console into its own document.
+  const doc = useContext(PopupDocument) ?? document;
 
   useEffect(() => {
     const el = host.current;
@@ -26,7 +29,7 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
       return row && el.contains(row) ? Number(row.dataset.index) : null;
     };
     const update = () => {
-      const selection = window.getSelection();
+      const selection = doc.getSelection();
       const anchor = indexOf(selection?.anchorNode ?? null);
       const focus = indexOf(selection?.focusNode ?? null);
       const next: SelectedRows | null =
@@ -65,14 +68,14 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
       update();
     };
     el.addEventListener("mousedown", down);
-    document.addEventListener("mouseup", up);
-    document.addEventListener("selectionchange", update);
+    doc.addEventListener("mouseup", up);
+    doc.addEventListener("selectionchange", update);
     return () => {
       el.removeEventListener("mousedown", down);
-      document.removeEventListener("mouseup", up);
-      document.removeEventListener("selectionchange", update);
+      doc.removeEventListener("mouseup", up);
+      doc.removeEventListener("selectionchange", update);
     };
-  }, [host]);
+  }, [host, doc]);
 
   const rangeExtractor = useCallback(
     (range: Range) => {

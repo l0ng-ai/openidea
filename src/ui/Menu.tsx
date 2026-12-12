@@ -679,10 +679,12 @@ function isEditable(el: Element | null): boolean {
  * back, so it stays highlighted while its Copy / Quote apply to it.
  */
 function restoreSelection(ranges: readonly Range[]) {
-  const sel = document.getSelection();
+  // The document the menu opened in: a detached tool window has a selection of its own.
+  const doc = ranges[0]?.startContainer.ownerDocument ?? document;
+  const sel = doc.getSelection();
   if (!sel || !sel.isCollapsed) return;
   // The chosen item moved focus into a field (Quote focuses the composer): its caret wins.
-  if (isEditable(document.activeElement)) return;
+  if (isEditable(doc.activeElement)) return;
   if (!ranges.every((r) => r.startContainer.isConnected && r.endContainer.isConnected)) return;
   sel.removeAllRanges();
   for (const r of ranges) sel.addRange(r);

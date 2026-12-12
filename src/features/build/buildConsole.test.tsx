@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { usePlatform } from "@/platform/platformInfo";
+import { PopupDocument } from "@/ui/popupDocument";
 import { BuildView } from "./BuildView";
 import { useBuildRun } from "./store";
 import type { ConsoleLine } from "./model";
@@ -75,6 +76,34 @@ describe("Build output Select All + Copy", () => {
     const setData = vi.fn();
     fireEvent.copy(log, { clipboardData: { setData } });
     expect(setData).toHaveBeenCalledWith("text/plain", ALL);
+  });
+
+  it("selects and copies every line after the output moves into a detached window's document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const view = (owner: Document) => (
+        <PopupDocument.Provider value={owner}>
+          <BuildView />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document));
+      // ToolWindowSurface moves the mounted panel into the child window's document without remounting it.
+      doc.body.append(container);
+      rerender(view(doc));
+      const log = container.querySelector<HTMLElement>("[role=log]")!;
+      log.focus();
+      const selectStart = new Event("selectstart", { bubbles: true, cancelable: true });
+      doc.body.dispatchEvent(selectStart);
+      expect(selectStart.defaultPrevented).toBe(true);
+      const setData = vi.fn();
+      fireEvent.copy(log, { clipboardData: { setData } });
+      expect(setData).toHaveBeenCalledWith("text/plain", ALL);
+      fireEvent.keyDown(log, { key: "c", code: "KeyC", ctrlKey: true });
+      expect(clipboard.writeText).toHaveBeenCalledWith(ALL);
+    } finally {
+      frame.remove();
+    }
   });
 
   it("leaves Select All alone when the output does not have focus", () => {

@@ -1,4 +1,13 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from "react";
+import {
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
+import { PopupDocument } from "@/ui/popupDocument";
 import { isMacHost } from "@/platform/keymap";
 import {
   caretFromDom,
@@ -44,6 +53,8 @@ const SIDE_MARGIN = 24;
  */
 export function useConsoleCaret(options: ConsoleCaretOptions) {
   const { host, inner, rows } = options;
+  // A detached tool window moves the mounted console into its own document.
+  const doc = useContext(PopupDocument) ?? document;
   /** A move waiting for its row to mount; key repeat moves on from it, not from the stale DOM. */
   const pending = useRef<Span | null>(null);
   /** Where the keyboard last put the caret (a different selection is the user's own). */
@@ -57,7 +68,7 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
 
   const selected = (): (Span & { collapsed: boolean }) | null => {
     const el = host.current;
-    const selection = window.getSelection();
+    const selection = el?.ownerDocument.getSelection();
     if (!el || !selection?.focusNode) return null;
     const focus = caretFromDom(el, selection.focusNode, selection.focusOffset);
     if (!focus) return null;
@@ -106,7 +117,7 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
     options.markKeyboardSelection();
     placed.current = move.focus;
     revealSide.current = true;
-    window.getSelection()?.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    el.ownerDocument.getSelection()?.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
   };
 
   const onSelectionChange = useEffectEvent(() => {
@@ -120,9 +131,9 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
   });
   useEffect(() => {
     const listener = () => onSelectionChange();
-    document.addEventListener("selectionchange", listener);
-    return () => document.removeEventListener("selectionchange", listener);
-  }, []);
+    doc.addEventListener("selectionchange", listener);
+    return () => doc.removeEventListener("selectionchange", listener);
+  }, [doc]);
 
   // Every render: rows mount and move (new output, folds, soft wrap), so the caret is placed again.
   useLayoutEffect(() => {
@@ -166,7 +177,7 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
     pending.current = null;
     const caret = selected();
     if (!caret?.collapsed) return;
-    window.getSelection()?.removeAllRanges();
+    host.current?.ownerDocument.getSelection()?.removeAllRanges();
     measure();
   };
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyMenuFor, copyText, selectableText } from "./selectableText";
+import { copyMenuFor, copySelectionOnKeyDown, copyText, selectableText } from "./selectableText";
 
 function mount(html: string) {
   document.body.innerHTML = html;
@@ -126,5 +126,34 @@ describe("copyMenuFor", () => {
     document.execCommand = exec;
     await copyText("x");
     expect(exec).toHaveBeenCalledWith("copy");
+  });
+});
+
+describe("copySelectionOnKeyDown", () => {
+  it("copies the selection of the pane's own document, as in a detached tool window", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    // A detached tool window shows its panel in a document of its own, with a selection of its own.
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    const pane = doc.body.appendChild(doc.createElement("pre"));
+    pane.textContent = "detached output";
+    doc.getSelection()!.selectAllChildren(pane);
+    const copied = copySelectionOnKeyDown({
+      key: "c",
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      defaultPrevented: false,
+      nativeEvent: { isComposing: false } as KeyboardEvent,
+      target: pane,
+      currentTarget: pane,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+    expect(copied).toBe(true);
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledWith("detached output");
   });
 });

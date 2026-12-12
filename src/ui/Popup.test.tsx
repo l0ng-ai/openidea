@@ -383,6 +383,28 @@ describe("Menu action enablement", () => {
     }
   });
 
+  it("keeps the text selection a context menu was opened on in a detached window's document", async () => {
+    render(<ContextMenuHost />);
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    // WebKit drops the page's selection whenever focus moves.
+    const drop = () => doc.getSelection()!.removeAllRanges();
+    doc.addEventListener("focusin", drop);
+    try {
+      const p = doc.body.appendChild(doc.createElement("p"));
+      p.textContent = "Selected text";
+      doc.getSelection()!.setBaseAndExtent(p.firstChild!, 0, p.firstChild!, 8);
+      act(() => showContextMenu({ clientX: 0, clientY: 0, target: p }, [{ label: "Copy", run: () => undefined }]));
+      expect(doc.getSelection()!.toString()).toBe("Selected");
+      act(() => hideContextMenu());
+      await act(async () => {});
+      expect(doc.getSelection()!.toString()).toBe("Selected");
+    } finally {
+      act(() => hideContextMenu());
+      frame.remove();
+    }
+  });
+
   it("runs an item's modifier action on ⌘-click (macOS) or Ctrl-click, and shows its hint", () => {
     const os = usePlatform.getState().os;
     try {
