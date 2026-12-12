@@ -15,6 +15,8 @@ import {
 } from "@/platform/fileManager";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { ask, confirm, confirmChecked } from "@/workbench/messages";
+import { deleteToTrash } from "@/workbench/trashDelete";
+import { hostHasTrash } from "@/platform/trash";
 import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
 import { openFileRefactorDialog, rememberedOptions } from "./FileRefactorDialogs";
@@ -510,6 +512,7 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   const files = nodes.filter((n) => !n.dir && top.has(n.path)).map((n) => n.path);
   // IDEA's Delete dialog: "Safe delete (with usage search)", remembered.
   const searchable = files.length > 0 && files.length <= SAFE_DELETE_MAX_FILES;
+  const permanently = !(await hostHasTrash());
   const answer = await confirmChecked({
     title: "Delete",
     ok: "Delete",
@@ -521,7 +524,7 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
       null,
       deleteQuestion(paths, folders > 0),
       createElement("br"),
-      tx("Items are moved to the Trash."),
+      permanently ? tx("Items are deleted permanently.") : tx("Items are moved to the Trash."),
     ),
   });
   if (!answer) return;
@@ -535,19 +538,11 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   if (searchable && answer.checked && !(await safeToDelete(files))) return;
   const next = selectionAfterDelete(visibleNodes(), paths);
   const fs = projectFs(root);
-  const parents = new Set<string>();
-  const errors: string[] = [];
-  const deleted: NonNullable<typeof lastDelete>["items"] = [];
-  for (const p of paths) {
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- deletes run in order; snapshots and errors keep path order for Undo
-      const restore = await fs.delete(p);
-      parents.add(parentOf(p));
-      deleted.push({ path: p, restore });
-    } catch (e) {
-      errors.push(`${nameOf(p)}: ${errorMessage(e)}`);
-    }
-  }
+  // Snapshots and errors keep path order for Undo.
+  const result = await deleteToTrash(paths, (p, permanent) => fs.delete(p, permanent), permanently);
+  const deleted = result.deleted.map(({ path, value }) => ({ path, restore: value }));
+  const parents = new Set(deleted.map(({ path }) => parentOf(path)));
+  const errors = result.failed.map(({ path, error }) => `${nameOf(path)}: ${errorMessage(error)}`);
   if (deleted.length && get().root === root) lastDelete = { root, items: deleted, seq: nextFileOperation() };
   if (errors.length)
     notifications().notify({ level: "error", title: "Some items could not be deleted", body: errors.join("\n") });
@@ -741,7 +736,7 @@ async function pasteJavaCode(target: string): Promise<boolean> {
   try {
     await (exists ? replaceFile(path, create) : create());
   } catch (e) {
-    fail(tx`Cannot paste ${name}`, e);
+    if (!isCancelled(e)) fail(tx`Cannot paste ${name}`, e);
     return true;
   }
   await loadDir(target, true);
@@ -852,7 +847,13 @@ async function copyDialogPaths(
  * History, like any delete, and comes back when `write` fails or reports what it skipped.
  */
 async function replaceFile(path: string, write: () => Promise<string[]>): Promise<string[]> {
-  const restore = await projectFs(get().root ?? "/").delete(path);
+  const fs = projectFs(get().root ?? "/");
+  const permanently = !(await hostHasTrash());
+  const { deleted, failed } = await deleteToTrash([path], (p, permanent) => fs.delete(p, permanent), permanently);
+  if (failed[0]) throw failed[0].error;
+  const restore = deleted[0]?.value;
+  // Kept when asked to delete it permanently.
+  if (!restore) throw new IpcError({ kind: "cancelled", message: "Cancelled" });
   let written = false;
   try {
     const skipped = await write();

@@ -13504,5 +13504,9 @@
   "Project tabs of a window group no longer share the row equally": "窗口组的项目标签不再平分整行宽度",
   "Tests ({passed}/{total})": "测试 ({passed}/{total})",
   "Empty: uses {autoPath}. Applies to new sessions.": "留空则使用 {autoPath}。对新会话生效。",
-  "Installed by OpenIDEA": "由 OpenIDEA 安装"
+  "Installed by OpenIDEA": "由 OpenIDEA 安装",
+  "Items are deleted permanently.": "项目将被永久删除。",
+  "Delete Permanently": "永久删除",
+  "Can't move '{name}' to the Trash: {reason}. Delete it permanently?": "无法将 '{name}' 移到回收站：{reason}。要永久删除它吗？",
+  "Can't move {count} items to the Trash: {reason}. Delete them permanently?": "无法将 {count} 个项目移到回收站：{reason}。要永久删除它们吗？"
 }

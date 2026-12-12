@@ -7,6 +7,7 @@ import { create } from "zustand";
 import type { ChangedFile, Commit, FileLineStats, LinkTarget, RevisionChange } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { editorService } from "@/workbench/contributions";
+import { deleteToTrash } from "@/workbench/trashDelete";
 import { tx } from "@/platform/i18n";
 import { relativePath } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -22,7 +23,7 @@ import {
 } from "./diffInput";
 import type { FileTreeNode } from "./fileTree";
 import { baseName } from "./model";
-import { readWorkingText, runOp, saveAll, writeFileText } from "./ops";
+import { errorMessage, readWorkingText, runOp, saveAll, writeFileText } from "./ops";
 import { reportApply } from "./shelf";
 import { currentRepoRoot, useVcs, vcsKindOf } from "./store";
 import { commitRepo } from "./multiRoot";
@@ -409,10 +410,11 @@ export async function getFilesFromRevision(files: readonly RevisionFile[]): Prom
   await runOp(
     tx("Get from Revision"),
     async () => {
+      const removed: string[] = [];
       for (const f of files) {
         if (!f.from) {
           // oxlint-disable-next-line no-await-in-loop -- a deleted file is removed only after checking it still exists; working-tree operations stay ordered
-          if ((await readWorkingText(f.path)) !== null) await call(commands.fsDelete(f.path));
+          if ((await readWorkingText(f.path)) !== null) removed.push(f.path);
           continue;
         }
         // oxlint-disable-next-line no-await-in-loop -- the file's revision text must be read before it can be written to the working tree
@@ -423,6 +425,11 @@ export async function getFilesFromRevision(files: readonly RevisionFile[]): Prom
         // oxlint-disable-next-line no-await-in-loop -- files are written in selection order so the working tree is updated deterministically
         await writeFileText(f.path, text, { save: true });
       }
+      const { failed } = await deleteToTrash(removed, (path, permanently) =>
+        call(commands.fsDelete(path, permanently)),
+      );
+      if (failed.length)
+        throw new Error(failed.map(({ path, error }) => `${baseName(path)}: ${errorMessage(error)}`).join("\n"));
       return files.length;
     },
     { success: (n) => (n === 1 ? tx("Got 1 file from revision") : tx`Got ${n} files from revision`) },
