@@ -4845,10 +4845,20 @@ impl PluginApi {
         let project = HostWorkspace::project_covering(&HostWorkspace(Arc::downgrade(&host)), root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
         if allow_virtual_jdt && path.starts_with("jdt://") {
-            let vd = host.runtime.block_on(project.lsp.virtual_document(path)).map_err(map_lsp_err)?;
+            let content =
+                host.runtime.block_on(project.lsp.virtual_document_with_provider(path)).map_err(map_lsp_err)?;
+            let vd = content.document;
             let doc = project
                 .documents
-                .open_virtual(&vd.uri, vd.language_id, &vd.text, &vd.encoding, vd.has_bom, vd.can_reload_encoding)
+                .open_virtual_from(
+                    &vd.uri,
+                    vd.language_id,
+                    &vd.text,
+                    &vd.encoding,
+                    vd.has_bom,
+                    vd.can_reload_encoding,
+                    content.provider,
+                )
                 .map_err(failed)?;
             return Ok((host, project.clone(), SemanticDocGuard(project, doc.id, PathBuf::from(&vd.uri))));
         }

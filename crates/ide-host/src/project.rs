@@ -617,12 +617,26 @@ impl Host {
             // a cycle that leaks every closed project's documents, registry and language manager.
             let documents = Arc::downgrade(&documents);
             let replayed_documents = documents.clone();
+            let recovered_documents = documents.clone();
             lsp.set_apply_edit_hook(Box::new(move |edit| {
                 documents.upgrade().is_some_and(|documents| documents.apply_server_edit(edit).is_ok())
             }));
             lsp.set_java_sources_replayed_hook(Box::new(move || {
                 if let Some(documents) = replayed_documents.upgrade() {
                     documents.sync_after_disk_change();
+                }
+            }));
+            lsp.set_jdt_recovery_hook(Box::new(move |doc, content, replace| {
+                if let Some(documents) = recovered_documents.upgrade() {
+                    let vd = content.document;
+                    let _ = documents.replace_virtual_from_if(
+                        doc,
+                        &vd.text,
+                        &vd.encoding,
+                        vd.has_bom,
+                        content.provider,
+                        replace,
+                    );
                 }
             }));
         }
@@ -3400,6 +3414,13 @@ impl DocumentObserver for LspObserver {
             None => self.0.did_open(info.id, &info.path, &info.language, info.version, &info.text),
         }
     }
+    fn virtual_opened(&self, info: &DocumentInfo, provider: ide_core::ServerId) {
+        if !info.large
+            && let Some(uri) = &info.uri
+        {
+            self.0.did_open_virtual_from(info.id, uri, &info.language, info.version, &info.text, Some(provider));
+        }
+    }
     fn changed(
         &self,
         doc: ide_core::DocId,
@@ -3409,6 +3430,17 @@ impl DocumentObserver for LspObserver {
         full_text: &dyn Fn() -> String,
     ) {
         self.0.did_change(doc, version, changes, full_text);
+    }
+    fn virtual_reloaded(
+        &self,
+        doc: ide_core::DocId,
+        _: &Path,
+        version: u32,
+        changes: &[AppliedChange],
+        full_text: &dyn Fn() -> String,
+        provider: ide_core::ServerId,
+    ) {
+        self.0.did_reload_virtual(doc, version, changes, full_text, provider);
     }
     fn saved(&self, doc: ide_core::DocId, _path: &Path, text: &str, _bytes: &[u8]) {
         self.0.did_save(doc, text);
