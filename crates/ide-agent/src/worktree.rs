@@ -1449,8 +1449,12 @@ pub(crate) struct Entry {
     bytes: Vec<u8>,
 }
 
+/// Whether `path` is a link; one that can't be looked at counts as one, so nothing goes through it.
 fn is_link(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
+    match path.symlink_metadata() {
+        Ok(meta) => meta.file_type().is_symlink(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// The folders of `rel`, found at `path`, that are links: with one, nothing at `path` is in the
@@ -1476,12 +1480,6 @@ fn link_bytes(target: PathBuf) -> Vec<u8> {
 #[cfg(windows)]
 fn link_bytes(target: PathBuf) -> Vec<u8> {
     target.to_string_lossy().replace('\\', "/").into_bytes()
-}
-
-#[cfg(unix)]
-fn symlink(target: Vec<u8>, path: &Path) -> std::io::Result<()> {
-    let target: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(target);
-    std::os::unix::fs::symlink(target, path)
 }
 
 #[cfg(windows)]
@@ -1660,8 +1658,141 @@ fn check_links(planned: &[PutBack]) -> IdeResult<()> {
     Ok(())
 }
 
+/// Whether Git checks links out as links here (`core.symlinks`).
+fn checks_out_links(parent: &Path) -> IdeResult<bool> {
+    Ok(match Repo::discover(parent)? {
+        Some(repo) => repo.config_get_bool("core.symlinks")? != Some(false),
+        None => true,
+    })
+}
+
 /// Puts `content` at `rel`, found at `path`, or removes what is there when there is none.
 /// Never writes or removes through a link.
+#[cfg(unix)]
+fn put(path: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
+    let root = checkout_root(path, rel)?;
+    let (dir, name) = match open_parent(root, rel, content.is_some())? {
+        Parent::Open(dir, name) => (dir, name),
+        Parent::Absent => return Ok(()),
+        Parent::Linked => {
+            return match content {
+                None => Ok(()),
+                Some(_) => Err(in_linked_folder(rel)),
+            };
+        }
+    };
+    // With `core.symlinks` off, Git checks a link out as a file holding its target.
+    let symlinks = match &content {
+        Some(entry) if entry.link => checks_out_links(path.parent().unwrap_or(path))?,
+        _ => true,
+    };
+    put_in(&dir, &name, content, symlinks)
+}
+
+/// The folder `rel` is relative to, given where `rel` was found.
+#[cfg(unix)]
+fn checkout_root<'a>(path: &'a Path, rel: &str) -> IdeResult<&'a Path> {
+    let parts = Path::new(rel).components();
+    if parts.clone().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return Err(IdeError::invalid(format!("{rel} is not a path inside the checkout")));
+    }
+    path.ancestors()
+        .nth(parts.count())
+        .ok_or_else(|| IdeError::invalid(format!("{rel} is not inside {}", path.display())))
+}
+
+/// Where the folder of a file is, looked up from the checkout without following a link.
+#[cfg(unix)]
+enum Parent {
+    /// The folder, opened, and the file's name in it.
+    Open(std::os::fd::OwnedFd, std::ffi::OsString),
+    Absent,
+    /// A link stands in for one of the folders.
+    Linked,
+}
+
+/// Opens the folder of `rel` one step at a time from the checkout's handle (the checkout itself
+/// may be reached through a link), never following a link, so nothing can swap a folder for a
+/// link between the check and the write. Missing folders are made when `create`.
+#[cfg(unix)]
+fn open_parent(root: &Path, rel: &str, create: bool) -> IdeResult<Parent> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    use rustix::io::Errno;
+    let Some((file, folders)) =
+        Path::new(rel).iter().collect::<Vec<_>>().split_last().map(|(f, d)| (f.to_os_string(), d.to_vec()))
+    else {
+        return Err(IdeError::invalid(format!("{rel} is not a path inside the checkout")));
+    };
+    let mut dir =
+        rustix::fs::open(root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).map_err(io_err)?;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    for folder in folders {
+        dir = match rustix::fs::openat(&dir, folder, flags, Mode::empty()) {
+            Ok(next) => next,
+            Err(Errno::NOENT) if !create => return Ok(Parent::Absent),
+            Err(Errno::NOENT) => {
+                match rustix::fs::mkdirat(&dir, folder, Mode::from_bits_truncate(0o777)) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(e) => return Err(io_err(e)),
+                }
+                rustix::fs::openat(&dir, folder, flags, Mode::empty()).map_err(io_err)?
+            }
+            // A link, or something that isn't a folder.
+            Err(e @ (Errno::LOOP | Errno::NOTDIR)) => {
+                let stat = rustix::fs::statat(&dir, folder, AtFlags::SYMLINK_NOFOLLOW).map_err(io_err)?;
+                return if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
+                    Ok(Parent::Linked)
+                } else {
+                    Err(io_err(e))
+                };
+            }
+            Err(e) => return Err(io_err(e)),
+        };
+    }
+    Ok(Parent::Open(dir, file))
+}
+
+#[cfg(unix)]
+fn io_err(e: rustix::io::Errno) -> IdeError {
+    std::io::Error::from(e).into()
+}
+
+/// Puts `content` at `name` in `dir`, or removes what is there when there is none. A link in the
+/// way is replaced, not followed, and so is a file where a link was.
+#[cfg(unix)]
+fn put_in(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, content: Option<Entry>, symlinks: bool) -> IdeResult<()> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    use std::io::Write;
+    let is_link = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+        .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink);
+    if content.as_ref().is_none_or(|entry| entry.link) || is_link {
+        match rustix::fs::unlinkat(dir, name, AtFlags::empty()) {
+            Err(e) if e != rustix::io::Errno::NOENT => return Err(std::io::Error::from(e).into()),
+            _ => {}
+        }
+    }
+    let Some(entry) = content else { return Ok(()) };
+    if entry.link && symlinks {
+        rustix::fs::symlinkat(entry.bytes.as_slice(), dir, name).map_err(std::io::Error::from)?;
+    } else {
+        let file = rustix::fs::openat(
+            dir,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_bits_truncate(0o666),
+        )
+        .map_err(std::io::Error::from)?;
+        std::fs::File::from(file).write_all(&entry.bytes)?;
+    }
+    Ok(())
+}
+
+/// Puts `content` at `rel`, found at `path`, or removes what is there when there is none.
+/// Never writes or removes through a link.
+///
+/// Folders are checked by path, so a folder swapped for a link between the check and the write
+/// is not caught here (Rust's standard library has no handle-relative file calls on Windows).
+#[cfg(not(unix))]
 fn put(path: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
     if under_link(path, rel) {
         return match content {
@@ -1682,14 +1813,7 @@ fn put(path: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
     let Some(entry) = content else { return Ok(()) };
     let parent = path.parent().unwrap_or(path);
     std::fs::create_dir_all(parent)?;
-    // With `core.symlinks` off, Git checks a link out as a file holding its target.
-    let links = || -> IdeResult<bool> {
-        Ok(match Repo::discover(parent)? {
-            Some(repo) => repo.config_get_bool("core.symlinks")? != Some(false),
-            None => true,
-        })
-    };
-    if entry.link && links()? {
+    if entry.link && checks_out_links(parent)? {
         symlink(entry.bytes, path)?;
     } else {
         std::fs::write(path, entry.bytes)?;
@@ -3071,6 +3195,58 @@ mod tests {
     mod links {
         use super::*;
         use std::os::unix::fs::symlink;
+
+        /// The window between looking at a folder and writing into it is closed: a folder that is
+        /// swapped for a link once it is open is not followed.
+        #[test]
+        fn a_folder_swapped_for_a_link_after_it_is_opened_is_not_followed() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let (repo, outside) = (root.join("repo"), root.join("outside"));
+            std::fs::create_dir_all(repo.join("sub")).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(repo.join("sub/f.txt"), "old").unwrap();
+            std::fs::write(outside.join("f.txt"), "outside").unwrap();
+
+            for content in [
+                Some(Entry { link: false, bytes: b"new".to_vec() }),
+                Some(Entry { link: true, bytes: b"x".to_vec() }),
+                None,
+            ] {
+                let Parent::Open(dir, name) = open_parent(&repo, "sub/f.txt", false).unwrap() else {
+                    panic!("not opened")
+                };
+                // What an attacker does once the folder has been looked at.
+                std::fs::rename(repo.join("sub"), repo.join("moved")).unwrap();
+                symlink(&outside, repo.join("sub")).unwrap();
+
+                put_in(&dir, &name, content.clone(), true).unwrap();
+
+                assert_eq!(std::fs::read_to_string(outside.join("f.txt")).unwrap(), "outside", "{content:?}");
+                std::fs::remove_file(repo.join("sub")).unwrap();
+                std::fs::rename(repo.join("moved"), repo.join("sub")).unwrap();
+                std::fs::write(repo.join("sub/f.txt"), "old").unwrap();
+            }
+        }
+
+        #[test]
+        fn a_folder_that_is_a_link_is_never_opened_or_made_through() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let (repo, outside) = (root.join("repo"), root.join("outside"));
+            std::fs::create_dir_all(&repo).unwrap();
+            std::fs::create_dir_all(outside.join("deep")).unwrap();
+            symlink(&outside, repo.join("sub")).unwrap();
+
+            assert!(matches!(open_parent(&repo, "sub/deep/f.txt", true).unwrap(), Parent::Linked));
+            assert!(matches!(open_parent(&repo, "sub/f.txt", false).unwrap(), Parent::Linked));
+            assert!(matches!(open_parent(&repo, "gone/f.txt", false).unwrap(), Parent::Absent));
+            assert!(!outside.join("f.txt").exists());
+            // The checkout itself may be reached through a link.
+            symlink(&repo, root.join("alias")).unwrap();
+            assert!(matches!(open_parent(&root.join("alias"), "made/f.txt", true).unwrap(), Parent::Open(..)));
+            assert!(repo.join("made").is_dir());
+        }
 
         #[derive(Clone, Copy, Debug)]
         enum Rollback {
