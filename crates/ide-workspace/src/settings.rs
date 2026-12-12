@@ -83,27 +83,39 @@ const USER_ONLY: &[&[&str]] = &[
     &["languages", "markdown", "mdxExecution"],
 ];
 
-/// The [`USER_ONLY`] setting that writing `value` at `key` would set, as a dotted key.
-fn user_only_setting(key: &str, value: &Json) -> Option<String> {
-    let segments: Vec<&str> = key.split('.').collect();
-    USER_ONLY
-        .iter()
-        .find(|path| match path.split_at_checked(segments.len()) {
-            Some((head, rest)) => head == segments && rest.iter().try_fold(value, |v, seg| v.get(seg)).is_some(),
-            None => segments.starts_with(path),
-        })
-        .map(|path| path.join("."))
+const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
+
+fn forbidden_settings(scope: SettingsScope) -> &'static [&'static [&'static str]] {
+    match scope {
+        SettingsScope::Global => PROJECT_ONLY,
+        SettingsScope::Project => USER_ONLY,
+    }
 }
 
-/// Applies a project layer's limits before it merges onto `below`: [`USER_ONLY`] settings are
-/// dropped, and its blocked agent commands add to the ones below instead of replacing them.
-fn restrict_project_layer(below: &Json, layer: &mut Json) {
-    for &path in USER_ONLY {
+fn check_scope(scope: SettingsScope, key: &str, value: &Json) -> IdeResult<()> {
+    let segments: Vec<&str> = key.split('.').collect();
+    if let Some(path) = forbidden_settings(scope).iter().find(|path| match path.split_at_checked(segments.len()) {
+        Some((head, rest)) => head == segments && rest.iter().try_fold(value, |v, seg| v.get(seg)).is_some(),
+        None => segments.starts_with(path),
+    }) {
+        let owner = if scope == SettingsScope::Project { "user" } else { "project" };
+        return Err(IdeError::invalid(format!("{} belongs to {owner} settings", path.join("."))));
+    }
+    Ok(())
+}
+
+/// Drop settings belonging to the other scope. A project's blocked agent commands
+/// add to the ones below instead of replacing them.
+fn restrict_layer(scope: SettingsScope, below: &Json, layer: &mut Json) {
+    for &path in forbidden_settings(scope) {
         let (last, parents) = path.split_last().expect("non-empty path");
         if let Some(table) = parents.iter().try_fold(&mut *layer, |v, seg| v.get_mut(seg)).and_then(Json::as_object_mut)
         {
             table.remove(*last);
         }
+    }
+    if scope == SettingsScope::Global {
+        return;
     }
     if let (Some(inherited), Some(blocked)) = (
         below.pointer("/agentSecurity/blockedCommands").and_then(Json::as_array),
@@ -349,9 +361,7 @@ impl SettingsStore {
         let mut merged = defaults_json();
         for (scope, file) in self.layers() {
             let Some(mut layer) = read_layer(&file) else { continue };
-            if scope == SettingsScope::Project {
-                restrict_project_layer(&merged, &mut layer);
-            }
+            restrict_layer(scope, &merged, &mut layer);
             if let Err(e) = try_merge(&mut merged, layer) {
                 tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display());
             }
@@ -384,9 +394,7 @@ impl SettingsStore {
         if let Some(file) = self.file(scope)
             && let Some(mut layer) = read_layer(file)
         {
-            if scope == SettingsScope::Project {
-                restrict_project_layer(&merged, &mut layer);
-            }
+            restrict_layer(scope, &merged, &mut layer);
             if let Err(e) = try_merge(&mut merged, layer) {
                 tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display());
             }
@@ -398,11 +406,7 @@ impl SettingsStore {
     /// `null` removes the key from that layer. Unknown keys and values of the
     /// wrong type are rejected with `InvalidInput`; the file is left untouched.
     pub fn set(&self, scope: SettingsScope, key: &str, value: serde_json::Value) -> IdeResult<Settings> {
-        if scope == SettingsScope::Project
-            && let Some(setting) = user_only_setting(key, &value)
-        {
-            return Err(IdeError::invalid(format!("{setting} belongs to user settings")));
-        }
+        check_scope(scope, key, &value)?;
         self.set_segments(scope, key, &key.split('.').collect::<Vec<_>>(), value)
     }
 
@@ -415,11 +419,7 @@ impl SettingsStore {
         entry: &str,
         value: serde_json::Value,
     ) -> IdeResult<Settings> {
-        if scope == SettingsScope::Project
-            && let Some(setting) = user_only_setting(map, &serde_json::json!({ entry: value }))
-        {
-            return Err(IdeError::invalid(format!("{setting} belongs to user settings")));
-        }
+        check_scope(scope, map, &serde_json::json!({ entry: value }))?;
         let segments: Vec<&str> = map.split('.').chain([entry]).collect();
         self.set_segments(scope, &format!("{map}.{entry}"), &segments, value)
     }
@@ -468,9 +468,7 @@ impl SettingsStore {
             let is_target = layer_scope == scope;
             let layer = if is_target { parse_layer(&new_text).ok() } else { read_layer(&layer_file) };
             let Some(mut layer) = layer else { continue };
-            if layer_scope == SettingsScope::Project {
-                restrict_project_layer(&merged, &mut layer);
-            }
+            restrict_layer(layer_scope, &merged, &mut layer);
             if let Err(e) = try_merge(&mut merged, layer)
                 && is_target
             {
@@ -933,6 +931,24 @@ mod tests {
         assert_eq!(cmake.active_profile, "Debug");
         store.set(SettingsScope::Project, "cmake.profiles", serde_json::Value::Null).unwrap();
         assert!(store.effective().cmake.profiles.is_none());
+    }
+
+    #[test]
+    fn maven_discovery_defaults_on_and_can_only_be_disabled_per_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        std::fs::write(cfg.join("settings.toml"), "[languages.java.maven]\nautoDiscover = false").unwrap();
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        let key = "languages.java.maven.autoDiscover";
+        assert!(store.effective().languages.java.maven.auto_discover);
+        assert!(store.set(SettingsScope::Global, key, json!(false)).is_err());
+        assert!(store.set(SettingsScope::Global, "languages.java.maven", json!({"autoDiscover": false})).is_err());
+        store.set(SettingsScope::Project, key, json!(false)).unwrap();
+        assert!(!SettingsStore::load(&cfg, Some(&proj)).effective().languages.java.maven.auto_discover);
+        assert!(store.set(SettingsScope::Project, key, Json::Null).unwrap().languages.java.maven.auto_discover);
     }
 
     #[test]

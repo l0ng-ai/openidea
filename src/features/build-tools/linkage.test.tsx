@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   menu: vi.fn(),
   link: vi.fn(),
   notify: vi.fn(),
+  expire: vi.fn(),
   unlink: vi.fn(),
   show: vi.fn(),
   sync: vi.fn(),
@@ -61,7 +62,7 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   toolWindowService: () => ({ show: mocks.show }),
-  notifications: () => ({ notify: mocks.notify }),
+  notifications: () => ({ notify: mocks.notify, expire: mocks.expire }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.open }));
 vi.mock("@/workbench/messages", () => ({ confirm: mocks.confirm }));
@@ -705,6 +706,24 @@ it("offers Add as Maven Project only for a pom.xml Maven doesn't load, and links
   expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.linkedProjects", '["b/pom.xml"]');
 });
 
+it("hides the banner with discovery off and lets Add as Maven Project restore an explicit link", async () => {
+  const original = useProject.getState().settings;
+  const settings = { languages: { java: { maven: { autoDiscover: false, unlinkedProjects: ["b/pom.xml"] } } } };
+  mocks.get.mockResolvedValue(settings);
+  try {
+    useProject.setState({ settings });
+    const { useBanner } = useEditorBanners.getState().banners.get("maven.unlinkedPom")!;
+    expect(renderHook(() => useBanner("/p/b/pom.xml")).result.current).toBeNull();
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.unlinkedProjects", "[]");
+    expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.linkedProjects", '["b/pom.xml"]');
+  } finally {
+    act(() => useProject.setState({ settings: original }));
+  }
+});
+
 it("shows a banner above an unlinked pom.xml that loads or skips it", async () => {
   const { useBanner } = useEditorBanners.getState().banners.get("maven.unlinkedPom")!;
   const banner = (path: string) => renderHook(() => useBanner(path)).result.current;
@@ -737,6 +756,33 @@ it("stops suggesting a project the user unlinked", async () => {
 const unsynced = (root: BuildModel): BuildModel => ({
   maven: root.maven && { ...root.maven, syncedAt: null },
   gradle: (root.gradle ?? []).map((g) => ({ ...g, syncedAt: null })),
+});
+
+it("withdraws discovered Maven builds and offers them again when discovery is restored", async () => {
+  vi.useFakeTimers();
+  try {
+    const found = unsynced(model);
+    const toggle = async (next: BuildModel) => {
+      mocks.model.mockResolvedValue(next);
+      await act(async () => {
+        emitLocalIdeEvent({ type: "settingsChanged", key: "languages.java.maven.autoDiscover" });
+        await vi.advanceTimersByTimeAsync(300);
+      });
+    };
+    act(() => useBuild.setState({ model: found }));
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ key: "build-found-maven" }));
+    mocks.notify.mockClear();
+    await toggle({ ...model, maven: null });
+    expect(useBuild.getState().model?.maven).toBeNull();
+    expect(mocks.expire).toHaveBeenCalledWith("build-found-maven");
+    expect(mocks.notify).not.toHaveBeenCalled();
+    await toggle(found);
+    expect(useBuild.getState().model?.maven).toEqual(found.maven);
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ key: "build-found-maven" }));
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("offers builds found only in subfolders instead of syncing them on open", async () => {

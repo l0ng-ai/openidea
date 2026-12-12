@@ -295,8 +295,11 @@ async function setLinked(root: string, poms: string[], linked: boolean) {
   let unlinked = unlinkedBefore;
   let extra = linkedBefore;
   for (const pom of poms) {
-    if (linked && unlinked.includes(pom)) unlinked = unlinked.filter((p) => p !== pom);
-    else if (linked) {
+    if (linked) {
+      if (unlinked.includes(pom)) {
+        unlinked = unlinked.filter((p) => p !== pom);
+        if (maven?.autoDiscover !== false) continue;
+      }
       if (!known.has(pom) && !extra.includes(pom)) extra = [...extra, pom];
     } else if (extra.includes(pom)) extra = extra.filter((p) => p !== pom);
     else if (!unlinked.includes(pom)) unlinked = [...unlinked, pom];
