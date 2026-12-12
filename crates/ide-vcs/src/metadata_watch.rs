@@ -84,7 +84,10 @@ impl MetadataWatch {
                     wanted.insert(dir, scope);
                 }
             }
-            for file in repo.mailmap_files() {
+            // A mailmap inside the git directory would put a non-recursive watch on a folder below
+            // the recursive `refs` one, which replaces it on Linux.
+            let git_dirs: Vec<_> = repo.metadata_dirs().iter().flatten().flat_map(dunce::canonicalize).collect();
+            for file in repo.mailmap_files().into_iter().filter(|f| !git_dirs.iter().any(|d| f.starts_with(d))) {
                 if let (Some(dir), Some(name)) = (file.parent(), file.file_name())
                     && !watched_by_project(&covered, dir)
                     && let Scope::Files(names) =

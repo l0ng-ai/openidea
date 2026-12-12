@@ -682,9 +682,17 @@ export function installGitLog(): () => void {
   // Loaded rows show the authors of the old mapping, and the User filter matched by it.
   const offMailmap = onIdeEvent("mailmapChanged", (e) => {
     forgetLogUsers(e.root);
-    for (const [id, view] of parked) parked.set(id, { ...freshView(view.filters), options: view.options });
-    const { commits, loading, done, error } = useGitLog.getState();
-    if (commits.length || loading || done || error !== null) void reloadLog({ preserve: true, join: false });
+    const ofRepo = (repo: string | null | undefined) => (repo ?? e.root) === e.root;
+    const comparisons = new Set(useGitLog.getState().logTabs.flatMap((tab) => (tab.comparison ? [tab.id] : [])));
+    for (const [id, view] of parked) {
+      if (view.commits.length && !view.commits.some((c) => ofRepo(commitRepo(c)))) continue;
+      if (comparisons.has(id)) void reloadLog({ preserve: true, join: false }, id);
+      else parked.set(id, { ...freshView(view.filters), options: view.options });
+    }
+    const state = useGitLog.getState();
+    const { commits, loading, done, error } = state;
+    if ((commits.length || loading || done || error !== null) && logRepositoryScope(state).repositories.some(ofRepo))
+      void reloadLog({ preserve: true, join: false });
   });
   return () => {
     saveLogSession(useVcs.getState().root);

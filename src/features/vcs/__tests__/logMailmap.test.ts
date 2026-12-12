@@ -72,6 +72,18 @@ describe("a .mailmap edit (#9598)", () => {
     expect(useGitLog.getState().commits.map((commit) => commit.id)).toEqual(["a"]);
   });
 
+  it("leaves a Log of another repository alone", async () => {
+    useVcs.setState({ roots: ["/a", "/b"] });
+    setLogFilters({ repositories: ["/b"] });
+    api.log.mockResolvedValue(ok([c("b1", "Someone")]));
+    await vi.waitFor(() => expect(useGitLog.getState().commits.map((commit) => commit.id)).toEqual(["b1"]));
+    api.log.mockClear();
+    emitLocalIdeEvent({ type: "mailmapChanged", root: "/a" });
+    await Promise.resolve();
+    expect(api.log).not.toHaveBeenCalled();
+    expect(useGitLog.getState().loading).toBe(false);
+  });
+
   it("lists the authors again within five minutes", async () => {
     expect(await fetchLogUsers("/repo")).toEqual(["Old Name <old@example.com>"]);
     api.users.mockResolvedValue(ok(["New Name <new@example.com>"]));

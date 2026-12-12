@@ -96,6 +96,20 @@ async fn a_mailmap_edit_reaches_the_log() {
     assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
 }
 
+/// `mailmap.file` set to a file outside the project after it was opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mailmap_file_named_after_opening_reaches_the_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let mailmap = base.join("authors.map");
+    std::fs::write(&mailmap, "# none yet\n").unwrap();
+    let (host, root, seen) = project(&base, |_| {}).await;
+    git(&root, &["config", "mailmap.file", mailmap.to_str().unwrap()]);
+    // The project watcher's batch for the config edit, which watches the new file.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
+}
+
 /// `mailmap.file` outside the project: no project watcher sees it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_of_the_file_mailmap_file_names_reaches_the_log() {

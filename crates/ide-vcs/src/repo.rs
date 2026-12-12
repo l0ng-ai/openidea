@@ -204,6 +204,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         amend_recovery: Default::default(),
         incoming_observations: Default::default(),
         blames: Default::default(),
+        mailmaps: Default::default(),
     }))
 }
 

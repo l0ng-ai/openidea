@@ -894,6 +894,12 @@ impl Host {
                     let touched = [&changed[..], &batch.removed, &batch.ignored, &vcs].concat();
                     forget_blames(repos.read().all(), &touched);
                     emit_mailmap_changed(&sink, repos.read().all(), &touched);
+                    // `mailmap.file` may now name a file outside the project.
+                    if let Some(watch) = git_metadata.as_deref()
+                        && vcs.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree"))
+                    {
+                        watch.set_repos(repos.read().all(), &root);
+                    }
                     if git_dirs {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
                     } else if !vcs.is_empty() {

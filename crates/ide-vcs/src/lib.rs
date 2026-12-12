@@ -1226,6 +1226,8 @@ pub struct Repo {
     amend_recovery: std::sync::Mutex<Option<commit_rewrite::PendingAmend>>,
     incoming_observations: std::sync::Mutex<incoming::IncomingObservations>,
     blames: blame::BlameCache,
+    /// [`Repo::mailmap_files`], until a config file changes.
+    mailmaps: std::sync::Mutex<Option<Vec<PathBuf>>>,
 }
 
 impl Repo {
@@ -1441,20 +1443,35 @@ impl Repo {
             self.blames.forget();
         }
     }
-    /// The mailmaps Git reads for this worktree (`.mailmap` at its root, the file `mailmap.file`
-    /// names), with their folders resolved as watchers report paths. Either may not exist.
+    /// The mailmaps Git reads for this worktree (`.mailmap` at its root and, outside Restricted
+    /// Mode, the file `mailmap.file` names), with their folders resolved as watchers report paths.
+    /// Either may not exist.
     pub fn mailmap_files(&self) -> Vec<PathBuf> {
+        let mut cached = self.mailmaps.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(files) = &*cached {
+            return files.clone();
+        }
         let Ok(repo) = self.gix() else { return Vec::new() };
         let canonical =
             |file: PathBuf| match (file.parent().and_then(|dir| dunce::canonicalize(dir).ok()), file.file_name()) {
                 (Some(dir), Some(name)) => dir.join(name),
                 _ => file,
             };
-        write::mailmap_files(self, &repo).into_iter().map(canonical).collect()
+        let mut files = write::mailmap_files(self, &repo);
+        if !self.execution_allowed.load(std::sync::atomic::Ordering::Acquire) {
+            files.truncate(1);
+        }
+        let files: Vec<_> = files.into_iter().map(canonical).collect();
+        *cached = Some(files.clone());
+        files
     }
     /// Whether `changed` touches a mailmap of [`Self::mailmap_files`]: commits already listed then
-    /// show other authors, and the User filter matches other commits.
+    /// show other authors, and the User filter matches other commits. A changed config file
+    /// makes the next call read `mailmap.file` again.
     pub fn mailmap_changed(&self, changed: &[PathBuf]) -> bool {
+        if changed.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree")) {
+            *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
         !changed.is_empty() && self.mailmap_files().iter().any(|file| changed.contains(file))
     }
     /// Adds `commit` to the list `blame.ignoreRevsFile` names, so annotate skips it; with none
@@ -2830,6 +2847,7 @@ impl Repo {
     pub fn set_execution_allowed(&self, allowed: bool) {
         let _scope = self.execution_scope();
         self.execution_allowed.store(allowed, std::sync::atomic::Ordering::Release);
+        *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
     /// The git executable from this repository's project settings (`None` or empty: the default,
     /// see [`set_default_git_executable`]). A relative path resolves against the worktree root.
