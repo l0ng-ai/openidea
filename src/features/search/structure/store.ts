@@ -9,7 +9,7 @@ import { useShallow } from "zustand/react/shallow";
 import { editorsFor, onEditorEvent, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
-import { call, commands, IpcError, nextRequestId, type OutlineItem, type Pos } from "@/platform/ipc";
+import { call, commands, IpcError, nextRequestId, onIdeEvent, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import { loadJson, saveJson } from "../common/open";
@@ -155,8 +155,8 @@ async function loadFlutter(doc: number, language: string) {
 async function load(doc: number, path: string, language: string) {
   const my = ++seq;
   useOutline.setState((s) =>
-    s.path === path && s.doc === doc
-      ? { language, loading: true }
+    s.path === path && s.doc === doc && s.language === language
+      ? { loading: true }
       : {
           path,
           doc,
@@ -210,6 +210,12 @@ function start(): () => void {
   const unsubActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active?.ctx.doc !== prev.active?.ctx.doc || s.active?.ctx.path !== prev.active?.ctx.path) reloadNow();
   });
+  const unsubLanguage = onIdeEvent("docLanguage", ({ doc, language }) => {
+    const ctx = current();
+    if (ctx?.doc !== doc) return;
+    clearTimeout(timer);
+    void load(doc, ctx.path, language);
+  });
   const unsubInherited = useStructureOptions.subscribe((s, prev) => {
     if (s.showInherited !== prev.showInherited) reloadNow();
   });
@@ -231,6 +237,7 @@ function start(): () => void {
     inheritedRequest = null;
     unsubFlutter();
     unsubActive();
+    unsubLanguage();
     unsubInherited();
     unsubEdits();
   };
