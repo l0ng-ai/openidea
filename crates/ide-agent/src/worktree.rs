@@ -3453,9 +3453,15 @@ mod tests {
             std::fs::create_dir_all(&outside).unwrap();
             std::fs::write(repo.join("sub/deep/f.txt"), "old").unwrap();
             std::fs::write(outside.join("f.txt"), "outside").unwrap();
+            // Making links needs a privilege some machines don't give.
+            let can_link = std::os::windows::fs::symlink_file("x", outside.join("probe")).is_ok();
+            let _ = std::fs::remove_file(outside.join("probe"));
 
             for content in [file(b"new"), Some(Entry { link: true, bytes: b"x".to_vec(), ..Default::default() }), None]
             {
+                if content.as_ref().is_some_and(|e| e.link) && !can_link {
+                    continue;
+                }
                 let Held::Folders(held) = hold_parent(&repo, Path::new("sub/deep/f.txt"), false).unwrap() else {
                     panic!("not held")
                 };
@@ -3465,11 +3471,7 @@ mod tests {
                 }
 
                 let leaf = repo.join("sub/deep/f.txt");
-                if put_in(&leaf, content.clone()).is_err() && content.as_ref().is_some_and(|e| e.link) {
-                    // No privilege to make links.
-                    drop(held);
-                    continue;
-                }
+                put_in(&leaf, content.clone()).unwrap();
                 assert_eq!(std::fs::read_to_string(outside.join("f.txt")).unwrap(), "outside", "{content:?}");
                 match &content {
                     Some(Entry { link: false, .. }) => assert_eq!(std::fs::read_to_string(&leaf).unwrap(), "new"),
