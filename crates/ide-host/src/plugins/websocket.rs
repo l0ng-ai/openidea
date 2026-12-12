@@ -579,14 +579,20 @@ mod tests {
         let hub = WebSocketHub::new(sink.clone());
         let connection = hub.connect("plugin", "/project", &url, &[], "", Duration::from_secs(1)).await.unwrap();
         server.await.unwrap();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(
-            hub.drain("plugin", connection, 8).unwrap(),
-            WebSocketBatch {
-                messages: vec![br#"{"type":"hello"}"#.to_vec(), br#"{"type":"message","text":"test 2"}"#.to_vec(),],
-                closed: true,
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let mut messages = Vec::new();
+        let mut closed = false;
+        while tokio::time::Instant::now() < deadline {
+            let batch = hub.drain("plugin", connection, 8).unwrap();
+            messages.extend(batch.messages);
+            if batch.closed {
+                closed = true;
+                break;
             }
-        );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(closed, "expected WebSocket connection to close within timeout");
+        assert_eq!(messages, vec![br#"{"type":"hello"}"#.to_vec(), br#"{"type":"message","text":"test 2"}"#.to_vec()]);
         let events = sink.0.lock();
         assert!(
             events.iter().any(|e| matches!(
