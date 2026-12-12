@@ -155,9 +155,11 @@ export function csvFieldRange(
   return null;
 }
 
-/** `value` as one field of a `delimiter`-separated line: quoted when it holds the delimiter, a quote or a line break. */
-export function csvField(value: string, delimiter: string): string {
-  return value.includes(delimiter) || /["\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+/** Encode a field, quoting an empty value when it is the whole record. */
+export function csvField(value: string, delimiter: string, onlyField = false): string {
+  return (onlyField && value === "") || value.includes(delimiter) || /["\r\n]/.test(value)
+    ? `"${value.replace(/"/g, '""')}"`
+    : value;
 }
 
 export interface CsvRecord {
@@ -256,7 +258,8 @@ export function csvDeleteColumns(text: string, delimiter: string, cols: readonly
     const { fields } = record;
     const kept = fields.filter((_, c) => !set.includes(c));
     if (kept.length === fields.length) return [];
-    if (!kept.length) return [{ from: fields[0]!.from, to: fields.at(-1)!.to, insert: '""' }];
+    if (!kept.length || (kept.length === 1 && kept[0]!.from === kept[0]!.to))
+      return [{ from: fields[0]!.from, to: fields.at(-1)!.to, insert: '""' }];
     // The leading removed fields go up to the first kept one; any other takes the delimiter before it.
     const first = fields.findIndex((_, c) => !set.includes(c));
     const changes: Change[] = first > 0 ? [{ from: fields[0]!.from, to: fields[first]!.from }] : [];

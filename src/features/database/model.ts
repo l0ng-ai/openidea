@@ -39,8 +39,9 @@ export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<read
     const s = v ?? "";
     return /[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const lines = rows.map((r) => r.map(field).join(","));
-  if (header) lines.unshift(header.map(field).join(","));
+  const record = (row: readonly Cell[]) => (row.length === 1 && !row[0] ? '""' : row.map(field).join(","));
+  const lines = rows.map(record);
+  if (header) lines.unshift(record(header));
   return lines.join("\r\n");
 }
 
