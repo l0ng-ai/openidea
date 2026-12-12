@@ -6,6 +6,7 @@ import { hostedSvg } from "../viewers/markdown/diagramHost";
 import { StrictMode } from "react";
 import { registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import type { SymbolMatch } from "@/platform/ipc";
 import { Markdown, markdownBlocks, markdownHtml } from "./Markdown";
 
@@ -493,7 +494,10 @@ describe("symbol links", () => {
       return index.filter((symbol) => names.includes(symbol.name));
     });
   });
-  afterEach(() => useProject.setState({ project: null }));
+  afterEach(() => {
+    useProject.setState({ project: null });
+    useProjectRoots.setState({ root: null, detected: [], attached: [] });
+  });
 
   const code = (container: HTMLElement, text: string) =>
     [...container.querySelectorAll<HTMLElement>("code")].find((span) => span.textContent === text)!;
@@ -778,6 +782,49 @@ describe("symbol links", () => {
       expect(code(container, "imported_symbol_fn").dataset.path).toBe("/repo/.worktrees/imported-fix/src/lib.rs"),
     );
     expect(askedWithin).toEqual(["/repo"]);
+  });
+
+  it("retries symbol resolution when detected project roots finish loading after initial render", async () => {
+    const repoSymbols: SymbolMatch[] = [
+      {
+        name: "deferred_root_fn",
+        kind: "function",
+        container: null,
+        path: "/repo/src/lib.rs",
+        relPath: "src/lib.rs",
+        range: { start: { line: 12, col: 0 }, end: { line: 12, col: 16 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    const askedWithin: string[] = [];
+    useProject.setState({ project: { root: "/repo" } as never });
+    useProjectRoots.setState({ root: null, detected: [], attached: [] });
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      askedWithin.push(within);
+      return repoSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+    });
+    const { container } = render(
+      <Markdown text={"Inspect `deferred_root_fn`."} cwd="/repo/custom/fix" projectRoot="/repo" isolation="local" />,
+    );
+    await waitFor(() => expect(askedWithin).toEqual(["/repo/custom/fix"]));
+    expect(code(container, "deferred_root_fn").dataset.path).toBeUndefined();
+
+    act(() => {
+      useProjectRoots.setState({
+        root: "/repo",
+        detected: [{ path: "custom/fix", kind: "excluded", detectedFrom: "custom/fix/.git" }],
+        attached: [],
+      });
+    });
+    await waitFor(() => expect(code(container, "deferred_root_fn").dataset.path).toBe("/repo/custom/fix/src/lib.rs"));
+    expect(askedWithin).toEqual(["/repo/custom/fix", "/repo"]);
   });
 });
 

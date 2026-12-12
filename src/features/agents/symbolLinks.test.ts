@@ -85,6 +85,23 @@ describe("symbolTargets", () => {
     expect(symbolsForTask([mainHit, wtHit], plan)).toEqual([wtHit]);
   });
 
+  it("excludes sibling worktree and attached content-root hits before fallback remapping", () => {
+    const mainHit = symbol("FooView", "/repo/src/a.ts");
+    const attachedSibling = symbol("FooView", "/repo/topics/other/src/a.ts");
+    const hiddenSibling = symbol("FooView", "/repo/.worktrees/other/src/a.ts");
+    const plan = symbolLookupPlan({
+      cwd: "/repo/.worktrees/fix",
+      taskProjectRoot: "/repo",
+      isolation: "local",
+      windowRoot: "/repo",
+      detectedRoots: [{ path: "topics/other", kind: "excluded", detectedFrom: "topics/other/.git" }],
+      contentRoots: ["topics/other"],
+    });
+    expect(symbolsForTask([mainHit, attachedSibling, hiddenSibling], plan).map((s) => s.path)).toEqual([
+      "/repo/.worktrees/fix/src/a.ts",
+    ]);
+  });
+
   it("remaps multi-project workspace member paths relative to sourceRoot rather than relPath", () => {
     const memberSymbol: SymbolMatch = {
       ...symbol("sync_plugin_packages", "/ws/api/src/remote_dev.rs", "function"),

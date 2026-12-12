@@ -141,6 +141,10 @@ export interface SymbolLookupScope {
   workspaceProjects?: readonly string[] | null;
   /** Effective project roots for `rootsBase`, used to recognize excluded folders and linked worktrees. */
   roots?: readonly RootFolder[] | null;
+  /** Raw auto-detected roots for `rootsBase` (retains linked worktrees even when attached or unmarked). */
+  detectedRoots?: readonly RootFolder[] | null;
+  /** Extra content roots configured for `rootsBase`, used to skip attached sibling worktrees during remap. */
+  contentRoots?: readonly string[] | null;
   /** Root folder that `roots` paths are relative to (defaults to `windowRoot` or `sourceRoot`). */
   rootsBase?: string | null;
 }
@@ -152,6 +156,48 @@ export interface SymbolLookupPlan {
   sourceRoot: string;
   /** Target worktree root to remap `sourceRoot`-relative symbol paths into, or `null` when no remap applies. */
   remapTo: string | null;
+  /** Other worktree / nested attached roots under `sourceRoot` to skip before fallback remapping. */
+  excludeFromRemap?: readonly string[];
+}
+
+function siblingRemapExcludes(
+  sourceRoot: string,
+  remapTo: string | null,
+  scope: SymbolLookupScope,
+  rootsBase: string,
+): string[] {
+  if (!remapTo) return [];
+  const base = normalizeFolder(rootsBase) || sourceRoot;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: string) => {
+    const norm = normalizeFolder(candidate);
+    if (!norm || !under(sourceRoot, norm)) return;
+    if (sameFolder(norm, remapTo) || under(norm, remapTo)) return;
+    const key = compareKey(norm);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(norm);
+  };
+  for (const root of scope.detectedRoots ?? scope.roots ?? []) {
+    if (isDetectedWorktree(root)) add(joinFolder(base, root.path));
+  }
+  for (const member of scope.workspaceProjects ?? []) add(member);
+  for (const content of scope.contentRoots ?? []) {
+    add(content.startsWith("/") || isWindowsPath(ipcPath(content)) ? content : joinFolder(base, content));
+  }
+  return out;
+}
+
+function makePlan(
+  within: string,
+  sourceRoot: string,
+  remapTo: string | null,
+  scope: SymbolLookupScope,
+  rootsBase: string,
+): SymbolLookupPlan {
+  const excludeFromRemap = siblingRemapExcludes(sourceRoot, remapTo, scope, rootsBase);
+  return excludeFromRemap.length ? { within, sourceRoot, remapTo, excludeFromRemap } : { within, sourceRoot, remapTo };
 }
 
 /**
@@ -181,24 +227,27 @@ export function symbolLookupPlan(scope: SymbolLookupScope): SymbolLookupPlan {
   }
   if (scope.isolation === "worktree") {
     const sourceRoot = taskRoot || memberForCwd || windowRoot || cwd;
-    return { within: sourceRoot, sourceRoot, remapTo: sameFolder(sourceRoot, cwd) ? null : cwd };
+    const remapTo = sameFolder(sourceRoot, cwd) ? null : cwd;
+    return makePlan(sourceRoot, sourceRoot, remapTo, scope, scope.rootsBase ?? (memberForCwd || windowRoot));
   }
   if (memberForCwd) {
-    const excluded = excludedTarget(memberForCwd, cwd, scope.roots, scope.rootsBase ?? memberForCwd);
+    const rootsBase = scope.rootsBase ?? memberForCwd;
+    const excluded = excludedTarget(memberForCwd, cwd, scope.roots, rootsBase);
     if (excluded.excluded) {
-      return { within: memberForCwd, sourceRoot: memberForCwd, remapTo: excluded.worktreeRoot };
+      return makePlan(memberForCwd, memberForCwd, excluded.worktreeRoot, scope, rootsBase);
     }
     return { within: cwd, sourceRoot: memberForCwd, remapTo: null };
   }
   const sourceRoot = taskRoot || windowRoot || cwd;
+  const rootsBase = scope.rootsBase ?? windowRoot;
   if (sourceRoot && (sameFolder(sourceRoot, cwd) || under(sourceRoot, cwd))) {
-    const excluded = excludedTarget(sourceRoot, cwd, scope.roots, scope.rootsBase ?? windowRoot);
+    const excluded = excludedTarget(sourceRoot, cwd, scope.roots, rootsBase);
     if (excluded.excluded) {
-      return { within: sourceRoot, sourceRoot, remapTo: excluded.worktreeRoot };
+      return makePlan(sourceRoot, sourceRoot, excluded.worktreeRoot, scope, rootsBase);
     }
     return { within: cwd, sourceRoot, remapTo: null };
   }
-  return { within: sourceRoot, sourceRoot, remapTo: cwd };
+  return makePlan(sourceRoot, sourceRoot, cwd, scope, rootsBase);
 }
 
 /** The index's symbols named exactly each of `names` inside `within`; one request for the names not asked before. */
@@ -289,11 +338,20 @@ export function inTaskFolder(
 /**
  * Maps indexed `symbols` into the task's folder according to `plan`.
  * When `plan.remapTo` itself contains indexed hits (for example an attached nested worktree),
- * those direct hits win over remapped hits from `plan.sourceRoot`.
+ * those direct hits win over remapped hits from `plan.sourceRoot`. Hits from other known
+ * worktrees or attached sibling roots under `plan.sourceRoot` are excluded before fallback remapping.
  */
 export function symbolsForTask(symbols: readonly SymbolMatch[], plan: SymbolLookupPlan): SymbolMatch[] {
   if (!plan.remapTo) return [...symbols];
   const direct = symbols.filter((symbol) => under(plan.remapTo!, symbol.path));
   if (direct.length) return direct;
-  return symbols.map((symbol) => inTaskFolder(symbol, plan.sourceRoot, plan.remapTo!, "worktree"));
+  const excluded = plan.excludeFromRemap ?? [];
+  const filtered = symbols.filter((symbol) => {
+    if (excluded.some((root) => under(root, symbol.path))) return false;
+    const rel = relativeUnder(plan.sourceRoot, symbol.path);
+    if (!rel) return true;
+    const key = isWindowsPath(plan.sourceRoot) ? rel.toLowerCase() : rel;
+    return !AGENT_WORKTREE_DIRS.some((dir) => key === dir || key.startsWith(`${dir}/`));
+  });
+  return filtered.map((symbol) => inTaskFolder(symbol, plan.sourceRoot, plan.remapTo!, "worktree"));
 }
