@@ -563,6 +563,8 @@ const ICONS = {
   "gutter-spring-to-injection-point": "openidea/gutter/springBeanToInjectionPoint",
   "gutter-spring-aop-to-advice": "openidea/gutter/springAopToAdvice",
   "gutter-spring-aop-to-advised": "openidea/gutter/springAopToAdvised",
+  "gutter-spring-event-publisher": "openidea/gutter/springEventPublisher",
+  "gutter-spring-event-listener": "openidea/gutter/springEventListener",
   stop: "run/stop",
   rerun: "run/rerun",
   "rerun-automatically": "actions/rerunAutomatically",

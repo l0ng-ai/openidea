@@ -44,6 +44,7 @@ mod server;
 mod source_actions;
 mod spring_aop;
 mod spring_beans;
+mod spring_events;
 mod switch_source_header;
 mod tcp;
 mod text;

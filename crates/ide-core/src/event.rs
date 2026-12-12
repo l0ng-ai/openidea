@@ -522,6 +522,8 @@ pub enum LspRefreshKind {
     SpringBeanMarkers,
     /// Spring AOP markers of open documents may have changed.
     SpringAopMarkers,
+    /// Spring event markers of open documents may have changed.
+    SpringEventMarkers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

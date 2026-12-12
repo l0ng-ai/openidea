@@ -12396,6 +12396,143 @@ async fn spring_aop_markers_follow_the_servers_features() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn spring_event_markers_come_from_the_server_that_declares_them() {
+    let mut caps = incremental_caps();
+    caps["positionEncoding"] = json!("utf-8");
+    caps["experimental"] = json!({ "java-analyzer/springEventMarkers": true });
+    let h = harness(&[("events", caps), ("plain", incremental_caps())]);
+    // "é😀" is 3 UTF-16 units and 6 bytes before `publish`.
+    let (doc, path) = h.open("a.mk", "é😀publish;\nclass App {}\n");
+    for name in ["events", "plain"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (events, plain) = (h.launcher.state("events"), h.launcher.state("plain"));
+    eventually(|| !events.notified("textDocument/didOpen").is_empty()).await;
+    let init = &events.requested("initialize")[0];
+    assert_eq!(init["capabilities"]["experimental"]["java-analyzer/springEventMarkersChanged"], true);
+    let at = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
+    events.respond(
+        "java-analyzer/springEventMarkers",
+        json!({ "markers": [
+            { "range": at(0, 6, 13), "name": "publish", "direction": "toListener", "targets": [
+                { "location": { "uri": uri_of(&path), "range": at(1, 6, 9) }, "label": "App.on" },
+            ] },
+            { "range": at(1, 6, 9), "name": "App", "direction": "toPublisher", "targets": [
+                { "location": { "uri": uri_of(&path), "range": at(0, 6, 13) }, "label": "Shop.place" },
+            ] },
+            { "range": at(1, 0, 5), "name": "class", "direction": "toPublisher", "targets": [] },
+        ] }),
+    );
+    let markers = h.mgr.spring_event_markers(doc, Default::default()).await.unwrap().unwrap();
+    assert_eq!(
+        events.requested("java-analyzer/springEventMarkers")[0],
+        json!({ "textDocument": { "uri": uri_of(&path) } })
+    );
+    assert!(plain.requested("java-analyzer/springEventMarkers").is_empty());
+    // A marker with no targets is dropped; positions are UTF-16 in every file.
+    assert_eq!(markers.len(), 2);
+    assert_eq!(markers[0].range, rng(0, 3, 0, 10));
+    assert_eq!(markers[0].direction, SpringEventDirection::ToListener);
+    assert_eq!(markers[0].targets[0].label, "App.on");
+    assert_eq!(markers[0].targets[0].location.range, rng(1, 6, 1, 9));
+    assert_eq!(markers[1].direction, SpringEventDirection::ToPublisher);
+    assert_eq!(markers[1].targets[0].location.range, rng(0, 3, 0, 10));
+
+    let refreshes = || {
+        h.events
+            .lock()
+            .iter()
+            .filter(|e| matches!(e, IdeEvent::LspRefresh { kind: LspRefreshKind::SpringEventMarkers, .. }))
+            .count()
+    };
+    events.peer().notify("java-analyzer/springEventMarkersChanged", json!({})).unwrap();
+    eventually(|| refreshes() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_event_markers_ask_no_server_without_the_capability() {
+    let h = harness(&[("plain", incremental_caps())]);
+    let (doc, path) = h.open("a.mk", "class App {}\n");
+    // Not ready yet: no wait for it to start.
+    assert_eq!(h.mgr.spring_event_markers(doc, Default::default()).await.unwrap(), None);
+    h.wait_status("plain", ServerStatus::Ready).await;
+    let plain = h.launcher.state("plain");
+    eventually(|| !plain.notified("textDocument/didOpen").is_empty()).await;
+    // A diff click with no target keeps the revision for subsequent hovers.
+    plain.respond("textDocument/definition", Value::Null);
+    h.mgr.revision_definition(doc, "class Old {}\n", Pos::new(0, 6)).await.unwrap();
+    assert!(h.mgr.is_swapped(&path));
+    let changes = plain.notified("textDocument/didChange").len();
+    assert_eq!(h.mgr.spring_event_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(h.mgr.is_swapped(&path));
+    assert_eq!(plain.notified("textDocument/didChange").len(), changes);
+    assert!(plain.requested("java-analyzer/springEventMarkers").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_event_markers_follow_the_servers_features() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springEventMarkers": true });
+    // Used for diagnostics only: no navigation from it, event markers included.
+    let h = harness_configured("mock", "mk", &[("events", caps)], |cfg| cfg.features = vec!["diagnostics".into()]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    h.wait_status("events", ServerStatus::Ready).await;
+    let events = h.launcher.state("events");
+    eventually(|| !events.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_event_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(events.requested("java-analyzer/springEventMarkers").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_event_markers_never_describe_a_swapped_revision() {
+    const METHOD: &str = "java-analyzer/springEventMarkers";
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ METHOD: true });
+    let h = harness(&[("events", caps)]);
+    let (doc, path) = h.open("a.mk", "let working = 1;\n");
+    h.wait_status("events", ServerStatus::Ready).await;
+    let events = h.launcher.state("events");
+    eventually(|| !events.notified("textDocument/didOpen").is_empty()).await;
+    events.respond("textDocument/definition", Value::Null);
+    events.respond(METHOD, json!({ "markers": [] }));
+    let last_text = || {
+        let changes = events.notified("textDocument/didChange");
+        changes.last().unwrap()["contentChanges"][0]["text"].as_str().unwrap().to_owned()
+    };
+
+    // A click in a diff found nothing, so the servers still hold the revision's text: the working
+    // copy goes back before the editor's markers are asked for.
+    let revision = "let revision = 1;\n";
+    h.mgr.revision_definition(doc, revision, Pos::new(0, 5)).await.unwrap();
+    assert!(h.mgr.is_swapped(&path));
+    assert_eq!(h.mgr.spring_event_markers(doc, Default::default()).await.unwrap(), Some(Vec::new()));
+    assert!(!h.mgr.is_swapped(&path));
+    assert_eq!(last_text(), "let working = 1;\n");
+    assert_eq!(events.requested(METHOD).len(), 1);
+
+    // While that click is still being answered the revision stays, and the markers are not asked for.
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *events.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/definition" {
+            held.hold();
+        }
+        None
+    }));
+    let mgr = h.mgr.clone();
+    let click = tokio::spawn(async move { mgr.revision_definition(doc, revision, Pos::new(0, 5)).await });
+    eventually(|| gate.entered()).await;
+    let busy = h.mgr.spring_event_markers(doc, Default::default()).await;
+    let asked = events.requested(METHOD).len();
+    let swapped = h.mgr.is_swapped(&path);
+    gate.open();
+    click.await.unwrap().unwrap();
+    assert_eq!(busy.unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(swapped);
+    assert_eq!(asked, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn spring_aop_advised_fetches_the_advised_methods_lazily() {
     let mut caps = incremental_caps();
     caps["positionEncoding"] = json!("utf-8");
