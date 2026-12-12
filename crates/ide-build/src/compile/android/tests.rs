@@ -449,6 +449,35 @@ fn an_overlay_nothing_names_stays_unresolved() {
 }
 
 #[test]
+fn a_file_two_modules_have_stays_unresolved_after_a_merge() {
+    // The merge of `:app` takes the resources of `:core` too; `free` may not even be built.
+    let (_tmp, root) = project(&[
+        ("app/src/free/res/layout/activity_main.xml", LAYOUT),
+        ("core/src/main/res/layout/activity_main.xml", LAYOUT),
+        ("app/src/main/res/layout/row.xml", LAYOUT),
+        ("core/src/main/res/layout/row.xml", LAYOUT),
+    ]);
+    assert_eq!(read(&root, "agp9-link")[0].1, "app/build.gradle.kts");
+    // What `:core` packages is its own.
+    assert_eq!(read(&root, "link-lib")[0].1, "core/src/main/res/layout/row.xml:7:5");
+}
+
+#[test]
+fn a_resource_error_the_output_ends_with_is_reported() {
+    let (_tmp, root) = project(&[]);
+    let out = messages(
+        &root,
+        &format!(
+            "* What went wrong:\nExecution failed for task ':app:mergeFreeDebugResources'.\n   > Resource compilation \
+             failed (Failed to compile resource file: {}/a.xml: . Cause: x: ParseError at [row,col]:[3,11]",
+            root.display()
+        ),
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].range.unwrap().start, ide_core::Pos::new(2, 10));
+}
+
+#[test]
 fn an_android_message_right_after_a_javac_one_is_kept() {
     let (_tmp, root) = project(&[]);
     let at = |p: &str| root.join(p).display().to_string();
@@ -491,6 +520,17 @@ fn a_duplicate_class_in_two_variants_is_one_problem() {
         let free = free.split("\nFAILURE: ").next().unwrap().to_owned();
         let paid = free.replace("freeRelease", "paidRelease").replace("FreeRelease", "PaidRelease");
         assert_eq!(messages(&root, &format!("{free}\n{paid}\n")).len(), 1, "{log}");
+    }
+    // Other inputs: a module in a folder named like a variant, a file named like one.
+    let duplicate = |input: &str| {
+        let root = root.display();
+        format!("ERROR: {root}/app/build/a/freeRelease/A.dex: D8: Type A is defined multiple times: {root}/{input}\n")
+    };
+    for [a, b] in [
+        ["debug/build/b/A.dex", "release/build/b/A.dex"],
+        ["app/build/libs/freeRelease-tools.jar", "app/build/libs/paidRelease-tools.jar"],
+    ] {
+        assert_eq!(messages(&root, &(duplicate(a) + &duplicate(b))).len(), 2, "{a}");
     }
     // A resource named like a variant is no build folder.
     let error =

@@ -10,6 +10,8 @@ struct Reported {
     /// Counts the builds: only the latest may report.
     generation: u64,
     files: Vec<PathBuf>,
+    /// Folders cleared since the latest build started: it no longer reports on files there.
+    cleared: Vec<PathBuf>,
 }
 
 /// By key: an Xcode configuration's `xcodebuild` by the configuration's id, the builds of Android
@@ -30,6 +32,7 @@ impl BuildProblems {
         let mut all = self.0.lock();
         let reported = all.entry(key.to_owned()).or_default();
         reported.generation += 1;
+        reported.cleared.clear();
         for path in reported.files.drain(..) {
             emit(sink, source, &path, Vec::new());
         }
@@ -48,18 +51,27 @@ impl BuildProblems {
     ) {
         let mut all = self.0.lock();
         let Some(reported) = all.get_mut(key).filter(|r| r.generation == generation) else { return };
+        if reported.cleared.iter().any(|root| path.starts_with(root)) {
+            return;
+        }
         if !reported.files.iter().any(|p| p == path) {
             reported.files.push(path.to_path_buf());
         }
         emit(sink, source, path, items);
     }
 
-    /// Clears the problems in files under `root`, whose builds no longer report any.
-    pub(crate) fn clear_under(&self, root: &Path, key: &str, source: &str, sink: &SharedSink) {
+    /// Clears the problems in files under `root`, or with `None` all of them: the builds there no
+    /// longer report any, and one that is still going must not bring them back.
+    pub(crate) fn clear(&self, root: Option<&Path>, key: &str, source: &str, sink: &SharedSink) {
         let mut all = self.0.lock();
         let Some(reported) = all.get_mut(key) else { return };
+        match root {
+            None => reported.generation += 1,
+            Some(root) if !reported.cleared.iter().any(|r| r == root) => reported.cleared.push(root.to_path_buf()),
+            Some(_) => {}
+        }
         reported.files.retain(|path| {
-            let keep = !path.starts_with(root);
+            let keep = root.is_some_and(|root| !path.starts_with(root));
             if !keep {
                 emit(sink, source, path, Vec::new());
             }
@@ -101,9 +113,23 @@ mod tests {
         // The older run goes on.
         problems.publish("gradle", run, "build", &sink, Path::new("/p/A.kt"), problem());
         problems.publish("gradle", build, "build", &sink, Path::new("/p/B.kt"), problem());
-        problems.clear_under(Path::new("/other"), "gradle", "build", &sink);
-        problems.clear_under(Path::new("/p"), "gradle", "build", &sink);
-        let expected = [("/p/A.kt", 1), ("/p/A.kt", 0), ("/p/B.kt", 1), ("/p/B.kt", 0)];
+        // A workspace member, then the whole window: a build still going reports nothing there.
+        problems.publish("gradle", build, "build", &sink, Path::new("/q/C.kt"), problem());
+        problems.clear(Some(Path::new("/p")), "gradle", "build", &sink);
+        problems.publish("gradle", build, "build", &sink, Path::new("/p/B.kt"), problem());
+        problems.publish("gradle", build, "build", &sink, Path::new("/q/D.kt"), problem());
+        problems.clear(None, "gradle", "build", &sink);
+        problems.publish("gradle", build, "build", &sink, Path::new("/q/D.kt"), problem());
+        let expected = [
+            ("/p/A.kt", 1),
+            ("/p/A.kt", 0),
+            ("/p/B.kt", 1),
+            ("/q/C.kt", 1),
+            ("/p/B.kt", 0),
+            ("/q/D.kt", 1),
+            ("/q/C.kt", 0),
+            ("/q/D.kt", 0),
+        ];
         assert_eq!(*events.lock(), expected.map(|(p, n)| (p.to_owned(), n)));
     }
 }

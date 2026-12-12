@@ -24,9 +24,14 @@ struct Project {
 
 impl Project {
     async fn open(model: &str) -> Self {
+        Self::open_with(model, false).await
+    }
+
+    /// With `workspace`, the window is a workspace of the project and an empty Gradle build, `plain`.
+    async fn open_with(model: &str, workspace: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = dunce::canonicalize(tmp.path()).unwrap();
-        let root = base.join("notes");
+        let root = base.join("ws/notes");
         for dir in ["app", "core"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             std::fs::write(root.join(dir).join("build.gradle.kts"), "").unwrap();
@@ -39,6 +44,19 @@ impl Project {
         let gradlew = root.join("gradlew");
         std::fs::write(&gradlew, script).unwrap();
         std::fs::set_permissions(&gradlew, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+        let mut window = root.clone();
+        if workspace {
+            window = base.join("ws");
+            let plain = window.join("plain");
+            std::fs::create_dir_all(&plain).unwrap();
+            std::fs::write(plain.join("settings.gradle.kts"), "").unwrap();
+            std::fs::write(plain.join("build.gradle.kts"), "").unwrap();
+            std::fs::write(plain.join("model.txt"), PLAIN.replace("\"/p", &format!("\"{}", plain.display()))).unwrap();
+            std::fs::write(plain.join("output.txt"), OK).unwrap();
+            std::fs::copy(&gradlew, plain.join("gradlew")).unwrap();
+            ide_workspace::workspace::Workspace::save(&window, "ws", vec![root.clone(), plain], true).unwrap();
+        }
 
         let problems: Arc<Mutex<BTreeMap<String, Vec<String>>>> = Arc::default();
         let exits: Arc<Mutex<usize>> = Arc::default();
@@ -66,8 +84,8 @@ impl Project {
             ..common::host_config(&base.join("ide"))
         });
         let host = Arc::new(host);
-        host.trust.decide(&root, true, false).unwrap();
-        ops::project::open(&host, WINDOW, &root).await.unwrap();
+        host.trust.decide(&window, true, false).unwrap();
+        ops::project::open(&host, WINDOW, &window).await.unwrap();
         let project = Project { host, root, problems, exits, _tmp: tmp };
         project.sync().await;
         project
@@ -98,7 +116,7 @@ impl Project {
             kind: "gradle".into(),
             command: self.root.join("gradlew").to_string_lossy().into_owned(),
             args: vec!["assembleDebug".into()],
-            cwd: None,
+            cwd: Some(self.root.clone().into()),
             env: Default::default(),
             detected: false,
             is_test: false,
@@ -203,4 +221,19 @@ async fn problems_go_when_the_project_is_no_longer_android() {
         assert_eq!(p.problems(), []);
         p.host.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn building_another_workspace_member_keeps_the_android_problems() {
+    let p = Project::open_with(ANDROID, true).await;
+    p.prints(MANIFEST);
+    p.run("gradle:a").await;
+    assert_eq!(p.problems(), manifest_problems());
+    let (request, channel) = (RequestId(3), ops::Channel::new(|_| {}));
+    let plain = p.root.with_file_name("plain");
+    let built =
+        ops::build::build_run(&p.host, WINDOW, BuildKind::Artifacts, Some(plain), None, request, vec![], channel).await;
+    assert!(built.unwrap().success);
+    assert_eq!(p.problems(), manifest_problems());
+    p.host.shutdown().await;
 }

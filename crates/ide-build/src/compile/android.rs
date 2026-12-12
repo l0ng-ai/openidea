@@ -34,6 +34,11 @@ fn broken_resource(line: &str) -> Option<RawMessage> {
 }
 
 impl Output {
+    /// The message still waiting for its reason when the output ends.
+    pub(super) fn finish(&mut self) -> Option<RawMessage> {
+        self.broken_resource.take()
+    }
+
     /// The complete messages of `line`; `None` leaves it to [`compiler_line`].
     pub(super) fn feed(&mut self, line: &str) -> Option<Vec<RawMessage>> {
         if let Some(mut broken) = self.broken_resource.take() {
@@ -420,21 +425,40 @@ impl AndroidSources {
         }
     }
 
-    /// `text` to compare messages by: variants that fail alike differ in the build folders named.
+    /// `text` to compare messages by: variants that fail alike differ in the folders their variant
+    /// and its tasks have in a module's build folder. The module and the file name stay.
     pub(super) fn without_variants(&self, text: &str) -> String {
-        let mut variants: Vec<&String> = self.modules.iter().flat_map(|m| &m.variants).collect();
-        variants.retain(|v| !v.is_empty());
-        variants.sort_by_key(|v| std::cmp::Reverse(v.len()));
-        text.split_inclusive([' ', ','])
-            .map(|word| {
-                if !word.contains("/build/") && !word.contains("\\build\\") {
-                    return word.to_owned();
+        let mut out = text.to_owned();
+        for m in &self.modules {
+            let mut variants: Vec<&String> = m.variants.iter().filter(|v| !v.is_empty()).collect();
+            variants.sort_by_key(|v| std::cmp::Reverse(v.len()));
+            let mut rest = std::mem::take(&mut out);
+            let build_dir = m.build_dir.to_string_lossy();
+            while let Some(at) = rest.find(&*build_dir) {
+                let tail = rest.split_off(at + build_dir.len());
+                out.push_str(&rest);
+                let end = tail.find([' ', ',', '\n']).unwrap_or(tail.len());
+                for part in tail[..end].split_inclusive(['/', '\\']) {
+                    let Some(folder) = part.strip_suffix(['/', '\\']) else {
+                        out.push_str(part);
+                        continue;
+                    };
+                    let task = |v: &&&String| folder.contains(&crate::android::cap(v));
+                    match variants.iter().find(|v| **v == folder) {
+                        Some(_) => out.push('*'),
+                        // `dexBuilderFreeRelease`, `processDebugManifest`
+                        None => match variants.iter().find(task) {
+                            Some(v) => out.push_str(&folder.replace(&crate::android::cap(v), "*")),
+                            None => out.push_str(folder),
+                        },
+                    }
+                    out.push('/');
                 }
-                variants.iter().fold(word.to_owned(), |word, v| {
-                    word.replace(v.as_str(), "*").replace(&crate::android::cap(v), "*")
-                })
-            })
-            .collect()
+                rest = tail[end..].to_owned();
+            }
+            out.push_str(&rest);
+        }
+        out
     }
 
     /// The build script for a message no module can be named for.
@@ -566,14 +590,16 @@ impl AndroidSources {
         }
         // Files besides values are copied as they are: the same line in the source. Of several
         // source sets or modules that have the file, only the named one is certain.
-        let only = |found: Vec<PathBuf>| if found.len() == 1 { found.into_iter().next() } else { None };
         let source = module.sources(set.as_deref(), &rel).into_iter().next().filter(|_| set.is_some()).or_else(|| {
-            let own = if in_values { return None } else { module.sources(None, &rel) };
-            if own.is_empty() {
-                only(self.modules.iter().flat_map(|m| m.sources(None, &rel)).collect())
-            } else {
-                only(own)
+            if in_values {
+                return None;
             }
+            // Packaging takes a library's own resources, merging those of its dependencies too.
+            let own = task.as_ref().is_some_and(|t| t.starts_with("package"));
+            let modules = self.modules.iter().filter(|m| !own || m.path == module.path);
+            let mut found = modules.flat_map(|m| m.sources(None, &rel));
+            let first = found.next()?;
+            found.next().is_none().then_some(first)
         });
         if let Some(source) = source {
             raw.path = Some(source.to_string_lossy().into_owned());

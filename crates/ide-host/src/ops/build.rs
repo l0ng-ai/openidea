@@ -287,24 +287,39 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
 /// from Gradle runs: each replaces the problems of the one before.
 pub(crate) const GRADLE_PROBLEMS: &str = "gradle";
 
-/// Clears what builds of Android modules under `root` reported, once its last sync has none: later
-/// builds there don't report to [`GRADLE_PROBLEMS`], so they would not replace it.
+/// Clears what builds of Android modules in `root`, the window's project or a workspace member,
+/// reported once its last sync has none: later builds there don't report to [`GRADLE_PROBLEMS`],
+/// so they would not replace it.
 pub(crate) fn clear_stale_android_problems(
     project: &Project,
     root: &Path,
     builds: &[ide_build::ReportedBuild],
     sink: &ide_core::SharedSink,
 ) {
-    if !builds.iter().any(|b| b.projects.iter().any(|p| p.android.is_some())) {
-        project.build_problems.clear_under(root, GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, sink);
+    if builds.iter().any(|b| b.projects.iter().any(|p| p.android.is_some())) {
+        return;
     }
+    let member = (root != project.root).then_some(root);
+    // The folder of a workspace is no project itself: its members are synced and cleared.
+    if member.is_none() && !matches!(ide_workspace::workspace::Workspace::load(&project.root), Ok(None)) {
+        return;
+    }
+    project.build_problems.clear(member, GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, sink);
 }
 
-/// `plan` with the Android modules of the last Gradle sync, whose builds print more than
+/// `plan` with the Android modules of the last Gradle sync of `root`, whose builds print more than
 /// compiler messages (resources, manifests, R8).
-fn with_android(mut plan: compile::BuildPlan, root: &Path, cache: &Path, settings: &Settings) -> compile::BuildPlan {
+fn with_android(
+    mut plan: compile::BuildPlan,
+    project: &Project,
+    root: &Path,
+    cache: &Path,
+    settings: &Settings,
+) -> compile::BuildPlan {
+    let builds = ide_build::reported_gradle_builds(root, cache, &settings.languages.java.gradle);
+    clear_stale_android_problems(project, root, &builds, &project.sink);
     if plan.system == compile::BuildSystem::Gradle {
-        plan.add_android(&ide_build::reported_gradle_builds(root, cache, &settings.languages.java.gradle));
+        plan.add_android(&builds);
     }
     plan
 }
@@ -1469,6 +1484,10 @@ pub async fn build_run(
     let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
     let result = blocking(move || {
         let single = cmake.is_none() && ide_workspace::workspace::Workspace::load(&root)?.is_none();
+        if single {
+            let builds = ide_build::reported_gradle_builds(&root, &cache, &settings.languages.java.gradle);
+            clear_stale_android_problems(&launch_project, &root, &builds, &sink);
+        }
         // A Maven or Gradle project builds with the IDE's Java build (#4078), unless its
         // settings ask for the build tool, or it can't.
         if single {
@@ -1571,7 +1590,8 @@ pub async fn build_run(
                     member,
                     &settings,
                 )?;
-                let plan = with_android(plan, member, &workspace::cache_at(&root, &cache, member), &settings);
+                let plan =
+                    with_android(plan, &launch_project, member, &workspace::cache_at(&root, &cache, member), &settings);
                 match &mut combined {
                     Some(combined) => combined.steps.extend(plan.steps),
                     None => combined = Some(plan),
@@ -1592,7 +1612,9 @@ pub async fn build_run(
                 Some(&cache),
                 &token,
             ) {
-                Ok(plan) => with_android(prepare_plan(plan, &root, &settings)?, &root, &cache, &settings),
+                Ok(plan) => {
+                    with_android(prepare_plan(plan, &root, &settings)?, &launch_project, &root, &cache, &settings)
+                }
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
                     let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
@@ -1661,10 +1683,6 @@ pub async fn build_run(
         let problems = &launch_project.build_problems;
         // Replaces what a Gradle run of these modules reported, too.
         let android = plan.is_android().then(|| problems.begin(GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, &sink));
-        if android.is_none() {
-            let builds = ide_build::reported_gradle_builds(&root, &cache, &settings.languages.java.gradle);
-            clear_stale_android_problems(&launch_project, &root, &builds, &sink);
-        }
         let result = compile::run(&root, &plan, &token, &|e| {
             let _ = on_event.send(e);
         });

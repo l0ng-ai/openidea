@@ -553,6 +553,7 @@ impl OutputParser {
     pub(crate) fn finish(&mut self) -> Vec<RawMessage> {
         let mut out = Vec::new();
         self.flush(&mut out);
+        out.extend(self.android.finish());
         out
     }
 }
