@@ -13,15 +13,23 @@ const OUTGOING = "Apply order-level discounts before calculating checkout taxes"
 
 async function openPushDialog(
   page: Page,
-  { outgoing = false, multi = false, keyboard = false, remote = "origin", tracked = true, sourceBranch = "" } = {},
+  {
+    outgoing = false,
+    multi = false,
+    keyboard = false,
+    remote = "origin",
+    tracked = true,
+    sourceBranch = "",
+    second = "billing-and-refunds",
+  } = {},
 ) {
   await stubDesktop(page);
   await page.evaluate(
-    async ({ root, outgoing, multi, keyboard, remote, tracked, sourceBranch, subject }) => {
+    async ({ root, outgoing, multi, keyboard, remote, tracked, sourceBranch, second, subject }) => {
       const h = window.__ipc.handlers;
       const head =
         sourceBranch || (multi ? "feature/refine-checkout-pricing-and-order-summary-for-regional-release" : "main");
-      const roots = multi ? [root, `${root}/billing-and-refunds`] : [root];
+      const roots = multi ? [root, `${root}/${second}`] : [root];
       h.vcs_roots = () => roots.map((root) => ({ root, operation: null, head, headCommit: "1111111" }));
       h.vcs_branch_info = () => ({
         head,
@@ -79,7 +87,7 @@ async function openPushDialog(
       const { executeAction } = await import(/* @vite-ignore */ actionsModule);
       void executeAction("vcs.push");
     },
-    { root: ROOT, outgoing, multi, keyboard, remote, tracked, sourceBranch, subject: OUTGOING },
+    { root: ROOT, outgoing, multi, keyboard, remote, tracked, sourceBranch, second, subject: OUTGOING },
   );
   if (keyboard) await page.keyboard.press("Meta+Shift+k");
   const dialog = page.getByRole("dialog", { name: /Push/ });
@@ -271,6 +279,71 @@ test("a multi-repository Push row shows each repository name and remote in full"
   }
 });
 
+test("a long repository name stays in full and the source branch gives way", async ({ workbench: page }) => {
+  const name = "checkout-service-api-gateway-americas";
+  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true, second: name });
+  const row = dialog.getByRole("treeitem").filter({ has: page.getByRole("checkbox", { name, exact: true }) });
+  const source = row.getByTitle("feature/refine-checkout-pricing-and-order-summary-for-regional-release", {
+    exact: true,
+  });
+  await expect.poll(async () => (await source.boundingBox())?.width ?? 0).toBeGreaterThan(30);
+  await expect
+    .poll(() =>
+      row.getByTitle(name, { exact: true }).evaluate((el) => {
+        // scrollWidth rounds, and WebKit already cuts a name that is a fraction of a pixel short.
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        return el.getBoundingClientRect().width + 0.001 >= text.getBoundingClientRect().width;
+      }),
+    )
+    .toBe(true);
+});
+
+test("in a narrow window a long repository name and its source branch both keep some text", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 475, height: 900 });
+  const name = "checkout-service-api-gateway-americas";
+  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true, second: name });
+  const row = dialog.getByRole("treeitem").filter({ has: page.getByRole("checkbox", { name, exact: true }) });
+  for (const part of [
+    row.getByTitle(name, { exact: true }),
+    row.getByTitle("feature/refine-checkout-pricing-and-order-summary-for-regional-release", { exact: true }),
+  ]) {
+    await expect.poll(async () => (await part.boundingBox())?.width ?? 0).toBeGreaterThan(30);
+  }
+  const field = dialog.getByRole("combobox", { name: `Target branch of ${name}` });
+  await expect
+    .poll(() =>
+      field.evaluate((target) => {
+        const row = target.closest('[role="treeitem"]')!.getBoundingClientRect();
+        const bounds = target.getBoundingClientRect();
+        return bounds.width >= 42 && bounds.left >= row.left && bounds.right <= row.right;
+      }),
+    )
+    .toBe(true);
+});
+
+test("with the rows pane dragged to its minimum, the repository names keep some text", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.evaluate(() =>
+    localStorage.setItem("openidea.vcs.multiPushSides", JSON.stringify({ commits: 5, changes: 95 })),
+  );
+  const { dialog } = await openPushDialog(page, {
+    outgoing: true,
+    multi: true,
+    tracked: false,
+    sourceBranch: "feature/order-history-export",
+  });
+  for (const name of ["acme-api", "billing-and-refunds"]) {
+    const label = dialog
+      .getByRole("treeitem")
+      .filter({ has: page.getByRole("checkbox", { name, exact: true }) })
+      .getByTitle(name, { exact: true });
+    await expect.poll(async () => (await label.boundingBox())?.width ?? 0).toBeGreaterThan(24);
+  }
+});
+
 test("a long remote name gives way before the target branch field leaves the row", async ({ workbench: page }) => {
   for (const width of [1400, 475]) {
     await page.setViewportSize({ width, height: 900 });
@@ -313,7 +386,7 @@ test("in a narrow window the remote keeps its name", async ({ workbench: page })
   }
 });
 
-test("a multi-repository Push row of a new branch marks it New and keeps the names in full", async ({
+test("a multi-repository Push row of a new branch marks it New and keeps the repository and remote names in full", async ({
   workbench: page,
 }) => {
   const { dialog } = await openPushDialog(page, {
@@ -328,7 +401,6 @@ test("a multi-repository Push row of a new branch marks it New and keeps the nam
     await expect(hint).toHaveText("New");
     for (const part of [
       row.getByTitle(name, { exact: true }),
-      row.getByTitle("feature/order-history-export", { exact: true }),
       row.getByRole("button", { name: `Remote of ${name}` }),
       hint,
     ]) {

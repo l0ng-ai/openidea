@@ -977,6 +977,10 @@ function MultiPushDialog({
                       <span
                         className={styles.pushSourceBranch}
                         title={n.repo.review?.revision ?? n.repo.branch.head ?? detachedTitle(n.repo.branch.headCommit)}
+                        // A proportional font: about half an em a letter, so a short name gets no more room than its text.
+                        style={{
+                          minWidth: `min(4em, ${((n.repo.review?.revision?.slice(0, 8) ?? sourceLabel(n.repo.branch))?.length ?? 0) / 2}em)`,
+                        }}
                       >
                         {n.repo.review?.revision?.slice(0, 8) ?? sourceLabel(n.repo.branch)}
                       </span>
