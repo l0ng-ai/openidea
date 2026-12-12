@@ -3,9 +3,38 @@ title: "Unity"
 description: "把 OpenIDEA 设为 Unity 的外部脚本编辑器，浏览 Unity 项目，并让 .meta 文件始终跟随资源。"
 ---
 
-只要文件夹里有 `Assets` 目录和 `ProjectSettings/ProjectVersion.txt`，OpenIDEA 就会把它识别为 Unity 项目：接收 Unity 发来的打开脚本请求，隐藏 Unity 的缓存目录，移动资源时连同 `.meta` 文件一起处理，并通过 C# 语言服务器提供代码智能。打开脚本不需要安装 Unity 包；代码智能需要 Unity 的 Visual Studio Editor 包生成的 C# 项目文件（见[生成 C# 项目文件](#生成-c-项目文件)）。
+只要文件夹里有 `Assets` 目录和 `ProjectSettings/ProjectVersion.txt`，OpenIDEA 就会把它识别为 Unity 项目：接收 Unity 发来的打开脚本请求，隐藏 Unity 的缓存目录，移动资源时连同 `.meta` 文件一起处理，并通过 C# 语言服务器提供代码智能。OpenIDEA 的 Unity 包会把 OpenIDEA 列为外部脚本编辑器，并生成语言服务器读取的 C# 项目文件。
 
-## 把 OpenIDEA 设为外部脚本编辑器
+## 安装 OpenIDEA 包
+
+<Steps>
+  <Step title="添加包">
+    在 Unity 中打开 **Window › Package Manager**，点击 **+**，选择 **Install package from git URL…**，输入：
+
+    ```text
+    https://github.com/l0ng-ai/openidea-unity.git#v1.1.0
+    ```
+
+    这个包在 [l0ng-ai/openidea-unity](https://github.com/l0ng-ai/openidea-unity) 单独开发、单独发版；把 `v1.1.0` 换成它最新的发布标签。安装时 Unity 需要 `PATH` 上有 [Git](https://git-scm.com)。也可以在 `Packages/manifest.json` 的 `dependencies` 中加入 `"com.openidea.ide"`，值为同一个 URL。
+
+  </Step>
+  <Step title="选择 OpenIDEA">
+    打开 **Edit › Preferences › External Tools**（macOS 上是 **Unity › Settings** 或 **Unity › Preferences**，再进入 **External Tools**），在 **External Script Editor** 中选择 **OpenIDEA**。列表里没有时，点 **Browse**，选择 `OpenIDEA.app`（macOS）、`openidea.exe`（Windows），或 `openidea` 可执行文件、AppImage（Linux）。
+  </Step>
+  <Step title="生成项目文件">
+    在 **Generate .csproj files for** 下勾选需要编辑的包类别（默认已勾选 **Embedded packages** 和 **Local packages**），再点击 **Regenerate project files**。
+  </Step>
+</Steps>
+
+之后在 Unity 的 Project 窗口双击脚本，或在 Console 中双击源码位置，OpenIDEA 会打开项目（如果已有窗口打开了该项目，就切到那个窗口），打开文件并把光标放到对应的行和列。其他已打开的标签页保持不变。
+
+这个包会在项目根目录写出 `<项目名>.slnx` 和每个程序集一个 SDK 风格的 `.csproj`（`Assembly-CSharp.csproj`、`Assembly-CSharp-Editor.csproj`，以及每个程序集定义各一个），并删除其他编辑器包留下的 `<项目名>.sln`。选中 OpenIDEA 期间，新增、移动或删除脚本，新增程序集定义，或变更包之后，Unity 都会更新这些文件；OpenIDEA 无需重新打开项目就会加载这些变化。Unity 的分析器和源生成器以 `<Analyzer>` 项列出。如果使用 Unity 自带的 MSBuild 项目生成（Unity 7 及更新版本），这个包只负责打开文件。
+
+这个包在 macOS 上从 `/Applications`、`~/Applications` 和 Spotlight 中查找 OpenIDEA；在 Windows 上查找按用户和按机器安装的目录；在 Linux 上查找 `/usr/bin/openidea`，以及 `~/Applications`、`/opt` 中的 AppImage。它不会使用另外安装的 `openidea` 命令，因为那个命令的参数格式不同。
+
+## 不安装包
+
+不安装包时，Unity 会在 OpenIDEA 中打开脚本，但不会写出 C# 项目文件（见 [C# 项目文件](#c-项目文件)）。
 
 <Steps>
   <Step title="在 Unity 中打开 External Tools">
@@ -26,11 +55,11 @@ description: "把 OpenIDEA 设为 Unity 的外部脚本编辑器，浏览 Unity 
   </Step>
 </Steps>
 
-之后在 Unity 的 Project 窗口双击脚本，或在 Console 中双击源码位置，OpenIDEA 会打开项目（如果已有窗口打开了该项目，就切到那个窗口），打开文件并把光标放到对应的行和列。其他已打开的标签页保持不变。
+之后在 Unity 中双击，会按上文所述打开脚本。
 
 ### 参数说明
 
-以下参数属于应用程序本身的可执行文件：
+以下参数属于应用程序本身的可执行文件，OpenIDEA 包启动 OpenIDEA 时用的也是这些参数：
 
 | 参数                           | 含义                                                                                             |
 | ------------------------------ | ------------------------------------------------------------------------------------------------ |
@@ -86,37 +115,19 @@ Unity 写出这些文件后，IDE 会自动感知并加载，无需重新打开�
 
 在 `MonoBehaviour` 这类 Unity 类型上使用 **导航 › 声明或用法**，会以只读方式打开反编译后的源码。反编译文件不做错误检查，因为它们使用的 C# 语言版本往往和项目不同。
 
-### 生成 C# 项目文件
+### C# 项目文件
 
-Unity 只通过编辑器包写出 `.sln` / `.csproj`，而且只针对**外部脚本编辑器**里选中的编辑器。[Visual Studio Editor](https://docs.unity3d.com/Packages/com.unity.ide.visualstudio@2.0/manual/index.html) 包（`com.unity.ide.visualstudio`，新项目默认安装）能识别 Visual Studio 和 Visual Studio Code，识别不了 OpenIDEA；Rider Editor 包同样识别不了。所以选中 OpenIDEA 时，Unity 只会打开脚本，不会写项目文件。选中 Visual Studio Code 生成一次即可：
+[OpenIDEA 包](#安装-openidea-包)会生成并更新解决方案和项目文件。Unity 只通过编辑器包写出这些文件，而且只针对**外部脚本编辑器**里选中的编辑器。不安装这个包时，可以改用 [Visual Studio Editor](https://docs.unity3d.com/Packages/com.unity.ide.visualstudio@2.0/manual/index.html) 包（2.0.20 或更新版本）生成：先安装 [VS Code](https://code.visualstudio.com)，再选中 **Visual Studio Code**，点击 **Regenerate project files**，再切回 OpenIDEA。选中 OpenIDEA 期间，这些文件不会更新。如果使用 Unity 自带的 MSBuild 项目生成，项目文件由 Unity 自己写出，也没有 **Regenerate project files** 按钮，两个包都不需要。
 
-<Steps>
-  <Step title="安装包">
-    在 **Window › Package Manager** 中确认已安装 **Visual Studio Editor**（2.0.20 或更新版本）。
-  </Step>
-  <Step title="在 VS Code 中安装 Unity 扩展">
-    在 VS Code 中安装 Microsoft 的 **Unity** 扩展（`visualstudiotoolsforunity.vstuc`）。它自带 [Microsoft.Unity.Analyzers](https://github.com/microsoft/Microsoft.Unity.Analyzers)，Unity 会把它写进生成的项目（见 [Unity 事件函数与序列化字段](#unity-事件函数与序列化字段)）。编辑代码并不需要用 VS Code。
-  </Step>
-  <Step title="选择 Visual Studio Code">
-    在 **External Tools** 中，把 **External Script Editor** 选为 **Visual Studio Code**。只有电脑上装了 VS Code，Unity 才会列出它。
-  </Step>
-  <Step title="重新生成">
-    在 **Generate .csproj files for** 下勾选需要编辑的包类别（通常是 **Embedded packages** 和 **Local packages**），再点击 **Regenerate project files**。Unity 会在项目根目录写出 `<项目名>.slnx` 和每个程序集一个 `.csproj`（`Assembly-CSharp.csproj`、`Assembly-CSharp-Editor.csproj`，以及每个程序集定义各一个）。
-  </Step>
-  <Step title="切回 OpenIDEA">
-    把 **External Script Editor** 改回 OpenIDEA（见上文）。生成的文件会保留。
-  </Step>
-</Steps>
-
-OpenIDEA 会自动加载这些文件，无需重新打开项目。生成的项目逐个列出脚本文件，而 Unity 只在选中可识别的编辑器时才更新它们。新增或删除脚本、新增程序集定义、变更包之后，需要再选一次 Visual Studio Code 并点击 **Regenerate project files**；也可以一直选着它，直接在 OpenIDEA 中打开脚本（此时在 Unity 里双击会打开 VS Code）。
-
-这些文件下的表现：语言服务器加载整个解决方案，解析 `UnityEngine`、`UnityEditor` 类型和项目自己的程序集（程序集定义是项目引用），错误和警告与普通 C# 项目一致，**导航 › 声明或用法**可跳到反编译的 Unity 类型，或另一个程序集中的源码。`unity-app` 测试项目复现了该包的输出并覆盖这些行为，范围见[限制](#限制)。
+这些文件下的表现：语言服务器加载整个解决方案，解析 `UnityEngine`、`UnityEditor` 类型和项目自己的程序集（程序集定义是项目引用），错误和警告与普通 C# 项目一致，**导航 › 声明或用法**可跳到反编译的 Unity 类型，或另一个程序集中的源码。`unity-app` 测试项目覆盖这些行为，OpenIDEA 包的测试也拿它核对生成结果，范围见[限制](#限制)。
 
 ### Unity 事件函数与序列化字段
 
 Unity 按名字调用 `Awake`、`Start`、`Update`、`OnCollisionEnter`、`OnValidate` 等事件函数，并在 Inspector 中给 `[SerializeField]` 字段赋值。Roslyn 通过 Microsoft.Unity.Analyzers 得知这一点，生成的 `.csproj` 以 `<Analyzer>` 列出它。有了它，这些方法不会因未使用而变灰，这些字段不会报从未赋值或可设为只读，分析器还会给出自己的 `UNT` 诊断（例如空的 Unity 事件函数）。确实没有被使用的成员仍然会变灰。
 
-如果 Unity 事件函数仍然变灰，请在生成的 `.csproj` 中搜索 `Microsoft.Unity.Analyzers`。没有的话，在 VS Code 中安装 Unity 扩展，然后重新生成项目文件（见[上文](#生成-c-项目文件)）。
+这个分析器随 Microsoft 的 VS Code **Unity** 扩展（`visualstudiotoolsforunity.vstuc`）一起提供：装了这个扩展，OpenIDEA 包就会把它列进项目，和 Visual Studio Editor 包的做法一样。编辑代码并不需要用 VS Code。
+
+如果 Unity 事件函数仍然变灰，请在生成的 `.csproj` 中搜索 `Microsoft.Unity.Analyzers`。没有的话，在 VS Code 中安装 Unity 扩展，再点击 **Regenerate project files**（见[上文](#安装-openidea-包)）。没有安装 OpenIDEA 包时，按 [C# 项目文件](#c-项目文件)中的说明，选中 **Visual Studio Code**，重新生成项目文件，再切回 OpenIDEA。
 
 ## 控制 Unity 编辑器
 
@@ -159,8 +170,8 @@ C# 脚本中的断点与其他调试会话一样工作。停止会话只会断�
 
 ## 限制
 
-- OpenIDEA 不会生成 Unity 的 C# 项目文件，需要由 Unity 在选中 Visual Studio Code 时生成（见[上文](#生成-c-项目文件)）。
-- 测试覆盖的是用测试项目复现的 Visual Studio Editor 包生成的项目（含 Microsoft.Unity.Analyzers）；Unity 的源生成器和 Rider Editor 包生成的文件不在覆盖范围内。
+- C# 项目文件由 Unity 中的 OpenIDEA 包生成（见[上文](#安装-openidea-包)），IDE 本身不生成。
+- 包的生成器在没有 Unity 的情况下测试，使用 Unity API 的桩和 `unity-app` 测试项目（含 Microsoft.Unity.Analyzers）；Unity 的源生成器和 Rider Editor 包生成的文件不在覆盖范围内。
 - 调试器只能附加到正在运行的 Unity 编辑器（见上文），不支持附加到播放器构建。
 - 除上述分析器外没有 Unity 专用的检查，也没有专用的运行配置。
 - ShaderLab（`.shader`）和 HLSL（`.hlsl`、`.cginc`、`.compute`）文件只提供语法高亮、注释和缩进；没有接入语言服务器，因此没有补全、跳转和错误检查。
